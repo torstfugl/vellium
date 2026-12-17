@@ -64,6 +64,7 @@ fn range(offset: u64, size: u64, total: usize) -> Option<Range<usize>> {
 mod images;
 mod remote_images;
 mod svg;
+mod svg_fonts;
 pub use images::{
     BlobResolver, DecodedImage, ElementImage, Image, ImageCatalog, IntrinsicSize, Resource,
     Resources, premultiply_rgba, svg_intrinsic,

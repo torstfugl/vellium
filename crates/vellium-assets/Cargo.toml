@@ -18,9 +18,10 @@ rav1d = { version = "=1.1.0", default-features = false, features = ["bitdepth_8"
 mime_guess.workspace = true
 percent-encoding = "2.3"
 roxmltree = "0.21"
-resvg = { version = "=0.46.0", default-features = false }
+resvg = { version = "=0.50.0", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
 url = "2.5"
 crc32fast = "1.5"
+wuff = { version = "=0.2.9", default-features = false, features = ["brotli"] }
 vellium-types.workspace = true
 vellium-journal.workspace = true
 vellium-net = { version = "=0.6.1", path = "../vellium-net" }

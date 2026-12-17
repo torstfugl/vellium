@@ -110,7 +110,11 @@ impl Resource<'_> {
     /// Decode one static frame. The renderer receives top-down premultiplied sRGB.
     pub fn decode_image(&self) -> Option<Bitmap> {
         let ([width, height], pixels) = if is_svg(&self.mime) {
-            let tree = resvg::usvg::Tree::from_data(&self.bytes, &svg_options()).ok()?;
+            let options = resvg::usvg::Options {
+                fontdb: crate::svg_fonts::for_image(&self.bytes),
+                ..svg_options()
+            };
+            let tree = resvg::usvg::Tree::from_data(&self.bytes, &options).ok()?;
             let size = tree.size().to_int_size();
             // Match the default image decoder's allocation limit.
             if u64::from(size.width()) * u64::from(size.height()) * 4 > 512 * 1024 * 1024 {
@@ -168,6 +172,8 @@ pub fn premultiply_rgba(pixels: &mut [u8]) {
 /// Resolve SVG sources inside the pack or as data, without a filesystem fallback.
 pub fn svg_options() -> resvg::usvg::Options<'static> {
     resvg::usvg::Options {
+        // CSS's initial font size. usvg starts from 12.
+        font_size: 16.0,
         image_href_resolver: resvg::usvg::ImageHrefResolver {
             resolve_data: resvg::usvg::ImageHrefResolver::default_data_resolver(),
             resolve_string: Box::new(|_, _| None),
@@ -463,6 +469,44 @@ mod bitmap_tests {
         assert_eq!(image.stride, 4);
         assert_eq!(image.format, BitmapFormat::Rgba8SrgbPremultiplied);
         assert_eq!(image.pixels.as_ref(), &[64, 32, 0, 128]);
+    }
+}
+
+#[cfg(test)]
+mod svg_text_tests {
+    use super::*;
+
+    const FONT: &[u8] = include_bytes!(
+        "../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2"
+    );
+
+    fn inked(style: &str, family: &str) -> usize {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><style>{style}</style>
+            <text y="16" font-size="16" font-family="{family}">Wide</text></svg>"#
+        );
+        let image = Resource::from_blob(svg.as_bytes(), "image/svg+xml".into())
+            .decode_image()
+            .unwrap();
+        image
+            .pixels
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .filter(|&&alpha| alpha > 0)
+            .count()
+    }
+
+    #[test]
+    fn an_svg_image_draws_text_in_the_font_it_embeds() {
+        let data = base64::engine::general_purpose::STANDARD.encode(FONT);
+        let rule = format!(
+            "@font-face {{ font-family: \"Own Face\"; src: url(\"data:font/woff2;base64,{data}\") format(\"woff2\"); }}"
+        );
+        assert!(inked(&rule, "Own Face") > 100);
+        let svg = format!("<svg><style>{rule}</style><text>a</text></svg>");
+        let fonts = crate::svg_fonts::for_image(svg.as_bytes());
+        assert_eq!(fonts.faces().next().unwrap().families[0].0, "Own Face");
     }
 }
 

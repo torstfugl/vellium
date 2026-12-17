@@ -187,7 +187,7 @@ pub fn svg_bounds(xml: &str, id: &str) -> Option<(vellium_types::Rect, vellium_t
     let tree = usvg::Tree::from_str(xml, &crate::images::svg_options()).ok()?;
     let node = tree.node_by_id(id)?;
     let rect = |r: usvg::Rect| vellium_types::Rect::new(r.x(), r.y(), r.width(), r.height());
-    Some((rect(node.bounding_box()), rect(node.abs_bounding_box())))
+    Some((rect(node.bounding_box()?), rect(node.abs_bounding_box()?)))
 }
 
 #[cfg(test)]
