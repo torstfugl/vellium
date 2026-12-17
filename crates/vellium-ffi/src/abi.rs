@@ -184,6 +184,13 @@ pub extern "C" fn vellium_abi_version() -> u32 {
     ABI_VERSION
 }
 
+/// Loads the graphics drivers in the background for a later
+/// [`vellium_window_run`].
+#[unsafe(no_mangle)]
+pub extern "C" fn vellium_prepare() -> Status {
+    guard(|| vellium_host::embedded::prepare().map_err(Error::failed))
+}
+
 /// Copies this thread's last error as UTF-8 and returns its full length. Call
 /// with a capacity of 0 to learn the length.
 ///

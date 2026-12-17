@@ -9,6 +9,7 @@ internal static class Program
     [STAThread]
     private static int Main()
     {
+        VelliumWindow.Prepare();
         var server = StartServer();
         // The window comes from the app's own server, so the page has one HTTP origin for scripts, data and storage.
         using var window = new VelliumWindow(new WindowOptions

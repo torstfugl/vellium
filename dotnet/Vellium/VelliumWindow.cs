@@ -110,6 +110,12 @@ public sealed unsafe partial class VelliumWindow : IDisposable
     }
 
     /// <summary>
+    /// Loads the graphics drivers in the background. Call it first thing in an app that starts a server or a database
+    /// before its window, and the window opens sooner.
+    /// </summary>
+    public static void Prepare() => NativeMethods.Check(NativeMethods.vellium_prepare());
+
+    /// <summary>
     /// Chooses the page. Its scripts, data and storage belong to the URL's origin, so serve it from the app's own
     /// loopback server.
     /// </summary>

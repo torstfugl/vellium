@@ -50,6 +50,9 @@ internal static unsafe partial class NativeMethods
     private static partial nuint vellium_last_error(byte* buffer, nuint capacity);
 
     [LibraryImport(Library)]
+    internal static partial NativeStatus vellium_prepare();
+
+    [LibraryImport(Library)]
     internal static partial NativeStatus vellium_window_new(nint* window);
 
     [LibraryImport(Library)]

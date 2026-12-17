@@ -137,6 +137,25 @@ impl Embedder for Link {
     }
 }
 
+static PREPARED: Mutex<Option<WindowGraphics>> = Mutex::new(None);
+
+/// Loads the graphics drivers in the background for the window the app will
+/// open. Worth calling first thing in an app that has more to start.
+pub fn prepare() -> Result<(), HostError> {
+    let gpu =
+        crate::runtime::resolve_gpu_config(None).map_err(|error| failure("GpuError", error))?;
+    let mut prepared = PREPARED.lock().unwrap();
+    if prepared.is_none() {
+        *prepared = early_graphics(gpu);
+    }
+    Ok(())
+}
+
+/// Linux needs the event loop's display first.
+fn early_graphics(gpu: vellium_gpu::GpuSelectionConfig) -> Option<WindowGraphics> {
+    cfg!(windows).then(|| WindowGraphics::with_config(gpu).find_adapters_early())
+}
+
 /// The app's handle on its window.
 #[derive(Clone, Default)]
 pub struct EmbeddedWindow(Arc<Link>);
@@ -179,9 +198,8 @@ impl EmbeddedWindow {
             native: None,
         };
         // The page still has to load, which leaves time to load the drivers.
-        // Linux needs the event loop's display first.
-        let graphics =
-            cfg!(windows).then(|| WindowGraphics::with_config(gpu).find_adapters_early());
+        let prepared = PREPARED.lock().unwrap().take();
+        let graphics = prepared.or_else(|| early_graphics(gpu));
         let embedded = Embedded {
             graphics,
             link: self.0.clone(),

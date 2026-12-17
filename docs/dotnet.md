@@ -60,6 +60,11 @@ messages are asynchronous, so the page keeps running behind them.
 A process can run one window, once. Windows needs `[STAThread]` on `Main`, and
 macOS needs the main thread.
 
+## Startup
+
+Call `VelliumWindow.Prepare()` before the app starts its server. The graphics
+drivers then load while it does.
+
 ## The native library
 
 `cargo build --release -p vellium-ffi` builds `vellium_ffi.dll`,
