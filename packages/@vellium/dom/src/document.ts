@@ -1838,10 +1838,6 @@ function applyWindowState(document: Document, focused: boolean, visible: boolean
   }
 }
 
-export function notePointerModality(document: Document): void {
-  documents.get(document)!.keyboardModality = false;
-}
-
 /**
  * Focus the editing host a script selected in, without scrolling to it. As in
  * Chromium, only the document that has the page's focus moves it.
@@ -1853,7 +1849,8 @@ export function focusSelectedHost(document: Document, host: HTMLElement): void {
   focus(document, host, true);
 }
 
-export function focusFromPointer(document: Document, target: Element | null, time: number): void {
+/** A press focuses what is already under the pointer, so nothing scrolls. */
+export function focusFromPointer(document: Document, target: Element | null, time: number, preventScroll = true): void {
   const path = elementChain(target);
   if (path.some(disabledControl)) return;
   let next: HTMLElement | null = null;
@@ -1872,7 +1869,10 @@ export function focusFromPointer(document: Document, target: Element | null, tim
     }
   }
   if (next !== null && textControl(next) && !selections.has(next)) moveCaret(next, next.value);
-  focus(document, next, false, time);
+  // A press that moves no focus leaves the keyboard in charge of the focus ring.
+  const state = documents.get(document)!;
+  if (next !== null && next !== state.active) state.keyboardModality = false;
+  focus(document, next, preventScroll, time);
 }
 
 export type PointerSelection = { control: TextControl; anchor: number };
@@ -2892,7 +2892,7 @@ function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolea
       const control = element.control;
       if (canceled || control === null || disabledControl(control)) return;
       const document = element.ownerDocument;
-      if (event.isTrusted && focusable(control)) focusFromPointer(document, control, event.timeStamp);
+      if (event.isTrusted && focusable(control)) focusFromPointer(document, control, event.timeStamp, false);
       const click = new PointerEvent("click", {
         bubbles: true, cancelable: true, composed: true, view: document.defaultView, pointerId: -1,
         detail: event.detail, clientX: event.clientX, clientY: event.clientY, button: event.button,

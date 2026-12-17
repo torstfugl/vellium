@@ -13,7 +13,7 @@ import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
   flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
-  notePointerModality, onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, spaceActivates, updatePointerSelection,
+  onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, spaceActivates, updatePointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -268,7 +268,6 @@ class InputController {
     const controlClick = this.os === "macos" && fields.pointerType === "mouse" &&
       fields.button === 0 && fields.ctrlKey && !fields.altKey && !fields.metaKey;
     if (pressed) pointer.scrollbar = fields.scrollbar === true;
-    if (pressed) notePointerModality(this.document);
     pointer.buttons = fields.buttons;
     this.capture(pointer, fields, time);
     const captured = pointer.capture;
