@@ -3,8 +3,10 @@
 use std::sync::Arc;
 
 use guillotiere::{SimpleAtlasAllocator, size2};
-use vellium_paint::{ClipShape, FillRule, Frame, GradientGeometry, Matrix, PathBrush, Primitive};
-use vellium_types::Rect;
+use vellium_paint::{
+    ClipShape, FillRule, Frame, GradientGeometry, Matrix, PathBrush, Primitive, project_bounds,
+};
+use vellium_types::{Rect, render::Viewport};
 use vello::{
     kurbo::{Affine, BezPath, Shape, Vec2},
     peniko::{Brush, Color, ColorStop, Extend, Fill, Gradient},
@@ -12,7 +14,7 @@ use vello::{
 
 use super::{
     color::{dynamic, hue, srgb, tag},
-    small_paths::SmallPaths,
+    small_paths::{SmallPaths, is_small},
 };
 use crate::{Error, SCENE_FORMAT, extent};
 
@@ -167,9 +169,10 @@ impl Paths {
         (renderer, small): (&mut vellium_canvas::Renderer, &mut SmallPaths),
         placeholder: &wgpu::TextureView,
         frame: &Frame,
-        scale: f64,
+        viewport: Viewport,
         matrices: &[Matrix],
     ) -> Result<Self, Error> {
+        let scale = viewport.scale;
         let mut paths = Self {
             view: placeholder.clone(),
             clips: vec![None; frame.property_trees.clips.len()],
@@ -206,22 +209,25 @@ impl Paths {
                 if bounds.width() <= 0.0 || bounds.height() <= 0.0 || !bounds.is_finite() {
                     return None;
                 }
-                let aligned = path_pixel_grid(matrices[space as usize], scale);
-                let allowed = f64::from(limit - 4);
-                let grid = aligned.filter(|grid| {
-                    let device_bounds = grid.transform_rect_bbox(bounds);
-                    device_bounds.width().max(device_bounds.height()) <= allowed
+                let world = matrices[space as usize];
+                if !may_be_visible(bounds, world, viewport) {
+                    return None;
+                }
+                let allowed = limit - 4;
+                let mut aligned = None;
+                if let Some(grid) = path_pixel_grid(world, scale) {
+                    let mut raster = whole_pixels(grid.transform_rect_bbox(bounds));
+                    if !is_small(raster.1) {
+                        raster = seen_pixels(raster, world, viewport)?;
+                    }
+                    let [width, height] = raster.1;
+                    aligned = (width.max(height) <= allowed).then_some((grid, raster));
+                }
+                let (pixel_grid, (origin, size)) = aligned.unwrap_or_else(|| {
+                    let side = bounds.width().max(bounds.height());
+                    let grid = Affine::scale(scale.min(f64::from(allowed) / side));
+                    (grid, whole_pixels(grid.transform_rect_bbox(bounds)))
                 });
-                let pixel_grid = grid.unwrap_or_else(|| {
-                    let scale = scale.min(allowed / bounds.width().max(bounds.height()));
-                    Affine::scale(scale)
-                });
-                let raster = pixel_grid.transform_rect_bbox(bounds);
-                let origin = Vec2::new(raster.x0.floor() - 1.0, raster.y0.floor() - 1.0);
-                let size = [
-                    (raster.x1.ceil() + 1.0 - origin.x) as u32,
-                    (raster.y1.ceil() + 1.0 - origin.y) as u32,
-                ];
                 let bounds = pixel_grid
                     .inverse()
                     .transform_rect_bbox(vello::kurbo::Rect::new(
@@ -237,7 +243,7 @@ impl Paths {
                     size,
                     pixel_grid,
                     origin,
-                    aligned: grid.is_some(),
+                    aligned: aligned.is_some(),
                 })
             })
             .collect();
@@ -276,19 +282,6 @@ impl Paths {
             .map(|rect| rect.max.y as u32)
             .max()
             .unwrap();
-        let atlas = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("vellium Vello path atlas"),
-            size: extent(width, height),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: SCENE_FORMAT,
-            usage: wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        paths.view = atlas.create_view(&Default::default());
         let mut scene = vello::Scene::new();
         let mut vello_draws = false;
         small.begin(jobs.iter().map(|job| job.size));
@@ -317,6 +310,23 @@ impl Paths {
                 Source::Item(..) => paths.items[job.index] = sprite,
             }
         }
+        if !vello_draws && let Some(atlas) = small.same_atlas(extent(width, height)) {
+            paths.view = atlas.create_view(&Default::default());
+            return Ok(paths);
+        }
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("vellium Vello path atlas"),
+            size: extent(width, height),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: SCENE_FORMAT,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        paths.view = atlas.create_view(&Default::default());
         if vello_draws {
             if !renderer.has_vello() {
                 let _pipelines = crate::StartupSpan::new("vello-paths-pipelines");
@@ -336,9 +346,62 @@ impl Paths {
             )?;
         }
         // Vello clears the whole atlas, so these come after it.
-        small.upload(queue, &atlas);
+        small.upload(device, queue, atlas, !vello_draws);
         Ok(paths)
     }
+}
+
+/// Whether any of a path can reach the viewport. A path that crosses the plane
+/// of the eye has no bounds there and counts as visible.
+fn may_be_visible(bounds: vello::kurbo::Rect, world: Matrix, viewport: Viewport) -> bool {
+    let bounds = Rect::new(
+        bounds.x0 as f32,
+        bounds.y0 as f32,
+        bounds.width() as f32,
+        bounds.height() as f32,
+    );
+    // Two device pixels cover antialiasing and the snap to whole pixels.
+    let margin = 2.0 / viewport.scale as f32;
+    let [width, height] = viewport
+        .device
+        .map(|side| side as f32 / viewport.scale as f32);
+    project_bounds(bounds, world).is_none_or(|seen| {
+        seen.max_x() >= -margin
+            && seen.max_y() >= -margin
+            && seen.origin.x <= width + margin
+            && seen.origin.y <= height + margin
+    })
+}
+
+/// The whole pixels around a raster, with one more on each side.
+fn whole_pixels(raster: vello::kurbo::Rect) -> (Vec2, [u32; 2]) {
+    let origin = Vec2::new(raster.x0.floor() - 1.0, raster.y0.floor() - 1.0);
+    let size = [
+        (raster.x1.ceil() + 1.0 - origin.x) as u32,
+        (raster.y1.ceil() + 1.0 - origin.y) as u32,
+    ];
+    (origin, size)
+}
+
+/// The part of a large raster on the device grid that the viewport shows.
+/// KaTeX draws the line of every root thousands of pixels long and clips it.
+fn seen_pixels(
+    (origin, size): (Vec2, [u32; 2]),
+    world: Matrix,
+    viewport: Viewport,
+) -> Option<(Vec2, [u32; 2])> {
+    let scale = viewport.scale / f64::from(world[3][3]);
+    let axis = |axis: usize, start: f64| {
+        // `path_pixel_grid` leaves out this whole-pixel part of the place.
+        let place = (f64::from(world[3][axis]) * scale).floor();
+        let low = start.max(-place - 1.0);
+        let high =
+            (start + f64::from(size[axis])).min(f64::from(viewport.device[axis]) - place + 1.0);
+        (high > low).then_some((low, (high - low) as u32))
+    };
+    let (x, width) = axis(0, origin.x)?;
+    let (y, height) = axis(1, origin.y)?;
+    Some((Vec2::new(x, y), [width, height]))
 }
 
 /// Rasterize axis-aligned paths on the root device grid. Integer world

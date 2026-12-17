@@ -10,8 +10,11 @@ use vello::{
     peniko::{Brush, Color, Fill},
 };
 use vello_cpu::{PaintType, Pixmap, RenderContext, Resources};
+use wgpu::util::DeviceExt;
 
 use super::paths::{Source, brush, fill};
+
+const ROW_ALIGNMENT: usize = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
 
 /// Larger paths are Vello's.
 const MAX_SPRITE_PIXELS: u32 = 256 * 256;
@@ -24,16 +27,28 @@ const MAX_FRAME_PIXELS: u32 = 1024 * 1024;
 pub(super) struct SmallPaths {
     tools: Option<(RenderContext, Resources)>,
     sprites: HashMap<Key, Vec<Sprite>>,
-    /// This frame's sprites.
+    /// This frame's sprites and their atlas positions.
     placed: Vec<Placed>,
+    /// The last frame's atlas and what is in it, if that is sprites alone.
+    atlas: Option<(wgpu::Texture, Vec<Placed>)>,
     over_budget: bool,
 }
 
-/// An atlas position, a size and straight RGBA.
-type Placed = ([u32; 2], [u32; 2], Arc<[u8]>);
+#[derive(Debug)]
+struct Placed {
+    at: [u32; 2],
+    size: [u32; 2],
+    rgba: Arc<[u8]>,
+}
 
-/// The path's address, and the matrix it is drawn with.
-type Key = (usize, [u64; 6]);
+impl PartialEq for Placed {
+    fn eq(&self, other: &Self) -> bool {
+        self.at == other.at && self.size == other.size && Arc::ptr_eq(&self.rgba, &other.rgba)
+    }
+}
+
+/// The path's address, the matrix it is drawn with and the sprite's size.
+type Key = (usize, [u64; 6], [u32; 2]);
 
 struct Sprite {
     /// Holds the path, so its address stays its own.
@@ -97,7 +112,7 @@ fn set_brush(context: &mut RenderContext, value: &vellium_paint::PathBrush) {
     context.set_paint_transform(transform.unwrap_or(Affine::IDENTITY));
 }
 
-fn is_small([width, height]: [u32; 2]) -> bool {
+pub(super) fn is_small([width, height]: [u32; 2]) -> bool {
     width.saturating_mul(height) <= MAX_SPRITE_PIXELS && width.max(height) <= u32::from(u16::MAX)
 }
 
@@ -124,7 +139,7 @@ impl SmallPaths {
             return false;
         }
         let shape = Shape::new(source);
-        let key = (shape.address(), matrix.as_coeffs().map(f64::to_bits));
+        let key = (shape.address(), matrix.as_coeffs().map(f64::to_bits), size);
         let same_place = self.sprites.entry(key).or_default();
         let index = same_place
             .iter()
@@ -142,29 +157,81 @@ impl SmallPaths {
             });
         let sprite = &mut same_place[index];
         sprite.used = true;
-        self.placed.push((at, size, Arc::clone(&sprite.rgba)));
+        let rgba = Arc::clone(&sprite.rgba);
+        self.placed.push(Placed { at, size, rgba });
         true
     }
 
-    /// Ends the frame: fills the atlas and forgets what it did not use.
-    pub(super) fn upload(&mut self, queue: &wgpu::Queue, atlas: &wgpu::Texture) {
-        for ([x, y], [width, height], rgba) in self.placed.drain(..) {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: atlas,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x, y, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &rgba,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: None,
-                },
-                crate::extent(width, height),
-            );
+    /// Ends the frame if the last one left an atlas of this size with the same
+    /// sprites in the same places.
+    pub(super) fn same_atlas(&mut self, size: wgpu::Extent3d) -> Option<&wgpu::Texture> {
+        let (atlas, placed) = self.atlas.as_ref()?;
+        if atlas.size() != size || *placed != self.placed {
+            return None;
         }
+        self.placed.clear();
+        self.forget_unused();
+        self.atlas.as_ref().map(|(atlas, _)| atlas)
+    }
+
+    /// Ends the frame: fills the atlas and forgets what it did not use. The
+    /// next frame may take the atlas again if it is `ours` alone.
+    pub(super) fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        atlas: wgpu::Texture,
+        ours: bool,
+    ) {
+        let placed = std::mem::take(&mut self.placed);
+        if !placed.is_empty() {
+            // One buffer for all of them: wgpu gives each texture write a
+            // buffer of its own, which takes 64 KiB on Direct3D 12.
+            let mut rows = Vec::new();
+            for Placed { size, rgba, .. } in &placed {
+                for row in rgba.chunks_exact(size[0] as usize * 4) {
+                    rows.extend_from_slice(row);
+                    rows.resize(rows.len().next_multiple_of(ROW_ALIGNMENT), 0);
+                }
+            }
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("vellium small paths"),
+                contents: &rows,
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            let mut offset = 0;
+            for Placed {
+                at: [x, y],
+                size: [width, height],
+                ..
+            } in &placed
+            {
+                let bytes_per_row = (width * 4).next_multiple_of(ROW_ALIGNMENT as u32);
+                encoder.copy_buffer_to_texture(
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buffer,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset,
+                            bytes_per_row: Some(bytes_per_row),
+                            rows_per_image: None,
+                        },
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        origin: wgpu::Origin3d { x: *x, y: *y, z: 0 },
+                        ..atlas.as_image_copy()
+                    },
+                    crate::extent(*width, *height),
+                );
+                offset += u64::from(bytes_per_row) * u64::from(*height);
+            }
+            queue.submit([encoder.finish()]);
+        }
+        self.atlas = ours.then_some((atlas, placed));
+        self.forget_unused();
+    }
+
+    fn forget_unused(&mut self) {
         self.sprites.retain(|_, same_place| {
             same_place.retain_mut(|sprite| std::mem::take(&mut sprite.used));
             !same_place.is_empty()
@@ -208,7 +275,7 @@ mod tests {
         assert!(paths.draw(source, Affine::IDENTITY, [5, 5], [7, 9]));
         assert!(!paths.draw(source, Affine::IDENTITY, [257, 256], [0, 0]));
 
-        let (at, _, rgba) = &paths.placed[0];
+        let Placed { at, rgba, .. } = &paths.placed[0];
         assert_eq!(*at, [7, 9]);
         let pixel = |x: usize, y: usize| &rgba[(y * 5 + x) * 4..][..4];
         assert_eq!(pixel(0, 0), [0, 0, 0, 0]);
@@ -224,7 +291,7 @@ mod tests {
         let mut paths = SmallPaths::default();
         let mut draw = |rule, matrix| {
             assert!(paths.draw(Source::Clip(&path, rule), matrix, [4, 4], [0, 0]));
-            Arc::clone(&paths.placed.last().unwrap().2)
+            Arc::clone(&paths.placed.last().unwrap().rgba)
         };
         let first = draw(FillRule::NonZero, Affine::IDENTITY);
         assert!(Arc::ptr_eq(

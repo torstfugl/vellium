@@ -751,6 +751,45 @@ fn rectangle(x: f32, y: f32, w: f32, h: f32) -> [PathCommand; 5] {
 }
 
 #[test]
+fn only_the_part_of_a_path_in_the_viewport_takes_memory() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut draw = |origin: f32, width: f32| {
+        let mut scene = Scene::new([64, 40], 1.0, PaintValues::default());
+        let mut add = |rect: Rect, fill| {
+            let mut style = PaintValues::default();
+            style.properties.transform = Box::new([scale(1.0, 1.0)]);
+            let local = Rect::new(0.0, 0.0, rect.size.width, rect.size.height);
+            let svg = scene.add(ROOT, rect, style);
+            svg.kind = FragmentKind::Replaced;
+            svg.content = svg_rect(local, fill);
+        };
+        add(Rect::new(origin, 4.5, width, 20.0), color(0.0, 0.0, 1.0));
+        add(Rect::new(0.0, 500.0, 1000.0, 1000.0), color(1.0, 0.0, 0.0));
+        let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        assert!(!gpu.has_vello());
+        pixels
+    };
+    // Long enough to pass any sprite limit, with both ends out of sight.
+    let long = draw(-3000.25, 9000.0);
+    let short = draw(-10.25, 100.0);
+    assert_eq!(long.at(32, 14), BLUE);
+    assert_eq!(long.at(32, 30), WHITE);
+    for y in 0..40 {
+        for x in 0..64 {
+            assert_eq!(long.at(x, y), short.at(x, y), "{x} {y}");
+        }
+    }
+    // A frame with the same paths takes the last one's atlas.
+    assert!(draw(-10.25, 100.0).data == short.data);
+    // An end in sight stays where it is, at the same fraction of a pixel.
+    let ends = draw(20.25, 9000.0);
+    assert_eq!(ends.at(19, 14), WHITE);
+    ends.near(20, 14, [64, 64, 255, 255], 2);
+    assert_eq!(ends.at(21, 14), BLUE);
+    assert_eq!(ends.at(63, 14), BLUE);
+}
+
+#[test]
 fn renders_all_gradient_geometries_and_vello_paths_through_nested_clips() {
     let Some(mut gpu) = gpu() else { return };
     let mut scene = Scene::new([111, 65], 1.0, PaintValues::default());

@@ -830,7 +830,6 @@ impl StaticRenderer {
 
     fn prepare(&mut self, frame: &CommittedFrame) -> Result<Prepared, Error> {
         self.validate_frame(frame)?;
-        let scale = frame.viewport.scale;
         let matrices = world_transforms(&frame.frame.property_trees);
         let paths = Paths::prepare(
             &self.device,
@@ -838,7 +837,7 @@ impl StaticRenderer {
             (&mut self.canvas, &mut self.small_paths),
             &self.placeholder,
             &frame.frame,
-            scale,
+            frame.viewport,
             &matrices,
         )?;
         Prepared::new(
