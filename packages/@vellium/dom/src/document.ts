@@ -16,9 +16,12 @@ import {
 import { dataset, DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
+import { backspaceStart, clusterEnd, clusterStart } from "./editing/characters.js";
+import { runTextCommand, textCommand } from "./editing/commands.js";
 import { documentClip } from "./editing/copy.js";
 import { editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
 import { selectAllContents, selectAllRange } from "./editing/select-all.js";
+import { selectedRange } from "./editing/typing.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
@@ -2909,16 +2912,6 @@ function implicitSubmit(element: HTMLInputElement, time: number): void {
   }
 }
 
-function previousCharacter(value: string, index: number): number {
-  const before = value.charCodeAt(index - 1);
-  const preceding = value.charCodeAt(index - 2);
-  return Math.max(0, index - (before >= 0xdc00 && before <= 0xdfff && preceding >= 0xd800 && preceding <= 0xdbff ? 2 : 1));
-}
-
-function nextCharacter(value: string, index: number): number {
-  return Math.min(value.length, index + ((value.codePointAt(index) ?? 0) > 0xffff ? 2 : 1));
-}
-
 type Composition = {
   control: TextControl; start: number; end: number; value: string; committed: string;
   text: string; updated: boolean; preview: boolean;
@@ -3132,7 +3125,7 @@ function pastedText(control: TextControl, text: string): string {
     text.replace(/[\r\n]+$/, "").replace(/\r\n?|\n/g, " ");
 }
 
-function editText(control: TextControl, range: { start: number; end: number }, data: string | null, inputType: string, time: number): boolean {
+function editText(control: TextControl, range: { start: number; end: number }, data: string | null, inputType: string, time: number, scripted = false): boolean {
   const before = editState(control);
   const value = before.value;
   const { start, end } = range;
@@ -3141,7 +3134,7 @@ function editText(control: TextControl, range: { start: number; end: number }, d
   const inserted = data !== null && inputType === "insertFromPaste" ? pastedText(control, data) : data;
   if (inserted !== null && length !== undefined && value.length - (end - start) + inserted.length > Number(length)) return false;
   const inputData = inputType === "insertText" || inputType === "insertFromPaste" ? data : null;
-  if (!textBeforeInput(control, inputType, inputData, false, time)) return true;
+  if (!scripted && !textBeforeInput(control, inputType, inputData, false, time)) return true;
   if (!editable(control) || control.value !== value) return false;
   const replacement = inserted ?? "";
   if (replaceText(control, start, end, replacement)) {
@@ -3256,7 +3249,7 @@ export function editClipboardSelection(document: Document, target: Element, type
   editText(target, range, text, type, time);
 }
 
-function editControl(control: TextControl, key: string, time: number, text: string | null): boolean {
+function editControl(control: TextControl, key: string, time: number, text: string | null, scripted = false): boolean {
   const value = control.value;
   const { start, end } = selectionFor(control);
   let from = Math.min(start, value.length);
@@ -3265,12 +3258,12 @@ function editControl(control: TextControl, key: string, time: number, text: stri
   let inputType: string;
   switch (key) {
     case "Backspace":
-      if (from === to) from = previousCharacter(value, from);
+      if (from === to) from = backspaceStart(value, from);
       data = null;
       inputType = "deleteContentBackward";
       break;
     case "Delete":
-      if (from === to) to = nextCharacter(value, to);
+      if (from === to) to = clusterEnd(value, to);
       data = null;
       inputType = "deleteContentForward";
       break;
@@ -3285,7 +3278,7 @@ function editControl(control: TextControl, key: string, time: number, text: stri
       inputType = "insertText";
   }
   if (data === null && from === to) return false;
-  return editText(control, { start: from, end: to }, data, inputType, time);
+  return editText(control, { start: from, end: to }, data, inputType, time, scripted);
 }
 
 function lineStart(value: string, position: number): number {
@@ -3336,10 +3329,10 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean
   let next: number;
   switch (event.key) {
     case "ArrowLeft":
-      next = word ? moveWord(value, focus, false, false) : !event.shiftKey && start !== end ? start : previousCharacter(value, focus);
+      next = word ? moveWord(value, focus, false, false) : !event.shiftKey && start !== end ? start : clusterStart(value, focus);
       break;
     case "ArrowRight":
-      next = word ? moveWord(value, focus, true, !!documents.get(control.ownerDocument)!.platform?.windows) : !event.shiftKey && start !== end ? end : nextCharacter(value, focus);
+      next = word ? moveWord(value, focus, true, !!documents.get(control.ownerDocument)!.platform?.windows) : !event.shiftKey && start !== end ? end : clusterEnd(value, focus);
       break;
     case "ArrowUp": {
       const line = lineStart(value, focus);
@@ -4696,16 +4689,26 @@ export class Document extends ParentNode {
     return node;
   }
 
-  // Of the editing commands, Vellium runs selectAll, and copy and cut,
-  // which write the platform clipboard as the shortcuts do. Like Chromium, a
-  // script may run those two only during a user gesture.
-  execCommand(commandId: string, _showUI = false, _value = ""): boolean {
+  // Of the editing commands, Vellium runs those that insert or delete text,
+  // selectAll, and copy and cut, which write the platform clipboard as the
+  // shortcuts do. Like Chromium, a script may run those two only during a
+  // user gesture.
+  execCommand(commandId: string, _showUI = false, value = ""): boolean {
     if (arguments.length === 0) throw new TypeError("execCommand requires a command");
     if (selectAllCommand(this, commandId)) {
       const focused = focusedElement(this);
       const now = (globalThis as { performance?: { now(): number } }).performance?.now() ?? 0;
       if (focused === null || !textControl(focused)) return selectAllContents(this, focused, now);
       menuEdit(this, "selectAll", now, focused);
+      return true;
+    }
+    const edit = textCommand(commandId);
+    if (edit !== null) {
+      const focused = focusedElement(this, false);
+      const now = (globalThis as { performance?: { now(): number } }).performance?.now() ?? 0;
+      if (!textControl(focused)) return focused !== null && runTextCommand(focused, edit, String(value), now);
+      if (!editable(focused)) return false;
+      editControl(focused, edit.key, now, edit.key === "" ? String(value) : null, true);
       return true;
     }
     const command = clipboardCommand(this, commandId);
@@ -4719,7 +4722,7 @@ export class Document extends ParentNode {
 
   queryCommandSupported(commandId: string): boolean {
     if (arguments.length === 0) throw new TypeError("queryCommandSupported requires a command");
-    return selectAllCommand(this, commandId) || clipboardCommand(this, commandId) !== null;
+    return selectAllCommand(this, commandId) || textCommand(commandId) !== null || clipboardCommand(this, commandId) !== null;
   }
 
   queryCommandEnabled(commandId: string): boolean {
@@ -4727,6 +4730,10 @@ export class Document extends ParentNode {
     if (selectAllCommand(this, commandId)) {
       const focused = focusedElement(this);
       return focused !== null && textControl(focused) || selectAllRange(this, focused) !== null;
+    }
+    if (textCommand(commandId) !== null) {
+      const focused = focusedElement(this, false);
+      return textControl(focused) ? editable(focused) : focused !== null && selectedRange(focused) !== null;
     }
     if (clipboardCommand(this, commandId) === null || !hasTransientActivation(this)) return false;
     const target = focusedElement(this);

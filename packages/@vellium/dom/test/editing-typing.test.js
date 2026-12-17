@@ -224,3 +224,51 @@ test("deletion at the edge of the only text changes nothing and sends no input",
   assert.equal(edit.host.innerHTML, "<p>ab</p>");
   assert.deepEqual(events, ["keydown", "beforeinput deleteContentBackward null"]);
 });
+
+test("execCommand edits the selection with no beforeinput", () => {
+  for (const [markup, command, value, html, inputType, data] of [
+    ["a[b]c", "insertText", "xy", "axyc", "insertText", "xy"],
+    ["a[b]c", "insertText", "", "ac", "insertText", ""],
+    ["a[b]c", "delete", "", "ac", "deleteContentBackward", "null"],
+    ["ab|c", "forwardDelete", "", "ab", "deleteContentForward", "null"],
+    ["ab|c", "insertParagraph", "", "ab<div>c</div>", "insertParagraph", "null"],
+    ["ab|c", "insertLineBreak", "", "ab<br>c", "insertLineBreak", "null"],
+  ]) {
+    const edit = editor(markup);
+    const events = record(edit);
+    assert.equal(edit.document.queryCommandSupported(command), true);
+    assert.equal(edit.document.queryCommandEnabled(command), true);
+    assert.equal(edit.document.execCommand(command, false, value), true);
+    assert.equal(edit.host.innerHTML, html, command);
+    assert.deepEqual(events, [`input ${inputType} ${data}`]);
+  }
+  const { document, host } = editor("a|b");
+  host.blur();
+  assert.equal(document.execCommand("insertText", false, "x"), false);
+  assert.equal(document.queryCommandEnabled("insertText"), false);
+  assert.equal(document.execCommand("bold"), false);
+  assert.equal(document.queryCommandSupported("bold"), false);
+});
+
+test("fields edit by the same clusters, and by command", () => {
+  const { document, key } = editor("|");
+  const field = document.body.appendChild(document.createElement("input"));
+  const family = "\u{1f468}‍\u{1f469}";
+  field.value = `a${family}é`;
+  field.focus();
+  field.setSelectionRange(8, 8);
+  key("Backspace");
+  assert.equal(field.value, `a${family}e`);
+  key("ArrowLeft");
+  key("ArrowLeft");
+  assert.equal(field.selectionStart, 1);
+  key("Delete");
+  assert.equal(field.value, "ae");
+  const events = [];
+  for (const type of ["beforeinput", "input"]) field.addEventListener(type, event => events.push(`${event.type} ${event.data}`));
+  field.setSelectionRange(1, 2);
+  assert.equal(document.execCommand("insertText", false, "Z"), true);
+  assert.equal(document.execCommand("delete"), true);
+  assert.equal(field.value, "a");
+  assert.deepEqual(events, ["input Z", "input null"]);
+});
