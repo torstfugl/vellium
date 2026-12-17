@@ -2,8 +2,12 @@
 //! Draws icons and other small paths on the CPU. Most pages have nothing
 //! larger, and then the window needs no Vello renderer.
 
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    hash::{Hash, Hasher},
+    sync::Arc,
+};
 
+use rustc_hash::{FxHashMap, FxHasher};
 use vellium_paint::{FillRule, PathPaint};
 use vello::{
     kurbo::{Affine, BezPath},
@@ -26,7 +30,7 @@ const MAX_FRAME_PIXELS: u32 = 1024 * 1024;
 #[derive(Default)]
 pub(super) struct SmallPaths {
     tools: Option<(RenderContext, Resources)>,
-    sprites: HashMap<Key, Vec<Sprite>>,
+    sprites: FxHashMap<Key, Vec<Sprite>>,
     /// This frame's sprites and their atlas positions.
     placed: Vec<Placed>,
     /// The last frame's atlas and what is in it, if that is sprites alone.
@@ -47,11 +51,10 @@ impl PartialEq for Placed {
     }
 }
 
-/// The path's address, the matrix it is drawn with and the sprite's size.
-type Key = (usize, [u64; 6], [u32; 2]);
+/// The path's hash, the matrix it is drawn with and the sprite's size.
+type Key = (u64, [u64; 6], [u32; 2]);
 
 struct Sprite {
-    /// Holds the path, so its address stays its own.
     shape: Shape,
     used: bool,
     rgba: Arc<[u8]>,
@@ -71,9 +74,18 @@ impl Shape {
         }
     }
 
-    fn address(&self) -> usize {
+    /// Layout makes a path again when its element moves, so the same icon can
+    /// come from another allocation.
+    fn path_hash(&self) -> u64 {
         let (Self::Clip(path, _) | Self::Item(PathPaint { path, .. })) = self;
-        Arc::as_ptr(path).addr()
+        let mut hash = FxHasher::default();
+        for element in path.elements() {
+            std::mem::discriminant(element).hash(&mut hash);
+            if let Some(end) = element.end_point() {
+                [end.x, end.y].map(f64::to_bits).hash(&mut hash);
+            }
+        }
+        hash.finish()
     }
 
     fn draw(&self, context: &mut RenderContext) {
@@ -139,7 +151,11 @@ impl SmallPaths {
             return false;
         }
         let shape = Shape::new(source);
-        let key = (shape.address(), matrix.as_coeffs().map(f64::to_bits), size);
+        let key = (
+            shape.path_hash(),
+            matrix.as_coeffs().map(f64::to_bits),
+            size,
+        );
         let same_place = self.sprites.entry(key).or_default();
         let index = same_place
             .iter()
@@ -287,9 +303,10 @@ mod tests {
 
     #[test]
     fn a_sprite_is_reused_only_for_the_same_shape_and_matrix() {
-        let path = square(2.0);
         let mut paths = SmallPaths::default();
         let mut draw = |rule, matrix| {
+            // Layout makes an equal path again when its element moves.
+            let path = square(2.0);
             assert!(paths.draw(Source::Clip(&path, rule), matrix, [4, 4], [0, 0]));
             Arc::clone(&paths.placed.last().unwrap().rgba)
         };

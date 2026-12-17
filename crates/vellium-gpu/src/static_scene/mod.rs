@@ -1072,53 +1072,52 @@ impl Raster {
             ];
             bytes[..VIEWPORT_BYTES as usize].copy_from_slice(bytemuck::bytes_of(&uniform));
         }
-        let upload = |label, contents: &[u8], usage| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
-        };
-        let storage = |label, contents: &[u8]| {
-            if contents.len() > device.limits().max_storage_buffer_binding_size as usize {
-                return Err(format!("{label} exceeds the GPU storage binding limit"));
-            }
-            Ok(upload(label, contents, wgpu::BufferUsages::STORAGE))
-        };
-        let uniform = upload("vellium viewport", &viewport, wgpu::BufferUsages::UNIFORM);
         let transforms: Vec<_> = data
             .matrices
             .iter()
             .copied()
             .map(RasterTransform::new)
             .collect();
-        let matrices = storage("vellium transforms", bytemuck::cast_slice(&transforms))?;
-        let clips = storage("vellium clips", bytemuck::cast_slice(&data.clips))?;
-        let instances = storage("vellium instances", bytemuck::cast_slice(&data.instances))?;
+        // One buffer for all of them: each one costs wgpu a staging buffer too.
+        let limits = device.limits();
+        let alignment = limits
+            .min_storage_buffer_offset_alignment
+            .max(limits.min_uniform_buffer_offset_alignment) as usize;
+        let mut contents = Vec::new();
+        let mut place = |label, bytes: &[u8]| {
+            if bytes.len() as u64 > limits.max_storage_buffer_binding_size {
+                return Err(format!("{label} exceeds the GPU storage binding limit"));
+            }
+            contents.resize(contents.len().next_multiple_of(alignment), 0);
+            let offset = contents.len() as u64;
+            contents.extend_from_slice(bytes);
+            Ok((offset, wgpu::BufferSize::new(bytes.len() as u64)))
+        };
+        let (uniform, _) = place("vellium viewport", &viewport)?;
+        let matrices = place("vellium transforms", bytemuck::cast_slice(&transforms))?;
+        let clips = place("vellium clips", bytemuck::cast_slice(&data.clips))?;
+        let instances = place("vellium instances", bytemuck::cast_slice(&data.instances))?;
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("vellium draw data"),
+            contents: &contents,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
+        });
+        let bound = |binding, (offset, size)| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer: &buffer,
+                offset,
+                size,
+            }),
+        };
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("vellium static draw state"),
             layout: &self.layout,
             entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &uniform,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(VIEWPORT_BYTES),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: matrices.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: clips.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: instances.as_entire_binding(),
-                },
+                bound(0, (uniform, wgpu::BufferSize::new(VIEWPORT_BYTES))),
+                bound(1, matrices),
+                bound(2, clips),
+                bound(3, instances),
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::TextureView(&data.textures[1]),

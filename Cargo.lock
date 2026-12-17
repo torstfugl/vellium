@@ -6557,6 +6557,7 @@ dependencies = [
  "png",
  "pollster 0.4.0",
  "ring",
+ "rustc-hash 2.1.3",
  "vellium-canvas",
  "vellium-paint",
  "vellium-types",

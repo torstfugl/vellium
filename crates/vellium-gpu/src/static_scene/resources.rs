@@ -2,12 +2,13 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     sync::{Arc, mpsc},
 };
 
 use vellium_canvas::Bitmap as CanvasBitmap;
 use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+
+use rustc_hash::FxHashMap;
 
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use vellium_types::{
@@ -92,13 +93,13 @@ const BELT_CHUNK: u64 = 1024 * 1024;
 pub(super) struct Resources {
     watermark: ResourceSeq,
     floor: ResourceSeq,
-    entries: HashMap<(DocumentId, ResourceKey), Resource>,
-    fonts: HashMap<(DocumentId, FontInstanceId), vellium_canvas::Font>,
-    canvases: HashMap<(DocumentId, NodeId), Vec<CanvasVersion>>,
+    entries: FxHashMap<(DocumentId, ResourceKey), Resource>,
+    fonts: FxHashMap<(DocumentId, FontInstanceId), vellium_canvas::Font>,
+    canvases: FxHashMap<(DocumentId, NodeId), Vec<CanvasVersion>>,
     pub canvas_bytes: u64,
     canvas_budget: u64,
     pub lost_canvases: RefCell<std::collections::BTreeSet<vellium_types::DocumentNode>>,
-    canvas_states: HashMap<(DocumentId, NodeId), vellium_canvas::Context>,
+    canvas_states: FxHashMap<(DocumentId, NodeId), vellium_canvas::Context>,
     pages: Vec<Option<Page>>,
     belt: StagingBelt,
 }
@@ -136,13 +137,13 @@ impl Resources {
         Self {
             watermark: ResourceSeq(0),
             floor: ResourceSeq(0),
-            entries: HashMap::new(),
-            fonts: HashMap::new(),
-            canvases: HashMap::new(),
+            entries: FxHashMap::default(),
+            fonts: FxHashMap::default(),
+            canvases: FxHashMap::default(),
             canvas_bytes: 0,
             canvas_budget: super::tiles::TEXTURE_BUDGET,
             lost_canvases: Default::default(),
-            canvas_states: HashMap::new(),
+            canvas_states: FxHashMap::default(),
             pages: Vec::new(),
             belt: StagingBelt::new(device.clone(), BELT_CHUNK),
         }
@@ -898,9 +899,9 @@ fn page_side(width: u32, height: u32, max_side: u32) -> u32 {
 
 struct CanvasInputs<'a> {
     document: DocumentId,
-    entries: &'a HashMap<(DocumentId, ResourceKey), Resource>,
-    fonts: &'a HashMap<(DocumentId, FontInstanceId), vellium_canvas::Font>,
-    canvases: &'a HashMap<(DocumentId, NodeId), Vec<CanvasVersion>>,
+    entries: &'a FxHashMap<(DocumentId, ResourceKey), Resource>,
+    fonts: &'a FxHashMap<(DocumentId, FontInstanceId), vellium_canvas::Font>,
+    canvases: &'a FxHashMap<(DocumentId, NodeId), Vec<CanvasVersion>>,
     prefix: ResourceSeq,
     device: &'a wgpu::Device,
     queue: &'a wgpu::Queue,
