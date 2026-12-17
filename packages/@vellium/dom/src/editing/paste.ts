@@ -9,6 +9,7 @@ import { nodeIndex, StaticRange, type Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { atoms, blockOf, blockTags, computed, documentClip, isBlock } from "./copy.js";
 import { deleteSelection } from "./delete.js";
+import { recordEdit } from "./history.js";
 import { editingState } from "./host.js";
 import { splitText } from "./insert.js";
 import { adjacent, isElement, isLineBreak, isText, preservesSpaces, visibleSpaces } from "./text.js";
@@ -376,8 +377,9 @@ export function pasteIntoHost(target: Element, text: string | null, html: string
   // A listener may have moved the selection or ended editing.
   const live = documentClip(document);
   if (live === null || live.host === null) return;
-  if (insertAtSelection(live.host, live.range, normalized, html, plaintext)) {
-    dispatchTrustedEvent(live.host, new InputEvent("input", plaintext ? { ...init, data: normalized } : init), time);
+  const { host, range } = live;
+  if (recordEdit(host, "other", () => insertAtSelection(host, range, normalized, html, plaintext))) {
+    dispatchTrustedEvent(host, new InputEvent("input", plaintext ? { ...init, data: normalized } : init), time);
   }
 }
 

@@ -20,6 +20,7 @@ import { backspaceStart, clusterEnd, clusterStart } from "./editing/characters.j
 import { runTextCommand, textCommand } from "./editing/commands.js";
 import { composeInHost, finishHostComposition, hostComposing } from "./editing/composition.js";
 import { documentClip } from "./editing/copy.js";
+import { replayHistory } from "./editing/history.js";
 import { editingHostFor, editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
 import { selectAllContents, selectAllRange } from "./editing/select-all.js";
 import { selectedRange } from "./editing/typing.js";
@@ -3403,6 +3404,9 @@ export function menuEdit(document: Document, command: string, time: number, targ
   if (command === "cut" || command === "copy" || command === "paste") {
     documents.get(document)!.platform?.clipboard?.(target, command === "cut" ? "x" : command === "copy" ? "c" : "v", time);
     return false;
+  }
+  if ((command === "undo" || command === "redo") && target === focusedElement(document) && editingHostFor(target) === target) {
+    return replayHistory(target, command === "redo", time);
   }
   if (target !== focusedElement(document) || !target.isConnected || disabledControl(target) || !textControl(target)) return false;
   if (command === "selectAll" &&

@@ -7,6 +7,7 @@ import { newRange, StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection, publishComposition } from "../selection.js";
 import { deleteSelection } from "./delete.js";
+import { recordEdit } from "./history.js";
 import { insertText, typingRange } from "./insert.js";
 import { isText, settleSpaces } from "./text.js";
 import { isPlaintext, revealCaret, selectedRange, typeText } from "./typing.js";
@@ -94,7 +95,7 @@ function update(session: Session, text: string, caret: readonly [number, number]
   dispatchTrustedEvent(host, new InputEvent("beforeinput", {
     ...init, data: text, targetRanges: isPlaintext(host) ? [] : [new StaticRange(typingRange(selectedRange(host)!, host))],
   }), time);
-  if (!live() || !replace(session, text, caret)) return;
+  if (!live() || !recordEdit(host, "insert", () => replace(session, text, caret), held !== null)) return;
   session.text = text;
   dispatchTrustedEvent(host, new InputEvent("input", { ...init, data: text === "" ? null : text }), time);
   revealCaret(host);

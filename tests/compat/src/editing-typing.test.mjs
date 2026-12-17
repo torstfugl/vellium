@@ -89,6 +89,15 @@ const cases = [
   [host("<p>a<b>b</b>|c</p>"), compose("に"), commit("に")],
   [plaintext("a|b"), compose("に"), commit("に")],
   [host("a|b"), commit(family)],
+  // Undo and redo.
+  [host("a|b"), "x", "y", "ctrl+z", "ctrl+y", "ctrl+z", "ctrl+shift+z"],
+  [plaintext("a|b"), "x", "Enter", "y", "ctrl+z", "ctrl+z", "ctrl+y"],
+  [host("a|b"), "x", "y", "Backspace", "ctrl+z", "ctrl+z"],
+  [host("abc|"), "Backspace", "Backspace", "x", "ctrl+z"],
+  [host("a|b"), "x", "ArrowLeft", "y", "ctrl+z", "ctrl+z", "ctrl+y", "ctrl+y"],
+  [host("<p>a[b</p><p>c]d</p>"), "x", "ctrl+z", "ctrl+y"],
+  [host("a|b"), "x", "ctrl+z", "y", "ctrl+y"],
+  [host("a|b"), compose("に"), commit("日本"), "ctrl+z"],
 ];
 
 const setup = markup => `(() => {

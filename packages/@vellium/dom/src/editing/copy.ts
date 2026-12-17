@@ -8,6 +8,7 @@ import { StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { deleteSelection } from "./delete.js";
+import { recordEdit } from "./history.js";
 import { editingHostFor } from "./host.js";
 
 export type DocumentClip = {
@@ -143,6 +144,7 @@ export function cutSelection(clip: DocumentClip, time: number): void {
   // A listener may have moved the selection or ended editing.
   const live = documentClip(clip.target.ownerDocument);
   if (live === null || live.host === null || live.range.collapsed) return;
-  deleteSelection(live.range, live.host);
+  const { host, range } = live;
+  recordEdit(host, "other", () => { deleteSelection(range, host); return true; });
   dispatchTrustedEvent(live.host, new InputEvent("input", init), time);
 }

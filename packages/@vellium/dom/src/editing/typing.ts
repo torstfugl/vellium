@@ -12,9 +12,11 @@ import { documentSelection } from "../selection.js";
 import { blockOf, documentClip } from "./copy.js";
 import { deleteSelection, deletionRange } from "./delete.js";
 import type { DeletionUnit } from "./delete.js";
+import { recordEdit, replayHistory } from "./history.js";
+import type { EditKind } from "./history.js";
 import { editingState } from "./host.js";
 import { insertLineBreak, insertText, typingRange } from "./insert.js";
-import { editingKeybinding } from "./keybindings.js";
+import { editingKeybinding, historyKeybinding } from "./keybindings.js";
 import type { EditingCommand } from "./keybindings.js";
 import { revealMove } from "./movement.js";
 import { insertParagraph } from "./paragraph.js";
@@ -24,6 +26,7 @@ import { hasContent, isLineBreak, preservesSpaces } from "./text.js";
 type Edit = {
   inputType: string;
   data: string | null;
+  kind: EditKind;
   /** What the edit replaces, given the selection. */
   range(selection: Range): Range;
   /** Change the document. False when there was nothing to change. */
@@ -50,7 +53,7 @@ export function revealCaret(host: Element): void {
 }
 
 /** Run one edit between its events. Returns whether a listener canceled it. */
-function run(host: Element, { inputType, data, range, apply }: Edit, time: number, scripted = false): boolean {
+function run(host: Element, { inputType, data, kind, range, apply }: Edit, time: number, scripted = false): boolean {
   const selected = selectedRange(host);
   if (selected === null) return false;
   const init = { inputType, data, bubbles: true, composed: true };
@@ -60,7 +63,7 @@ function run(host: Element, { inputType, data, range, apply }: Edit, time: numbe
   }), time)) return true;
   // A listener may have moved the selection or ended editing.
   const live = selectedRange(host);
-  if (live === null || !apply(range(live))) return false;
+  if (live === null || !recordEdit(host, kind, () => apply(range(live)))) return false;
   dispatchTrustedEvent(host, new InputEvent("input", init), time);
   revealCaret(host);
   return false;
@@ -70,7 +73,7 @@ function run(host: Element, { inputType, data, range, apply }: Edit, time: numbe
 export function typeText(host: Element, text: string, time: number, scripted = false, allowed = () => true): boolean {
   const normalized = text.replace(/\r\n?/g, "\n");
   return run(host, {
-    inputType: "insertText", data: text, range: selection => typingRange(selection, host),
+    inputType: "insertText", data: text, kind: "insert", range: selection => typingRange(selection, host),
     apply(range) {
       if (!allowed() || normalized === "" && range.collapsed) return false;
       if (normalized === "") deleteSelection(range, host);
@@ -98,7 +101,7 @@ export function runCommand(host: Element, command: EditingCommand, time: number,
   if (deletion !== null) {
     const forward = deletion[2] === "Forward";
     return run(host, {
-      inputType: command, data: null,
+      inputType: command, data: null, kind: "delete",
       range: selection => selection.collapsed ?
         deletionRange(host, [selection.startContainer, selection.startOffset], units[deletion[1]], forward) : selection,
       apply(range) {
@@ -111,7 +114,7 @@ export function runCommand(host: Element, command: EditingCommand, time: number,
   const plaintext = isPlaintext(host);
   const lineBreak = plaintext || command === "insertLineBreak";
   return run(host, {
-    inputType: lineBreak ? "insertLineBreak" : command, data: null, range: selection => typingRange(selection, host),
+    inputType: lineBreak ? "insertLineBreak" : command, data: null, kind: "insert", range: selection => typingRange(selection, host),
     apply(range) {
       if (!range.collapsed) deleteSelection(range, host);
       if (lineBreak) insertLineBreak(host, plaintext || preservesSpaces(documentSelection(host.ownerDocument).anchorNode!));
@@ -127,6 +130,12 @@ export function runCommand(host: Element, command: EditingCommand, time: number,
  */
 export function editingKey(host: Element, os: HostOS, event: KeyboardEvent, text: string | null, time: number): boolean | null {
   if (event.type !== "keydown" || event.isComposing) return null;
+  const history = historyKeybinding(os, event);
+  if (history !== null) {
+    const canceled = replayHistory(host, history === "redo", time);
+    revealCaret(host);
+    return canceled;
+  }
   const command = editingKeybinding(os, event);
   if (command !== null) return runCommand(host, command, time);
   return text === null ? null : typeText(host, text, time);

@@ -10,6 +10,7 @@ import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { documentClip, selectionMarkup } from "./copy.js";
 import { deleteSelection } from "./delete.js";
+import { recordEdit } from "./history.js";
 import { editingHostFor } from "./host.js";
 import { insertAtSelection } from "./paste.js";
 import { isPlaintext } from "./typing.js";
@@ -56,11 +57,13 @@ export function dropIntoHost(target: Element, transfer: DataTransfer, x: number,
     dispatchTrustedEvent(on, new InputEvent(type, { ...init, bubbles: true, composed: true, cancelable: type === "beforeinput" }), time);
   const ranges = (range: Range, owner: Element) => isPlaintext(owner) ? [] : [new StaticRange(range)];
 
+  let taken = false;
   if (moved !== null && moved.host?.isConnected && moved.host.contains(moved.range.commonAncestorContainer)) {
     const { host: source, range } = moved;
     const init = { inputType: "deleteByDrag" };
     if (fire("beforeinput", source, { ...init, targetRanges: ranges(range, source) })) {
-      deleteSelection(range, source);
+      recordEdit(source, "other", () => { deleteSelection(range, source); return true; });
+      taken = source === host;
       fire("input", source, init);
     }
   }
@@ -73,7 +76,8 @@ export function dropIntoHost(target: Element, transfer: DataTransfer, x: number,
   selection.collapse(at.startContainer, at.startOffset);
   const init = { inputType: "insertFromDrop", ...(plaintext ? { data: text } : { dataTransfer: transfer }) };
   if (!fire("beforeinput", target.isConnected ? target : host, { ...init, targetRanges: ranges(at, host) }) || !usable()) return true;
-  if (!insertAtSelection(host, at, (text ?? "").replace(/\r\n?/g, "\n"), html, plaintext)) return true;
+  const insert = () => insertAtSelection(host, at, (text ?? "").replace(/\r\n?/g, "\n"), html, plaintext);
+  if (!recordEdit(host, "other", insert, taken)) return true;
   selection.setBaseAndExtent(at.startContainer, at.startOffset, selection.focusNode!, selection.focusOffset);
   fire("input", host, init);
   return true;

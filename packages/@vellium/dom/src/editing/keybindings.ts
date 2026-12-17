@@ -52,6 +52,16 @@ export function movementKeybinding(os: HostOS, target: "host" | "control" | "non
   return { alter: shiftKey ? "extend" : "move", direction, granularity };
 }
 
+/** Resolve the platform's undo and redo keys. */
+export function historyKeybinding(os: HostOS, event: Key): "undo" | "redo" | null {
+  const { key, ctrlKey, altKey, metaKey, shiftKey } = event;
+  const primary = os === "macos" ? metaKey && !ctrlKey : ctrlKey && !metaKey;
+  if (event.type !== "keydown" || event.defaultPrevented || event.isComposing || !primary || altKey) return null;
+  const letter = key.toLowerCase();
+  if (letter === "z") return shiftKey ? "redo" : "undo";
+  return letter === "y" && !shiftKey && os !== "macos" ? "redo" : null;
+}
+
 export type EditingCommand = "deleteContentBackward" | "deleteContentForward" | "deleteWordBackward" | "deleteWordForward" |
   "deleteSoftLineBackward" | "deleteSoftLineForward" | "insertParagraph" | "insertLineBreak";
 
