@@ -82,6 +82,8 @@ type NodeState = {
   owner: Document | null;
   parent: Node | null;
   children?: Node[];
+  /** The elements in `children`, when something has asked for them. */
+  childElements?: Element[];
   value: string | null;
   templateContent?: true;
   tracked?: TrackedNode;
@@ -221,6 +223,13 @@ let realmDocument: Document | undefined;
 function nodeState(node: Node): NodeState { return nodes.get(node)!; }
 
 export function childrenOf(node: Node): readonly Node[] { return nodeState(node).children ?? noChildren; }
+
+/** The element children, kept until the child list changes. A loop over
+ * `children[i]` reads them several times per step. */
+function childElements(node: Node): readonly Element[] {
+  const state = nodeState(node);
+  return state.childElements ??= (state.children ?? []).filter(child => implementsNode(child, Element));
+}
 
 export function ownerOf(node: Node): Document {
   return implementsNode(node, Document) ? node : nodeState(node).owner!;
@@ -602,7 +611,7 @@ abstract class ParentNode extends Node {
   get children(): HTMLCollection<Element> {
     let list = elementLists.get(this);
     if (list === undefined) {
-      list = new HTMLCollection(() => childrenOf(this).filter((child) => implementsNode(child, Element)));
+      list = new HTMLCollection(() => childElements(this));
       elementLists.set(this, list);
     }
     return list;
@@ -5499,6 +5508,7 @@ function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
 function linkFreshChild(parent: Node, parentState: NodeState, child: Node): number {
   const state = nodeState(child);
   (parentState.children ??= []).push(child);
+  parentState.childElements = undefined;
   state.parent = parent;
   if (state.tracked !== undefined) state.tracked.parent = parentState.id;
   return state.id;
@@ -5509,10 +5519,12 @@ function detach(parent: Node, child: Node): void {
   if (state.parent !== parent) {
     throw new Error("Cannot remove a node from a different parent");
   }
-  const siblings = nodeState(parent).children!;
+  const parentState = nodeState(parent);
+  const siblings = parentState.children!;
   const index = siblings.indexOf(child);
   rangesBeforeRemove(child, parent, index);
   siblings.splice(index, 1);
+  parentState.childElements = undefined;
   state.parent = null;
   if (state.tracked !== undefined) state.tracked.parent = 0;
 }
@@ -5545,6 +5557,7 @@ function insert(parent: Node, child: Node, before: Node | null): void {
   const index = before === null ? siblings.length : siblings.indexOf(before);
   if (before !== null) rangesAfterInsert(parent, index);
   siblings.splice(index, 0, child);
+  parentState.childElements = undefined;
   childState.parent = parent;
   // A standalone document gets its journal ID on its first insertion.
   if (childState.tracked !== undefined) childState.tracked.parent = nodeId(parent);

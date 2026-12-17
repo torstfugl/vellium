@@ -82,6 +82,35 @@ test("listener storage is isolated and blocking flags follow registration lifeti
   ]);
 });
 
+test("children follows every way to change a child list", () => {
+  const document = createDocument(new Journal());
+  const root = document.appendChild(document.createElement("div"));
+  const other = document.createElement("div");
+  let state = 1;
+  const random = below => (state = Math.imul(state, 48271) >>> 0) % below;
+  const create = () => random(3) === 0 ? document.createTextNode("text") : document.createElement("b");
+  for (let step = 0; step < 400; step++) {
+    const parent = random(4) === 0 ? other : root;
+    const child = parent.childNodes[random(parent.childNodes.length + 1)] ?? null;
+    switch (random(7)) {
+      case 0: child?.remove(); break;
+      case 1: parent.insertBefore(create(), child); break;
+      case 2: if (child) parent.replaceChild(create(), child); break;
+      case 3: if (child) root.append(child); break;
+      case 4: parent.prepend(create(), create()); break;
+      case 5: if (step % 20 === 0) parent.replaceChildren(create(), create(), create()); break;
+      default: parent.append(create());
+    }
+    for (const node of [root, other]) {
+      const expected = [...node.childNodes].filter(value => value instanceof Element);
+      assert.deepEqual([...node.children], expected);
+      assert.equal(node.childElementCount, expected.length);
+      assert.equal(node.children[expected.length - 1], expected.at(-1));
+      assert.equal(node.lastElementChild, expected.at(-1) ?? null);
+    }
+  }
+});
+
 test("mutations maintain live child collections, identity and journal order", () => {
   const journal = new Journal();
   const document = createDocument(journal);
