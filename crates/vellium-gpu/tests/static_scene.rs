@@ -2007,7 +2007,7 @@ fn retained_tiles_rasterize_only_damage_and_match_full_rendering() {
         rects: Box::new([]),
     };
     assert_tiles_equal(&mut gpu, &skipped);
-    assert_eq!(gpu.tile_stats().rasterized, 6);
+    assert_eq!(gpu.tile_stats().rasterized, 1);
 }
 
 #[test]
@@ -3235,4 +3235,122 @@ fn canvas_frame_batches_keep_state_and_stop_at_an_intervening_sample() {
         gpu.read_canvas(source, end, None).unwrap().rgba,
         [blue; 3].concat()
     );
+}
+
+/// Text and icons can draw outside their boxes. Change some of each all over
+/// the window, then scroll a part of it, and compare with a full render.
+#[test]
+fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
+    let Some(mut gpu) = gpu() else { return };
+    let (sender, receiver) = resource_channel();
+    let font = FontInstanceId(4);
+    let glyph = |x: f32, y: f32| GlyphKey::for_position(font, 11, point(x, y), 1.0);
+    let mut keys = std::collections::HashSet::new();
+    let mut prefix = ResourceSeq(0);
+    let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
+    let items: Vec<_> = (0..60_u32)
+        .map(|i| {
+            let (x, y) = ((i * 37 % 100) as f32 * 10.5, (i * 61 % 100) as f32 * 6.25);
+            let item = scene.add(ROOT, Rect::new(x, y, 46.5, 16.25), PaintValues::default());
+            match i % 3 {
+                0 => item.style = Arc::new(solid(color(0.2, 0.3, 0.8))),
+                1 => {
+                    item.kind = FragmentKind::Replaced;
+                    item.content = svg_rect(Rect::new(0.0, 0.0, 46.0, 16.0), color(0.0, 0.0, 1.0));
+                }
+                _ => {
+                    item.kind = FragmentKind::Text;
+                    item.content = FragmentContent::Text(Box::new([PositionedRun {
+                        font,
+                        baseline: y + 12.0,
+                        bidi_level: 0,
+                        source_ranges: Box::new([]),
+                        decoration_spans: Box::new([]),
+                        glyphs: Box::new([PositionedGlyph {
+                            glyph_id: 11,
+                            position: point(x, y + 12.0),
+                            cluster: 0,
+                        }]),
+                    }]));
+                    let key = glyph(x, y + 12.0);
+                    if keys.insert(key) {
+                        prefix = sender
+                            .send(ResourceUpdate::PutGlyph {
+                                key,
+                                bitmap: solid_bitmap([60, 40], [0, 80, 0, 255]),
+                                bearing: [-5, 30],
+                            })
+                            .unwrap();
+                    }
+                }
+            }
+            item.id
+        })
+        .collect();
+    gpu.drain_resources(&receiver).unwrap();
+    let mut previous = scene.commit(prefix);
+    assert_tiles_equal(&mut gpu, &previous);
+    for (step, id) in (2..).zip(items) {
+        let item = scene.tree.nodes.get_mut(&id).unwrap();
+        match &mut item.content {
+            FragmentContent::None => {
+                Arc::make_mut(&mut item.style).art.background_color = color(0.9, 0.1, 0.1);
+            }
+            FragmentContent::Text(runs) => runs[0].glyphs[0].position.x += 9.0,
+            content => *content = svg_rect(Rect::new(2.0, 2.0, 30.0, 9.0), color(1.0, 0.0, 0.0)),
+        }
+        let mut next = scene.commit(prefix);
+        next.id = FrameId(step);
+        next.frame.damage = frame_damage(&previous, next.viewport, &next.frame);
+        previous = next;
+        // The renderer never sees every third frame.
+        if step % 3 != 0 {
+            assert_tiles_equal(&mut gpu, &previous);
+            let drawn = gpu.tile_stats().rasterized;
+            assert!((1..6).contains(&drawn), "step {step}: {drawn} tiles");
+        }
+    }
+}
+
+/// A scroll moves pixels inside the scrollport only. What is beside it in the
+/// same tile has to stay, also after the window was drawn in one go.
+#[test]
+fn text_beside_a_scrollport_keeps_its_pixels_while_the_port_scrolls() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
+    let icon = scene.add(
+        ROOT,
+        Rect::new(20.0, 20.0, 46.0, 16.0),
+        PaintValues::default(),
+    );
+    icon.kind = FragmentKind::Replaced;
+    icon.content = svg_rect(Rect::new(0.0, 0.0, 46.0, 16.0), color(0.0, 0.0, 1.0));
+    let port_box = Rect::new(200.0, 0.0, 900.0, 650.0);
+    let port = scene.add(ROOT, port_box, solid(color(1.0, 1.0, 1.0)));
+    port.scroll = Some(Box::new(ScrollFrame {
+        owner: port.owner,
+        offset: Point::default(),
+        generation: 0,
+        moved: Default::default(),
+        scrollport: port_box,
+        content: Rect::new(200.0, 0.0, 900.0, 2000.0),
+        gutter: Default::default(),
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    }));
+    let port = port.id;
+    for i in 0..40 {
+        let line = Rect::new(230.0, i as f32 * 43.0, 600.0 - i as f32 * 9.0, 18.0);
+        scene.add(port, line, solid(color(0.8, 0.1, 0.3)));
+    }
+    let mut frame = scene.commit(ResourceSeq(0));
+    assert_tiles_equal(&mut gpu, &frame);
+    for step in 1..8 {
+        frame.frame.property_trees.scrolls[1].initial_offset.y = step as f32 * 17.0;
+        frame.frame.property_trees.scrolls[1].generation = step;
+        assert_tiles_equal(&mut gpu, &frame);
+        assert!(gpu.tile_stats().shifted > 0);
+    }
 }

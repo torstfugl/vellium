@@ -13,7 +13,6 @@ mod resources;
 mod small_paths;
 mod targets;
 mod tiles;
-mod visible;
 
 use std::{
     collections::HashSet,
@@ -452,7 +451,7 @@ impl StaticRenderer {
         let size = frame.viewport.device;
         let [width, height] = size;
         let scale = frame.viewport.scale as f32;
-        let data = self.prepare(frame)?;
+        let data = self.prepare(frame, whole_window(frame))?;
         drop(target.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::WHITE)));
         if !data.instances.is_empty() {
             let raster = self
@@ -526,7 +525,7 @@ impl StaticRenderer {
             );
         }
         if overdraw {
-            let data = self.prepare(frame)?;
+            let data = self.prepare(frame, whole_window(frame))?;
             if !data.instances.is_empty() {
                 let overdraw = self
                     .overdraw
@@ -549,7 +548,7 @@ impl StaticRenderer {
         for list in &lists {
             let overlay = self.targets.layer(&self.device, size);
             drop(overlay.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
-            let data = self.prepare(list)?;
+            let data = self.prepare(list, whole_window(list))?;
             if !data.instances.is_empty() {
                 let raster =
                     self.raster
@@ -646,7 +645,7 @@ impl StaticRenderer {
             drag_overlay: None,
             debug: None,
         };
-        let data = self.prepare(&drag_frame)?;
+        let data = self.prepare(&drag_frame, whole_window(&drag_frame))?;
         let target = Target::new(&self.device, size);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         drop(target.pass(&mut encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
@@ -751,9 +750,11 @@ impl StaticRenderer {
             .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
         let mut updates = cache.updates(frame);
         let changed = updates.iter().any(|update| *update != Update::Keep);
-        let shows_effects = changed && visible::shows_effects(frame);
+        let shows_effects = changed && vellium_paint::shows_effects(&frame.frame, viewport);
         if changed && (shows_effects || cache.shows_effects) {
-            updates.fill(Update::Rasterize);
+            for (update, tile) in updates.iter_mut().zip(&cache.tiles) {
+                *update = Update::Rasterize(tile.area);
+            }
             cache.shows_effects = shows_effects;
         }
         self.debug_tiles = if frame
@@ -767,7 +768,7 @@ impl StaticRenderer {
                 .zip(&updates)
                 .filter_map(|(tile, update)| match update {
                     Update::Keep => None,
-                    Update::Rasterize => Some((tile.area, debug::TileMark::Rasterized)),
+                    Update::Rasterize(_) => Some((tile.area, debug::TileMark::Rasterized)),
                     Update::Shift { .. } => Some((tile.area, debug::TileMark::Shifted)),
                 })
                 .collect()
@@ -778,19 +779,30 @@ impl StaticRenderer {
             .tiles
             .iter()
             .zip(&updates)
-            .filter_map(|(tile, update)| (*update == Update::Rasterize).then_some(tile.area))
+            .filter_map(|(tile, update)| {
+                matches!(update, Update::Rasterize(_)).then_some(tile.area)
+            })
             .collect();
         let mut stats = TileStats {
             rasterized: areas.len(),
             ..TileStats::default()
         };
-        if shows_effects {
+        // Without pixels to keep, one pass over the scene does it.
+        let whole =
+            |(tile, update): (&tiles::Tile, &Update)| *update == Update::Rasterize(tile.area);
+        if shows_effects || (changed && cache.tiles.iter().zip(&updates).all(whole)) {
             let mut encoder = self.device.create_command_encoder(&Default::default());
             self.draw_scene(frame, &cache.scene, &mut encoder)?;
             self.submit_frame(encoder)?;
         } else if changed {
-            let data = (!areas.is_empty())
-                .then(|| self.prepare(frame))
+            let data = updates
+                .iter()
+                .filter_map(|update| match update {
+                    Update::Rasterize(area) => Some(*area),
+                    _ => None,
+                })
+                .reduce(tiles::union)
+                .map(|area| self.prepare(frame, area))
                 .transpose()?;
             let raster = data
                 .as_ref()
@@ -807,12 +819,12 @@ impl StaticRenderer {
             for (tile, update) in cache.tiles.iter().zip(&updates) {
                 match *update {
                     Update::Keep => stats.reused += 1,
-                    Update::Rasterize => {
+                    Update::Rasterize(area) => {
                         let mut pass = tile
                             .target
                             .pass(&mut encoder, wgpu::LoadOp::Clear(wgpu::Color::WHITE));
                         if let (Some(raster), Some(data)) = (&raster, &data) {
-                            raster.draw(&mut pass, &data.batches, tile.area, view);
+                            raster.draw(&mut pass, &data.batches, (tile.area, area), view);
                         }
                         view += 1;
                     }
@@ -834,9 +846,14 @@ impl StaticRenderer {
                 }
             }
             for (tile, update) in cache.tiles.iter().zip(updates) {
-                if update != Update::Keep {
-                    tiles::copy(&mut encoder, &tile.target, [0, 0], &cache.scene, tile.area);
-                }
+                // The rest of a tile's own texture is out of date.
+                let area = match update {
+                    Update::Keep => continue,
+                    Update::Rasterize(area) => area,
+                    Update::Shift { destination, .. } => destination,
+                };
+                let within = [area[0] - tile.area[0], area[1] - tile.area[1]];
+                tiles::copy(&mut encoder, &tile.target, within, &cache.scene, area);
             }
             self.submit_frame(encoder)?;
         } else {
@@ -877,10 +894,13 @@ impl StaticRenderer {
         Ok(output.texture)
     }
 
-    fn prepare(&mut self, frame: &CommittedFrame) -> Result<Prepared, Error> {
+    /// Get everything ready that draws into an area of the window.
+    fn prepare(&mut self, frame: &CommittedFrame, area: PixelRect) -> Result<Prepared, Error> {
         self.validate_frame(frame)?;
         let matrices = world_transforms(&frame.frame.property_trees);
-        let visible = visible::visible_items(frame, &matrices);
+        let window = whole_window(frame);
+        let mut visible =
+            vellium_paint::visible_items(&frame.frame, &matrices, frame.viewport, window);
         let paths = Paths::prepare(
             &self.device,
             &self.queue,
@@ -890,6 +910,10 @@ impl StaticRenderer {
             frame.viewport,
             &matrices,
         )?;
+        // The path atlas is kept from frame to frame, so it holds all in view.
+        if area != window {
+            visible = vellium_paint::visible_items(&frame.frame, &matrices, frame.viewport, area);
+        }
         Prepared::new(
             &self.device,
             &self.queue,
@@ -924,6 +948,11 @@ impl StaticRenderer {
         }
         Ok(pixels)
     }
+}
+
+fn whole_window(frame: &CommittedFrame) -> PixelRect {
+    let [width, height] = frame.viewport.device;
+    [0, 0, width, height]
 }
 
 pub(super) fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -1159,8 +1188,16 @@ struct BoundRaster<'a> {
 }
 
 impl BoundRaster<'_> {
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, batches: &[Batch], area: PixelRect, view: u32) {
-        self.draw_with(self.pipeline, pass, batches, area, view);
+    /// Draw into a target that covers the first of the areas, and change only
+    /// pixels in the second.
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[Batch],
+        areas: (PixelRect, PixelRect),
+        view: u32,
+    ) {
+        self.draw_with(self.pipeline, pass, batches, areas, view);
     }
 
     fn draw_with(
@@ -1168,7 +1205,7 @@ impl BoundRaster<'_> {
         pipeline: &wgpu::RenderPipeline,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[Batch],
-        area: PixelRect,
+        (target, area): (PixelRect, PixelRect),
         view: u32,
     ) {
         pass.set_pipeline(pipeline);
@@ -1177,7 +1214,7 @@ impl BoundRaster<'_> {
             let Some([x, y, w, h]) = intersection(batch.scissor, area) else {
                 continue;
             };
-            pass.set_scissor_rect(x - area[0], y - area[1], w, h);
+            pass.set_scissor_rect(x - target[0], y - target[1], w, h);
             pass.set_bind_group(1, &self.textures[batch.texture], &[]);
             pass.draw(0..4, batch.indices.clone());
         }
@@ -1208,7 +1245,10 @@ impl Passes<'_> {
                 self.raster.draw(
                     &mut target.pass(self.encoder, wgpu::LoadOp::Load),
                     walk,
-                    [0, 0, self.size[0], self.size[1]],
+                    (
+                        [0, 0, self.size[0], self.size[1]],
+                        [0, 0, self.size[0], self.size[1]],
+                    ),
                     0,
                 );
                 batches = &batches[count..];
@@ -1250,7 +1290,7 @@ impl Passes<'_> {
                 texture: 0,
                 scissor,
             }],
-            [0, 0, w, h],
+            ([0, 0, w, h], [0, 0, w, h]),
             0,
         );
         mask

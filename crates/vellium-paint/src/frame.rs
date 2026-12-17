@@ -336,6 +336,15 @@ pub struct PathPaint {
     pub stroke: Option<(PathBrush, kurbo::Stroke)>,
 }
 
+impl PathPaint {
+    pub fn bounds(&self) -> kurbo::Rect {
+        let stroke = self.stroke.as_ref().map_or(0.0, |(_, stroke)| {
+            stroke.width * stroke.miter_limit.max(1.0) * 0.5
+        });
+        kurbo::Shape::bounding_box(&*self.path).inflate(stroke, stroke)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Primitive {
     RoundedRect {

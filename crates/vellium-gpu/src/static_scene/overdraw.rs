@@ -147,7 +147,8 @@ impl Overdraw {
                 })],
                 ..Default::default()
             });
-            raster.draw_with(&self.count, &mut pass, batches, [0, 0, size[0], size[1]], 0);
+            let all = [0, 0, size[0], size[1]];
+            raster.draw_with(&self.count, &mut pass, batches, (all, all), 0);
         }
         let heat = Target::new(device, size);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -3,7 +3,9 @@
 use std::sync::Arc;
 
 use guillotiere::{SimpleAtlasAllocator, size2};
-use vellium_paint::{ClipShape, FillRule, Frame, GradientGeometry, Matrix, PathBrush, Primitive};
+use vellium_paint::{
+    ClipShape, FillRule, Frame, GradientGeometry, Matrix, PathBrush, Primitive, reaches,
+};
 use vellium_types::{Rect, render::Viewport};
 use vello::{
     kurbo::{Affine, BezPath, Shape, Vec2},
@@ -13,7 +15,6 @@ use vello::{
 use super::{
     color::{dynamic, hue, srgb, tag},
     small_paths::{SmallPaths, is_small},
-    visible::reaches_viewport,
 };
 use crate::{Error, SCENE_FORMAT, extent};
 
@@ -41,13 +42,7 @@ impl Source<'_> {
     pub(super) fn bounds(self) -> vello::kurbo::Rect {
         match self {
             Self::Clip(path, _) => path.bounding_box(),
-            Self::Item(item) => {
-                let bounds = item.path.bounding_box();
-                let stroke = item.stroke.as_ref().map_or(0.0, |(_, stroke)| {
-                    stroke.width * stroke.miter_limit.max(1.0) * 0.5
-                });
-                bounds.inflate(stroke, stroke)
-            }
+            Self::Item(item) => item.bounds(),
         }
     }
 
@@ -172,6 +167,7 @@ impl Paths {
         matrices: &[Matrix],
     ) -> Result<Self, Error> {
         let scale = viewport.scale;
+        let window = [0, 0, viewport.device[0], viewport.device[1]];
         let mut paths = Self {
             view: placeholder.clone(),
             clips: vec![None; frame.property_trees.clips.len()],
@@ -210,7 +206,7 @@ impl Paths {
                     return None;
                 }
                 let world = matrices[space as usize];
-                if !reaches_viewport(to_css(bounds), world, viewport) {
+                if !reaches(to_css(bounds), world, viewport, window) {
                     return None;
                 }
                 let allowed = limit - 4;
@@ -351,7 +347,7 @@ impl Paths {
     }
 }
 
-pub(super) fn to_css(bounds: vello::kurbo::Rect) -> Rect {
+fn to_css(bounds: vello::kurbo::Rect) -> Rect {
     Rect::new(
         bounds.x0 as f32,
         bounds.y0 as f32,

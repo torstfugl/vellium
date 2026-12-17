@@ -3,7 +3,10 @@
 use rustc_hash::FxHashMap;
 use vellium_types::{Rect, render::Viewport};
 
-use crate::{CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, hit::world_transforms};
+use crate::{
+    CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, hit::world_transforms,
+    visible::shows_effects,
+};
 
 pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame) -> Damage {
     let old = &previous.frame;
@@ -23,7 +26,7 @@ pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame)
     // A changed item can affect other pixels through blur, blending or a
     // backdrop filter. Invalidate the whole frame until those effects have
     // layer bounds and dependency tracking.
-    if next.property_trees.effects.len() > 1 {
+    if shows_effects(old, viewport) || shows_effects(next, viewport) {
         return Damage::Full;
     }
     let mut before: FxHashMap<_, _> = old
@@ -36,16 +39,16 @@ pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame)
     let mut rects = Vec::new();
     let world = world_transforms(&next.property_trees);
     let mut add = |item: &DisplayItem| {
-        // Raster bearings and subpixel phases can carry ink outside the
-        // layout rect. SVG stroke bounds can also exceed the layout rect.
-        if matches!(item.primitive, Primitive::GlyphRun(_) | Primitive::Path(_)) {
-            return false;
-        }
         let matrix = world[item.properties.transform.0 as usize];
-        let Some(bounds) = project_bounds(item.bounds, matrix) else {
+        let Some(bounds) = item.ink().and_then(|ink| project_bounds(ink, matrix)) else {
             return false;
         };
-        let fringe = (1.0 / viewport.scale) as f32;
+        // A path's sprite can snap to the pixel beside it.
+        let fringe = if matches!(item.primitive, Primitive::Path(_)) {
+            2.0
+        } else {
+            1.0
+        } / viewport.scale as f32;
         let bounds = Rect::new(
             bounds.origin.x - fringe,
             bounds.origin.y - fringe,

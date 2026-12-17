@@ -14,6 +14,7 @@ mod properties;
 mod scrollbar;
 mod shared;
 mod stacking;
+mod visible;
 
 mod input;
 
@@ -38,3 +39,4 @@ pub use shared::{
     build_hit_test_for_document, build_window_frame, build_window_frame_with_overlays,
     resolve_length, resolve_position,
 };
+pub use visible::{reaches, shows_effects, visible_items};

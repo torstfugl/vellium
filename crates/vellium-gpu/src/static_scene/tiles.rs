@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use vellium_paint::{
     ClipId, ClipShape, CommittedFrame, Damage, Matrix, Primitive, ScrollId, TransformId,
-    project_bounds, world_transforms,
+    frame_damage, project_bounds, world_transforms,
 };
 use vellium_types::{Rect, Size, render::Viewport};
 
@@ -38,7 +38,8 @@ pub(super) struct Tile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Update {
     Keep,
-    Rasterize,
+    /// Draw this part of the tile again.
+    Rasterize(PixelRect),
     Shift {
         source: [u32; 2],
         destination: PixelRect,
@@ -70,33 +71,36 @@ impl TileCache {
         }
     }
 
+    fn all(&self) -> Vec<Update> {
+        let all = |tile: &Tile| Update::Rasterize(tile.area);
+        self.tiles.iter().map(all).collect()
+    }
+
+    fn damaged(&self, damage: &[PixelRect]) -> Vec<Update> {
+        let update = |tile: &Tile| {
+            damage
+                .iter()
+                .filter_map(|&rect| intersection(tile.area, rect))
+                .reduce(union)
+                .map_or(Update::Keep, Update::Rasterize)
+        };
+        self.tiles.iter().map(update).collect()
+    }
+
     pub fn updates(&self, frame: &CommittedFrame) -> Vec<Update> {
         let Some(old) = &self.previous else {
-            return vec![Update::Rasterize; self.tiles.len()];
+            return self.all();
         };
         let a = &old.frame;
         let b = &frame.frame;
         if a.resource_updates != b.resource_updates {
-            return vec![Update::Rasterize; self.tiles.len()];
+            return self.all();
         }
         if a.property_trees == b.property_trees && same_items(old, frame) {
             return vec![Update::Keep; self.tiles.len()];
         }
         if let Some(damage) = scrollbar_state_damage(old, frame) {
-            return self
-                .tiles
-                .iter()
-                .map(|tile| {
-                    if damage
-                        .iter()
-                        .any(|area| intersection(tile.area, *area).is_some())
-                    {
-                        Update::Rasterize
-                    } else {
-                        Update::Keep
-                    }
-                })
-                .collect();
+            return self.damaged(&damage);
         }
         if let Some(motion) = scroll_motion(old, frame) {
             return self
@@ -105,32 +109,23 @@ impl TileCache {
                 .map(|tile| motion.update(tile.area))
                 .collect();
         }
-        if let Damage::Rects { base, rects } = &b.damage
-            && *base == old.id
-            && a.property_trees == b.property_trees
-        {
-            let mut damage = Vec::with_capacity(rects.len());
-            for &rect in rects {
-                if let Some(pixels) = pixel_bounds(rect, frame.viewport, false) {
-                    damage.push(pixels);
-                }
+        let damage = match &b.damage {
+            Damage::Rects { base, .. }
+                if *base == old.id && a.property_trees == b.property_trees =>
+            {
+                b.damage.clone()
             }
-            return self
-                .tiles
-                .iter()
-                .map(|tile| {
-                    if damage
-                        .iter()
-                        .any(|rect| intersection(tile.area, *rect).is_some())
-                    {
-                        Update::Rasterize
-                    } else {
-                        Update::Keep
-                    }
-                })
-                .collect();
-        }
-        vec![Update::Rasterize; self.tiles.len()]
+            // Frames between these two were never drawn.
+            _ => frame_damage(old, frame.viewport, b),
+        };
+        let Damage::Rects { rects, .. } = damage else {
+            return self.all();
+        };
+        let damage: Vec<_> = rects
+            .iter()
+            .filter_map(|&rect| pixel_bounds(rect, frame.viewport, false))
+            .collect();
+        self.damaged(&damage)
     }
 }
 
@@ -140,6 +135,14 @@ pub(super) fn intersection(a: PixelRect, b: PixelRect) -> Option<PixelRect> {
     let right = (a[0] + a[2]).min(b[0] + b[2]);
     let bottom = (a[1] + a[3]).min(b[1] + b[3]);
     (right > x && bottom > y).then(|| [x, y, right - x, bottom - y])
+}
+
+pub(super) fn union(a: PixelRect, b: PixelRect) -> PixelRect {
+    let x = a[0].min(b[0]);
+    let y = a[1].min(b[1]);
+    let right = (a[0] + a[2]).max(b[0] + b[2]);
+    let bottom = (a[1] + a[3]).max(b[1] + b[3]);
+    [x, y, right - x, bottom - y]
 }
 
 fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Option<PixelRect> {
@@ -204,20 +207,20 @@ impl Motion {
                 .any(|bar| intersection(area, *bar).is_some())
         };
         if hits_chrome(tile) {
-            return Update::Rasterize;
+            return Update::Rasterize(tile);
         }
         let Some(part) = intersection(tile, self.port) else {
             return Update::Keep;
         };
         if intersection(tile, self.common) != Some(part) {
-            return Update::Rasterize;
+            return Update::Rasterize(tile);
         }
         let source = [
             (i64::from(part[0]) - self.delta[0]) as u32,
             (i64::from(part[1]) - self.delta[1]) as u32,
         ];
         if hits_chrome([source[0], source[1], part[2], part[3]]) {
-            return Update::Rasterize;
+            return Update::Rasterize(tile);
         }
         Update::Shift {
             source,
@@ -388,12 +391,8 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
             }
         } else {
             let transform = world[props.transform.0 as usize];
-            let bounds = project_bounds(item.bounds, transform)?;
-            // Glyph bearings and path strokes can paint outside their fragment.
-            if matches!(item.primitive, Primitive::GlyphRun(_) | Primitive::Path(_)) {
-                return None;
-            }
-            let fringe = (1.0 / scale) as f32;
+            let bounds = project_bounds(item.ink()?, transform)?;
+            let fringe = (2.0 / scale) as f32;
             let ink = Rect::new(
                 bounds.origin.x - fringe,
                 bounds.origin.y - fringe,
