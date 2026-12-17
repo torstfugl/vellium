@@ -32,6 +32,7 @@ use crate::{
         request_document_stop, run_packed,
     },
     failure,
+    idle_trim::IdleTrim,
     ime::{CursorArea, Edit, ImeState},
     input::InputRouter,
     menu::{Activation, KeyDecisions, MenuSelection, MenuState},
@@ -217,6 +218,7 @@ pub(crate) fn run_headless_with_inspector(
             key_decisions: None,
             native: menu_native,
             overlays,
+            idle_trim: IdleTrim::new(Instant::now()),
         };
         let result = session.serve(socket, submit);
         let result = if session.quitting { Ok(()) } else { result };
@@ -283,6 +285,7 @@ struct Session {
     key_decisions: Option<KeyDecisions<MenuSelection>>,
     native: Option<Arc<dyn NativeDispatcher>>,
     overlays: OverlayControl,
+    idle_trim: IdleTrim,
 }
 
 impl Session {
@@ -330,12 +333,22 @@ impl Session {
         }
         while !self.quitting {
             self.frame_reply = None;
+            if !self.wake.requested() {
+                self.idle_trim.run(Instant::now(), &mut self.gpu);
+            }
+            let trim_at = self.idle_trim.deadline(self.gpu.vello_used());
             let event = if let Some(activation) = self.pending_menus.pop_front() {
                 Ok(Event::Menu(activation))
             } else if let Some(call) = self.pending_calls.pop_front() {
                 Ok(Event::Call(call))
             } else if !self.paused && self.wake.requested() {
                 self.events.recv_timeout(DEFAULT_REFRESH)
+            } else if let Some(at) = trim_at {
+                let wait = at.saturating_duration_since(Instant::now());
+                match self.events.recv_timeout(wait) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                    event => event,
+                }
             } else {
                 self.events
                     .recv()
@@ -693,6 +706,7 @@ impl Session {
             .gpu
             .render_cached(frame)
             .map_err(|error| failure("GpuError", error))?;
+        self.idle_trim.frame(Instant::now(), true);
         pipeline::deliver_canvas_losses(&mut self.gpu, &self.tasks);
         if read_back {
             self.gpu

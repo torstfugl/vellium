@@ -10,6 +10,7 @@ use std::{
     collections::{HashMap, HashSet},
     fmt,
     sync::Arc,
+    time::Instant,
 };
 
 use skrifa::raw::{FileRef, TableProvider};
@@ -165,6 +166,7 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     vello: Option<vello::Renderer>,
+    vello_used: Instant,
     documents: HashMap<DocumentId, DocumentState>,
 }
 
@@ -233,6 +235,7 @@ impl Renderer {
             device: device.clone(),
             queue: queue.clone(),
             vello: None,
+            vello_used: Instant::now(),
             documents: HashMap::new(),
         }
     }
@@ -244,6 +247,7 @@ impl Renderer {
 
     /// The window's Vello renderer, built on first use.
     pub fn vello_mut(&mut self) -> Result<&mut vello::Renderer, Error> {
+        self.vello_used = Instant::now();
         if self.vello.is_none() {
             self.vello = Some(vello::Renderer::new(
                 &self.device,
@@ -253,9 +257,9 @@ impl Renderer {
         Ok(self.vello.as_mut().expect("Vello is initialized"))
     }
 
-    /// Whether a Vello renderer, and the buffers it pools, currently exists.
-    pub fn has_vello(&self) -> bool {
-        self.vello.is_some()
+    /// When the Vello renderer was last needed, or `None` while there is none.
+    pub fn vello_used(&self) -> Option<Instant> {
+        self.vello.as_ref().map(|_| self.vello_used)
     }
 
     /// Drop the Vello renderer and everything registered with it. The next
@@ -405,6 +409,7 @@ impl Renderer {
             queue,
             vello,
             documents,
+            ..
         } = self;
         let vello = vello.as_mut().expect("a submit builds Vello first");
         vello.render_to_texture(

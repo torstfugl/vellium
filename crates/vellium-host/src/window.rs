@@ -2235,11 +2235,13 @@ fn run_render(
     #[cfg(windows)]
     let mut scheduled_deadline = None;
     loop {
-        if idle_trim.due(Instant::now())
-            && let Some(gpu) = gpu.as_mut()
-        {
-            gpu.with_scene(|scene| scene.trim(vellium_gpu::Trim::All));
-        }
+        // A frame that is on its way would draw again what a trim drops.
+        let trim_at = gpu.as_mut().filter(|_| pending.is_none()).and_then(|gpu| {
+            gpu.with_scene(|scene| {
+                idle_trim.run(Instant::now(), scene);
+                idle_trim.deadline(scene.vello_used())
+            })
+        });
         if capture.is_some() {
             // A paused document produces no frame ticks; the overlay mask may
             // have changed since the last one.
@@ -2259,7 +2261,7 @@ fn run_render(
                 .filter(|_| presented && !debugger_paused)
                 .map(|tick| tick.commit_deadline),
             capture.as_ref().map(|capture| capture.deadline),
-            idle_trim.deadline(),
+            trim_at,
         ]
         .into_iter()
         .flatten()

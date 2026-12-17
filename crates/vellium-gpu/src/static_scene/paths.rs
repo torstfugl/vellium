@@ -328,7 +328,7 @@ impl Paths {
         });
         paths.view = atlas.create_view(&Default::default());
         if vello_draws {
-            if !renderer.has_vello() {
+            if renderer.vello_used().is_none() {
                 let _pipelines = crate::StartupSpan::new("vello-paths-pipelines");
                 renderer.vello_mut()?;
             }

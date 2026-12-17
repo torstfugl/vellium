@@ -1,50 +1,46 @@
 // SPDX-License-Identifier: MIT
 //! When a window's render thread gives GPU memory back.
 //!
-//! A window that has drawn nothing for a while keeps its tile cache and Vello's
-//! pooled buffers, which are the largest GPU allocations after the document's
-//! own bitmaps. The render thread measures its own idleness: the time since it
-//! last drew the scene. Frame ticks do not count, since an app can keep a rAF
-//! loop running that changes nothing on screen.
-//! A window the system reports hidden or occluded gives the tiles back at once
+//! A window keeps the pixels of its last frame and Vello's pooled buffers,
+//! which are the largest GPU allocations after the document's own bitmaps. The
+//! first are quick to draw again and go soon after the last drawn frame. Frame
+//! ticks do not count, since an app can keep a rAF loop running that changes
+//! nothing on screen. Vello takes about 80 ms to build again, so it goes once
+//! no path or canvas has needed it for a while, whatever else is drawn.
+//! A window the system reports hidden or occluded gives the pixels back at once
 //! and Vello after a short wait, since nothing can be seen to need them.
 
 use std::time::{Duration, Instant};
 
-use vellium_gpu::Trim;
+use vellium_gpu::{StaticRenderer, Trim};
 use vellium_types::host::WindowVisibility;
 
-/// Nothing drawn for this long before the renderer is trimmed. Dropping Vello
-/// costs a pipeline compile on the next vector draw, so the delay is long.
-pub(crate) const IDLE_TRIM_DELAY: Duration = Duration::from_secs(60);
+/// Nothing drawn for this long before the last frame's pixels go.
+const TILES_DELAY: Duration = Duration::from_secs(5);
 
-/// How long a hidden or occluded window waits before Vello is dropped. Short
-/// enough to matter, long enough that switching away and straight back costs
-/// nothing.
-pub(crate) const HIDDEN_TRIM_DELAY: Duration = Duration::from_secs(5);
+/// Vello unused for this long before it goes. Longer than a pause to read or
+/// think in a drawing app.
+const VELLO_DELAY: Duration = Duration::from_secs(20);
+
+/// The same in a window that is hidden or occluded. Short enough to matter,
+/// long enough that switching away and straight back costs nothing.
+const HIDDEN_VELLO_DELAY: Duration = Duration::from_secs(5);
 
 #[derive(Debug)]
 pub(crate) struct IdleTrim {
-    delay: Duration,
-    hidden_delay: Duration,
-    last_activity: Instant,
+    last_drawn: Instant,
     /// When the window stopped being visible, while it is not.
     hidden_since: Option<Instant>,
-    trimmed: bool,
+    /// Something was drawn since the tiles were last given back.
+    holds_tiles: bool,
 }
 
 impl IdleTrim {
     pub(crate) fn new(now: Instant) -> Self {
-        Self::with_delay(now, IDLE_TRIM_DELAY)
-    }
-
-    fn with_delay(now: Instant, delay: Duration) -> Self {
         Self {
-            delay,
-            hidden_delay: HIDDEN_TRIM_DELAY.min(delay),
-            last_activity: now,
+            last_drawn: now,
             hidden_since: None,
-            trimmed: false,
+            holds_tiles: true,
         }
     }
 
@@ -58,7 +54,6 @@ impl IdleTrim {
         match visibility {
             WindowVisibility::Visible => {
                 self.hidden_since = None;
-                self.activity(now);
                 None
             }
             WindowVisibility::Hidden | WindowVisibility::Occluded => {
@@ -66,6 +61,7 @@ impl IdleTrim {
                     return None;
                 }
                 self.hidden_since = Some(now);
+                self.holds_tiles = false;
                 Some(Trim::Tiles)
             }
         }
@@ -75,32 +71,46 @@ impl IdleTrim {
     /// again counts as activity.
     pub(crate) fn frame(&mut self, now: Instant, drew: bool) {
         if drew {
-            self.activity(now);
+            self.last_drawn = now;
+            self.holds_tiles = true;
         }
     }
 
-    fn activity(&mut self, now: Instant) {
-        self.last_activity = now;
-        self.trimmed = false;
+    /// When the thread must wake to trim, or `None` with nothing left to give
+    /// back. `vello_used` is [`StaticRenderer::vello_used`].
+    pub(crate) fn deadline(&self, vello_used: Option<Instant>) -> Option<Instant> {
+        [self.tiles_deadline(), self.vello_deadline(vello_used)]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
-    /// When the thread must wake to trim, or `None` once it has trimmed and
-    /// nothing has happened since.
-    pub(crate) fn deadline(&self) -> Option<Instant> {
-        let idle = self.last_activity + self.delay;
-        (!self.trimmed).then(|| {
-            self.hidden_since
-                .map_or(idle, |since| idle.min(since + self.hidden_delay))
+    fn tiles_deadline(&self) -> Option<Instant> {
+        self.holds_tiles.then(|| self.last_drawn + TILES_DELAY)
+    }
+
+    fn vello_deadline(&self, vello_used: Option<Instant>) -> Option<Instant> {
+        vello_used.map(|used| match self.hidden_since {
+            Some(since) => used.max(since) + HIDDEN_VELLO_DELAY,
+            None => used + VELLO_DELAY,
         })
     }
 
-    /// Whether to trim now. Reports true once per idle period.
-    pub(crate) fn due(&mut self, now: Instant) -> bool {
-        if self.deadline().is_some_and(|deadline| now >= deadline) {
-            self.trimmed = true;
-            true
+    /// What to give back now, one at a time.
+    fn due(&mut self, now: Instant, vello_used: Option<Instant>) -> Option<Trim> {
+        let passed = |deadline: Option<Instant>| deadline.is_some_and(|at| now >= at);
+        if passed(self.tiles_deadline()) {
+            self.holds_tiles = false;
+            Some(Trim::Tiles)
         } else {
-            false
+            passed(self.vello_deadline(vello_used)).then_some(Trim::Vello)
+        }
+    }
+
+    /// Gives back everything that is due.
+    pub(crate) fn run(&mut self, now: Instant, scene: &mut StaticRenderer) {
+        while let Some(level) = self.due(now, scene.vello_used()) {
+            scene.trim(level);
         }
     }
 }
@@ -114,21 +124,49 @@ mod tests {
     }
 
     #[test]
-    fn trims_once_after_the_delay_and_not_again_while_idle() {
+    fn tiles_go_once_after_the_last_drawn_frame() {
         let start = Instant::now();
-        let mut idle = IdleTrim::with_delay(start, Duration::from_secs(60));
-        assert_eq!(idle.deadline(), Some(at(start, 60)));
-        assert!(!idle.due(at(start, 59)));
-        assert!(idle.due(at(start, 60)));
-        assert_eq!(idle.deadline(), None);
-        assert!(!idle.due(at(start, 600)));
+        let mut idle = IdleTrim::new(start);
+        assert_eq!(idle.deadline(None), Some(at(start, 5)));
+        idle.frame(at(start, 4), true);
+        assert_eq!(idle.due(at(start, 5), None), None);
+        assert_eq!(idle.due(at(start, 9), None), Some(Trim::Tiles));
+        assert_eq!(idle.deadline(None), None);
+        assert_eq!(idle.due(at(start, 600), None), None);
+        idle.frame(at(start, 700), true);
+        assert_eq!(idle.deadline(None), Some(at(start, 705)));
+    }
+
+    #[test]
+    fn ticks_that_draw_nothing_do_not_postpone_the_trim() {
+        let start = Instant::now();
+        let mut idle = IdleTrim::new(start);
+        idle.frame(at(start, 4), false);
+        assert_eq!(idle.due(at(start, 5), None), Some(Trim::Tiles));
+        // Nor do they arm it again.
+        idle.frame(at(start, 6), false);
+        assert_eq!(idle.deadline(None), None);
+    }
+
+    #[test]
+    fn vello_goes_when_unused_even_while_other_things_are_drawn() {
+        let start = Instant::now();
+        let mut idle = IdleTrim::new(start);
+        let used = Some(at(start, 2));
+        for second in 1..22 {
+            idle.frame(at(start, second), true);
+            assert_eq!(idle.due(at(start, second), used), None);
+        }
+        assert_eq!(idle.due(at(start, 22), used), Some(Trim::Vello));
+        assert_eq!(idle.deadline(None), Some(at(start, 26)));
     }
 
     #[test]
     fn a_window_that_turns_hidden_gives_tiles_now_and_vello_soon() {
         let start = Instant::now();
-        let mut idle = IdleTrim::with_delay(start, Duration::from_secs(60));
-        idle.activity(at(start, 10));
+        let mut idle = IdleTrim::new(start);
+        let used = Some(at(start, 10));
+        idle.frame(at(start, 19), true);
         assert_eq!(
             idle.visibility(at(start, 20), WindowVisibility::Occluded),
             Some(Trim::Tiles)
@@ -138,55 +176,29 @@ mod tests {
             idle.visibility(at(start, 22), WindowVisibility::Hidden),
             None
         );
-        assert_eq!(idle.deadline(), Some(at(start, 25)));
-        assert!(!idle.due(at(start, 24)));
-        assert!(idle.due(at(start, 25)));
-        assert_eq!(idle.deadline(), None);
+        assert_eq!(idle.deadline(used), Some(at(start, 25)));
+        assert_eq!(idle.due(at(start, 24), used), None);
+        assert_eq!(idle.due(at(start, 25), used), Some(Trim::Vello));
+        // A canvas drawn in the background keeps it for as long as it draws.
+        assert_eq!(idle.deadline(Some(at(start, 40))), Some(at(start, 45)));
     }
 
     #[test]
-    fn showing_the_window_again_cancels_the_pending_trim_and_restarts_the_idle_clock() {
+    fn showing_the_window_again_cancels_the_early_trim() {
         let start = Instant::now();
-        let mut idle = IdleTrim::with_delay(start, Duration::from_secs(60));
+        let mut idle = IdleTrim::new(start);
+        let used = Some(at(start, 18));
         idle.visibility(at(start, 20), WindowVisibility::Hidden);
         assert_eq!(
             idle.visibility(at(start, 23), WindowVisibility::Visible),
             None
         );
-        assert_eq!(idle.deadline(), Some(at(start, 83)));
-        assert!(!idle.due(at(start, 30)));
+        assert_eq!(idle.deadline(used), Some(at(start, 38)));
         // The next hide starts its own wait.
         assert_eq!(
-            idle.visibility(at(start, 40), WindowVisibility::Occluded),
+            idle.visibility(at(start, 30), WindowVisibility::Occluded),
             Some(Trim::Tiles)
         );
-        assert_eq!(idle.deadline(), Some(at(start, 45)));
-    }
-
-    #[test]
-    fn a_drawn_frame_postpones_the_trim_and_rearms_it() {
-        let start = Instant::now();
-        let mut idle = IdleTrim::with_delay(start, Duration::from_secs(60));
-        idle.activity(at(start, 50));
-        assert!(!idle.due(at(start, 100)));
-        assert_eq!(idle.deadline(), Some(at(start, 110)));
-        assert!(idle.due(at(start, 110)));
-        idle.activity(at(start, 200));
-        assert_eq!(idle.deadline(), Some(at(start, 260)));
-        assert!(idle.due(at(start, 261)));
-    }
-
-    #[test]
-    fn ticks_that_draw_nothing_do_not_postpone_the_trim() {
-        let start = Instant::now();
-        let mut trim = IdleTrim::new(start);
-        for second in 1..60 {
-            trim.frame(at(start, second), false);
-            assert!(!trim.due(at(start, second)));
-        }
-        assert!(trim.due(at(start, 60)));
-        // Nor do they arm it again.
-        trim.frame(at(start, 61), false);
-        assert_eq!(trim.deadline(), None);
+        assert_eq!(idle.deadline(used), Some(at(start, 35)));
     }
 }

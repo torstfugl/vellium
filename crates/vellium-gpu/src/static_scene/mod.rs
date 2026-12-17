@@ -15,7 +15,12 @@ mod targets;
 mod tiles;
 mod visible;
 
-use std::{collections::HashSet, fmt, sync::mpsc, time::Duration};
+use std::{
+    collections::HashSet,
+    fmt,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
 
 use vellium_paint::{
     CommittedFrame, DRAG_IMAGE_ALPHA, DragOverlay, EffectId, EffectNode, world_transforms,
@@ -78,12 +83,12 @@ pub use tiles::TileStats;
 /// How much memory [`StaticRenderer::trim`] gives back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trim {
-    /// The retained tile cache and the drag image: each is a viewport of
-    /// targets, rebuilt by the next frame that draws.
+    /// The retained tile cache, the drag image, the effect layers and the
+    /// icons: a few viewports of pixels, rebuilt by the next frame that draws.
     Tiles,
-    /// The tiles, and also Vello with the buffers it pools, which the next
-    /// path or canvas draw builds again (a pipeline compile, so a hitch).
-    All,
+    /// Vello with the buffers it pools, which the next large path or canvas
+    /// draw builds again (a pipeline compile, so a hitch).
+    Vello,
 }
 
 /// A tightly packed top-down snapshot of the canvas's straight RGBA8 bitmap.
@@ -205,13 +210,15 @@ impl StaticRenderer {
     /// textures stay, and the next frame redraws what was dropped.
     pub fn trim(&mut self, level: Trim) {
         let before = crate::startup::enabled().then(|| self.allocated_bytes());
-        self.tiles = None;
-        self.tile_stats = TileStats::default();
-        self.drag_cache = None;
-        self.targets = Targets::default();
-        if level == Trim::All {
-            self.small_paths = Default::default();
-            self.release_vello();
+        match level {
+            Trim::Tiles => {
+                self.tiles = None;
+                self.tile_stats = TileStats::default();
+                self.drag_cache = None;
+                self.targets = Targets::default();
+                self.small_paths = Default::default();
+            }
+            Trim::Vello => self.release_vello(),
         }
         // wgpu keeps a dropped resource until it sees the submissions that
         // used it finish, on a later submit or poll, and an idle window makes
@@ -244,7 +251,12 @@ impl StaticRenderer {
     /// Whether the window's Vello renderer, with the working buffers it pools,
     /// currently exists.
     pub fn has_vello(&self) -> bool {
-        self.canvas.has_vello()
+        self.vello_used().is_some()
+    }
+
+    /// When Vello was last needed, or `None` while there is none.
+    pub fn vello_used(&self) -> Option<Instant> {
+        self.canvas.vello_used()
     }
 
     /// Drop the window's Vello renderer and its buffers. The next vector path

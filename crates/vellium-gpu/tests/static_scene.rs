@@ -1797,12 +1797,12 @@ fn trimming_gives_memory_back_and_the_next_frame_draws_the_same() {
     assert_eq!(after_tiles.at(4, 4), RED);
     assert_eq!(after_tiles.at(12, 12), before.at(12, 12));
 
-    // Everything goes. The canvas bitmap is a plain texture, so it survives,
-    // and a later draw builds Vello again.
-    gpu.trim(Trim::All);
+    // Vello goes. The canvas bitmap is a plain texture, so it survives, and a
+    // later draw builds Vello again.
+    gpu.trim(Trim::Vello);
     assert!(!gpu.has_vello());
-    let after_all = scene.render(&mut gpu, drawn).unwrap();
-    assert_eq!(after_all.at(4, 4), RED);
+    let after_vello = scene.render(&mut gpu, drawn).unwrap();
+    assert_eq!(after_vello.at(4, 4), RED);
     let [paint, select] = canvas_paint(BLUE);
     let redrawn = resources
         .send(ResourceUpdate::SubmitCanvas {
@@ -1820,7 +1820,7 @@ fn trimming_gives_memory_back_and_the_next_frame_draws_the_same() {
         Some(report.total_allocated_bytes)
     };
     let held = allocated(&gpu);
-    gpu.trim(Trim::All);
+    gpu.trim(Trim::Vello);
     if let (Some(held), Some(left)) = (held, allocated(&gpu)) {
         // Vello pools well over 64 MiB of fixed-size buffers.
         assert!(held - left > 64 << 20, "{held} -> {left}");
