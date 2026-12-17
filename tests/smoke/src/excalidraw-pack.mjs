@@ -183,18 +183,18 @@ export function runExcalidrawPackSmoke({
   assertSubmoduleClean("after build");
 
   // 2. Pack build/ into a standalone .velpak.
-  const outOxpak = path.join(outDir, "excalidraw.velpak");
-  if (fs.existsSync(outOxpak)) fs.rmSync(outOxpak);
+  const outVelpak = path.join(outDir, "excalidraw.velpak");
+  if (fs.existsSync(outVelpak)) fs.rmSync(outVelpak);
   const packStart = performance.now();
-  execFileSync(velliumBin, ["pack", buildDir, "--out", outOxpak, "--name", "excalidraw"], {
+  execFileSync(velliumBin, ["pack", buildDir, "--out", outVelpak, "--name", "excalidraw"], {
     encoding: "utf8",
     timeout: 60_000,
   });
   const packMs = performance.now() - packStart;
-  const packBytes = fs.statSync(outOxpak).size;
+  const packBytes = fs.statSync(outVelpak).size;
 
   // 3. Verify every non-.map file, MIME type, and document.bin script/style order via `vellium inspect`.
-  const inspectRaw = execFileSync(velliumBin, ["inspect", "--dump-pack", outOxpak, "--json"], {
+  const inspectRaw = execFileSync(velliumBin, ["inspect", "--dump-pack", outVelpak, "--json"], {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
     timeout: 60_000,
@@ -269,7 +269,7 @@ export function runExcalidrawPackSmoke({
   const report = {
     skipped: false,
     app: "vendor/excalidraw/excalidraw-app",
-    packPath: outOxpak,
+    packPath: outVelpak,
     packBytes,
     packMiB: Math.round((packBytes / (1024 * 1024)) * 100) / 100,
     entryCount: inspection.pack.entry_count,
@@ -296,7 +296,7 @@ export function runExcalidrawPackSmoke({
         res = spawnSync(
           runtimeBin,
           [
-            outOxpak,
+            outVelpak,
             "--screenshot",
             "--out",
             outPng,

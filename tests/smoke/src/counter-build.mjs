@@ -134,11 +134,11 @@ export function runCounterBuildSmoke({
   fs.mkdirSync(outDir, { recursive: true });
 
   const outBinary = path.join(outDir, "counter-native");
-  const outOxpak = path.join(outDir, "counter.velpak");
+  const outVelpak = path.join(outDir, "counter.velpak");
   const outShot = path.join(outDir, "counter-vellium-screenshot.png");
   const outSelfShot = path.join(outDir, "counter-self-screenshot.png");
 
-  for (const p of [outBinary, `${outBinary}.exe`, `${outBinary}.app`, outOxpak, outShot, outSelfShot]) {
+  for (const p of [outBinary, `${outBinary}.exe`, `${outBinary}.app`, outVelpak, outShot, outSelfShot]) {
     if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
   }
 
@@ -153,7 +153,7 @@ export function runCounterBuildSmoke({
     "--out",
     outBinary,
     "--velpak-out",
-    outOxpak,
+    outVelpak,
   ]);
   const buildMs = performance.now() - buildStart;
 
@@ -177,7 +177,7 @@ export function runCounterBuildSmoke({
   }
 
   // The standalone pack carries the vellium.config window block (title and size).
-  const manifest = velpakManifest(readOxPak(outOxpak));
+  const manifest = velpakManifest(readOxPak(outVelpak));
   assert.equal(manifest.window?.title, "app-counter");
   assert.equal(manifest.window?.width, 1280);
   assert.equal(manifest.window?.height, 800);

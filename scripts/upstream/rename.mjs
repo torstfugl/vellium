@@ -9,7 +9,7 @@ import { renameFixture } from "./fixtures.mjs";
 // Attribution, history and vendored sources keep the upstream name.
 const KEEP = [/^LICENSE$/, /^NOTICE$/, /^CHANGELOG\.md$/, /^THIRD_PARTY_NOTICES\.txt$/, /^vendor\//, /^scripts\/upstream\//];
 const UPSTREAM_LINK = /project-oxreact(?:\/oxreact|\.github\.io\/oxreact)?/g;
-const NAMES = [["oxreact", "vellium"], ["Oxreact", "Vellium"], ["OXREACT", "VELLIUM"], ["oxpak", "velpak"]];
+const NAMES = [["oxreact", "vellium"], ["Oxreact", "Vellium"], ["OXREACT", "VELLIUM"], ["oxpak", "velpak"], ["Oxpak", "Velpak"], ["OXPAK", "VELPAK"]];
 
 const rename = (text) => NAMES.reduce((out, [from, to]) => out.replaceAll(from, to), text);
 

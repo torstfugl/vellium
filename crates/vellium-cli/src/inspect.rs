@@ -33,7 +33,7 @@ pub struct PackInspection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ContainerKind {
-    StandaloneOxpak,
+    StandaloneVelpak,
     AppendedBinary,
     StandaloneDocumentBin,
 }
@@ -140,7 +140,7 @@ pub fn inspect_bytes(bytes: &[u8]) -> Result<PackInspection, CliError> {
             None => None,
         };
         return Ok(PackInspection {
-            container: ContainerKind::StandaloneOxpak,
+            container: ContainerKind::StandaloneVelpak,
             file_bytes: bytes.len(),
             trailer: None,
             pack: Some(pack),
@@ -528,7 +528,7 @@ fn summarize_document(doc: &ValidatedDocument) -> DocumentSummary {
 pub fn format_inspection(info: &PackInspection) -> String {
     let mut out = String::new();
     let kind_label = match info.container {
-        ContainerKind::StandaloneOxpak => "standalone .velpak",
+        ContainerKind::StandaloneVelpak => "standalone .velpak",
         ContainerKind::AppendedBinary => "appended runtime binary",
         ContainerKind::StandaloneDocumentBin => "standalone document.bin",
     };

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Renames the paths inside binary pack fixtures. Both names have seven letters, so no offset moves.
+import { createHash } from "node:crypto";
 import { crc32 } from "node:zlib";
 
 const HEADER_SIZE = 32;
@@ -30,6 +31,22 @@ function rehashPaths(pack) {
   }
 }
 
+/** Version 2 keeps two CRCs and a digest of every entry between its index and its strings. */
+function rewriteChecksums(pack) {
+  if (pack[5] !== 2) return;
+  const count = pack.readUInt32LE(8);
+  const metadataEnd = pack.readUInt32LE(24);
+  const table = HEADER_SIZE + count * ENTRY_SIZE;
+  for (let index = 0; index < count; index++) {
+    const entry = HEADER_SIZE + index * ENTRY_SIZE;
+    const start = metadataEnd + pack.readUInt32LE(entry + 16);
+    const payload = pack.subarray(start, start + pack.readUInt32LE(entry + 20));
+    createHash("sha256").update(payload).digest().copy(pack, table + 8 + index * 32);
+  }
+  pack.writeUInt32LE(crc32(pack.subarray(metadataEnd)), table + 4);
+  pack.writeUInt32LE(crc32(pack.subarray(table + 4, metadataEnd), crc32(pack.subarray(0, table))), table);
+}
+
 /** Returns the renamed bytes, or null when the file holds no pack with the old name. */
 export function renameFixture(path, source) {
   const appended = path.endsWith(".appended.bin");
@@ -39,12 +56,14 @@ export function renameFixture(path, source) {
   if (bytes.equals(source)) return null;
   if (!appended) {
     rehashPaths(bytes);
+    rewriteChecksums(bytes);
     return bytes;
   }
   const trailer = bytes.subarray(-TRAILER_SIZE);
   const start = Number(trailer.readBigUInt64LE(16));
   const pack = bytes.subarray(start, start + trailer.readUInt32LE(24));
   rehashPaths(pack);
+  rewriteChecksums(pack);
   trailer.writeUInt32LE(crc32(pack), 28);
   return bytes;
 }

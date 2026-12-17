@@ -4,7 +4,7 @@
   "trailer": {
     "pack_offset": 4096,
     "pack_len": 5861,
-    "pack_crc32": 1168337436,
+    "pack_crc32": 2680883637,
     "crc_valid": true
   },
   "pack": {
@@ -13,11 +13,11 @@
     "strings_len": 139,
     "data_offset": 448,
     "total_bytes": 5861,
-    "crc32": 1168337436,
+    "crc32": 2680883637,
     "entries": [
       {
         "path": "/__vellium/document.bin",
-        "path_hash": 8775614409086811609,
+        "path_hash": 12363690363127685545,
         "mime": "application/octet-stream",
         "mime_id": 0,
         "data_off": 0,
@@ -25,7 +25,7 @@
       },
       {
         "path": "/__vellium/manifest.json",
-        "path_hash": 13269911609281817650,
+        "path_hash": 10645406462231153410,
         "mime": "application/json",
         "mime_id": 4,
         "data_off": 4256,
