@@ -3146,6 +3146,43 @@ fn reveal_committed_host_caret_walks_scrollports_once() {
 }
 
 #[test]
+fn line_breaks_have_a_zero_width_box_on_the_line_they_end() {
+    let mut f = Fixture::new(TEXT_CSS);
+    let full = f.element(BODY, "p", &[]);
+    f.text(full, "ab");
+    let after = f.element(full, "br", &[]);
+    f.text(full, "c");
+    let empty = f.element(BODY, "p", &[]);
+    let only = f.element(empty, "br", &[]);
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let frame = input();
+    let mut rects = |node| match engine.query(&frame, Query::ClientRects(id(node))).unwrap() {
+        QueryValue::Rects(rects) => rects,
+        other => panic!("expected rects, got {other:?}"),
+    };
+    let [ended] = rects(after)[..] else {
+        panic!("one box")
+    };
+    let [held] = rects(only)[..] else {
+        panic!("one box")
+    };
+    let [block] = rects(empty)[..] else {
+        panic!("one box")
+    };
+    let [text] = text_rects(&mut engine, &frame, full + 1, [0, 2])[..] else {
+        panic!("one line")
+    };
+    assert_rects(
+        &[ended],
+        &[Rect::new(text.max_x(), text.origin.y, 0.0, text.size.height)],
+    );
+    assert_eq!((held.origin.x, held.size.width), (block.origin.x, 0.0));
+    assert!(held.origin.y >= block.origin.y && held.max_y() <= block.max_y());
+    assert!(held.size.height > 0.0);
+}
+
+#[test]
 fn composed_text_in_an_editing_host_is_underlined_until_it_is_committed() {
     use vellium_types::{fragment::FragmentContent, journal::DocumentSelection};
     let mut f = Fixture::new(TEXT_CSS);

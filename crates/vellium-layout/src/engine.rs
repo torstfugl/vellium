@@ -1232,6 +1232,7 @@ impl DocumentEngine for StaticDocument<'_> {
         }
         Ok(match query {
             Query::BoundingRect(_) | Query::ClientRects(_) => {
+                self.layout.flows.prepare();
                 let svg = (self.geometry().boxes(node).next().is_none()
                     && crate::svg::element_name(&self.document, node).is_some())
                 .then(|| self.svg_bounds(node))
@@ -1246,6 +1247,13 @@ impl DocumentEngine for StaticDocument<'_> {
                         .collect()
                 } else if let Some(&(table, rect)) = self.layout.table_parts.get(&node) {
                     vec![geometry.client_rect(&self.snapshot.nodes[&table], rect)]
+                } else if self.document.html_element(node) == Some("br") {
+                    self.layout
+                        .flows
+                        .break_rect(node)
+                        .map(|(fragment, rect)| self.content_client_rect(fragment, rect))
+                        .into_iter()
+                        .collect()
                 } else {
                     geometry
                         .boxes(node)

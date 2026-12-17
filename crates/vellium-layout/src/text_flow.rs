@@ -150,6 +150,14 @@ impl Flows {
         rects
     }
 
+    /// The zero-width box of a line break, at the end of the text before it.
+    pub fn break_rect(&self, node: NodeId) -> Option<(FragmentId, Rect)> {
+        let (_, flow, sources) = self.runs(node).first()?;
+        let flow = &self.flows[*flow as usize];
+        let source = &flow.sources[sources.start as usize];
+        Some((flow.fragment, flow.caret(source.byte as usize, false)?))
+    }
+
     /// The caret position for a client point that hit testing resolved to
     /// `hit`, following Chromium's `PositionForPoint` on `platform`.
     pub fn caret_at(
