@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod crashes;
+mod external;
 mod notifications;
 mod shortcuts;
 mod tray;
@@ -43,6 +44,7 @@ enum Message {
     Activation(Arc<Activation>),
     Reply { id: u32, result: NativeResult },
     Event { name: String, payload: String },
+    External(String),
 }
 
 type Waker = Box<dyn Fn() + Send + Sync>;
@@ -98,6 +100,7 @@ impl NativeEvents for Inbox {
 }
 
 struct Native {
+    embedder: Option<Arc<dyn vellium_types::host::Embedder>>,
     shortcuts: Option<Arc<dyn vellium_types::native::ShortcutClient>>,
     tray: Option<Arc<dyn vellium_types::native::TrayClient>>,
     notifications: Option<Arc<notifications::Page>>,
@@ -122,6 +125,10 @@ pub(crate) fn install(
         return Some(());
     }
     let inbox = Arc::new(Inbox::default());
+    let embedder = window.as_ref().and_then(|w| w.embedder());
+    if let Some(embedder) = &embedder {
+        external::install(scope, host, embedder.as_ref(), inbox.clone())?;
+    }
     let shortcuts = window.as_ref().and_then(|w| w.shortcut_client());
     if let Some(client) = &shortcuts {
         shortcuts::install(scope, host, client.as_ref(), inbox.clone())?;
@@ -171,6 +178,7 @@ pub(crate) fn install(
         set(scope, host, "nativeInvoke", invoke.into())?;
     }
     scope.set_context_slot(Native {
+        embedder,
         shortcuts,
         tray,
         notifications,
@@ -327,6 +335,7 @@ pub(crate) fn close(scope: &mut PinScope<'_, '_>) {
         native.shortcuts = None;
         native.tray = None;
         native.notifications = None;
+        native.embedder = None;
         native.inbox.closed.store(true, Ordering::Release);
     }
 }
@@ -382,6 +391,10 @@ pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>>
             v8::String::new(scope, "event")?.into(),
             v8::String::new(scope, &name)?.into(),
             v8::String::new(scope, &payload)?.into(),
+        ],
+        Message::External(text) => vec![
+            v8::String::new(scope, "external")?.into(),
+            v8::String::new(scope, &text)?.into(),
         ],
     };
     Some(v8::Array::new_with_elements(scope, &values).into())

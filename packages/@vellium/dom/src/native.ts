@@ -5,6 +5,7 @@
 // under `Symbol.for("vellium.native")`, where `@vellium/native` and
 // `@vellium/tauri` find it. It exists only in the native runtime.
 
+import { installExternal } from "./external.js";
 import { installGlobalShortcut } from "./global-shortcut.js";
 import { installTray } from "./tray.js";
 import { installNotifications } from "./notification.js";
@@ -14,6 +15,7 @@ import { DOMException } from "./events.js";
 import { getRegisteredUpdater } from "./updater.js";
 
 type NativeHost = {
+  externalSend?: (message: string) => void;
   crashReportRequest?: (id: number, json: string) => void;
   shortcutAvailable?: () => boolean;
   shortcutRequest?: (id: number, json: string) => void;
@@ -118,6 +120,7 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
     });
   };
 
+  const external = host.externalSend && installExternal(global, host.externalSend, report);
   const notifications = host.notificationPermission && host.requestNotificationPermission && host.pageNotification
     ? installNotifications(global, host.notificationPermission,
       () => call(null, host.requestNotificationPermission!) as Promise<"granted" | "denied" | "default">,
@@ -211,7 +214,9 @@ export function installNative(global: Record<PropertyKey, unknown>, host: Native
 
   return (message: unknown[]) => {
     const [kind, first, second, third] = message;
-    if (kind === "shortcutAvailability") {
+    if (kind === "external") {
+      external?.(first as string);
+    } else if (kind === "shortcutAvailability") {
       shortcuts?.refresh();
     } else if (kind === "shortcut") {
       shortcuts?.deliver(first as string);

@@ -133,7 +133,23 @@ pub type AccessibilityReceiver = Box<dyn Fn(crate::a11y::A11yRequest) + Send>;
 /// FIFO publications from the document thread to its native window.
 pub type AccessibilityPublisher = Box<dyn Fn(crate::a11y::A11yUpdate) + Send>;
 
+pub type MessageReceiver = Box<dyn Fn(String) + Send + Sync>;
+
+/// String messages between a page and the app that embeds the runtime. The
+/// page sees them as `window.external`.
+pub trait Embedder: Send + Sync {
+    /// The page sent a message.
+    fn message(&self, message: String);
+    /// The page's document started. Messages for it go to `receiver`.
+    fn connect(&self, receiver: MessageReceiver);
+}
+
 pub trait WindowContext: Send + Sync {
+    /// The app behind this window, when the runtime is embedded in one.
+    fn embedder(&self) -> Option<Arc<dyn Embedder>> {
+        None
+    }
+
     /// Called once the document can accept host tasks, after its initial viewport.
     fn connect_accessibility(
         &self,
