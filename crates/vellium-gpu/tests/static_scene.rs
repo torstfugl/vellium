@@ -35,6 +35,11 @@ fn color(r: f32, g: f32, b: f32) -> PaintColor {
     PaintColor::srgb(r, g, b, 1.0)
 }
 
+/// Half covered black text on white and white text on black. Chromium's text
+/// gamma and contrast differ on Windows.
+const HALF_BLACK: u8 = if cfg!(windows) { 135 } else { 130 };
+const HALF_WHITE: u8 = if cfg!(windows) { 186 } else { 143 };
+
 fn solid(background_color: PaintColor) -> PaintValues {
     PaintValues {
         art: ArtValues {
@@ -409,7 +414,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
     assert_eq!(rgba.at(3, 16), BLUE);
     assert_eq!(rgba.at(16, 16), WHITE);
     assert_eq!(rgba.at(25, 14), [0, 0, 0, 255]);
-    rgba.near(26, 14, [130, 130, 130, 255], 1);
+    rgba.near(26, 14, [HALF_BLACK, HALF_BLACK, HALF_BLACK, 255], 1);
     rgba.near(32, 14, [127, 255, 127, 255], 1);
     assert!(scene.render(&mut gpu, freed).is_err());
     gpu.retire_resources(freed).unwrap();
@@ -641,10 +646,10 @@ fn glyph_coverage_correction_depends_on_text_color() {
     let rgba = scene.render(&mut gpu, prefix).unwrap();
     let black = [0, 0, 0, 255];
     assert_eq!(rgba.at(1, 1), WHITE);
-    rgba.near(2, 1, [130, 130, 130, 255], 1);
+    rgba.near(2, 1, [HALF_BLACK, HALF_BLACK, HALF_BLACK, 255], 1);
     assert_eq!(rgba.at(3, 1), black);
     assert_eq!(rgba.at(7, 1), black);
-    rgba.near(8, 1, [143, 143, 143, 255], 1);
+    rgba.near(8, 1, [HALF_WHITE, HALF_WHITE, HALF_WHITE, 255], 1);
     assert_eq!(rgba.at(9, 1), WHITE);
 }
 

@@ -5,7 +5,7 @@ fn text_coverage(coverage: f32, srgb: vec3f) -> f32 {
         return coverage;
     }
 
-    // Match Skia's Linux grayscale preblend using the text color alone, so
+    // Match Skia's grayscale preblend using the text color alone, so
     // the same unmodified glyph atlas can serve different colors and layers.
     // Skia bins each 8-bit channel and the resulting luma into eight levels.
     let bins = vec3u(round(srgb * 255.0)) >> vec3u(5u);
@@ -17,12 +17,10 @@ fn text_coverage(coverage: f32, srgb: vec3f) -> f32 {
     let safe_foreground = max(foreground, 1e-6);
     let safe_background = max(background, 1e-6);
 
-    // Chromium uses gamma 1.2 (truncated to 2.6 fixed point) and contrast 0.2.
-    const gamma = 76.0 / 64.0;
-    let background_light = pow(safe_background, gamma);
-    let foreground_light = pow(safe_foreground, gamma);
-    let contrasted = coverage + 0.2 * background_light * coverage * (1.0 - coverage);
-    let blended = pow(mix(background_light, foreground_light, contrasted), 1.0 / gamma);
+    let background_light = pow(safe_background, text_gamma);
+    let foreground_light = pow(safe_foreground, text_gamma);
+    let contrasted = coverage + text_contrast * background_light * coverage * (1.0 - coverage);
+    let blended = pow(mix(background_light, foreground_light, contrasted), 1.0 / text_gamma);
     let corrected = clamp((blended - background) / (foreground - background), 0.0, 1.0);
     return round(corrected * 255.0) / 255.0;
 }

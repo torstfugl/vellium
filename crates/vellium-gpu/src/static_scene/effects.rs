@@ -462,6 +462,8 @@ mod tests {
             source.texture
         };
         let mask = upload([255, 255, 255, 128, 255, 255, 255, 128]);
+        // Chromium's text gamma and contrast differ on Windows.
+        let (half_black, half_white) = if cfg!(windows) { (120, 93) } else { (125, 72) };
         let black = renderer.effects.canvas_text_coverage(
             device,
             queue,
@@ -470,7 +472,7 @@ mod tests {
         );
         assert_eq!(
             readback_rgba(device, queue, &black).unwrap(),
-            [0, 0, 0, 125].repeat(2)
+            [0, 0, 0, half_black].repeat(2)
         );
 
         let paint = upload([0, 0, 0, 255, 255, 255, 255, 128]);
@@ -480,7 +482,7 @@ mod tests {
                 .canvas_text_coverage(device, queue, mask, TextPaint::Texture(paint));
         assert_eq!(
             readback_rgba(device, queue, &colored).unwrap(),
-            [0, 0, 0, 125, 255, 255, 255, 72],
+            [0, 0, 0, half_black, 255, 255, 255, half_white],
         );
     }
 }

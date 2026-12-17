@@ -31,8 +31,20 @@ pub use window::{
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
 
-/// WGSL source for `text_coverage(mask, srgb)`, shared by text renderers.
-pub const TEXT_COVERAGE_WGSL: &str = include_str!("../shaders/text_coverage.wgsl");
+/// WGSL source for `text_coverage(mask, srgb)`, shared by text renderers, with
+/// the gamma and contrast that Chromium gives text on this platform.
+#[cfg(not(windows))]
+pub const TEXT_COVERAGE_WGSL: &str = concat!(
+    // 1.2, cut to Skia's 2.6 fixed point.
+    "const text_gamma = 76.0 / 64.0;\nconst text_contrast = 0.2;\n",
+    include_str!("../shaders/text_coverage.wgsl")
+);
+#[cfg(windows)]
+pub const TEXT_COVERAGE_WGSL: &str = concat!(
+    // Fitted to what Chromium draws on Windows 11.
+    "const text_gamma = 2.2;\nconst text_contrast = 1.0;\n",
+    include_str!("../shaders/text_coverage.wgsl")
+);
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
