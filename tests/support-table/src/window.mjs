@@ -105,6 +105,7 @@ export const INSTALLERS = [
   ["installObservers", (api, global, document, host) => api.installObservers(global, host)],
   ["installInput", (api, global, document, host) => api.installInput(document, host)],
   ["installTiming", (api, global, document, host) => api.installTiming(global, host)],
+  ["installAnimations", (api, global, document) => api.installAnimations(global, document, { setFrameClock() {} })],
   ["installWorkers", (api, global, document, host) => api.installWorkers(global, document, host)],
   ["installNavigation", (api, global, document, host) => api.installNavigation(global, document, host)],
   ["installNetworking", (api, global, document, host) => api.installNetworking(global, document, host)],

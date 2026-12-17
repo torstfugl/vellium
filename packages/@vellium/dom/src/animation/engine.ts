@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+
+import { nativeRead } from "../document.js";
+import type { Element } from "../document.js";
+import type { Renderer, Time } from "./animation.js";
+import { effectState, keyframesOf } from "./effect.js";
+import type { KeyframeEffect } from "./effect.js";
+import { engineKeyframes } from "./keyframes.js";
+
+const ANIMATE = 22;
+
+
+/** The timing part of a command. Infinity becomes null in JSON. */
+function timing(effect: KeyframeEffect, time: Time) {
+  const { delay, endDelay, fill, iterationStart, iterations, duration, direction, easing } = effectState(effect).resolved;
+  return { ...time, delay, endDelay, fill, iterationStart, iterations, duration, direction, easing };
+}
+
+/** The pseudo-element name the engine takes, or undefined for one that it does not animate. */
+function pseudoName(effect: KeyframeEffect): string | null | undefined {
+  const { pseudoElement } = effect;
+  return pseudoElement === null ? null : /^::(before|after)$/.exec(pseudoElement)?.[1];
+}
+
+let nextId = 0;
+
+/** Draws a script animation through the engine's own animation machinery. */
+export class ScriptRenderer implements Renderer {
+  readonly #id = ++nextId;
+  #shown: Element | undefined;
+  #fresh = false;
+
+  stale(): void { this.#fresh = false; }
+  show(effect: KeyframeEffect, target: Element, time: Time): void {
+    const pseudo = pseudoName(effect);
+    if (pseudo === undefined) return;
+    if (this.#shown !== undefined && this.#shown !== target) this.hide();
+    const keyframes = this.#fresh ? null : engineKeyframes(keyframesOf(effect));
+    nativeRead(target, ANIMATE, JSON.stringify({
+      op: "show", id: this.#id, pseudo, keyframes, composite: effect.composite, timing: timing(effect, time),
+    }));
+    this.#shown = target;
+    this.#fresh = true;
+  }
+  hide(): void {
+    if (this.#shown === undefined) return;
+    nativeRead(this.#shown, ANIMATE, JSON.stringify({ op: "hide", id: this.#id }));
+    this.#shown = undefined;
+    this.#fresh = false;
+  }
+}
+
+export type CssIdentity = { kind: "transition" | "animation"; name: string; pseudo: string | null };
+
+/** Steers a CSS transition or animation that the engine started, from the first time script changes it. */
+export class CssRenderer implements Renderer {
+  /** Set while the animation is only being brought up to date with the engine. */
+  quiet = true;
+  steered = false;
+  readonly #target: Element;
+  readonly #identity: CssIdentity;
+
+  constructor(target: Element, identity: CssIdentity) {
+    this.#target = target;
+    this.#identity = identity;
+  }
+  stale(): void {}
+  show(effect: KeyframeEffect, _target: Element, time: Time, natural: boolean, finished: boolean): void {
+    if (finished) this.hide(natural, true);
+    else if (!this.quiet && (this.steered || !natural)) {
+      this.steered = true;
+      this.#send("steer", timing(effect, time));
+    }
+  }
+  hide(natural: boolean, finished: boolean): void {
+    if (this.quiet || natural && !this.steered) return;
+    // The engine ends the animation itself, with its events and its fill.
+    this.#send(finished ? "finish" : "cancel");
+    this.quiet = true;
+  }
+  #send(op: string, timing?: object): void {
+    nativeRead(this.#target, ANIMATE, JSON.stringify({ op, ...this.#identity, timing }));
+  }
+}

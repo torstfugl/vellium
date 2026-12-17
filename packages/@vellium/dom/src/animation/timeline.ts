@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: MIT
+
+import type { Element } from "../document.js";
+import { dispatchTrustedEvent, Event } from "../events.js";
+import type { Animation } from "./animation.js";
+
+const internal = Symbol("internal timeline");
+
+export class AnimationTimeline {
+  constructor(token?: symbol) { if (token !== internal) throw new TypeError("Illegal constructor"); }
+  get currentTime(): number | null { return clock.time; }
+  get [Symbol.toStringTag](): string { return "AnimationTimeline"; }
+}
+
+export class DocumentTimeline extends AnimationTimeline {
+  #origin: number;
+  constructor(options: { originTime?: number } = {}) {
+    super(internal);
+    this.#origin = Number(options.originTime ?? 0);
+    if (!Number.isFinite(this.#origin)) throw new TypeError("originTime must be a finite number");
+  }
+  override get currentTime(): number { return clock.time - this.#origin; }
+  override get [Symbol.toStringTag](): string { return "DocumentTimeline"; }
+}
+
+type PlaybackInit = { bubbles?: boolean; cancelable?: boolean; currentTime?: number | null; timelineTime?: number | null };
+
+export class AnimationPlaybackEvent extends Event {
+  readonly currentTime: number | null;
+  readonly timelineTime: number | null;
+  constructor(type: string, init: PlaybackInit = {}) {
+    super(type, init);
+    this.currentTime = init.currentTime ?? null;
+    this.timelineTime = init.timelineTime ?? null;
+  }
+}
+
+type Advance = (animation: Animation) => void;
+
+/** The frame clock of the realm, with the animations that a frame has to update. */
+class Clock {
+  time = 0;
+  /** Animations that are pending, or that will finish without another call. */
+  readonly moving = new Set<Animation>();
+  #events: { target: Animation; event: AnimationPlaybackEvent }[] = [];
+  #byElement = new WeakMap<Element, Set<Animation>>();
+  #targets = new Set<WeakRef<Element>>();
+
+  get active(): boolean { return this.moving.size !== 0 || this.#events.length !== 0; }
+
+  queue(target: Animation, type: string, currentTime: number | null): void {
+    this.#events.push({ target, event: new AnimationPlaybackEvent(type, { currentTime, timelineTime: this.time }) });
+  }
+  /** Web Animations' "update animations and send events". */
+  frame(time: number, advance: Advance): void {
+    this.time = time;
+    for (const animation of [...this.moving]) advance(animation);
+    // Reactions to the promises settled above run before the events.
+    queueMicrotask(() => {
+      for (const { target, event } of this.#events.splice(0)) dispatchTrustedEvent(target, event);
+    });
+  }
+
+  attach(target: Element, animation: Animation): void {
+    let animations = this.#byElement.get(target);
+    if (animations === undefined) {
+      this.#byElement.set(target, animations = new Set());
+      this.#targets.add(new WeakRef(target));
+    }
+    animations.add(animation);
+  }
+  detach(target: Element, animation: Animation): void { this.#byElement.get(target)?.delete(animation); }
+  animationsOf(target: Element): Iterable<Animation> { return this.#byElement.get(target) ?? []; }
+  *all(): IterableIterator<Animation> {
+    for (const reference of this.#targets) {
+      const animations = this.#byElement.get(reference.deref() as Element);
+      if (animations === undefined || animations.size === 0) {
+        this.#targets.delete(reference);
+        const target = reference.deref();
+        if (target !== undefined) this.#byElement.delete(target);
+      } else {
+        yield* animations;
+      }
+    }
+  }
+}
+
+declare const queueMicrotask: (callback: () => void) => void;
+
+export const clock = new Clock();
+export const documentTimeline = new DocumentTimeline();

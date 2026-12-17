@@ -69,9 +69,13 @@ class TimerHeap {
   }
 }
 
+/** Work that each frame runs before its requestAnimationFrame callbacks. */
+type FrameClock = { readonly active: boolean; frame(timestamp: number): void };
+
 type TimingCallbacks = {
   fireTimer(): void;
-  beginFrame(): void;
+  beginFrame(timestamp: number): void;
+  setFrameClock(clock: FrameClock): void;
   hasAnimationCallbacks(): boolean;
   nextAnimation(): FrameCallback | undefined;
   idleWakeup(): number | null;
@@ -224,6 +228,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
   const frames = new Map<number, FrameCallback>();
   let frameHandles: number[] = [];
   let frameIndex = 0;
+  let frameClock: FrameClock | undefined;
 
   function nextAnimation(): FrameCallback | undefined {
     while (frameIndex < frameHandles.length) {
@@ -416,8 +421,10 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   return {
     fireTimer,
-    hasAnimationCallbacks() { return frames.size !== 0; },
-    beginFrame() {
+    hasAnimationCallbacks() { return frames.size !== 0 || frameClock?.active === true; },
+    setFrameClock(clock) { frameClock = clock; },
+    beginFrame(timestamp) {
+      frameClock?.frame(timestamp);
       frameHandles = [...frames.keys()];
       frameIndex = 0;
     },

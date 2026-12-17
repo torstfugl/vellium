@@ -23,6 +23,7 @@ use crate::properties::{
     PropertyDeclarationIdSet,
 };
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags};
+use crate::script_animation::{ScriptEffect, ScriptKey, ScriptTiming};
 use crate::selector_parser::PseudoElement;
 use crate::shared_lock::{Locked, SharedRwLock};
 use crate::style_resolver::StyleResolverForElement;
@@ -30,7 +31,7 @@ use crate::stylesheets::keyframes_rule::{KeyframesAnimation, KeyframesStep, Keyf
 use crate::stylesheets::layer_rule::LayerOrder;
 use crate::values::animated::{Animate, Procedure};
 use crate::values::computed::TimingFunction;
-use crate::values::generics::easing::BeforeFlag;
+use crate::values::generics::easing::{BeforeFlag, TimingKeyword};
 use crate::values::specified::TransitionBehavior;
 use debug_unreachable::debug_unreachable;
 use parking_lot::RwLock;
@@ -599,11 +600,66 @@ pub struct Animation {
     /// Whether or not this animation is new and or has already been tracked
     /// by the script thread.
     pub is_new: bool,
+
+    /// The script effect this animation plays, or `None` for a CSS animation.
+    pub script: Option<ScriptKey>,
+
+    /// The timing that script gave this animation, in place of the one its
+    /// style implies.
+    pub script_timing: Option<ScriptTiming>,
 }
 
 impl Animation {
+    /// Take the timing script gave this animation.
+    pub fn set_script_timing(&mut self, timing: ScriptTiming, now: f64) {
+        self.state = if timing.is_running(now) {
+            AnimationState::Running
+        } else {
+            AnimationState::Paused(0.)
+        };
+        self.script_timing = Some(timing);
+    }
+
+    /// Fill in an `AnimationValueMap` with the values at a transformed progress,
+    /// which an easing may take outside of [0, 1].
+    fn sample(&self, progress: f64, map: &mut AnimationValueMap) {
+        let upper = self
+            .computed_steps
+            .partition_point(|step| step.start_percentage <= progress)
+            .clamp(1, self.computed_steps.len() - 1);
+        for property_index in 0..self.number_of_animating_properties {
+            let (Some(previous), Some(next)) = (
+                self.next_relevant_keyframe_for_property_in_direction(
+                    property_index,
+                    upper - 1,
+                    Direction::Backward,
+                ),
+                self.next_relevant_keyframe_for_property_in_direction(
+                    property_index,
+                    upper,
+                    Direction::Forward,
+                ),
+            ) else {
+                continue;
+            };
+            let distance = next.start_percentage - previous.start_percentage;
+            let animation = PropertyAnimation {
+                from: previous.value.clone(),
+                to: next.value.clone(),
+                timing_function: previous.timing_function.clone(),
+                duration: distance * self.duration.max(0.001),
+            };
+            let value =
+                animation.calculate_value((progress - previous.start_percentage) / distance);
+            map.insert(value.id().to_owned(), value);
+        }
+    }
+
     /// Whether or not this animation is cancelled by changes from a new style.
     fn is_cancelled_in_new_style(&self, new_style: &Arc<ComputedValues>) -> bool {
+        if self.script.is_some() {
+            return false;
+        }
         let new_ui = new_style.get_ui();
         let index = new_ui
             .animation_name_iter()
@@ -742,6 +798,7 @@ impl Animation {
 
         // NB: We shall not touch the started_at field, since we don't want to
         // restart the animation.
+        let script_timing = self.script_timing.take();
         let old_started_at = self.started_at;
         let old_delay = self.delay;
         let old_duration = self.duration;
@@ -750,6 +807,11 @@ impl Animation {
         let old_iteration_state = self.iteration_state.clone();
 
         *self = other.clone();
+        if script_timing.is_some() {
+            self.state = old_state;
+            self.script_timing = script_timing;
+            return;
+        }
         self.current_direction = old_direction;
 
         if self.delay != old_delay {
@@ -843,6 +905,15 @@ impl Animation {
     fn get_property_declaration_at_time(&self, now: f64, map: &mut AnimationValueMap) {
         if self.computed_steps.is_empty() {
             // Nothing to do.
+            return;
+        }
+
+        if let Some(timing) = &self.script_timing {
+            if let Some(progress) = timing.progress(now)
+                && self.state != AnimationState::Canceled
+            {
+                self.sample(progress, map);
+            }
             return;
         }
 
@@ -1056,6 +1127,10 @@ pub struct Transition {
     /// If this `Transition` has been replaced by a new one this field is
     /// used to help produce better reversed transitions.
     pub reversing_shortening_factor: f64,
+
+    /// The timing that script gave this transition, in place of the one its
+    /// style implies.
+    pub script_timing: Option<ScriptTiming>,
 }
 
 impl Transition {
@@ -1081,6 +1156,7 @@ impl Transition {
             is_new: true,
             reversing_adjusted_start_value: from,
             reversing_shortening_factor: 1.0,
+            script_timing: None,
         }
     }
 
@@ -1158,11 +1234,31 @@ impl Transition {
     /// not take into account canceling i.e. when an animation or transition is
     /// canceled due to changes in the style.
     pub fn has_ended(&self, time: f64) -> bool {
-        time >= self.start_time + (self.property_animation.duration)
+        self.script_timing.is_none()
+            && time >= self.start_time + (self.property_animation.duration)
+    }
+
+    /// The values at the two ends of this transition.
+    pub fn endpoints(&self) -> [&AnimationValue; 2] {
+        [&self.property_animation.from, &self.property_animation.to]
+    }
+
+    /// The timing function between the two values.
+    pub fn timing_function(&self) -> &TimingFunction {
+        &self.property_animation.timing_function
     }
 
     /// Update the given animation at a given point of progress.
     pub fn calculate_value(&self, time: f64) -> AnimationValue {
+        if let Some(timing) = &self.script_timing {
+            // The timing carries the easing. The end value is the style's own.
+            let progress = timing.progress(time).unwrap_or(1.0);
+            let linear = PropertyAnimation {
+                timing_function: TimingFunction::Keyword(TimingKeyword::Linear),
+                ..self.property_animation.clone()
+            };
+            return linear.calculate_value(progress);
+        }
         let progress = if time < self.start_time {
             0.0
         } else if self.property_animation.duration == 0.0 {
@@ -1289,6 +1385,7 @@ impl ElementAnimationSet {
         &mut self,
         element: E,
         context: &SharedStyleContext,
+        key: &AnimationSetKey,
         new_style: &Arc<ComputedValues>,
         resolver: &mut StyleResolverForElement<E>,
     ) where
@@ -1301,6 +1398,68 @@ impl ElementAnimationSet {
         }
 
         maybe_start_animations(element, &context, &new_style, self, resolver);
+        self.start_script_animations(element, context, key, new_style, resolver);
+    }
+
+    /// Compute the keyframes of the effects script added or changed since this
+    /// element was last styled. They apply over its CSS animations.
+    fn start_script_animations<E>(
+        &mut self,
+        element: E,
+        context: &SharedStyleContext,
+        key: &AnimationSetKey,
+        new_style: &Arc<ComputedValues>,
+        resolver: &mut StyleResolverForElement<E>,
+    ) where
+        E: TElement,
+    {
+        let scripts = context.animations.scripts.read();
+        for effect in scripts.get(key).into_iter().flatten() {
+            let existing = self
+                .animations
+                .iter()
+                .position(|animation| animation.script.is_some_and(|key| key.id == effect.key.id));
+            if existing.is_some_and(|index| self.animations[index].script == Some(effect.key)) {
+                continue;
+            }
+            let (computed_steps, number_of_animating_properties) = compute_steps(
+                element,
+                context,
+                &effect.keyframes,
+                new_style,
+                TimingFunction::Keyword(TimingKeyword::Linear),
+                AnimationComposition::Replace,
+                resolver,
+            );
+            let mut animation = Animation {
+                name: Atom::from(""),
+                properties_changed: effect.keyframes.properties_changed.clone(),
+                computed_steps,
+                started_at: 0.,
+                duration: effect.timing.duration,
+                fill_mode: effect.timing.fill,
+                delay: effect.timing.delay,
+                iteration_state: KeyframesIterationState::Infinite(0.),
+                state: AnimationState::Running,
+                direction: AnimationDirection::Normal,
+                current_direction: AnimationDirection::Normal,
+                number_of_animating_properties,
+                is_new: false,
+                script: Some(effect.key),
+                script_timing: None,
+            };
+            animation.set_script_timing(
+                effect.timing.clone(),
+                context.current_time_for_animations,
+            );
+            match existing {
+                Some(index) => self.animations[index] = animation,
+                None => self.animations.push(animation),
+            }
+            self.dirty = true;
+        }
+        self.animations
+            .sort_by_key(|animation| animation.script.map(|key| key.id));
     }
 
     /// Update our transitions given a new style, canceling or starting new animations
@@ -1656,9 +1815,30 @@ pub struct DocumentAnimationSet {
     /// The `ElementAnimationSet`s that this set contains.
     #[ignore_malloc_size_of = "Arc is hard"]
     pub sets: Arc<RwLock<FxHashMap<AnimationSetKey, ElementAnimationSet>>>,
+
+    /// The effects that script plays on each element, in composite order.
+    #[ignore_malloc_size_of = "Arc is hard"]
+    pub scripts: Arc<RwLock<FxHashMap<AnimationSetKey, Vec<ScriptEffect>>>>,
 }
 
 impl DocumentAnimationSet {
+    /// Whether script added or changed an effect since its element was styled.
+    pub fn has_new_script_effects(&self, key: &AnimationSetKey) -> bool {
+        let scripts = self.scripts.read();
+        let Some(effects) = scripts.get(key) else {
+            return false;
+        };
+        let sets = self.sets.read();
+        let set = sets.get(key);
+        effects.iter().any(|effect| {
+            !set.is_some_and(|set| {
+                set.animations
+                    .iter()
+                    .any(|animation| animation.script == Some(effect.key))
+            })
+        })
+    }
+
     /// Return whether or not the provided node has active CSS animations.
     pub fn has_active_animations(&self, key: &AnimationSetKey) -> bool {
         self.sets
@@ -1807,6 +1987,46 @@ pub fn start_transitions_if_applicable(
     properties_that_transition
 }
 
+/// Compute the keyframes of an animation against an element's style, with the
+/// number of properties they animate.
+fn compute_steps<E>(
+    element: E,
+    context: &SharedStyleContext,
+    keyframes: &KeyframesAnimation,
+    new_style: &Arc<ComputedValues>,
+    timing_function: TimingFunction,
+    composition: AnimationComposition,
+    resolver: &mut StyleResolverForElement<E>,
+) -> (Box<[ComputedKeyframe]>, usize)
+where
+    E: TElement,
+{
+    // Determine the set of animating properties. This is not equivalent to the set of changed properties
+    // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
+    // is the same as "height")
+    let mut animating_properties = PropertyDeclarationIdSet::default();
+    let mut number_of_animating_properties = 0;
+    for property in keyframes.properties_changed.iter() {
+        debug_assert!(property.is_animatable());
+
+        if animating_properties.insert(property.to_physical(new_style.writing_mode)) {
+            number_of_animating_properties += 1;
+        }
+    }
+    let steps = ComputedKeyframe::generate_for_keyframes(
+        element,
+        keyframes,
+        context,
+        new_style,
+        timing_function,
+        composition,
+        resolver,
+        animating_properties,
+        number_of_animating_properties,
+    );
+    (steps, number_of_animating_properties)
+}
+
 /// Triggers animations for a given node looking at the animation property
 /// values.
 pub fn maybe_start_animations<E>(
@@ -1868,29 +2088,14 @@ pub fn maybe_start_animations<E>(
             AnimationPlayState::Running => AnimationState::Pending,
         };
 
-        // Determine the set of animating properties. This is not equivalent to the set of changed properties
-        // when one changed property overrides another. (For example, "block-size" with writing-mode: initial
-        // is the same as "height")
-        let mut animating_properties = PropertyDeclarationIdSet::default();
-        let mut number_of_animating_properties = 0;
-        for property in keyframe_animation.properties_changed.iter() {
-            debug_assert!(property.is_animatable());
-
-            if animating_properties.insert(property.to_physical(new_style.writing_mode)) {
-                number_of_animating_properties += 1;
-            }
-        }
-
-        let computed_steps = ComputedKeyframe::generate_for_keyframes(
+        let (computed_steps, number_of_animating_properties) = compute_steps(
             element,
-            &keyframe_animation,
             context,
+            &keyframe_animation,
             new_style,
             style.animation_timing_function_mod(i),
             style.animation_composition_mod(i),
             resolver,
-            animating_properties,
-            number_of_animating_properties,
         );
 
         let mut new_animation = Animation {
@@ -1907,6 +2112,8 @@ pub fn maybe_start_animations<E>(
             current_direction: initial_direction,
             number_of_animating_properties,
             is_new: true,
+            script: None,
+            script_timing: None,
         };
 
         // If we started with a negative delay, make sure we iterate the animation if

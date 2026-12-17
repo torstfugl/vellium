@@ -36,6 +36,8 @@ mod scrollbar_tests;
 mod shadow_tests;
 #[path = "static_layout/tables.rs"]
 mod table_tests;
+#[path = "static_layout/web_animations.rs"]
+mod web_animation_tests;
 
 #[cfg(not(target_os = "linux"))]
 #[path = "font_warning.rs"]

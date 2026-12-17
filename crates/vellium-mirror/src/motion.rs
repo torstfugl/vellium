@@ -18,15 +18,16 @@ use vellium_types::{
     engine::{AnimationEvent, AnimationEventType::*},
 };
 
-use crate::Document;
+use crate::{Document, script_motion::Scripts};
 use style_traits::ToCss;
 
 #[derive(Default)]
 pub(crate) struct Motion {
     pub sets: DocumentAnimationSet,
     pub owners: RefCell<BTreeMap<usize, NodeId>>,
-    events: Vec<(f64, AnimationEvent)>,
+    pub events: Vec<(f64, AnimationEvent)>,
     pub now: f64,
+    pub scripts: Scripts,
 }
 
 impl std::fmt::Debug for Motion {
@@ -56,26 +57,30 @@ impl Document {
             .any(ElementAnimationSet::needs_animation_ticks)
     }
 
+    /// The child indices from the root to a node, which sort in tree order.
+    pub fn tree_position(&self, mut id: NodeId) -> Vec<usize> {
+        let mut path = Vec::new();
+        while let Some(parent) = self.parent(id) {
+            let index = self
+                .children(parent)
+                .unwrap_or_default()
+                .iter()
+                .position(|&child| child == id)
+                .unwrap_or(usize::MAX);
+            path.push(index);
+            id = parent;
+        }
+        path.reverse();
+        path
+    }
+
     pub fn take_animation_events(&mut self) -> Vec<AnimationEvent> {
         let mut events = std::mem::take(&mut self.motion.events);
         let mut order = BTreeMap::new();
         for (_, event) in &events {
-            order.entry(event.target).or_insert_with(|| {
-                let mut path = Vec::new();
-                let mut id = event.target;
-                while let Some(parent) = self.parent(id) {
-                    let index = self
-                        .children(parent)
-                        .unwrap_or_default()
-                        .iter()
-                        .position(|&child| child == id)
-                        .unwrap_or(usize::MAX);
-                    path.push(index);
-                    id = parent;
-                }
-                path.reverse();
-                path
-            });
+            order
+                .entry(event.target)
+                .or_insert_with(|| self.tree_position(event.target));
         }
         events.sort_by(|a, b| {
             let transition = |event: &AnimationEvent| {
@@ -118,9 +123,16 @@ impl Document {
     /// Retire completed effects after recascade so transitions can still use
     /// their finish value when comparing the before- and after-change styles.
     pub(crate) fn advance_animations(&mut self, finish: bool) -> BTreeSet<NodeId> {
+        if !finish {
+            self.drop_orphaned_script_effects();
+        }
         let now = self.motion.now;
         let owners = self.motion.owners.borrow();
-        let mut targets = BTreeSet::new();
+        let mut targets = if finish {
+            BTreeSet::new()
+        } else {
+            std::mem::take(&mut self.motion.scripts.touched)
+        };
         let sets = self.motion.sets.clone();
         let mut sets = sets.sets.write();
         let mut events = Vec::new();
@@ -170,6 +182,12 @@ impl Document {
                 transition_events(transition, now, finish, &mut emit);
             }
             for animation in &mut set.animations {
+                if let Some(timing) = animation
+                    .script_timing
+                    .take_if(|_| animation.state != AnimationState::Canceled)
+                {
+                    animation.set_script_timing(timing, now);
+                }
                 animation_events(animation, now, finish, &mut emit);
             }
             set.clear_canceled_animations();
@@ -193,7 +211,9 @@ impl Document {
 type Emit<'a> = dyn FnMut(f64, vellium_types::engine::AnimationEventType, String, f64) + 'a;
 
 fn transition_events(effect: &mut Transition, now: f64, finish: bool, emit: &mut Emit<'_>) {
-    if effect.state == AnimationState::Finished {
+    if effect.state == AnimationState::Finished
+        || effect.script_timing.is_some() && effect.state != AnimationState::Canceled
+    {
         return;
     }
     let name = effect.property_animation.property_id().to_css_string();
@@ -239,7 +259,8 @@ fn transition_events(effect: &mut Transition, now: f64, finish: bool, emit: &mut
     }
 }
 
-pub(crate) fn iteration(effect: &Animation) -> (f64, f64) {
+/// The current iteration of a CSS animation and its iteration count.
+pub fn iteration(effect: &Animation) -> (f64, f64) {
     match effect.iteration_state {
         KeyframesIterationState::Finite(current, count) => (current, count),
         KeyframesIterationState::Infinite(current) => (current, f64::INFINITY),
@@ -247,7 +268,8 @@ pub(crate) fn iteration(effect: &Animation) -> (f64, f64) {
 }
 
 fn animation_events(effect: &mut Animation, now: f64, finish: bool, emit: &mut Emit<'_>) {
-    if effect.state == AnimationState::Finished {
+    let steered = effect.script_timing.is_some() && effect.state != AnimationState::Canceled;
+    if effect.state == AnimationState::Finished || effect.script.is_some() || steered {
         return;
     }
     let (current, count) = iteration(effect);

@@ -144,6 +144,7 @@ impl Bridge<'_> {
         if matches!(query, Query::RevealCaret { .. }) && matches!(value, QueryValue::Bool(true)) {
             self.scroll_dirty = true;
         }
+        self.dirty |= matches!(query, Query::Animate { .. });
         Ok(value)
     }
 
@@ -507,6 +508,7 @@ enum Request {
     Plain(Query<'static>),
     Selector(NodeId, String, SelectMode),
     Style(NodeId, String, Option<Pseudo>),
+    Animate(NodeId, String),
 }
 
 impl Request {
@@ -522,6 +524,10 @@ impl Request {
                 node: *node,
                 property,
                 pseudo: *pseudo,
+            },
+            Self::Animate(target, command) => Query::Animate {
+                target: *target,
+                command,
             },
         }
     }
@@ -578,6 +584,8 @@ fn prepare_query(
             };
             return Some(Request::Selector(id, selector, mode));
         }
+        22 => return Some(Request::Animate(id, string(scope, arg)?)),
+        23 => Query::CssAnimations(id),
         6 | 12 | 20 | 21 => {
             let arg = Local::<v8::Object>::try_from(arg).ok()?;
             let x = Local::<v8::Number>::try_from(get(scope, arg, "x")?)

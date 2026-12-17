@@ -19,6 +19,9 @@ mod forms;
 mod replay;
 pub use forms::{InputKind, TextEdit};
 mod motion;
+pub use motion::iteration;
+mod script_motion;
+pub use script_motion::{CssEffect, Steer};
 #[allow(unsafe_code)]
 mod stylo;
 

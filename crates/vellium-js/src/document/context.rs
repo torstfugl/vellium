@@ -428,6 +428,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             bridge
                 .engine
                 .set_media_state(&bridge.input.tick.viewport, &bridge.input.media);
+            bridge.engine.set_time_origin(origin);
         });
         let dom_options = Object::new(scope);
         if let Some(blank) = blank {
@@ -489,6 +490,13 @@ impl<'engine> RealmInit<'_, 'engine> {
         let timing = call(scope, timing, &[global.into(), host.into()]).map_err(setup)?;
         let timing = Local::<Object>::try_from(timing).map_err(setup)?;
         let tasks = TaskLoop::new(scope, timing).map_err(setup)?;
+        let install_animations = function(scope, api, "installAnimations")?;
+        call(
+            scope,
+            install_animations,
+            &[global.into(), document.into(), timing.into()],
+        )
+        .map_err(setup)?;
         let install_workers = function(scope, api, "installWorkers")?;
         let workers = call(
             scope,

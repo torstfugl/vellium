@@ -6618,10 +6618,12 @@ name = "vellium-layout"
 version = "0.6.1"
 dependencies = [
  "accesskit_consumer",
+ "cssparser",
  "euclid",
  "html5ever",
  "parley",
  "rayon",
+ "serde",
  "serde_json",
  "stylo",
  "stylo_traits",

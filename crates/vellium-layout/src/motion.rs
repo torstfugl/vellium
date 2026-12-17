@@ -11,6 +11,7 @@ use style::{
         Animation, AnimationState, ElementAnimationSet, KeyframesIterationState, Transition,
     },
     properties::{ComputedValues, LonghandId, PropertyDeclarationId},
+    script_animation::ScriptTiming,
     selector_parser::PseudoElement,
     shared_lock::SharedRwLockReadGuard,
     stylesheets::keyframes_rule::{KeyframesAnimation, KeyframesStepValue},
@@ -86,7 +87,10 @@ pub(crate) fn publish(
                                 return project.transition(transition, property);
                             }
                             let mut candidates = set.animations.iter().filter_map(|animation| {
-                                let rule = cascade.keyframes(document, owner, &animation.name)?;
+                                let rule = match animation.script {
+                                    Some(key) => document.script_keyframes(owner, pseudo, key),
+                                    None => cascade.keyframes(document, owner, &animation.name),
+                                }?;
                                 rule.properties_changed
                                     .iter()
                                     .any(|id| id == PropertyDeclarationId::Longhand(property))
@@ -129,6 +133,9 @@ impl Projection<'_> {
             .filter(|(_, entry)| entry.is_all() || entry.to_css_string() == property.name())
             .map(|(index, _)| index)
             .last()?;
+        if transition.script_timing.is_some() {
+            return None;
+        }
         let easing = easing(&ui.transition_timing_function_mod(index))?;
         let duration = transition.property_animation.duration;
         if duration <= 0.0 {
@@ -167,19 +174,10 @@ impl Projection<'_> {
         property: LonghandId,
         guard: &SharedRwLockReadGuard<'_>,
     ) -> Option<CompositorAnimation> {
-        let ui = self.css.get_ui();
-        let index = ui
-            .animation_name_iter()
-            .position(|name| name.as_atom() == Some(&effect.name))?;
-        if ui.animation_composition_mod(index) != AnimationComposition::Replace {
-            return None;
-        }
-        let default_easing = ui.animation_timing_function_mod(index);
-        let (iteration, iterations) = match effect.iteration_state {
-            KeyframesIterationState::Infinite(current) => (current, f64::INFINITY),
-            KeyframesIterationState::Finite(current, count) => (current, count),
+        let timing = match &effect.script_timing {
+            Some(timing) => Track::scripted(timing, rule, guard)?,
+            None => Track::styled(effect, self.css)?,
         };
-        let active_start = effect.started_at - iteration * effect.duration;
         let mut sampler = ElementAnimationSet::default();
         let mut unit = effect.clone();
         unit.started_at = 0.0;
@@ -187,6 +185,7 @@ impl Projection<'_> {
         unit.iteration_state = KeyframesIterationState::Finite(0.0, 1.0);
         unit.current_direction = CssDirection::Normal;
         unit.fill_mode = AnimationFillMode::Both;
+        unit.script_timing = None;
         sampler.animations.push(unit);
         let mut keyframes: Vec<AnimationKeyframe> = Vec::new();
         let property = PropertyDeclarationId::Longhand(property);
@@ -199,11 +198,11 @@ impl Projection<'_> {
             {
                 continue;
             }
-            let timing = step.get_animation_timing_function(guard).map_or_else(
-                || default_easing.clone(),
+            let own = step.get_animation_timing_function(guard).map_or_else(
+                || timing.easing.clone(),
                 |timing| timing.to_computed_value_without_context(),
             );
-            let easing = easing(&timing)?;
+            let easing = easing(timing.whole_easing.as_ref().unwrap_or(&own))?;
             sampler.animations[0].state = AnimationState::Paused(f64::from(offset));
             let values = sampler.get_value_map_for_active_animations(0.0)?;
             let value = values.values().find(|value| value.id() == property)?;
@@ -222,18 +221,25 @@ impl Projection<'_> {
             return None;
         }
         Some(CompositorAnimation {
-            id: self.id(property.as_longhand()?, effect.name.as_str(), active_start),
-            start: instant(self.origin, active_start - effect.delay)?,
-            delay_seconds: effect.delay,
-            duration: Duration::try_from_secs_f64(effect.duration).ok()?,
-            iterations,
-            direction: match effect.direction {
+            id: match effect.script {
+                Some(key) => self.id(
+                    property.as_longhand()?,
+                    &format!("script {}", key.id),
+                    timing.start,
+                ),
+                None => self.id(property.as_longhand()?, effect.name.as_str(), timing.start),
+            },
+            start: instant(self.origin, timing.start - timing.delay)?,
+            delay_seconds: timing.delay,
+            duration: Duration::try_from_secs_f64(timing.duration).ok()?,
+            iterations: timing.iterations,
+            direction: match timing.direction {
                 CssDirection::Normal => AnimationDirection::Normal,
                 CssDirection::Reverse => AnimationDirection::Reverse,
                 CssDirection::Alternate => AnimationDirection::Alternate,
                 CssDirection::AlternateReverse => AnimationDirection::AlternateReverse,
             },
-            fill: match effect.fill_mode {
+            fill: match timing.fill {
                 AnimationFillMode::None => AnimationFill::None,
                 AnimationFillMode::Forwards => AnimationFill::Forwards,
                 AnimationFillMode::Backwards => AnimationFill::Backwards,
@@ -254,6 +260,84 @@ impl Projection<'_> {
         )
             .hash(&mut hash);
         hash.finish()
+    }
+}
+
+/// The timing the compositor needs, with `start` after the delay.
+struct Track {
+    start: f64,
+    delay: f64,
+    duration: f64,
+    iterations: f64,
+    direction: CssDirection,
+    fill: AnimationFillMode,
+    /// The easing of a keyframe that has none of its own.
+    easing: TimingFunction,
+    /// An easing over the whole iteration, which replaces the keyframes' own.
+    whole_easing: Option<TimingFunction>,
+}
+
+impl Track {
+    fn styled(effect: &Animation, css: &ComputedValues) -> Option<Self> {
+        let ui = css.get_ui();
+        let index = ui
+            .animation_name_iter()
+            .position(|name| name.as_atom() == Some(&effect.name))?;
+        if ui.animation_composition_mod(index) != AnimationComposition::Replace {
+            return None;
+        }
+        let (iteration, iterations) = vellium_mirror::iteration(effect);
+        Some(Self {
+            start: effect.started_at - iteration * effect.duration,
+            delay: effect.delay,
+            duration: effect.duration,
+            iterations,
+            direction: effect.direction,
+            fill: effect.fill_mode,
+            easing: ui.animation_timing_function_mod(index),
+            whole_easing: None,
+        })
+    }
+
+    /// Script can ask for more than the compositor samples. Such effects stay
+    /// on the document thread.
+    fn scripted(
+        timing: &ScriptTiming,
+        rule: &KeyframesAnimation,
+        guard: &SharedRwLockReadGuard<'_>,
+    ) -> Option<Self> {
+        let linear = TimingFunction::Keyword(TimingKeyword::Linear);
+        let eased = timing.easing != linear;
+        let ends_only = rule.steps.iter().all(|step| {
+            matches!(step.start_offset.percentage.0, 0.0 | 1.0)
+                && step
+                    .get_animation_timing_function(guard)
+                    .is_none_or(|own| own.to_computed_value_without_context() == linear)
+        });
+        let replaces = rule.steps.iter().all(|step| {
+            step.get_animation_composition(guard)
+                .is_none_or(|own| own == AnimationComposition::Replace)
+        });
+        if timing.hold.is_some()
+            || timing.rate <= 0.0
+            || timing.iteration_start != 0.0
+            || timing.end_delay != 0.0
+            || timing.duration <= 0.0
+            || eased && !ends_only
+            || !replaces
+        {
+            return None;
+        }
+        Some(Self {
+            start: timing.start? + timing.delay / timing.rate,
+            delay: timing.delay / timing.rate,
+            duration: timing.duration / timing.rate,
+            iterations: timing.iterations,
+            direction: timing.direction,
+            fill: timing.fill,
+            easing: linear,
+            whole_easing: eased.then(|| timing.easing.clone()),
+        })
     }
 }
 

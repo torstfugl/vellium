@@ -11,6 +11,7 @@ mod html_fragment;
 mod image_loads;
 mod query;
 mod resources;
+mod script_animations;
 mod scroll;
 mod scrollbars;
 mod svg;

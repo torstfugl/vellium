@@ -706,6 +706,8 @@ trait PrivateMatchMethods: TElement {
     ) -> bool {
         use crate::animation::{AnimationSetKey, AnimationState};
 
+        let key = AnimationSetKey::new(self.as_node().opaque(), pseudo_element);
+
         // We need to call this before accessing the `ElementAnimationSet` from the
         // map because this call will do a RwLock::read().
         let needs_animations_update = self.needs_animations_update(
@@ -713,7 +715,7 @@ trait PrivateMatchMethods: TElement {
             old_values.as_deref(),
             new_values,
             pseudo_element,
-        );
+        ) || context.shared.animations.has_new_script_effects(&key);
 
         let might_need_transitions_update = self.might_need_transitions_update(
             context,
@@ -727,7 +729,6 @@ trait PrivateMatchMethods: TElement {
             after_change_style = self.after_change_style(context, new_values);
         }
 
-        let key = AnimationSetKey::new(self.as_node().opaque(), pseudo_element);
         let shared_context = context.shared;
         let mut animation_set = shared_context
             .animations
@@ -750,6 +751,7 @@ trait PrivateMatchMethods: TElement {
             animation_set.update_animations_for_new_style::<Self>(
                 *self,
                 &shared_context,
+                &key,
                 &new_values,
                 &mut resolver,
             );

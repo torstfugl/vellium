@@ -51,6 +51,15 @@ supplies the Rust properties and their HTML and JSON descriptions so that
 compiling an app runtime does not require a Python interpreter. A checkout
 generates the same files with the upstream Python script.
 
+## Play script animations through the CSS animation machinery
+
+`servo/script_animation.rs` is new. It holds the Web Animations timing model
+and the effects that script plays on an element. In `servo/animation.rs`, an
+`Animation` or `Transition` may carry such a timing, which then decides its
+progress, and the keyframes of script effects are computed with the same code
+as `@keyframes` rules. In `matching.rs`, an element with new script effects
+updates its animations.
+
 ## Accept AVIF and SVG in `image-set()` type hints
 
 In `device/servo.rs`, `is_supported_mime_type` reports `image/avif` and

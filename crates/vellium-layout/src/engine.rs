@@ -1199,7 +1199,8 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::ElementFromPoint(_) | Query::ElementsFromPoint(_) | Query::CaretFromPoint(_) => {
                 return Err(EngineError::Unsupported("hit test without a frame painter"));
             }
-            Query::SheetRules(id) | Query::SheetLoaded(id) => id,
+            Query::SheetRules(id) | Query::SheetLoaded(id) | Query::CssAnimations(id) => id,
+            Query::Animate { target, .. } => target,
         };
         if !self.document.contains(node) {
             return Err(EngineError::MissingNode(node));
@@ -1213,6 +1214,17 @@ impl DocumentEngine for StaticDocument<'_> {
         if let Query::SheetLoaded(id) = query {
             self.restyle_before_read()?;
             return Ok(QueryValue::Bool(self.cascade.has_sheet(id)));
+        }
+        if let Query::Animate { target, command } = query {
+            crate::script_animations::apply(&mut self.document, &self.cascade, target, command)?;
+            self.changed = true;
+            self.cascade_dirty = true;
+            return Ok(QueryValue::Void);
+        }
+        if let Query::CssAnimations(_) = query {
+            self.update_computed_style(input)?;
+            let running = crate::script_animations::running(&self.document, &self.cascade);
+            return Ok(QueryValue::String(running));
         }
         if let Query::Selector { selector, mode, .. } = query {
             self.restyle_before_read()?;
@@ -1406,7 +1418,9 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::CaretFromPoint(_)
             | Query::Selector { .. }
             | Query::SheetRules(_)
-            | Query::SheetLoaded(_) => {
+            | Query::SheetLoaded(_)
+            | Query::Animate { .. }
+            | Query::CssAnimations(_) => {
                 unreachable!()
             }
         })
@@ -1426,6 +1440,10 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn parse_rule(&self, text: &[u16]) -> Option<Vec<u16>> {
         self.cascade.parse_rule(&self.document, text)
+    }
+
+    fn set_time_origin(&mut self, origin: Instant) {
+        self.time_origin = Some(origin);
     }
 
     fn has_running_animations(&self) -> bool {

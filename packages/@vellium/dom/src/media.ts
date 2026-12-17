@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { cssAnimationEvent } from "./animation/css.js";
 import { connectedInputTarget, Document, Element } from "./document.js";
 import { dispatchTrustedEvent, Event, EventTarget } from "./events.js";
 
@@ -99,6 +100,7 @@ export function dispatchAnimationEvent(document: Document, task: {
 }): void {
   const target = connectedInputTarget(document, task.target);
   if (!(target instanceof Element)) return;
+  cssAnimationEvent(target, task.type, task.name, task.pseudo);
   const init = { bubbles: true, elapsedTime: task.elapsedTime, pseudoElement: task.pseudo ?? "" };
   const event = task.type.startsWith("transition")
     ? new TransitionEvent(task.type, { ...init, propertyName: task.name })

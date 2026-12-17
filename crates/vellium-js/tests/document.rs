@@ -51,6 +51,8 @@ mod react_dom_lane_tests;
 mod shadow_dom_tests;
 #[path = "document/shutdown.rs"]
 mod shutdown_tests;
+#[path = "document/web_animations.rs"]
+mod web_animation_tests;
 #[path = "document/worker.rs"]
 mod worker_tests;
 

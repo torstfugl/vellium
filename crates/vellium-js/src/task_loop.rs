@@ -367,8 +367,10 @@ impl TaskLoop {
         invoke: &mut Invoke<'_>,
     ) -> Result<(), TaskError> {
         let begin = Local::new(scope, &self.begin_frame);
-        call(scope, begin, &[])?;
         let timestamp = v8::Number::new(scope, vsync_ms);
+        call(scope, begin, &[timestamp.into()])?;
+        // Animation events and promises settle before the frame's callbacks run.
+        crate::rejections::checkpoint(scope);
         let next = Local::new(scope, &self.next_animation);
         while scope.get_current_context().get_microtask_queue().is_some()
             && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)

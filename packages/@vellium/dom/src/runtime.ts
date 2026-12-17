@@ -27,6 +27,7 @@ export { installInput } from "./input.js";
 export { CSSRule, CSSRuleList, CSSStyleSheet, StyleSheetList } from "./stylesheet.js";
 export { installObservers } from "./observers.js";
 export { dispatchAnimationEvent, installMedia } from "./media.js";
+export { installAnimations } from "./animation/index.js";
 
 export { NodeFilter, TreeWalker } from "./tree-walker.js";
 export { AbstractRange, NodeRange, Range, StaticRange } from "./range.js";

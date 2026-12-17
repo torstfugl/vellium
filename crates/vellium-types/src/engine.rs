@@ -182,6 +182,10 @@ pub trait DocumentEngine {
     fn unobserve_intersection(&mut self, _observer: u32, _target: NodeId) {}
     fn disconnect_intersection(&mut self, _observer: u32) {}
 
+    /// Counts animation time from `origin`, the document's own time origin, so
+    /// that script and the engine share a timeline.
+    fn set_time_origin(&mut self, _origin: Instant) {}
+
     fn has_running_animations(&self) -> bool {
         false
     }
@@ -551,6 +555,15 @@ pub enum Query<'a> {
         anchor: (NodeId, u32),
         focus: (NodeId, u32),
     },
+    /// One command of the Web Animations API for an effect on the element, as
+    /// the JSON that vellium-dom's `animation/engine.ts` writes.
+    Animate {
+        target: NodeId,
+        command: &'a str,
+    },
+    /// The CSS transitions and animations in effect, as `QueryValue::String`
+    /// with the JSON that vellium-dom's `animation/css.ts` reads.
+    CssAnimations(NodeId),
     CaretMove(CaretMove),
     CaretRect(NodeId, u32),
     OffsetFromPoint(NodeId, Point),
