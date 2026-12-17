@@ -162,7 +162,13 @@ impl Flows {
         })
     }
 
-    fn leaf_caret(&self, node: NodeId, offset: u32, upstream: bool) -> Option<(FragmentId, Rect)> {
+    fn leaf_caret(
+        &self,
+        node: NodeId,
+        offset: u32,
+        edges: usize,
+        upstream: bool,
+    ) -> Option<(FragmentId, Rect)> {
         let runs = self.runs(node);
         let mut iter = runs.iter();
         while let Some((_, index, run)) = if upstream {
@@ -179,7 +185,9 @@ impl Flows {
                 let i = sources.partition_point(|s| s.range.end_utf16 <= offset);
                 sources.get(i).map(|s| s.byte as usize)
             };
-            if let Some(rect) = byte.and_then(|byte| flow.caret(byte, upstream)) {
+            if let Some(rect) =
+                byte.and_then(|byte| flow.caret(flow.past_edges(byte, edges, upstream), upstream))
+            {
                 return Some((flow.fragment, rect));
             }
         }
@@ -188,6 +196,19 @@ impl Flows {
 }
 
 impl Flow {
+    /// Step from text over up to `edges` padded or bordered inline edges.
+    fn past_edges(&self, mut byte: usize, edges: usize, upstream: bool) -> usize {
+        const EDGE: char = '\u{fffc}';
+        for _ in 0..edges {
+            if upstream && self.text[byte..].starts_with(EDGE) {
+                byte += EDGE.len_utf8();
+            } else if !upstream && self.text[..byte].ends_with(EDGE) {
+                byte -= EDGE.len_utf8();
+            }
+        }
+        byte
+    }
+
     fn selection_span(&self, node: NodeId, bytes: Range<usize>) -> SelectionSpan<'_> {
         let text = &self.text[bytes.clone()];
         let object = self
@@ -242,7 +263,7 @@ impl Flows {
         let upstream = affinity == Affinity::Upstream;
         for before in [upstream, !upstream] {
             if document.is_text(node) {
-                if let Some(caret) = self.leaf_caret(node, offset, before) {
+                if let Some(caret) = self.leaf_caret(node, offset, 0, before) {
                     return Some(caret);
                 }
                 continue;
@@ -254,9 +275,16 @@ impl Flows {
                 children[offset as usize..].iter().rev().copied().collect()
             };
             while let Some(leaf) = pending.pop() {
+                // The caret stays outside the padding of the elements it is
+                // beside, where Chromium draws it.
+                let edges = std::iter::successors(document.parent(leaf), |&up| document.parent(up))
+                    .take_while(|&up| up != node)
+                    .filter_map(|up| document.computed_style(up))
+                    .filter(|css| crate::paint::has_inline_box(css))
+                    .count();
                 if document.is_text(leaf) {
                     if let Some(caret) =
-                        self.leaf_caret(leaf, if before { u32::MAX } else { 0 }, before)
+                        self.leaf_caret(leaf, if before { u32::MAX } else { 0 }, edges, before)
                     {
                         return Some(caret);
                     }
@@ -269,6 +297,7 @@ impl Flows {
                     } else {
                         source.byte as usize
                     };
+                    let byte = flow.past_edges(byte, edges, before);
                     return flow.caret(byte, before).map(|rect| (flow.fragment, rect));
                 } else if let Some(children) = document.children(leaf) {
                     if before {

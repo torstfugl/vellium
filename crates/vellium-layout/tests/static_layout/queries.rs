@@ -3212,6 +3212,33 @@ fn a_list_item_that_begins_with_a_block_has_no_line_of_its_own() {
 }
 
 #[test]
+fn a_caret_beside_a_padded_inline_stays_outside_its_box() {
+    let mut f = Fixture::new(&format!("{TEXT_CSS} span {{ padding: 0 5px }}"));
+    let line = f.element(BODY, "p", &[("contenteditable", "")]);
+    for _ in 0..2 {
+        let island = f.element(line, "span", &[("contenteditable", "false")]);
+        f.text(island, "ab");
+    }
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let frame = input();
+    let mut caret = |offset| match engine
+        .query(&frame, Query::CaretRect(id(line), offset))
+        .unwrap()
+    {
+        QueryValue::Rect(rect) => rect.origin.x,
+        other => panic!("expected a rect, got {other:?}"),
+    };
+    let [start, middle, end] = [caret(0), caret(1), caret(2)];
+    let [text] = text_boxes(&mut engine, line + 2)[..] else {
+        panic!("one text box")
+    };
+    assert!((start - (text.origin.x - 5.0)).abs() < 0.01, "{start}");
+    assert!((middle - (text.max_x() + 5.0)).abs() < 0.01, "{middle}");
+    assert!((end - (start + 2.0 * (middle - start))).abs() < 0.01, "{end}");
+}
+
+#[test]
 fn composed_text_in_an_editing_host_is_underlined_until_it_is_committed() {
     use vellium_types::{fragment::FragmentContent, journal::DocumentSelection};
     let mut f = Fixture::new(TEXT_CSS);
