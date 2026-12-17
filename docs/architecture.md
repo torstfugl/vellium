@@ -406,7 +406,7 @@ The shaders are in `crates/vellium-gpu/shaders/`. One shader, `static.wgsl`, dra
 | Gradient | `linear-`, `radial-`, `conic-gradient()` | Stops baked into one row of the gradient ramp texture, interpolated in the color space CSS specifies. |
 | Image | `<img>`, `background-image` | Atlas for images up to 512 px, own texture above that, mipmapped when drawn smaller. `object-fit` is resolved in paint. |
 | Text run | text fragments | R8 mask atlas for regular glyphs, RGBA8 atlas for color glyphs. Glyph positions snap to device pixels along the baseline. |
-| Path | inline SVG, `clip-path: path()`, Canvas 2D | Vello compute renders coverage into a texture, then the item shader samples it. Canvas 2D commands run in vellium-canvas, also on Vello. GLES targets lack compute and use Vello’s hybrid CPU/GPU renderer. |
+| Path | inline SVG, `clip-path: path()`, Canvas 2D | Vello compute renders coverage into a texture, then the item shader samples it. Paths up to 256 × 256 device pixels, such as icons, are drawn on the CPU into the same texture, so a window without larger ones or a canvas never creates Vello, which holds about 165 MiB. Canvas 2D commands run in vellium-canvas, also on Vello. GLES targets lack compute and use Vello’s hybrid CPU/GPU renderer. |
 | Clip | `overflow`, rounded overflow, `clip-path` | Scissor for axis-aligned rects; an SDF test inside the item shader for one rounded rect; a mask texture otherwise. |
 | Effect group | `opacity` over overlapping content, `filter`, `mix-blend-mode`, `backdrop-filter` | Offscreen surface, filter passes (separable Gaussian, color matrix), composited with the blend mode. Opacity on a single item folds into its color and allocates nothing. Paint omits content under zero opacity when no compositor animation can raise it. Its hit regions stay. |
 | Transform | `transform`, scroll and sticky offsets | A transform tree node. Instances carry a node index into a storage buffer of 4×4 matrices. |
@@ -650,11 +650,15 @@ vellium/
 │  ├─ vellium-native/       native modules: commands, events, managed state, menus
 │  ├─ vellium-native-macros/ the export and handlers! macros
 │  ├─ vellium-types/        types shared across crates, one module per seam
+│  ├─ vellium-ffi/          C ABI for opening a window in another app's process
+│  ├─ vellium-packer/       HTML compiler and pack writer, shared by the CLI and the host
 │  └─ vellium-cli/          vellium pack | inspect | dev | build | screenshot
 ├─ packages/
 │  ├─ vellium/               npm entry: vellium CLI shim, config types
 │  ├─ @vellium/dom/          JS DOM, CSSOM, events, Web API facades, journal encoder
 │  └─ @vellium/vite-plugin/  Vite dev-server plugin and launcher for vellium dev
+├─ dotnet/         the .NET library over vellium-ffi and its tests
+├─ samples/        HelloDotnet: Kestrel and React in one .NET process
 ├─ apps/           test apps: counter, todomvc, shadcn, virtual-list, workbench, one lib-* app per library, excalidraw
 ├─ vendor/         Excalidraw (submodule) and patched Stylo
 ├─ scripts/        check.sh, check.mjs and other tooling
