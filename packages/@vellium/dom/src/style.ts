@@ -10,28 +10,68 @@ type InlineStyle = {
   specified?(name: string, value: string): string | null;
 };
 
+// The properties the engine lays out and paints, which docs/support.md lists, without Firefox's aliases.
 const properties = new Set(`
-  align-content align-items align-self animation animation-delay animation-duration animation-name
-  appearance aspect-ratio background background-color background-image background-position
-  background-repeat background-size border border-bottom border-bottom-color border-bottom-left-radius
-  border-bottom-right-radius border-bottom-style border-bottom-width border-color border-left
-  border-left-color border-left-style border-left-width border-radius border-right border-right-color
-  border-right-style border-right-width border-style border-top border-top-color border-top-left-radius
-  border-top-right-radius border-top-style border-top-width border-width bottom box-shadow box-sizing caret-color
-  clear clip clip-path color column-gap contain content cursor direction display filter flex flex-basis
-  flex-direction flex-flow flex-grow flex-shrink flex-wrap float font font-family font-size
-  font-style font-variant font-weight gap grid grid-area grid-auto-columns grid-auto-flow
-  grid-auto-rows grid-column grid-row grid-template grid-template-areas grid-template-columns
-  grid-template-rows height inset isolation justify-content justify-items justify-self left letter-spacing
-  line-clamp line-height list-style list-style-type margin margin-bottom margin-left margin-right
-  margin-top max-height max-width min-height min-width object-fit object-position opacity order
-  outline outline-color outline-offset outline-style outline-width overflow overflow-wrap
-  overflow-x overflow-y padding padding-bottom padding-left padding-right padding-top padding-inline-start padding-inline-end padding-block-start padding-block-end perspective
-  pointer-events position resize right row-gap scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width text-align text-decoration
-  text-indent text-overflow text-shadow text-transform top touch-action transform transform-origin
-  transition transition-delay transition-duration transition-property user-select vertical-align
-  visibility white-space width will-change word-break word-spacing z-index
-  fill fill-opacity stroke stroke-width stop-color stop-opacity -webkit-line-clamp -webkit-box-orient
+  align-content align-items align-self alignment-baseline all animation animation-composition
+  animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count
+  animation-name animation-play-state animation-timing-function appearance aspect-ratio background
+  background-attachment background-clip background-color background-image background-origin
+  background-position background-position-x background-position-y background-repeat background-size
+  baseline-shift baseline-source block-size border border-block border-block-color border-block-end
+  border-block-end-color border-block-end-style border-block-end-width border-block-start
+  border-block-start-color border-block-start-style border-block-start-width border-block-style
+  border-block-width border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius
+  border-bottom-style border-bottom-width border-collapse border-color border-end-end-radius
+  border-end-start-radius border-image-outset border-image-repeat border-inline border-inline-color
+  border-inline-end border-inline-end-color border-inline-end-style border-inline-end-width
+  border-inline-start border-inline-start-color border-inline-start-style border-inline-start-width
+  border-inline-style border-inline-width border-left border-left-color border-left-style border-left-width
+  border-radius border-right border-right-color border-right-style border-right-width border-spacing
+  border-start-end-radius border-start-start-radius border-style border-top border-top-color
+  border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom
+  box-decoration-break box-shadow box-sizing caption-side caret-color clear clip clip-path color
+  color-scheme column-gap contain content cursor cx cy d direction display empty-cells fill fill-opacity
+  fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font
+  font-family font-feature-settings font-kerning font-language-override font-optical-sizing font-size
+  font-stretch font-style font-synthesis font-synthesis-position font-synthesis-small-caps
+  font-synthesis-style font-synthesis-weight font-variant font-variant-alternates font-variant-caps
+  font-variant-east-asian font-variant-ligatures font-variant-numeric font-variant-position
+  font-variation-settings font-weight font-width gap grid grid-area grid-auto-columns grid-auto-flow
+  grid-auto-rows grid-column grid-column-end grid-column-gap grid-column-start grid-gap grid-row
+  grid-row-end grid-row-gap grid-row-start grid-template grid-template-areas grid-template-columns
+  grid-template-rows height image-rendering inline-size inset inset-block inset-block-end inset-block-start
+  inset-inline inset-inline-end inset-inline-start isolation justify-content justify-items justify-self left
+  letter-spacing line-break line-clamp line-height list-style list-style-image list-style-position
+  list-style-type margin margin-block margin-block-end margin-block-start margin-bottom margin-inline
+  margin-inline-end margin-inline-start margin-left margin-right margin-top max-block-size max-height
+  max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit
+  object-position opacity order outline outline-color outline-offset outline-style outline-width overflow
+  overflow-block overflow-clip-margin overflow-inline overflow-wrap overflow-x overflow-y
+  overscroll-behavior overscroll-behavior-block overscroll-behavior-inline overscroll-behavior-x
+  overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom
+  padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top perspective
+  perspective-origin place-content place-items place-self pointer-events position quotes r resize right
+  rotate row-gap rx ry scale scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width stop-color
+  stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit
+  stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-decoration
+  text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent
+  text-justify text-overflow text-rendering text-shadow text-transform text-underline-offset text-wrap
+  text-wrap-mode text-wrap-style top touch-action transform transform-origin transform-style transition
+  transition-behavior transition-delay transition-duration transition-property transition-timing-function
+  translate unicode-bidi user-select vertical-align visibility white-space white-space-collapse width
+  will-change word-break word-spacing word-wrap x y z-index -webkit-align-content -webkit-align-items
+  -webkit-align-self -webkit-animation -webkit-animation-delay -webkit-animation-direction
+  -webkit-animation-duration -webkit-animation-fill-mode -webkit-animation-iteration-count
+  -webkit-animation-name -webkit-animation-play-state -webkit-animation-timing-function -webkit-appearance
+  -webkit-background-clip -webkit-background-origin -webkit-background-size
+  -webkit-border-bottom-left-radius -webkit-border-bottom-right-radius -webkit-border-radius
+  -webkit-border-top-left-radius -webkit-border-top-right-radius -webkit-box-orient -webkit-box-shadow
+  -webkit-box-sizing -webkit-clip-path -webkit-filter -webkit-flex -webkit-flex-basis -webkit-flex-direction
+  -webkit-flex-flow -webkit-flex-grow -webkit-flex-shrink -webkit-flex-wrap -webkit-font-feature-settings
+  -webkit-justify-content -webkit-line-clamp -webkit-order -webkit-perspective -webkit-perspective-origin
+  -webkit-transform -webkit-transform-origin -webkit-transform-style -webkit-transition
+  -webkit-transition-delay -webkit-transition-duration -webkit-transition-property
+  -webkit-transition-timing-function -webkit-user-select
 `.trim().split(/\s+/));
 
 function canonical(name: string): string {
