@@ -1136,7 +1136,6 @@ mod tests {
 
     #[test]
     fn drop_leave_targets_last_hovered_document_and_resets_after_drop() {
-
         use vellium_paint::{CommittedFrame, build_window_frame};
         use vellium_types::{
             Rect, Size,
