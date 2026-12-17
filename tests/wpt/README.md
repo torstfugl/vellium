@@ -11,6 +11,10 @@ recognised), as its name table says.
 [expected-failures.json](expected-failures.json) maps any known failing file or
 `file::subtest` to its missing feature for test reports.
 
+The `streams/` and `encoding/streams/` files cover the Streams API, except its
+byte streams and transferable streams. They run with Node's text coders behind
+`TextDecoderStream` and `TextEncoderStream`.
+
 ## Canvas 2D subset
 
 [canvas/](canvas/) imports the Canvas 2D subset that covers the Canvas 2D

@@ -206,6 +206,23 @@ const TESTHARNESS_STATUS = {
   4: "PRECONDITION_FAILED",
 };
 
+/** Node's TextDecoder, throwing the errors of `context`'s realm, which assert_throws_js compares. */
+function realmTextDecoder(context) {
+  return vm.runInContext(`(Decoder => {
+    const inRealm = run => {
+      try { return run(); } catch (error) { throw new globalThis[error.name](error.message); }
+    };
+    return class TextDecoder {
+      #decoder;
+      constructor(label = "utf-8", options = {}) { this.#decoder = inRealm(() => new Decoder(String(label), options)); }
+      get encoding() { return this.#decoder.encoding; }
+      get fatal() { return this.#decoder.fatal; }
+      get ignoreBOM() { return this.#decoder.ignoreBOM; }
+      decode(input, options) { return inRealm(() => this.#decoder.decode(input, options)); }
+    };
+  })`, context)(TextDecoder);
+}
+
 export async function runWptCase(casePath, {
   source = null,
   vendorDir = defaultVendorDir,
@@ -266,17 +283,22 @@ export async function runWptCase(casePath, {
 
   try {
     const modules = new Map();
-    const main = loadDomModule(context, resolve(domDistDir, "index.js"), modules);
-    await main.link((specifier, referrer) => {
-      const identifier = resolve(referrer.identifier, "..", specifier);
-      const rel = relative(domDistDir, identifier);
-      assert(!rel.startsWith(".." + sep), "Unexpected module outside vellium-dom");
-      return loadDomModule(context, identifier, modules);
-    });
-    await main.evaluate();
-
+    const load = async (entry) => {
+      const module = loadDomModule(context, resolve(domDistDir, entry), modules);
+      if (module.status === "unlinked") await module.link((specifier, referrer) => {
+        const identifier = resolve(referrer.identifier, "..", specifier);
+        const rel = relative(domDistDir, identifier);
+        assert(!rel.startsWith(".." + sep), "Unexpected module outside vellium-dom");
+        return loadDomModule(context, identifier, modules);
+      });
+      await module.evaluate();
+      return module.namespace;
+    };
     const globalObj = vm.runInContext("globalThis", context);
-    const doc = main.namespace.installDOM(globalObj);
+    const doc = (await load("index.js")).installDOM(globalObj);
+    if (/^(?:streams|encoding)\//.test(casePath)) {
+      (await load("streams/index.js")).installStreams(globalObj, realmTextDecoder(context), TextEncoder);
+    }
     globalObj.location = locationObj;
     // Remaining guarded bridges until vellium-dom provides window.parent/top/opener and document.readyState.
     if (globalObj.parent === undefined) globalObj.parent = globalObj;
@@ -497,5 +519,5 @@ if (isMain) {
       `WPT subset: ${report.totalFiles} files, ${report.passed} passed, ${report.failed} failed`,
     );
   }
-  if (report.failed !== 0) process.exitCode = 1;
+  if (report.failures.some(failure => failure.missingFeature === null)) process.exitCode = 1;
 }

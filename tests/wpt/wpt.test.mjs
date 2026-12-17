@@ -8,16 +8,19 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import cases from "./cases.json" with { type: "json" };
+import expectedFailures from "./expected-failures.json" with { type: "json" };
 import { WPT_REVISION, runWptCase, runWptSuite } from "./run.mjs";
 
-test("pinned WPT DOM/events subset passes 100% under upstream testharness.js", async () => {
+test("pinned WPT subset passes under upstream testharness.js but for the listed missing features", async () => {
   const report = await runWptSuite({ quiet: true });
   assert.equal(report.revision, WPT_REVISION);
   assert.equal(report.totalFiles, cases.length);
   assert.ok(report.totalSubtests >= 100, "the pinned DOM subset must run at least the original 100 subtests");
-  assert.equal(report.passed, report.totalSubtests);
-  assert.equal(report.failed, 0, JSON.stringify(report.failures, null, 2));
-  assert.equal(report.passRate, 1);
+  assert.deepEqual(
+    report.failures.map(failure => `${failure.file}::${failure.subtest}`).sort(),
+    Object.keys(expectedFailures).sort(),
+    JSON.stringify(report.failures, null, 2),
+  );
 });
 
 test("upstream testharness.js supports promise_test, async_test, add_cleanup, and assert_throws_dom", async () => {

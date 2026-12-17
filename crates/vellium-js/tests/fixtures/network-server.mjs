@@ -10,6 +10,7 @@ await new Promise(resolve => address.close(resolve));
 
 let attempts = 0;
 let sseConnections = 0;
+let liveConnections = 0, liveClosed = 0;
 const developmentModules = new Map([
   ["/dev-entry.js", `
     import { createHotContext } from "/@vite/client";
@@ -110,6 +111,25 @@ const vite = await createServer({
           case "/abort-stream":
             res.writeHead(200, { "Content-Type": "text/plain" });
             res.write("open");
+            break;
+          case "/live-events": {
+            // One event split inside a character, two in one chunk, then a
+            // close, and a second connection that stays open until the client leaves.
+            liveConnections++;
+            res.writeHead(200, { "Content-Type": "text/event-stream" });
+            if (liveConnections > 1) {
+              res.write("data: again\n\n");
+              req.socket.on("close", () => { liveClosed++; });
+              break;
+            }
+            const event = Buffer.from("data: caf\u00e9\n\ndata: two\n\ndata: three\n\n");
+            const split = event.indexOf(0xc3) + 1;
+            res.write(event.subarray(0, split));
+            setTimeout(() => res.end(event.subarray(split)), 50);
+            break;
+          }
+          case "/live-closed":
+            res.end(String(liveClosed));
             break;
           case "/events":
             sseConnections++;

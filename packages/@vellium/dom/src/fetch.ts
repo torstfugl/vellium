@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: MIT
 
 import { AbortController, AbortSignal } from "./abort.js";
+import { pipe, pipeOptions } from "./streams/pipe.js";
+import { Readable, Reader, tee } from "./streams/readable-core.js";
+import { isReadableStream, readableCore, wrapReadable } from "./streams/readable.js";
+import type { ReadableStream } from "./streams/readable.js";
+import { TransformStream } from "./streams/transform.js";
+import { writableCore } from "./streams/writable.js";
 import { URLSearchParams } from "./url.js";
 import type { ParsedURL } from "./url.js";
 
 export type HeaderPairs = [string, string][];
 type HeadersInit = Headers | Iterable<Iterable<string>> | Record<string, string>;
 export type BodyInit = string | ArrayBuffer | ArrayBufferView | NetworkBlob | URLSearchParams | FormDataLike;
+type StreamInit = BodyInit | ReadableStream;
 type FormDataValue = string | NetworkBlob;
 /** The public surface of the global FormData that bodies read and build. */
 type FormDataLike = Iterable<[string, FormDataValue]> & {
@@ -128,110 +135,50 @@ export type FetchHost = {
   fetchCancel(id: number): void;
 };
 
-type Read = IteratorResult<Uint8Array<ArrayBuffer>, undefined>;
-type Pull = () => Promise<Read>;
-const end = (): Read => ({ done: true, value: undefined });
+type Bytes = Uint8Array<ArrayBuffer>;
+type ByteStream = ReadableStream<Bytes>;
+type ByteSource = { start?(): void; pull?(): unknown; cancel?(reason: unknown): unknown };
 
-function buffered(data: Uint8Array<ArrayBuffer>): Pull {
-  let pending: Read = data.length === 0 ? end() : { done: false, value: data };
-  return async () => {
-    const chunk = pending;
-    pending = end();
-    return chunk;
-  };
+/** How much of a body is read ahead of the page, which lets small unread responses finish. */
+const READ_AHEAD = 64 * 1024;
+
+function byteStream(source: ByteSource): Readable<Bytes> {
+  return new Readable<Bytes>(source, { limit: READ_AHEAD, size: chunk => (chunk as Bytes).byteLength }).start();
 }
 
-class BodyStream {
-  locked = false;
-  used = false;
-  #pull: Pull;
-  #cancel: (reason?: unknown) => void;
-  #chain = Promise.resolve<unknown>(undefined);
-  #done = false;
+function buffered(data: Bytes): ByteStream {
+  const stream = byteStream({});
+  if (data.length !== 0) stream.enqueue(data);
+  stream.close();
+  return wrapReadable(stream);
+}
 
-  constructor(pull: Pull, cancel: (reason?: unknown) => void) {
-    this.#pull = pull;
-    this.#cancel = cancel;
-  }
-
-  #read(): Promise<Read> {
-    this.used = true;
-    const read = this.#chain.then(async () => {
-      const result = this.#done ? end() : await this.#pull();
-      this.#done = Boolean(result.done);
-      return result;
-    });
-    this.#chain = read.catch(() => {});
-    return read;
-  }
-  getReader() {
-    if (this.locked) throw new TypeError("Body stream is locked");
-    this.locked = true;
-    let active = true;
-    return {
-      read: () => active ? this.#read() : Promise.reject(new TypeError("Reader released")),
-      cancel: async (reason?: unknown) => {
-        if (!active) throw new TypeError("Reader released");
-        this.#stop(reason);
-      },
-      releaseLock: () => {
-        if (active) this.locked = false;
-        active = false;
-      },
-    };
-  }
-  #stop(reason: unknown): void {
-    this.used = this.#done = true;
-    this.#cancel(reason);
-  }
-  async cancel(reason?: unknown): Promise<void> {
-    if (this.locked) throw new TypeError("Body stream is locked");
-    this.#stop(reason);
-  }
-  async *[Symbol.asyncIterator](): AsyncIterableIterator<Uint8Array<ArrayBuffer>> {
-    const reader = this.getReader();
-    let done = false;
-    try {
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) {
-          done = true;
-          return;
-        }
-        yield chunk.value;
-      }
-    } finally {
-      if (!done) await reader.cancel();
-      reader.releaseLock();
+async function collect(stream: ByteStream): Promise<Bytes> {
+  const reader = new Reader(readableCore(stream));
+  const chunks = [];
+  let length = 0;
+  while (true) {
+    const { done, value } = await reader.next();
+    if (done) return combine(chunks, length);
+    if (!(value instanceof Uint8Array)) {
+      const error = new TypeError("A body stream may only contain Uint8Array chunks");
+      reader.attached().cancel(error).catch(() => {});
+      throw error;
     }
+    chunks.push(value);
+    length += value.length;
   }
-  clone(): BodyStream {
-    if (this.used || this.locked) throw new TypeError("Body stream was already used");
-    const pull = this.#pull, cancel = this.#cancel;
-    const queues: [Read[], Read[]] = [[], []];
-    const cancelled = [false, false];
-    let chain = Promise.resolve<unknown>(undefined);
-    const read = (branch: 0 | 1) => {
-      const other = branch === 0 ? 1 : 0;
-      const pending = chain.then(async () => {
-        const queued = queues[branch].shift();
-        if (queued !== undefined) return queued;
-        const item = await pull();
-        if (!cancelled[other]) queues[other].push(item.done ? item : { done: false, value: item.value.slice() });
-        return item;
-      });
-      chain = pending.catch(() => {});
-      return pending;
-    };
-    const stop = (branch: number, reason: unknown) => {
-      cancelled[branch] = true;
-      queues[branch].length = 0;
-      if (cancelled.every(Boolean)) cancel(reason);
-    };
-    this.#pull = () => read(0);
-    this.#cancel = reason => stop(0, reason);
-    return new BodyStream(() => read(1), reason => stop(1, reason));
-  }
+}
+
+function unusable(stream: ReadableStream): boolean {
+  return stream.locked || readableCore(stream).disturbed;
+}
+
+/** The stream a body init brings itself, which a body may only take over untouched. */
+function ownStream(value: unknown): ByteStream | undefined {
+  if (!isReadableStream(value)) return undefined;
+  if (unusable(value)) throw new TypeError("The body stream is locked or already used");
+  return value as ByteStream;
 }
 
 function encode(host: FetchHost, value: BodyInit | null | undefined): Uint8Array<ArrayBuffer> | null {
@@ -275,7 +222,7 @@ function createBlob(host: FetchHost) {
     slice(start?: number, end?: number, type?: string): Blob {
       return new Blob([blobBytes(this)!.subarray(start, end)], { type });
     }
-    stream(): BodyStream { return new BodyStream(buffered(blobBytes(this)!.slice()), () => {}); }
+    stream(): ByteStream { return buffered(blobBytes(this)!.slice()); }
     async bytes(): Promise<Uint8Array<ArrayBuffer>> { return blobBytes(this)!.slice(); }
     async arrayBuffer(): Promise<ArrayBuffer> { return (await this.bytes()).buffer; }
     async text(): Promise<string> { return host.utf8Decode(blobBytes(this)!).replace(/^\ufeff/, ""); }
@@ -334,6 +281,13 @@ function multipart(host: FetchHost, entries: Iterable<[string, FormDataValue]>):
     bytes: combine(parts, parts.reduce((total, part) => total + part.length, 0)),
     type: `multipart/form-data; boundary=${boundary}`,
   };
+}
+
+/** Moves a body to a new request, which leaves the old one used. */
+function takeBody(body: ByteStream): ByteStream {
+  const { readable, writable } = new TransformStream<Bytes, Bytes>();
+  pipe(readableCore(body), writableCore(writable), pipeOptions(undefined)).catch(() => {});
+  return readable;
 }
 
 /**
@@ -416,7 +370,7 @@ function parseMultipart(host: FetchHost, body: Uint8Array<ArrayBuffer>, boundary
 }
 
 type RequestInit = {
-  method?: string; headers?: HeadersInit; body?: BodyInit | null; signal?: AbortSignal | null;
+  method?: string; headers?: HeadersInit; body?: StreamInit | null; signal?: AbortSignal | null; duplex?: "half";
   redirect?: RedirectMode; credentials?: "omit" | "same-origin" | "include";
 };
 type ResponseInit = { status?: number; statusText?: string; headers?: HeadersInit };
@@ -431,14 +385,14 @@ export type FetchResponse = {
   readonly status: number;
   readonly ok: boolean;
   readonly headers: Headers;
-  readonly body: BodyStream | null;
+  readonly body: ByteStream | null;
   text(): Promise<string>;
 };
 type FetchRequest = { readonly url: string };
 export type Fetch = (input: string | { toString(): string } | FetchRequest, init?: RequestInit) => Promise<FetchResponse>;
 type FetchAPI = {
   Request: new (input: string | { toString(): string }, init?: RequestInit) => FetchRequest;
-  Response: new (value?: BodyInit | null, init?: ResponseInit) => FetchResponse;
+  Response: new (value?: StreamInit | null, init?: ResponseInit) => FetchResponse;
   Blob: new (parts?: Iterable<BodyInit>, options?: BlobOptions) => NetworkBlob;
   File: new (parts: Iterable<BodyInit>, name: string, options?: BlobOptions & { lastModified?: number }) => NetworkBlob;
   fetch: Fetch;
@@ -450,22 +404,27 @@ export function createFetch(
   global: Record<PropertyKey, unknown> = {},
 ): FetchAPI {
   const { Blob, File } = createBlob(host);
+  /** Splits the body between the object and its clone. */
+  let splitBody: (owner: Body) => ByteStream | null;
   abstract class Body {
     abstract readonly headers: Headers;
-    #body: BodyStream | null;
-    constructor(body: BodyStream | null) { this.#body = body; }
-    get body(): BodyStream | null { return this.#body; }
-    get bodyUsed(): boolean { return this.#body?.used ?? false; }
-    async bytes(): Promise<Uint8Array<ArrayBuffer>> {
+    #body: ByteStream | null;
+    static {
+      splitBody = owner => {
+        if (owner.#body === null) return null;
+        if (unusable(owner.#body)) throw new TypeError("Body was already used");
+        const [first, second] = tee(readableCore(owner.#body), chunk => chunk.slice());
+        owner.#body = wrapReadable(first);
+        return wrapReadable(second);
+      };
+    }
+    constructor(body: ByteStream | null) { this.#body = body; }
+    get body(): ByteStream | null { return this.#body; }
+    get bodyUsed(): boolean { return this.#body !== null && readableCore(this.#body).disturbed; }
+    async bytes(): Promise<Bytes> {
       if (this.#body === null) return new Uint8Array();
-      if (this.bodyUsed || this.#body.locked) throw new TypeError("Body stream was already used");
-      let length = 0;
-      const chunks = [];
-      for await (const chunk of this.#body) {
-        chunks.push(chunk);
-        length += chunk.length;
-      }
-      return combine(chunks, length);
+      if (unusable(this.#body)) throw new TypeError("Body was already used");
+      return collect(this.#body);
     }
     async arrayBuffer(): Promise<ArrayBuffer> { return (await this.bytes()).buffer; }
     async text(): Promise<string> { return host.utf8Decode(await this.bytes()).replace(/^\ufeff/, ""); }
@@ -496,7 +455,8 @@ export function createFetch(
     }
   }
 
-  const requests = new WeakMap<Request, Uint8Array<ArrayBuffer> | null>();
+  /** The bytes of each request body that did not come as a stream. */
+  const requests = new WeakMap<Request, Bytes | null>();
   const requestClone = Symbol("clone Request");
   class Request extends Body {
     readonly url: string;
@@ -515,19 +475,27 @@ export function createFetch(
       if (!token.test(method) || ["CONNECT", "TRACE", "TRACK"].includes(upper)) throw new TypeError("Invalid request method");
       if (["DELETE", "GET", "HEAD", "OPTIONS", "POST", "PUT"].includes(upper)) method = upper;
       const inherited = original !== undefined && init.body == null;
-      if (inherited && (original.bodyUsed || original.body?.locked)) throw new TypeError("Request body was already used");
-      const extracted = inherited ? null : extract(host, init.body, global);
+      const source = inherited ? original.body : init.body;
+      if (inherited && source !== null && unusable(source as ByteStream)) throw new TypeError("Request body was already used");
+      if (source != null && (method === "GET" || method === "HEAD")) throw new TypeError("GET and HEAD cannot have a body");
+      let stream = inherited ? undefined : ownStream(source);
+      if (stream !== undefined && init.duplex !== "half") throw new TypeError("A stream body needs duplex: 'half'");
+      const extracted = inherited || stream !== undefined ? null : extract(host, init.body as BodyInit | null | undefined, global);
       const bytes = inherited ? requests.get(original)! : extracted?.bytes ?? null;
-      if (bytes !== null && (method === "GET" || method === "HEAD")) throw new TypeError("GET and HEAD cannot have a body");
       const redirect = init.redirect ?? original?.redirect ?? "follow";
       if (!["follow", "manual", "error"].includes(redirect)) throw new TypeError("Invalid redirect mode");
       const credentials = init.credentials ?? original?.credentials ?? "same-origin";
       if (!["omit", "same-origin", "include"].includes(credentials)) throw new TypeError("Invalid credentials mode");
       const signal = init.signal === null ? undefined : init.signal ?? original?.signal;
       if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError("Invalid request signal");
-      super(bytes === null ? null : new BodyStream(buffered(bytes.slice()), () => {}));
+      if (bytes !== null) {
+        stream = buffered(bytes.slice());
+        if (inherited && clone !== requestClone) void original.body!.cancel();
+      } else if (inherited && source !== null) {
+        stream = clone === requestClone ? splitBody(original)! : takeBody(source as ByteStream);
+      }
+      super(stream ?? null);
       requests.set(this, bytes);
-      if (inherited && clone !== requestClone && original.body !== null) void original.body.cancel();
       this.url = url.href;
       this.method = method;
       this.headers = new Headers(init.headers ?? original?.headers);
@@ -542,29 +510,29 @@ export function createFetch(
   }
 
   const internal = Symbol("network Response");
-  type InternalResponse = { body: BodyStream | null; data: ResponseData; headers: Headers; type: Response["type"] };
+  type InternalResponse = { body: ByteStream | null; data: ResponseData; headers: Headers; type: Response["type"] };
   const responseState = new WeakMap<Response, InternalResponse>();
   class Response extends Body {
-    constructor(value?: BodyInit | null, init?: ResponseInit);
+    constructor(value?: StreamInit | null, init?: ResponseInit);
     constructor(value: typeof internal, init: InternalResponse);
-    constructor(value?: BodyInit | null | typeof internal, init: ResponseInit | InternalResponse = {}) {
+    constructor(value?: StreamInit | null | typeof internal, init: ResponseInit | InternalResponse = {}) {
       if (value === internal) {
         const state = init as InternalResponse;
         super(state.body);
         responseState.set(this, state);
       } else {
         const options = init as ResponseInit;
-        const extracted = extract(host, value, global);
-        const bytes = extracted?.bytes ?? null;
+        const stream = ownStream(value);
+        const extracted = stream === undefined ? extract(host, value as BodyInit | null | undefined, global) : null;
+        const body = extracted === null ? stream ?? null : buffered(extracted.bytes);
         const status = Math.trunc(Number(options.status ?? 200));
         if (status < 200 || status > 599 || !Number.isFinite(status)) throw new RangeError("Invalid response status");
-        if (bytes !== null && [204, 205, 304].includes(status)) throw new TypeError("Response status cannot have a body");
+        if (body !== null && [204, 205, 304].includes(status)) throw new TypeError("Response status cannot have a body");
         const statusText = String(options.statusText ?? "");
         if (!/^[\t\x20-\x7e\x80-\xff]*$/.test(statusText)) throw new TypeError("Invalid response status text");
         const headers = new Headers(options.headers);
         const contentType = extracted?.type;
         if (contentType && !headers.has("content-type")) headers.set("content-type", contentType);
-        const body = bytes === null ? null : new BodyStream(buffered(bytes), () => {});
         super(body);
         responseState.set(this, {
           body, headers, type: "default",
@@ -583,7 +551,7 @@ export function createFetch(
     clone(): Response {
       const state = responseState.get(this)!;
       return new Response(internal, {
-        ...state, body: this.body?.clone() ?? null,
+        ...state, body: splitBody(this),
         headers: state.type === "default" ? new Headers(state.headers) : Headers.immutable(state.headers),
       });
     }
@@ -615,62 +583,57 @@ export function createFetch(
   async function requestResource(frame: boolean, input: string | { toString(): string } | Request, init?: RequestInit): Promise<Response> {
     const request = new Request(input, init);
     request.signal.throwIfAborted();
+    // The transport sends a body whole, so one that is still being produced is gathered first.
+    const bytes = requests.get(request) ?? (request.body === null ? undefined : await collect(request.body));
+    request.signal.throwIfAborted();
     return new Promise<Response>((resolve, reject) => {
-      let complete = false, failed = false, failure: unknown;
-      let reader: ReturnType<typeof Promise.withResolvers<Read>> | undefined;
-      const signal = request.signal;
-      function stop(): void {
+      const { signal } = request;
+      let body: Readable<Bytes> | undefined;
+      let pulled: (() => void) | undefined;
+      const stop = (): void => {
         host.fetchCancel(id);
         release(id);
-        signal.removeEventListener("abort", abort);
-      }
-      function fail(error: unknown): void {
-        failed = true;
-        failure = error;
-        reader?.reject(error);
-        reject(error);
+      };
+      const fail = (error: unknown): void => {
         stop();
-      }
-      function abort(): void { fail(signal.reason); }
-      function pull(): Promise<Read> {
-        if (failed) return Promise.reject(failure);
-        if (complete) return Promise.resolve(end());
-        reader = Promise.withResolvers<Read>();
-        host.fetchCredit(id, 64 * 1024);
-        return reader.promise;
-      }
+        reject(error);
+        body?.error(error);
+      };
       const id = subscribe((kind, payload) => {
         switch (kind) {
           case "headers": {
             const data = payload as ResponseData;
-            const body = request.method === "HEAD" || [0, 204, 205, 304].includes(data.status)
-              ? null : new BodyStream(pull, () => {
-                complete = true;
-                reader?.resolve(end());
-                stop();
+            if (request.method !== "HEAD" && ![0, 204, 205, 304].includes(data.status)) {
+              body = byteStream({
+                pull() {
+                  host.fetchCredit(id, READ_AHEAD);
+                  return new Promise<void>(resolve => { pulled = resolve; });
+                },
+                cancel: stop,
               });
+            }
             resolve(new Response(internal, {
-              body, data, headers: Headers.immutable(data.headers),
+              body: body === undefined ? null : wrapReadable(body), data, headers: Headers.immutable(data.headers),
               type: data.status === 0 ? "opaqueredirect" : "basic",
             }));
             break;
           }
           case "chunk":
-            reader?.resolve({ done: false, value: payload as Uint8Array<ArrayBuffer> });
-            reader = undefined;
+            body!.enqueue(payload as Bytes);
+            pulled?.();
             break;
           case "end":
-            complete = true;
-            reader?.resolve(end());
             stop();
+            body?.close();
             break;
           case "error":
             fail(new TypeError("Failed to fetch"));
             break;
         }
       });
-      signal.addEventListener("abort", abort, { once: true });
-      host.fetchStart(id, request.url, request.method, [...request.headers], requests.get(request) ?? undefined, frame ? "same-origin" : request.redirect,
+      // An abort after the last byte still fails a body that has not been read.
+      signal.addEventListener("abort", () => fail(signal.reason), { once: true });
+      host.fetchStart(id, request.url, request.method, [...request.headers], bytes, frame ? "same-origin" : request.redirect,
         request.credentials !== "omit");
     });
   }

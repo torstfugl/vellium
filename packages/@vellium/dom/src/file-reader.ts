@@ -4,6 +4,7 @@ import { reflectedEvent } from "./handlers.js";
 import { dispatchTrustedEvent, DOMException, EventTarget, ProgressEvent } from "./events.js";
 import { blobBytes } from "./fetch.js";
 import type { NetworkBlob } from "./fetch.js";
+import { installStreams } from "./streams/index.js";
 
 type Host = {
   postTask(callback: () => void): void;
@@ -182,4 +183,5 @@ export function installFiles(global: Record<PropertyKey, unknown>, host: Host): 
   }
 
   Object.assign(global, { FileReader, TextEncoder, TextDecoder, atob, btoa });
+  installStreams(global, TextDecoder, TextEncoder);
 }

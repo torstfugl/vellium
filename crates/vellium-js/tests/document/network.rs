@@ -281,6 +281,50 @@ fn allowed_http_aborts_and_event_stream_resume() {
 }
 
 #[test]
+fn a_piped_event_stream_is_live_reconnects_and_closes_its_connection() {
+    let vite = Vite::start();
+    let mut runner = runner(
+        sources(|_| None).with_dev_server(),
+        &format!("{}/index.html", vite.origin()),
+        &[],
+    );
+    runner
+        .eval(
+            r#"
+        globalThis.result = null;
+        (async () => {
+          const events = [], controller = new AbortController();
+          const connect = async stop => {
+            const response = await fetch("/live-events", { signal: controller.signal });
+            const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+            let buffer = "", chunks = 0;
+            for (;;) {
+              const { value, done } = await reader.read();
+              if (done) return [chunks, buffer];
+              chunks++;
+              buffer += value;
+              for (let end; (end = buffer.indexOf("\n\n")) !== -1; buffer = buffer.slice(end + 2)) {
+                events.push(buffer.slice(6, end));
+                stop?.();
+              }
+            }
+          };
+          const first = await connect();
+          const second = await connect(() => controller.abort()).catch(error => error.name);
+          let closed = "0";
+          while (closed === "0") closed = await (await fetch("/live-closed")).text();
+          globalThis.result = [events, first, second, closed];
+        })().catch(error => { globalThis.result = String(error.stack); });
+    "#,
+        )
+        .unwrap();
+    assert_eq!(
+        await_result(&mut runner, "globalThis.result"),
+        r#"[["café","two","three","again"],[2,""],"AbortError","1"]"#
+    );
+}
+
+#[test]
 fn dev_module_graph_loads_from_vite_and_applies_hmr() {
     let vite = Vite::start();
     let origin = vite.origin();

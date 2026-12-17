@@ -1,1 +1,5 @@
-{}
+{
+  "encoding/streams/decode-utf8.any.js::decoding a transferred Uint8Array chunk should give no output": "MessageChannel in the Node runner",
+  "encoding/streams/decode-utf8.any.js::decoding a transferred ArrayBuffer chunk should give no output": "MessageChannel in the Node runner",
+  "streams/piping/abort.any.js::pipeTo on a teed readable byte stream should only be aborted when both branches are aborted": "readable byte streams"
+}
