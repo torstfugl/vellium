@@ -69,6 +69,14 @@ A server's first answer is its slowest. If the app has the page's HTML at hand,
 pass it with `Load(url, html)` and the window does not wait for that answer.
 With `AssetRoot` it opens without a single request.
 
+## Memory on Windows
+
+The page uses less memory when the process runs on the segment heap. The
+setting has to be in the app's own exe. Add
+[`app.manifest`](../samples/HelloDotnet/app.manifest) to the project and name it
+in the `ApplicationManifest` property. Windows before 10 version 2004 ignores
+the setting.
+
 ## The native library
 
 `cargo build --release -p vellium-ffi` builds `vellium_ffi.dll`,
