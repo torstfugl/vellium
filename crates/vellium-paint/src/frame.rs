@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
 use color::{ColorSpaceTag as Tag, DynamicColor};
 use vellium_types::{
@@ -578,22 +574,23 @@ fn prepare<'a>(
     tree: &'a FragmentTree,
     properties: &mut PropertyBuilder,
 ) -> Result<Vec<PaintFragment<'a>>, PaintError> {
-    let mut fragments = Vec::new();
-    let mut visited = HashSet::with_capacity(tree.nodes.len());
-    let mut pending = vec![(tree.root, None)];
-    while let Some((id, parent)) = pending.pop() {
+    let mut fragments = Vec::with_capacity(tree.nodes.len());
+    properties.start_document(tree.nodes.len());
+    let mut pending = vec![(tree.root, None, properties.viewport)];
+    while let Some((id, parent, inherited)) = pending.pop() {
         let fragment = tree
             .nodes
             .get(&id)
             .ok_or(PaintError::MissingFragment(id.0))?;
-        if fragment.id != id || fragment.parent != parent || !visited.insert(id) {
+        if fragment.id != id || fragment.parent != parent {
             return Err(PaintError::InvalidFragment(id.0));
         }
         if fragment.style.display == Display::None {
             continue;
         }
-        let inherited = parent.map_or(properties.viewport, |id| properties.descendants(id));
-        let (decoration, content) = properties.add(fragment, inherited, tree.root);
+        let (decoration, content, descendants) = properties
+            .add(fragment, inherited, tree.root)
+            .ok_or(PaintError::InvalidFragment(id.0))?;
         fragments.push(PaintFragment {
             fragment,
             decoration,
@@ -604,7 +601,7 @@ fn prepare<'a>(
                 .children
                 .iter()
                 .rev()
-                .map(|child| (*child, Some(id))),
+                .map(|child| (*child, Some(id), descendants)),
         );
     }
     Ok(fragments)
@@ -622,7 +619,7 @@ fn append_hit_regions(
     } else if matches!(phase, Phase::Chrome) {
         let fragment = paint.fragment;
         let viewport = fragment.kind == FragmentKind::Viewport;
-        let scroll = properties.descendants(fragment.id).scroll;
+        let scroll = paint.content.scroll;
         for (bounds, bar) in scrollbar_items(fragment) {
             let target = if viewport {
                 mirror.document_element()
@@ -638,12 +635,8 @@ fn append_hit_regions(
                 pointer_events: fragment.style.pointer_events,
                 cursor: Default::default(),
                 listeners: mirror.path_listeners(target),
-                scroll_chain: properties.scroll_chain(scroll),
-                scrollbar: Some(crate::ScrollbarRegion {
-                    scroll,
-                    bar,
-                    viewport,
-                }),
+                scroll,
+                scrollbar: Some(crate::ScrollbarRegion { bar, viewport }),
             });
         }
     }
@@ -690,7 +683,7 @@ fn build_hit_region(
         cursor: fragment.style.cursor,
         pointer_events: fragment.style.pointer_events,
         listeners: mirror.path_listeners(target),
-        scroll_chain: properties.scroll_chain(paint.content.scroll),
+        scroll: paint.content.scroll,
         scrollbar: None,
     })
 }
@@ -700,6 +693,7 @@ struct ItemBuilder<'a, 'tree> {
     list: &'a mut Vec<DisplayItem>,
     properties: &'a mut PropertyBuilder,
     refs: PropertyRefs,
+    scroll: ScrollId,
     slot: u32,
     decoration: RoundedRect,
 }
@@ -723,6 +717,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             list,
             properties,
             refs,
+            scroll: paint.content.scroll,
             slot,
             decoration: RoundedRect::new(fragment.border_box, fragment.style.radii),
         }
@@ -987,8 +982,8 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     }
 
     fn scrollbars(&mut self) {
-        let scroll = self.properties.descendants(self.fragment.id).scroll;
         for (bounds, bar) in scrollbar_items(self.fragment) {
+            let scroll = self.scroll;
             self.push(bounds, Primitive::Scrollbar { scroll, bar });
         }
     }

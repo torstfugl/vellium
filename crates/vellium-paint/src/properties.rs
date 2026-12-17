@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
 use vellium_types::{DocumentId, DocumentNode, NodeId, Point, Rect};
 
 use crate::{AnimationTarget, RoundedRect, animation::affects_transform, input::*};
@@ -202,7 +203,9 @@ pub(crate) struct PropertyBuilder {
     effects: Vec<EffectNode>,
     scrolls: Vec<ScrollNode>,
     animations: Vec<AnimationTarget>,
-    descendants: HashMap<(DocumentId, FragmentId), PropertyRefs>,
+    /// What content positioned by a fragment inherits, for the out-of-flow
+    /// boxes it contains.
+    descendants: FxHashMap<FragmentId, PropertyRefs>,
 }
 
 impl PropertyBuilder {
@@ -251,9 +254,14 @@ impl PropertyBuilder {
                 scrollbar_interaction: Default::default(),
                 overscroll: [OverscrollBehavior::Auto; 2],
             }],
-            descendants: HashMap::new(),
+            descendants: FxHashMap::default(),
             animations: Vec::new(),
         }
+    }
+
+    pub fn start_document(&mut self, fragments: usize) {
+        self.descendants.clear();
+        self.descendants.reserve(fragments);
     }
 
     fn transform(&mut self, node: TransformNode) -> TransformId {
@@ -287,19 +295,21 @@ impl PropertyBuilder {
         self.clip(node, None)
     }
 
+    /// The properties of a fragment's decoration, its content and its
+    /// descendants. `None` if the document has added the fragment before.
     pub fn add(
         &mut self,
         fragment: &Fragment,
         inherited: PropertyRefs,
         root: FragmentId,
-    ) -> (PropertyRefs, PropertyRefs) {
+    ) -> Option<(PropertyRefs, PropertyRefs, PropertyRefs)> {
         let style = &fragment.style;
         let mut decoration = inherited;
         if matches!(style.position, Position::Absolute | Position::Fixed) {
             let containing = fragment
                 .containing_block
                 .filter(|&id| style.position != Position::Fixed || id != root)
-                .and_then(|id| self.descendants.get(&(self.document, id)))
+                .and_then(|id| self.descendants.get(&id))
                 .copied()
                 .unwrap_or(self.viewport);
             decoration.transform = containing.transform;
@@ -393,9 +403,10 @@ impl PropertyBuilder {
                 preserve_3d: style.preserve_3d,
             });
         }
-        self.descendants
-            .insert((self.document, fragment.id), descendants);
-        (decoration, content)
+        if self.descendants.insert(fragment.id, descendants).is_some() {
+            return None;
+        }
+        Some((decoration, content, descendants))
     }
 
     /// For each effect node, whether its content paints nothing: the node
@@ -468,16 +479,6 @@ impl PropertyBuilder {
         refs
     }
 
-    pub fn scroll_chain(&self, mut scroll: ScrollId) -> Box<[DocumentNode]> {
-        let mut chain = Vec::new();
-        while scroll != ScrollId(0) {
-            let node = &self.scrolls[scroll.0 as usize];
-            chain.push(node.owner);
-            scroll = node.parent;
-        }
-        chain.into_boxed_slice()
-    }
-
     fn find_scroll_owner(&self, mut scroll: ScrollId, owner: NodeId) -> Option<ScrollId> {
         while scroll != ScrollId(0) {
             let node = &self.scrolls[scroll.0 as usize];
@@ -487,10 +488,6 @@ impl PropertyBuilder {
             scroll = node.parent;
         }
         None
-    }
-
-    pub fn descendants(&self, id: FragmentId) -> PropertyRefs {
-        self.descendants[&(self.document, id)]
     }
 
     fn scroll_content(

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::collections::HashMap;
-
+use rustc_hash::FxHashMap;
 use vellium_types::{Rect, render::Viewport};
 
 use crate::{CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, hit::world_transforms};
@@ -27,7 +26,7 @@ pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame)
     if next.property_trees.effects.len() > 1 {
         return Damage::Full;
     }
-    let mut before: HashMap<_, _> = old
+    let mut before: FxHashMap<_, _> = old
         .display_list
         .iter()
         .enumerate()

@@ -89,12 +89,15 @@ pub(crate) fn paint_order(
             context.inline.push(Entry::Fragment(index, Phase::Chrome));
             continue;
         }
-        let fragment = &tree.nodes[&id];
-        let style = &fragment.style;
-        if style.display == Display::None {
+        // `fragments` has this order too, without the fragments that have no box.
+        let Some(fragment) = fragments
+            .get(index)
+            .map(|paint| paint.fragment)
+            .filter(|fragment| fragment.id == id)
+        else {
             continue;
-        }
-        debug_assert_eq!(fragments[index].fragment.id, id);
+        };
+        let style = &fragment.style;
         let positioned = style.position != Position::Static;
         let level = if positioned || style.flex_or_grid_item {
             style.z_index

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Geometry and paint values resolved for the stacking and display-list walks.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
 use vellium_types::{
     NodeId, Point, Rect, Size,
     host::ListenerFlags,
@@ -20,7 +21,7 @@ pub use vellium_types::fragment::{
 pub struct FragmentTree {
     pub document: vellium_types::DocumentId,
     pub root: FragmentId,
-    pub nodes: Arc<BTreeMap<FragmentId, Arc<Fragment>>>,
+    pub nodes: Arc<FxHashMap<FragmentId, Arc<Fragment>>>,
 }
 
 #[derive(Debug)]

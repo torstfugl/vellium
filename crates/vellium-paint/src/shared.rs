@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Resolve the engine snapshot into the inputs used by display-list construction.
 
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{cell::RefCell, sync::Arc};
 
 use kurbo::Shape;
+use rustc_hash::FxHashMap;
 use vellium_types::{
     DocumentId, NodeId, Point, Rect, Size,
     fragment::{self as css, FragmentId},
@@ -119,15 +116,16 @@ pub fn build_window_frame_with_overlays(
             )
         })
         .collect();
+    let main = cache.project(
+        document,
+        fragments,
+        mirror,
+        dpr,
+        active(document),
+        selection.caret_visible,
+    );
     let mut frame = crate::build_resolved_documents(
-        &cache.project(
-            document,
-            fragments,
-            mirror,
-            dpr,
-            active(document),
-            selection.caret_visible,
-        ),
+        &main,
         &Mirror::new(mirror),
         resource_updates,
         projected,
@@ -186,7 +184,7 @@ pub fn build_hit_test_for_document(
 pub(crate) struct Mirror<'a> {
     inner: &'a dyn css::MirrorRead,
     /// The listeners on each event path looked up so far.
-    paths: RefCell<HashMap<NodeId, ListenerFlags>>,
+    paths: RefCell<FxHashMap<NodeId, ListenerFlags>>,
 }
 
 impl<'a> Mirror<'a> {
@@ -258,14 +256,16 @@ impl input::MirrorRead for Mirror<'_> {
 /// The paint inputs of the last frame, by document. A fragment that layout
 /// left alone keeps its input, so a frame resolves only what changed.
 #[derive(Debug, Default)]
-pub struct ProjectionCache(HashMap<DocumentId, Projected>);
+pub struct ProjectionCache(FxHashMap<DocumentId, Projected>);
 
 #[derive(Debug)]
 struct Projected {
     dpr: f64,
     active: bool,
-    sources: css::Fragments,
-    nodes: Arc<BTreeMap<FragmentId, Arc<input::Fragment>>>,
+    /// The change of the tree that `sources` and `nodes` are up to date with.
+    seen: css::FragmentsSeen,
+    sources: FxHashMap<FragmentId, Arc<css::Fragment>>,
+    nodes: Arc<FxHashMap<FragmentId, Arc<input::Fragment>>>,
     /// The caret that the last frame left out.
     hidden_caret: Option<FragmentId>,
     used: bool,
@@ -287,34 +287,43 @@ impl ProjectionCache {
             .unwrap_or_else(|| Projected {
                 dpr,
                 active,
-                sources: css::Fragments::default(),
+                seen: css::FragmentsSeen::default(),
+                sources: FxHashMap::default(),
                 nodes: Arc::default(),
                 hidden_caret: None,
                 used: true,
             });
         let nodes = Arc::make_mut(&mut cached.nodes);
-        let mut changed = false;
-        let mut old = cached.sources.iter_shared().peekable();
-        for (id, fragment) in tree.nodes.iter_shared() {
-            while let Some((gone, _)) = old.next_if(|(old, _)| *old < id) {
-                nodes.remove(&gone);
-                changed = true;
-            }
-            let same = old
-                .next_if(|(old, _)| *old == id)
-                .is_some_and(|(_, old)| Arc::ptr_eq(old, fragment));
-            if !same || cached.hidden_caret == Some(id) {
+        // The fragment that was drawn without its caret is drawn anew.
+        let shown_caret = cached.hidden_caret.take();
+        if let Some(id) = shown_caret {
+            cached.sources.remove(&id);
+        }
+        let mut update = |id, fragment: Option<&Arc<css::Fragment>>| {
+            let Some(fragment) = fragment else {
+                cached.sources.remove(&id);
+                nodes.remove(&id);
+                return;
+            };
+            let old = cached.sources.insert(id, Arc::clone(fragment));
+            if old.is_none_or(|old| !Arc::ptr_eq(&old, fragment)) {
                 nodes.insert(id, Arc::new(project(fragment, mirror, dpr, active)));
-                changed = true;
+            }
+        };
+        if let Some(changes) = tree.nodes.changes_since(cached.seen) {
+            for id in changes.iter().copied().chain(shown_caret) {
+                update(id, tree.nodes.get_shared(&id));
+            }
+        } else {
+            for (id, fragment) in tree.nodes.iter_shared() {
+                update(id, Some(fragment));
+            }
+            if cached.sources.len() > tree.nodes.len() {
+                cached.sources.retain(|id, _| tree.nodes.contains_key(id));
+                nodes.retain(|id, _| tree.nodes.contains_key(id));
             }
         }
-        for (gone, _) in old {
-            nodes.remove(&gone);
-            changed = true;
-        }
-        if changed {
-            cached.sources = tree.nodes.clone();
-        }
+        cached.seen = tree.nodes.seen();
         cached.hidden_caret = tree
             .caret
             .filter(|_| !(active && caret_visible))

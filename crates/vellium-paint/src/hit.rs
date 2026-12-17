@@ -41,13 +41,13 @@ pub struct HitRegion {
     pub cursor: Cursor,
     pub pointer_events: bool,
     pub listeners: ListenerFlags,
-    pub scroll_chain: Box<[DocumentNode]>,
+    /// The innermost scroller that moves what is inside the region.
+    pub scroll: crate::ScrollId,
     pub scrollbar: Option<ScrollbarRegion>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollbarRegion {
-    pub scroll: crate::ScrollId,
     pub bar: crate::Scrollbar,
     pub viewport: bool,
 }
@@ -230,7 +230,7 @@ impl HitSnapshot {
         let region = self.regions.regions.iter().rev().find(|region| {
             region.pointer_events
                 && region.scrollbar.as_ref().is_some_and(|s| {
-                    self.scrolls[s.scroll.0 as usize].owner == owner && s.bar.slot() == slot
+                    self.scrolls[region.scroll.0 as usize].owner == owner && s.bar.slot() == slot
                 })
         })?;
         self.scrollbar_hit(region, point)
@@ -238,7 +238,7 @@ impl HitSnapshot {
 
     fn scrollbar_hit(&self, region: &HitRegion, point: Point) -> Option<ScrollbarHit<'_>> {
         let s = region.scrollbar.as_ref()?;
-        let node = &self.scrolls[s.scroll.0 as usize];
+        let node = &self.scrolls[region.scroll.0 as usize];
         let local = self.resolved.inverse[region.props.transform.0 as usize]?.project(point)?;
         let interaction = node.scrollbar_interaction[s.bar.slot()];
         let bounds = s.bar.presented_bounds(region.shape.rect, interaction);
@@ -276,8 +276,15 @@ pub fn hit_test(snapshot: &HitSnapshot, css: Point) -> Option<Hit> {
         target: region.target,
         cursor: region.cursor,
         listeners: region.listeners,
-        scroll_chain: region.scroll_chain.clone(),
+        scroll_chain: scroll_chain(&snapshot.scrolls, region.scroll),
     })
+}
+
+fn scroll_chain(scrolls: &[crate::ScrollNode], scroll: crate::ScrollId) -> Box<[DocumentNode]> {
+    let node = |id: crate::ScrollId| (id.0 != 0).then(|| &scrolls[id.0 as usize]);
+    std::iter::successors(node(scroll), |inner| node(inner.parent))
+        .map(|scroller| scroller.owner)
+        .collect()
 }
 
 pub fn hit_test_tree(
@@ -336,7 +343,7 @@ fn region_contains(
         .and_then(|inverse| inverse.project(point))
         .is_some_and(|local| match &region.scrollbar {
             Some(s) => {
-                let state = scrolls[s.scroll.0 as usize].scrollbar_interaction[s.bar.slot()];
+                let state = scrolls[region.scroll.0 as usize].scrollbar_interaction[s.bar.slot()];
                 (!s.bar.appearance.overlay || state.overlay_opacity > 0.)
                     && s.bar
                         .presented_bounds(region.shape.rect, state)

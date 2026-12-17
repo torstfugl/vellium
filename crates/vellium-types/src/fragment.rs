@@ -4,7 +4,10 @@
 //! Fragment geometry is in unscrolled document CSS pixels before CSS transforms.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::journal::{ElementState, ListenerFlags};
 use crate::render::{FontInstanceId, ImageKey};
@@ -166,62 +169,129 @@ pub struct FragmentTree {
 /// Fragments in the order of their ids. A clone shares the fragments, and a
 /// change copies the one it changes, so a reader can tell what stayed the
 /// same by comparing pointers.
-#[derive(Clone, Debug, Default)]
-pub struct Fragments(BTreeMap<FragmentId, Arc<Fragment>>);
+#[derive(Debug)]
+pub struct Fragments {
+    nodes: BTreeMap<FragmentId, Arc<Fragment>>,
+    /// The ids changed since `log`, oldest first. An id can be here twice.
+    changed: Vec<FragmentId>,
+    /// No two logs in the process have the same number.
+    log: u64,
+}
+
+/// How far a reader of [`Fragments`] has followed the changes.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FragmentsSeen {
+    log: u64,
+    changes: usize,
+}
+
+impl Default for Fragments {
+    fn default() -> Self {
+        BTreeMap::new().into()
+    }
+}
+
+impl Clone for Fragments {
+    fn clone(&self) -> Self {
+        self.nodes.clone().into()
+    }
+}
+
+impl From<BTreeMap<FragmentId, Arc<Fragment>>> for Fragments {
+    fn from(nodes: BTreeMap<FragmentId, Arc<Fragment>>) -> Self {
+        Self {
+            nodes,
+            changed: Vec::new(),
+            log: Self::next_log(),
+        }
+    }
+}
 
 impl Fragments {
+    fn next_log() -> u64 {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn change(&mut self, id: FragmentId) {
+        if self.changed.len() > self.nodes.len() {
+            self.changed.clear();
+            self.log = Self::next_log();
+        }
+        self.changed.push(id);
+    }
+
+    pub fn seen(&self) -> FragmentsSeen {
+        FragmentsSeen {
+            log: self.log,
+            changes: self.changed.len(),
+        }
+    }
+
+    /// The fragments added, changed or removed since a reader saw these.
+    /// `None` if that is no longer known, or if it saw other fragments.
+    pub fn changes_since(&self, seen: FragmentsSeen) -> Option<&[FragmentId]> {
+        (seen.log == self.log).then(|| &self.changed[seen.changes..])
+    }
+
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.nodes.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.nodes.is_empty()
     }
 
     pub fn contains_key(&self, id: &FragmentId) -> bool {
-        self.0.contains_key(id)
+        self.nodes.contains_key(id)
     }
 
     pub fn get(&self, id: &FragmentId) -> Option<&Fragment> {
-        self.0.get(id).map(Arc::as_ref)
+        self.nodes.get(id).map(Arc::as_ref)
+    }
+
+    pub fn get_shared(&self, id: &FragmentId) -> Option<&Arc<Fragment>> {
+        self.nodes.get(id)
     }
 
     pub fn get_mut(&mut self, id: &FragmentId) -> Option<&mut Fragment> {
-        self.0.get_mut(id).map(Arc::make_mut)
+        self.change(*id);
+        self.nodes.get_mut(id).map(Arc::make_mut)
     }
 
     pub fn insert(&mut self, id: FragmentId, fragment: Fragment) {
-        self.0.insert(id, Arc::new(fragment));
+        self.change(id);
+        self.nodes.insert(id, Arc::new(fragment));
     }
 
     pub fn remove(&mut self, id: &FragmentId) -> Option<Arc<Fragment>> {
-        self.0.remove(id)
+        self.change(*id);
+        self.nodes.remove(id)
     }
 
     pub fn values(&self) -> impl Iterator<Item = &Fragment> {
-        self.0.values().map(Arc::as_ref)
+        self.nodes.values().map(Arc::as_ref)
     }
 
     pub fn iter_shared(&self) -> impl Iterator<Item = (FragmentId, &Arc<Fragment>)> {
-        self.0.iter().map(|(&id, fragment)| (id, fragment))
+        self.nodes.iter().map(|(&id, fragment)| (id, fragment))
     }
 }
 
 impl std::ops::Index<&FragmentId> for Fragments {
     type Output = Fragment;
     fn index(&self, id: &FragmentId) -> &Fragment {
-        &self.0[id]
+        &self.nodes[id]
     }
 }
 
 impl FromIterator<(FragmentId, Fragment)> for Fragments {
     fn from_iter<T: IntoIterator<Item = (FragmentId, Fragment)>>(fragments: T) -> Self {
-        Self(
-            fragments
-                .into_iter()
-                .map(|(id, fragment)| (id, Arc::new(fragment)))
-                .collect(),
-        )
+        fragments
+            .into_iter()
+            .map(|(id, fragment)| (id, Arc::new(fragment)))
+            .collect::<BTreeMap<_, _>>()
+            .into()
     }
 }
 
@@ -1171,6 +1241,23 @@ pub struct PaintValues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_follows_changes_until_the_log_starts_over() {
+        let id = FragmentId;
+        let mut fragments = Fragments::default();
+        let seen = fragments.seen();
+        assert_eq!(fragments.changes_since(seen), Some(&[][..]));
+        fragments.remove(&id(1));
+        assert_eq!(fragments.changes_since(seen), Some(&[id(1)][..]));
+        let later = fragments.seen();
+        assert_eq!(fragments.changes_since(later), Some(&[][..]));
+        assert_eq!(fragments.clone().changes_since(later), None);
+        assert_eq!(Fragments::default().changes_since(seen), None);
+        // A log longer than the document costs more than comparing all of it.
+        fragments.remove(&id(2));
+        assert_eq!(fragments.changes_since(later), None);
+    }
 
     /// Every fragment of a page is one of these, and the paint input holds
     /// another of nearly the same size. Growing the struct costs the whole

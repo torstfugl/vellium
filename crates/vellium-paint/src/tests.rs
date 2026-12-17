@@ -7,6 +7,7 @@ use crate::{
     hit_test_tree_all, input::*,
 };
 use kurbo::Shape;
+use rustc_hash::FxHashMap;
 use vellium_types::{
     NodeId, Point, Rect, Size,
     host::ListenerFlags,
@@ -58,7 +59,7 @@ fn tree(fragments: impl IntoIterator<Item = Fragment>) -> FragmentTree {
         nodes: fragments
             .into_iter()
             .map(|fragment| (fragment.id, fragment.into()))
-            .collect::<BTreeMap<_, _>>()
+            .collect::<FxHashMap<_, _>>()
             .into(),
     }
 }
@@ -377,8 +378,8 @@ fn property_trees_preserve_ancestor_clips_and_transform_spaces() {
     );
     assert_eq!(child.properties.effect, scroller.properties.effect);
     assert_eq!(
-        &*frame.hit_test.regions[1].scroll_chain,
-        &[vellium_types::DocumentId::ROOT.node(node(2))]
+        props.scrolls[frame.hit_test.regions[1].scroll.0 as usize].owner,
+        vellium_types::DocumentId::ROOT.node(node(2))
     );
     assert_eq!(props.scrolls[1].initial_offset, point(2.0, 3.0));
     assert_eq!(props.scrolls[1].generation, 7);

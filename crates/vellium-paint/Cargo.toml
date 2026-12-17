@@ -13,6 +13,7 @@ color = "=0.3.3"
 glam = { version = "=0.34.3", default-features = false, features = ["std"] }
 vellium-types = { version = "=0.6.1", path = "../vellium-types" }
 kurbo = "=0.13.1"
+rustc-hash.workspace = true
 
 [lints]
 workspace = true
