@@ -13,11 +13,14 @@ fn text_coverage(coverage: f32, srgb: vec3f) -> f32 {
     let luma = (54u * channels.r + 183u * channels.g + 19u * channels.b) >> 13u;
     let foreground = f32((luma << 5u) | (luma << 2u) | (luma >> 1u)) / 255.0;
     let background = 1.0 - foreground;
+    // pow(0, y) is undefined on some Direct3D drivers and breaks white text.
+    let safe_foreground = max(foreground, 1e-6);
+    let safe_background = max(background, 1e-6);
 
     // Chromium uses gamma 1.2 (truncated to 2.6 fixed point) and contrast 0.2.
     const gamma = 76.0 / 64.0;
-    let background_light = pow(background, gamma);
-    let foreground_light = pow(foreground, gamma);
+    let background_light = pow(safe_background, gamma);
+    let foreground_light = pow(safe_foreground, gamma);
     let contrasted = coverage + 0.2 * background_light * coverage * (1.0 - coverage);
     let blended = pow(mix(background_light, foreground_light, contrasted), 1.0 / gamma);
     let corrected = clamp((blended - background) / (foreground - background), 0.0, 1.0);
