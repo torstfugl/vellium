@@ -3,6 +3,7 @@
 import { DragController, dragSource } from "./drag.js";
 import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
 import type { DocumentPress } from "./editing/pointer.js";
+import { selectionDragAt } from "./editing/drop.js";
 import { editingHostFor } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
@@ -58,6 +59,8 @@ type Pointer = {
   /** The press of a non-primary button, which an auxclick completes. */
   auxPress: ClickPress | null;
   selection: PointerSelection | DocumentPress | null;
+  /** The press landed on selected text, which keeps its selection until the release. */
+  onSelection: boolean;
   buttons: number;
   suppressMouse: boolean;
   scrollbar: boolean;
@@ -220,7 +223,7 @@ class InputController {
     if (pointer === undefined) {
       if (stale || type === "pointercancel" || type === "pointerup") return false;
       pointer = { hover: [], active: [], down: null, clickPress: null, auxPress: null, selection: null, buttons: 0,
-        suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, last: null };
+        onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, last: null };
       this.pointers.set(id, pointer);
     }
     if (stale && type !== "pointerup" && type !== "pointercancel") return false;
@@ -324,8 +327,11 @@ class InputController {
         if (fields.shiftKey) extendingSelection(this.document, () => focusFromPointer(this.document, target, time));
         else focusFromPointer(this.document, target, time);
         // A press on a draggable source arms a drag instead of a text selection.
-        if (!touch && fields.isPrimary) this.drag.arm(target, fields.x, fields.y, id);
-        if (!touch && dragSource(target) === null) {
+        const carried = touch || !fields.isPrimary || fields.shiftKey || detail !== 1 || dragSource(target) !== null ? null :
+          selectionDragAt(this.document, fields.x, fields.y);
+        if (!touch && fields.isPrimary) this.drag.arm(target, fields.x, fields.y, id, carried);
+        pointer.onSelection = carried !== null;
+        if (!touch && dragSource(target) === null && carried === null) {
           pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, fields.shiftKey);
           if (pointer.selection === null && !isComposing(this.document) && !elementChain(target).some(el =>
             el.localName === "input" || el.localName === "textarea" || el.localName === "select")) {
@@ -368,6 +374,11 @@ class InputController {
           }
         }
       }
+      // A click on selected text that dragged nothing puts the caret there.
+      if (type === "pointerup" && pointer.onSelection && fields.button === 0 && pointer.down?.isConnected) {
+        beginDocumentPress(this.document, pointer.down, fields.x, fields.y, 1, false, this.os === "macos", time);
+      }
+      if (fields.button === 0) pointer.onSelection = false;
       const aux = pointer.auxPress;
       if (type === "pointerup" && fields.button !== 0 && fields.isPrimary && aux?.button === fields.button &&
           target?.isConnected && aux.target.isConnected && !disabled) {
@@ -626,7 +637,7 @@ export function installInput(document: Document, host: {
         if (owner !== document) host.dragImageMove?.(pointerX, pointerY);
       };
   const dragImageMove = host.dragImageMove?.bind(host);
-  const controller = new InputController(document, host.os, { postTask, dragImage, dragImageMove });
+  const controller = new InputController(document, host.os, { postTask, os: host.os, dragImage, dragImageMove });
   controllers.set(document, controller);
   for (const [name, value] of Object.entries({ setPointerCapture, releasePointerCapture, hasPointerCapture })) {
     Object.defineProperty(Element.prototype, name, { value, configurable: true, writable: true });

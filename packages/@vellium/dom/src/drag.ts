@@ -9,6 +9,8 @@
 import { dragTransfer } from "./clipboard.js";
 import type { DataTransfer, DropEffect, EffectAllowed } from "./clipboard.js";
 import type { Document, Element } from "./document.js";
+import { acceptsDrop, dropIntoHost } from "./editing/drop.js";
+import type { SelectionDrag } from "./editing/drop.js";
 import { dispatchTrustedEvent, MouseEvent } from "./events.js";
 import type { MouseInit } from "./events.js";
 import type { DOMFile } from "./file-list.js";
@@ -26,8 +28,10 @@ export class DragEvent extends MouseEvent {
 /** Chromium's drag threshold (kDragThresholdX/Y), in CSS pixels. */
 export const DRAG_THRESHOLD = 4;
 
-type Armed = { source: Element; x: number; y: number; pointerId: number };
+type Armed = { source: Element; x: number; y: number; pointerId: number; selection: SelectionDrag | null };
 type Operation = {
+  /** The selected text an in-page drag carries, when it is not an element's. */
+  selection: SelectionDrag | null;
   /** Null for drops originating outside the page. */
   source: Element | null;
   transfer: DataTransfer;
@@ -37,6 +41,7 @@ type Operation = {
 
 export type DragHost = {
   postTask(callback: () => void): void;
+  os?: string;
   /** The drag image changed (null when the drag ends). */
   dragImage?(element: Element | null, x: number, y: number, pointerX?: number, pointerY?: number): void;
   /** The pointer moved while an in-page drag image is active. */
@@ -130,9 +135,9 @@ export class DragController {
   }
 
   /** After a non-cancelled primary mousedown on `target`. */
-  arm(target: Element | null, x: number, y: number, pointerId: number): void {
-    const source = dragSource(target);
-    this.#armed = source === null ? null : { source, x, y, pointerId };
+  arm(target: Element | null, x: number, y: number, pointerId: number, selection: SelectionDrag | null = null): void {
+    const source = selection === null ? dragSource(target) : target;
+    this.#armed = source === null ? null : { source, x, y, pointerId, selection };
   }
 
   disarm(): void {
@@ -165,8 +170,11 @@ export class DragController {
       if (!armed.source.isConnected) return false;
       const transfer = dragTransfer.create(callback => this.#host.postTask(callback));
       dragTransfer.state(transfer).effectAllowed = "uninitialized";
-      const source = armed.source;
-      if (source.localName === "a") {
+      const { source, selection } = armed;
+      if (selection !== null) {
+        transfer.setData("text/html", selection.markup);
+        transfer.setData("text/plain", selection.text);
+      } else if (source.localName === "a") {
         const href = (source as unknown as { href: string }).href;
         transfer.setData("text/uri-list", href);
         transfer.setData("text/plain", href);
@@ -174,7 +182,7 @@ export class DragController {
         const src = (source as unknown as { src: string }).src;
         transfer.setData("text/uri-list", src);
       }
-      this.#operation = { source, transfer, under: null, effect: "none" };
+      this.#operation = { source, selection, transfer, under: null, effect: "none" };
       dragTransfer.mode(transfer, "readwrite");
       const started = this.#event("dragstart", source, init, true, time);
       dragTransfer.mode(transfer, "protected");
@@ -184,6 +192,11 @@ export class DragController {
       }
       cancelPointer();
       const image = dragTransfer.state(transfer).image;
+      // Selected text has no element of its own to show under the pointer.
+      if (selection !== null && image === null) {
+        this.#step(hit, init, time);
+        return true;
+      }
       const [hotspotX, hotspotY] = image !== null
         ? [image.x, image.y]
         : defaultHotspot(source, armed.x, armed.y);
@@ -252,10 +265,16 @@ export class DragController {
     if (accepted) {
       operation.effect = allows(state.effectAllowed, state.dropEffect) ? state.dropEffect : "none";
     } else {
-      // An editable text field accepts text drops by default.
-      operation.effect = editable(operation.under) && operation.transfer.types.includes("text/plain")
-        ? defaultEffect(state.effectAllowed)
-        : "none";
+      // An editable text field accepts text drops by default, and so does an
+      // editing host, where selected text moves unless the copy key is held.
+      if (acceptsDrop(operation.under, operation.transfer.types)) {
+        const copies = !operation.selection?.host || (this.#host.os === "macos" ? init.altKey : init.ctrlKey);
+        operation.effect = copies || !allows(state.effectAllowed, "move") ? defaultEffect(state.effectAllowed) : "move";
+      } else {
+        operation.effect = editable(operation.under) && operation.transfer.types.includes("text/plain")
+          ? defaultEffect(state.effectAllowed)
+          : "none";
+      }
     }
   }
 
@@ -273,7 +292,7 @@ export class DragController {
       dragTransfer.state(transfer).effectAllowed = "all";
       dragTransfer.setPendingFiles(transfer, mimes);
       dragTransfer.mode(transfer, "protected");
-      this.#operation = { source: null, transfer, under: null, effect: "none" };
+      this.#operation = { source: null, selection: null, transfer, under: null, effect: "none" };
     } else if (mimes.length !== 0 && this.#operation.transfer.items.length === 0) {
       dragTransfer.setPendingFiles(this.#operation.transfer, mimes);
     }
@@ -362,9 +381,13 @@ export class DragController {
       state.dropEffect = operation.effect;
       dragTransfer.mode(operation.transfer, "readonly");
       const handled = !this.#event("drop", operation.under, init, true, time);
-      dragTransfer.mode(operation.transfer, "protected");
       if (handled) effect = state.dropEffect;
+      else if (acceptsDrop(operation.under, operation.transfer.types)) {
+        const moved = operation.effect === "move" ? operation.selection : null;
+        if (dropIntoHost(operation.under, operation.transfer, init.clientX ?? 0, init.clientY ?? 0, moved, time)) effect = operation.effect;
+      }
       else if (editable(operation.under)) effect = operation.effect;
+      dragTransfer.mode(operation.transfer, "protected");
     } else if (operation.under?.isConnected) {
       this.#event("dragleave", operation.under, init, false, time);
     }

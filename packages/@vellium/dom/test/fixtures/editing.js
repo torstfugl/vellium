@@ -51,11 +51,12 @@ export function editor(markup, { state = "true", os = "windows" } = {}) {
   const input = installInput(document, { os, inputResult() {} });
   let id = 0;
   const send = (type, fields) => input({ id: ++id, target: 0, related: 0, time: id, cancelable: true, type, fields });
+  const keyFields = (name, modifiers) => ({ key: name, code: "", location: 0, repeat: false, isComposing: false,
+    altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...modifiers });
+  const down = (name, modifiers = {}) => send("keydown", keyFields(name, modifiers));
   const key = (name, modifiers = {}) => {
-    const fields = { key: name, code: "", location: 0, repeat: false, isComposing: false,
-      altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, ...modifiers };
-    send("keydown", fields);
-    send("keyup", fields);
+    down(name, modifiers);
+    send("keyup", keyFields(name, modifiers));
   };
   const ime = (kind, text = "", range = null) => send("ime", { kind, text, selection: range });
   const path = (node, offset) => {
@@ -67,7 +68,7 @@ export function editor(markup, { state = "true", os = "windows" } = {}) {
     const { anchorNode, anchorOffset, focusNode, focusOffset, isCollapsed } = selection;
     return path(anchorNode, anchorOffset) + (isCollapsed ? "" : `~${path(focusNode, focusOffset)}`);
   };
-  return { document, host, selection, key, ime, path, caret, type: text => { for (const char of text) key(char); } };
+  return { document, host, selection, down, key, ime, path, caret };
 }
 
 /** Each event an edit sends, as `type inputType data`. */

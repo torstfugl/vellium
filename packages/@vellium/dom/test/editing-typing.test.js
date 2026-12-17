@@ -176,6 +176,22 @@ test("an edit sends its events in Chromium's order around one mutation", async (
   assert.equal(document.getSelection().anchorNode, text);
 });
 
+test("dead keys and AltGr type the characters they make", () => {
+  const { host, key } = editor("|");
+  for (const name of ["å", "Ø"]) key(name);
+  key("Dead");
+  assert.equal(host.textContent, "åØ");
+  key("é");
+  assert.equal(host.textContent, "åØé");
+  const edit = editor("|");
+  const events = record(edit);
+  edit.down("AltGraph", { code: "AltRight", ctrlKey: true, altKey: true });
+  edit.down("@", { ctrlKey: true, altKey: true });
+  edit.down("a", { ctrlKey: true });
+  assert.equal(edit.host.textContent, "@");
+  assert.equal(events.filter(event => event.startsWith("input")).length, 1);
+});
+
 test("a canceled key or beforeinput leaves the host alone", () => {
   for (const type of ["keydown", "keypress", "beforeinput"]) {
     const edit = editor("ab|cd");
