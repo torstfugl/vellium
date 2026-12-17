@@ -14,9 +14,11 @@ async function firstEvent() {
   return new TextDecoder().decode(value).trim();
 }
 
-const lazy = Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/lazy.css" });
-const image = Object.assign(new Image(), { src: "/private.png" });
+// Every listener is in place before anything can finish.
+const lazySheet = settle(Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/lazy.css" }));
+const privateImage = settle(Object.assign(new Image(), { src: "/private.png" }));
 const worker = new Worker("/worker.js", { type: "module" });
+const workerReply = new Promise(resolve => { worker.onmessage = event => resolve(event.data); });
 localStorage.setItem("kept", "yes");
 
 window.external.receiveMessage(message => window.external.sendMessage(`echo ${message}`));
@@ -25,10 +27,10 @@ window.external.sendMessage(JSON.stringify({
   served: location.origin.startsWith("http://127.0.0.1:"),
   imported,
   stylesheet: color("text"),
-  lazy: await settle(lazy),
+  lazy: await lazySheet,
   lazyStylesheet: color("lazy"),
-  image: await settle(image),
+  image: await privateImage,
   events: await firstEvent(),
-  worker: await new Promise(resolve => { worker.onmessage = event => resolve(event.data); }),
+  worker: await workerReply,
   stored: localStorage.getItem("kept"),
 }));
