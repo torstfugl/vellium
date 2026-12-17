@@ -106,17 +106,35 @@ export class CSSStyleRule extends CSSRule {
   set style(value: string) { this.style.cssText = String(value); }
 }
 
-function createRule(sheet: CSSStyleSheet, text: string): CSSRule {
-  return new (text.startsWith("@") ? CSSRule : CSSStyleRule)(internal, sheet, text);
+const fontDescriptors = new Set(["font-family", "src", "font-style", "font-weight", "font-stretch", "font-display", "unicode-range",
+  "font-variant", "font-feature-settings", "font-variation-settings", "ascent-override", "descent-override", "line-gap-override", "size-adjust"]);
+
+export class CSSFontFaceRule extends CSSRule {
+  #style: CSSStyleDeclaration | undefined;
+
+  get style(): CSSStyleDeclaration {
+    return this.#style ??= new CSSStyleDeclaration({
+      descriptors: fontDescriptors,
+      read: () => this.cssText.slice(blockStart(this.cssText) + 1, this.cssText.lastIndexOf("}")),
+      commit: text => replaceRule(this, `@font-face { ${text} }`),
+    });
+  }
+  set style(value: string) { this.style.cssText = String(value); }
 }
 
-/** Gives a rule new text in its place, unless the text is not one valid style rule. */
-function replaceRule(rule: CSSStyleRule, text: string): void {
+function createRule(sheet: CSSStyleSheet, text: string): CSSRule {
+  const Rule = !text.startsWith("@") ? CSSStyleRule : text.startsWith("@font-face") ? CSSFontFaceRule : CSSRule;
+  return new Rule(internal, sheet, text);
+}
+
+/** Gives a rule new text in its place, unless the text is not one valid rule of its kind. */
+function replaceRule(rule: CSSStyleRule | CSSFontFaceRule, text: string): void {
   const sheet = rule.parentStyleSheet;
   const source = sheet === null ? null : sheets.get(sheet)!.source;
   const index = sheet === null ? -1 : rules(sheet).indexOf(rule);
   const serialized = source?.parse(text) ?? null;
-  if (source === null || index === -1 || serialized === null || serialized.startsWith("@")) return;
+  if (source === null || index === -1 || serialized === null ||
+      serialized.startsWith("@") !== rule.cssText.startsWith("@")) return;
   source.remove(index);
   source.insert(index, serialized);
   setText(rule, serialized);

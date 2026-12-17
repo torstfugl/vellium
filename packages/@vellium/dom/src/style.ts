@@ -8,6 +8,8 @@ type InlineStyle = {
   commit(text: string, changes: ReadonlyMap<string, Declaration>): void;
   computed?(property: string): string;
   specified?(name: string, value: string): string | null;
+  /** The names an at-rule's block takes, in place of the properties. */
+  descriptors?: ReadonlySet<string>;
 };
 
 // The properties the engine lays out and paints, which docs/support.md lists, without Firefox's aliases.
@@ -84,8 +86,8 @@ function namedProperty(name: string): string {
   return css.startsWith("webkit-") || css.startsWith("ms-") ? "-" + css : css;
 }
 
-function supported(name: string): boolean {
-  return properties.has(name) || /^--[\w\p{L}-]+$/u.test(name);
+function supported(name: string, { descriptors }: InlineStyle): boolean {
+  return descriptors?.has(name) ?? (properties.has(name) || /^--[\w\p{L}-]+$/u.test(name));
 }
 
 /** Separators inside strings and CSS functions belong to their token. */
@@ -120,7 +122,7 @@ function parse(owner: InlineStyle, text: string | null = owner.read()): Map<stri
     const colon = declaration.indexOf(":");
     if (colon < 0) continue;
     const name = canonical(declaration.slice(0, colon).trim());
-    if (!supported(name)) continue;
+    if (!supported(name, owner)) continue;
     const raw = declaration.slice(colon + 1).trim();
     const important = /!\s*important\s*$/i.exec(raw);
     const value = specified(owner, name, raw.slice(0, important?.index ?? raw.length).trim());
@@ -161,17 +163,17 @@ export class CSSStyleDeclaration {
         if (typeof key !== "string" || Reflect.has(target, key)) return Reflect.get(target, key, receiver);
         if (/^(0|[1-9]\d*)$/.test(key)) return receiver.item(Number(key)) || undefined;
         const name = namedProperty(key);
-        return supported(name) ? receiver.getPropertyValue(name) : undefined;
+        return supported(name, owner) ? receiver.getPropertyValue(name) : undefined;
       },
       set(target, key, value, receiver) {
         if (typeof key !== "string" || Reflect.has(target, key)) return Reflect.set(target, key, value, receiver);
         const name = namedProperty(key);
-        if (!supported(name)) return Reflect.set(target, key, value, receiver);
+        if (!supported(name, owner)) return Reflect.set(target, key, value, receiver);
         receiver.setProperty(name, value === null ? "" : String(value));
         return true;
       },
       has(target, key) {
-        return Reflect.has(target, key) || typeof key === "string" && supported(namedProperty(key));
+        return Reflect.has(target, key) || typeof key === "string" && supported(namedProperty(key), owner);
       },
     });
     owners.set(proxy, owner);
@@ -211,7 +213,7 @@ export class CSSStyleDeclaration {
     name = canonical(String(name));
     value = value === null ? "" : String(value).trim();
     priority = priority === null ? "" : String(priority).toLowerCase();
-    if (!supported(name)) return;
+    if (!supported(name, owner)) return;
     if (value === "") {
       this.removeProperty(name);
       return;

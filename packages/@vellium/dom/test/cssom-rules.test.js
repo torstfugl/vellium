@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CSSRule, CSSStyleRule, createSheet } from "../dist/stylesheet.js";
+import { CSSFontFaceRule, CSSRule, CSSStyleRule, createSheet } from "../dist/stylesheet.js";
 
 function sheetOf(...rules) {
   const owner = { hasAttribute: () => false };
@@ -35,4 +35,15 @@ test("editing a style rule replaces it in the sheet and keeps the object", () =>
   assert.equal(second.cssText, "p { color: blue; width: 5px; }");
   second.selectorText = "{}";
   assert.equal(second.selectorText, "p");
+});
+
+test("font face rules expose their descriptors", () => {
+  const sheet = sheetOf('@font-face { font-family: "Own Face"; src: url("data:font/woff2;base64,AA=="); unicode-range: U+0-FF; }');
+  const [rule] = sheet.cssRules;
+  assert.ok(rule instanceof CSSFontFaceRule);
+  assert.equal(rule.style.getPropertyValue("font-family"), '"Own Face"');
+  assert.equal(rule.style.src, 'url("data:font/woff2;base64,AA==")');
+  rule.style.color = "red";
+  rule.style.setProperty("font-display", "swap");
+  assert.equal(rule.cssText, '@font-face { font-family: "Own Face"; src: url("data:font/woff2;base64,AA=="); unicode-range: U+0-FF; font-display: swap; }');
 });
