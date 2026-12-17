@@ -387,6 +387,12 @@ impl Node {
             selector_flags: Cell::default(),
         })
     }
+
+    fn clear_style(&self) {
+        if self.has_data.replace(false) {
+            *self.style.borrow_mut() = Default::default();
+        }
+    }
 }
 
 impl Element {

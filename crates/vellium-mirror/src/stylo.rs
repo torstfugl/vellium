@@ -17,7 +17,7 @@ use style::context::{
     QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters, SharedStyleContext,
     StyleContext,
 };
-use style::data::{ElementData, ElementDataMut, ElementDataRef};
+use style::data::{ElementDataMut, ElementDataRef};
 use style::dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot};
 use style::global_style_data::GLOBAL_STYLE_DATA;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -905,9 +905,7 @@ impl<'a> TElement for NodeRef<'a> {
 
     // SAFETY: Stylo clears data only when the element has no outstanding data borrows.
     unsafe fn clear_data(&self) {
-        if self.0.has_data.replace(false) {
-            *self.0.style.borrow_mut() = ElementData::default();
-        }
+        self.0.clear_style();
     }
 
     fn has_data(&self) -> bool {
@@ -1332,6 +1330,26 @@ impl Document {
         }
     }
 
+    /// Drops the computed styles of an element that left the document and of
+    /// everything in it. Script can hold on to such a tree for a long time,
+    /// and attaching it again styles it from scratch.
+    fn clear_styles(&self, element: &Node) {
+        let mut pending = vec![element];
+        while let Some(node) = pending.pop() {
+            // Nothing below an element without a style has one.
+            if node.element().is_some() && !node.has_data.get() {
+                continue;
+            }
+            node.clear_style();
+            pending.extend(
+                node.children
+                    .iter()
+                    .chain(&node.shadow_root)
+                    .filter_map(|&id| self.node(id)),
+            );
+        }
+    }
+
     /// Changed child lists can alter sibling selectors. Relative selectors can
     /// also affect ancestors or their neighboring branches.
     fn invalidate_structure(
@@ -1354,9 +1372,8 @@ impl Document {
             {
                 if element.is_in_document() {
                     hint(element, subtree);
-                } else if element.0.has_data.get() {
-                    // A later attachment will recascade descendants with new parents.
-                    element.0.style.borrow_mut().hint.insert(subtree);
+                } else {
+                    self.clear_styles(element.0);
                 }
             }
         }

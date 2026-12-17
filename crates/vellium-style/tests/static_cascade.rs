@@ -546,6 +546,31 @@ fn restyling_inline_styles_lets_the_rule_tree_release_dead_declarations() {
 }
 
 #[test]
+fn a_detached_tree_drops_its_styles_and_gets_them_back() {
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let media = screen(800.0, 600.0, 1.0);
+    cascade.update(&mut doc, media.clone()).unwrap();
+    let tree = [CARD, CHILD, SIBLING];
+    let widths = tree.map(|node| width(&doc, node));
+    let mut step = |doc: &mut Document, op, before| {
+        doc.apply_journal(
+            &mut decoder,
+            &batch_bytes(&[record(op, BODY, CARD, before)], &[]),
+        )
+        .unwrap();
+        cascade.update(doc, media.clone()).unwrap();
+    };
+    step(&mut doc, Opcode::Remove, 0);
+    for node in tree {
+        assert!(doc.computed_style(id(node)).is_none());
+    }
+    assert!(doc.computed_style(id(UNRELATED)).is_some());
+    step(&mut doc, Opcode::Insert, UNRELATED);
+    assert_eq!(tree.map(|node| width(&doc, node)), widths);
+}
+
+#[test]
 fn scrollbar_parts_cascade_against_the_owner_and_the_part_state() {
     use style::properties::{LonghandId, PropertyDeclarationId};
     use style::selector_parser::{PseudoElement as P, ScrollbarState as S};
