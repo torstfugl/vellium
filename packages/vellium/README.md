@@ -2,24 +2,23 @@
 
 Run unmodified React (`react-dom`) apps as native desktop binaries — no WebView, no bundled browser.
 
-This package provides the `vellium` CLI (backed by a platform-specific native binary package) and the `defineConfig` helper for `vellium.config.ts`.
+This package provides the `vellium` CLI (a shim for the native `vellium` binary you build from this repository) and the `defineConfig` helper for `vellium.config.ts`.
 
 ## Requirements
 
 - Node.js `>=22.18.0` (needed for native ESM and unflagged TypeScript config loading).
-- Prebuilt binaries are available for macOS arm64/x64, Linux arm64/x64 with glibc 2.35 or newer (Ubuntu 22.04, Debian 12 or later), and Windows arm64/x64.
+- A `vellium` binary and the `vellium-runtime` beside it, built with `cargo build --release -p vellium-cli -p vellium-host` in the Vellium repository.
 
 ## Install
 
-```sh
-npm install -D @vellium/cli
-```
-
-For Vite live development with `vellium dev`, also install the plugin:
+Vellium is not published to npm. From the app project, install the packages from a Vellium checkout (after `npm install` and `npm run build --workspaces --if-present` there) and point `VELLIUM_BIN` at the binary:
 
 ```sh
-npm install -D @vellium/vite-plugin
+npm install -D /path/to/vellium/packages/vellium /path/to/vellium/packages/@vellium/vite-plugin
+export VELLIUM_BIN=/path/to/vellium/target/release/vellium
 ```
+
+`@vellium/vite-plugin` is for live development with `vellium dev`.
 
 ## Build and run
 
@@ -73,19 +72,9 @@ export default defineConfig({
 });
 ```
 
-## Troubleshooting optional dependencies
-
-If npm skipped the platform binary because installation used `--omit=optional`, install with optional dependencies enabled:
-
-```sh
-npm install --include=optional -D @vellium/cli
-```
-
-Alternatively, install the matching `@vellium/cli-<os>-<cpu>` package alongside `@vellium/cli`; the missing-binary error names the expected package for your platform.
-
 ## Environment variables
 
-- `VELLIUM_BIN`: path to an `vellium` executable to use when no platform package is installed, such as one built from source. An installed platform package takes precedence.
+- `VELLIUM_BIN`: path to the `vellium` executable the shim runs. Without it the shim runs the first `vellium` on `PATH`.
 - `VELLIUM_RUNTIME_BIN`: path to the `vellium-runtime` that `vellium build` packs, instead of the one beside `vellium`. The `--runtime` flag and `build.runtime` in `vellium.config.ts` take precedence.
 
 ## License

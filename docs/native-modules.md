@@ -8,17 +8,23 @@ native library, or a Rust backend you already have.
 
 This guide covers writing a module, building it into an app, calling it from
 the page, menus and window control, and what to know per platform. The design
-is in [architecture §13](architecture.md#13-native-escape-hatches). For
-migrating a Tauri 2 app, see [Tauri apps](#tauri-apps) below.
+is in [architecture §13](architecture.md#13-native-escape-hatches).
 
 ## What you need
 
-Install the 0.5 CLI in the app project with Node.js 22.18 or later.
-For live reload, also install Vite and the Vellium Vite plugin.
+Vellium is not published to npm or crates.io. Build it from a checkout of this
+repository and use it from there. Node.js 22.18 or later runs the CLI. For live
+reload, the app also needs Vite and `@vellium/vite-plugin`.
 
 ```sh
-npm install --save-dev @vellium/cli@0.5
-npm install --save-dev vite @vellium/vite-plugin@0.5
+# in the Vellium checkout
+npm install
+npm run build --workspaces --if-present
+cargo build --release -p vellium-cli -p vellium-host
+
+# in the app project
+npm install --save-dev /path/to/vellium/packages/vellium /path/to/vellium/packages/@vellium/vite-plugin
+export VELLIUM_BIN=/path/to/vellium/target/release/vellium
 ```
 
 Building an app with Rust modules needs rustup and the native build tools for
@@ -27,12 +33,9 @@ the fontconfig development headers on Linux, the Xcode command line tools on
 macOS, or the Visual Studio Build Tools C++ desktop workload and Windows SDK on
 Windows. Running the app also needs a supported graphics adapter.
 
-The installed CLI fetches its matching runtime source on the first native
-build. It checks the archive's size and SHA-256 against the pin shipped
-beside the CLI, then uses its pinned Rust toolchain and Cargo dependencies.
-The release source includes compiled DOM modules and generated Stylo properties.
-Rustup can install the pinned toolchain on demand. The first build compiles
-the engine and can take several minutes. Later builds reuse
+The CLI builds the app's runtime from the engine source, so a native build
+needs `native.velliumSource` (see [Engine source](#engine-source)). The first
+build compiles the engine and can take several minutes. Later builds reuse
 `target/vellium-runtime/` in the app project.
 
 ## Write the module
@@ -49,7 +52,7 @@ edition = "2024"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-vellium-native = "0.5"
+vellium-native = { path = "/path/to/vellium/crates/vellium-native" }
 tokio = { version = "1", features = ["fs"] }
 ```
 
@@ -163,95 +166,19 @@ If you build a runtime yourself, `vellium pack <web-dir> --runtime <runtime>
 --binary dist/my-app --native-module files` packs onto it and enables the
 module.
 
-## Source cache and offline builds
+## Engine source
 
-Projects using the same CLI release share an extracted source directory.
-Its last two components are the exact CLI version and the archive's SHA-256.
-
-| Platform | Cache root |
-| --- | --- |
-| Linux | `$XDG_CACHE_HOME/vellium/runtime-source`, or `~/.cache/vellium/runtime-source` |
-| macOS | `~/Library/Caches/vellium/runtime-source` |
-| Windows | `%LOCALAPPDATA%\vellium\Cache\runtime-source` |
-
-For a local mirror or an air-gapped machine, copy the release asset
-`vellium-runtime-source-<version>.tar.gz` and install the matching npm
-packages. Point `VELLIUM_SOURCE_ARCHIVE` at the compressed file. The CLI
-verifies it against the installed pin before use, including on a cache hit.
-An online source download honors the system trust roots and the standard
-`HTTPS_PROXY` and `NO_PROXY` settings.
-
-An offline machine also needs the pinned rustup toolchain and target, system
-SDKs, npm dependencies, Cargo registry sources for the app and runtime, and
-the rusty_v8 prebuilt library for that OS and architecture. Prepare them on
-a matching build machine. For the V8 library, `RUSTY_V8_ARCHIVE` can point
-to a local copy. The pinned v8 crate includes the usual target bindings.
-From a POSIX shell in the app project, with these inputs in place:
-
-```sh
-export CARGO_NET_OFFLINE=true
-export VELLIUM_SOURCE_ARCHIVE=/media/releases/vellium-runtime-source-0.5.0.tar.gz
-npx --no-install vellium types
-npx --no-install vellium build
-unset VELLIUM_SOURCE_ARCHIVE
-npx --no-install vellium types --check
-```
-
-Use the asset filename for your installed version. In PowerShell set
-`$env:CARGO_NET_OFFLINE = "true"` and `$env:VELLIUM_SOURCE_ARCHIVE` to the
-full path, then use `Remove-Item Env:VELLIUM_SOURCE_ARCHIVE` for the warm-cache
-check. An offline build with an empty cache reports which source it needs.
-
-To test local engine changes, set `native.velliumSource` to your checkout
-(relative to the app or absolute), or set `VELLIUM_SOURCE_DIR` for the shell.
-The config setting takes precedence over the environment. Both select a
-checkout ahead of the release archive and cache. Install the checkout's npm
-dependencies so its host build can compile the DOM.
+Set `native.velliumSource` to your Vellium checkout (relative to the app or
+absolute), or set `VELLIUM_SOURCE_DIR` for the shell. The config setting takes
+precedence over the environment. Install the checkout's npm dependencies so its
+host build can compile the DOM.
 
 The generated Cargo workspace patches the public API crates and the engine's
 vendored dependencies to the selected source. Cargo resolves app dependencies
 against the source lockfile, checks package identity and runtime pins, then
 builds with `--locked`. If a module requests an incompatible API version or
 points at a second checkout, use a compatible module or select its matching
-CLI and runtime source. For cleanup, close any active builds and remove
-unneeded version directories under the cache root. Delete an app's
-`target/vellium-runtime/` to reclaim its compiled runtime and generated lock.
-
-## Publish a reusable module
-
-Give your library a unique crates.io package name, version, description,
-license, README and repository URL in `Cargo.toml`. Depend on
-`vellium-native = "0.5"` from the registry. Its public exports include the
-command and wire-type macros. A public function such as
-`pub fn modules() -> Vec<vellium_native::Module>` lets an app register your
-commands and typed events. Document the module name the app must allow,
-the commands it can call and any setup or platform requirements.
-
-From the module crate, inspect exactly what Cargo will package and check
-that Cargo can build the packed library:
-
-```sh
-cargo test
-cargo package --list
-cargo publish --dry-run
-```
-
-In a small consuming app, add the module to the app's native library. For
-example, if your published crate is `acme-file-tools`, add
-`acme-file-tools = "0.1"` to `native/Cargo.toml` and forward its registrations:
-
-```rust
-pub fn modules() -> Vec<vellium_native::Module> {
-    acme_file_tools::modules()
-}
-```
-
-List the registered module name in the app's `native.modules`, run
-`npx vellium types` and compile a TypeScript caller. Test the calls in
-`npx vellium dev` and in the executable produced by `npx vellium build`.
-When the dry run and consumer checks pass and you intend to release that
-version, authenticate to crates.io and run `cargo publish` from the module
-crate. Apps using the new version regenerate their declarations.
+engine source. Delete an app's `target/vellium-runtime/` to reclaim its compiled runtime and generated lock.
 
 ## Call it from the page
 
@@ -442,7 +369,7 @@ await native.window.setMenu([
 native.onMenu((id) => console.log("menu", id));
 ```
 
-- **Accelerators** use Electron's and Tauri's syntax. `CmdOrCtrl` is Command
+- **Accelerators** use Electron's syntax. `CmdOrCtrl` is Command
   on macOS and Control elsewhere.
 - **A key goes to the page first.** An accelerator runs only if the page did
   not cancel the `keydown`, as Chromium does for shortcuts that aren't
@@ -720,67 +647,6 @@ reports dropped once 256 are waiting. `on_script_error` returns a
 A native module is part of the app, so this works in an app built with
 `vellium build`. It reports only what a running page raises: a page that has
 hung, or a native crash, raises nothing.
-
-## Tauri apps
-
-A Tauri 2 app can keep both halves through the optional Tauri compatibility
-module:
-
-- the **Rust core** builds as a native module against the `vellium-tauri`
-  crate, which provides the Tauri API its commands use (`AppHandle`,
-  `State`, `Emitter`, `Manager`, menus, and the dialog and opener plugins);
-- the **frontend** runs unchanged through `@vellium/tauri`, which
-  provides `window.__TAURI_INTERNALS__` as a prelude.
-
-```ts
-// vellium.config.ts
-import { defineConfig } from "@vellium/cli";
-import { tauri } from "@vellium/tauri/config";
-
-export default defineConfig({
-  ...tauri({ module: "app" }),
-  native: {
-    crate: "src-tauri",
-    modules: ["app"],
-    features: ["vellium"],
-    defaultFeatures: false,
-    velliumSource: "../vellium",
-  },
-});
-```
-
-This example builds the separate `vellium-tauri` compatibility crate by path
-from a matching checkout. The registry instructions above apply to modules
-that use the public `vellium-native` API.
-
-Use `tauri({ module: "app", label: "workbench" })` to set the primary
-label. Each window’s Tauri metadata reports its own label.
-
-```ts
-import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
-
-const editor = new WebviewWindow("editor", { url: "/editor", title: "Draft" });
-await editor.once("tauri://created", () => console.log("Editor is visible"));
-await editor.once("tauri://error", event => console.error(event.payload));
-```
-
-`WebviewWindow.getByLabel` and `getAll` look up live windows. Title, zoom,
-focus, close and destroy address the handle’s label. A duplicate label or
-unsupported URL rejects creation. Labels become available again after
-close. `emit` reaches all listeners for an event. `emitTo("editor", …)`
-selects listeners registered for that label and global event listeners,
-even when a listener was registered from a different window.
-
-On the Rust side, use `WebviewWindowBuilder::new(&app, label,
-WebviewUrl::App(path))` and `.build()` in a blocking command. In async
-work use `.build_async().await`. Menu and close hooks run on the event
-loop, so spawn the async operation from those hooks.
-
-The step-by-step port, with the table of Tauri features and their
-equivalents, is in the migration skill's
-[Tauri reference](../skills/vellium-migrate/references/tauri.md).
-Add `@vellium/tauri` to the frontend's devDependencies at the same
-version as `@vellium/cli` (`npm install -D @vellium/tauri`).
 
 ## Platform notes
 

@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { npmCommand } from "../../scripts/npm/npm-command.mjs";
+import { npmCommand } from "../../scripts/npm-command.mjs";
 import {
   DEFAULT_REACT_VERSION, REACT_VERSIONS, VERSIONS_ENV, reactCheckout, reactTag, selectVersions,
 } from "./versions.mjs";

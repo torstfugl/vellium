@@ -4,7 +4,7 @@
 Run `npx vellium build` in the app project. The default build disables the
 test-control endpoint, the runtime pack argument, and the external-opener
 command override. These defaults apply when an app links its own Rust
-modules as well as when it uses the prebuilt npm runtime. If you provide
+modules as well as when it uses the prebuilt runtime. If you provide
 `--runtime`, use an unmodified runtime template from the matching CLI
 version.
 
@@ -258,7 +258,7 @@ users through Gatekeeper requires a Developer ID signature and notarization.
 
 ## Measuring an Excalidraw installer
 
-In an Vellium checkout with the Excalidraw web output built, run
+In a Vellium checkout with the Excalidraw web output built, run
 `node tests/excalidraw/src/packaging.mjs --skip-app-build --installer`.
 Set `VELLIUM_BIN` to the matching CLI first. On Linux, build it with
 `scripts/build-linux-tools.sh` and use `target/dist/vellium`. On a Linux

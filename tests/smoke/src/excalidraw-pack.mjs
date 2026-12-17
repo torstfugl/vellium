@@ -17,7 +17,7 @@ import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
-import { npmCommand } from "../../../scripts/npm/npm-command.mjs";
+import { npmCommand } from "../../../scripts/npm-command.mjs";
 
 /** npx's command and arguments for execFileSync (see npm-command.mjs). */
 const npx = (args) => {

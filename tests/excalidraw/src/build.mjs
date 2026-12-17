@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { npmCommand } from "../../../scripts/npm/npm-command.mjs";
+import { npmCommand } from "../../../scripts/npm-command.mjs";
 
 /** npx's command and arguments for execFileSync (see npm-command.mjs). */
 const npx = (args) => {

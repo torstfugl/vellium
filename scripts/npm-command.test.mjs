@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { npmCommand } from "../../../scripts/npm/npm-command.mjs";
+import { npmCommand } from "./npm-command.mjs";
 
 test("npmCommand runs npm and npx by name off Windows", () => {
   assert.deepEqual(npmCommand("npm", ["pack"], { platform: "linux" }), { command: "npm", args: ["pack"] });

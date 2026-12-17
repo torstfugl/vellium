@@ -17,7 +17,7 @@ pub fn modules() -> Vec<Module> {
 
 List the module under `native.modules` in the app configuration. A call to `invoke("greetings", "greet", { name: "Ada" })` then resolves to `"Hello, Ada!"`.
 
-See the [native modules guide](https://github.com/project-oxreact/oxreact/blob/main/docs/native-modules.md) for build instructions, events, and window operations.
+See the [native modules guide](https://github.com/torstfugl/vellium/blob/main/docs/native-modules.md) for build instructions, events, and window operations.
 
 Use `#[vellium_native::wire_type]` on a Serde payload to include its wire shape in generated bindings. The attribute applies the reflection derive when the generation helper enables `type-export`. Module crates only need their usual Serde derives and dependencies.
 

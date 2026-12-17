@@ -6,13 +6,11 @@ Vite dev-server plugin and launcher used by `vellium dev` to run React apps with
 
 - Node.js `>=22.18.0`
 - Vite `^6.0.0 || ^7.0.0 || ^8.0.0`
-- `@vellium/cli` and a supported platform binary package
+- `@vellium/cli` and a `vellium` binary built from the Vellium repository
 
 ## Install
 
-```sh
-npm install -D @vellium/cli @vellium/vite-plugin
-```
+Vellium is not published to npm. Install both packages from a Vellium checkout, as the [`@vellium/cli` README](../../vellium/README.md#install) shows.
 
 ## Develop and build
 
@@ -42,8 +40,6 @@ To make a standalone app, run `npx vellium build`; the app's configured build co
 | Windows | `dist/my-app.exe` | `.\dist\my-app.exe` in PowerShell |
 
 Replace `my-app` with the app name. macOS can also run `dist/my-app.app/Contents/MacOS/my-app` directly.
-
-If npm skipped the native binary package with `--omit=optional`, restore it with `npm install --include=optional -D @vellium/cli` (and install this plugin as shown above). The `vellium` missing-binary error names the platform package if you need to install it explicitly.
 
 ## License
 
