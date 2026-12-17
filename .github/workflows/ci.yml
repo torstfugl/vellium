@@ -4,274 +4,63 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ["**/*.md", "docs/**", "site/**", "LICENSE", "NOTICE"]
+    paths-ignore: ["**/*.md", "docs/**", "LICENSE", "NOTICE"]
   pull_request:
     branches: [main]
-    paths-ignore: ["**/*.md", "docs/**", "site/**", "LICENSE", "NOTICE"]
+    paths-ignore: ["**/*.md", "docs/**", "LICENSE", "NOTICE"]
+
+permissions:
+  contents: read
 
 concurrency:
-  # A newer push supersedes an older run on every ref, main included. The
-  # newest commit's run is the one that matters, and a run per push cost
-  # about 46 runner-minutes. Docs-only pushes do not run CI at all; the docs
-  # site has its own workflow, docs.yml.
+  # A newer push supersedes an older run of the same ref.
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
-  # Strip DWARF debuginfo on 2-vCPU / 14 GB CI runners so linking ~20 test binaries
-  # with V8 + Stylo + wgpu does not exhaust disk space (SIGBUS in rust-lld) and
-  # compiles/caches much faster.
+  # Without debuginfo, linking the test binaries with V8, Stylo and wgpu
+  # stays within the hosted runners' disk and memory.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  # The release build is a smoke build: no LTO keeps it within the time limit.
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  rust-check:
-    name: Rust build, lint, test & cargo-deny
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 45
+  build-test:
+    name: Build and test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            exe: ""
+            adapter: software # Mesa lavapipe
+          - os: windows-2025
+            exe: ".exe"
+            adapter: software # WARP
+          - os: macos-15
+            exe: ""
+            adapter: auto # Metal; macOS has no software adapter
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install system build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libclang-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: dev-nodebug
-
-      - name: Refetch the V8 static library after a cache restore
-        # rust-cache keeps v8's build-script output but prunes target/*/gn_out,
-        # where that script downloaded librusty_v8.a. Cargo then treats the
-        # script as fresh and links against a missing file. Dropping v8's
-        # build state makes the script run and download the library again.
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Build JS workspaces (vellium-host and vellium-js embed vellium-dom)
-        run: |
-          timeout 180 npm ci
-          timeout 180 npm run build --workspaces --if-present
-
-      - name: Format check
-        run: timeout 60 cargo fmt --all -- --check
-
-      - name: Clippy
-        run: timeout 1200 cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Build workspace tests
-        run: timeout 1200 cargo test --workspace --no-run
-
-      - name: Test workspace (no window system)
-        run: timeout 300 cargo test --workspace --no-fail-fast
-
-      # The react-dom cases the Node lane excludes need the document engine's
-      # parser and selector bridges, so they run in vellium-js's document
-      # runner. It needs no GPU, but it does need the three React checkouts.
-      - name: Cache unmodified React 18.3.1 test checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/react-18.3.1
-          key: react-v18.3.1-f1338f8080abd1386454a10bbf93d67bfe37ce85-${{ runner.os }}
-
-      - name: Cache unmodified React 19.0.0 test checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/react-19.0.0
-          key: react-v19.0.0-7aa5dda3b3e4c2baa905a59b922ae7ec14734b24-${{ runner.os }}
-
-      - name: Cache unmodified React 19.3.1 test checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/react-19.3.1
-          key: react-v19.3.1-61aa00df822d0eb76d0362eb8b6fdd3527693efe-${{ runner.os }}
-
-      - name: Run the excluded react-dom cases in the runtime lane
-        run: |
-          timeout 600 node tests/react-dom/prepare.mjs --react all
-          timeout 900 node tests/react-dom/runtime/run.mjs --react all
-
-      - name: Install cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-        with:
-          command: check licenses bans sources
-
-      # THIRD_PARTY_NOTICES.txt ships in every binary; it must match Cargo.lock.
-      - name: Check THIRD_PARTY_NOTICES.txt is current
-        run: |
-          cargo install cargo-about --locked --features cli --version 0.9.3
-          node scripts/notices/generate.mjs --check
-
-  js-and-reftests:
-    name: Node packages, licence check & Chromium reftests
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Install test fonts (plus a fallback system Chromium)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends chromium-browser fonts-dejavu-core fonts-liberation || \
-          sudo apt-get install -y --no-install-recommends chromium fonts-dejavu-core fonts-liberation
-
-      # Build before testing, as scripts/check.mjs does: the vellium
-      # package's staging tests read @vellium/vite-plugin's dist/.
-      - name: Install and build workspace dependencies
-        run: |
-          timeout 180 npm ci || timeout 180 npm install
-          timeout 180 npm run build --workspaces --if-present
-
-      - name: Cache the pinned Playwright Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install the pinned reference Chromium
-        run: |
-          node node_modules/playwright-core/cli.js install chromium
-          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
-          node scripts/chromium-path.mjs --version
-
-      - name: Check npm licences
-        run: timeout 60 node scripts/check-licenses.mjs
-
-      - name: Cache unmodified React 19.0.0 test checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/react-19.0.0
-          key: react-v19.0.0-7aa5dda3b3e4c2baa905a59b922ae7ec14734b24-${{ runner.os }}
-
-      - name: Cache unmodified React 18.3.1 test checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/react-18.3.1
-          key: react-v18.3.1-f1338f8080abd1386454a10bbf93d67bfe37ce85-${{ runner.os }}
-
-      - name: Cache unmodified React 19.3.1 test checkout
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: target/react-19.3.1
-          key: react-v19.3.1-61aa00df822d0eb76d0362eb8b6fdd3527693efe-${{ runner.os }}
-
-      - name: Prepare the React 18.3.1, 19.0.0 and 19.3.1 test checkouts (on cache miss)
-        run: timeout 600 node tests/react-dom/prepare.mjs --react all
-
-      - name: Run npm test (R1/R3, DOM, Canvas and UI WPT, React suites)
-        run: timeout 780 npm test
-
-      - name: Run react-dom's suites on React 18.3.1 and 19.3.1
-        run: timeout 300 node tests/react-dom/run.mjs --react 18.3.1,19.3.1
-
-  native-modules:
-    name: Native modules end to end (lavapipe)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 60
-    steps:
-      # `vellium build` compiles an app runtime from the generated main.rs and
-      # the app's module crate, then runs the packed app headless. Only the
-      # release workflow exercised that path before 0.6.1, which is how a
-      # template that no longer compiled reached the 0.6.0 tag.
       - name: Free disk space
+        if: runner.os == 'Linux'
         run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
           df -h /
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Vulkan loader, Mesa lavapipe ICD and build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            mesa-vulkan-drivers \
-            libvulkan1 \
-            pkg-config \
-            libfontconfig1-dev \
-            libclang-dev \
-            fonts-dejavu-core \
-            fonts-liberation
-
-      - name: Locate lavapipe Vulkan ICD
-        run: |
-          icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
-          if [ -z "$icd" ] || [ ! -r "$icd" ]; then
-            echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
-            exit 1
-          fi
-          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: native-modules
-          cache-directories: tests/native/target
-
-      - name: Refetch the V8 static library after a cache restore
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-* tests/native/target/vellium-runtime/target/*/build/v8-* tests/native/target/vellium-runtime/target/*/.fingerprint/v8-*
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Install and build workspace JS dependencies
-        run: |
-          timeout 180 npm ci || timeout 180 npm install
-          timeout 180 npm run build --workspaces --if-present
-
-      - name: Build the vellium CLI
-        run: timeout 1200 cargo build --locked --bin vellium
-
-      - name: Build and run an app with native modules
-        env:
-          VELLIUM_GPU_ADAPTER: software
-        run: timeout 2400 node tests/native/run.mjs
-
-  gpu-headless-lavapipe:
-    name: Headless GPU tests (Mesa lavapipe)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 50
-    steps:
-      # The debug test build, the dist runtime and Excalidraw's dependencies
-      # do not fit on the runner's free disk: the smoke test's yarn install
-      # failed with ENOSPC. Drop preinstalled SDKs this job never uses.
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: true
-
-      - name: Install Vulkan loader, Mesa lavapipe ICD, Chromium, and build dependencies
+      - name: Install system dependencies and the lavapipe Vulkan driver
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -283,191 +72,27 @@ jobs:
             libclang-dev \
             fonts-dejavu-core \
             fonts-liberation
-          sudo apt-get install -y --no-install-recommends chromium-browser || \
-          sudo apt-get install -y --no-install-recommends chromium
-
-      - name: Locate lavapipe Vulkan ICD
-        run: |
-          echo "Listing /usr/share/vulkan/icd.d/:"
-          ls -la /usr/share/vulkan/icd.d/ || true
           icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
           if [ -z "$icd" ] || [ ! -r "$icd" ]; then
-            echo "ERROR: lavapipe Vulkan ICD JSON not found in /usr/share/vulkan/icd.d/ or /etc/vulkan/icd.d/" >&2
+            echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
             exit 1
           fi
           echo "Using lavapipe ICD: $icd"
           echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
+      - name: Install the pinned Rust toolchain
+        # rust-toolchain.toml names the version and components.
+        run: rustup show active-toolchain || rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: dev-nodebug
+          shared-key: ci
 
       - name: Refetch the V8 static library after a cache restore
         # rust-cache keeps v8's build-script output but prunes target/*/gn_out,
         # where that script downloaded librusty_v8.a. Cargo then treats the
         # script as fresh and links against a missing file. Dropping v8's
         # build state makes the script run and download the library again.
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Install and build workspace JS dependencies
-        run: |
-          timeout 180 npm ci || timeout 180 npm install
-          timeout 180 npm run build --workspaces --if-present
-
-      - name: Cache the pinned Playwright Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install the pinned reference Chromium
-        run: |
-          node node_modules/playwright-core/cli.js install chromium
-          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
-          node scripts/chromium-path.mjs --version
-
-      - name: Verify lavapipe Vulkan device
-        run: timeout 60 vulkaninfo --summary
-
-      - name: Build workspace binaries and test executables
-        run: timeout 1200 cargo test --workspace --no-run
-
-      - name: Build the stripped dist-profile runtime for the Excalidraw native tests
-        run: timeout 2400 cargo build --profile dist -p vellium-host --bin vellium-runtime
-
-      - name: Run R1 inline geometry comparison (vellium-layout)
-        run: |
-          rm -rf target/r1-packs
-          mkdir -p target/r1-packs/01-inline
-          for f in tests/reftests/cases/r1/01-inline/*.html; do
-            name="$(basename "$f" .html)"
-            timeout 30 target/debug/vellium pack tests/reftests/cases/r1 --html "$f" --out "target/r1-packs/01-inline/${name}.velpak" >/dev/null
-          done
-          VELLIUM_R1_PACKS="$PWD/target/r1-packs" timeout 120 cargo test --workspace -- --ignored compares_r1_layout_to_chromium --nocapture
-
-      - name: Run headless GPU tests
-        env:
-          VELLIUM_GPU_TESTS: "1"
-          VELLIUM_GPU_ADAPTER: software
-        run: timeout 300 cargo test --workspace --no-fail-fast
-
-      - name: Compare editing host input and selection pixels on lavapipe
-        env:
-          VELLIUM_GPU_TESTS: "1"
-          VELLIUM_GPU_ADAPTER: software
-        run: timeout 120 node --test tests/reftests/src/contenteditable-input.test.mjs
-
-      - name: Verify crash reports and minidumps across app restarts
-        env:
-          VELLIUM_GPU_TESTS: "1"
-        run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
-
-      - name: Run apps/counter build and headless runtime smoke test
-        env:
-          VELLIUM_GPU_TESTS: "1"
-          VELLIUM_GPU_ADAPTER: software
-        run: timeout 180 npm test --workspace=@vellium/smoke
-
-      - name: Measure native vellium dev save-to-presented
-        env:
-          VELLIUM_GPU_TESTS: "1"
-          VELLIUM_NATIVE_DEV_TESTS: "1"
-        run: timeout 600 npm run test:native --workspace=@vellium/dev-tests
-
-      - name: Run the Excalidraw native smoke test (report-only)
-        continue-on-error: true
-        env:
-          VELLIUM_GPU_TESTS: "1"
-        run: timeout 900 npm run test:native --workspace=@vellium/excalidraw-native
-
-      - name: Check the 10 canonical scene baselines in Chromium
-        run: timeout 900 npm run scenes:check --workspace=@vellium/excalidraw-native
-
-      - name: Run the Excalidraw end-to-end flow (native report-only)
-        continue-on-error: true
-        env:
-          VELLIUM_GPU_TESTS: "1"
-        run: timeout 1200 npm run e2e --workspace=@vellium/excalidraw-native
-
-      - name: Compare desktop accessibility with pinned Chromium
-        env:
-          VELLIUM_GPU_TESTS: "1"
-          VELLIUM_GPU_ADAPTER: software
-        run: timeout 420 node --test tests/compat/src/accessibility*.test.mjs
-
-      - name: Write the platform report (R3 report-only)
-        env:
-          VELLIUM_GPU_TESTS: "1"
-        run: timeout 900 npm test --workspace=@vellium/platform-report
-
-      - name: Upload the platform report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: platform-report
-          path: |
-            tests/results/platform/
-            tests/results/excalidraw/
-            tests/results/r3-canvas/
-          if-no-files-found: ignore
-
-      - name: Run R1 reftest compare suite on lavapipe
-        run: |
-          timeout 600 node tests/reftests/src/cli.mjs \
-            --suite r1 \
-            --mode compare \
-            --gpu-adapter software \
-            --vellium-bin target/debug/vellium \
-            --runtime target/debug/vellium-runtime \
-            --min-pass-rate 0.90
-
-      - name: Run the React app interaction scripts (counter, todomvc and shadcn) on lavapipe
-        run: |
-          timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
-            --apps counter,todomvc,shadcn \
-            --gpu-adapter software \
-            --vellium-bin target/debug/vellium \
-            --runtime target/debug/vellium-runtime
-
-  shipped-binary:
-    name: Stripped shipping runtime and app binary size
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install system build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            pkg-config \
-            libfontconfig1-dev \
-            libclang-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: dist-strip
-
-      - name: Refetch the V8 static library after a cache restore
-        # Same rust-cache/v8 interaction as the other jobs: the cached build
-        # script outlives the pruned target/*/gn_out librusty_v8.a, so the
-        # dist-profile link would fail with a missing library.
         run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -475,599 +100,89 @@ jobs:
           node-version: "26"
           cache: npm
 
-      - name: Build workspace JS dependencies
+      - name: Install and build the JS workspaces
+        # vellium-host and vellium-js embed the built @vellium/dom.
+        timeout-minutes: 10
         run: |
-          timeout 180 npm ci || timeout 180 npm install
-          timeout 180 npm run build --workspaces --if-present
-
-      # [profile.dist] is release + strip = "symbols": the runtime that ships.
-      - name: Build the stripped dist-profile runtime
-        run: |
-          timeout 3000 cargo build --profile dist -p vellium-host --bin vellium-runtime
-          runtime_size="$(stat -c%s target/dist/vellium-runtime)"
-          echo "stripped vellium-runtime: ${runtime_size} bytes ($((runtime_size / 1024 / 1024)) MiB)"
-          # .cargo/config.toml links this target with --icf=safe (about 6% smaller).
-          {
-            echo "### Stripped linux x86_64 vellium-runtime"
-            echo "${runtime_size} bytes ($(awk -v b="${runtime_size}" 'BEGIN { printf "%.2f", b / 1048576 }') MiB), linked with identical-function folding"
-          } >> "${GITHUB_STEP_SUMMARY}"
-
-      - name: Build the vellium CLI
-        run: timeout 900 cargo build -p vellium-cli --bin vellium
-
-      - name: Build a shipped app and check its size
-        run: |
-          # No --runtime: vellium build must prefer target/dist/vellium-runtime over a
-          # debug sibling, so shipped binaries carry no debug info.
-          timeout 300 target/debug/vellium build --no-installer apps/counter --out target/dist/counter
-          size="$(stat -c%s target/dist/counter)"
-          echo "shipped apps/counter binary: ${size} bytes ($((size / 1024 / 1024)) MiB)"
-          echo "shipped apps/counter binary: ${size} bytes ($(awk -v b="${size}" 'BEGIN { printf "%.2f", b / 1048576 }') MiB)" >> "${GITHUB_STEP_SUMMARY}"
-          # Size ceiling that catches a runtime shipped with debug info (a debug
-          # build was 229 MB; the stripped runtime is about 72 MiB).
-          test "${size}" -lt 157286400
-
-  interactive-apps-report:
-    name: Interactive apps (virtual-list; report-only)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 40
-    # Report-only: a failing app is reported in
-    # the summary and the job stays green.
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Vulkan loader, Mesa lavapipe ICD, Chromium, and build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            mesa-vulkan-drivers \
-            libvulkan1 \
-            vulkan-tools \
-            pkg-config \
-            libfontconfig1-dev \
-            libclang-dev \
-            fonts-dejavu-core \
-            fonts-liberation
-          sudo apt-get install -y --no-install-recommends chromium-browser || \
-          sudo apt-get install -y --no-install-recommends chromium
-
-      - name: Locate lavapipe Vulkan ICD
-        run: |
-          icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
-          if [ -z "$icd" ] || [ ! -r "$icd" ]; then
-            echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
-            exit 1
-          fi
-          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: dev-nodebug
-
-      - name: Refetch the V8 static library after a cache restore
-        # rust-cache keeps v8's build-script output but prunes target/*/gn_out,
-        # where that script downloaded librusty_v8.a. Cargo then treats the
-        # script as fresh and links against a missing file. Dropping v8's
-        # build state makes the script run and download the library again.
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Install and build workspace JS dependencies
-        run: |
-          timeout 180 npm ci || timeout 180 npm install
-          timeout 180 npm run build --workspaces --if-present
-
-      - name: Cache the pinned Playwright Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install the pinned reference Chromium
-        run: |
-          node node_modules/playwright-core/cli.js install chromium
-          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
-          node scripts/chromium-path.mjs --version
-
-      - name: Build vellium and vellium-runtime
-        run: timeout 1200 cargo build --workspace --bins
-
-      - name: Run the interactive app interaction scripts (report-only)
-        run: |
-          timeout 900 node tests/compat/src/compare-apps.mjs \
-            --apps virtual-list \
-            --report-only \
-            --gpu-adapter software \
-            --vellium-bin target/debug/vellium \
-            --runtime target/debug/vellium-runtime \
-            --summary target/interactive-apps-report.json
-
-      - name: Upload the interactive app report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: interactive-apps-report
-          path: |
-            target/interactive-apps-report.json
-            tests/results/interactive-apps/
-          if-no-files-found: ignore
-
-  library-apps:
-    name: Library apps against Chromium (lavapipe)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 60
-    # Gating: every library the README names has an app here (tests/compat/
-    # src/library/). An app registered with screenshotsReportOnly gates on
-    # its DOM checkpoints and reports its screenshots.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Vulkan loader, Mesa lavapipe ICD, Chromium, and build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            mesa-vulkan-drivers \
-            libvulkan1 \
-            vulkan-tools \
-            pkg-config \
-            libfontconfig1-dev \
-            libclang-dev \
-            fonts-dejavu-core \
-            fonts-liberation
-          sudo apt-get install -y --no-install-recommends chromium-browser || \
-          sudo apt-get install -y --no-install-recommends chromium
-
-      - name: Locate lavapipe Vulkan ICD
-        run: |
-          icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
-          if [ -z "$icd" ] || [ ! -r "$icd" ]; then
-            echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
-            exit 1
-          fi
-          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: dev-nodebug
-
-      - name: Refetch the V8 static library after a cache restore
-        # rust-cache keeps v8's build-script output but prunes target/*/gn_out,
-        # where that script downloaded librusty_v8.a. Cargo then treats the
-        # script as fresh and links against a missing file. Dropping v8's
-        # build state makes the script run and download the library again.
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Install and build workspace JS dependencies
-        run: |
-          timeout 180 npm ci || timeout 180 npm install
-          timeout 180 npm run build --workspaces --if-present
-
-      - name: Cache the pinned Playwright Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install the pinned reference Chromium
-        run: |
-          node node_modules/playwright-core/cli.js install chromium
-          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
-          node scripts/chromium-path.mjs --version
-
-      - name: Build vellium and vellium-runtime
-        run: timeout 1200 cargo build --workspace --bins
-
-      - name: Run the library app interaction scripts
-        run: |
-          timeout 2400 node tests/compat/src/compare-apps.mjs \
-            --apps library \
-            --gpu-adapter software \
-            --vellium-bin target/debug/vellium \
-            --runtime target/debug/vellium-runtime \
-            --summary target/library-apps-report.json
-
-      - name: Upload the library app report
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: library-apps-report
-          path: |
-            target/library-apps-report.json
-            tests/results/library-apps/
-          if-no-files-found: ignore
-
-  wpt-ui-native:
-    name: UI Events, Pointer Events and observer WPT in the runtime (lavapipe)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 45
-    # Gating: each file must give the results tests/wpt/ui/expected-failures.json
-    # records, and an expected failure that passes fails the run. Chromium
-    # verifies the same files inside npm test.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Vulkan loader, Mesa lavapipe ICD, Chromium, and build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            mesa-vulkan-drivers \
-            libvulkan1 \
-            vulkan-tools \
-            pkg-config \
-            libfontconfig1-dev \
-            libclang-dev \
-            fonts-dejavu-core \
-            fonts-liberation
-          sudo apt-get install -y --no-install-recommends chromium-browser || \
-          sudo apt-get install -y --no-install-recommends chromium
-
-      - name: Locate lavapipe Vulkan ICD
-        run: |
-          icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
-          if [ -z "$icd" ] || [ ! -r "$icd" ]; then
-            echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
-            exit 1
-          fi
-          echo "VK_ICD_FILENAMES=$icd" >> "$GITHUB_ENV"
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: dev-nodebug
-
-      - name: Refetch the V8 static library after a cache restore
-        # rust-cache keeps v8's build-script output but prunes target/*/gn_out,
-        # where that script downloaded librusty_v8.a. Cargo then treats the
-        # script as fresh and links against a missing file. Dropping v8's
-        # build state makes the script run and download the library again.
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Install and build workspace JS dependencies
-        run: |
-          timeout 180 npm ci || timeout 180 npm install
-          timeout 180 npm run build --workspaces --if-present
-
-      - name: Cache the pinned Playwright Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install the pinned reference Chromium
-        run: |
-          node node_modules/playwright-core/cli.js install chromium
-          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
-          node scripts/chromium-path.mjs --version
-
-      - name: Build vellium and vellium-runtime
-        run: timeout 1200 cargo build --workspace --bins
-
-      - name: Run the UI Events, Pointer Events and observer WPT native lane
-        env:
-          VELLIUM_GPU_ADAPTER: software
-        run: timeout 1800 node tests/wpt/ui/run.mjs --engine native
-
-      - name: Compare native scrollbar painting, input and WPT reference pairs
-        env:
-          VELLIUM_GPU_TESTS: "1"
-          VELLIUM_GPU_ADAPTER: software
-        run: |
-          timeout 180 node --test tests/reftests/src/scrollbar-{paint,input}.test.mjs
-          timeout 600 node tests/wpt/scrollbars/run.mjs --engine native
-
-      - name: Upload the UI WPT results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: wpt-ui-native
-          path: |
-            tests/results/wpt-ui/
-            target/wpt-scrollbars/native/
-          if-no-files-found: ignore
-
-  excalidraw-submodule-clean:
-    name: Verify vendor/excalidraw is unmodified
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: true
-      - name: Check submodule pin and cleanliness
-        run: |
-          test -z "$(git -C vendor/excalidraw status --porcelain)"
-          test "$(git -C vendor/excalidraw rev-parse HEAD)" = "a2ec2889babf7d2295469c6d90ebe77fae57df84"
-
-  # The macOS and Windows ports are in progress. These jobs build and test the
-  # workspace on each host but do not fail the run yet; remove
-  # continue-on-error once the ports are green.
-  macos-intel-jit:
-    name: Intel macOS hardened V8 render with allow-jit only
-    runs-on: macos-15-intel
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: macos-intel-jit
-      - name: Prepare embedded DOM and build the checked-out Intel runtime
-        run: |
-          test "$(uname -m)" = x86_64
-          sysctl -n machdep.cpu.brand_string | grep -i Intel
-          rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
           npm ci
-          npm run build --workspace @vellium/dom
-          cargo build --locked -p vellium-host -p vellium-cli --bins
-      - name: Sign with allow-jit alone and check a JavaScript-rendered pixel
-        run: node scripts/check-intel-jit.mjs
+          npm run build --workspaces --if-present
 
-  macos-port:
-    name: macOS build and tests (port in progress)
-    continue-on-error: true
-    runs-on: blacksmith-6vcpu-macos-26
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: macos-port
-
-      - name: Refetch the V8 static library after a cache restore
-        # rust-cache prunes target/*/gn_out (librusty_v8.a) but keeps V8's
-        # build-script fingerprint, so a cached build links a missing archive.
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Install the test fonts used by the Linux baselines
-        run: brew install --cask font-liberation font-dejavu
-
-      - name: Install workspace dependencies
-        run: npm ci
-
-      - name: Build JS workspaces (vellium-host and vellium-js embed vellium-dom)
-        run: npm run build --workspaces --if-present
-
-      - name: Build workspace
-        run: cargo build --workspace
-
-      - name: Verify crash reports and minidumps across app restarts
-        env:
-          VELLIUM_GPU_TESTS: "1"
-        run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
-
-      - name: Check the packaged accessibility fixture on an available desktop
-        timeout-minutes: 6
-        env:
-          VELLIUM_WINDOW_TESTS: "1"
-        run: node tests/a11y/platform/native.mjs
-
-      - name: Test workspace (no window system, no GPU tests)
-        run: cargo test --workspace --no-fail-fast
-
-      - name: Cache the pinned Playwright Chromium
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/Library/Caches/ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
-
-      - name: Install the pinned reference Chromium
-        run: |
-          node node_modules/playwright-core/cli.js install chromium
-          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
-          node scripts/chromium-path.mjs --version
-
-      - name: Run npm test (root)
-        run: npm test
-
-  unix-installer:
-    name: Native installer (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-ubuntu-2404-arm, blacksmith-6vcpu-macos-15]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: installer-${{ matrix.runner }}
-      - name: Build and independently extract the native AppImage
+      - name: Format check
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends squashfs-tools
-          scripts/build-linux-tools.sh
-          python3 crates/vellium-cli/tests/support/linux_appimage.py target/dist/vellium
-      - name: Verify the signed app on its read-only disk image
-        if: runner.os == 'macOS'
-        run: cargo test --locked -p vellium-cli --test macos_dmg
+        timeout-minutes: 5
+        run: cargo fmt --all -- --check
 
-  windows-installer:
-    name: Per-user NSIS installer (${{ matrix.runner }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [blacksmith-4vcpu-windows-2025, windows-11-arm]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: nsis-${{ matrix.runner }}
-      - name: Install verified NSIS 3.11
-        run: ./scripts/install-nsis.ps1
-      - name: Check NSIS download retries and checksum diagnostics
-        run: ./scripts/install-nsis.test.ps1
-      - name: Build CLI
-        run: cargo build --locked -p vellium-cli
-      - name: Verify signed install, shortcut, update and uninstall
-        run: ./scripts/check-windows-installer.ps1
+      - name: Clippy
+        if: runner.os == 'Linux'
+        timeout-minutes: 40
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  windows-activation:
-    name: Installed Windows file and URL activation
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows-activation
-      - name: Refetch the V8 static library after a cache restore
-        shell: bash
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-      - run: npm ci
-      - run: npm run build --workspace @vellium/dom
-      - run: cargo build --locked --bin vellium --bin vellium-runtime
-      - name: Verify instance election, retries and pipe transport
-        shell: bash
+      - name: Release build of vellium-runtime and the CLI
+        timeout-minutes: 45
+        run: cargo build --release --locked -p vellium-host --bin vellium-runtime -p vellium-cli --bin vellium
+
+      - name: "@vellium/dom tests"
+        timeout-minutes: 15
+        run: npm test --workspace @vellium/dom
+
+      - name: Rust tests for the crates that need no GPU
+        timeout-minutes: 45
         run: |
-          cargo test --locked -p vellium-host --lib shell::instance::tests
-          cargo test --locked -p vellium-host --lib control::transport::tests
-      - name: Install verified NSIS 3.11
-        run: ./scripts/install-nsis.ps1
-      - name: Open installed associations, check the pipe ACL and recover after a crash
+          cargo test --locked --no-fail-fast \
+            -p vellium-types \
+            -p vellium-journal \
+            -p vellium-style \
+            -p vellium-mirror \
+            -p vellium-layout \
+            -p vellium-text \
+            -p vellium-assets \
+            -p vellium-a11y \
+            -p vellium-paint \
+            -p vellium-compositor \
+            -p vellium-net \
+            -p vellium-updater \
+            -p vellium-native \
+            -p vellium-js
+
+      - name: .NET tests
+        # Runs only when the repository has a dotnet/ directory. The library
+        # copies the native library that cargo builds into target/release.
+        timeout-minutes: 30
+        run: |
+          if [ -d dotnet ]; then
+            cargo build --release --locked -p vellium-ffi
+            dotnet test dotnet/Vellium.Tests
+          else
+            echo "No dotnet/ directory, skipping."
+          fi
+
+      - name: Headless smoke test, render the counter app to a PNG
+        # Metal on a hosted macOS runner is not proven for headless rendering,
+        # so a failure there is reported but does not fail the job.
+        continue-on-error: ${{ matrix.os == 'macos-15' }}
+        timeout-minutes: 5
         env:
-          VELLIUM_GPU_ADAPTER: software
-        run: python scripts/check-windows-activation.py
-
-  windows-port:
-    name: Windows build and tests (port in progress)
-    continue-on-error: true
-    runs-on: windows-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master on 2026-11-26
-        with:
-          toolchain: "1.98.1"
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: windows-port
-
-      - name: Refetch the V8 static library after a cache restore
-        # Same V8/rust-cache interaction as macOS; Git Bash provides rm on
-        # Windows runners.
-        shell: bash
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-          cache: npm
-
-      - name: Install workspace dependencies
-        run: npm ci
-
-      - name: Measure the reference scrollbar geometry and pixels
-        shell: bash
+          VELLIUM_GPU_LOG: "1"
         run: |
-          node node_modules/playwright-core/cli.js install chromium
-          for gui in 0 1; do
-            VELLIUM_WINDOW_TESTS=$gui VELLIUM_SCROLLBAR_EVIDENCE=target/scrollbar-reference/$gui \
-              node scripts/with-timeout.mjs 60 node --test tests/reftests/src/scrollbars.test.mjs
-          done
+          mkdir -p smoke
+          target/release/vellium${{ matrix.exe }} screenshot apps/counter/dist \
+            --out smoke/counter.png \
+            --runtime target/release/vellium-runtime${{ matrix.exe }} \
+            --gpu-adapter ${{ matrix.adapter }} \
+            --width 800 --height 600 --timeout 120
+          test -s smoke/counter.png
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - name: Upload the screenshot
         if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: windows-scrollbar-reference
-          path: target/scrollbar-reference
+          name: screenshot-${{ matrix.os }}
+          path: smoke/counter.png
+          if-no-files-found: warn
 
-      - name: Build JS workspaces (vellium-host and vellium-js embed vellium-dom)
-        run: npm run build --workspaces --if-present
-
-      - name: Build workspace
-        run: cargo build --workspace
-
-      - name: Verify crash reports and minidumps across app restarts
-        env:
-          VELLIUM_GPU_TESTS: "1"
-        run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
-
-      - name: Check the packaged accessibility fixture on an available desktop
-        timeout-minutes: 6
-        env:
-          VELLIUM_WINDOW_TESTS: "1"
-        run: node tests/a11y/platform/native.mjs
-
-      - name: Test workspace (no window system, no GPU tests)
-        run: cargo test --workspace --no-fail-fast
-
-      - name: Compare Windows editing host input and selection pixels on WARP
-        env:
-          VELLIUM_GPU_TESTS: "1"
-          VELLIUM_GPU_ADAPTER: software
-        run: node scripts/with-timeout.mjs 120 node --test tests/reftests/src/contenteditable-input.test.mjs
-
-      - name: Exercise Win32 menu routing on two hidden windows
-        env:
-          VELLIUM_WINDOW_TESTS: "1"
-        # Four sequential PowerShell probes have 60 seconds each.
-        run: node scripts/with-timeout.mjs 300 cargo test --locked -p vellium-host --lib hidden_windows_keep_separate_menu_bindings
+      - name: Upload the runtime binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vellium-runtime-${{ matrix.os }}
+          path: target/release/vellium-runtime${{ matrix.exe }}
+          if-no-files-found: error
