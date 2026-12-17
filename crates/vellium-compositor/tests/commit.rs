@@ -784,7 +784,6 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
 fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
     use vellium_types::{
         DocumentId,
-        fragment::ImeArea,
         render::{MenuSnapshot, WindowDocuments},
     };
     let mailbox = Arc::new(FrameMailbox::default());
@@ -799,7 +798,7 @@ fn a_private_menu_shares_the_frame_and_offsets_app_hits_and_ime() {
         .with_drag_overlay(overlay.clone());
     let mut app = tree(10.);
     let area = Rect::new(15., 12., 1., 14.);
-    app.ime_area = Some(ImeArea::Field(area));
+    app.ime_area = Some(area);
     app.caret = Some(vellium_types::fragment::InsertionCaret {
         fragment: BOX,
         host: TARGET,

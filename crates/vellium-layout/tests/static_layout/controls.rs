@@ -1006,7 +1006,7 @@ fn publishes_viewport_ime_caret_and_preedit_bounds_with_scroll_and_focus() {
     let initial = caret(&mut engine, editor, 3);
     assert_eq!(
         engine.snapshot().0.ime_area,
-        Some(vellium_types::fragment::ImeArea::Field(initial))
+        Some(initial)
     );
     assert!(initial.origin.x > 10.0);
 
@@ -1016,7 +1016,7 @@ fn publishes_viewport_ime_caret_and_preedit_bounds_with_scroll_and_focus() {
         .unwrap();
     apply(&mut engine, &mut journal, writer);
     engine.update_layout(&frame()).unwrap();
-    let scrolled = engine.snapshot().0.ime_area.unwrap().rect();
+    let scrolled = engine.snapshot().0.ime_area.unwrap();
     assert_eq!(scrolled.origin.y, initial.origin.y - 18.0);
 
     let mut writer = BatchWriter::new();
@@ -1025,7 +1025,7 @@ fn publishes_viewport_ime_caret_and_preedit_bounds_with_scroll_and_focus() {
         .unwrap();
     apply(&mut engine, &mut journal, writer);
     engine.update_layout(&frame()).unwrap();
-    let composing = engine.snapshot().0.ime_area.unwrap().rect();
+    let composing = engine.snapshot().0.ime_area.unwrap();
     assert!((composing.origin.x - scrolled.origin.x).abs() < 1.0);
     assert_eq!(composing.origin.y, scrolled.origin.y);
     assert!(composing.size.width > 1.0);

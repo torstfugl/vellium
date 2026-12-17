@@ -831,8 +831,7 @@ fn frame_ime_area_projects_to_window_css_before_device_scaling() {
     t.viewport.device = [640, 480];
     runner.frame(t).unwrap();
     let first = mailbox.take_latest().unwrap();
-    let (document, target) = first.frame.ime_area.unwrap();
-    let local = target.rect();
+    let (document, local) = first.frame.ime_area.unwrap();
     assert_ne!(document, vellium_types::DocumentId::ROOT);
     let rect = first.frame.window_ime_area().unwrap();
     assert_eq!(rect.origin.x, 25. + 1.5 * local.origin.x);

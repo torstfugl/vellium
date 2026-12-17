@@ -914,15 +914,13 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
 }
 
 #[test]
-fn host_candidate_geometry_does_not_activate_a_native_composition_session() {
-    use vellium_types::{DocumentId, fragment::ImeArea};
+fn the_focused_caret_places_the_window_ime() {
+    use vellium_types::DocumentId;
     let tree = tree([fragment(1, None, &[], ink())]);
     let mut frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
     let rect = Rect::new(5., 8., 1., 14.);
-    frame.ime_area = Some((DocumentId::ROOT, ImeArea::EditingHost(rect)));
-    assert_eq!(frame.window_candidate_area(), Some(rect));
     assert_eq!(frame.window_ime_area(), None);
-    frame.ime_area = Some((DocumentId::ROOT, ImeArea::Field(rect)));
+    frame.ime_area = Some((DocumentId::ROOT, rect));
     assert_eq!(frame.window_ime_area(), Some(rect));
 }
 

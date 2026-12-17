@@ -125,22 +125,6 @@ impl FragmentKind {
     }
 }
 
-/// Geometry in document viewport CSS pixels. Only fields accept native preedit
-/// until composition delivery is available for document editing hosts.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ImeArea {
-    Field(Rect),
-    EditingHost(Rect),
-}
-
-impl ImeArea {
-    pub fn rect(self) -> Rect {
-        match self {
-            Self::Field(rect) | Self::EditingHost(rect) => rect,
-        }
-    }
-}
-
 /// Insertion caret emitted by layout. The edit revision restarts blinking even
 /// when an edit leaves the focus at the same UTF-16 offset.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -156,7 +140,7 @@ pub struct InsertionCaret {
 pub struct FragmentTree {
     pub root: FragmentId,
     /// Candidate window anchor for the focused editing target.
-    pub ime_area: Option<ImeArea>,
+    pub ime_area: Option<Rect>,
     pub caret: Option<InsertionCaret>,
     pub nodes: BTreeMap<FragmentId, Fragment>,
     /// A process-wide value that changes whenever the engine changes the

@@ -29,7 +29,7 @@ pub struct Frame {
     pub resource_updates: ResourceSeq,
     pub damage: Damage,
     /// Editing geometry in the focused document's viewport CSS coordinates.
-    pub ime_area: Option<(vellium_types::DocumentId, vellium_types::fragment::ImeArea)>,
+    pub ime_area: Option<(vellium_types::DocumentId, Rect)>,
     /// The `layout` and `layout-all` developer overlays, composited over the
     /// finished scene. `None` unless one of them is on; they never take part
     /// in hit testing or damage.
@@ -37,21 +37,10 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// Native IME session eligibility for the current target.
+    /// The focused field's or editing host's caret in the window, after
+    /// sampling scrolling and transforms. The IME is off without one.
     pub fn window_ime_area(&self) -> Option<Rect> {
-        if matches!(
-            self.ime_area?,
-            (_, vellium_types::fragment::ImeArea::EditingHost(_))
-        ) {
-            return None;
-        }
-        self.window_candidate_area()
-    }
-
-    /// Project the candidate anchor after sampling scrolling and transforms.
-    pub fn window_candidate_area(&self) -> Option<Rect> {
-        let (document, target) = self.ime_area?;
-        let area = target.rect();
+        let (document, area) = self.ime_area?;
         let space = self.hit_test.document_spaces.get(&document)?;
         if space.0 == 0 {
             return Some(area);

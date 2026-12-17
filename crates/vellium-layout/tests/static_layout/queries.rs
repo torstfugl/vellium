@@ -2998,7 +2998,7 @@ fn journal_selection_paints_partial_runs_and_inherits_highlight_channels() {
 
 #[test]
 fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
-    use vellium_types::fragment::{FragmentContent, ImeArea, PaintColor};
+    use vellium_types::fragment::{FragmentContent, PaintColor};
     use vellium_types::journal::DocumentSelection;
     let mut f = Fixture::new(
         "body{margin:0} div{font:20px/32px monospace;color:blue;caret-color:currentColor} #empty{width:100px;min-height:32px;border:2px solid;padding:4px;text-align:right;transform:translateX(20px)} #wrap{width:2.5ch;word-break:break-all}",
@@ -3028,7 +3028,7 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
             })
             .unwrap();
         engine.update_layout(&frame).unwrap();
-        let Some(ImeArea::EditingHost(area)) = engine.snapshot().0.ime_area else {
+        let Some(area) = engine.snapshot().0.ime_area else {
             panic!("missing editing host candidate")
         };
         assert_eq!(
@@ -3090,7 +3090,6 @@ fn editing_host_caret_and_candidate_share_empty_and_wrapped_geometry() {
 
 #[test]
 fn reveal_committed_host_caret_walks_scrollports_once() {
-    use vellium_types::fragment::ImeArea;
     let mut f = Fixture::new(
         "body{margin:0} #outer{width:160px;height:100px;overflow:auto} #pad{height:160px} #inner{width:100px;height:48px;overflow:auto;transform:translateX(4px)} #host{width:320px;white-space:pre;font:16px/20px monospace}",
     );
@@ -3133,7 +3132,7 @@ fn reveal_committed_host_caret_walks_scrollports_once() {
         QueryValue::Bool(true)
     );
     assert!(offset(&doc, inner).x > 0. && offset(&doc, inner).y > 0. && offset(&doc, outer).y > 0.);
-    let Some(ImeArea::EditingHost(caret)) = doc.snapshot().0.ime_area else {
+    let Some(caret) = doc.snapshot().0.ime_area else {
         panic!("missing candidate")
     };
     assert!(caret.max_y() <= 100.01 && caret.origin.y >= 0.);

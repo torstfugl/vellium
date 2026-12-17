@@ -635,26 +635,23 @@ impl<'pack> StaticDocument<'pack> {
         self.geometry().client_rect(fragment, rect)
     }
 
-    fn ime_area(&self) -> Option<vellium_types::fragment::ImeArea> {
-        use vellium_types::fragment::ImeArea;
+    fn ime_area(&self) -> Option<Rect> {
         let Some(field) = self
             .document
             .focused()
             .and_then(|owner| self.layout.editing.get(&owner))
         else {
             let (fragment, rect) = self.layout.document_caret?;
-            return Some(ImeArea::EditingHost(
-                self.content_client_rect(fragment, rect),
-            ));
+            return Some(self.content_client_rect(fragment, rect));
         };
         let preedit = field.positions.preedit(&field.layout);
-        Some(ImeArea::Field(if preedit.is_empty() {
+        Some(if preedit.is_empty() {
             self.field_client_rect(field, field.active_caret())
         } else {
             query::bounding(preedit.into_iter().map(|(rect, _)| {
                 self.field_client_rect(field, crate::editing::place(field.origin, rect))
             }))
-        }))
+        })
     }
 
     fn reveal_document_caret(&mut self, host: NodeId, focus: (NodeId, u32)) -> bool {
