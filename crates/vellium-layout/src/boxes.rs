@@ -46,6 +46,7 @@ pub(crate) fn build(
         cascade,
         resources,
         images,
+        markers: Vec::new(),
     };
     for &child in document.children(document.root()).unwrap_or_default() {
         if let Some(css) = document.computed_style(child)
@@ -64,6 +65,8 @@ struct Builder<'a, 'b> {
     cascade: &'a vellium_style::Cascade<'a>,
     resources: Resources<'a>,
     images: &'a mut ImageCatalog,
+    /// Outside list markers on their way to the first line of a block.
+    markers: Vec<Id>,
 }
 
 impl Builder<'_, '_> {
@@ -173,6 +176,9 @@ impl Builder<'_, '_> {
         } else {
             let mut tokens = Vec::new();
             let flex_or_grid = matches!(inner, Display::Flex | Display::Grid);
+            if !flex_or_grid {
+                tokens.extend(self.markers.drain(..).map(|id| Token::Box(id, None)));
+            }
             if css.get_display().is_list_item()
                 && let Some(marker) = self.marker(owner, &css)
             {
@@ -298,8 +304,21 @@ impl Builder<'_, '_> {
             let id = self.make_box(owner, style);
             tokens.push(Token::Positioned { id, block });
         } else if flex_grid || display.outside() != DisplayOutside::Inline {
+            let in_flow = !matches!(
+                style.get_box().position,
+                style::computed_values::position::T::Absolute
+                    | style::computed_values::position::T::Fixed
+            ) && !style.get_box().float.is_floating();
+            if !flex_grid && in_flow {
+                self.carry_markers(tokens);
+            }
             self.flush_parent_inline(parent, tokens);
             let child = self.make_box(owner, style);
+            // A replaced box or a table has no line to hang them on.
+            if !self.markers.is_empty() {
+                tokens.extend(self.markers.drain(..).map(|id| Token::Box(id, None)));
+                self.flush_parent_inline(parent, tokens);
+            }
             if self.tree[parent].style.display == taffy::Display::Grid
                 && matches!(self.tree[child].content, Content::Control(_))
             {
@@ -447,6 +466,25 @@ impl Builder<'_, '_> {
         self.tree[marker].style.margin.right =
             taffy::LengthPercentageAuto::length(css.get_font().font_size.used_size.0.px() * 0.35);
         Some(marker)
+    }
+
+    /// An item that begins with a block has its marker on that block's first
+    /// line, not on a line of its own.
+    fn carry_markers(&mut self, tokens: &mut Vec<Token>) {
+        let lone = tokens.iter().all(|token| match token {
+            Token::Box(id, _) => self.tree[*id].marker_outside,
+            token => !token.is_content(),
+        });
+        if !lone {
+            return;
+        }
+        tokens.retain(|token| match token {
+            Token::Box(id, _) => {
+                self.markers.push(*id);
+                false
+            }
+            _ => true,
+        });
     }
 
     fn flush_parent_inline(&mut self, parent: Id, tokens: &mut Vec<Token>) {

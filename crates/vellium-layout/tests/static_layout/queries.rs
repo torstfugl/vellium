@@ -3183,6 +3183,35 @@ fn line_breaks_have_a_zero_width_box_on_the_line_they_end() {
 }
 
 #[test]
+fn a_list_item_that_begins_with_a_block_has_no_line_of_its_own() {
+    let mut f = Fixture::new("body, ul, p { margin: 0 } li { font: 16px/20px monospace }");
+    let list = f.element(BODY, "ul", &[]);
+    let item = f.element(list, "li", &[]);
+    f.text(item, "\n");
+    let paragraph = f.element(item, "p", &[]);
+    f.text(paragraph, "one");
+    let nested = f.element(item, "ul", &[]);
+    let inner = f.element(nested, "li", &[]);
+    let table = f.element(inner, "table", &[]);
+    let row = f.element(table, "tr", &[]);
+    let cell = f.element(row, "td", &[]);
+    f.text(cell, "x");
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    engine.update_layout(&input()).unwrap();
+    let tree = engine.snapshot().0;
+    let top = |node| super::find(tree, node).border_box.origin.y;
+    assert_eq!(top(paragraph), top(item));
+    assert_eq!(top(inner), top(item) + 20.0);
+    let markers = tree
+        .nodes
+        .values()
+        .filter(|fragment| fragment.kind == vellium_types::fragment::FragmentKind::Marker)
+        .count();
+    assert_eq!(markers, 2);
+}
+
+#[test]
 fn composed_text_in_an_editing_host_is_underlined_until_it_is_committed() {
     use vellium_types::{fragment::FragmentContent, journal::DocumentSelection};
     let mut f = Fixture::new(TEXT_CSS);
