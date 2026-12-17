@@ -149,9 +149,12 @@ pub(crate) fn run_window_detailed(
     gpu_config: Option<GpuSelectionConfig>,
     show_error_dialog: bool,
     inspector: Option<crate::inspector::Inspector>,
-    embedded: Option<embedded::Embedded>,
+    mut embedded: Option<embedded::Embedded>,
 ) -> Result<(), WindowRunError> {
     crate::process_start();
+    let early_graphics = embedded
+        .as_mut()
+        .and_then(|embedded| embedded.graphics.take());
     let setup_start = vellium_gpu::StartupSpan::new("pack-v8-and-event-loop");
     let pack = Arc::new(request.input.load()?);
     let manifest = manifest(&pack)?;
@@ -210,9 +213,10 @@ pub(crate) fn run_window_detailed(
     }
     desktop.listen(events.create_proxy())?;
     let display_handle = events.owned_display_handle();
-    let graphics = match gpu_config {
-        Some(config) => WindowGraphics::with_config(config),
-        None => WindowGraphics::new(request.gpu_adapter),
+    let graphics = match (early_graphics, gpu_config) {
+        (Some(graphics), _) => graphics,
+        (None, Some(config)) => WindowGraphics::with_config(config),
+        (None, None) => WindowGraphics::new(request.gpu_adapter),
     }
     .with_display_handle(move || Box::new(display_handle.clone()));
     drop(setup_start);

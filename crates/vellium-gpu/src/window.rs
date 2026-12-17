@@ -6,6 +6,7 @@ use std::sync::{
     Arc, Mutex, RwLock,
     atomic::{AtomicBool, Ordering},
 };
+use std::thread::JoinHandle;
 
 use vellium_paint::{CommittedFrame, display_items::Frame};
 use wgpu::CurrentSurfaceTexture as Current;
@@ -131,10 +132,13 @@ impl fmt::Debug for WindowGraphics {
 #[derive(Default)]
 struct GraphicsState {
     instances: HashMap<BackendKind, wgpu::Instance>,
+    early_adapters: Option<EarlyAdapters>,
     device: Option<WindowDevice>,
     failed_adapters: HashSet<(BackendKind, String)>,
     startup_failures: Vec<BackendAttempt>,
 }
+
+type EarlyAdapters = (BackendKind, JoinHandle<Vec<wgpu::Adapter>>);
 
 #[derive(Clone, Debug)]
 struct WindowDevice {
@@ -169,6 +173,20 @@ impl WindowGraphics {
             locked_for_app: Arc::new(AtomicBool::new(false)),
             submissions: Arc::default(),
         }
+    }
+
+    /// Look for the first backend's adapters on another thread while the app
+    /// prepares its window. Loading the drivers takes longer than most of the
+    /// rest of a start. Not for a backend that needs a display handle.
+    pub fn find_adapters_early(self) -> Self {
+        if let Some(backend) = self.primary_backend() {
+            let instance = self.instance_for(backend);
+            let adapters = std::thread::spawn(move || {
+                pollster::block_on(instance.enumerate_adapters(backend.to_wgpu()))
+            });
+            self.state.lock().unwrap().early_adapters = Some((backend, adapters));
+        }
+        self
     }
 
     /// Supply the window system's display handle so EGL/GLES instances can
@@ -383,7 +401,10 @@ impl WindowGraphics {
             });
         }
 
-        let failed_adapters = self.state.lock().unwrap().failed_adapters.clone();
+        let (failed_adapters, early_adapters) = {
+            let mut state = self.state.lock().unwrap();
+            (state.failed_adapters.clone(), state.early_adapters.take())
+        };
         let on_device_lost: Arc<dyn Fn(String) + Send + Sync> = Arc::new(on_device_lost);
 
         struct WindowSource<'a, F> {
@@ -391,6 +412,7 @@ impl WindowGraphics {
             create_surface: F,
             surfaces: HashMap<BackendKind, WindowSurface>,
             size: [u32; 2],
+            early_adapters: Option<EarlyAdapters>,
             failed_adapters: HashSet<(BackendKind, String)>,
             locked_for_app: &'a Arc<AtomicBool>,
             on_device_lost: Arc<dyn Fn(String) + Send + Sync>,
@@ -421,8 +443,14 @@ impl WindowGraphics {
                     self.surfaces.insert(backend, surface);
                 }
                 let surface = self.surfaces.get(&backend).expect("surface inserted");
-                let adapters =
-                    pollster::block_on(surface.instance.enumerate_adapters(backend.to_wgpu()));
+                let _span = crate::StartupSpan::new("enumerate-adapters");
+                let early = self
+                    .early_adapters
+                    .take_if(|(early, _)| *early == backend)
+                    .and_then(|(_, adapters)| adapters.join().ok());
+                let adapters = early.unwrap_or_else(|| {
+                    pollster::block_on(surface.instance.enumerate_adapters(backend.to_wgpu()))
+                });
                 Ok(adapters
                     .into_iter()
                     .filter(|adapter| {
@@ -478,6 +506,7 @@ impl WindowGraphics {
                 )
                 .map_err(|error| (FailureStage::SurfaceConfig, error.to_string()))?;
                 if !self.size.contains(&0) {
+                    let _span = crate::StartupSpan::new("configure-surface");
                     let val_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
                     let int_scope = device.push_error_scope(wgpu::ErrorFilter::Internal);
                     let config_res = window.presenter.configure(&device, self.size);
@@ -512,6 +541,7 @@ impl WindowGraphics {
             create_surface,
             surfaces: HashMap::new(),
             size,
+            early_adapters,
             failed_adapters,
             locked_for_app: &self.locked_for_app,
             on_device_lost,

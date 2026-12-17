@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use vellium_gpu::WindowGraphics;
 use vellium_types::{
     host::{Embedder, MessageReceiver},
     native::DialogRequest,
@@ -177,7 +178,12 @@ impl EmbeddedWindow {
             overlay_chord: inspector.is_some(),
             native: None,
         };
+        // The page still has to load, which leaves time to load the drivers.
+        // Linux needs the event loop's display first.
+        let graphics =
+            cfg!(windows).then(|| WindowGraphics::with_config(gpu).find_adapters_early());
         let embedded = Embedded {
+            graphics,
             link: self.0.clone(),
             events,
             options,
@@ -304,6 +310,7 @@ impl WindowIcon {
 
 /// The event loop's side of an [`EmbeddedWindow`].
 pub(crate) struct Embedded {
+    pub(super) graphics: Option<WindowGraphics>,
     link: Arc<Link>,
     events: Arc<dyn WindowEvents>,
     options: EmbedOptions,

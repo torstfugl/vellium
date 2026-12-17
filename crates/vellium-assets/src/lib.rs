@@ -8,8 +8,8 @@ mod pack;
 mod served;
 
 pub use bytes::Bytes as AssetBytes;
-pub use folder::Folder;
 pub use document::{InitialDocument, Script};
+pub use folder::Folder;
 pub use pack::{Asset, Pack};
 pub use served::served_url;
 pub use vellium_types::pack::{QuirksMode, ScriptKind};
