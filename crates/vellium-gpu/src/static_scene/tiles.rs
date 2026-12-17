@@ -232,7 +232,6 @@ fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option
         || a.transforms != b.transforms
         || a.clips != b.clips
         || a.effects != b.effects
-        || a.effects.len() != 1
         || a.scrolls.len() != b.scrolls.len()
     {
         return None;

@@ -211,7 +211,7 @@ impl Prepared {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         resources: &Resources,
-        frame: &CommittedFrame,
+        (frame, visible): (&CommittedFrame, &[bool]),
         (paths, matrices): (&Paths, Vec<Matrix>),
         placeholder: &wgpu::TextureView,
         warned_3d: &mut HashSet<FragmentId>,
@@ -271,7 +271,7 @@ impl Prepared {
             scissor.push(bounds);
             clips.push(clip);
         }
-        let ramps = Ramps::new(device, queue, list, placeholder)?;
+        let ramps = Ramps::new(device, queue, (list, visible), placeholder)?;
         let mut scene = Self {
             instances: Vec::new(),
             batches: Vec::new(),
@@ -284,7 +284,7 @@ impl Prepared {
         let full = [0, 0, viewport.device[0], viewport.device[1]];
         let order = depth::paint_order(list, props, &scene.matrices, warned_3d);
         let scrolls = &props.scrolls;
-        for index in order {
+        for index in order.into_iter().filter(|&index| visible[index]) {
             let item = &list[index];
             let props_ref = item.properties;
             let stop = clip_stop(
@@ -800,12 +800,12 @@ impl Ramps {
     fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        list: &[vellium_paint::DisplayItem],
+        (list, visible): (&[vellium_paint::DisplayItem], &[bool]),
         placeholder: &wgpu::TextureView,
     ) -> Result<Self, Error> {
         let mut rows = HashMap::new();
         let mut data = Vec::new();
-        for (index, item) in list.iter().enumerate() {
+        for (index, item) in list.iter().enumerate().filter(|(index, _)| visible[*index]) {
             let Primitive::BackgroundImage { layer, origin, .. } = &item.primitive else {
                 continue;
             };

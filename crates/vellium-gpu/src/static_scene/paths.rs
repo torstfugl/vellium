@@ -3,9 +3,7 @@
 use std::sync::Arc;
 
 use guillotiere::{SimpleAtlasAllocator, size2};
-use vellium_paint::{
-    ClipShape, FillRule, Frame, GradientGeometry, Matrix, PathBrush, Primitive, project_bounds,
-};
+use vellium_paint::{ClipShape, FillRule, Frame, GradientGeometry, Matrix, PathBrush, Primitive};
 use vellium_types::{Rect, render::Viewport};
 use vello::{
     kurbo::{Affine, BezPath, Shape, Vec2},
@@ -15,6 +13,7 @@ use vello::{
 use super::{
     color::{dynamic, hue, srgb, tag},
     small_paths::{SmallPaths, is_small},
+    visible::reaches_viewport,
 };
 use crate::{Error, SCENE_FORMAT, extent};
 
@@ -39,7 +38,7 @@ pub(super) enum Source<'a> {
 }
 
 impl Source<'_> {
-    fn bounds(self) -> vello::kurbo::Rect {
+    pub(super) fn bounds(self) -> vello::kurbo::Rect {
         match self {
             Self::Clip(path, _) => path.bounding_box(),
             Self::Item(item) => {
@@ -168,7 +167,7 @@ impl Paths {
         queue: &wgpu::Queue,
         (renderer, small): (&mut vellium_canvas::Renderer, &mut SmallPaths),
         placeholder: &wgpu::TextureView,
-        frame: &Frame,
+        (frame, visible): (&Frame, &[bool]),
         viewport: Viewport,
         matrices: &[Matrix],
     ) -> Result<Self, Error> {
@@ -194,6 +193,7 @@ impl Paths {
             .display_list
             .iter()
             .enumerate()
+            .filter(|(index, _)| visible[*index])
             .filter_map(|(index, item)| {
                 if let Primitive::Path(path) = &item.primitive {
                     Some((index, Source::Item(path), item.properties.transform.0))
@@ -210,7 +210,7 @@ impl Paths {
                     return None;
                 }
                 let world = matrices[space as usize];
-                if !may_be_visible(bounds, world, viewport) {
+                if !reaches_viewport(to_css(bounds), world, viewport) {
                     return None;
                 }
                 let allowed = limit - 4;
@@ -351,26 +351,13 @@ impl Paths {
     }
 }
 
-/// Whether any of a path can reach the viewport. A path that crosses the plane
-/// of the eye has no bounds there and counts as visible.
-fn may_be_visible(bounds: vello::kurbo::Rect, world: Matrix, viewport: Viewport) -> bool {
-    let bounds = Rect::new(
+pub(super) fn to_css(bounds: vello::kurbo::Rect) -> Rect {
+    Rect::new(
         bounds.x0 as f32,
         bounds.y0 as f32,
         bounds.width() as f32,
         bounds.height() as f32,
-    );
-    // Two device pixels cover antialiasing and the snap to whole pixels.
-    let margin = 2.0 / viewport.scale as f32;
-    let [width, height] = viewport
-        .device
-        .map(|side| side as f32 / viewport.scale as f32);
-    project_bounds(bounds, world).is_none_or(|seen| {
-        seen.max_x() >= -margin
-            && seen.max_y() >= -margin
-            && seen.origin.x <= width + margin
-            && seen.origin.y <= height + margin
-    })
+    )
 }
 
 /// The whole pixels around a raster, with one more on each side.

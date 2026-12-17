@@ -13,6 +13,7 @@ mod resources;
 mod small_paths;
 mod targets;
 mod tiles;
+mod visible;
 
 use std::{collections::HashSet, fmt, sync::mpsc, time::Duration};
 
@@ -712,7 +713,7 @@ impl StaticRenderer {
         self.validate_frame(frame)?;
         let [width, height] = viewport.device.map(u64::from);
         let cache_bytes = width * height * 8;
-        if frame.frame.property_trees.effects.len() != 1
+        if visible::shows_effects(frame)
             || cache_bytes > TEXTURE_BUDGET.saturating_sub(self.resources.texture_bytes())
         {
             self.tiles = None;
@@ -845,12 +846,13 @@ impl StaticRenderer {
     fn prepare(&mut self, frame: &CommittedFrame) -> Result<Prepared, Error> {
         self.validate_frame(frame)?;
         let matrices = world_transforms(&frame.frame.property_trees);
+        let visible = visible::visible_items(frame, &matrices);
         let paths = Paths::prepare(
             &self.device,
             &self.queue,
             (&mut self.canvas, &mut self.small_paths),
             &self.placeholder,
-            &frame.frame,
+            (&frame.frame, &visible),
             frame.viewport,
             &matrices,
         )?;
@@ -858,7 +860,7 @@ impl StaticRenderer {
             &self.device,
             &self.queue,
             &self.resources,
-            frame,
+            (frame, &visible),
             (&paths, matrices),
             &self.placeholder,
             &mut self.warned_3d,

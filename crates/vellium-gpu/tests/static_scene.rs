@@ -1934,6 +1934,100 @@ fn retained_tiles_rasterize_only_damage_and_match_full_rendering() {
 }
 
 #[test]
+fn effects_that_show_nothing_leave_the_tiles_alone() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
+    let mut hidden = solid(color(1.0, 0.0, 0.0));
+    hidden.properties.opacity = 0.0;
+    scene.add(ROOT, Rect::new(40.0, 40.0, 50.0, 50.0), hidden);
+    let mut faded = solid(color(0.0, 0.0, 1.0));
+    faded.properties.opacity = 0.5;
+    let away = scene
+        .add(ROOT, Rect::new(40.0, 800.0, 50.0, 50.0), faded)
+        .id;
+    let frame = scene.commit(ResourceSeq(0));
+    assert_tiles_equal(&mut gpu, &frame);
+    gpu.render_cached(&frame).unwrap();
+    assert_eq!(gpu.tile_stats().reused, 6);
+
+    scene.tree.nodes.get_mut(&away).unwrap().border_box.origin.y = 500.0;
+    let mut shown = scene.commit(ResourceSeq(0));
+    shown.id = FrameId(2);
+    assert_tiles_equal(&mut gpu, &shown);
+    let pixels = Pixels {
+        width: 1100,
+        data: gpu.render_cached_rgba(&shown).unwrap(),
+    };
+    pixels.near(60, 520, [115, 115, 242, 255], 1);
+}
+
+/// What is outside the viewport is left out before anything is prepared, so a
+/// larger viewport has to show the same pixels where the two overlap.
+#[test]
+fn leaving_out_what_is_out_of_view_changes_no_pixel_in_view() {
+    let Some(mut gpu) = gpu() else { return };
+    for seed in 0..24_u32 {
+        let mut random = {
+            let mut state = 0x9e37_79b9_u32.wrapping_mul(seed + 1);
+            move |below: u32| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state % below) as f32
+            }
+        };
+        let mut scene = Scene::new([300, 200], 1.0, solid(color(0.9, 0.9, 0.9)));
+        for _ in 0..60 {
+            let mut style = solid(color(random(255) / 255.0, random(255) / 255.0, 0.3));
+            style.box_paint.radii = [position(random(6) / 10.0, random(6) / 10.0); 4];
+            if random(3) == 0.0 {
+                style.art.box_shadows = Box::new([Shadow {
+                    offset: point(random(60) - 30.0, random(60) - 30.0),
+                    blur: random(30),
+                    spread: random(12),
+                    color: color(0.0, 0.0, 0.0),
+                    inset: random(4) == 0.0,
+                }]);
+            }
+            if random(3) == 0.0 {
+                let (sin, cos) = (random(628) / 100.0).sin_cos();
+                style.properties.transform = Box::new([Transform::Matrix([
+                    [cos, sin, 0.0, 0.0],
+                    [-sin, cos, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [random(80) - 40.0, random(80) - 40.0, 0.0, 1.0],
+                ])]);
+            }
+            if random(8) == 0.0 {
+                style.properties.opacity = 0.5;
+            }
+            let rect = Rect::new(
+                random(500) - 100.0 + random(4) / 4.0,
+                random(400) - 100.0 + random(4) / 4.0,
+                random(90) + 1.0,
+                random(90) + 1.0,
+            );
+            scene.add(ROOT, rect, style);
+        }
+        let seen = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        scene.viewport.device = [900, 800];
+        scene.viewport.css = Size {
+            width: 900.0,
+            height: 800.0,
+        };
+        let larger = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        let different = (0..200)
+            .flat_map(|y| (0..300).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let (a, b) = (seen.at(x, y), larger.at(x, y));
+                a.iter().zip(b).any(|(a, b)| a.abs_diff(b) > 1)
+            })
+            .collect::<Vec<_>>();
+        assert!(different.is_empty(), "seed {seed}: {different:?}");
+    }
+}
+
+#[test]
 fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
     let Some(mut gpu) = gpu() else { return };
     let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
