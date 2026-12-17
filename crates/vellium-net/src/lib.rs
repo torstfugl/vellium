@@ -304,11 +304,16 @@ pub fn shared_runtime() -> Option<tokio::runtime::Handle> {
     vellium_native::shared_runtime()
 }
 
-fn client() -> Result<&'static Client, ()> {
-    static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
-    CLIENT
+/// Reading the system's certificates takes a noticeable part of a start, so a
+/// page that only talks to its own server over HTTP does without them.
+fn client(tls: bool) -> Result<&'static Client, ()> {
+    static PLAIN: OnceLock<Option<Client>> = OnceLock::new();
+    static TLS: OnceLock<Option<Client>> = OnceLock::new();
+    let client = if tls { &TLS } else { &PLAIN };
+    client
         .get_or_init(|| {
             Client::builder()
+                .tls_built_in_native_certs(tls)
                 .no_proxy()
                 .connect_timeout(CONNECT_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
@@ -326,7 +331,6 @@ async fn fetch(
     id: u32,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), ()> {
-    let client = client()?;
     let mut method = Method::from_bytes(request.method.as_bytes()).map_err(|_| ())?;
     let mut headers = header::HeaderMap::new();
     for (name, value) in request.headers {
@@ -358,7 +362,7 @@ async fn fetch(
             return Err(());
         }
         request.url.set_fragment(None);
-        let mut outgoing = client
+        let mut outgoing = client(request.url.scheme() != "http")?
             .request(method.clone(), request.url.clone())
             .headers(headers.clone());
         if let Some(body) = &request.body {

@@ -194,7 +194,7 @@ where
     FStart: FnMut(Option<u64>) -> Result<(), String>,
     FChunk: FnMut(&[u8]) -> Result<(), String>,
 {
-    let client = crate::client()
+    let client = crate::client(true)
         .map_err(|()| DownloadError::Transport("HTTP client initialization failed".to_owned()))?;
     download_with_client(
         client,
