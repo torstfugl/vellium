@@ -22,7 +22,7 @@ impl Emitter<'_, '_> {
     pub(super) fn paint_document_caret(&mut self) -> Option<(FragmentId, Rect)> {
         let selection = self.document.document_selection()?;
         let host = selection.host?;
-        if self.document.focused() != Some(host) || self.editing.contains_key(&host) {
+        if self.document.focused() != Some(host) || self.out.editing.contains_key(&host) {
             return None;
         }
         let (node, _) = selection.focus;
@@ -38,6 +38,7 @@ impl Emitter<'_, '_> {
             Affinity::Downstream
         };
         let (fragment, mut rect) = self
+            .out
             .flows
             .inline_caret(self.document, selection.focus, affinity)
             .or_else(|| self.empty_caret(owner, &css))?;
@@ -46,14 +47,15 @@ impl Emitter<'_, '_> {
             return Some((fragment, rect));
         }
         let caret = self.edit_rectangle(owner, fragment, rect, color(&css), None, &css);
-        self.caret = Some(vellium_types::fragment::InsertionCaret {
+        self.fragments.caret = Some(vellium_types::fragment::InsertionCaret {
             fragment: caret,
             host,
             focus: selection.focus,
             upstream: selection.upstream,
             edit_revision: 0,
         });
-        let parent = self.nodes.get_mut(&fragment)?;
+        self.out.marks.caret = Some((fragment, caret));
+        let parent = self.fragments.nodes.get_mut(&fragment)?;
         let mut children = std::mem::take(&mut parent.children).into_vec();
         children.push(caret);
         parent.children = children.into_boxed_slice();
@@ -61,9 +63,20 @@ impl Emitter<'_, '_> {
     }
 
     fn empty_caret(&mut self, owner: NodeId, css: &Css) -> Option<(FragmentId, Rect)> {
-        let fragment = self.nodes.values().find(|f| {
-            f.owner == owner && f.kind == FragmentKind::Box && !self.anonymous.contains(&f.id)
-        })?;
+        let nodes = &self.fragments.nodes;
+        let fragment = self
+            .principals
+            .get(&owner)
+            .and_then(|&id| nodes.get(&self.tree[id].emission.fragment?))
+            .filter(|fragment| fragment.kind == FragmentKind::Box)
+            .or_else(|| {
+                // An empty inline element with padding has a box per line.
+                nodes.values().find(|f| {
+                    f.owner == owner
+                        && f.kind == FragmentKind::Box
+                        && !self.out.anonymous.contains(&f.id)
+                })
+            })?;
         let (leading, height) = self.tree.fonts.empty_line_caret(css)?;
         let left = fragment.border_box.origin.x + fragment.border.left + fragment.padding.left;
         let right = fragment.border_box.max_x() - fragment.border.right - fragment.padding.right;

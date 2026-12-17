@@ -1,0 +1,296 @@
+// SPDX-License-Identifier: MIT
+use std::sync::Arc;
+
+use style::values::specified::box_::Overflow;
+use vellium_types::{
+    Point, Rect, Size,
+    fragment::{
+        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues, ScrollFrame,
+        StickyConstraints,
+    },
+};
+
+use super::{Emitter, edges, inset};
+use crate::{
+    Id, editing, paint,
+    tree::{Content, Context, Replacement},
+};
+
+impl Emitter<'_, '_> {
+    /// Makes a box's own fragment. Without `repaint` only its place changed,
+    /// and the fragment keeps its paint values and content.
+    pub(super) fn emit_box(
+        &mut self,
+        node: Id,
+        id: FragmentId,
+        origin: Point,
+        context: Context,
+        repaint: bool,
+    ) {
+        let canvas = (self.tree[node].kind == FragmentKind::Viewport).then(|| self.canvas(node));
+        let data = &self.tree[node];
+        let owner = data.owner;
+        let kind = data.kind;
+        let layout = data.layout;
+        let baseline = data.baselines;
+        let rect = Rect {
+            origin,
+            size: Size {
+                width: layout.size.width,
+                height: layout.size.height,
+            },
+        };
+        if let Content::Table(table) = &data.content {
+            crate::table::record_parts(table, id, rect, &mut self.out.table_parts);
+        }
+        if data.anonymous {
+            self.out.anonymous.insert(id);
+        }
+        let layout_border = edges(layout.border);
+        let gutter = data.gutter;
+        let border = Edges {
+            left: layout_border.left - gutter.left,
+            right: layout_border.right - gutter.right,
+            top: layout_border.top - gutter.top,
+            bottom: layout_border.bottom - gutter.bottom,
+        };
+        let padding = edges(layout.padding);
+        let margin = edges(layout.margin);
+        let scrollport = inset(rect, layout_border);
+        let content_box = inset(scrollport, padding);
+        let overflow_rect = self.tree.overflow_rect(node);
+        let mut overflow = Rect::new(
+            scrollport.origin.x + overflow_rect.left,
+            scrollport.origin.y + overflow_rect.top,
+            overflow_rect.right.max(scrollport.size.width) - overflow_rect.left,
+            overflow_rect.bottom.max(scrollport.size.height) - overflow_rect.top,
+        );
+        let (mut overflow_x, mut overflow_y) =
+            data.css
+                .as_ref()
+                .map_or((Overflow::Visible, Overflow::Visible), |css| {
+                    // Paint containment clips to the padding box like
+                    // `overflow: clip`.
+                    let contained = |overflow| match overflow {
+                        Overflow::Visible if crate::css::paint_containment(css) => Overflow::Clip,
+                        overflow => overflow,
+                    };
+                    (
+                        contained(*css.get_overflow_x()),
+                        contained(*css.get_overflow_y()),
+                    )
+                });
+        if let Content::Control(control) = &data.content
+            && control.kind == crate::controls::Kind::List
+            && (overflow_x, overflow_y) == (Overflow::Clip, Overflow::Clip)
+        {
+            (overflow_x, overflow_y) = (Overflow::Hidden, Overflow::Auto);
+        }
+        if let Some([x, y]) = data.used_overflow {
+            (overflow_x, overflow_y) = (x, y);
+        }
+        let editable = matches!(
+            &data.content,
+            Content::Control(control)
+                if matches!(control.kind, crate::controls::Kind::Field(_) | crate::controls::Kind::Multiline)
+        );
+        let multiline = matches!(&data.content, Content::Control(control)
+            if control.kind == crate::controls::Kind::Multiline);
+        let scrollport = if editable {
+            overflow = content_box;
+            for &child in &data.children {
+                if let Content::Inline(inline) = &self.tree[child].content
+                    && let Some(layout) = &inline.layout
+                {
+                    let location = self.tree[child].layout.location;
+                    overflow = editing::overflow(
+                        layout,
+                        Point {
+                            x: origin.x + location.x,
+                            y: origin.y + location.y,
+                        },
+                        content_box,
+                        !multiline,
+                    );
+                }
+            }
+            if multiline {
+                overflow = Rect::new(
+                    overflow.origin.x - padding.left,
+                    overflow.origin.y - padding.top,
+                    overflow.size.width + padding.left + padding.right,
+                    overflow.size.height + padding.top + padding.bottom,
+                );
+                if overflow_x == Overflow::Visible {
+                    overflow_x = Overflow::Auto;
+                }
+                if overflow_y == Overflow::Visible {
+                    overflow_y = Overflow::Auto;
+                }
+                scrollport
+            } else {
+                (overflow_x, overflow_y) = (Overflow::Hidden, Overflow::Clip);
+                content_box
+            }
+        } else {
+            scrollport
+        };
+        let scrolling = |overflow| {
+            matches!(
+                overflow,
+                Overflow::Auto | Overflow::Scroll | Overflow::Hidden
+            )
+        };
+        let old = self.fragments.nodes.get(&id);
+        let is_viewport = kind == FragmentKind::Viewport;
+        let position = old.and_then(|old| old.scroll);
+        let scroll =
+            (is_viewport || overflow_x != Overflow::Visible || overflow_y != Overflow::Visible)
+                .then_some(ScrollFrame {
+                    owner,
+                    // The document reconciles offsets after fragment construction.
+                    offset: position.map_or(Point::default(), |scroll| scroll.offset),
+                    generation: position.map_or(0, |scroll| scroll.generation),
+                    scrollport,
+                    content: overflow,
+                    gutter,
+                    scroll_x: is_viewport || scrolling(overflow_x),
+                    scroll_y: is_viewport || scrolling(overflow_y),
+                    clip_x: is_viewport || overflow_x != Overflow::Visible,
+                    clip_y: is_viewport || overflow_y != Overflow::Visible,
+                });
+        let sticky = (data.style.position == taffy::Position::Sticky).then(|| {
+            let target = std::iter::successors(data.parent, |&id| self.tree[id].parent)
+                .filter_map(|id| self.tree[id].emission.fragment)
+                .filter_map(|id| self.fragments.nodes.get(&id)?.scroll)
+                .find(|scroll| scroll.owner == context.scroll_owner)
+                .map_or(taffy::Size::ZERO, |scroll| taffy::Size {
+                    width: scroll.scrollport.size.width,
+                    height: scroll.scrollport.size.height,
+                });
+            let resolve = |value: taffy::LengthPercentageAuto, basis| {
+                value.resolve_to_option(basis, |handle, basis| {
+                    self.tree.calcs.resolve(handle, basis)
+                })
+            };
+            StickyConstraints {
+                scroll_owner: context.scroll_owner,
+                containing_rect: context.content,
+                insets: Edges {
+                    top: resolve(data.style.inset.top, target.height),
+                    bottom: resolve(data.style.inset.bottom, target.height),
+                    left: resolve(data.style.inset.left, target.width),
+                    right: resolve(data.style.inset.right, target.width),
+                },
+            }
+        });
+
+        let (style, content) = match old {
+            Some(old) if !repaint => (Arc::clone(&old.style), old.content.clone()),
+            _ => {
+                let mut style = canvas.unwrap_or_else(|| {
+                    data.css.as_ref().map_or_else(PaintValues::default, |css| {
+                        paint::project(
+                            css,
+                            self.resources,
+                            self.images,
+                            rect.size,
+                            scrollport.size,
+                            content_box.size,
+                        )
+                    })
+                });
+                style.box_paint.scrollbars = data.scrollbars.clone();
+                if let Some(overflow) = data.used_overflow {
+                    style.box_paint.overflow = overflow.map(paint::overflow);
+                }
+                style.stacking.flex_or_grid_item = context.flex_or_grid_item;
+                style.box_paint.background_propagated = self.out.propagation == Some(node);
+                style.stacking.top_layer_order = self.document.top_layer_order(owner);
+                let state = self.document.control_state(owner);
+                if self.document.html_element(owner) == Some("button")
+                    && data.css.as_ref().is_some_and(|css| {
+                        *css.get_appearance() != style::values::computed::Appearance::None
+                    })
+                {
+                    crate::controls::box_chrome(
+                        &mut style,
+                        border,
+                        crate::controls::Kind::InputButton,
+                        state,
+                    );
+                }
+                let content = match &data.content {
+                    Content::Control(control) => {
+                        if control.native {
+                            crate::controls::box_chrome(&mut style, border, control.kind, state);
+                        }
+                        crate::controls::control_art(
+                            control,
+                            state,
+                            rect,
+                            content_box,
+                            data.style.direction.is_rtl(),
+                            data.css
+                                .as_ref()
+                                .is_some_and(|css| css.get_overflow_y().is_scrollable()),
+                        )
+                    }
+                    Content::Replaced(_, Replacement::Image(image)) => {
+                        let natural = crate::replaced_size(image.intrinsic, taffy::Size::NONE);
+                        FragmentContent::Image {
+                            key: image.key,
+                            intrinsic_size: Size {
+                                width: natural.width,
+                                height: natural.height,
+                            },
+                        }
+                    }
+                    Content::Replaced(_, Replacement::Canvas(bitmap_size)) => {
+                        FragmentContent::Canvas {
+                            id: owner,
+                            bitmap_size: *bitmap_size,
+                        }
+                    }
+                    Content::Replaced(_, Replacement::BrokenImage) => {
+                        crate::controls::broken_image(
+                            content_box.size,
+                            data.style.direction.is_rtl(),
+                        )
+                    }
+                    Content::Replaced(_, Replacement::Svg) => FragmentContent::Svg(Arc::new(
+                        crate::svg::geometry(self.document, owner, content_box.size)
+                            .unwrap_or_default(),
+                    )),
+                    _ => FragmentContent::None,
+                };
+                (Arc::new(style), content)
+            }
+        };
+        let children = old.map_or_else(Box::default, |old| old.children.clone());
+        let fragment = Fragment {
+            id,
+            owner,
+            kind,
+            parent: context.parent,
+            containing_block: context.containing,
+            children,
+            border_box: rect,
+            padding,
+            border,
+            margin,
+            first_baseline: baseline.first.map(|baseline| origin.y + baseline),
+            last_baseline: baseline.last.map(|baseline| origin.y + baseline),
+            scrollable_overflow: overflow,
+            scroll,
+            sticky,
+            content,
+            style,
+        };
+        if repaint {
+            self.insert(fragment);
+        } else {
+            self.fragments.nodes.insert(id, fragment);
+        }
+    }
+}

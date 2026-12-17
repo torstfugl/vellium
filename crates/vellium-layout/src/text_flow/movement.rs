@@ -15,7 +15,7 @@ use vellium_types::{
     },
 };
 
-use super::{Caret, Flows, position, selectability};
+use super::{Caret, FlowId, Flows, position, selectability};
 use crate::query::Geometry;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -87,7 +87,8 @@ struct Unit {
     end: Caret,
     lo: Order,
     hi: Order,
-    flow: usize,
+    /// `None` for an empty block, which has no text.
+    flow: Option<FlowId>,
     word: usize,
     sentence: usize,
     visual: OnLine,
@@ -116,13 +117,13 @@ impl Navigation {
         let doc = geometry.document;
         let order = OrderIndex::new(doc);
         let mut units = Vec::new();
-        for (fid, flow) in flows.flows.iter().enumerate() {
+        for (&fid, flow) in &flows.flows {
             // Inline edges and generated bidi controls have no DOM characters.
             // Segment the joined stream so a mark boundary cannot split a word
             // or an extended grapheme.
             let mut text = String::new();
             let mut map = Vec::new();
-            for source in &flow.sources {
+            for source in flow.sources.iter() {
                 map.push((text.len(), source));
                 text.push_str(&flow.text[source.byte as usize..flow.end_of(source)]);
             }
@@ -188,7 +189,7 @@ impl Navigation {
                     end,
                     lo,
                     hi,
-                    flow: fid,
+                    flow: Some(fid),
                     word,
                     kind,
                     block,
@@ -222,7 +223,7 @@ impl Navigation {
                 end: at,
                 lo: rank,
                 hi: rank,
-                flow: usize::MAX,
+                flow: None,
                 word: 0,
                 sentence: 0,
                 kind: WordKind::Space,

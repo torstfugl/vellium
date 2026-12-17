@@ -2,7 +2,7 @@
 //! The packed document thread entry point used by the composition binary.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
@@ -63,6 +63,8 @@ pub struct StaticDocument<'pack> {
     observers: crate::observers::Observers,
     time_origin: Option<Instant>,
     measure_timings: bool,
+    full_layout: bool,
+    motion: crate::motion::Published,
 }
 
 impl std::fmt::Debug for StaticDocument<'_> {
@@ -91,7 +93,7 @@ impl<'pack> StaticDocument<'pack> {
                 .unwrap_or(self.cascade.resources().document_url),
             cache,
             |node| {
-                if let Some(&(table, rect)) = self.layout.table_parts.get(&node) {
+                if let Some(&(table, rect)) = self.layout.out.table_parts.get(&node) {
                     geometry.client_rect(&self.snapshot.nodes[&table], rect)
                 } else {
                     query::bounding(
@@ -175,13 +177,9 @@ impl<'pack> StaticDocument<'pack> {
             observers: Default::default(),
             time_origin: None,
             measure_timings,
-            snapshot: FragmentTree {
-                root: FragmentId(0),
-                caret: None,
-                ime_area: None,
-                nodes: BTreeMap::new(),
-                generation: 0,
-            },
+            full_layout: std::env::var_os("VELLIUM_FULL_LAYOUT").is_some_and(|value| value == "1"),
+            motion: Default::default(),
+            snapshot: crate::empty_fragments(),
         }
     }
 
@@ -202,6 +200,7 @@ impl<'pack> StaticDocument<'pack> {
     /// Select the same scrollbar visibility as the host's rendering mode.
     pub fn with_visible_scrollbars(mut self, visible: bool) -> Self {
         self.layout.hide_scrollbars = !visible;
+        self.layout.invalidate();
         self.changed = true;
         self
     }
@@ -351,7 +350,6 @@ impl<'pack> StaticDocument<'pack> {
             document: &self.document,
             tree: &self.snapshot,
             index: &self.boxes,
-            margins: &self.layout.margins,
         }
     }
 
@@ -396,10 +394,10 @@ impl<'pack> StaticDocument<'pack> {
         anchor: Option<(NodeId, u32)>,
     ) -> Option<vellium_types::engine::HitSelection> {
         use vellium_types::engine::{Affinity, CaretPosition, HitSelection, PointerUnit};
-        self.layout.flows.prepare();
         let platform = self.editing_platform;
         let caret = self
             .layout
+            .out
             .flows
             .caret_at(&self.geometry(), hit, point, platform)?;
         if let Some(position) = self.beside_boundary(hit, caret.0, point) {
@@ -426,8 +424,9 @@ impl<'pack> StaticDocument<'pack> {
                 ),
             });
         }
-        let mut distance = |affinity| {
+        let distance = |affinity| {
             self.layout
+                .out
                 .flows
                 .inline_caret(&self.document, caret, affinity)
                 .map(|(id, rect)| {
@@ -451,13 +450,13 @@ impl<'pack> StaticDocument<'pack> {
             document: &self.document,
             tree: &self.snapshot,
             index: &self.boxes,
-            margins: &self.layout.margins,
         };
         let host = crate::text_flow::selectability::editing_host(
             &self.document,
             anchor.map_or(caret.node, |p| p.0),
         );
         self.layout
+            .out
             .flows
             .enclosing_unit(&geometry, caret, unit, host)
     }
@@ -490,65 +489,29 @@ impl<'pack> StaticDocument<'pack> {
         Some((local, viewport, root))
     }
 
-    fn update_edited_textareas(&mut self, input: &FrameInput<'_>) -> Result<bool, EngineError> {
-        let start = self.measure_timings.then(Instant::now);
-        let edits = self
-            .edited_textareas
+    /// Passes the fragments that the last layout changed on to everything
+    /// that follows them.
+    fn publish_fragments(&mut self, dpr: f64, origin: Instant) -> Result<(), EngineError> {
+        let changes = self.layout.out.take_changes();
+        self.motion
+            .publish(&mut self.snapshot, &self.document, &self.cascade, origin);
+        let fragments = changes
+            .made
             .iter()
-            .map(|owner| {
-                let field = self.layout.editing.get(owner)?;
-                self.snapshot.nodes.get(&field.fragment)?.scroll?;
-                Some((*owner, field.fragment))
-            })
-            .collect::<Option<Vec<_>>>();
-        let Some(edits) = edits else {
-            return Ok(false);
-        };
-        let mut fragments = 0;
-        for (owner, id) in edits {
-            let (patch, field) =
-                self.layout
-                    .edit_textarea(&self.document, &self.cascade, &self.snapshot, id);
-            self.uploads.prepare(
-                patch.nodes.values(),
-                &mut self.layout,
-                self.cascade.resources(),
-                input.tick.viewport.scale,
-            )?;
-            fragments += patch.nodes.len();
-            let mut pending = vec![id];
-            while let Some(id) = pending.pop() {
-                if let Some(old) = self.snapshot.nodes.remove(&id) {
-                    pending.extend(old.children);
-                }
-            }
-            if self.document.focused() == Some(owner) {
-                self.snapshot.caret = patch.caret;
-                if let Some(caret) = &mut self.snapshot.caret {
-                    caret.edit_revision = self.caret_edit_revision;
-                }
-            }
-            self.snapshot.nodes.extend(patch.nodes);
-            if let Some(field) = field {
-                self.layout.editing.insert(owner, field);
-            } else {
-                self.layout.editing.remove(&owner);
-            }
-            self.scroll.publish(&mut self.snapshot, owner);
-        }
-        self.edited_textareas.clear();
-        self.apply_scroll_commands(input, false);
-        self.snapshot.generation = next_generation();
-        self.repaint = false;
-        if let Some(start) = start {
-            eprintln!(
-                "vellium-engine frame={} style_us=0 layout_us={} fragments={} scope=textarea",
-                input.tick.sequence,
-                start.elapsed().as_micros(),
-                fragments
-            );
-        }
-        Ok(true)
+            .filter_map(|id| self.snapshot.nodes.get(id));
+        self.uploads
+            .prepare(fragments, &mut self.layout, self.cascade.resources(), dpr)?;
+        self.boxes
+            .update(&self.snapshot, &changes, &self.layout.out.anonymous);
+        self.scroll.reindex(&self.snapshot, &changes);
+        Ok(())
+    }
+
+    /// Lays the whole document out on every update, to compare with what
+    /// the incremental path gives.
+    pub fn with_full_layout(mut self, full: bool) -> Self {
+        self.full_layout = full;
+        self
     }
 
     fn resolve_viewport_units(&mut self) {
@@ -641,9 +604,9 @@ impl<'pack> StaticDocument<'pack> {
         let Some(field) = self
             .document
             .focused()
-            .and_then(|owner| self.layout.editing.get(&owner))
+            .and_then(|owner| self.layout.out.editing.get(&owner))
         else {
-            let (fragment, rect) = self.layout.document_caret?;
+            let (fragment, rect) = self.layout.out.document_caret?;
             return Some(self.content_client_rect(fragment, rect));
         };
         let preedit = field.positions.preedit(&field.layout);
@@ -657,7 +620,7 @@ impl<'pack> StaticDocument<'pack> {
     }
 
     fn reveal_document_caret(&mut self, host: NodeId, focus: (NodeId, u32)) -> bool {
-        let Some((id, caret)) = self.layout.document_caret else {
+        let Some((id, caret)) = self.layout.out.document_caret else {
             return false;
         };
         if self.document.focused() != Some(host)
@@ -726,9 +689,6 @@ impl<'pack> StaticDocument<'pack> {
     /// Applies scroll offsets, caret reveals and scroll commands to the
     /// tree, and tells whether any of them changed it.
     fn apply_scroll_commands(&mut self, input: &FrameInput<'_>, new_layout: bool) -> bool {
-        if new_layout {
-            self.scroll.reindex(&self.snapshot);
-        }
         let mut changed = self
             .scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
@@ -740,7 +700,7 @@ impl<'pack> StaticDocument<'pack> {
         }
         if let Some(node) = self.document.focused()
             && self.reveal_caret.contains(&node)
-            && let Some(field) = self.layout.editing.get(&node)
+            && let Some(field) = self.layout.out.editing.get(&node)
             && let Some(fragment) = self.snapshot.nodes.get(&field.fragment)
             && let Some(scroll) = fragment.scroll
         {
@@ -913,24 +873,26 @@ impl DocumentEngine for StaticDocument<'_> {
     fn update_layout(&mut self, input: &FrameInput<'_>) -> Result<(), EngineError> {
         self.start_image_sources();
         self.collect_fonts();
-        self.changed |= self.image_loads.complete(self.layout.images_mut());
+        if self.image_loads.complete(self.layout.images_mut()) {
+            self.layout.invalidate();
+            self.changed = true;
+        }
         let (origin, animated) = self.advance_animation_time(input);
         let viewport = input.tick.viewport;
         let layout_input = (viewport, input.media);
-        if !animated && !self.changed && self.layout_input == Some(layout_input) {
-            if self.edited_textareas.is_empty() {
-                if self.apply_scroll_commands(input, false) | std::mem::take(&mut self.repaint) {
-                    self.snapshot.generation = next_generation();
-                }
-                return Ok(());
+        // Typing in a textarea changes neither styles nor the area's size.
+        let only_fields = !animated && !self.changed && self.layout_input == Some(layout_input);
+        if only_fields && self.edited_textareas.is_empty() {
+            if self.apply_scroll_commands(input, false) | std::mem::take(&mut self.repaint) {
+                self.snapshot.generation = next_generation();
             }
-            if self.update_edited_textareas(input)? {
-                return Ok(());
-            }
+            return Ok(());
         }
         let media = viewport_media(&viewport, &input.media);
         let style_start = self.measure_timings.then(Instant::now);
-        if animated && !self.changed && self.layout_input == Some(layout_input) {
+        if !self.cascade_dirty && !animated && self.layout_input == Some(layout_input) {
+            // Only the selection, the focus or a field's value changed.
+        } else if animated && !self.changed && self.layout_input == Some(layout_input) {
             self.cascade.sample_animations(&mut self.document);
         } else {
             self.cascade.set_preferences(&input.media);
@@ -946,34 +908,34 @@ impl DocumentEngine for StaticDocument<'_> {
         self.font_loads
             .start_used(&self.document, &changes, self.cascade.resources())?;
         let layout_start = self.measure_timings.then(Instant::now);
-        let mut snapshot = self
-            .layout
-            .layout(&self.document, &self.cascade, viewport.css);
+        let changes =
+            (self.layout_input == Some(layout_input) && !self.full_layout).then_some(&changes);
+        self.layout.update(
+            &self.document,
+            &self.cascade,
+            viewport.css,
+            changes,
+            &mut self.snapshot,
+        );
         if let (Some(style_start), Some(layout_start)) = (style_start, layout_start) {
             eprintln!(
                 "vellium-engine frame={} style_us={} layout_us={} fragments={}",
                 input.tick.sequence,
                 (layout_start - style_start).as_micros(),
                 layout_start.elapsed().as_micros(),
-                snapshot.nodes.len()
+                self.snapshot.nodes.len()
             );
         }
-        crate::motion::publish(&mut snapshot, &self.document, &self.cascade, origin);
-        self.uploads.prepare(
-            snapshot.nodes.values(),
-            &mut self.layout,
-            self.cascade.resources(),
-            viewport.scale,
-        )?;
-        self.boxes = query::BoxIndex::build(&snapshot, &self.layout.anonymous);
-        if let Some(caret) = &mut snapshot.caret {
+        self.publish_fragments(viewport.scale, origin)?;
+        if let Some(caret) = &mut self.snapshot.caret {
             caret.edit_revision = self.caret_edit_revision;
         }
-        if let Some(cache) = &mut self.accessibility {
+        if let Some(cache) = &mut self.accessibility
+            && !only_fields
+        {
             cache.semantics.pending = true;
             cache.only_field_layout = false;
         }
-        self.snapshot = snapshot;
         self.layout_input = Some(layout_input);
         self.changed = false;
         self.edited_textareas.clear();
@@ -1041,7 +1003,7 @@ impl DocumentEngine for StaticDocument<'_> {
             if let Some(vellium_types::a11y::A11yNode::Dom(owner)) =
                 ids.resolve(vellium_types::a11y::accesskit::TreeId::ROOT, *ax_id)
                 && self.document.html_element(owner.node) == Some("textarea")
-                && self.layout.editing.contains_key(&owner.node)
+                && self.layout.out.editing.contains_key(&owner.node)
             {
                 cache.fields.insert(owner.node, (*ax_id, node.clone()));
             }
@@ -1067,7 +1029,7 @@ impl DocumentEngine for StaticDocument<'_> {
             || changes.nodes.is_empty()
             || !changes.nodes.iter().all(|&node| {
                 cache.fields.contains_key(&node)
-                    && self.layout.editing.contains_key(&node)
+                    && self.layout.out.editing.contains_key(&node)
                     && cache.semantics.independent_field(&self.document, node)
             })
         {
@@ -1100,7 +1062,6 @@ impl DocumentEngine for StaticDocument<'_> {
             document: &self.document,
             tree: &self.snapshot,
             index: &self.boxes,
-            margins: &self.layout.margins,
         };
         let scale = self
             .layout_input
@@ -1130,7 +1091,6 @@ impl DocumentEngine for StaticDocument<'_> {
             document: &self.document,
             tree: &self.snapshot,
             index: &self.boxes,
-            margins: &self.layout.margins,
         };
         self.observers
             .intersection_entries(&geometry, time_origin, now, ancestors)
@@ -1253,7 +1213,6 @@ impl DocumentEngine for StaticDocument<'_> {
         }
         Ok(match query {
             Query::BoundingRect(_) | Query::ClientRects(_) => {
-                self.layout.flows.prepare();
                 let svg = (self.geometry().boxes(node).next().is_none()
                     && crate::svg::element_name(&self.document, node).is_some())
                 .then(|| self.svg_bounds(node))
@@ -1266,10 +1225,11 @@ impl DocumentEngine for StaticDocument<'_> {
                         .map(|f| geometry.client_rect(f, rect))
                         .into_iter()
                         .collect()
-                } else if let Some(&(table, rect)) = self.layout.table_parts.get(&node) {
+                } else if let Some(&(table, rect)) = self.layout.out.table_parts.get(&node) {
                     vec![geometry.client_rect(&self.snapshot.nodes[&table], rect)]
                 } else if self.document.html_element(node) == Some("br") {
                     self.layout
+                        .out
                         .flows
                         .break_rect(node)
                         .map(|(fragment, rect)| self.content_client_rect(fragment, rect))
@@ -1337,9 +1297,8 @@ impl DocumentEngine for StaticDocument<'_> {
                     document: &self.document,
                     tree: &self.snapshot,
                     index: &self.boxes,
-                    margins: &self.layout.margins,
                 };
-                QueryValue::CaretMove(self.layout.flows.move_caret(
+                QueryValue::CaretMove(self.layout.out.flows.move_caret(
                     &geometry,
                     self.editing_platform,
                     request,
@@ -1349,13 +1308,13 @@ impl DocumentEngine for StaticDocument<'_> {
                 QueryValue::String(self.layout.selection_text(&self.document, anchor, focus))
             }
             Query::CaretRect(_, offset) => {
-                let rect = if let Some(field) = self.layout.editing.get(&node) {
+                let rect = if let Some(field) = self.layout.out.editing.get(&node) {
                     self.field_client_rect(field, field.caret(offset))
                 } else if self
                     .document
                     .document_selection()
                     .is_some_and(|sel| sel.focus == (node, offset))
-                    && let Some((fragment, rect)) = self.layout.document_caret
+                    && let Some((fragment, rect)) = self.layout.out.document_caret
                 {
                     self.content_client_rect(fragment, rect)
                 } else {
@@ -1370,6 +1329,7 @@ impl DocumentEngine for StaticDocument<'_> {
             Query::OffsetFromPoint(_, point) => {
                 let field = self
                     .layout
+                    .out
                     .editing
                     .get(&node)
                     .ok_or(EngineError::Unsupported("text position for this node"))?;
@@ -1391,9 +1351,11 @@ impl DocumentEngine for StaticDocument<'_> {
                 end_utf16,
                 ..
             } => {
-                self.layout.flows.prepare();
                 let rects = if self.document.is_text(node) {
-                    self.layout.flows.text_rects(node, start_utf16, end_utf16)
+                    self.layout
+                        .out
+                        .flows
+                        .text_rects(node, start_utf16, end_utf16)
                 } else {
                     Vec::new()
                 };
@@ -1410,15 +1372,12 @@ impl DocumentEngine for StaticDocument<'_> {
                 anchor,
                 ..
             } => QueryValue::HitSelection(self.selection_at_hit(node, point, unit, anchor)),
-            Query::CaretAtHit { point, .. } => {
-                self.layout.flows.prepare();
-                QueryValue::Caret(self.layout.flows.caret_at(
-                    &self.geometry(),
-                    node,
-                    point,
-                    self.editing_platform,
-                ))
-            }
+            Query::CaretAtHit { point, .. } => QueryValue::Caret(self.layout.out.flows.caret_at(
+                &self.geometry(),
+                node,
+                point,
+                self.editing_platform,
+            )),
             Query::ElementFromPoint(_)
             | Query::ElementsFromPoint(_)
             | Query::CaretFromPoint(_)

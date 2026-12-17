@@ -168,13 +168,12 @@ impl LayoutEngine {
                 let end = document.children(root)?.len() as u32;
                 let mut first = None;
                 let mut last = None;
-                self.flows.prepare();
                 super::selection::visit_range(document, (root, 0), (root, end), |node, _| {
                     if !selectable(document, node, editing) {
                         return;
                     }
-                    for &(_, idx, ref run) in self.flows.runs(node) {
-                        let flow = &self.flows.flows[idx as usize];
+                    for (flow, run) in self.out.flows.runs(node) {
+                        let flow = &self.out.flows.flows[flow];
                         let sources = &flow.sources[run.start as usize..run.end as usize];
                         if first.is_none() {
                             first = super::position(document, &sources[0], false);
@@ -193,7 +192,7 @@ impl LayoutEngine {
     /// produces it for `Selection.toString()` and copy: the rendered text
     /// with its collapsed white space, a newline for each `<br>` and block
     /// boundary, a second one after a paragraph and a tab between cells.
-    pub fn selection_text(&mut self, document: &Document, anchor: Caret, focus: Caret) -> String {
+    pub fn selection_text(&self, document: &Document, anchor: Caret, focus: Caret) -> String {
         let (Some(mut lo), Some(mut hi)) = (
             super::selection::path(document, anchor),
             super::selection::path(document, focus),
@@ -205,7 +204,6 @@ impl LayoutEngine {
             std::cmp::Ordering::Equal => return String::new(),
             std::cmp::Ordering::Less => {}
         }
-        self.flows.prepare();
         let mut text = PlainText::default();
         let mut pending = vec![Step::Enter(document.root(), Some(&lo[..]), Some(&hi[..]))];
         let editing = editable_range(document, anchor, focus);
@@ -295,7 +293,7 @@ impl LayoutEngine {
 
     fn renders(&self, document: &Document, node: NodeId) -> bool {
         if document.is_text(node) {
-            !self.flows.runs(node).is_empty()
+            !self.out.flows.runs(node).is_empty()
         } else {
             document
                 .computed_style(node)
@@ -304,25 +302,26 @@ impl LayoutEngine {
     }
 
     fn push_text(
-        &mut self,
+        &self,
         document: &Document,
         node: NodeId,
         range: std::ops::Range<u32>,
         line_break: bool,
         text: &mut PlainText,
     ) {
-        if self.flows.runs(node).is_empty() {
+        if self.out.flows.runs(node).is_empty() {
             return;
         }
         let mut spans = Vec::new();
-        self.flows
+        self.out
+            .flows
             .append_spans(node, range, !document.is_text(node), &mut spans);
         text.flush();
         for span in spans {
             text.output.push_str(span.text);
         }
         // A `<br>` that ends its paragraph only holds the line open.
-        text.final_break = line_break && self.flows.ends_paragraph(node);
+        text.final_break = line_break && self.out.flows.ends_paragraph(node);
     }
 }
 

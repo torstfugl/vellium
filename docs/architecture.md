@@ -108,7 +108,7 @@ Turns computed styles into positioned boxes.
 
 - **Does:** Converts computed values to Taffy styles and runs block, flexbox and grid. Builds an inline formatting context with Parley when a block has inline children. Places absolute and fixed boxes against their CSS containing block, records sticky constraints, creates scroll frames.
 
-- **Caches:** Per-node results. Dirty bits stop at layout boundaries: `contain: size layout`, or a fixed-size box with `overflow: hidden`.
+- **Caches:** The box tree with each box’s layout results, and the fragments. A change goes up the tree only as far as a box answers its parent differently.
 
 - **Outputs:** Fragment tree: border-box rects, padding and border widths, baselines, scrollable overflow, positioned glyph runs.
 
@@ -382,7 +382,11 @@ The layout tree is built from the mirror and computed styles: `display: none` pr
 | `position: sticky` | In flow, offset during scrolling | A constraint rect for the compositor, so sticky headers move without JavaScript |
 | `overflow: auto \| scroll \| hidden \| clip` | Scroll container or clip | A scroll frame node in the scroll tree, with content size and `scrollbar-gutter` |
 
-**Incremental layout.** Taffy caches each node’s result keyed by its available space. Dirty bits climb from a changed node toward the root and stop at a layout boundary, so typing in a fixed-size text field relays out the field and nothing else. After layout, vellium-layout writes absolute border-box rects into the fragment tree, then runs the ResizeObserver and IntersectionObserver checks against the new rects.
+**Incremental layout.** Boxes, their layout results, their shaped text and their fragments stay between updates. A changed node marks the nearest element with a box of its own. vellium-layout builds that box again in place and moves the unchanged boxes inside it over. It then asks the new box everything its parent asked the old one, and lays out the parent only when an answer differs, so typing a character that breaks no line touches one paragraph. Fragments are made again for boxes that were laid out, and a box that only moved keeps its paint values and glyphs.
+
+Some changes start over with every box: the viewport, the media state or the scale, the styles of the root element or the body, a child of the document, a web font that loads, a decoded image and the scrollbar theme. More than eight rebuilt boxes in one update, or several of which one held an out-of-flow box placed from outside it, drop the cached results of all their ancestors instead of checking them one by one. `VELLIUM_FULL_LAYOUT=1` turns all of this off, and a test compares both ways under random edits.
+
+After layout, vellium-layout writes absolute border-box rects into the fragment tree, then runs the ResizeObserver and IntersectionObserver checks against the new rects.
 
 **Replaced elements.** `<img>` takes its intrinsic size from the asset loader, and its `load` event fires once the size is known. Inline `<svg>` lays out as a replaced box; its contents are geometry for paint, not layout boxes. Form controls are inline boxes with intrinsic sizes from the UA stylesheet and vellium-text.
 

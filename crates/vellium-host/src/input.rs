@@ -1216,7 +1216,7 @@ mod tests {
             root: FragmentId(1),
             ime_area: None,
             caret: None,
-            nodes: BTreeMap::from([
+            nodes: vellium_types::fragment::Fragments::from([
                 (
                     FragmentId(1),
                     make_fragment(
@@ -1246,7 +1246,7 @@ mod tests {
             root: FragmentId(1),
             ime_area: None,
             caret: None,
-            nodes: BTreeMap::from([
+            nodes: vellium_types::fragment::Fragments::from([
                 (
                     FragmentId(1),
                     make_fragment(

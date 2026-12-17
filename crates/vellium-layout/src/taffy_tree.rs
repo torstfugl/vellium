@@ -4,14 +4,18 @@ use std::{rc::Rc, slice};
 use style::Atom;
 use taffy::prelude::*;
 use taffy::{
-    BlockContainerStyle, BlockContext, BoxGenerationMode, CacheTree, CalcHandle, Contain,
-    ContainingBlockClaims, CoreStyle, DetailedLayoutInfo, FlexboxContainerStyle,
-    GridContainerStyle, Layout, LayoutBlockContainer, LayoutContainingBlock,
+    BlockContainerStyle, BlockContext, BlockFormattingContext, BoxGenerationMode, CacheTree,
+    CalcHandle, Contain, ContainingBlockClaims, CoreStyle, DetailedLayoutInfo,
+    FlexboxContainerStyle, GridContainerStyle, Layout, LayoutBlockContainer, LayoutContainingBlock,
     LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
     MaybeResolve, Overflow, TraversePartialTree,
 };
+use vellium_types::fragment::FragmentKind;
 
-use crate::{BoxTree, Content};
+use crate::{
+    results::Question,
+    tree::{BoxTree, Content},
+};
 
 type CssStyle = Style<Atom>;
 type Id = taffy::NodeId;
@@ -165,95 +169,135 @@ impl BoxTree<'_> {
         input: LayoutInput,
         block: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
-        taffy::compute_cached_layout(self, id, input, |tree, id, mut input| {
-            let display = tree[id].style.display;
-            if display == Display::None || input.run_mode == taffy::RunMode::PerformHiddenLayout {
-                return taffy::compute_hidden_layout(tree, id);
+        let question = Question {
+            input,
+            in_block: block.is_some(),
+        };
+        let full = input.run_mode == taffy::RunMode::PerformLayout;
+        if full && self.placing {
+            self[id].asked = Some(question);
+        }
+        if let Some(output) = self[id].cache.get(&input) {
+            return output;
+        }
+        if full {
+            self.boxes.mark_stale(id);
+            if !self.placing {
+                self.speculative.push(id);
             }
-            if input.run_mode == taffy::RunMode::PerformLayout {
-                // A fresh layout places the children unshifted.
-                tree[id].content_offset = 0.0;
+        }
+        let outer = std::mem::replace(&mut self.placing, full);
+        let output = self.compute_uncached(id, input, block);
+        self.placing = outer;
+        self[id].cache.store(question, output.clone());
+        output
+    }
+
+    /// Lays a box out as its parent did before.
+    pub fn ask(&mut self, id: Id, question: Question) -> LayoutOutput {
+        if !question.in_block {
+            return self.compute(id, question.input, None);
+        }
+        let mut formatting = BlockFormattingContext::new();
+        let mut root = formatting.root_block_context();
+        let mut block = root.sub_context(0.0, taffy::FloatInsets::ZERO);
+        self.compute(id, question.input, Some(&mut block))
+    }
+
+    fn compute_uncached(
+        &mut self,
+        id: Id,
+        mut input: LayoutInput,
+        block: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
+        let tree = self;
+        let display = tree[id].style.display;
+        if display == Display::None || input.run_mode == taffy::RunMode::PerformHiddenLayout {
+            return taffy::compute_hidden_layout(tree, id);
+        }
+        if input.run_mode == taffy::RunMode::PerformLayout {
+            // A fresh layout places the children unshifted.
+            tree[id].content_offset = 0.0;
+        }
+        if let Some(known) = tree.size_contained(id, &input) {
+            if input.run_mode == taffy::RunMode::ComputeSize
+                && known.width.is_some()
+                && known.height.is_some()
+            {
+                return LayoutOutput::from_outer_size(known.map(Option::unwrap_or_default));
             }
-            if let Some(known) = tree.size_contained(id, &input) {
-                if input.run_mode == taffy::RunMode::ComputeSize
-                    && known.width.is_some()
-                    && known.height.is_some()
-                {
-                    return LayoutOutput::from_outer_size(known.map(Option::unwrap_or_default));
-                }
-                // The contents lay out inside the empty box's size and
-                // overflow it.
-                input.known_dimensions = known;
+            // The contents lay out inside the empty box's size and
+            // overflow it.
+            input.known_dimensions = known;
+        }
+        let mut output = match tree[id].content {
+            Content::Inline(_) => tree.inline_layout(id, input),
+            Content::InlineEdge(_) => unreachable!("inline edges are measured by Parley"),
+            Content::Replaced(intrinsic, ref replacement) => {
+                let has_only_svg_ratio = matches!(replacement, crate::tree::Replacement::Svg)
+                    && intrinsic.width.is_none()
+                    && intrinsic.height.is_none()
+                    && intrinsic.ratio.is_some();
+                let calcs = Rc::clone(&tree.calcs);
+                let style = &tree[id].style;
+                let resolve = |handle, basis| calcs.resolve(handle, basis);
+                let specified = style.size.maybe_resolve(input.parent_size, resolve);
+                let constrained = input.known_dimensions.or(specified);
+                taffy::compute_leaf_layout(input, style, resolve, |_, available| {
+                    let known = Size {
+                        width: constrained
+                            .width
+                            .and_then(|_| available.width.into_option()),
+                        height: constrained
+                            .height
+                            .and_then(|_| available.height.into_option()),
+                    };
+                    // A ratio-only inline SVG has no intrinsic contribution
+                    // when its percentage width is unresolved.
+                    if has_only_svg_ratio && known == Size::NONE {
+                        Size::ZERO
+                    } else {
+                        crate::replaced_size(intrinsic, known)
+                    }
+                })
             }
-            let mut output = match tree[id].content {
-                Content::Inline(_) => tree.inline_layout(id, input),
-                Content::InlineEdge(_) => unreachable!("inline edges are measured by Parley"),
-                Content::Replaced(intrinsic, ref replacement) => {
-                    let has_only_svg_ratio = matches!(replacement, crate::Replacement::Svg)
-                        && intrinsic.width.is_none()
-                        && intrinsic.height.is_none()
-                        && intrinsic.ratio.is_some();
-                    let calcs = Rc::clone(&tree.calcs);
-                    let style = &tree[id].style;
-                    let resolve = |handle, basis| calcs.resolve(handle, basis);
-                    let specified = style.size.maybe_resolve(input.parent_size, resolve);
-                    let constrained = input.known_dimensions.or(specified);
-                    taffy::compute_leaf_layout(input, style, resolve, |_, available| {
-                        let known = Size {
-                            width: constrained
-                                .width
-                                .and_then(|_| available.width.into_option()),
-                            height: constrained
-                                .height
-                                .and_then(|_| available.height.into_option()),
-                        };
-                        // A ratio-only inline SVG has no intrinsic contribution
-                        // when its percentage width is unresolved.
-                        if has_only_svg_ratio && known == Size::NONE {
-                            Size::ZERO
-                        } else {
-                            crate::replaced_size(intrinsic, known)
-                        }
-                    })
-                }
-                Content::Control(_) => crate::controls::compute(tree, id, input),
-                Content::Table(_) => crate::table::compute(tree, id, input),
-                Content::Container => match display {
-                    Display::Flex => tree.compute_flex(id, input),
-                    Display::Grid => taffy::compute_grid_layout(tree, id, input),
-                    _ => taffy::compute_block_layout(tree, id, input, block),
-                },
-            };
-            if input.run_mode == taffy::RunMode::PerformLayout {
-                if tree[id].kind == crate::FragmentKind::Viewport {
-                    position_viewport_boxes(tree, id, &mut output);
-                } else {
-                    taffy::compute_oof_layout(tree, id, &mut output);
-                }
-                if matches!(display, Display::Block | Display::FlowRoot)
-                    && matches!(tree[id].content, Content::Container)
-                    && !tree[id].style.contain.suppresses_baseline()
-                {
-                    output.baselines.last = tree[id].children.iter().rev().find_map(|&child| {
-                        let child = &tree[child];
-                        // Like Chromium, a table gives no baseline to the
-                        // block around it, so an inline-block keeps the
-                        // baseline of a line box before the table.
-                        if child.style.position.is_out_of_flow()
-                            || child.style.overflow.y != taffy::Overflow::Visible
-                            || matches!(child.content, Content::Table(_))
-                        {
-                            return None;
-                        }
-                        child
-                            .inline_block_baseline(child.baselines)
-                            .map(|baseline| child.layout.location.y + baseline)
-                    });
-                }
-                tree[id].baselines = output.baselines;
+            Content::Control(_) => crate::controls::compute(tree, id, input),
+            Content::Table(_) => crate::table::compute(tree, id, input),
+            Content::Container => match display {
+                Display::Flex => tree.compute_flex(id, input),
+                Display::Grid => taffy::compute_grid_layout(tree, id, input),
+                _ => taffy::compute_block_layout(tree, id, input, block),
+            },
+        };
+        if input.run_mode == taffy::RunMode::PerformLayout {
+            if tree[id].kind == FragmentKind::Viewport {
+                position_viewport_boxes(tree, id, &mut output);
+            } else {
+                taffy::compute_oof_layout(tree, id, &mut output);
             }
-            output
-        })
+            if matches!(display, Display::Block | Display::FlowRoot)
+                && matches!(tree[id].content, Content::Container)
+                && !tree[id].style.contain.suppresses_baseline()
+            {
+                output.baselines.last = tree[id].children.iter().rev().find_map(|&child| {
+                    let child = &tree[child];
+                    // Like Chromium, a table gives no baseline to the
+                    // block around it, so an inline-block keeps the
+                    // baseline of a line box before the table.
+                    if child.style.position.is_out_of_flow()
+                        || child.style.overflow.y != taffy::Overflow::Visible
+                        || matches!(child.content, Content::Table(_))
+                    {
+                        return None;
+                    }
+                    child
+                        .inline_block_baseline(child.baselines)
+                        .map(|baseline| child.layout.location.y + baseline)
+                });
+            }
+            tree[id].baselines = output.baselines;
+        }
+        output
     }
     /// Size containment: a box contained in an axis takes the size it would
     /// have with no contents in that axis (CSS Contain 2 § 3.2). Returns the
@@ -341,7 +385,11 @@ impl CacheTree for BoxTree<'_> {
         self[id].cache.get(input)
     }
     fn cache_store(&mut self, id: Id, input: &LayoutInput, output: LayoutOutput) {
-        self[id].cache.store(input, output);
+        let question = Question {
+            input: *input,
+            in_block: false,
+        };
+        self[id].cache.store(question, output);
     }
     fn cache_clear(&mut self, id: Id) {
         self[id].cache.clear();
@@ -358,9 +406,16 @@ impl LayoutContainingBlock for BoxTree<'_> {
         &self[id].style
     }
     fn clear_hoisted_children(&mut self, id: Id) {
-        self[id].hoisted.clear();
+        for child in std::mem::take(&mut self[id].hoisted) {
+            if self.boxes.get(child).is_some() && self[child].containing == Some(id) {
+                self[child].containing = None;
+            }
+        }
     }
     fn add_hoisted_children(&mut self, id: Id, children: &[Id]) {
+        for &child in children {
+            self[child].containing = Some(id);
+        }
         self[id].hoisted.extend_from_slice(children);
     }
     fn get_detailed_layout_info(&self, id: Id) -> &DetailedLayoutInfo<Atom> {
@@ -437,11 +492,7 @@ impl LayoutGridContainer for BoxTree<'_> {
 /// positioned ancestor reach into the root's scrollable overflow; fixed boxes
 /// are placed against the same area but do not, as CSS has it: a window-sized
 /// `position: fixed` overlay must not make the page scroll.
-fn position_viewport_boxes(
-    tree: &mut crate::BoxTree<'_>,
-    id: Id,
-    output: &mut taffy::LayoutOutput,
-) {
+fn position_viewport_boxes(tree: &mut BoxTree<'_>, id: Id, output: &mut taffy::LayoutOutput) {
     let claims = tree[id].claims;
     tree[id].claims = ContainingBlockClaims {
         absolute: true,

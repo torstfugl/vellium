@@ -21,7 +21,7 @@ use vellium_types::{
 };
 
 use super::{Emitter, text_line::Line};
-use crate::{paint, text_flow::selection::SelectionSpan};
+use crate::{Id, paint, text_flow::selection::SelectionSpan};
 
 #[derive(Clone, Copy)]
 pub(super) struct Colors {
@@ -151,14 +151,19 @@ struct Band {
     layer: Layer,
 }
 
-type LinePieces = BTreeMap<FragmentId, Vec<Piece>>;
+/// The highlighted pieces of each line, and the paragraphs they are in.
+#[derive(Default)]
+struct Highlighted {
+    lines: BTreeMap<FragmentId, Vec<Piece>>,
+    paragraphs: Vec<Id>,
+}
 
 fn collect(
     document: &Document,
     spans: Vec<SelectionSpan<'_>>,
     order: usize,
     mut layer: impl FnMut(NodeId) -> Layer,
-    lines: &mut LinePieces,
+    highlighted: &mut Highlighted,
 ) {
     for span in spans {
         let owner = if document.is_text(span.node) {
@@ -167,9 +172,12 @@ fn collect(
             span.node
         };
         let layer = layer(owner);
+        if highlighted.paragraphs.last() != Some(&span.inline()) {
+            highlighted.paragraphs.push(span.inline());
+        }
         span.pieces(&mut |line, rect| {
             if rect.size.width > 0. {
-                lines.entry(line).or_default().push(Piece {
+                highlighted.lines.entry(line).or_default().push(Piece {
                     node: span.node,
                     rect,
                     order,
@@ -192,14 +200,16 @@ impl Emitter<'_, '_> {
         let node = sel.focus.0;
         let mut pieces = Vec::new();
         for span in self
+            .out
             .flows
             .selection_spans(self.document, (node, start), (node, end))
         {
+            self.out.marks.paragraphs.push(span.inline());
             span.pieces(&mut |line, rect| pieces.push((line, rect)));
         }
         for (line, rect) in pieces {
-            for id in self.nodes[&line].children.clone() {
-                let text = self.nodes.get_mut(&id).unwrap();
+            for id in self.fragments.nodes[&line].children.clone() {
+                let text = self.fragments.nodes.get_mut(&id).unwrap();
                 let underline = Line {
                     kind: DecorationKind::Underline,
                     style: DecorationStyle::Solid,
@@ -218,11 +228,12 @@ impl Emitter<'_, '_> {
 
     /// Paints the custom highlights, and the document selection over them.
     pub(super) fn paint_highlights(&mut self) {
-        let mut lines = LinePieces::new();
+        let mut highlighted = Highlighted::default();
         let document = self.document;
         let mut styles = HashMap::new();
         for (order, range) in document.highlights.iter().enumerate() {
             let spans = self
+                .out
                 .flows
                 .range_spans(document, range.start, range.end, |node| {
                     document.is_text(node)
@@ -239,16 +250,19 @@ impl Emitter<'_, '_> {
                     }
                 })
             };
-            collect(document, spans, order, layer, &mut lines);
+            collect(document, spans, order, layer, &mut highlighted);
         }
         if let Some(sel) = document.document_selection()
             && sel.anchor != sel.focus
             && document
                 .focused()
-                .is_none_or(|node| !self.editing.contains_key(&node))
+                .is_none_or(|node| !self.out.editing.contains_key(&node))
         {
             let mut styles = HashMap::new();
-            let spans = self.flows.selection_spans(document, sel.anchor, sel.focus);
+            let spans = self
+                .out
+                .flows
+                .selection_spans(document, sel.anchor, sel.focus);
             let layer = |owner| {
                 *styles.entry(owner).or_insert_with(|| {
                     let colors = colors(document, owner);
@@ -259,14 +273,15 @@ impl Emitter<'_, '_> {
                     }
                 })
             };
-            collect(document, spans, usize::MAX, layer, &mut lines);
+            collect(document, spans, usize::MAX, layer, &mut highlighted);
         }
 
-        for (line, mut pieces) in lines {
+        self.out.marks.paragraphs.extend(highlighted.paragraphs);
+        for (line, mut pieces) in highlighted.lines {
             pieces.sort_by(|a, b| {
                 (a.order.cmp(&b.order)).then(a.rect.origin.x.total_cmp(&b.rect.origin.x))
             });
-            let old = std::mem::take(&mut self.nodes.get_mut(&line).unwrap().children);
+            let old = std::mem::take(&mut self.fragments.nodes.get_mut(&line).unwrap().children);
             let mut children = Vec::new();
             let mut backgrounds = Vec::new();
             for part in &pieces {
@@ -278,23 +293,23 @@ impl Emitter<'_, '_> {
                 }
                 let owner = document.flat_parent(part.node).unwrap_or(part.node);
                 if let Some(css) = document.computed_style(owner) {
-                    backgrounds.push(
-                        self.edit_rectangle(part.node, line, part.rect, color, inactive, &css),
-                    );
+                    let id = self.edit_rectangle(part.node, line, part.rect, color, inactive, &css);
+                    self.out.marks.extras.push(id);
+                    backgrounds.push(id);
                 }
             }
             for &id in &old {
                 // Inline background/border slices precede the line's text.
-                if self.nodes[&id].kind != FragmentKind::Box {
+                if self.fragments.nodes[&id].kind != FragmentKind::Box {
                     children.append(&mut backgrounds);
                 }
                 children.push(id);
-                if self.nodes[&id].kind == FragmentKind::Text {
+                if self.fragments.nodes[&id].kind == FragmentKind::Text {
                     self.paint_highlighted_text(id, &pieces, &mut children);
                 }
             }
             children.append(&mut backgrounds);
-            self.nodes.get_mut(&line).unwrap().children = children.into_boxed_slice();
+            self.fragments.nodes.get_mut(&line).unwrap().children = children.into_boxed_slice();
         }
     }
 
@@ -304,7 +319,7 @@ impl Emitter<'_, '_> {
         pieces: &[Piece],
         children: &mut Vec<FragmentId>,
     ) {
-        let text = &self.nodes[&id];
+        let text = &self.fragments.nodes[&id];
         let FragmentContent::Text(runs) = &text.content else {
             return;
         };
@@ -323,19 +338,20 @@ impl Emitter<'_, '_> {
         // Clip the ink of a shared glyph (e.g. a ligature) at the highlighted
         // advance. Partition both colors so translucent ink is drawn once.
         if let [band] = bands[..] {
-            paint_band(self.nodes.get_mut(&id).unwrap(), &band);
+            paint_band(self.fragments.nodes.get_mut(&id).unwrap(), &band);
             return;
         }
         let template = text.clone();
         for (index, band) in bands.into_iter().enumerate() {
             let mut part = template.clone();
             if index != 0 {
-                part.id = self.identify(part.owner, FragmentKind::Text);
+                part.id = self.out.ids.next(part.owner, FragmentKind::Text);
+                self.out.marks.extras.push(part.id);
                 children.push(part.id);
             }
             paint_band(&mut part, &band);
             clip_ink(&mut part, band.start, band.end);
-            self.nodes.insert(part.id, part);
+            self.insert(part);
         }
     }
 }

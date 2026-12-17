@@ -2,23 +2,26 @@
 //! Maps DOM text positions to the inline layouts that rendered them and
 //! back, for `Range.getClientRects()` and `caretPositionFromPoint()`.
 //!
-//! Fragment emission keeps each paragraph's Parley layout and source map
-//! instead of dropping them; nothing is copied per frame. Queries are rare
-//! next to frames, so the index from Text nodes and line fragments to
-//! paragraphs is built on the first query after a layout.
+//! Fragment emission shares each paragraph's Parley layout and source map.
+//! The index from Text nodes and line fragments to paragraphs follows every
+//! paragraph that comes, goes or moves.
 
 pub(crate) mod movement;
 pub(crate) mod selectability;
 pub(crate) mod selection;
 
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    rc::Rc,
+};
 
 use parley::{Layout, Line, PositionedLayoutItem};
 use vellium_mirror::Document;
 use vellium_text::TextBrush;
 use vellium_types::{
     NodeId, Point, Rect,
-    fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, PositionKind},
+    fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind},
 };
 
 use crate::{inline::Source, query::Geometry};
@@ -29,6 +32,8 @@ pub(crate) type Caret = (NodeId, u32);
 /// One inline formatting context as it was laid out.
 #[derive(Debug)]
 pub(crate) struct Flow {
+    /// The paragraph's box in the box tree.
+    pub inline: crate::Id,
     /// The box whose content holds the line fragments.
     pub fragment: FragmentId,
     /// The layout origin in unscrolled document coordinates.
@@ -36,71 +41,110 @@ pub(crate) struct Flow {
     /// The painted line fragments, in order.
     pub lines: Box<[FragmentId]>,
     pub layout: Rc<Layout<TextBrush>>,
-    pub text: String,
-    pub sources: Vec<Source>,
+    pub text: Rc<String>,
+    pub sources: Rc<Vec<Source>>,
     /// Collapsible white space: the space a soft wrap leaves at the end of
     /// a line takes no width, as Chromium removes it.
     pub collapsible: bool,
 }
 
+pub(crate) type FlowId = u32;
+
 #[derive(Debug, Default)]
 pub(crate) struct Flows {
-    flows: Vec<Flow>,
-    index: Option<Index>,
+    flows: BTreeMap<FlowId, Flow>,
+    last: FlowId,
+    /// Each run of one node's sources in a flow.
+    texts: HashMap<NodeId, Vec<(FlowId, Range<u32>)>>,
+    lines: HashMap<FragmentId, FlowId>,
     movement: Option<movement::Navigation>,
 }
 
-#[derive(Debug)]
-struct Index {
-    /// Each run of one node's sources in a flow, sorted by node.
-    texts: Vec<(NodeId, u32, Range<u32>)>,
-    lines: HashMap<FragmentId, u32>,
-}
-
 impl Flows {
-    pub fn iter(&self) -> impl Iterator<Item = &Flow> {
-        self.flows.iter()
-    }
-
-    pub fn push(&mut self, flow: Flow) {
-        self.flows.push(flow);
-    }
-
-    /// Builds the lookup tables once per layout, before the first query.
-    pub fn prepare(&mut self) {
-        if self.index.is_some() {
-            return;
+    /// The paragraphs in the order of their lines in the fragment tree.
+    pub fn in_order<'a>(&'a self, tree: &FragmentTree) -> Vec<&'a Flow> {
+        let mut flows = Vec::with_capacity(self.flows.len());
+        let mut pending = vec![tree.root];
+        while let Some(id) = pending.pop() {
+            if let Some(flow) = self.line_flow(id)
+                && flow.lines.first() == Some(&id)
+            {
+                flows.push(flow);
+            }
+            if let Some(fragment) = tree.nodes.get(&id) {
+                pending.extend(fragment.children.iter().rev());
+            }
         }
-        let mut texts = Vec::new();
-        let mut lines = HashMap::new();
-        for (index, flow) in self.flows.iter().enumerate() {
-            let index = index as u32;
-            let mut start = 0;
-            for end in 1..=flow.sources.len() {
-                let node = flow.sources[start].range.node;
-                if end == flow.sources.len() || flow.sources[end].range.node != node {
-                    texts.push((node, index, start as u32..end as u32));
-                    start = end;
+        flows
+    }
+
+    /// Replaces the paragraph `old`, if any, and returns its id.
+    pub fn insert(&mut self, old: Option<FlowId>, flow: Flow) -> FlowId {
+        let id = old.unwrap_or_else(|| {
+            self.last = self.last.wrapping_add(1);
+            self.last
+        });
+        self.remove(id);
+        let mut start = 0;
+        for end in 1..=flow.sources.len() {
+            let node = flow.sources[start].range.node;
+            if end == flow.sources.len() || flow.sources[end].range.node != node {
+                self.texts
+                    .entry(node)
+                    .or_default()
+                    .push((id, start as u32..end as u32));
+                start = end;
+            }
+        }
+        self.lines.extend(flow.lines.iter().map(|&line| (line, id)));
+        self.flows.insert(id, flow);
+        id
+    }
+
+    pub fn remove(&mut self, id: FlowId) {
+        self.movement = None;
+        let Some(flow) = self.flows.remove(&id) else {
+            return;
+        };
+        for line in &flow.lines {
+            if self.lines.get(line) == Some(&id) {
+                self.lines.remove(line);
+            }
+        }
+        let mut last = None;
+        for source in flow.sources.iter() {
+            let node = source.range.node;
+            if last.replace(node) == Some(node) {
+                continue;
+            }
+            if let Some(runs) = self.texts.get_mut(&node) {
+                runs.retain(|run| run.0 != id);
+                if runs.is_empty() {
+                    self.texts.remove(&node);
                 }
             }
-            lines.extend(flow.lines.iter().map(|&line| (line, index)));
         }
-        texts.sort_by_key(|&(node, flow, _)| (node, flow));
-        self.index = Some(Index { texts, lines });
     }
 
-    fn runs(&self, node: NodeId) -> &[(NodeId, u32, Range<u32>)] {
-        let Some(index) = &self.index else {
-            return &[];
-        };
-        let start = index.texts.partition_point(|entry| entry.0 < node);
-        let end = index.texts.partition_point(|entry| entry.0 <= node);
-        &index.texts[start..end]
+    /// Forgets the navigation order, which also follows the document's
+    /// structure and what in it can be selected.
+    pub fn document_changed(&mut self) {
+        self.movement = None;
+    }
+
+    pub fn set_origin(&mut self, id: FlowId, origin: Point) {
+        self.movement = None;
+        if let Some(flow) = self.flows.get_mut(&id) {
+            flow.origin = origin;
+        }
+    }
+
+    fn runs(&self, node: NodeId) -> &[(FlowId, Range<u32>)] {
+        self.texts.get(&node).map_or(&[], Vec::as_slice)
     }
 
     fn line_flow(&self, line: FragmentId) -> Option<&Flow> {
-        let index = self.index.as_ref()?.lines.get(&line)?;
-        self.flows.get(*index as usize)
+        self.flows.get(self.lines.get(&line)?)
     }
 
     /// Text box pieces that the UTF-16 range of a Text node covers, in
@@ -112,18 +156,18 @@ impl Flows {
         let runs = self.runs(node);
         let mut first_run = 0;
         while first_run < runs.len() {
-            let flow_index = runs[first_run].1;
+            let flow_index = runs[first_run].0;
             let count = runs[first_run..]
                 .iter()
-                .take_while(|run| run.1 == flow_index)
+                .take_while(|run| run.0 == flow_index)
                 .count();
-            let flow = &self.flows[flow_index as usize];
+            let flow = &self.flows[&flow_index];
             let group = &runs[first_run..first_run + count];
             first_run += count;
             let own = || {
                 group
                     .iter()
-                    .flat_map(|run| &flow.sources[run.2.start as usize..run.2.end as usize])
+                    .flat_map(|run| &flow.sources[run.1.start as usize..run.1.end as usize])
             };
             let (Some(head), Some(tail)) = (own().next(), own().next_back()) else {
                 continue;
@@ -152,8 +196,8 @@ impl Flows {
 
     /// The zero-width box of a line break, at the end of the text before it.
     pub fn break_rect(&self, node: NodeId) -> Option<(FragmentId, Rect)> {
-        let (_, flow, sources) = self.runs(node).first()?;
-        let flow = &self.flows[*flow as usize];
+        let (flow, sources) = self.runs(node).first()?;
+        let flow = &self.flows[flow];
         let source = &flow.sources[sources.start as usize];
         Some((flow.fragment, flow.caret(source.byte as usize, false)?))
     }
@@ -560,7 +604,7 @@ impl<'a> Finder<'a, '_> {
         while let Some(node) = pending.pop() {
             if document.is_text(node) {
                 for run in self.flows.runs(node) {
-                    let flow = &self.flows.flows[run.1 as usize];
+                    let flow = &self.flows.flows[&run.0];
                     let Some(distance) = self.flow_distance(flow) else {
                         continue;
                     };

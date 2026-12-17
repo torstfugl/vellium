@@ -31,6 +31,7 @@ unicode-segmentation = "1.13"
 [dev-dependencies]
 accesskit_consumer.workspace = true
 tempfile = "3"
+vellium-paint = { path = "../vellium-paint" }
 vellium-journal.workspace = true
 
 [lints]

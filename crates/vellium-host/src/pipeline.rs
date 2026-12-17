@@ -504,12 +504,13 @@ mod tests {
         engine.update_layout(&input).unwrap();
         let (tree, mirror) = engine.snapshot();
         let mut tree = tree.clone();
-        let owner = tree
+        let owner_id = tree
             .nodes
-            .values_mut()
+            .values()
             .find(|n| n.kind != FragmentKind::Viewport && n.style.box_paint.scrollbars.is_some())
-            .unwrap();
-        let owner_id = owner.id;
+            .unwrap()
+            .id;
+        let owner = tree.nodes.get_mut(&owner_id).unwrap();
         // Give the fixture enough button travel to exercise multiple repeats.
         let scroll = owner.scroll.as_mut().unwrap();
         scroll.scrollport.size.height = 100.;

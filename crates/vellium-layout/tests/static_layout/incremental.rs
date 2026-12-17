@@ -1,0 +1,528 @@
+// SPDX-License-Identifier: MIT
+//! Random edits give an engine that updates its layout the same fragments,
+//! rects, carets and hit targets as one that lays out from scratch.
+//!
+//! `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
+use std::{collections::HashMap, fmt::Write};
+
+use vellium_layout::StaticDocument;
+use vellium_types::{
+    NodeId, Point, Size,
+    engine::{DocumentEngine, FrameInput, Query},
+    fragment::{FragmentContent, FragmentId, FragmentTree},
+    journal::Opcode,
+    render::resource_channel,
+};
+
+use super::{
+    Fixture,
+    editor::{self, Editor, Edits, sentence},
+    query_tests::input,
+};
+
+const CSS: &str = "
+    .hidden { display: none } .contents { display: contents } .inline { display: inline }
+    .inline-block { display: inline-block; padding: 3px } .flex { display: flex; gap: 4px }
+    .column { display: flex; flex-direction: column } .grid { display: grid; gap: 3px;
+        grid-template-columns: auto 1fr }
+    .absolute { position: absolute; right: 5px; top: 3px } .fixed { position: fixed; left: 9px; top: 12% }
+    .sticky { position: sticky; top: 10% } .relative { position: relative; top: 4px }
+    .shift { transform: translateX(7px) } .first { order: -1 }
+    .underline { text-decoration: underline } .red { color: red } .big { font-size: 19.5px }
+    .narrow { width: 61.8% } .calc { width: calc(100% - 33px) } .scroller { max-height: 70px; overflow: auto }
+    .clip { overflow: hidden } .tall { min-height: 90px } .center { text-align: center }
+    .bottom { vertical-align: bottom } .contain { contain: strict; height: 40px }
+    .before::before { content: 'note: '; color: green } .after::after { content: ''; display: block; height: 5px }
+    .even > :nth-child(2n) { padding-left: 9px } .paint { background: #fed; outline: 1px solid red }
+    .decimal { list-style-type: decimal }
+";
+
+const CLASSES: [&str; 33] = [
+    "active",
+    "wide",
+    "hidden",
+    "contents",
+    "inline",
+    "inline-block",
+    "flex",
+    "column",
+    "grid",
+    "absolute",
+    "fixed",
+    "sticky",
+    "relative",
+    "shift",
+    "first",
+    "underline",
+    "red",
+    "big",
+    "narrow",
+    "calc",
+    "scroller",
+    "clip",
+    "tall",
+    "center",
+    "bottom",
+    "contain",
+    "before",
+    "after",
+    "even",
+    "paint",
+    "decimal",
+    "",
+    "active red",
+];
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as usize % limit
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len())]
+    }
+}
+
+/// The test's own copy of the tree it edits.
+#[derive(Default)]
+struct Model {
+    parents: HashMap<u32, u32>,
+    children: HashMap<u32, Vec<u32>>,
+    texts: HashMap<u32, String>,
+    tags: HashMap<u32, String>,
+    classes: HashMap<u32, &'static str>,
+}
+
+impl Model {
+    /// The markup around a node, to read a failure by.
+    fn markup(&self, node: u32) -> String {
+        if let Some(text) = self.texts.get(&node) {
+            return format!("{node}:{text:?} ");
+        }
+        let inside: String = self.children[&node]
+            .iter()
+            .map(|&child| self.markup(child))
+            .collect();
+        let class = self.classes.get(&node).copied().unwrap_or_default();
+        format!("<{} {node} .{class}>{inside}</> ", self.tags[&node])
+    }
+
+    fn attached(&self, root: u32) -> (Vec<u32>, Vec<u32>) {
+        let (mut elements, mut texts) = (Vec::new(), Vec::new());
+        let mut pending = vec![root];
+        while let Some(node) = pending.pop() {
+            if self.texts.contains_key(&node) {
+                texts.push(node);
+            } else {
+                elements.push(node);
+                pending.extend(self.children.get(&node).into_iter().flatten());
+            }
+        }
+        (elements, texts)
+    }
+
+    fn insert(&mut self, parent: u32, node: u32, before: u32) {
+        let list = self.children.entry(parent).or_default();
+        let index = list.iter().position(|&n| n == before).unwrap_or(list.len());
+        list.insert(index, node);
+        self.parents.insert(node, parent);
+    }
+
+    fn remove(&mut self, node: u32) -> u32 {
+        let parent = self.parents.remove(&node).unwrap();
+        self.children
+            .get_mut(&parent)
+            .unwrap()
+            .retain(|&n| n != node);
+        parent
+    }
+}
+
+struct Run<'a> {
+    updated: StaticDocument<'a>,
+    reference: StaticDocument<'a>,
+    frame: FrameInput<'static>,
+    edits: Edits,
+    model: Model,
+    editor: Editor,
+    log: Vec<String>,
+}
+
+impl Run<'_> {
+    /// Creates a small subtree and returns its root.
+    fn create(&mut self, random: &mut Random) -> u32 {
+        let seed = random.below(1000);
+        let tags: &[&str] = random.pick(&[
+            &["p"] as &[&str],
+            &["div", "p"],
+            &["span"],
+            &["code"],
+            &["strong", "em"],
+            &["ul", "li"],
+            &["ol", "li", "p"],
+            &["h2"],
+            &["pre", "code"],
+            &["blockquote", "p"],
+            &["table", "tbody", "tr", "td"],
+            &["td"],
+            &["tr", "td"],
+            &["li"],
+            &["button"],
+            &["input"],
+            &["textarea"],
+            &["br"],
+            &["fieldset", "legend"],
+            &["a", "div"],
+        ]);
+        let mut top = 0;
+        let mut parent = 0;
+        for tag in tags {
+            let node = self.edits.create(tag);
+            self.model.tags.insert(node, (*tag).to_owned());
+            self.model.children.insert(node, Vec::new());
+            if parent == 0 {
+                top = node;
+            } else {
+                self.edits.insert(parent, node, 0);
+                self.model.insert(parent, node, 0);
+            }
+            parent = node;
+        }
+        if random.below(8) != 0 && !matches!(tags[tags.len() - 1], "br" | "input") {
+            let value = sentence(seed, 1 + seed % 12);
+            let text = self.edits.create_text(&value);
+            self.edits.insert(parent, text, 0);
+            self.model.texts.insert(text, value);
+            self.model.insert(parent, text, 0);
+        }
+        if tags[0] == "input" {
+            self.edits.attribute(top, "value", &sentence(seed, 2));
+        }
+        top
+    }
+
+    fn step(&mut self, random: &mut Random) {
+        let (elements, texts) = self.model.attached(self.editor.scroll);
+        let element = random.pick(&elements);
+        match random.below(17) {
+            0..=3 if !texts.is_empty() => {
+                let text = random.pick(&texts);
+                let value = match random.below(6) {
+                    0 => String::new(),
+                    1 => " ".into(),
+                    _ => sentence(random.below(1000), 1 + random.below(30)),
+                };
+                self.log.push(format!("text {text} = {value:?}"));
+                self.edits.set_text(text, &value);
+                self.model.texts.insert(text, value);
+            }
+            4..=6 => {
+                let node = self.create(random);
+                let siblings = self.model.children[&element].clone();
+                let before = siblings
+                    .get(random.below(siblings.len() + 1))
+                    .copied()
+                    .unwrap_or_default();
+                self.log.push(format!(
+                    "insert {} {node} into {element} before {before}",
+                    self.model.tags[&node]
+                ));
+                self.edits.insert(element, node, before);
+                self.model.insert(element, node, before);
+            }
+            7 | 8 if element != self.editor.scroll && element != self.editor.root => {
+                self.log.push(format!("remove {element}"));
+                let parent = self.model.remove(element);
+                self.edits.remove(parent, element);
+                if random.below(3) == 0 {
+                    // A move keeps the node and everything in it.
+                    let (elements, _) = self.model.attached(self.editor.root);
+                    let parent = random.pick(&elements);
+                    let first = self.model.children[&parent].first().copied().unwrap_or(0);
+                    let before = if random.below(2) == 0 { first } else { 0 };
+                    self.log.push(format!("  move to {parent} before {before}"));
+                    self.edits.insert(parent, element, before);
+                    self.model.insert(parent, element, before);
+                }
+            }
+            9..=12 => {
+                let class = random.pick(&CLASSES);
+                self.log.push(format!("class {element} = {class}"));
+                self.edits.attribute(element, "class", class);
+                self.model.classes.insert(element, class);
+            }
+            13 => {
+                let (name, value) = random.pick(&[
+                    ("start", "7"),
+                    ("value", "3"),
+                    ("colspan", "2"),
+                    ("rowspan", "2"),
+                    ("title", "x"),
+                    ("contenteditable", "true"),
+                ]);
+                self.log.push(format!("{name} {element} = {value}"));
+                self.edits.attribute(element, name, value);
+            }
+            14 => {
+                let y = random.below(400) as f32;
+                self.log.push(format!("scroll {element} to {y}"));
+                self.edits.record(Opcode::ScrollTo, element, 0, y.to_bits());
+            }
+            15 if !texts.is_empty() => {
+                let (anchor, focus) = (random.pick(&texts), random.pick(&texts));
+                self.log.push(format!("select {anchor} to {focus}"));
+                let [anchor, focus] = [anchor, focus].map(|text| {
+                    let len = self.model.texts[&text].encode_utf16().count();
+                    (text, random.below(len + 1) as u32)
+                });
+                self.edits.select(anchor, focus);
+            }
+            _ => {
+                self.log.push(format!("focus {element}"));
+                self.edits.record(
+                    Opcode::Focus,
+                    element,
+                    vellium_types::journal::FOCUS_PREVENT_SCROLL,
+                    0,
+                );
+            }
+        }
+    }
+
+    fn update(&mut self) {
+        // Both engines get the same batch.
+        self.edits
+            .flush(&mut [&mut self.updated, &mut self.reference]);
+        self.updated.update_layout(&self.frame).unwrap();
+        self.reference.update_layout(&self.frame).unwrap();
+    }
+
+    fn compare(&mut self, random: &mut Random) -> Result<(), String> {
+        let (a, b) = (
+            dump(self.updated.snapshot().0),
+            dump(self.reference.snapshot().0),
+        );
+        if a != b {
+            let (line, (a, b)) = a
+                .lines()
+                .zip(b.lines())
+                .enumerate()
+                .find(|(_, (a, b))| a != b)
+                .unwrap_or((0, ("lengths differ", "")));
+            let owner = a.split(' ').next().and_then(|owner| owner.parse().ok());
+            let around = owner.map_or_else(String::new, |owner: u32| {
+                let parents = std::iter::successors(Some(owner), |node| {
+                    self.model.parents.get(node).copied()
+                });
+                let top = parents.take_while(|&node| node != self.editor.root).last();
+                top.map_or_else(String::new, |top| self.model.markup(top))
+            });
+            return Err(format!(
+                "in {around}\nfragment {line}:\n  updated   {}\n  reference {}",
+                excerpt(a, b),
+                excerpt(b, a)
+            ));
+        }
+        let (elements, texts) = self.model.attached(self.editor.scroll);
+        let id = NodeId::from_raw;
+        let mut queries = Vec::new();
+        for &element in &elements {
+            queries.push(Query::ClientRects(id(element)));
+            queries.push(Query::BoxMetrics(id(element)));
+        }
+        for &text in &texts {
+            let len = self.model.texts[&text].encode_utf16().count() as u32;
+            queries.push(Query::TextRects {
+                node: id(text),
+                start_utf16: 0,
+                end_utf16: len,
+            });
+            queries.push(Query::CaretRect(id(text), len / 2));
+        }
+        for _ in 0..6 {
+            queries.push(Query::CaretAtHit {
+                hit: id(random.pick(&elements)),
+                point: Point {
+                    x: random.below(640) as f32,
+                    y: random.below(480) as f32,
+                },
+            });
+        }
+        for query in queries {
+            let a = self.updated.query(&self.frame, query);
+            let b = self.reference.query(&self.frame, query);
+            if format!("{a:?}") != format!("{b:?}") {
+                return Err(format!("{query:?}:\n  updated   {a:?}\n  reference {b:?}"));
+            }
+        }
+        for _ in 0..8 {
+            let point = Point {
+                x: random.below(640) as f32,
+                y: random.below(480) as f32,
+            };
+            let [a, b] = [&self.updated, &self.reference].map(|engine| {
+                let (tree, mirror) = engine.snapshot();
+                let (hit, properties) = vellium_paint::build_hit_test(tree, mirror, 1.0).unwrap();
+                vellium_paint::hit_test_tree_all(&hit, &properties, point)
+            });
+            if a != b {
+                return Err(format!("hits at {point:?}: {a:?} and {b:?}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The start of a line and what surrounds its first difference from another.
+fn excerpt(line: &str, other: &str) -> String {
+    let same = line
+        .bytes()
+        .zip(other.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let part = |from: usize, to: usize| {
+        String::from_utf8_lossy(&line.as_bytes()[from.min(line.len())..to.min(line.len())])
+            .into_owned()
+    };
+    format!(
+        "{} … {}",
+        part(0, 60),
+        part(same.saturating_sub(120), same + 120)
+    )
+}
+
+/// Every fragment in tree order with ids replaced by their position, and
+/// without font instances, which two engines number differently.
+fn dump(tree: &FragmentTree) -> String {
+    let mut order = HashMap::new();
+    let mut pending = vec![tree.root];
+    let mut list = Vec::new();
+    while let Some(id) = pending.pop() {
+        order.insert(id, list.len());
+        list.push(id);
+        pending.extend(tree.nodes[&id].children.iter().rev());
+    }
+    assert_eq!(list.len(), tree.nodes.len(), "fragments outside the tree");
+    let at = |id: Option<FragmentId>| id.map(|id| order[&id]);
+    let mut out = String::new();
+    for id in list {
+        let mut fragment = tree.nodes[&id].clone();
+        assert_eq!(fragment.id, id);
+        if let Some(scroll) = &mut fragment.scroll {
+            scroll.generation = 0;
+        }
+        write!(
+            out,
+            "{} {:?} in {:?} by {:?} at {:?} pad {:?} border {:?} margin {:?} base {:?} {:?} over {:?} {:?} {:?} ",
+            fragment.owner.raw(),
+            fragment.kind,
+            at(fragment.parent),
+            at(fragment.containing_block),
+            fragment.border_box,
+            fragment.padding,
+            fragment.border,
+            fragment.margin,
+            fragment.first_baseline,
+            fragment.last_baseline,
+            fragment.scrollable_overflow,
+            fragment.scroll,
+            fragment.sticky,
+        )
+        .unwrap();
+        match &fragment.content {
+            FragmentContent::Text(runs) => {
+                for run in runs {
+                    write!(
+                        out,
+                        "{} {:?} {:?} {:?} ",
+                        run.baseline, run.glyphs, run.source_ranges, run.decoration_spans
+                    )
+                    .unwrap();
+                }
+            }
+            content => write!(out, "{content:?} ").unwrap(),
+        }
+        writeln!(out, "{:?}", fragment.style).unwrap();
+    }
+    let caret = tree
+        .caret
+        .map(|caret| (at(Some(caret.fragment)), caret.host, caret.focus));
+    writeln!(out, "caret {caret:?} ime {:?}", tree.ime_area).unwrap();
+    out
+}
+
+fn run(seed: u64) {
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let pack = Fixture::new(&format!("{}{CSS}", editor::CSS)).pack();
+    let engine = |full| {
+        let (send, updates) = resource_channel();
+        std::mem::forget(updates);
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap()
+            .with_visible_scrollbars(true)
+            .with_full_layout(full)
+    };
+    let mut edits = Edits::new();
+    let editor = editor::build(&mut edits, 8 + seed as usize % 20);
+    let model = Model::read(&edits);
+    let mut run = Run {
+        updated: engine(false),
+        reference: engine(true),
+        frame: input(),
+        edits,
+        model,
+        editor,
+        log: Vec::new(),
+    };
+    run.update();
+    for step in 0..40 {
+        for _ in 0..=random.below(3) {
+            run.step(&mut random);
+        }
+        if random.below(25) == 0 {
+            let width = 500.0 + random.below(200) as f32;
+            run.log.push(format!("viewport {width}"));
+            run.frame.tick.viewport.css = Size {
+                width,
+                height: 480.0,
+            };
+        }
+        run.update();
+        if let Err(difference) = run.compare(&mut random) {
+            let log = run.log.join("\n");
+            panic!("seed {seed}, step {step}: {difference}\n{log}");
+        }
+    }
+}
+
+impl Model {
+    fn read(edits: &Edits) -> Self {
+        let mut model = Self {
+            texts: edits.texts.clone(),
+            tags: edits.tags.clone(),
+            ..Self::default()
+        };
+        for &node in edits.tags.keys() {
+            model.children.entry(node).or_default();
+        }
+        for &(parent, node) in &edits.inserted {
+            model.insert(parent, node, 0);
+        }
+        model
+    }
+}
+
+#[test]
+fn random_edits_update_layout_to_what_a_full_layout_gives() {
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..12".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    for seed in from.parse().unwrap()..to.parse().unwrap() {
+        run(seed);
+    }
+}

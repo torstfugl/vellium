@@ -410,7 +410,7 @@ impl Engine {
                 root: FragmentId(0),
                 caret: None,
                 ime_area: None,
-                nodes: BTreeMap::new(),
+                nodes: Default::default(),
                 generation: 0,
             },
         }

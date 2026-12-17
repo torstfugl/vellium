@@ -18,7 +18,11 @@ use vellium_types::{
     journal::ElementState as State,
 };
 
-use crate::{BoxTree, Content, Css, Id, inline::Inline};
+use crate::{
+    Css, Id,
+    inline::Inline,
+    tree::{BoxTree, Content},
+};
 
 mod theme;
 pub(crate) use theme::{box_chrome, broken_image, control_art};

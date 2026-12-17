@@ -225,8 +225,8 @@ fn project(
 ) -> input::FragmentTree {
     let nodes = tree
         .nodes
-        .iter()
-        .map(|(&id, fragment)| {
+        .iter_shared()
+        .map(|(id, fragment)| {
             (
                 id,
                 input::Fragment {

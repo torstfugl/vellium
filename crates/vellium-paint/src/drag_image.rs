@@ -3,7 +3,7 @@
 //! self-contained `Frame` normalized to local `(0, 0)..size` CSS coordinates.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     sync::Arc,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -305,7 +305,7 @@ fn build_from_fragments(
         return None;
     }
 
-    let mut nodes = BTreeMap::new();
+    let mut nodes = css::Fragments::default();
     let mut root_bounds: Option<Rect> = None;
     let mut all_bounds: Option<Rect> = None;
     let mut max_id = 0u64;
@@ -569,7 +569,7 @@ mod tests {
             doc,
             parents: BTreeMap::from([(target, doc), (child, target), (sibling, doc)]),
         };
-        let nodes = BTreeMap::from([
+        let nodes = css::Fragments::from([
             (
                 FragmentId(1),
                 box_fragment(
@@ -669,7 +669,7 @@ mod tests {
             root: FragmentId(1),
             caret: None,
             ime_area: None,
-            nodes: BTreeMap::from([(
+            nodes: css::Fragments::from([(
                 FragmentId(1),
                 box_fragment(
                     FragmentId(1),
@@ -812,7 +812,7 @@ mod tests {
             root: FragmentId(1),
             caret: None,
             ime_area: None,
-            nodes: BTreeMap::from([(FragmentId(1), viewport), (FragmentId(2), card)]),
+            nodes: css::Fragments::from([(FragmentId(1), viewport), (FragmentId(2), card)]),
             generation: 1,
         };
 

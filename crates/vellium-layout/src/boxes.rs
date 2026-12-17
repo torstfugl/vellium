@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
-use std::rc::Rc;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use style::selector_parser::PseudoElement;
 use style::values::{
@@ -13,64 +16,121 @@ use vellium_mirror::Document;
 use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
-    BoxTree, Content, Css, Id, Replacement,
+    Css, Id,
     inline::{Inline, Token},
+    tree::{BoxTree, Content, Replacement},
 };
 
-pub(crate) fn build(
-    tree: &mut BoxTree<'_>,
-    document: &Document,
-    cascade: &vellium_style::Cascade<'_>,
-    resources: Resources<'_>,
-    images: &mut ImageCatalog,
-    viewport: Size,
-) -> Id {
-    let style = Style {
-        display: Display::FlowRoot,
-        size: taffy::Size {
-            width: Dimension::length(viewport.width),
-            height: Dimension::length(viewport.height),
-        },
-        ..Default::default()
-    };
-    let root = tree.add(
-        document.root(),
-        FragmentKind::Viewport,
-        None,
-        style,
-        Content::Container,
-    );
-    let mut builder = Builder {
-        tree,
-        document,
-        cascade,
-        resources,
-        images,
-        markers: Vec::new(),
-    };
-    for &child in document.children(document.root()).unwrap_or_default() {
-        if let Some(css) = document.computed_style(child)
-            && !css.get_display().is_none()
-        {
-            let child = builder.make_box(child, css);
-            builder.tree[root].children.push(child);
-        }
-    }
-    root
-}
+/// The elements that have a box of their own, with that box.
+pub(crate) type Principals = HashMap<NodeId, Id>;
 
-struct Builder<'a, 'b> {
-    tree: &'a mut BoxTree<'b>,
-    document: &'a Document,
-    cascade: &'a vellium_style::Cascade<'a>,
-    resources: Resources<'a>,
-    images: &'a mut ImageCatalog,
+pub(crate) struct Builder<'a, 'b> {
+    pub tree: &'a mut BoxTree<'b>,
+    pub document: &'a Document,
+    pub cascade: &'a vellium_style::Cascade<'a>,
+    pub images: &'a mut ImageCatalog,
+    pub principals: &'a mut Principals,
+    /// Elements whose box cannot be kept.
+    pub dirty: &'a HashSet<NodeId>,
+    ordinals: HashMap<NodeId, HashMap<NodeId, i32>>,
     /// Outside list markers on their way to the first line of a block.
     markers: Vec<Id>,
 }
 
-impl Builder<'_, '_> {
-    fn make_box(&mut self, owner: NodeId, css: Css) -> Id {
+impl<'a, 'b> Builder<'a, 'b> {
+    pub fn new(
+        tree: &'a mut BoxTree<'b>,
+        document: &'a Document,
+        cascade: &'a vellium_style::Cascade<'a>,
+        images: &'a mut ImageCatalog,
+        principals: &'a mut Principals,
+        dirty: &'a HashSet<NodeId>,
+    ) -> Self {
+        Self {
+            tree,
+            document,
+            cascade,
+            images,
+            principals,
+            dirty,
+            ordinals: HashMap::new(),
+            markers: Vec::new(),
+        }
+    }
+
+    /// Builds the whole tree.
+    pub fn build(&mut self, viewport: Size) -> Id {
+        let style = Style {
+            display: Display::FlowRoot,
+            size: taffy::Size {
+                width: Dimension::length(viewport.width),
+                height: Dimension::length(viewport.height),
+            },
+            ..Default::default()
+        };
+        let document = self.document;
+        let root = self.tree.add(
+            document.root(),
+            FragmentKind::Viewport,
+            None,
+            style,
+            Content::Container,
+        );
+        for &child in document.children(document.root()).unwrap_or_default() {
+            if let Some(css) = document.computed_style(child)
+                && !css.get_display().is_none()
+            {
+                let child = self.make_box(child, css);
+                self.tree[root].children.push(child);
+            }
+        }
+        self.principals.insert(document.root(), root);
+        root
+    }
+
+    fn resources(&self) -> Resources<'a> {
+        self.cascade.resources()
+    }
+
+    /// The box the last update left for an element, unless something that
+    /// went into it changed. Boxes inside it may still be rebuilt in place.
+    fn kept(&mut self, owner: NodeId, css: &Css) -> Option<Id> {
+        let id = *self.principals.get(&owner)?;
+        let node = self.tree.boxes.get(id)?;
+        if self.dirty.contains(&owner)
+            || node.owner != owner
+            || node.epoch == self.tree.boxes.epoch
+            || !node
+                .css
+                .as_ref()
+                .is_some_and(|old| style::servo_arc::Arc::ptr_eq(old, css))
+            // The first legend of a fieldset is sized by its own rules.
+            || self.document.html_element(owner) == Some("legend")
+            // A list item's marker goes on a line in this box.
+            || !self.markers.is_empty()
+            || node.hangs_marker
+        {
+            return None;
+        }
+        if css.get_display().is_list_item() {
+            let label = self.marker_label(owner, css);
+            if label != self.tree[id].label {
+                return None;
+            }
+        }
+        self.tree[id].epoch = self.tree.boxes.epoch;
+        Some(id)
+    }
+
+    pub fn make_box(&mut self, owner: NodeId, css: Css) -> Id {
+        let id = self
+            .kept(owner, &css)
+            .unwrap_or_else(|| self.new_box(owner, css));
+        self.principals.insert(owner, id);
+        id
+    }
+
+    fn new_box(&mut self, owner: NodeId, css: Css) -> Id {
         let mut style = Rc::get_mut(&mut self.tree.calcs)
             .expect("styles are projected before layout")
             .style(&css);
@@ -170,19 +230,23 @@ impl Builder<'_, '_> {
             style,
             Content::Container,
         );
+        self.tree[id].hangs_marker = !self.markers.is_empty();
         if css.get_display().inside() == DisplayInside::Table {
             let children = self.table_children(owner);
             self.make_table(id, owner, children);
         } else {
             let mut tokens = Vec::new();
             let flex_or_grid = matches!(inner, Display::Flex | Display::Grid);
-            if !flex_or_grid {
+            if !flex_or_grid && !self.markers.is_empty() {
                 tokens.extend(self.markers.drain(..).map(|id| Token::Box(id, None)));
             }
-            if css.get_display().is_list_item()
-                && let Some(marker) = self.marker(owner, &css)
-            {
-                tokens.push(Token::Box(marker, None));
+            if css.get_display().is_list_item() {
+                let label = self.marker_label(owner, &css);
+                if let Some(label) = &label {
+                    let marker = self.marker(owner, &css, label);
+                    tokens.push(Token::Box(marker, None));
+                }
+                self.tree[id].label = label;
             }
             self.append_pseudo(id, owner, PseudoElement::Before, &mut tokens, flex_or_grid);
             self.collect_children(owner, &css, flex_or_grid, &mut tokens, id, false);
@@ -314,17 +378,11 @@ impl Builder<'_, '_> {
             }
             self.flush_parent_inline(parent, tokens);
             let child = self.make_box(owner, style);
+            self.fit_into(child, parent);
             // A replaced box or a table has no line to hang them on.
             if !self.markers.is_empty() {
                 tokens.extend(self.markers.drain(..).map(|id| Token::Box(id, None)));
                 self.flush_parent_inline(parent, tokens);
-            }
-            if self.tree[parent].style.display == taffy::Display::Grid
-                && matches!(self.tree[child].content, Content::Control(_))
-            {
-                // Form controls are atomic, but normal grid alignment stretches
-                // them like other boxes. Real replaced content keeps its size.
-                self.tree[child].style.item_is_replaced = false;
             }
             self.tree[parent].children.push(child);
         } else if display.inside() != DisplayInside::Flow
@@ -358,6 +416,15 @@ impl Builder<'_, '_> {
             if let Some((_, exit)) = controls {
                 tokens.push(Token::Bidi(exit));
             }
+        }
+    }
+
+    /// Form controls are atomic, but normal grid alignment stretches them
+    /// like other boxes. Real replaced content keeps its size.
+    pub fn fit_into(&mut self, child: Id, parent: Id) {
+        if matches!(self.tree[child].content, Content::Control(_)) {
+            let stretches = self.tree[parent].style.display == taffy::Display::Grid;
+            self.tree[child].style.item_is_replaced = !stretches;
         }
     }
 
@@ -452,9 +519,20 @@ impl Builder<'_, '_> {
         id
     }
 
-    fn marker(&mut self, owner: NodeId, css: &Css) -> Option<Id> {
-        let label = marker_label(self.document, owner, css)?;
-        let marker = self.generated_box(owner, FragmentKind::Marker, css, &label);
+    fn marker_label(&mut self, owner: NodeId, css: &Css) -> Option<String> {
+        let document = self.document;
+        marker_label(css, || {
+            let parent = document.parent(owner)?;
+            self.ordinals
+                .entry(parent)
+                .or_insert_with(|| ordinals(document, parent))
+                .get(&owner)
+                .copied()
+        })
+    }
+
+    fn marker(&mut self, owner: NodeId, css: &Css, label: &str) -> Id {
+        let marker = self.generated_box(owner, FragmentKind::Marker, css, label);
         // The marker's size comes from its own glyphs, independently of the list item's box.
         self.tree[marker].style = Style {
             display: Display::Block,
@@ -465,7 +543,7 @@ impl Builder<'_, '_> {
             == style::computed_values::list_style_position::T::Outside;
         self.tree[marker].style.margin.right =
             taffy::LengthPercentageAuto::length(css.get_font().font_size.used_size.0.px() * 0.35);
-        Some(marker)
+        marker
     }
 
     /// An item that begins with a block has its marker on that block's first
@@ -852,16 +930,24 @@ impl Builder<'_, '_> {
         }
         grid.column = end;
         grid.columns = grid.columns.max(end);
-        let style = &mut self.tree[child].style;
+        let node = &mut self.tree[child];
+        let style = &mut node.style;
+        let sizes = **node.cell.get_or_insert_with(|| {
+            Box::new(crate::table::CellSizes {
+                size: style.size,
+                min_size: style.min_size,
+                max_width: style.max_size.width,
+            })
+        });
         grid.cells.push(crate::table::Cell {
             row,
             column,
             rows,
             columns,
             align,
-            size: style.size,
-            min_size: style.min_size,
-            max_width: style.max_size.width,
+            size: sizes.size,
+            min_size: sizes.min_size,
+            max_width: sizes.max_width,
         });
         style.size = taffy::Size::AUTO;
         style.min_size = taffy::Size::AUTO;
@@ -904,10 +990,10 @@ impl Builder<'_, '_> {
                 .document
                 .image_src(owner)
                 .filter(|src| !src.trim().is_empty())
-                .and_then(|src| self.resources.resolve(src))
+                .and_then(|src| self.resources().resolve(src))
             {
                 broken = self.images.element_state(&url) != Some(ElementImage::Pending);
-                if let Some(image) = self.images.find(self.resources, &url) {
+                if let Some(image) = self.images.find(self.cascade.resources(), &url) {
                     return Some((image.intrinsic, Replacement::Image(image)));
                 }
             }
@@ -1040,13 +1126,10 @@ fn bidi_controls(css: &Css) -> Option<(&'static str, &'static str)> {
     })
 }
 
-pub(crate) fn marker_label(
-    document: &vellium_mirror::Document,
-    owner: NodeId,
-    css: &Css,
-) -> Option<String> {
+/// The text of a list item's marker. `ordinal` gives the item's number when
+/// the list style counts.
+pub(crate) fn marker_label(css: &Css, ordinal: impl FnOnce() -> Option<i32>) -> Option<String> {
     use style::counter_style::CounterStyle;
-    use vellium_types::fragment::MirrorRead;
     Some(match &css.get_list_style_type().0 {
         CounterStyle::None => return None,
         CounterStyle::String(label) => label.as_str().to_owned(),
@@ -1054,31 +1137,29 @@ pub(crate) fn marker_label(
             "disc" => "•".into(),
             "circle" => "◦".into(),
             "square" => "▪".into(),
-            _ => {
-                let mirror: &dyn MirrorRead = document;
-                let parent = mirror.node(owner)?.links.parent?;
-                let start = document
-                    .attribute_str(parent, "start")
-                    .and_then(|n| n.parse::<i32>().ok())
-                    .unwrap_or(1);
-                let mut number = start;
-                for &sibling in document.children(parent)? {
-                    if let Some(value) = document
-                        .attribute_str(sibling, "value")
-                        .and_then(|n| n.parse::<i32>().ok())
-                    {
-                        number = value;
-                    }
-                    if sibling == owner {
-                        break;
-                    }
-                    if document.html_element(sibling) == Some("li") {
-                        number = number.saturating_add(1);
-                    }
-                }
-                format!("{number}.")
-            }
+            _ => format!("{}.", ordinal()?),
         },
         CounterStyle::Symbols { .. } => return None,
     })
+}
+
+/// The number of every item in a list, counted in one pass.
+pub(crate) fn ordinals(document: &Document, list: NodeId) -> HashMap<NodeId, i32> {
+    let number = |node, name| {
+        document
+            .attribute_str(node, name)
+            .and_then(|value| value.parse::<i32>().ok())
+    };
+    let mut next = number(list, "start").unwrap_or(1);
+    let mut ordinals = HashMap::new();
+    for &child in document.children(list).unwrap_or_default() {
+        let ordinal = number(child, "value").unwrap_or(next);
+        ordinals.insert(child, ordinal);
+        next = if document.html_element(child) == Some("li") {
+            ordinal.saturating_add(1)
+        } else {
+            ordinal
+        };
+    }
+    ordinals
 }

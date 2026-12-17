@@ -312,6 +312,9 @@ impl Document {
                         if dom.affects_boxes(&node.dom) {
                             self.layout_changes.content.insert(node.id);
                         }
+                        if dom.parent != node.dom.parent && dom.element().is_some() {
+                            self.layout_changes.moved.insert(node.id);
+                        }
                         node.dom = dom;
                         continue;
                     }

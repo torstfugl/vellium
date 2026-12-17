@@ -16,7 +16,10 @@ use taffy::{
 };
 use vellium_types::{NodeId, Rect as CssRect, fragment::FragmentId};
 
-use crate::{BoxTree, Content, Id};
+use crate::{
+    Id,
+    tree::{BoxTree, Content},
+};
 
 #[derive(Debug)]
 pub(crate) struct Table {
@@ -51,6 +54,15 @@ pub(crate) struct Cell {
     pub(crate) rows: usize,
     pub(crate) columns: usize,
     pub(crate) align: Align,
+    pub(crate) size: Size<Dimension>,
+    pub(crate) min_size: Size<LengthPercentageAuto>,
+    pub(crate) max_width: LengthPercentageAuto,
+}
+
+/// The sizes that a table takes over from a cell box, so that a kept box can
+/// go into a rebuilt table.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CellSizes {
     pub(crate) size: Size<Dimension>,
     pub(crate) min_size: Size<LengthPercentageAuto>,
     pub(crate) max_width: LengthPercentageAuto,
@@ -979,6 +991,7 @@ fn shift_content(tree: &mut BoxTree<'_>, cell: Id, offset: f32) {
     if delta == 0.0 {
         return;
     }
+    tree.boxes.touch(cell);
     for index in 0..tree[cell].children.len() {
         let child = tree[cell].children[index];
         if !tree[child].style.position.is_out_of_flow() {

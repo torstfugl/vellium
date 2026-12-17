@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
+    collections::BTreeSet,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
     time::{Duration, Instant},
@@ -30,7 +31,7 @@ use vellium_types::{
     NodeId, Size,
     fragment::{
         AnimationDirection, AnimationFill, AnimationKeyframe, CompositorAnimation, Easing,
-        FragmentKind, FragmentTree,
+        Fragment, FragmentId, FragmentKind, FragmentTree,
     },
 };
 
@@ -42,74 +43,116 @@ const PROPERTIES: [LonghandId; 3] = [
     LonghandId::Filter,
 ];
 
-pub(crate) fn publish(
-    tree: &mut FragmentTree,
+/// The fragments that carry animations for the compositor.
+#[derive(Debug, Default)]
+pub(crate) struct Published(BTreeSet<FragmentId>);
+
+impl Published {
+    /// Writes the running animations into the fragments that show them, and
+    /// takes those that ended back out.
+    pub fn publish(
+        &mut self,
+        tree: &mut FragmentTree,
+        document: &Document,
+        cascade: &Cascade<'_>,
+        origin: Instant,
+    ) {
+        let mut animated = BTreeSet::new();
+        if document.has_running_animations() {
+            for id in tree
+                .nodes
+                .values()
+                .map(|fragment| fragment.id)
+                .collect::<Vec<_>>()
+            {
+                let fragment = &tree.nodes[&id];
+                let Some(animations) = animations(fragment, document, cascade, origin) else {
+                    continue;
+                };
+                animated.insert(id);
+                if *fragment.style.properties.animations != *animations {
+                    set(tree, id, animations);
+                }
+            }
+        }
+        for &id in self.0.difference(&animated) {
+            if tree
+                .nodes
+                .get(&id)
+                .is_some_and(|fragment| !fragment.style.properties.animations.is_empty())
+            {
+                set(tree, id, Box::default());
+            }
+        }
+        self.0 = animated;
+    }
+}
+
+fn set(tree: &mut FragmentTree, id: FragmentId, animations: Box<[CompositorAnimation]>) {
+    let fragment = tree.nodes.get_mut(&id).expect("an animated fragment");
+    Arc::make_mut(&mut fragment.style).properties.animations = animations;
+}
+
+fn animations(
+    fragment: &Fragment,
     document: &Document,
     cascade: &Cascade<'_>,
     origin: Instant,
-) {
-    if !document.has_running_animations() {
-        return;
-    }
-    for fragment in tree.nodes.values_mut() {
-        let pseudo = match fragment.kind {
-            FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument => None,
-            FragmentKind::Before => Some(PseudoElement::Before),
-            FragmentKind::After => Some(PseudoElement::After),
-            _ => continue,
-        };
-        let owner = fragment.owner;
-        let descriptors = document
-            .with_animation_set(owner, pseudo, |set| {
-                let css = match pseudo {
-                    Some(pseudo) => document.pseudo_style(owner, pseudo),
-                    None => document.computed_style(owner),
-                }?;
-                let guard = document.style_lock().read();
-                let project = Projection {
-                    owner,
-                    pseudo,
-                    css: &css,
-                    size: fragment.border_box.size,
-                    origin,
-                };
-                Some(
-                    PROPERTIES
-                        .into_iter()
-                        .filter_map(|property| {
-                            if let Some(transition) =
-                                set.transitions.iter().rev().find(|transition| {
-                                    transition.property_animation.property_id()
-                                        == PropertyDeclarationId::Longhand(property)
-                                        && live(&transition.state)
-                                })
-                            {
-                                return project.transition(transition, property);
-                            }
-                            let mut candidates = set.animations.iter().filter_map(|animation| {
-                                let rule = match animation.script {
-                                    Some(key) => document.script_keyframes(owner, pseudo, key),
-                                    None => cascade.keyframes(document, owner, &animation.name),
-                                }?;
-                                rule.properties_changed
-                                    .iter()
-                                    .any(|id| id == PropertyDeclarationId::Longhand(property))
-                                    .then_some((animation, rule))
-                            });
-                            let (animation, rule) = candidates.next()?;
-                            (live(&animation.state) && candidates.next().is_none())
-                                .then(|| project.animation(animation, &rule, property, &guard))
-                                .flatten()
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .flatten();
-        if let Some(descriptors) = descriptors.filter(|d| !d.is_empty()) {
-            Arc::make_mut(&mut fragment.style).properties.animations =
-                descriptors.into_boxed_slice();
-        }
-    }
+) -> Option<Box<[CompositorAnimation]>> {
+    let pseudo = match fragment.kind {
+        FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument => None,
+        FragmentKind::Before => Some(PseudoElement::Before),
+        FragmentKind::After => Some(PseudoElement::After),
+        _ => return None,
+    };
+    let owner = fragment.owner;
+    let descriptors = document
+        .with_animation_set(owner, pseudo, |set| {
+            let css = match pseudo {
+                Some(pseudo) => document.pseudo_style(owner, pseudo),
+                None => document.computed_style(owner),
+            }?;
+            let guard = document.style_lock().read();
+            let project = Projection {
+                owner,
+                pseudo,
+                css: &css,
+                size: fragment.border_box.size,
+                origin,
+            };
+            Some(
+                PROPERTIES
+                    .into_iter()
+                    .filter_map(|property| {
+                        if let Some(transition) = set.transitions.iter().rev().find(|transition| {
+                            transition.property_animation.property_id()
+                                == PropertyDeclarationId::Longhand(property)
+                                && live(&transition.state)
+                        }) {
+                            return project.transition(transition, property);
+                        }
+                        let mut candidates = set.animations.iter().filter_map(|animation| {
+                            let rule = match animation.script {
+                                Some(key) => document.script_keyframes(owner, pseudo, key),
+                                None => cascade.keyframes(document, owner, &animation.name),
+                            }?;
+                            rule.properties_changed
+                                .iter()
+                                .any(|id| id == PropertyDeclarationId::Longhand(property))
+                                .then_some((animation, rule))
+                        });
+                        let (animation, rule) = candidates.next()?;
+                        (live(&animation.state) && candidates.next().is_none())
+                            .then(|| project.animation(animation, &rule, property, &guard))
+                            .flatten()
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .flatten();
+    descriptors
+        .filter(|descriptors| !descriptors.is_empty())
+        .map(Vec::into_boxed_slice)
 }
 
 struct Projection<'a> {

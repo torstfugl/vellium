@@ -93,6 +93,8 @@ pub struct LayoutChanges {
     pub content: BTreeSet<NodeId>,
     /// Elements whose computed or generated-content styles changed.
     pub styles: BTreeSet<NodeId>,
+    /// Elements taken from one parent and put in another.
+    pub moved: BTreeSet<NodeId>,
 }
 
 /// Whether the text that styles come from changed since the last cascade.

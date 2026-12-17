@@ -24,10 +24,16 @@ use vellium_types::{
 mod canvas_font_tests;
 #[path = "static_layout/controls.rs"]
 mod control_tests;
+#[path = "static_layout/edit_cost.rs"]
+mod edit_cost;
+#[path = "static_layout/editor.rs"]
+mod editor;
 #[path = "static_layout/highlights.rs"]
 mod highlight_tests;
 #[path = "static_layout/images.rs"]
 mod image_tests;
+#[path = "static_layout/incremental.rs"]
+mod incremental;
 #[path = "static_layout/popover.rs"]
 mod popover_tests;
 #[path = "static_layout/queries.rs"]
@@ -558,6 +564,22 @@ fn constructs_generated_fragments_and_promotes_display_contents() {
     assert!(
         generated(li, FragmentKind::Marker).border_box.origin.x
             < find(&tree, li).border_box.origin.x
+    );
+}
+
+#[test]
+fn a_list_marker_gives_the_inline_around_its_list_no_box() {
+    let mut fixture = Fixture::new("body { margin: 0 } span { background: red }");
+    let span = fixture.element(BODY, "span", &[]);
+    let list = fixture.element(span, "ul", &[]);
+    let item = fixture.element(list, "li", &[]);
+    fixture.text(item, "item");
+    let tree = layout(&fixture.pack());
+    assert!(
+        !tree
+            .nodes
+            .values()
+            .any(|fragment| fragment.owner.raw() == span && fragment.kind == FragmentKind::Box)
     );
 }
 

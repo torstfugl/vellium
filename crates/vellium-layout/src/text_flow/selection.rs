@@ -29,6 +29,11 @@ impl SelectionSpan<'_> {
         self.pieces(&mut |_, rect| rects.push(rect));
         rects
     }
+    /// The paragraph's box.
+    pub(crate) fn inline(&self) -> crate::Id {
+        self.flow.inline
+    }
+
     pub(crate) fn pieces(&self, push: &mut impl FnMut(FragmentId, Rect)) {
         self.flow.pieces(self.bytes.clone(), self.object, push);
     }
@@ -107,7 +112,7 @@ pub(super) fn visit_range(
 
 impl Flows {
     pub(crate) fn selection_spans(
-        &mut self,
+        &self,
         document: &Document,
         anchor: Caret,
         focus: Caret,
@@ -120,13 +125,12 @@ impl Flows {
 
     /// The text between two positions in the nodes that `include` accepts.
     pub(crate) fn range_spans(
-        &mut self,
+        &self,
         document: &Document,
         anchor: Caret,
         focus: Caret,
         include: impl Fn(NodeId) -> bool,
     ) -> Vec<SelectionSpan<'_>> {
-        self.prepare();
         let mut spans = Vec::new();
         visit_range(document, anchor, focus, |node, range| {
             if include(node) {
@@ -143,8 +147,8 @@ impl Flows {
         whole_element: bool,
         out: &mut Vec<SelectionSpan<'a>>,
     ) {
-        for &(_, flow, ref run) in self.runs(node) {
-            let flow = &self.flows[flow as usize];
+        for (flow, run) in self.runs(node) {
+            let flow = &self.flows[flow];
             let sources = &flow.sources[run.start as usize..run.end as usize];
             let first =
                 sources.partition_point(|s| !whole_element && s.range.end_utf16 <= range.start);
@@ -169,9 +173,9 @@ impl Flows {
 
     /// Whether nothing in the node's paragraph follows its text.
     pub(super) fn ends_paragraph(&self, node: NodeId) -> bool {
-        self.runs(node).last().is_some_and(|(_, flow, run)| {
-            run.end as usize == self.flows[*flow as usize].sources.len()
-        })
+        self.runs(node)
+            .last()
+            .is_some_and(|(flow, run)| run.end as usize == self.flows[flow].sources.len())
     }
 
     fn leaf_caret(
@@ -183,12 +187,12 @@ impl Flows {
     ) -> Option<(FragmentId, Rect)> {
         let runs = self.runs(node);
         let mut iter = runs.iter();
-        while let Some((_, index, run)) = if upstream {
+        while let Some((index, run)) = if upstream {
             iter.next_back()
         } else {
             iter.next()
         } {
-            let flow = &self.flows[*index as usize];
+            let flow = &self.flows[index];
             let sources = &flow.sources[run.start as usize..run.end as usize];
             let byte = if upstream {
                 let end = sources.partition_point(|s| s.range.start_utf16 < offset);
@@ -242,35 +246,34 @@ impl LayoutEngine {
     /// Resolve an expanded range on the current layout, preserving hard breaks
     /// and visual pieces of mixed-direction or wrapped text.
     pub fn selection_spans(
-        &mut self,
+        &self,
         document: &Document,
         anchor: (NodeId, u32),
         focus: (NodeId, u32),
     ) -> Vec<SelectionSpan<'_>> {
-        self.flows.selection_spans(document, anchor, focus)
+        self.out.flows.selection_spans(document, anchor, focus)
     }
 
     /// A collapsed position beside rendered text. Empty boxes and replaced
     /// elements have box geometry, so their caret is resolved by the caller.
     pub fn inline_caret(
-        &mut self,
+        &self,
         document: &Document,
         point: (NodeId, u32),
         affinity: Affinity,
     ) -> Option<(FragmentId, Rect)> {
-        self.flows.inline_caret(document, point, affinity)
+        self.out.flows.inline_caret(document, point, affinity)
     }
 }
 
 impl Flows {
     pub(crate) fn inline_caret(
-        &mut self,
+        &self,
         document: &Document,
         point: Caret,
         affinity: Affinity,
     ) -> Option<(FragmentId, Rect)> {
         path(document, point)?;
-        self.prepare();
         let (node, offset) = point;
         let upstream = affinity == Affinity::Upstream;
         for before in [upstream, !upstream] {
@@ -301,8 +304,8 @@ impl Flows {
                         return Some(caret);
                     }
                 } else if !self.runs(leaf).is_empty() {
-                    let (_, flow, run) = self.runs(leaf).first()?;
-                    let flow = &self.flows[*flow as usize];
+                    let (flow, run) = self.runs(leaf).first()?;
+                    let flow = &self.flows[flow];
                     let source = &flow.sources[run.start as usize];
                     let byte = if before {
                         flow.end_of(source)

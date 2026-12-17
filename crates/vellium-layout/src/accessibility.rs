@@ -2,7 +2,10 @@
 //! Attach shaped text and scroll metrics to the semantic document. All
 //! coordinates come from the same fragments used for caret and range queries.
 
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
 
 use parley::Layout;
 use vellium_text::TextBrush;
@@ -319,6 +322,7 @@ pub(crate) fn attach(
         }
     }
     if !fields_only {
+        let mut ordinals = HashMap::new();
         for fragment in geometry.tree.nodes.values() {
             use vellium_types::fragment::FragmentKind;
             let Some(&index) = owners.get(&fragment.owner) else {
@@ -333,8 +337,15 @@ pub(crate) fn attach(
                     (
                         ax::Role::ListMarker,
                         A11yNode::ListMarker(owner),
-                        crate::boxes::marker_label(geometry.document, owner.node, &css)
-                            .unwrap_or_default(),
+                        crate::boxes::marker_label(&css, || {
+                            let list = geometry.document.parent(owner.node)?;
+                            ordinals
+                                .entry(list)
+                                .or_insert_with(|| crate::boxes::ordinals(geometry.document, list))
+                                .get(&owner.node)
+                                .copied()
+                        })
+                        .unwrap_or_default(),
                     )
                 }
                 kind @ (FragmentKind::Before | FragmentKind::After) => {
@@ -386,9 +397,9 @@ pub(crate) fn attach(
     let fields: &mut dyn Iterator<Item = _> = if fields_only {
         &mut owners
             .keys()
-            .filter_map(|id| layout.editing.get_key_value(id))
+            .filter_map(|id| layout.out.editing.get_key_value(id))
     } else {
-        &mut layout.editing.iter()
+        &mut layout.out.editing.iter()
     };
     for (&owner, field) in fields {
         let Some(&index) = owners.get(&owner) else {
@@ -449,10 +460,12 @@ pub(crate) fn attach(
         runs.extend(field_runs);
         line_base += field.layout.len() + 1;
     }
-    for flow in layout.flows.iter() {
-        if fields_only {
-            break;
-        }
+    let paragraphs = if fields_only {
+        Vec::new()
+    } else {
+        layout.out.flows.in_order(geometry.tree)
+    };
+    for flow in paragraphs {
         let fragment = &geometry.tree.nodes[&flow.fragment];
         let p = Paragraph {
             text: &flow.text,

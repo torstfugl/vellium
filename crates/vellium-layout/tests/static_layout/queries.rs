@@ -18,7 +18,7 @@ use super::{BODY, Fixture, NodeId, VIEWPORT};
 fn id(raw: u32) -> NodeId {
     NodeId::from_raw(raw)
 }
-fn input() -> FrameInput<'static> {
+pub(super) fn input() -> FrameInput<'static> {
     let now = Instant::now();
     FrameInput {
         tick: FrameTick {

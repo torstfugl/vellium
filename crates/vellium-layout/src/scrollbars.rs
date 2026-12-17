@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Reserve physical scrollbar gutters before fragments are emitted.
-use std::rc::Rc;
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 mod appearance;
 
@@ -20,8 +23,9 @@ use vellium_style::Cascade;
 use vellium_types::{NodeId, Size, engine::ScrollbarTheme, fragment::Edges};
 
 use crate::{
-    BoxNode, BoxTree, Content, Id,
+    Id,
     css::stylo::{CSSPixelLength, FlexBasis, MaxSize, Overflow, Size as CssSize},
+    tree::{BoxNode, BoxTree, Content},
 };
 
 fn constrained_size(
@@ -165,13 +169,23 @@ pub(crate) fn viewport_unit_gutter(
     }
 }
 
+/// The scroll containers among the boxes.
+#[derive(Debug, Default)]
+pub(crate) struct Bars(HashMap<Id, Candidate>);
+
+impl Bars {
+    pub fn remove(&mut self, id: Id) {
+        self.0.remove(&id);
+    }
+}
+
+#[derive(Debug)]
 struct Candidate {
     owner: NodeId,
     css: crate::Css,
     custom: bool,
     id: Id,
     border: taffy::Rect<LengthPercentage>,
-    row_flex_item: bool,
     vertical: f32,
     horizontal: f32,
     both_edges: bool,
@@ -186,7 +200,6 @@ impl Candidate {
         document: &Document,
         cascade: &Cascade<'_>,
         theme: ScrollbarTheme,
-        row_flex_item: bool,
         viewport: Option<&(crate::Css, NodeId)>,
     ) -> Option<Self> {
         use crate::controls::Kind;
@@ -226,7 +239,6 @@ impl Candidate {
                 stable,
                 overflow: [x, y],
                 border: node.style.border,
-                row_flex_item,
                 vertical,
                 horizontal,
                 both_edges: css
@@ -235,12 +247,13 @@ impl Candidate {
             })
     }
 
+    /// The gutters the box needs besides those in `reserved`.
     fn edges(
         &self,
         tree: &BoxTree<'_>,
-        parent: Option<usize>,
         viewport: Size,
         measure: bool,
+        reserved: Edges<f32>,
     ) -> Edges<f32> {
         let node = &tree[self.id];
         let [x, y] = self.overflow;
@@ -258,7 +271,7 @@ impl Candidate {
                 && (rect.left < -0.001 || rect.right > port.width + 0.001);
         let rtl = node.kind != vellium_types::fragment::FragmentKind::Viewport
             && node.style.direction.is_rtl();
-        let mut edges = node.gutter;
+        let mut edges = reserved;
         if vertical {
             if rtl || self.both_edges {
                 edges.left = self.vertical;
@@ -272,8 +285,8 @@ impl Candidate {
         }
         // A specified box can be narrower than its scrollbar. Preserve its
         // authored padding and share any remaining inline space between gutters.
-        let basis = parent.filter(|_| measure).map(|index| {
-            let l = &tree.boxes[index].layout;
+        let basis = node.parent.filter(|_| measure).map(|parent| {
+            let l = &tree[parent].layout;
             l.size - l.padding.sum_axes() - l.border.sum_axes()
         });
         let Some(css) = &node.css else {
@@ -319,11 +332,8 @@ impl Candidate {
             basis.map(|size| size.height),
             f32::INFINITY,
         ) - extra.height;
-        let limit_x = limit_x.max(allocated(
-            content.width,
-            node.gutter.left + node.gutter.right,
-        ));
-        let limit_y = limit_y.max(allocated(content.height, node.gutter.bottom));
+        let limit_x = limit_x.max(allocated(content.width, reserved.left + reserved.right));
+        let limit_y = limit_y.max(allocated(content.height, reserved.bottom));
         let per_edge = limit_x.max(0.0) / if self.both_edges { 2.0 } else { 1.0 };
         edges.left = edges.left.min(per_edge);
         edges.right = edges.right.min(per_edge);
@@ -331,8 +341,31 @@ impl Candidate {
         edges
     }
 
+    /// Whether the content would overflow without the gutters too. Content
+    /// that is only a little too tall may be so because the vertical bar
+    /// makes it narrower.
+    fn surely_overflows(&self, tree: &BoxTree<'_>) -> bool {
+        let node = &tree[self.id];
+        let rect = tree.overflow_rect(self.id);
+        let port = node.layout.size - node.layout.border.sum_axes();
+        let vertical = node.gutter.left == 0.0 && node.gutter.right == 0.0
+            || self.overflow[1] != Overflow::Auto
+            || rect.bottom > port.height * 2.0;
+        let horizontal = node.gutter.bottom == 0.0
+            || self.overflow[0] != Overflow::Auto
+            || rect.left < -0.001
+            || rect.right > port.width + 0.001;
+        vertical && horizontal
+    }
+
     fn apply(&self, tree: &mut BoxTree<'_>, edges: Edges<f32>) {
-        let node = &mut tree.boxes[usize::from(self.id)];
+        let row_flex_item = tree[self.id].parent.is_some_and(|parent| {
+            matches!(
+                tree[parent].style.flex_direction,
+                taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
+            )
+        });
+        let node = &mut tree.boxes[self.id];
         node.gutter = edges;
         let style = &mut node.style;
         let add = |border: LengthPercentage, gutter| {
@@ -389,7 +422,7 @@ impl Candidate {
             }
         }
         if let FlexBasis::Size(CssSize::LengthPercentage(value)) = &pos.flex_basis {
-            let gutter = if self.row_flex_item { width } else { height };
+            let gutter = if row_flex_item { width } else { height };
             style.flex_basis = calcs.inset_length(&value.0, gutter).into();
         }
     }
@@ -457,13 +490,49 @@ fn viewport_style(
     Some((css, owner))
 }
 
+/// Lays out boxes that were built again in place of older ones.
+fn relayout(tree: &mut BoxTree<'_>, rebuilt: &[Id]) {
+    // Each one can lay out the boxes above it. Past a few, one pass over the
+    // whole tree does less.
+    // Boxes further up also still list the old out-of-flow boxes in their
+    // results until each rebuilt one was laid out.
+    let lists_old_boxes = rebuilt.len() > 1
+        && rebuilt.iter().any(|&id| {
+            tree[id]
+                .cache
+                .full
+                .as_ref()
+                .is_some_and(|full| !full.output.oof_candidates.is_empty())
+        });
+    if rebuilt.len() > 8 || lists_old_boxes {
+        for &id in rebuilt {
+            tree.boxes.invalidate(id);
+        }
+        return;
+    }
+    for &id in rebuilt.iter().rev() {
+        if tree.boxes.get(id).is_some() {
+            tree.absorb(id);
+        }
+    }
+    tree.settle();
+}
+
+/// Lays the tree out. `fresh` lists the boxes that are new since the last
+/// layout, and `rebuilt` those of them that replaced one. Without `full` the
+/// other boxes keep their gutters.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn layout(
     tree: &mut BoxTree<'_>,
+    bars: &mut Bars,
+    fresh: &[Id],
+    rebuilt: &[Id],
     root: Id,
     document: &Document,
     cascade: &Cascade<'_>,
     viewport: Size,
     theme: Option<ScrollbarTheme>,
+    full: bool,
 ) {
     let layout_root = |tree: &mut BoxTree<'_>| {
         taffy::compute_root_layout(
@@ -474,13 +543,21 @@ pub(crate) fn layout(
                 height: AvailableSpace::Definite(viewport.height),
             },
         );
+        tree.settle();
     };
     let Some(theme) = theme else {
+        relayout(tree, rebuilt);
         layout_root(tree);
         return;
     };
-    let viewport_style = viewport_style(tree, root, document, cascade);
-    for node in &mut tree.boxes {
+    let viewport_style = full
+        .then(|| viewport_style(tree, root, document, cascade))
+        .flatten();
+    let nothing = Edges::default();
+    // Gutters that depend on the content and come from an earlier layout.
+    let mut inherited = HashSet::new();
+    for &id in fresh {
+        let node = &mut tree[id];
         if let Content::Control(control) = &mut node.content {
             let css = node.css.as_ref().expect("styled control");
             let x = *css.get_overflow_x();
@@ -494,84 +571,88 @@ pub(crate) fn layout(
                 use_overflow(node, [Overflow::Hidden, Overflow::Scroll]);
             }
         }
-    }
-    let mut parents = vec![None; tree.boxes.len()];
-    for (i, node) in tree.boxes.iter().enumerate() {
-        for &child in &node.children {
-            parents[usize::from(child)] = Some(i);
+        let reserved = std::mem::replace(&mut tree[id].gutter, nothing);
+        let bar = Candidate::new(
+            id,
+            &tree[id],
+            document,
+            cascade,
+            theme,
+            viewport_style.as_ref().filter(|_| id == root),
+        );
+        let Some(bar) = bar else {
+            bars.remove(id);
+            continue;
+        };
+        let mut edges = bar.edges(tree, viewport, false, nothing);
+        if reserved != nothing && reserved != edges {
+            edges = reserved;
         }
-    }
-    let candidates: Vec<_> = tree
-        .boxes
-        .iter()
-        .enumerate()
-        .filter_map(|(i, node)| {
-            let row = parents[i].is_some_and(|parent| {
-                matches!(
-                    tree.boxes[parent].style.flex_direction,
-                    taffy::FlexDirection::Row | taffy::FlexDirection::RowReverse
-                )
-            });
-            Candidate::new(
-                Id::from(i),
-                node,
-                document,
-                cascade,
-                theme,
-                row,
-                viewport_style.as_ref().filter(|_| Id::from(i) == root),
-            )
-        })
-        .collect();
-    for bar in &candidates {
-        let edges = bar.edges(tree, parents[usize::from(bar.id)], viewport, false);
-        if edges != Edges::default() {
+        if edges != nothing {
             bar.apply(tree, edges);
         }
+        bars.0.insert(id, bar);
+    }
+    if !full {
+        inherited.extend(
+            bars.0
+                .values()
+                .filter(|bar| tree[bar.id].gutter != bar.edges(tree, viewport, false, nothing))
+                .map(|bar| bar.id),
+        );
     }
     // Each candidate has two axes, plus a correction when the containing
     // block first supplies a percentage basis. Cyclic intrinsic percentages
     // must not keep the document thread in layout.
-    let mut remaining = candidates.len().saturating_mul(3);
+    let mut remaining = bars.0.len().saturating_mul(3);
+    relayout(tree, rebuilt);
     loop {
         layout_root(tree);
         if remaining == 0 {
             break;
         }
         remaining -= 1;
-        // Settle inner scrollers before measuring ancestors.
-        let mut dirty = vec![false; tree.boxes.len()];
-        let mut changed = false;
-        for bar in candidates.iter().rev() {
-            if dirty[usize::from(bar.id)] {
+        // Settle inner scrollers before measuring ancestors. Those that were
+        // not laid out again keep what they have.
+        let mut laid_out: Vec<_> = bars
+            .0
+            .values()
+            .filter(|bar| tree[bar.id].emission.stale)
+            .map(|bar| (tree.boxes.depth(bar.id), bar.id))
+            .collect();
+        laid_out.sort_unstable_by_key(|&(depth, id)| std::cmp::Reverse((depth, usize::from(id))));
+        let mut dirty = HashSet::new();
+        for (_, id) in laid_out {
+            if dirty.contains(&id) {
                 continue;
             }
-            let edges = bar.edges(tree, parents[usize::from(bar.id)], viewport, true);
-            if tree[bar.id].gutter == edges {
+            let bar = &bars.0[&id];
+            let current = tree[id].gutter;
+            let edges = if inherited.remove(&id) && !bar.surely_overflows(tree) {
+                // The content may fit without the scrollbars it had, so start
+                // over without them, as a first layout does.
+                bar.edges(tree, viewport, false, nothing)
+            } else {
+                bar.edges(tree, viewport, true, current)
+            };
+            if current == edges {
                 continue;
             }
             bar.apply(tree, edges);
-            changed = true;
-            let mut parent = Some(usize::from(bar.id));
-            while let Some(i) = parent {
-                if dirty[i] {
-                    break;
-                }
-                dirty[i] = true;
-                parent = parents[i];
-            }
+            dirty.extend(std::iter::successors(Some(id), |&id| tree[id].parent));
         }
-        if !changed {
+        if dirty.is_empty() {
             break;
         }
-        for (node, dirty) in tree.boxes.iter_mut().zip(dirty) {
-            if dirty {
-                node.cache.clear();
-            }
+        for id in dirty {
+            tree[id].cache.clear();
         }
     }
-    for bar in candidates {
-        let style = appearance::resolve(&bar, tree, document, cascade, theme);
+    for bar in bars.0.values() {
+        if !tree[bar.id].emission.stale {
+            continue;
+        }
+        let style = appearance::resolve(bar, tree, document, cascade, theme);
         tree[bar.id].scrollbars = style.map(std::sync::Arc::new);
     }
 }

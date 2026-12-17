@@ -11,7 +11,11 @@ use taffy::{
 use vellium_text::{EditText, TextBrush, TextPositions};
 use vellium_types::{NodeId, fragment::TextRange};
 
-use crate::{BoxTree, Content, Css, Id};
+use crate::{
+    Css, Id,
+    fragments::Placed,
+    tree::{BoxTree, Content},
+};
 
 pub(crate) enum Token {
     Text {
@@ -70,21 +74,36 @@ pub(crate) struct Source {
     pub range: TextRange,
 }
 
+#[derive(Debug)]
 pub(crate) struct Inline {
-    text: String,
+    /// The text and its sources are shared with the paragraph's `Flow`.
+    text: Rc<String>,
     segments: Vec<Segment>,
-    sources: Vec<Source>,
+    sources: Rc<Vec<Source>>,
     objects: Vec<(usize, Id, InlineBoxKind)>,
     /// The positioned boxes among `objects` that were block-level.
     block_positioned: Vec<Id>,
     single_line: bool,
     is_control: bool,
     pub(crate) layout: Option<Rc<TextLayout<TextBrush>>>,
-    unbroken: Option<Rc<TextLayout<TextBrush>>>,
+    unbroken: Option<Shaped>,
     pub(crate) overflow_marker: Option<OverflowMarker>,
     pub(crate) edit: Option<(EditText, bool)>,
+    /// The fragments last made from this paragraph.
+    pub(crate) placed: Vec<Placed>,
+    /// Those of them that the box around the paragraph lists as children.
+    pub(crate) tops: Box<[vellium_types::fragment::FragmentId]>,
+    pub(crate) flow: Option<crate::text_flow::FlowId>,
 }
 
+/// A paragraph shaped around inline boxes of these sizes.
+#[derive(Debug)]
+struct Shaped {
+    boxes: Vec<InlineBox>,
+    layout: Rc<TextLayout<TextBrush>>,
+}
+
+#[derive(Debug)]
 pub(crate) struct OverflowMarker {
     pub width: f32,
     pub layout: TextLayout<TextBrush>,
@@ -191,7 +210,7 @@ impl LineCache {
                 && entry.basis == basis
                 && entry.single_line == inline.single_line
                 && style::servo_arc::Arc::ptr_eq(&entry.css, css)
-                && entry.text == inline.text
+                && entry.text == *inline.text
                 && entry.segments.len() == inline.segments.len()
                 && entry.segments.iter().zip(&inline.segments).all(|(a, b)| {
                     a.range == b.range
@@ -210,7 +229,7 @@ impl LineCache {
             lines.variants.remove(0);
         }
         lines.variants.push(LineVariant {
-            text: inline.text.clone(),
+            text: inline.text.as_ref().clone(),
             css: css.clone(),
             segments: inline.segments.clone(),
             single_line: inline.single_line,
@@ -242,9 +261,9 @@ impl Inline {
 
     fn build(tokens: Vec<Token>, single_line: bool, is_control: bool) -> Self {
         let mut result = Self {
-            text: String::new(),
+            text: Rc::default(),
             segments: Vec::new(),
-            sources: Vec::new(),
+            sources: Rc::default(),
             objects: Vec::new(),
             block_positioned: Vec::new(),
             single_line,
@@ -253,6 +272,9 @@ impl Inline {
             unbroken: None,
             overflow_marker: None,
             edit: None,
+            placed: Vec::new(),
+            tops: Box::default(),
+            flow: None,
         };
         let mut space = None;
         // Inline-level positioned boxes met since the pending space, which
@@ -353,7 +375,7 @@ impl Inline {
                     );
                     at_word_start = true;
                 }
-                Token::Bidi(control) => result.text.push_str(control),
+                Token::Bidi(control) => result.text_mut().push_str(control),
                 Token::Positioned { id, block } => {
                     result
                         .objects
@@ -373,7 +395,7 @@ impl Inline {
                     result
                         .objects
                         .push((result.text.len(), id, InlineBoxKind::InFlow));
-                    result.text.push('\u{fffc}');
+                    result.text_mut().push('\u{fffc}');
                 }
                 Token::Box(id, replaced) => {
                     if let Some((owner, css, source)) = space.take() {
@@ -383,7 +405,7 @@ impl Inline {
                     // Replaced DOM elements have boundary points on either side in their parent.
                     let index = result.text.len();
                     if let Some(node) = replaced {
-                        result.sources.push(Source {
+                        result.sources_mut().push(Source {
                             byte: index as u32,
                             range: TextRange {
                                 node,
@@ -393,12 +415,20 @@ impl Inline {
                         });
                     }
                     result.objects.push((index, id, InlineBoxKind::InFlow));
-                    result.text.push('\u{fffc}');
+                    result.text_mut().push('\u{fffc}');
                     at_word_start = true;
                 }
             }
         }
         result
+    }
+
+    fn text_mut(&mut self) -> &mut String {
+        Rc::get_mut(&mut self.text).expect("text of a paragraph being built")
+    }
+
+    fn sources_mut(&mut self) -> &mut Vec<Source> {
+        Rc::get_mut(&mut self.sources).expect("sources of a paragraph being built")
     }
 
     /// Adds a collapsed space. The last `ahead` objects, positioned boxes
@@ -428,8 +458,8 @@ impl Inline {
 
     fn push(&mut self, value: &str, owner: NodeId, css: &Css, source: TextRange) {
         let start = self.text.len();
-        self.text.push_str(value);
-        self.sources
+        self.text_mut().push_str(value);
+        self.sources_mut()
             .extend(value.char_indices().map(|(offset, _)| Source {
                 byte: (start + offset) as u32,
                 range: source,
@@ -453,16 +483,12 @@ impl Inline {
         self.sources.is_empty() && self.objects.is_empty()
     }
 
-    /// Hands over the layout text and its sources once fragments are built,
-    /// so queries can map DOM text to the layout. Form control text maps to
-    /// the control's value rather than to Text nodes, so it keeps neither.
-    pub(crate) fn take_sources(&mut self) -> Option<(String, Vec<Source>)> {
-        (!self.is_control && !self.sources.is_empty()).then(|| {
-            (
-                std::mem::take(&mut self.text),
-                std::mem::take(&mut self.sources),
-            )
-        })
+    /// The layout text and its sources, with which queries map DOM text to
+    /// the layout. Form control text maps to the control's value rather than
+    /// to Text nodes, so it gives neither.
+    pub(crate) fn shared_sources(&self) -> Option<(Rc<String>, Rc<Vec<Source>>)> {
+        (!self.is_control && !self.sources.is_empty())
+            .then(|| (Rc::clone(&self.text), Rc::clone(&self.sources)))
     }
 
     pub(crate) fn line_count(&self, layout: &TextLayout<TextBrush>) -> usize {
@@ -483,18 +509,18 @@ impl Inline {
     }
 
     pub(crate) fn into_text(self) -> String {
-        self.text
+        Rc::unwrap_or_clone(self.text)
     }
 
-    pub(crate) fn take_text_positions(&mut self) -> Option<TextPositions> {
-        self.edit.take().map(|(edit, placeholder)| {
+    pub(crate) fn text_positions(&self) -> Option<TextPositions> {
+        self.edit.as_ref().map(|(edit, placeholder)| {
             TextPositions::new(
-                edit,
+                edit.clone(),
                 self.sources
                     .iter()
                     .map(|source| (source.range.start_utf16, source.byte as usize)),
                 self.text.len(),
-                placeholder,
+                *placeholder,
             )
         })
     }
@@ -825,7 +851,7 @@ impl BoxTree<'_> {
                         for (object, _, _, _) in &objects {
                             builder.push_inline_box(object.clone());
                         }
-                        builder.build(&inline.text)
+                        builder.build(inline.text.as_str())
                     };
                     if reuse {
                         shapes.get_or_shape(&inline.text, style, shape)
@@ -834,11 +860,22 @@ impl BoxTree<'_> {
                     }
                 };
                 // Intrinsic widths and final layout use the same shaping.
-                let mut layout = if objects.is_empty() {
-                    unbroken.get_or_insert_with(build).as_ref().clone()
-                } else {
-                    Rc::unwrap_or_clone(build())
-                };
+                let same = unbroken.as_ref().is_some_and(|shaped| {
+                    shaped.boxes.len() == objects.len()
+                        && shaped.boxes.iter().zip(&objects).all(|(a, b)| *a == b.0)
+                });
+                if !same {
+                    unbroken = Some(Shaped {
+                        layout: build(),
+                        boxes: objects.iter().map(|object| object.0.clone()).collect(),
+                    });
+                }
+                let mut layout = unbroken
+                    .as_ref()
+                    .expect("shaped text")
+                    .layout
+                    .as_ref()
+                    .clone();
                 let text_align = css.get_inherited_text().text_align;
                 layout.set_alignment(
                     vellium_text::text_align(text_align),
@@ -1030,6 +1067,10 @@ impl BoxTree<'_> {
                         layout: marker,
                     });
                 }
+            }
+            // The final lines can be broken again, so they also keep the shaping.
+            if let Some(shaped) = &mut inline.unbroken {
+                shaped.layout = Rc::clone(&layout);
             }
             inline.layout = Some(layout);
         }

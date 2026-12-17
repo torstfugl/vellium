@@ -169,8 +169,8 @@ impl Scene {
         parent_fragment.children = children.into_boxed_slice();
         self.tree
             .nodes
-            .entry(id)
-            .or_insert_with(|| fragment(id, Some(parent), rect, style))
+            .insert(id, fragment(id, Some(parent), rect, style));
+        self.tree.nodes.get_mut(&id).unwrap()
     }
 
     fn commit(&self, prefix: ResourceSeq) -> CommittedFrame {

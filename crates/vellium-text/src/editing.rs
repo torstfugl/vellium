@@ -13,7 +13,7 @@ use crate::TextBrush;
 
 /// The committed value stays in the mirror. Build the visual value with the
 /// composition spliced in, and keep the relationship between both offsets.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct EditText {
     value_len: u32,
     selection: Range<u32>,

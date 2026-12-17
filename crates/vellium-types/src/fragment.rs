@@ -142,11 +142,79 @@ pub struct FragmentTree {
     /// Candidate window anchor for the focused editing target.
     pub ime_area: Option<Rect>,
     pub caret: Option<InsertionCaret>,
-    pub nodes: BTreeMap<FragmentId, Fragment>,
+    pub nodes: Fragments,
     /// A process-wide value that changes whenever the engine changes the
     /// tree, so a painter can reuse what it built from a tree of the same
     /// generation. Zero means unknown, and a painter builds again.
     pub generation: u64,
+}
+
+/// Fragments in the order of their ids. A clone shares the fragments, and a
+/// change copies the one it changes, so a reader can tell what stayed the
+/// same by comparing pointers.
+#[derive(Clone, Debug, Default)]
+pub struct Fragments(BTreeMap<FragmentId, Arc<Fragment>>);
+
+impl Fragments {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn contains_key(&self, id: &FragmentId) -> bool {
+        self.0.contains_key(id)
+    }
+
+    pub fn get(&self, id: &FragmentId) -> Option<&Fragment> {
+        self.0.get(id).map(Arc::as_ref)
+    }
+
+    pub fn get_mut(&mut self, id: &FragmentId) -> Option<&mut Fragment> {
+        self.0.get_mut(id).map(Arc::make_mut)
+    }
+
+    pub fn insert(&mut self, id: FragmentId, fragment: Fragment) {
+        self.0.insert(id, Arc::new(fragment));
+    }
+
+    pub fn remove(&mut self, id: &FragmentId) -> Option<Arc<Fragment>> {
+        self.0.remove(id)
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Fragment> {
+        self.0.values().map(Arc::as_ref)
+    }
+
+    pub fn iter_shared(&self) -> impl Iterator<Item = (FragmentId, &Arc<Fragment>)> {
+        self.0.iter().map(|(&id, fragment)| (id, fragment))
+    }
+}
+
+impl std::ops::Index<&FragmentId> for Fragments {
+    type Output = Fragment;
+    fn index(&self, id: &FragmentId) -> &Fragment {
+        &self.0[id]
+    }
+}
+
+impl FromIterator<(FragmentId, Fragment)> for Fragments {
+    fn from_iter<T: IntoIterator<Item = (FragmentId, Fragment)>>(fragments: T) -> Self {
+        Self(
+            fragments
+                .into_iter()
+                .map(|(id, fragment)| (id, Arc::new(fragment)))
+                .collect(),
+        )
+    }
+}
+
+impl<const N: usize> From<[(FragmentId, Fragment); N]> for Fragments {
+    fn from(fragments: [(FragmentId, Fragment); N]) -> Self {
+        fragments.into_iter().collect()
+    }
 }
 
 #[derive(Clone, Debug)]

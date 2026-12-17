@@ -1398,7 +1398,12 @@ fn detached_and_reverted_writes_keep_the_laid_out_fragments() {
     );
     assert_eq!(children(&engine), laid_out, "a detached canvas");
     flush(&mut engine, &[record(Opcode::Insert, BODY, DETACHED, 0)]);
-    assert_ne!(children(&engine), laid_out, "inserting the canvas");
+    let size = super::find(engine.snapshot().0, DETACHED).border_box.size;
+    assert_eq!(
+        (size.width, size.height),
+        (40.0, 20.0),
+        "inserting the canvas"
+    );
 }
 
 #[test]

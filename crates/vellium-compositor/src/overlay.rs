@@ -119,7 +119,7 @@ mod tests {
             root: FragmentId(1),
             caret: None,
             ime_area: None,
-            nodes: BTreeMap::from([(
+            nodes: vellium_types::fragment::Fragments::from([(
                 FragmentId(1),
                 Fragment {
                     id: FragmentId(1),
@@ -327,7 +327,7 @@ mod tests {
             root: FragmentId(1),
             caret: None,
             ime_area: None,
-            nodes: BTreeMap::from([
+            nodes: vellium_types::fragment::Fragments::from([
                 (
                     FragmentId(1),
                     Fragment {
@@ -421,7 +421,7 @@ mod tests {
             root: FragmentId(1),
             caret: None,
             ime_area: None,
-            nodes: BTreeMap::from([
+            nodes: vellium_types::fragment::Fragments::from([
                 (
                     FragmentId(1),
                     Fragment {

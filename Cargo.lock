@@ -6694,6 +6694,7 @@ dependencies = [
  "vellium-assets",
  "vellium-journal",
  "vellium-mirror",
+ "vellium-paint",
  "vellium-style",
  "vellium-text",
  "vellium-types",

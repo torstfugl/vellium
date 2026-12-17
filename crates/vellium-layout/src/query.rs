@@ -12,37 +12,88 @@ use vellium_types::{
     },
 };
 
-use crate::fragments::inset;
+use crate::fragments::{Changes, inset};
 
+/// The box fragments of each element in tree order, leaving out `anonymous`
+/// boxes, which layout generates for no element of their own.
 #[derive(Debug, Default)]
 pub(crate) struct BoxIndex(BTreeMap<NodeId, Vec<FragmentId>>);
 
 impl BoxIndex {
-    /// Indexes the box fragments of each element, leaving out `anonymous`
-    /// boxes, which layout generates for no element of their own.
-    pub fn build(tree: &FragmentTree, anonymous: &BTreeSet<FragmentId>) -> Self {
-        let mut boxes = BTreeMap::<_, Vec<_>>::new();
-        let mut pending = vec![tree.root];
-        while let Some(id) = pending.pop() {
-            let fragment = &tree.nodes[&id];
-            if matches!(
-                fragment.kind,
+    pub fn update(
+        &mut self,
+        tree: &FragmentTree,
+        changes: &Changes,
+        anonymous: &BTreeSet<FragmentId>,
+    ) {
+        let is_box = |kind| {
+            matches!(
+                kind,
                 FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument
-            ) && !anonymous.contains(&id)
-            {
-                boxes.entry(fragment.owner).or_default().push(id);
+            )
+        };
+        // An id can pass from an element's box to an anonymous one.
+        let left = changes
+            .made
+            .iter()
+            .filter(|id| anonymous.contains(id))
+            .filter_map(|id| tree.nodes.get(id));
+        for fragment in changes.removed.iter().map(AsRef::as_ref).chain(left) {
+            if let Some(boxes) = self.0.get_mut(&fragment.owner) {
+                boxes.retain(|&id| id != fragment.id);
+                if boxes.is_empty() {
+                    self.0.remove(&fragment.owner);
+                }
             }
-            pending.extend(fragment.children.iter().rev());
         }
-        Self(boxes)
+        let mut reordered = BTreeSet::new();
+        for id in &changes.made {
+            let Some(fragment) = tree.nodes.get(id) else {
+                continue;
+            };
+            if !is_box(fragment.kind) || anonymous.contains(id) {
+                continue;
+            }
+            let boxes = self.0.entry(fragment.owner).or_default();
+            if !boxes.contains(id) {
+                boxes.push(*id);
+            }
+            if boxes.len() > 1 {
+                reordered.insert(fragment.owner);
+            }
+        }
+        for owner in reordered {
+            let boxes = self.0.get_mut(&owner).expect("an indexed element");
+            boxes.sort_by_cached_key(|&id| tree_position(tree, id));
+        }
     }
+}
+
+/// The child indices on the way from the root, which sort in tree order.
+fn tree_position(tree: &FragmentTree, id: FragmentId) -> Vec<usize> {
+    let mut position = Vec::new();
+    let mut child = id;
+    while let Some(parent) = tree.nodes[&child].parent {
+        let index = tree.nodes[&parent]
+            .children
+            .iter()
+            .position(|&sibling| sibling == child);
+        position.push(index.unwrap_or(usize::MAX));
+        child = parent;
+    }
+    position.reverse();
+    position
+}
+
+/// One line's piece of an inline element, which has no margins of its own.
+fn is_inline_slice(fragment: &Fragment) -> bool {
+    fragment.style.stacking.display == DisplayKind::Inline && !fragment.kind.is_replaced()
 }
 
 pub(crate) struct Geometry<'a> {
     pub document: &'a Document,
     pub tree: &'a FragmentTree,
     pub index: &'a BoxIndex,
-    pub margins: &'a crate::fragments::Margins,
 }
 
 impl<'a> Geometry<'a> {
@@ -777,7 +828,8 @@ fn used_value(
             .px(),
         PaddingLeft => css.get_padding().padding_left.0.resolve(content_width).px(),
         MarginTop | MarginRight | MarginBottom | MarginLeft => {
-            if let Some(margin) = geometry.margins.get(&fragment.id) {
+            let margin = fragment.margin;
+            if !is_inline_slice(fragment) {
                 match property {
                     MarginTop => margin.top,
                     MarginRight => margin.right,
@@ -807,11 +859,7 @@ fn used_value(
                 CssPosition::Absolute | CssPosition::Fixed
             ) =>
         {
-            let margin = geometry
-                .margins
-                .get(&fragment.id)
-                .copied()
-                .unwrap_or_default();
+            let margin = fragment.margin;
             match property {
                 Top => box_rect.origin.y - padding_box.origin.y - margin.top,
                 Right => padding_box.max_x() - box_rect.max_x() - margin.right,

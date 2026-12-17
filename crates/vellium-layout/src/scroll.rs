@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::fragments::Changes;
 use vellium_types::{
     NodeId, Point, ScrollOffset,
     fragment::{FragmentId, FragmentTree, ScrollFrame},
@@ -20,12 +21,24 @@ pub(crate) struct ScrollState {
 }
 
 impl ScrollState {
-    pub fn reindex(&mut self, tree: &FragmentTree) {
-        self.fragments = tree
-            .nodes
-            .values()
-            .filter_map(|fragment| fragment.scroll.map(|scroll| (scroll.owner, fragment.id)))
-            .collect();
+    pub fn reindex(&mut self, tree: &FragmentTree, changes: &Changes) {
+        for fragment in &changes.removed {
+            if let Some(scroll) = fragment.scroll
+                && self.fragments.get(&scroll.owner) == Some(&fragment.id)
+            {
+                self.fragments.remove(&scroll.owner);
+            }
+        }
+        for id in &changes.made {
+            let Some(fragment) = tree.nodes.get(id) else {
+                continue;
+            };
+            if let Some(scroll) = fragment.scroll {
+                self.fragments.insert(scroll.owner, fragment.id);
+            } else if self.fragments.get(&fragment.owner) == Some(id) {
+                self.fragments.remove(&fragment.owner);
+            }
+        }
     }
 
     pub fn forget(&mut self, owner: NodeId) {

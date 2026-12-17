@@ -13,7 +13,7 @@ use vellium_types::{
 };
 
 use super::{Candidate, constrained_size};
-use crate::{BoxTree, css::stylo::Overflow, paint};
+use crate::{css::stylo::Overflow, paint, tree::BoxTree};
 
 pub(super) fn resolve(
     bar: &Candidate,

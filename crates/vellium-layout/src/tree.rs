@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: MIT
+//! The box tree, which layout keeps between updates.
+use std::{
+    ops::{Index, IndexMut},
+    rc::Rc,
+};
+
+use taffy::{Baselines, ContainingBlockClaims, DetailedLayoutInfo, Layout};
+use vellium_assets::{Image, IntrinsicSize};
+use vellium_text::Fonts;
+use vellium_types::{
+    NodeId, Point, Rect,
+    fragment::{Edges, FragmentId, FragmentKind, ScrollbarAppearance},
+};
+
+use crate::{
+    Css, Id, controls, css,
+    css::Calcs,
+    inline::{Inline, LineCache},
+    results::{Question, Results},
+    table,
+};
+
+pub(crate) struct BoxTree<'a> {
+    pub boxes: Boxes,
+    pub calcs: Rc<Calcs>,
+    pub fonts: &'a mut Fonts,
+    pub lines: &'a mut LineCache,
+    /// Whether the innermost running computation places its children, and
+    /// does not only measure them.
+    pub placing: bool,
+    /// Boxes that a size-only computation laid out in full, such as for a
+    /// baseline. Their layout may not be the one their parent placed.
+    pub speculative: Vec<Id>,
+}
+
+/// Boxes by id. The slots of removed boxes are used again.
+#[derive(Debug, Default)]
+pub(crate) struct Boxes {
+    slots: Vec<Option<Box<BoxNode>>>,
+    free: Vec<usize>,
+    /// Counts updates, so that a box can tell whether this one built it.
+    pub epoch: u32,
+}
+
+#[derive(Debug)]
+pub(crate) struct BoxNode {
+    pub owner: NodeId,
+    pub kind: FragmentKind,
+    pub css: Option<Css>,
+    pub style: taffy::Style<style::Atom>,
+    pub content: Content,
+    pub children: Vec<Id>,
+    pub hoisted: Vec<Id>,
+    pub parent: Option<Id>,
+    /// The box that placed this one, when that is not its parent.
+    pub containing: Option<Id>,
+    pub layout: Layout,
+    pub scrollbars: Option<std::sync::Arc<ScrollbarAppearance>>,
+    pub used_overflow: Option<[css::stylo::Overflow; 2]>,
+    pub gutter: Edges<f32>,
+    pub cache: Results,
+    /// What the parent asked when it last placed this box.
+    pub asked: Option<Question>,
+    pub baselines: Baselines,
+    pub details: DetailedLayoutInfo<style::Atom>,
+    pub claims: ContainingBlockClaims,
+    pub marker_outside: bool,
+    /// How far a table cell's layout moved its in-flow children down for
+    /// `vertical-align` since they were last laid out.
+    pub content_offset: f32,
+    /// An anonymous table box, which belongs to no element of its own.
+    pub anonymous: bool,
+    /// Built again with a style that the box around it lays it out by.
+    pub restyled: bool,
+    /// The sizes a table took over from its cell.
+    pub cell: Option<Box<table::CellSizes>>,
+    /// Whether the marker of a list item around it went to a line in here.
+    pub hangs_marker: bool,
+    /// The text of a list item's marker.
+    pub label: Option<String>,
+    /// The update that built this box or last kept it in a rebuilt parent.
+    pub epoch: u32,
+    /// Built, but not yet linked to its parent.
+    pub fresh: bool,
+    pub emission: Emission,
+}
+
+/// What the fragments of a box were last made from.
+#[derive(Debug, Default)]
+pub(crate) struct Emission {
+    /// The box's own fragment. Lines have none.
+    pub fragment: Option<FragmentId>,
+    pub context: Option<Context>,
+    /// The box's origin in the unscrolled document.
+    pub origin: Point,
+    /// The fragments have to be made again.
+    pub stale: bool,
+    /// This box or one below it needs a visit.
+    pub touched: bool,
+    /// The children that do.
+    pub below: Vec<Id>,
+    /// The pass that visited the box last.
+    pub pass: u32,
+}
+
+/// What a box's fragment takes from its ancestors.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Context {
+    pub parent: Option<FragmentId>,
+    pub containing: Option<FragmentId>,
+    pub scroll_owner: NodeId,
+    /// The parent's content box, which limits a sticky box.
+    pub content: Rect,
+    pub flex_or_grid_item: bool,
+}
+
+#[derive(Debug)]
+pub(crate) enum Content {
+    Container,
+    Table(table::Table),
+    InlineEdge(bool),
+    Inline(Box<Inline>),
+    Replaced(IntrinsicSize, Replacement),
+    Control(Box<controls::Control>),
+}
+
+#[derive(Debug)]
+pub(crate) enum Replacement {
+    IFrame,
+    Image(Image),
+    Canvas([u32; 2]),
+    BrokenImage,
+    EmptyImage,
+    Svg,
+}
+
+impl Boxes {
+    pub fn get(&self, id: Id) -> Option<&BoxNode> {
+        self.slots.get(usize::from(id))?.as_deref()
+    }
+
+    fn insert(&mut self, node: BoxNode) -> Id {
+        let node = Some(Box::new(node));
+        if let Some(index) = self.free.pop() {
+            self.slots[index] = node;
+            return Id::from(index);
+        }
+        self.slots.push(node);
+        Id::from(self.slots.len() - 1)
+    }
+
+    pub fn remove(&mut self, id: Id) -> Box<BoxNode> {
+        let index = usize::from(id);
+        self.free.push(index);
+        self.slots[index].take().expect("a live box")
+    }
+
+    /// Puts the box `new` in the place of `old`, whose id other boxes hold,
+    /// and gives the old one the new one's id.
+    pub fn replace(&mut self, old: Id, new: Id) {
+        self.slots.swap(usize::from(old), usize::from(new));
+    }
+
+    pub fn depth(&self, id: Id) -> usize {
+        std::iter::successors(self[id].parent, |&id| self[id].parent).count()
+    }
+
+    /// Drops the cached layouts that a change inside `id` makes wrong.
+    pub fn invalidate(&mut self, id: Id) {
+        let mut next = Some(id);
+        while let Some(id) = next {
+            let node = &mut self[id];
+            node.cache.clear();
+            next = node.parent;
+        }
+    }
+
+    /// Has the next emission visit `id`.
+    pub fn touch(&mut self, id: Id) {
+        let mut next = Some(id);
+        while let Some(id) = next {
+            let node = &mut self[id];
+            if std::mem::replace(&mut node.emission.touched, true) {
+                break;
+            }
+            next = node.parent;
+            if let Some(parent) = next {
+                self[parent].emission.below.push(id);
+            }
+        }
+    }
+
+    pub fn mark_stale(&mut self, id: Id) {
+        self[id].emission.stale = true;
+        self.touch(id);
+    }
+}
+
+impl Index<Id> for Boxes {
+    type Output = BoxNode;
+    fn index(&self, id: Id) -> &BoxNode {
+        self.slots[usize::from(id)].as_deref().expect("a live box")
+    }
+}
+
+impl IndexMut<Id> for Boxes {
+    fn index_mut(&mut self, id: Id) -> &mut BoxNode {
+        self.slots[usize::from(id)]
+            .as_deref_mut()
+            .expect("a live box")
+    }
+}
+
+impl BoxNode {
+    /// The baseline that aligns the box as an inline-block: the last line
+    /// box's for a block container, which tables do not give it, and the
+    /// first baseline for other boxes that have no last one.
+    pub fn inline_block_baseline(&self, baselines: Baselines) -> Option<f32> {
+        let block_container = matches!(self.content, Content::Container)
+            && matches!(
+                self.style.display,
+                taffy::Display::Block | taffy::Display::FlowRoot
+            );
+        baselines
+            .last
+            .or(baselines.first.filter(|_| !block_container))
+    }
+}
+
+impl<'a> BoxTree<'a> {
+    pub fn new(fonts: &'a mut Fonts, lines: &'a mut LineCache) -> Self {
+        Self {
+            boxes: Boxes::default(),
+            calcs: Rc::default(),
+            fonts,
+            lines,
+            placing: true,
+            speculative: Vec::new(),
+        }
+    }
+
+    /// Lays out again what a size-only computation left in another state
+    /// than the one its parent used.
+    pub fn settle(&mut self) {
+        // Outer boxes first, since laying one out decides what it asks the
+        // boxes in it. That can measure some of those once more.
+        for _ in 0..16 {
+            let mut pending: Vec<_> = std::mem::take(&mut self.speculative)
+                .into_iter()
+                .filter(|&id| self.boxes.get(id).is_some())
+                .map(|id| (self.boxes.depth(id), usize::from(id)))
+                .collect();
+            pending.sort_unstable();
+            pending.dedup();
+            if pending.is_empty() {
+                break;
+            }
+            for (_, id) in pending {
+                let id = Id::from(id);
+                if let Some(question) = self[id].asked {
+                    self.ask(id, question);
+                }
+            }
+        }
+        self.speculative.clear();
+    }
+
+    /// Lays out a box that was built again. The boxes above it follow only
+    /// as far as one of them answers its parent differently than before.
+    pub fn absorb(&mut self, id: Id) {
+        let mut placed_by = Vec::from_iter(self[id].containing);
+        let mut next = Some(id);
+        while let Some(id) = next {
+            let node = &mut self[id];
+            let old = std::mem::take(&mut node.cache);
+            let parent = node.parent;
+            // A table moves the contents of its cells after laying them out.
+            let mut same = !std::mem::take(&mut node.restyled)
+                && old.full.is_some()
+                && parent.is_none_or(|id| !matches!(self[id].content, Content::Table(_)));
+            for answer in old.sizes.iter().chain(old.full.as_deref()) {
+                if !same {
+                    break;
+                }
+                let output = self.ask(id, answer.question);
+                // A new out-of-flow box can have the id of one that is gone,
+                // so equal answers can still leave it for a box further up.
+                same = output == answer.output
+                    && output
+                        .oof_candidates
+                        .iter()
+                        .all(|candidate| self[candidate.node].asked.is_some());
+            }
+            // The box that places an out-of-flow one is not its parent.
+            placed_by.retain(|&block| block != id);
+            if !same {
+                placed_by.extend(self[id].containing);
+            }
+            if same && placed_by.is_empty() {
+                return;
+            }
+            next = parent;
+        }
+    }
+
+    pub fn overflow_rect(&self, id: Id) -> taffy::Rect<f32> {
+        let node = &self[id];
+        let layout = &node.layout;
+        let mut rect = layout.scrollable_overflow_rect.rect();
+        if layout.padding.bottom > 0.0
+            && node
+                .css
+                .as_ref()
+                .is_some_and(|css| css.get_overflow_y().is_scrollable())
+            && matches!(node.content, Content::Container | Content::Table(_))
+        {
+            // Include end padding beyond in-flow margin boxes when Taffy's
+            // overflow result ends at the child.
+            for child in node.children.iter().map(|&id| &self[id]) {
+                if !child.style.position.is_out_of_flow()
+                    && child.style.display != taffy::Display::None
+                {
+                    let child = &child.layout;
+                    rect.bottom = rect.bottom.max(
+                        child.location.y
+                            + child.size.height
+                            + child.margin.bottom
+                            + layout.padding.bottom
+                            - layout.border.top,
+                    );
+                }
+            }
+        }
+        rect
+    }
+
+    pub fn add(
+        &mut self,
+        owner: NodeId,
+        kind: FragmentKind,
+        css: Option<Css>,
+        style: taffy::Style<style::Atom>,
+        content: Content,
+    ) -> Id {
+        let claims = if kind == FragmentKind::Viewport {
+            ContainingBlockClaims::ALL
+        } else {
+            css.as_ref().map_or(ContainingBlockClaims::NONE, |css| {
+                css::containing_block_claims(css)
+            })
+        };
+        let epoch = self.boxes.epoch;
+        self.boxes.insert(BoxNode {
+            owner,
+            kind,
+            css,
+            style,
+            content,
+            children: Vec::new(),
+            hoisted: Vec::new(),
+            parent: None,
+            containing: None,
+            layout: Layout::new(),
+            used_overflow: None,
+            scrollbars: None,
+            gutter: Default::default(),
+            cache: Results::default(),
+            asked: None,
+            baselines: Baselines::NONE,
+            details: DetailedLayoutInfo::None,
+            claims,
+            marker_outside: false,
+            content_offset: 0.0,
+            anonymous: false,
+            restyled: false,
+            cell: None,
+            hangs_marker: false,
+            label: None,
+            epoch,
+            fresh: true,
+            emission: Emission {
+                stale: true,
+                ..Emission::default()
+            },
+        })
+    }
+}
+
+impl Index<Id> for BoxTree<'_> {
+    type Output = BoxNode;
+    fn index(&self, id: Id) -> &BoxNode {
+        &self.boxes[id]
+    }
+}
+
+impl IndexMut<Id> for BoxTree<'_> {
+    fn index_mut(&mut self, id: Id) -> &mut BoxNode {
+        &mut self.boxes[id]
+    }
+}

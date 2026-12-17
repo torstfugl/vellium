@@ -408,10 +408,24 @@ impl Calcs {
     }
 
     fn insert_adjusted(&mut self, value: &stylo::LengthPercentage, gutter: f32) -> CalcHandle {
-        self.0.push((value.clone(), gutter));
+        // Boxes keep their handles for as long as they live, so equal lengths
+        // share an entry. A document has few different ones.
+        let index = self
+            .0
+            .iter()
+            .position(|(length, inset)| *inset == gutter && length == value)
+            .unwrap_or_else(|| {
+                self.0.push((value.clone(), gutter));
+                self.0.len() - 1
+            });
         // CompactLength reserves the low three bits. This handle is a table
         // index, and neither the tree nor the resolver dereferences it.
-        CalcHandle::from_bits((self.0.len() as u64) << 3)
+        CalcHandle::from_bits((index as u64 + 1) << 3)
+    }
+
+    /// Whether lengths of boxes that are gone take up most of the table.
+    pub(crate) fn is_crowded(&self) -> bool {
+        self.0.len() > 4096
     }
 
     pub(crate) fn resolve(&self, handle: CalcHandle, basis: f32) -> f32 {
