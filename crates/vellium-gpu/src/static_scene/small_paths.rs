@@ -24,10 +24,13 @@ const MAX_FRAME_PIXELS: u32 = 1024 * 1024;
 pub(super) struct SmallPaths {
     tools: Option<(RenderContext, Resources)>,
     sprites: HashMap<Key, Vec<Sprite>>,
-    /// This frame's sprites and their atlas positions.
-    placed: Vec<([u32; 2], [u32; 2], Arc<[u8]>)>,
+    /// This frame's sprites.
+    placed: Vec<Placed>,
     over_budget: bool,
 }
+
+/// A sprite's atlas position, size and pixels.
+type Placed = ([u32; 2], [u32; 2], Arc<[u8]>);
 
 /// The path's address, and the matrix it is drawn with.
 type Key = (usize, [u64; 6]);

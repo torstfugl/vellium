@@ -160,6 +160,7 @@ struct Job<'a> {
 }
 
 impl Paths {
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
