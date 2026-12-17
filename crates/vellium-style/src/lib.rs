@@ -78,6 +78,7 @@ pub struct Cascade<'a> {
     /// Each connected shadow root's stylesheets, in its tree order and then
     /// its adopted order.
     shadow_sources: BTreeMap<NodeId, Vec<Source>>,
+    sheets_revision: u64,
     reported: HashSet<WarningLocation>,
     device_changed: bool,
     preferences: media::Preferences,
@@ -197,6 +198,7 @@ impl<'a> Cascade<'a> {
                 author_sheets: Vec::new(),
                 sources: Vec::new(),
                 shadow_sources: BTreeMap::new(),
+                sheets_revision: 0,
                 reported: HashSet::new(),
                 device_changed: false,
                 preferences: Default::default(),
@@ -246,6 +248,7 @@ impl<'a> Cascade<'a> {
                         .append_stylesheet(sheet.clone(), &document.style_lock().read());
                     self.author_sheets.push(sheet);
                 }
+                self.sheets_revision += 1;
             }
             document.cascade(&mut self.stylist, &self.document_url.clone().into());
             self.device_changed = false;
@@ -506,6 +509,11 @@ impl<'a> Cascade<'a> {
                 eprintln!("CSS warning: {warning}");
             }
         }
+    }
+
+    /// Counts the changes to the document's own style sheets.
+    pub fn sheets_revision(&self) -> u64 {
+        self.sheets_revision
     }
 
     /// The descriptors of the @font-face rules in effect, in cascade order.

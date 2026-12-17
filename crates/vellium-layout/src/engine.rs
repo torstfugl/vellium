@@ -253,7 +253,8 @@ impl<'pack> StaticDocument<'pack> {
 
     fn collect_fonts(&mut self) {
         if self.font_loads.collect(self.cascade.resources()) {
-            self.layout.document_fonts = self.font_loads.active_fonts();
+            self.layout
+                .set_document_fonts(self.font_loads.active_fonts());
             self.cascade_dirty = true;
             self.changed = true;
         }
@@ -329,7 +330,8 @@ impl<'pack> StaticDocument<'pack> {
                 }
                 ResourceMutation::Font(mutation) => {
                     self.font_loads.apply(mutation);
-                    self.layout.document_fonts = self.font_loads.active_fonts();
+                    self.layout
+                        .set_document_fonts(self.font_loads.active_fonts());
                     self.cascade_dirty = true;
                 }
             }
@@ -938,10 +940,11 @@ impl DocumentEngine for StaticDocument<'_> {
         }
         self.cascade_dirty = false;
         self.restyle_for_font_metrics()?;
-        self.font_loads
-            .start_used(&self.document, self.cascade.resources())?;
         self.layout.scrollbar_theme = input.media.scrollbars.theme;
         self.resolve_viewport_units();
+        let changes = self.document.take_layout_changes();
+        self.font_loads
+            .start_used(&self.document, &changes, self.cascade.resources())?;
         let layout_start = self.measure_timings.then(Instant::now);
         let mut snapshot = self
             .layout

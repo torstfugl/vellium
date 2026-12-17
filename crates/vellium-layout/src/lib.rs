@@ -62,6 +62,9 @@ type Css = Arc<ComputedValues>;
 pub struct LayoutEngine {
     fonts: Fonts,
     document_fonts: Vec<DocumentFont>,
+    /// The style sheets whose faces are in `fonts`, unless the document's
+    /// own faces changed since.
+    font_sheets: Option<u64>,
     lines: inline::LineCache,
     images: ImageCatalog,
     ids: fragments::FragmentIds,
@@ -199,7 +202,16 @@ impl LayoutEngine {
         .emit_edited_field(root, snapshot, id)
     }
 
+    pub(crate) fn set_document_fonts(&mut self, fonts: Vec<DocumentFont>) {
+        self.document_fonts = fonts;
+        self.font_sheets = None;
+    }
+
     fn sync_fonts(&mut self, document: &Document, cascade: &Cascade<'_>) {
+        let sheets = cascade.sheets_revision();
+        if self.font_sheets.replace(sheets) == Some(sheets) {
+            return;
+        }
         let faces = cascade
             .font_faces(document)
             .iter()

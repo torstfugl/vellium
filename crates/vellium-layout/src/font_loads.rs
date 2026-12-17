@@ -11,10 +11,11 @@ use style::{
 };
 use url::Url;
 use vellium_assets::{Pack, RemoteResources, Resource, Resources};
-use vellium_mirror::Document;
+use vellium_mirror::{Document, LayoutChanges};
 use vellium_style::Cascade;
 use vellium_text::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
 use vellium_types::{
+    NodeId,
     engine::{DecodedBatch, EngineError, FaceId},
     journal::{FontFaceAction, Record},
     render::FrameDemand,
@@ -66,6 +67,8 @@ pub(crate) struct FontLoads {
     demand: FrameDemand,
     starts: Vec<FaceId>,
     events: Vec<FontCompletion>,
+    /// Faces changed since the document's text was last matched with them.
+    changed: bool,
 }
 
 impl FontMutation {
@@ -186,6 +189,7 @@ impl FontLoads {
             demand: FrameDemand::default(),
             starts: Vec::new(),
             events: Vec::new(),
+            changed: true,
         }
     }
 
@@ -195,6 +199,7 @@ impl FontLoads {
     }
 
     pub fn apply(&mut self, mutation: FontMutation) {
+        self.changed = true;
         match mutation {
             FontMutation::Define(id, definition) => {
                 if let Some(face) = self.faces.get_mut(&id) {
@@ -255,9 +260,12 @@ impl FontLoads {
         selected.into_iter().map(FaceId).collect()
     }
 
+    /// Starts the faces that rendered text needs. Text can only need a new
+    /// one when it, its style or the faces changed.
     pub fn start_used(
         &mut self,
         document: &Document,
+        changes: &LayoutChanges,
         resources: Resources<'_>,
     ) -> Result<(), EngineError> {
         let unloaded = self
@@ -271,27 +279,47 @@ impl FontLoads {
         }
 
         let mut requested = BTreeSet::new();
-        let mut pending = vec![document.root()];
-        while let Some(owner) = pending.pop() {
+        let mut visit = |owner, pending: Option<&mut Vec<NodeId>>| {
             let css = document.computed_style(owner);
             if css.as_ref().is_some_and(|css| css.get_display().is_none()) {
-                continue;
+                return;
             }
-            for &child in document.flat_children(owner).iter() {
-                let Some(text) = document.text(child) else {
-                    pending.push(child);
-                    continue;
-                };
-                if let Some(css) = &css
-                    && css.get_font().font_family.families.list.iter().any(|family| {
-                        matches!(family, SingleFontFamily::FamilyName(family)
-                            if unloaded.iter().any(|name| name.eq_ignore_ascii_case(family.name.as_str())))
-                    })
-                {
-                    requested.extend(self.matches(css, text).into_iter().map(|face| face.0));
+            let children = document.flat_children(owner);
+            if let Some(css) = css
+                && css.get_font().font_family.families.list.iter().any(|family| {
+                    matches!(family, SingleFontFamily::FamilyName(family)
+                        if unloaded.iter().any(|name| name.eq_ignore_ascii_case(family.name.as_str())))
+                })
+            {
+                for text in children.iter().filter_map(|&child| document.text(child)) {
+                    requested.extend(self.matches(&css, text).into_iter().map(|face| face.0));
                 }
             }
+            if let Some(pending) = pending {
+                pending.extend(children.iter().filter(|&&child| !document.is_text(child)));
+            }
+        };
+        if self.changed {
+            let mut pending = vec![document.root()];
+            while let Some(owner) = pending.pop() {
+                visit(owner, Some(&mut pending));
+            }
+        } else {
+            let texts = changes
+                .content
+                .iter()
+                .filter(|&&node| document.is_text(node));
+            let owners: BTreeSet<_> = texts
+                .filter_map(|&text| document.flat_parent(text))
+                .chain(changes.content.iter().copied())
+                .chain(changes.styles.iter().copied())
+                .filter(|&node| document.contains(node) && document.is_connected(node))
+                .collect();
+            for owner in owners {
+                visit(owner, None);
+            }
         }
+        self.changed = false;
         for face in requested {
             if matches!(self.faces[&face].status, Status::Unloaded) {
                 let face = FaceId(face);

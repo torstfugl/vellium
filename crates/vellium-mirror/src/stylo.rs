@@ -1083,7 +1083,26 @@ struct RecalcStyle<'a>(
     SharedStyleContext<'a>,
     &'a AtomicUsize,
     Option<&'a std::sync::Mutex<Vec<NodeId>>>,
+    &'a std::sync::Mutex<Vec<NodeId>>,
 );
+
+/// Whether two style sets share every computed style, so that a traversal
+/// that only passed through an element leaves its boxes alone.
+fn same_styles(a: &style::data::ElementStyles, b: &style::data::ElementStyles) -> bool {
+    let same = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    same(a.primary.as_ref(), b.primary.as_ref())
+        && [
+            PseudoElement::Before,
+            PseudoElement::After,
+            PseudoElement::Selection,
+        ]
+        .iter()
+        .all(|pseudo| same(a.pseudos.get(pseudo), b.pseudos.get(pseudo)))
+}
 
 impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
     fn process_preorder<F: FnMut(NodeRef<'doc>)>(
@@ -1100,7 +1119,11 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
             if let Some(ids) = self.2 {
                 ids.lock().unwrap().push(element.0.id);
             }
+            let before = data.styles.clone();
             recalc_style_at(self, context, element, &mut data, note_child);
+            if !same_styles(&before, &data.styles) {
+                self.3.lock().unwrap().push(element.0.id);
+            }
             element.0.dirty_descendants.set(false);
         }
     }
@@ -1177,6 +1200,7 @@ impl Document {
             .accessibility
             .as_ref()
             .map(|_| std::sync::Mutex::new(Vec::new()));
+        let changed = std::sync::Mutex::new(Vec::new());
         let tree = TraversalTree::new(self);
         if let Some(root) = tree.document().first_element_child() {
             let _layout = LayoutThread::enter();
@@ -1264,7 +1288,7 @@ impl Document {
             let token = RecalcStyle::pre_traverse(root, &context);
             if token.should_traverse() {
                 style::driver::traverse_dom(
-                    &RecalcStyle(context, &visited, restyled.as_ref()),
+                    &RecalcStyle(context, &visited, restyled.as_ref(), &changed),
                     token,
                     None,
                 );
@@ -1293,6 +1317,9 @@ impl Document {
         }
         self.snapshots.clear();
         self.restyled_elements = visited.load(Ordering::Relaxed);
+        self.layout_changes
+            .styles
+            .extend(changed.into_inner().unwrap());
         let animated = self.advance_animations(true);
         if let (Some(tracking), Some(restyled)) = (&mut self.accessibility, restyled) {
             tracking

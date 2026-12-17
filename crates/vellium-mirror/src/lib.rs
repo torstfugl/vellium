@@ -54,6 +54,7 @@ pub struct Document {
     /// Whether the last applied batch changed what the document renders.
     batch_rendered: bool,
     accessibility: Option<Box<AccessibilityTracking>>,
+    layout_changes: LayoutChanges,
     style_sources: StyleSources,
     /// Elements and shadow roots that can hold style sheets.
     sheet_owners: BTreeSet<NodeId>,
@@ -67,6 +68,16 @@ pub struct Document {
 struct AccessibilityTracking {
     names: BTreeSet<NodeId>,
     changes: AccessibilityChanges,
+}
+
+/// What changed since layout last read the document. Ids may name nodes
+/// that are detached or released by then.
+#[derive(Debug, Default)]
+pub struct LayoutChanges {
+    /// Nodes whose content, children or layout-relevant attributes changed.
+    pub content: BTreeSet<NodeId>,
+    /// Elements whose computed or generated-content styles changed.
+    pub styles: BTreeSet<NodeId>,
 }
 
 /// Whether the text that styles come from changed since the last cascade.
@@ -298,6 +309,36 @@ impl DomNode {
     }
 }
 
+impl DomNode {
+    /// Whether the change from `old` can alter the boxes built for this
+    /// node other than through its computed style.
+    fn affects_boxes(&self, old: &Self) -> bool {
+        if self.children != old.children
+            || self.parent != old.parent
+            || self.shadow_root != old.shadow_root
+            || self.assigned_slot != old.assigned_slot
+            || self.list != old.list
+        {
+            return true;
+        }
+        let (NodeKind::Element(new), NodeKind::Element(old)) = (&self.kind, &old.kind) else {
+            return self.kind != old.kind;
+        };
+        new.top_layer != old.top_layer
+            || new.value != old.value
+            || new.text_edit != old.text_edit
+            || new.image_generation != old.image_generation
+            || new.blob_image_unavailable != old.blob_image_unavailable
+            || new.canvas_size != old.canvas_size
+            || (new.state != old.state
+                && matches!(
+                    &*new.name,
+                    "input" | "select" | "textarea" | "button" | "option" | "optgroup"
+                ))
+            || new.layout_attributes().ne(old.layout_attributes())
+    }
+}
+
 impl Node {
     fn new(dom: DomNode) -> Box<Self> {
         Box::new(Self {
@@ -319,6 +360,15 @@ impl Element {
     fn accessibility_name_candidate(&self) -> bool {
         self.namespace == ns!(html) && matches!(&*self.name, "label" | "title" | "dialog" | "base")
             || self.attr(&ns!(), &markup5ever::local_name!("id")).is_some()
+    }
+
+    /// Attributes other than those that only select or declare styles.
+    fn layout_attributes(&self) -> impl Iterator<Item = &Attribute> {
+        self.attrs.iter().filter(|attr| {
+            !matches!(&*attr.name, "class" | "style" | "id" | "role" | "tabindex")
+                && !attr.name.starts_with("data-")
+                && !attr.name.starts_with("aria-")
+        })
     }
 
     fn attr(&self, namespace: &Namespace, name: &LocalName) -> Option<&Attribute> {
@@ -366,6 +416,7 @@ impl Document {
             restyled_elements: 0,
             batch_rendered: false,
             accessibility: None,
+            layout_changes: LayoutChanges::default(),
             style_sources: StyleSources {
                 sheets: true,
                 attributes: true,
@@ -667,6 +718,10 @@ impl Document {
 
     pub fn take_style_sources(&mut self) -> StyleSources {
         std::mem::take(&mut self.style_sources)
+    }
+
+    pub fn take_layout_changes(&mut self) -> LayoutChanges {
+        std::mem::take(&mut self.layout_changes)
     }
 
     /// Whether the last applied batch changed what the document renders: a

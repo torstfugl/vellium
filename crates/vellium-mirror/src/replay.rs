@@ -237,6 +237,12 @@ impl Document {
         self.atoms.extend(atoms);
         self.sheets.extend(sheets);
         self.window_listeners = listeners;
+        if focused != self.focused {
+            // A field paints its caret and selection only while focused.
+            self.layout_changes
+                .content
+                .extend(focused.into_iter().chain(self.focused));
+        }
         self.focused = focused;
         self.top_layer_clock = top_layer_clock;
         self.document_selection = selection;
@@ -302,6 +308,9 @@ impl Document {
                         {
                             self.selector_dirty.insert(node.id);
                             self.selector_pending.insert(node.id);
+                        }
+                        if dom.affects_boxes(&node.dom) {
+                            self.layout_changes.content.insert(node.id);
                         }
                         node.dom = dom;
                         continue;

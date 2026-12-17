@@ -663,6 +663,76 @@ fn starts_matching_scripted_faces_when_document_text_uses_them() {
 }
 
 #[test]
+fn starts_faces_that_later_edits_make_text_use() {
+    use vellium_types::journal::AtomKind;
+
+    let mut fixture = Fixture::new(
+        ".face { font: 20px 'Shell Face', serif }
+         .other { font: 20px 'Other Face', serif }",
+    );
+    let first = fixture.element(BODY, "div", &[("class", "face")]);
+    fixture.text(first, "Latin");
+    let text = fixture.next;
+    let second = fixture.element(BODY, "div", &[("class", "plain")]);
+    fixture.text(second, "Plain");
+    let pack = fixture.pack_with_assets(&[("/packed.woff2", 5, WOFF2)]);
+    let (send, _updates) = resource_channel();
+    let base = "https://example.test/";
+    let mut engine = StaticDocument::from_pack(&pack, base.parse().unwrap(), send).unwrap();
+    for (id, family, range) in [
+        (1, "Shell Face", "U+0000-007F"),
+        (2, "Shell Face", "U+4E00-9FFF"),
+        (3, "Other Face", "U+0000-007F"),
+    ] {
+        define(
+            &mut engine,
+            id,
+            family,
+            json!({"source":{"css":"url(/packed.woff2)","baseUrl":base},
+                   "unicode-range":range}),
+            None,
+        );
+    }
+    engine.update_layout(&input()).unwrap();
+    assert_eq!(engine.take_font_load_starts(), [FaceId(1)]);
+
+    let mut edit = |records: &[Record], strings: &[&str]| {
+        let strings: Vec<Vec<u16>> = strings.iter().map(|text| units(text)).collect();
+        let strings: Vec<&[u16]> = strings.iter().map(Vec::as_slice).collect();
+        engine
+            .flush(DecodedBatch {
+                records,
+                strings: &strings,
+                staged_bytes: &[],
+            })
+            .unwrap();
+        engine.update_layout(&input()).unwrap();
+        engine.take_font_load_starts()
+    };
+    let record = |op, a, b, c| Record {
+        op,
+        flags: 0,
+        a,
+        b,
+        c,
+    };
+    assert_eq!(
+        edit(&[record(Opcode::SetText, text, 0, 0)], &["漢字"]),
+        [FaceId(2)]
+    );
+    assert_eq!(
+        edit(
+            &[
+                record(Opcode::DefineAtom, 1000, 0, AtomKind::Attribute as u32),
+                record(Opcode::SetAttr, second, 1000, 1),
+            ],
+            &["class", "other"],
+        ),
+        [FaceId(3)]
+    );
+}
+
+#[test]
 fn scripted_font_sets_the_editor_line_baselines() {
     use vellium_types::fragment::FragmentContent;
 
