@@ -146,6 +146,8 @@ export function updateDocumentPress(press: DocumentPress, hit: Element | null, x
   const { target, base } = press;
   const document = target.ownerDocument;
   if (!target.isConnected || [base.start, base.end].some(p => nodeRoot(p.node) !== document || p.offset > nodeLength(p.node))) return;
+  // A page that drops the selection during a drag, as a grid does to select cells, ends it.
+  if (documentSelection(document).rangeCount === 0) return;
   const unit = hitFrom(press.host, hit ?? press.host ?? document.documentElement ?? target, x, y, press.clickCount, base.start);
   if (unit) extendPress(press, unit, time);
 }
