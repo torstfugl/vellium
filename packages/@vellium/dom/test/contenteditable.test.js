@@ -197,22 +197,27 @@ test("a pointer selection keeps to its anchor's side of editing boundaries", () 
   assert.equal(selection.rangeCount, 0);
 });
 
-test("a drag adds no selection after the page removes it", () => {
+test("a drag stops at unselectable content and once the page removes the selection", () => {
   const window = {};
   const journal = new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES);
   const document = bootstrapDocument(journal, 1, 0, []);
   installDOM(window, document);
   const body = document.appendChild(document.createElement("body"));
   const text = body.appendChild(document.createElement("p")).appendChild(document.createTextNode("one two"));
+  const handle = body.appendChild(document.createElement("div"));
   let offset = 1;
   installDocumentBindings(window, document, {
-    query: kind => kind === 20 ? [0, 1].map(() => [nodeId(text), offset, false]) : "visible",
+    query: (kind, id, argument) => kind === 20 ? [0, 1].map(() => [nodeId(text), offset, false]) :
+      argument?.property !== "user-select" ? "visible" : id === nodeId(handle) ? "none" : "auto",
     postTask: queueMicrotask,
   });
   const selection = document.getSelection();
   const press = beginDocumentPress(document, body, 0, 0, 1, false, false, 1);
   offset = 4;
   updateDocumentPress(press, body, 0, 0, 1);
+  assert.equal(selection.focusOffset, 4);
+  offset = 6;
+  updateDocumentPress(press, handle.appendChild(document.createElement("i")), 0, 0, 1);
   assert.equal(selection.focusOffset, 4);
   selection.removeAllRanges();
   updateDocumentPress(press, body, 0, 0, 1);

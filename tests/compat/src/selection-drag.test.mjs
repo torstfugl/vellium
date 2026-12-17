@@ -19,6 +19,8 @@ const island = "<div id=e contenteditable>one <span id=i contenteditable=false>i
   " end</span> two</div><p id=q>after text</p>";
 const inline = "<p id=o>out <span id=e contenteditable>edit me</span> tail</p>";
 const blocks = "<div id=e contenteditable><div id=a>first line</div><div id=b>second line</div></div><p id=q>after text</p>";
+const unselectable = "<div id=e contenteditable>alpha two three" +
+  "<div contenteditable=false style=user-select:none><p id=q>handle text</p></div></div>";
 // A point is a character of an element's first text, or an offset in pixels from an element's first line.
 const drags = [
   [hosts, [-20, "e", 0], ["e", 8]], [hosts, ["o", 3], ["e", 8]], [hosts, ["o", 3], ["q", 5]],
@@ -31,6 +33,7 @@ const drags = [
   [island, ["n", 2], ["i", 2]], [island, ["n", 2], ["e", 2]], [island, ["e", 2], ["n", 2]],
   [inline, ["o", 1], ["e", 4]], [inline, ["e", 4], ["o", 1]],
   [blocks, ["a", 3], ["q", 4]], [blocks, ["q", 4], ["a", 3]], [blocks, [-20, "a", 0], ["b", 4]],
+  [unselectable, ["e", 2], ["q", 3]],
   // Past the top or bottom of a host, where Windows keeps the pointer's horizontal position.
   [blocks, ["b", 4], [60, "a", -40]], [blocks, ["b", 4], ["q", 3]], [blocks, ["b", 4], [400, "a", 0]],
 ];

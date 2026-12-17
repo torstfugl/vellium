@@ -4,6 +4,7 @@ import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
 import { comparePoints, nodeIndex, nodeLength, nodeRoot } from "../range.js";
 import { applyDocumentSelection, documentSelection, documentSelectionAnchor } from "../selection.js";
+import { computed } from "./copy.js";
 import { editingHostFor, isEditable } from "./host.js";
 import { revealMove } from "./movement.js";
 import type { Point } from "./movement.js";
@@ -142,12 +143,21 @@ export function beginDocumentPress(document: Document, target: Element, x: numbe
   return press;
 }
 
+/** Whether a drag over an element leaves the selection alone. Editable content is always selectable. */
+function unselectable(hit: Element): boolean {
+  for (let element: Element | null = hit; element !== null && !isEditable(element); element = element.parentElement) {
+    const value = computed(element, "user-select");
+    if (value !== "auto") return value === "none";
+  }
+  return false;
+}
+
 export function updateDocumentPress(press: DocumentPress, hit: Element | null, x: number, y: number, time: number): void {
   const { target, base } = press;
   const document = target.ownerDocument;
   if (!target.isConnected || [base.start, base.end].some(p => nodeRoot(p.node) !== document || p.offset > nodeLength(p.node))) return;
   // A page that drops the selection during a drag, as a grid does to select cells, ends it.
-  if (documentSelection(document).rangeCount === 0) return;
+  if (documentSelection(document).rangeCount === 0 || hit !== null && unselectable(hit)) return;
   const unit = hitFrom(press.host, hit ?? press.host ?? document.documentElement ?? target, x, y, press.clickCount, base.start);
   if (unit) extendPress(press, unit, time);
 }
