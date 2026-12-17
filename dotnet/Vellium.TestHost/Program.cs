@@ -11,6 +11,8 @@ namespace Vellium.TestHost;
 /// </summary>
 internal static class Program
 {
+    private static readonly string PageRoot = Path.Combine(AppContext.BaseDirectory, "page");
+
     [STAThread]
     private static int Main(string[] args)
     {
@@ -26,11 +28,12 @@ internal static class Program
                 Activate = false,
                 AppName = "VelliumTestHost",
                 DataDirectory = args[1],
+                AssetRoot = args[0] == "asset-root" ? PageRoot : null,
             });
             Record(window);
             Action<VelliumWindow> scenario = args[0] switch
             {
-                "lifecycle" => Scenarios.Lifecycle,
+                "lifecycle" or "asset-root" => Scenarios.Lifecycle,
                 "handler-throws" => Scenarios.HandlerThrows,
                 _ => throw new ArgumentException($"Unknown scenario {args[0]}."),
             };
@@ -64,6 +67,7 @@ internal static class Program
         var app = builder.Build();
         app.Use(async (context, next) =>
         {
+            Console.WriteLine($"request {context.Request.Path}");
             if (context.Request.Path == "/")
             {
                 context.Response.Headers.ContentSecurityPolicy = "default-src 'self'";
@@ -71,7 +75,7 @@ internal static class Program
             }
             await next();
         });
-        var page = new PhysicalFileProvider(Path.Combine(AppContext.BaseDirectory, "page"));
+        var page = new PhysicalFileProvider(PageRoot);
         app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = page });
         app.UseStaticFiles(new StaticFileOptions { FileProvider = page });
         // Only the cookie opens this image, as an <img> cannot send a header.

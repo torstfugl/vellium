@@ -32,6 +32,8 @@ pub struct Options {
     pub title: Text,
     pub icon: Text,
     pub data_directory: Text,
+    /// A folder with the static files the URL's server has at its root.
+    pub asset_root: Text,
     /// Development only: serve Vellium's test-control protocol at this path.
     pub test_control: Text,
     /// Logical pixels, like every size here.
@@ -140,7 +142,7 @@ mod tests {
     fn structs_keep_their_layout() {
         assert_eq!(size_of::<Text>(), 16);
         assert_eq!(size_of::<Area>(), 16);
-        assert_eq!(size_of::<Options>(), 128);
+        assert_eq!(size_of::<Options>(), 144);
         assert_eq!(size_of::<WindowInfo>(), 48);
         assert_eq!(size_of::<FileDialog>(), 72);
         assert_eq!(size_of::<MessageBox>(), 40);

@@ -3,9 +3,11 @@
 //! with the stylesheets and fonts its first paint needs. The page loads
 //! everything else from the server itself.
 
+use std::path::PathBuf;
+
 use serde_json::json;
 use url::Url;
-use vellium_assets::Pack;
+use vellium_assets::{Folder, Pack};
 use vellium_net::Allowlist;
 use vellium_packer::{MimeSpec, PackBuilder, PackerError, compile_html_to_document_bin};
 use vellium_types::pack::{DOCUMENT_PATH, MANIFEST_PATH, is_valid_pack_path};
@@ -21,19 +23,33 @@ pub struct UrlDocument {
     pub width: u32,
     pub height: u32,
     pub resizable: bool,
+    /// Static files to read from disk instead of requesting them. They keep
+    /// their URLs on the server, which still serves what is not here.
+    pub asset_root: Option<PathBuf>,
 }
 
 impl UrlDocument {
     pub(crate) fn load(&self) -> Result<Pack, HostError> {
+        let _span = vellium_gpu::StartupSpan::new("load-page");
         let (url, html) = self.fetch_page()?;
-        build(self, &url, &html, |path| {
+        let folder = self.asset_root.clone().map(Folder::new);
+        let local = |path: &str| {
+            folder
+                .as_ref()
+                .is_some_and(|folder| folder.mime(path).is_some())
+        };
+        let pack = build(self, &url, &html, local, |path| {
             let (head, body) = get(&url, url.join(path).ok()?)?;
             (200..300).contains(&head.status).then(|| {
                 let mime = header(&head, "content-type").unwrap_or_default();
                 (mime.to_owned(), body)
             })
         })
-        .map_err(|error| failure("DocumentError", error))
+        .map_err(|error| failure("DocumentError", error))?;
+        Ok(match folder {
+            Some(folder) => pack.with_folder(folder),
+            None => pack,
+        })
     }
 
     fn fetch_page(&self) -> Result<(Url, String), HostError> {
@@ -69,13 +85,14 @@ fn build(
     document: &UrlDocument,
     url: &Url,
     html: &str,
+    local: impl Fn(&str) -> bool,
     mut fetch: impl FnMut(&str) -> Option<(String, Vec<u8>)>,
 ) -> Result<Pack, Box<dyn std::error::Error>> {
     let compiled = compile_html_to_document_bin(html, url.path())?;
     let mut pack = PackBuilder::new();
     let mut seen = std::collections::HashSet::new();
     for path in compiled.blocking {
-        if !is_valid_pack_path(&path) || !seen.insert(path.clone()) {
+        if !is_valid_pack_path(&path) || local(&path) || !seen.insert(path.clone()) {
             continue;
         }
         match fetch(&path) {
@@ -119,14 +136,21 @@ mod tests {
             width: 640,
             height: 480,
             resizable: true,
+            asset_root: None,
         };
         let html = r#"<!doctype html><link rel="stylesheet" href="/a.css">
-            <link rel="stylesheet" href="/missing.css"><script type="module" src="/a.js"></script>"#;
+            <link rel="stylesheet" href="/missing.css"><link rel="stylesheet" href="/disk.css"><script type="module" src="/a.js"></script>"#;
         let mut requested = Vec::new();
-        let pack = build(&document, &document.url, html, |path| {
-            requested.push(path.to_owned());
-            (path == "/a.css").then(|| ("text/css; charset=utf-8".into(), b"a{}".to_vec()))
-        })
+        let pack = build(
+            &document,
+            &document.url,
+            html,
+            |path| path == "/disk.css",
+            |path| {
+                requested.push(path.to_owned());
+                (path == "/a.css").then(|| ("text/css; charset=utf-8".into(), b"a{}".to_vec()))
+            },
+        )
         .unwrap();
         assert_eq!(requested, ["/a.css", "/missing.css"]);
         assert_eq!(pack.entry("/a.css").unwrap().bytes.as_ref(), b"a{}");
@@ -135,7 +159,7 @@ mod tests {
             pack.entry("/a.js").is_none(),
             "scripts come from the server"
         );
-        assert_eq!(pack.document().unwrap().scripts().len(), 3);
+        assert_eq!(pack.document().unwrap().scripts().len(), 4);
         let (url, origin) = document_location(&pack).unwrap();
         assert_eq!(
             (url.as_str(), origin),

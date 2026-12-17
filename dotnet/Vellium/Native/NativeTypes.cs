@@ -52,6 +52,7 @@ internal struct NativeOptions
     public NativeText Title;
     public NativeText Icon;
     public NativeText DataDirectory;
+    public NativeText AssetRoot;
     public NativeText TestControl;
     public uint Width;
     public uint Height;

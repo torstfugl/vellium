@@ -368,10 +368,12 @@ fn fetch_start(
         Some((blob.mime, blob.bytes.to_vec()))
     } else {
         let net = network(scope);
-        if net.served || request.url.origin() != net.document.origin() {
-            net.transport.fetch(id, request);
+        let (served, own) = (net.served, request.url.origin() == net.document.origin());
+        if !own || (served && !served_locally(scope, &request)) {
+            network(scope).transport.fetch(id, request);
             return;
         }
+        let net = network(scope);
         if !matches!(request.method.as_str(), "GET" | "HEAD") {
             local_response(
                 net,
@@ -439,6 +441,15 @@ fn fetch_start(
         },
         body,
     );
+}
+
+/// Whether the pack or the app's asset folder has what a page asks of its own
+/// server. Vellium's private entries are not part of the page.
+fn served_locally(scope: &mut PinScope<'_, '_>, request: &Request) -> bool {
+    matches!(request.method.as_str(), "GET" | "HEAD")
+        && request.url.query().is_none()
+        && loader::pack_path(&request.url)
+            .is_ok_and(|path| !path.starts_with("/__vellium/") && loader::pack_has(scope, &path))
 }
 
 fn data_response(request: &Request) -> Option<(Response, Vec<u8>)> {

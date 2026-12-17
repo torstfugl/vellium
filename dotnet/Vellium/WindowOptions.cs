@@ -42,6 +42,13 @@ public sealed record WindowOptions
     public string? DataDirectory { get; init; }
 
     /// <summary>
+    /// The folder your server takes static files from. Vellium then reads scripts, styles, fonts and images there
+    /// instead of requesting them, under the same URLs. The server still gets the page itself, every other HTML file
+    /// and everything the folder lacks, so middleware does not see the files Vellium reads.
+    /// </summary>
+    public string? AssetRoot { get; init; }
+
+    /// <summary>
     /// Lets Chrome DevTools attach on this loopback port. 0 picks a free one, printed to stderr. Null turns it off.
     /// </summary>
     public int? DevToolsPort { get; init; }

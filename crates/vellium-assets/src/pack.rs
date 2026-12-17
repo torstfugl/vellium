@@ -16,7 +16,7 @@ use vellium_types::pack::{
     PackHeader, fnv1a_64, is_valid_pack_path, mime_from_id,
 };
 
-use crate::{InitialDocument, PackError, range};
+use crate::{InitialDocument, PackError, folder::Folder, range};
 
 /// The pack's private, immutable copy. Linux maps a sealed memfd so the pages
 /// are shared and cannot change under us; other platforms have no sealed
@@ -73,6 +73,7 @@ pub struct Pack {
     data: usize,
     lazy: Option<LazyFile>,
     document: OnceLock<Bytes>,
+    folder: Option<Folder>,
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +171,13 @@ impl Pack {
         Self::validate(bytes, len, None)
     }
 
+    /// Take static files from `folder` when the archive has no such entry. The
+    /// files are trusted as they are and not part of [`Pack::paths`].
+    pub fn with_folder(mut self, folder: Folder) -> Self {
+        self.folder = Some(folder);
+        self
+    }
+
     fn validate(bytes: Bytes, len: usize, lazy: Option<LazyFile>) -> Result<Self, PackError> {
         let header = PackHeader::decode(
             bytes
@@ -203,6 +211,7 @@ impl Pack {
             data,
             lazy,
             document: OnceLock::new(),
+            folder: None,
         };
         let mut previous = None;
         let mut previous_end = 0;
@@ -271,12 +280,19 @@ impl Pack {
     }
 
     pub fn entry_mime(&self, path: &str) -> Option<&str> {
-        self.mime(self.find(path)?.1)
+        match self.find(path) {
+            Some((_, entry)) => self.mime(entry),
+            None => self.folder.as_ref()?.mime(path),
+        }
     }
 
     pub fn read_entry(&self, path: &str) -> Result<Option<Asset<'_>>, PackError> {
         let Some((i, entry)) = self.find(path) else {
-            return Ok(None);
+            let file = match &self.folder {
+                Some(folder) => folder.read(path)?,
+                None => None,
+            };
+            return Ok(file.map(|(mime, bytes)| Asset { mime, bytes }));
         };
         let off = entry.data_off as usize;
         let len = entry.data_len as usize;

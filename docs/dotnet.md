@@ -25,6 +25,11 @@ opens the window. The page then loads modules, images, workers and data from
 the same server, with relative URLs, streaming responses and cookies. Cookies
 belong to that server only and last until the process ends.
 
+Set `WindowOptions.AssetRoot` to the folder the server takes its static files
+from to skip those requests. Vellium reads scripts, styles, fonts and images
+there under the same URLs, and asks the server for the page, other HTML files
+and anything the folder lacks.
+
 Two things differ from a WebView. `document.cookie` is empty, and the page's
 `Content-Security-Policy` is not enforced. Vellium only connects to the page's
 own origin.

@@ -374,6 +374,10 @@ pub(crate) fn pack_entry(scope: &mut PinScope<'_, '_>, path: &str) -> EntryResul
     registry(scope).sources.entry(path)
 }
 
+pub(crate) fn pack_has(scope: &PinScope<'_, '_>, path: &str) -> bool {
+    registry(scope).sources.pack.mime(path).is_some()
+}
+
 /// The script error observers of the document or worker this realm belongs to.
 ///
 /// A frame's context has no loader of its own; the isolate's observers, set

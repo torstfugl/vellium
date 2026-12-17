@@ -12,7 +12,7 @@ public class AbiTests
     {
         Assert.Equal(16, Unsafe.SizeOf<NativeText>());
         Assert.Equal(16, Unsafe.SizeOf<NativeArea>());
-        Assert.Equal(128, Unsafe.SizeOf<NativeOptions>());
+        Assert.Equal(144, Unsafe.SizeOf<NativeOptions>());
         Assert.Equal(48, Unsafe.SizeOf<NativeWindowInfo>());
         Assert.Equal(72, Unsafe.SizeOf<NativeFileDialog>());
         Assert.Equal(40, Unsafe.SizeOf<NativeMessageBox>());

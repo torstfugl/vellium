@@ -17,6 +17,7 @@ internal static class Program
             Size = new(900, 600),
             MinSize = new(480, 320),
             Chromeless = true,
+            AssetRoot = server.Environment.WebRootPath,
             DataDirectory = Environment.GetEnvironmentVariable("HELLO_DATA_DIR"),
             Activate = Environment.GetEnvironmentVariable("HELLO_INACTIVE") is null,
             TestControlPath = Environment.GetEnvironmentVariable("HELLO_TEST_CONTROL"),

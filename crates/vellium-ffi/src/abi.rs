@@ -256,6 +256,7 @@ pub unsafe extern "C" fn vellium_window_run(
                 title: raw.title.copy()?,
                 icon: raw.icon.copy()?,
                 data_directory: raw.data_directory.copy()?,
+                asset_root: raw.asset_root.copy()?,
                 test_control: raw.test_control.copy()?,
             }
         };

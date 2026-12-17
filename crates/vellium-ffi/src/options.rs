@@ -22,6 +22,7 @@ pub(crate) struct OptionText {
     pub title: Option<String>,
     pub icon: Option<String>,
     pub data_directory: Option<String>,
+    pub asset_root: Option<String>,
     pub test_control: Option<String>,
 }
 
@@ -51,6 +52,7 @@ pub(crate) fn window(raw: &types::Options, text: OptionText) -> Result<EmbedOpti
             width: raw.width,
             height: raw.height,
             resizable: raw.resizable != 0,
+            asset_root: text.asset_root.map(PathBuf::from),
         },
         min_size: min_size(raw.min_width.into(), raw.min_height.into()),
         center: raw.center != 0,

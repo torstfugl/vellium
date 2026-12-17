@@ -7,20 +7,36 @@ namespace Vellium.Tests;
 /// <summary>Runs on a desktop only. Set VELLIUM_WINDOW_TESTS=1, as for the Rust window tests.</summary>
 public class WindowTests
 {
+    private static readonly string? SkipReason =
+        Environment.GetEnvironmentVariable("VELLIUM_WINDOW_TESTS") == "1"
+            ? null
+            : "Opens windows. Set VELLIUM_WINDOW_TESTS=1.";
+
     private sealed class WindowFactAttribute : FactAttribute
     {
-        public WindowFactAttribute()
-        {
-            if (Environment.GetEnvironmentVariable("VELLIUM_WINDOW_TESTS") != "1")
-                Skip = "Opens windows. Set VELLIUM_WINDOW_TESTS=1.";
-        }
+        public WindowFactAttribute() => Skip = SkipReason;
     }
 
-    [WindowFact]
-    public async Task AWindowLivesThroughMessagesStatesAndARefusedClose()
+    private sealed class WindowTheoryAttribute : TheoryAttribute
     {
-        var (exitCode, lines) = await RunHostAsync("lifecycle");
+        public WindowTheoryAttribute() => Skip = SkipReason;
+    }
+
+    private static readonly string[] StaticFiles =
+        ["/style.css", "/main.js", "/dependency.js", "/lazy.css", "/worker.js"];
+
+    /// <summary>The page cannot tell where its files come from. Only the server's log can.</summary>
+    [WindowTheory]
+    [InlineData("lifecycle", true)]
+    [InlineData("asset-root", false)]
+    public async Task AWindowLivesThroughMessagesStatesAndARefusedClose(string scenario, bool requestsFiles)
+    {
+        var (exitCode, output) = await RunHostAsync(scenario);
         Assert.Equal(0, exitCode);
+        var requests = output.Where(line => line.StartsWith("request ")).Select(line => line["request ".Length..]).ToHashSet();
+        Assert.Superset(new HashSet<string> { "/", "/private.png", "/events" }, requests);
+        Assert.Equal(requestsFiles ? StaticFiles : [], StaticFiles.Where(requests.Contains));
+        var lines = output.Where(line => !line.StartsWith("request ")).ToArray();
 
         Assert.Equal("created handle=True", lines[0]);
         var report = JsonDocument.Parse(lines.Single(line => line.StartsWith("message {"))["message ".Length..]);
@@ -54,7 +70,7 @@ public class WindowTests
     {
         var (exitCode, lines) = await RunHostAsync("handler-throws");
         Assert.Equal(0, exitCode);
-        Assert.Equal(["closed", "run threw a handler failed"], lines.TakeLast(2));
+        Assert.Equal(["closed", "run threw a handler failed"], lines.Where(line => !line.StartsWith("request ")).TakeLast(2));
     }
 
     private static async Task<(int ExitCode, string[] Lines)> RunHostAsync(string scenario)

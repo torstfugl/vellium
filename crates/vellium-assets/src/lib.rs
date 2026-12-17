@@ -3,10 +3,12 @@
 
 mod avif;
 mod document;
+mod folder;
 mod pack;
 mod served;
 
 pub use bytes::Bytes as AssetBytes;
+pub use folder::Folder;
 pub use document::{InitialDocument, Script};
 pub use pack::{Asset, Pack};
 pub use served::served_url;

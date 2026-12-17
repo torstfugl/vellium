@@ -145,6 +145,7 @@ public sealed unsafe partial class VelliumWindow : IDisposable
             Title = text.Add(_options.Title),
             Icon = text.Add(_options.IconPath),
             DataDirectory = text.Add(_options.DataDirectory),
+            AssetRoot = text.Add(_options.AssetRoot),
             TestControl = text.Add(_options.TestControlPath),
             Width = (uint)_options.Size.Width,
             Height = (uint)_options.Size.Height,
