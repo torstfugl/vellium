@@ -2108,6 +2108,14 @@ export class HTMLElement extends Element {
 
   set tabIndex(value: number) { this.setAttribute("tabindex", String(value | 0)); }
 
+  get draggable(): boolean {
+    const value = lowerAscii(this.getAttribute("draggable") ?? "");
+    if (value === "true" || value === "false") return value === "true";
+    return this.localName === "img" || this.localName === "a" && this.hasAttribute("href");
+  }
+
+  set draggable(value: boolean) { this.setAttribute("draggable", String(Boolean(value))); }
+
   focus(options?: { preventScroll?: boolean }): void {
     let target: HTMLElement | null = this;
     if (delegatesFocus(this)) {
@@ -2157,7 +2165,7 @@ export class HTMLElement extends Element {
   }
 }
 reflect(HTMLElement.prototype, { title: "title", lang: "lang", dir: "dir", accessKey: "accesskey" });
-reflect(HTMLElement.prototype, { hidden: "hidden", draggable: "draggable" }, true);
+reflect(HTMLElement.prototype, { hidden: "hidden" }, true);
 // GlobalEventHandlers: HTML and SVG elements, documents and windows share them.
 const globalEventHandlers = ["click", "dblclick", "input", "change", "toggle", "beforetoggle", "focus", "blur", "error", "load", "reset", "submit", "beforeinput",
   "focusin", "focusout", "select", "selectstart", "selectionchange", "search", "cancel", "copy", "cut", "paste", "compositionstart", "compositionupdate", "compositionend", "keydown", "keyup", "keypress", "wheel", "touchmove", "mousedown", "mouseup", "mousemove",

@@ -147,3 +147,21 @@ test("custom elements must extend HTMLElement itself", () => {
   global.customElements.define("x-paragraph", Paragraph);
   assert.throws(() => new Paragraph(), TypeError);
 });
+
+test("draggable reads and writes its keywords", () => {
+  const document = installDOM({});
+  const element = document.createElement("div");
+  assert.equal(element.draggable, false);
+  element.draggable = true;
+  assert.equal(element.getAttribute("draggable"), "true");
+  element.draggable = false;
+  assert.equal(element.getAttribute("draggable"), "false");
+  element.setAttribute("draggable", "TRUE");
+  assert.equal(element.draggable, true);
+  element.setAttribute("draggable", "x");
+  assert.equal(element.draggable, false);
+  const link = document.createElement("a");
+  assert.equal(link.draggable, false);
+  link.href = "/x";
+  assert.deepEqual([link.draggable, document.createElement("img").draggable], [true, true]);
+});
