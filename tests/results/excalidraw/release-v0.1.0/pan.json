@@ -1,6 +1,6 @@
 {
   "status": "measured",
-  "driver": "crates/oxreact-host/tests/fixtures/excalidraw-pan-driver.mjs",
+  "driver": "crates/vellium-host/tests/fixtures/excalidraw-pan-driver.mjs",
   "runner": "scripts/check-excalidraw-pan.sh",
   "reportOnly": false,
   "adapter": "AMD Radeon RX 9060 XT (RADV GFX1200)",

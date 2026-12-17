@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Shared interaction script for apps/counter (runs identically on ChromiumDriver and OxreactDriver).
+// Shared interaction script for apps/counter (runs identically on ChromiumDriver and VelliumDriver).
 
 import assert from "node:assert/strict";
 import path from "node:path";

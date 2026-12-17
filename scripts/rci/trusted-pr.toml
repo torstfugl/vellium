@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# Raspberry CI — Trusted PR 4-target pipeline for Oxreact.
+# Raspberry CI — Trusted PR 4-target pipeline for Vellium.
 # Complements GitHub Actions by running parallel native builds and GPU tests
 # across the self-hosted fleet (Linux x86_64, Linux aarch64 and macOS on the
 # Mac mini, and Windows x86_64 runners).
@@ -9,14 +9,14 @@
 #   node scripts/rci/run.mjs --pipeline trusted-pr --ref main --watch
 
 [pipeline]
-name = "oxreact-trusted-pr"
+name = "vellium-trusted-pr"
 schema_version = 1
 description = "Trusted PR 4-target verification on self-hosted Raspberry CI fleet"
 
 [env]
-OXREACT_GIT_URL = "https://github.com/project-oxreact/oxreact.git"
-OXREACT_GIT_REF = "main"
-OXREACT_GIT_SHA = ""
+VELLIUM_GIT_URL = "https://github.com/project-oxreact/oxreact.git"
+VELLIUM_GIT_REF = "main"
+VELLIUM_GIT_SHA = ""
 CI = "true"
 CARGO_TERM_COLOR = "always"
 CARGO_PROFILE_DEV_DEBUG = "0"
@@ -32,22 +32,22 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-REPO_DIR="$HOME/.rci-runner/repos/oxreact"
+REPO_DIR="$HOME/.rci-runner/repos/vellium"
 mkdir -p "$(dirname "$REPO_DIR")"
 if [ ! -d "$REPO_DIR/.git" ]; then
-  git clone --no-checkout "$OXREACT_GIT_URL" "$REPO_DIR"
+  git clone --no-checkout "$VELLIUM_GIT_URL" "$REPO_DIR"
 fi
 cd "$REPO_DIR"
-git remote set-url origin "$OXREACT_GIT_URL"
-REF="${OXREACT_GIT_SHA:-$OXREACT_GIT_REF}"
-git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$OXREACT_GIT_REF"
+git remote set-url origin "$VELLIUM_GIT_URL"
+REF="${VELLIUM_GIT_SHA:-$VELLIUM_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$VELLIUM_GIT_REF"
 git checkout --force FETCH_HEAD
 git clean -fdx -e target -e node_modules -e vendor/excalidraw
 git submodule sync --recursive
 git submodule update --init --recursive --depth 1
 git -C vendor/excalidraw reset --hard
 git -C vendor/excalidraw clean -fdx
-echo "Checked out $(git rev-parse HEAD) (ref=${OXREACT_GIT_REF})"
+echo "Checked out $(git rev-parse HEAD) (ref=${VELLIUM_GIT_REF})"
 '''
 
 [step.linux-x64-js-build]
@@ -56,7 +56,7 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/oxreact"
+cd "$HOME/.rci-runner/repos/vellium"
 test -z "$(git -C vendor/excalidraw status --porcelain)"
 timeout 180 npm ci
 timeout 180 npm run build --workspaces --if-present
@@ -73,7 +73,7 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 1800000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/oxreact"
+cd "$HOME/.rci-runner/repos/vellium"
 timeout 60 cargo fmt --all -- --check
 timeout 1200 cargo clippy --workspace --all-targets -- -D warnings
 timeout 1200 cargo test --workspace --no-run
@@ -90,8 +90,8 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 1200000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/oxreact"
-export OXREACT_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+cd "$HOME/.rci-runner/repos/vellium"
+export VELLIUM_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
 timeout 600 node tests/react-dom/prepare.mjs --react all
 timeout 780 npm test
 timeout 300 node tests/react-dom/run.mjs --react 18.3.1,19.3.1
@@ -105,32 +105,32 @@ target = { os = "linux", arch = "x86_64" }
 timeout_ms = 1800000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/oxreact"
+cd "$HOME/.rci-runner/repos/vellium"
 icd="$(find /usr/share/vulkan/icd.d /etc/vulkan/icd.d -maxdepth 1 -name '*lvp*.json' 2>/dev/null | head -n 1 || true)"
 if [ -z "$icd" ] || [ ! -r "$icd" ]; then
   echo "ERROR: lavapipe Vulkan ICD JSON not found" >&2
   exit 1
 fi
 export VK_ICD_FILENAMES="$icd"
-export OXREACT_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
-export OXREACT_GPU_TESTS=1
-export OXREACT_GPU_ADAPTER=software
+export VELLIUM_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+export VELLIUM_GPU_TESTS=1
+export VELLIUM_GPU_ADAPTER=software
 
 timeout 60 vulkaninfo --summary
 timeout 300 cargo test --workspace --no-fail-fast
-timeout 180 npm test --workspace=@oxreact/smoke
+timeout 180 npm test --workspace=@vellium/smoke
 timeout 600 node tests/reftests/src/cli.mjs \
   --suite r1 \
   --mode compare \
   --gpu-adapter software \
-  --oxreact-bin target/debug/oxreact \
-  --runtime target/debug/oxreact-runtime \
+  --vellium-bin target/debug/vellium \
+  --runtime target/debug/vellium-runtime \
   --min-pass-rate 0.90
 timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
   --apps counter,todomvc,shadcn \
   --gpu-adapter software \
-  --oxreact-bin target/debug/oxreact \
-  --runtime target/debug/oxreact-runtime
+  --vellium-bin target/debug/vellium \
+  --runtime target/debug/vellium-runtime
 '''
 [step.linux-x64-gpu-lavapipe.dependencies]
 requires = ["linux-x64-rust-check"]
@@ -145,18 +145,18 @@ target = { os = "linux", arch = "aarch64" }
 timeout_ms = 600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-REPO_DIR="/mnt/rci-cache/repos/oxreact"
+REPO_DIR="/mnt/rci-cache/repos/vellium"
 mkdir -p "$(dirname "$REPO_DIR")"
 if [ ! -d "$REPO_DIR/.git" ]; then
-  git clone --no-checkout "$OXREACT_GIT_URL" "$REPO_DIR"
+  git clone --no-checkout "$VELLIUM_GIT_URL" "$REPO_DIR"
 fi
 cd "$REPO_DIR"
-git remote set-url origin "$OXREACT_GIT_URL"
-REF="${OXREACT_GIT_SHA:-$OXREACT_GIT_REF}"
-git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$OXREACT_GIT_REF"
+git remote set-url origin "$VELLIUM_GIT_URL"
+REF="${VELLIUM_GIT_SHA:-$VELLIUM_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$VELLIUM_GIT_REF"
 git checkout --force FETCH_HEAD
 git clean -fdx -e target -e node_modules -e vendor/excalidraw
-echo "Checked out $(git rev-parse HEAD) (ref=${OXREACT_GIT_REF})"
+echo "Checked out $(git rev-parse HEAD) (ref=${VELLIUM_GIT_REF})"
 '''
 
 [step.linux-arm64-build-test]
@@ -165,7 +165,7 @@ target = { os = "linux", arch = "aarch64" }
 timeout_ms = 3600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "/mnt/rci-cache/repos/oxreact"
+cd "/mnt/rci-cache/repos/vellium"
 export CARGO_BUILD_JOBS=2
 timeout 300 npm ci
 timeout 300 npm run build --workspaces --if-present
@@ -185,18 +185,18 @@ target = { os = "darwin", arch = "aarch64" }
 timeout_ms = 600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-REPO_DIR="$HOME/.rci-runner/repos/oxreact"
+REPO_DIR="$HOME/.rci-runner/repos/vellium"
 mkdir -p "$(dirname "$REPO_DIR")"
 if [ ! -d "$REPO_DIR/.git" ]; then
-  git clone --no-checkout "$OXREACT_GIT_URL" "$REPO_DIR"
+  git clone --no-checkout "$VELLIUM_GIT_URL" "$REPO_DIR"
 fi
 cd "$REPO_DIR"
-git remote set-url origin "$OXREACT_GIT_URL"
-REF="${OXREACT_GIT_SHA:-$OXREACT_GIT_REF}"
-git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$OXREACT_GIT_REF"
+git remote set-url origin "$VELLIUM_GIT_URL"
+REF="${VELLIUM_GIT_SHA:-$VELLIUM_GIT_REF}"
+git fetch --no-tags --depth 1 origin "$REF" || git fetch --no-tags origin "$VELLIUM_GIT_REF"
 git checkout --force FETCH_HEAD
 git clean -fdx -e target -e node_modules -e vendor/excalidraw
-echo "Checked out $(git rev-parse HEAD) (ref=${OXREACT_GIT_REF})"
+echo "Checked out $(git rev-parse HEAD) (ref=${VELLIUM_GIT_REF})"
 '''
 
 [step.macos-arm64-build-test]
@@ -205,13 +205,13 @@ target = { os = "darwin", arch = "aarch64" }
 timeout_ms = 3600000
 shell = ["bash", "-euo", "pipefail", "-c"]
 script = '''
-cd "$HOME/.rci-runner/repos/oxreact"
+cd "$HOME/.rci-runner/repos/vellium"
 node scripts/with-timeout.mjs 300 npm ci
 node scripts/with-timeout.mjs 300 npm run build --workspaces --if-present
 node scripts/with-timeout.mjs 1800 cargo build --workspace
 node scripts/with-timeout.mjs 600 cargo test --workspace --no-fail-fast
 node scripts/with-timeout.mjs 300 node node_modules/playwright-core/cli.js install chromium
-export OXREACT_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
+export VELLIUM_CHROMIUM_PATH="$(node scripts/chromium-path.mjs)"
 node scripts/chromium-path.mjs --version
 node scripts/with-timeout.mjs 780 npm test
 '''
@@ -229,18 +229,18 @@ timeout_ms = 600000
 shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
 script = '''
 $ErrorActionPreference = "Stop"
-$repoDir = "C:\rci\repos\oxreact"
+$repoDir = "C:\rci\repos\vellium"
 New-Item -ItemType Directory -Force -Path (Split-Path $repoDir) | Out-Null
 if (-not (Test-Path "$repoDir\.git")) {
-  git clone --no-checkout $env:OXREACT_GIT_URL $repoDir
+  git clone --no-checkout $env:VELLIUM_GIT_URL $repoDir
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 Set-Location $repoDir
-git remote set-url origin $env:OXREACT_GIT_URL
-$ref = if ($env:OXREACT_GIT_SHA) { $env:OXREACT_GIT_SHA } else { $env:OXREACT_GIT_REF }
+git remote set-url origin $env:VELLIUM_GIT_URL
+$ref = if ($env:VELLIUM_GIT_SHA) { $env:VELLIUM_GIT_SHA } else { $env:VELLIUM_GIT_REF }
 git fetch --no-tags --depth 1 origin $ref
 if ($LASTEXITCODE -ne 0) {
-  git fetch --no-tags origin $env:OXREACT_GIT_REF
+  git fetch --no-tags origin $env:VELLIUM_GIT_REF
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 git checkout --force FETCH_HEAD
@@ -248,7 +248,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 git clean -fdx -e target -e node_modules -e vendor/excalidraw
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $sha = git rev-parse HEAD
-Write-Output "Checked out $sha (ref=$env:OXREACT_GIT_REF)"
+Write-Output "Checked out $sha (ref=$env:VELLIUM_GIT_REF)"
 '''
 
 [step.windows-x64-build-test]
@@ -258,7 +258,7 @@ timeout_ms = 3600000
 shell = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
 script = '''
 $ErrorActionPreference = "Stop"
-Set-Location "C:\rci\repos\oxreact"
+Set-Location "C:\rci\repos\vellium"
 $env:CARGO_BUILD_JOBS = "4"
 node scripts/with-timeout.mjs 300 npm.cmd ci
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

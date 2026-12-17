@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_SERVER = process.env.RCI_SERVER || "";
-const DEFAULT_REPO = process.env.OXREACT_GITHUB_REPO || "project-oxreact/oxreact";
+const DEFAULT_REPO = process.env.VELLIUM_GITHUB_REPO || "project-oxreact/oxreact";
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 function usage() {
@@ -84,7 +84,7 @@ function resolvePipelinePath(nameOrPath) {
 async function resolvePrRef(repo, prNumber) {
   const headers = {
     Accept: "application/vnd.github+json",
-    "User-Agent": "oxreact-rci-runner",
+    "User-Agent": "vellium-rci-runner",
   };
   if (process.env.GITHUB_TOKEN) {
     headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
@@ -171,9 +171,9 @@ export async function dispatchPipeline(opts) {
   }
 
   const vars = {
-    OXREACT_GIT_URL: `https://github.com/${opts.repo}.git`,
-    OXREACT_GIT_REF: gitRef,
-    OXREACT_GIT_SHA: gitSha,
+    VELLIUM_GIT_URL: `https://github.com/${opts.repo}.git`,
+    VELLIUM_GIT_REF: gitRef,
+    VELLIUM_GIT_SHA: gitSha,
   };
 
   const resp = await fetch(`${opts.server}/v1/runs`, {

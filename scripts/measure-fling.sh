@@ -15,12 +15,12 @@ if [[ -z ${WAYLAND_DISPLAY:-} && -z ${DISPLAY:-} ]]; then
 fi
 
 timeout 180s npm install --no-audit --no-fund --silent
-timeout 180s npm run build --workspace=@oxreact/dom
-timeout 720s cargo build --locked --target-dir target -p oxreact-cli --bin oxreact
-timeout 1200s cargo build --locked --target-dir target --release -p oxreact-host --bin oxreact-runtime
-timeout 150s target/debug/oxreact build --no-installer apps/virtual-list --developer-hooks \
-    --runtime target/release/oxreact-runtime --out target/virtual-list
+timeout 180s npm run build --workspace=@vellium/dom
+timeout 720s cargo build --locked --target-dir target -p vellium-cli --bin vellium
+timeout 1200s cargo build --locked --target-dir target --release -p vellium-host --bin vellium-runtime
+timeout 150s target/debug/vellium build --no-installer apps/virtual-list --developer-hooks \
+    --runtime target/release/vellium-runtime --out target/virtual-list
 
 timeline=target/measure-fling-timeline.json
 rm -f -- "$timeline"
-timeout -k 5s 55s node crates/oxreact-host/tools/measure-fling.mjs target/virtual-list "$timeline"
+timeout -k 5s 55s node crates/vellium-host/tools/measure-fling.mjs target/virtual-list "$timeline"

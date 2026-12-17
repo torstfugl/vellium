@@ -1,6 +1,6 @@
-# @oxreact/cli-darwin-arm64
+# @vellium/cli-darwin-arm64
 
-Prebuilt native `oxreact` CLI and `oxreact-runtime` binaries for **macOS arm64 (Apple Silicon)**. This platform package is normally installed automatically by `@oxreact/cli`.
+Prebuilt native `vellium` CLI and `vellium-runtime` binaries for **macOS arm64 (Apple Silicon)**. This platform package is normally installed automatically by `@vellium/cli`.
 
 ## Requirements
 
@@ -12,24 +12,24 @@ Prebuilt native `oxreact` CLI and `oxreact-runtime` binaries for **macOS arm64 (
 Install the user-facing CLI:
 
 ```sh
-npm install -D @oxreact/cli
+npm install -D @vellium/cli
 ```
 
 Build and run an app:
 
 ```sh
-npx oxreact build
+npx vellium build
 open dist/my-app.app
 ```
 
-`oxreact build` runs the app's build command and writes an ad-hoc-signed `dist/my-app.app`; replace `my-app` with the app name. You can also run `dist/my-app.app/Contents/MacOS/my-app` directly.
+`vellium build` runs the app's build command and writes an ad-hoc-signed `dist/my-app.app`; replace `my-app` with the app name. You can also run `dist/my-app.app/Contents/MacOS/my-app` directly.
 
-For Vite live development, install `@oxreact/vite-plugin` and run `npx oxreact dev`.
+For Vite live development, install `@vellium/vite-plugin` and run `npx vellium dev`.
 
-If npm skipped this platform package with `--omit=optional`, restore optional dependencies with `npm install --include=optional -D @oxreact/cli`, or install both packages explicitly:
+If npm skipped this platform package with `--omit=optional`, restore optional dependencies with `npm install --include=optional -D @vellium/cli`, or install both packages explicitly:
 
 ```sh
-npm install -D @oxreact/cli @oxreact/cli-darwin-arm64
+npm install -D @vellium/cli @vellium/cli-darwin-arm64
 ```
 
 ## License

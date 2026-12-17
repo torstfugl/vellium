@@ -8,7 +8,7 @@ import test from "node:test";
 import { chromium } from "playwright-core";
 
 import { findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { keyToCode } from "./oxreact-driver.mjs";
+import { keyToCode } from "./vellium-driver.mjs";
 
 export const KEY_TABLE = [
   // letters and digits
@@ -61,11 +61,11 @@ test("keyToCode matches Chromium's KeyboardEvent.code", { timeout: 120_000 }, as
 });
 
 test("clickCount is sent on pointer down and up, and doubles as 1 then 2", async () => {
-  // The driver's protocol shape, without a runtime: the requests oxreact-driver
+  // The driver's protocol shape, without a runtime: the requests vellium-driver
   // builds carry clickCount, and dblclick sends 1 then 2.
-  const { OxreactDriver } = await import("./oxreact-driver.mjs");
+  const { VelliumDriver } = await import("./vellium-driver.mjs");
   const calls = [];
-  const driver = Object.create(OxreactDriver.prototype);
+  const driver = Object.create(VelliumDriver.prototype);
   driver._resolvePoint = async (point) => point;
   driver.request = async (method, params) => {
     calls.push({ method, params });

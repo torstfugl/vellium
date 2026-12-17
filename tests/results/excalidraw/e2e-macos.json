@@ -1457,7 +1457,7 @@
     }
   },
   "pack": {
-    "container": "standalone-oxpak",
+    "container": "standalone-velpak",
     "packEntries": 384,
     "packBytes": 21855570,
     "documentScripts": 7,
@@ -1467,8 +1467,8 @@
       "/Assistant-Regular.woff2",
       "/Cascadia.woff2",
       "/Virgil.woff2",
-      "/__oxreact/document.bin",
-      "/__oxreact/manifest.json",
+      "/__vellium/document.bin",
+      "/__vellium/manifest.json",
       "/_headers",
       "/android-chrome-192x192.png",
       "/android-chrome-512x512.png",
@@ -1851,7 +1851,7 @@
     ]
   },
   "runtime": {
-    "path": "target/dist/oxreact-runtime",
+    "path": "target/dist/vellium-runtime",
     "profile": "dist",
     "bytes": 67741568
   },

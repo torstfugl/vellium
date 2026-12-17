@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "vellium-journal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+vellium-types.workspace = true
+crc32fast = "1.5"
+
+[lints]
+workspace = true

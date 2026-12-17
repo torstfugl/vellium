@@ -1,10 +1,10 @@
 {
-  "name": "@oxreact/devtools-tests",
+  "name": "@vellium/devtools-tests",
   "version": "0.0.0",
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "Runs oxreact dev --react-devtools against a scripted DevTools frontend.",
+  "description": "Runs vellium dev --react-devtools against a scripted DevTools frontend.",
   "scripts": {
     "test": "node --test src/*.test.mjs"
   },

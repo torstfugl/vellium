@@ -1,24 +1,24 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Publishes the staged packages under target/npm/stage/ (scripts/npm/stage.mjs)
-// to npm: the six platform packages first, so `@oxreact/cli`'s
+// to npm: the six platform packages first, so `@vellium/cli`'s
 // optionalDependencies resolve the moment it appears, then
-// @oxreact/vite-plugin, then @oxreact/cli, then @oxreact/tauri.
+// @vellium/vite-plugin, then @vellium/cli, then @vellium/tauri.
 // Nothing depends on the optional Tauri shim, so it goes last: a failure to
-// publish it cannot hold back oxreact.
+// publish it cannot hold back vellium.
 //
 // A version npm already has is skipped, so a release that failed part-way can
 // be run again. A prerelease version (one with a "-", such as 0.2.0-rc.1) goes
 // to the "next" dist-tag; a plain publish would make it "latest" for everyone.
 //
 // `npm publish` can exit 0 and print "+ name@version" for a version npm only
-// staged (it then waits for approval with 2FA), and `@oxreact/cli` pins its
+// staged (it then waits for approval with 2FA), and `@vellium/cli` pins its
 // platform packages exactly, so publishing it while one of them is missing
 // breaks installs for everyone. The registry also serves a new version some
 // minutes after the publish. So the script publishes every package that comes
-// before `@oxreact/cli`, waits for all of them together (one shared deadline,
+// before `@vellium/cli`, waits for all of them together (one shared deadline,
 // not one wait per package), and stops, naming each one the registry does not
-// serve, before it publishes `@oxreact/cli`. Then it publishes the rest and
+// serve, before it publishes `@vellium/cli`. Then it publishes the rest and
 // waits for them the same way. A dry run does not wait.
 //
 // Usage:
@@ -44,7 +44,7 @@ function runNpm(args, options = {}) {
 export function publishOrder(stageDir) {
   return [
     ...PLATFORM_TARGETS.map((target) => path.join(stageDir, `cli-${target.id}`)),
-    ...["vite-plugin", "oxreact", "tauri"].map((id) => {
+    ...["vite-plugin", "vellium", "tauri"].map((id) => {
       if (!JS_PACKAGES.some((pkg) => pkg.id === id)) throw new Error(`unknown JS package ${id}`);
       return path.join(stageDir, id);
     }),
@@ -138,8 +138,8 @@ export function publishAll({
     const { name, version } = JSON.parse(fs.readFileSync(manifest, "utf8"));
     return { dir, name, version };
   });
-  // Everything before @oxreact/cli, then @oxreact/cli and what follows it.
-  const cliAt = staged.findIndex((pkg) => pkg.name === "@oxreact/cli");
+  // Everything before @vellium/cli, then @vellium/cli and what follows it.
+  const cliAt = staged.findIndex((pkg) => pkg.name === "@vellium/cli");
   const batches = cliAt < 0 ? [staged] : [staged.slice(0, cliAt), staged.slice(cliAt)];
   const results = [];
   for (const batch of batches) {

@@ -16,7 +16,7 @@
     "crc32": 1168337436,
     "entries": [
       {
-        "path": "/__oxreact/document.bin",
+        "path": "/__vellium/document.bin",
         "path_hash": 8775614409086811609,
         "mime": "application/octet-stream",
         "mime_id": 0,
@@ -24,7 +24,7 @@
         "data_len": 4256
       },
       {
-        "path": "/__oxreact/manifest.json",
+        "path": "/__vellium/manifest.json",
         "path_hash": 13269911609281817650,
         "mime": "application/json",
         "mime_id": 4,

@@ -8,14 +8,14 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { Client } from "../../../crates/oxreact-js/tests/fixtures/cdp.mjs";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { Client } from "../../../crates/vellium-js/tests/fixtures/cdp.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const suffix = process.platform === "win32" ? ".exe" : "";
-const cli = process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact" + suffix);
+const cli = process.env.VELLIUM_BIN ?? path.join(root, "target/debug/vellium" + suffix);
 const runtime =
-  process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime" + suffix);
+  process.env.VELLIUM_RUNTIME_BIN ?? path.join(root, "target/debug/vellium-runtime" + suffix);
 const authored = `globalThis.measured = function measured(n: number) {
   const local: number = n + 2;
   return local * 2;
@@ -156,7 +156,7 @@ async function inspectApp(driver, dev) {
 test(
   "the dev CLI and a packaged executable debug authored code over loopback",
   {
-    skip: process.env.OXREACT_GPU_TESTS !== "1",
+    skip: process.env.VELLIUM_GPU_TESTS !== "1",
     timeout: 180_000,
   },
   async () => {
@@ -180,7 +180,7 @@ test(
           `globalThis.hotValue = ${version}; if (import.meta.hot) import.meta.hot.accept();`
         );
       writeHot(1);
-      driver = await OxreactDriver.launch({
+      driver = await VelliumDriver.launch({
         binaryPath: cli,
         args: [
           "dev",
@@ -220,7 +220,7 @@ test(
         })
       );
       const output = path.join(work, "debug-app");
-      const pack = path.join(work, "app.oxpak");
+      const pack = path.join(work, "app.velpak");
       const build = [
         "build",
         work,
@@ -232,7 +232,7 @@ test(
         runtime,
         "--out",
         output,
-        "--oxpak-out",
+        "--velpak-out",
         pack,
         "--include-sourcemaps",
       ];
@@ -242,7 +242,7 @@ test(
           : output + suffix;
       fs.writeFileSync(path.join(work, "extra.map"), "{}");
       fs.writeFileSync(
-        path.join(work, "oxreact.config.json"),
+        path.join(work, "vellium.config.json"),
         JSON.stringify({
           assets: [{ path: "/extra.map", file: "./extra.map" }],
         })
@@ -260,11 +260,11 @@ test(
       execFileSync(cli, [...build, "--developer-hooks"], { timeout: 60_000 });
       assert.match(entries(), /app\.js\.map/);
       assert.match(entries(), /extra\.map/);
-      driver = await OxreactDriver.launch({ binaryPath: app, width: 160, height: 120 });
+      driver = await VelliumDriver.launch({ binaryPath: app, width: 160, height: 120 });
       assert.equal(await driver.eval("measured(19)"), 42);
       assert.doesNotMatch(driver.stderrText(), /Inspector listening/);
       await driver.close();
-      driver = await OxreactDriver.launch({
+      driver = await VelliumDriver.launch({
         binaryPath: app,
         args: ["--inspect-brk=0"],
         width: 160,
@@ -292,12 +292,12 @@ test(
 test(
   "a paused native window preserves input while a second window presents",
   {
-    skip: process.env.OXREACT_WINDOW_TESTS !== "1",
+    skip: process.env.VELLIUM_WINDOW_TESTS !== "1",
     timeout: 45_000,
   },
   async () => {
-    const pack = path.join(root, "crates/oxreact-host/tests/fixtures/runtime.oxpak");
-    const driver = await OxreactDriver.launch({
+    const pack = path.join(root, "crates/vellium-host/tests/fixtures/runtime.velpak");
+    const driver = await VelliumDriver.launch({
       binaryPath: runtime,
       args: [pack, "--inspect=0"],
       headless: false,

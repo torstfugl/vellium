@@ -44,11 +44,11 @@ for (const version of Object.keys(REACT_VERSIONS)) {
         assert.ok(!suite.passing.includes(name), `${file}: ${name} is both passing and excluded`);
       }
     }
-    assert.equal(passing, inventory.oxreactDom.passed);
+    assert.equal(passing, inventory.velliumDom.passed);
     assert.equal(passing + excluded, inventory.baseline.passed);
     assert.equal(skipped, inventory.baseline.skippedUpstream ?? 0);
     assert.equal(passing + excluded + skipped, inventory.baseline.total);
-    assert.equal(inventory.oxreactDom.total, inventory.baseline.total);
+    assert.equal(inventory.velliumDom.total, inventory.baseline.total);
     const used = new Set(Object.values(inventory.suites).flatMap(suite => suite.excluded.map(test => test.missingFeature)));
     assert.deepEqual(Object.keys(inventory.missingFeatures).sort(), [...used].sort());
   });

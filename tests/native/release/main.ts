@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { invoke, listen } from "@oxreact/cli/native";
+import { invoke, listen } from "@vellium/cli/native";
 
 async function run() {
   const changed = new Promise<string>(resolve => {

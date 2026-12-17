@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Helpers shared by the library compat scripts in ../library/ and the
 // workbench script. They use only the AppDriver contract, so a script runs
-// unchanged on ChromiumDriver and OxreactDriver.
+// unchanged on ChromiumDriver and VelliumDriver.
 
 import path from "node:path";
 

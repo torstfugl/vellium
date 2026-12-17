@@ -3738,18 +3738,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-a11y"
+name = "vellium-a11y"
 version = "0.6.1"
 dependencies = [
- "oxreact-journal",
- "oxreact-mirror",
- "oxreact-types",
+ "vellium-journal",
+ "vellium-mirror",
+ "vellium-types",
  "stylo",
  "url",
 ]
 
 [[package]]
-name = "oxreact-appimage"
+name = "vellium-appimage"
 version = "0.6.1"
 dependencies = [
  "backhand",
@@ -3759,7 +3759,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-assets"
+name = "vellium-assets"
 version = "0.6.1"
 dependencies = [
  "avif-parse",
@@ -3768,9 +3768,9 @@ dependencies = [
  "crc32fast",
  "image",
  "memmap2",
- "oxreact-journal",
- "oxreact-net",
- "oxreact-types",
+ "vellium-journal",
+ "vellium-net",
+ "vellium-types",
  "percent-encoding",
  "rav1d",
  "resvg",
@@ -3783,17 +3783,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-canvas"
+name = "vellium-canvas"
 version = "0.6.1"
 dependencies = [
- "oxreact-types",
+ "vellium-types",
  "skrifa 0.49.0",
  "vello",
  "wgpu",
 ]
 
 [[package]]
-name = "oxreact-cli"
+name = "vellium-cli"
 version = "0.6.1"
 dependencies = [
  "backhand",
@@ -3807,9 +3807,9 @@ dependencies = [
  "markup5ever",
  "memchr",
  "object",
- "oxreact-journal",
- "oxreact-types",
- "oxreact-updater",
+ "vellium-journal",
+ "vellium-types",
+ "vellium-updater",
  "reqwest",
  "ring",
  "semver",
@@ -3826,25 +3826,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-compositor"
+name = "vellium-compositor"
 version = "0.6.1"
 dependencies = [
  "arc-swap",
- "oxreact-paint",
- "oxreact-types",
+ "vellium-paint",
+ "vellium-types",
  "puffin",
 ]
 
 [[package]]
-name = "oxreact-gpu"
+name = "vellium-gpu"
 version = "0.6.1"
 dependencies = [
  "bytemuck",
  "color",
  "guillotiere",
- "oxreact-canvas",
- "oxreact-paint",
- "oxreact-types",
+ "vellium-canvas",
+ "vellium-paint",
+ "vellium-types",
  "png 0.18.1",
  "pollster 0.4.0",
  "vello",
@@ -3852,7 +3852,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-host"
+name = "vellium-host"
 version = "0.6.1"
 dependencies = [
  "accesskit",
@@ -3876,18 +3876,18 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "ordered-stream",
- "oxreact-assets",
- "oxreact-cli",
- "oxreact-compositor",
- "oxreact-gpu",
- "oxreact-journal",
- "oxreact-js",
- "oxreact-layout",
- "oxreact-native",
- "oxreact-net",
- "oxreact-paint",
- "oxreact-types",
- "oxreact-updater",
+ "vellium-assets",
+ "vellium-cli",
+ "vellium-compositor",
+ "vellium-gpu",
+ "vellium-journal",
+ "vellium-js",
+ "vellium-layout",
+ "vellium-native",
+ "vellium-net",
+ "vellium-paint",
+ "vellium-types",
+ "vellium-updater",
  "parley",
  "percent-encoding",
  "png 0.18.1",
@@ -3919,15 +3919,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-journal"
+name = "vellium-journal"
 version = "0.6.1"
 dependencies = [
  "crc32fast",
- "oxreact-types",
+ "vellium-types",
 ]
 
 [[package]]
-name = "oxreact-js"
+name = "vellium-js"
 version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
@@ -3935,15 +3935,15 @@ dependencies = [
  "encoding_rs",
  "futures-util",
  "image",
- "oxreact-assets",
- "oxreact-compositor",
- "oxreact-journal",
- "oxreact-layout",
- "oxreact-native",
- "oxreact-net",
- "oxreact-paint",
- "oxreact-style",
- "oxreact-types",
+ "vellium-assets",
+ "vellium-compositor",
+ "vellium-journal",
+ "vellium-layout",
+ "vellium-native",
+ "vellium-net",
+ "vellium-paint",
+ "vellium-style",
+ "vellium-types",
  "percent-encoding",
  "ring",
  "rustix 1.1.6",
@@ -3958,19 +3958,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-layout"
+name = "vellium-layout"
 version = "0.6.1"
 dependencies = [
  "accesskit_consumer",
  "euclid",
  "html5ever",
- "oxreact-a11y",
- "oxreact-assets",
- "oxreact-journal",
- "oxreact-mirror",
- "oxreact-style",
- "oxreact-text",
- "oxreact-types",
+ "vellium-a11y",
+ "vellium-assets",
+ "vellium-journal",
+ "vellium-mirror",
+ "vellium-style",
+ "vellium-text",
+ "vellium-types",
  "parley",
  "rayon",
  "serde_json",
@@ -3983,15 +3983,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-mirror"
+name = "vellium-mirror"
 version = "0.6.1"
 dependencies = [
  "app_units",
  "cssparser",
  "euclid",
  "markup5ever",
- "oxreact-journal",
- "oxreact-types",
+ "vellium-journal",
+ "vellium-types",
  "selectors",
  "stylo",
  "stylo_dom",
@@ -3999,11 +3999,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-native"
+name = "vellium-native"
 version = "0.6.1"
 dependencies = [
  "object",
- "oxreact-native-macros",
+ "vellium-native-macros",
  "serde",
  "serde_json",
  "specta",
@@ -4015,7 +4015,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-native-macros"
+name = "vellium-native-macros"
 version = "0.6.1"
 dependencies = [
  "proc-macro2",
@@ -4024,12 +4024,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-net"
+name = "vellium-net"
 version = "0.6.1"
 dependencies = [
  "bytes",
  "futures-util",
- "oxreact-native",
+ "vellium-native",
  "rcgen",
  "reqwest",
  "rustls",
@@ -4041,25 +4041,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-paint"
+name = "vellium-paint"
 version = "0.6.1"
 dependencies = [
  "color",
  "glam",
  "kurbo",
- "oxreact-types",
+ "vellium-types",
 ]
 
 [[package]]
-name = "oxreact-style"
+name = "vellium-style"
 version = "0.6.1"
 dependencies = [
  "cssparser",
  "euclid",
- "oxreact-assets",
- "oxreact-journal",
- "oxreact-mirror",
- "oxreact-types",
+ "vellium-assets",
+ "vellium-journal",
+ "vellium-mirror",
+ "vellium-types",
  "serde_json",
  "stylo",
  "stylo_static_prefs",
@@ -4069,20 +4069,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-tauri"
+name = "vellium-tauri"
 version = "0.6.1"
 dependencies = [
  "http",
- "oxreact-native",
- "oxreact-tauri-macros",
- "oxreact-types",
+ "vellium-native",
+ "vellium-tauri-macros",
+ "vellium-types",
  "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "oxreact-tauri-macros"
+name = "vellium-tauri-macros"
 version = "0.6.1"
 dependencies = [
  "proc-macro2",
@@ -4091,12 +4091,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-text"
+name = "vellium-text"
 version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
- "oxreact-assets",
- "oxreact-types",
+ "vellium-assets",
+ "vellium-types",
  "parley",
  "parley_engine",
  "skrifa 0.44.0",
@@ -4107,17 +4107,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxreact-types"
+name = "vellium-types"
 version = "0.6.1"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
  "crc32fast",
- "oxreact-native",
+ "vellium-native",
 ]
 
 [[package]]
-name = "oxreact-updater"
+name = "vellium-updater"
 version = "0.6.1"
 dependencies = [
  "base64 0.22.1",

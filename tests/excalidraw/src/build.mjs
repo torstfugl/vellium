@@ -27,8 +27,8 @@ export const MAX_BINARY_BYTES = 150 * 1024 * 1024;
 /** Cargo's executables are `.exe` files on Windows. */
 const exeSuffix = process.platform === "win32" ? ".exe" : "";
 
-export const oxreactBin = process.env.OXREACT_BIN || path.join(repoRoot, `target/debug/oxreact${exeSuffix}`);
-export const gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto";
+export const velliumBin = process.env.VELLIUM_BIN || path.join(repoRoot, `target/debug/vellium${exeSuffix}`);
+export const gpuAdapter = process.env.VELLIUM_GPU_ADAPTER || "auto";
 
 export const EXCALIDRAW_D2_ENV = Object.freeze({
   VITE_APP_DISABLE_SENTRY: "true",
@@ -42,20 +42,20 @@ export const EXCALIDRAW_D2_ENV = Object.freeze({
 /** The stripped `[profile.dist]` runtime; a debug runtime is refused. */
 export function resolveRuntime() {
   const candidates = [
-    process.env.OXREACT_RUNTIME_BIN ? { path: process.env.OXREACT_RUNTIME_BIN, profile: "explicit" } : null,
-    { path: path.join(repoRoot, `target/dist/oxreact-runtime${exeSuffix}`), profile: "dist" },
-    { path: path.join(repoRoot, `target/debug/oxreact-runtime${exeSuffix}`), profile: "debug" },
+    process.env.VELLIUM_RUNTIME_BIN ? { path: process.env.VELLIUM_RUNTIME_BIN, profile: "explicit" } : null,
+    { path: path.join(repoRoot, `target/dist/vellium-runtime${exeSuffix}`), profile: "dist" },
+    { path: path.join(repoRoot, `target/debug/vellium-runtime${exeSuffix}`), profile: "debug" },
   ].filter(Boolean);
   const found = candidates.find((candidate) => fs.existsSync(candidate.path));
   if (!found) {
     throw new Error(
-      "no oxreact-runtime found; build the stripped runtime with `cargo build --profile dist -p oxreact-host --bin oxreact-runtime`",
+      "no vellium-runtime found; build the stripped runtime with `cargo build --profile dist -p vellium-host --bin vellium-runtime`",
     );
   }
   if (found.profile === "debug") {
     throw new Error(
-      `only a debug oxreact-runtime was found at ${found.path}; build the stripped ` +
-        "target/dist/oxreact-runtime with `cargo build --profile dist -p oxreact-host --bin oxreact-runtime`",
+      `only a debug vellium-runtime was found at ${found.path}; build the stripped ` +
+        "target/dist/vellium-runtime with `cargo build --profile dist -p vellium-host --bin vellium-runtime`",
     );
   }
   return { ...found, bytes: fs.statSync(found.path).size };
@@ -99,7 +99,7 @@ export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir,
   fs.rmSync(`${binary}.app`, { recursive: true, force: true });
   fs.rmSync(`${binary}.exe`, { force: true });
   const runtime = resolveRuntime();
-  const config = path.join(repoRoot, "apps/excalidraw/oxreact.config.ts");
+  const config = path.join(repoRoot, "apps/excalidraw/vellium.config.ts");
   const args = [
     "build",
     ...(installer ? [] : ["--no-installer"]),
@@ -116,8 +116,8 @@ export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir,
   // The vendored app declares its missing Assistant weights in this config.
   if (fs.existsSync(config)) args.push("--config", config);
   const options = { encoding: "utf8", timeout: 300_000, maxBuffer: 32 * 1024 * 1024 };
-  const plan = installer ? JSON.parse(execFileSync(oxreactBin, [...args, "--dry-run"], options)) : null;
-  execFileSync(oxreactBin, args, options);
+  const plan = installer ? JSON.parse(execFileSync(velliumBin, [...args, "--dry-run"], options)) : null;
+  execFileSync(velliumBin, args, options);
   const { executable, bundle, bytes } = launchable(binary, name);
   assert.ok(
     bytes <= MAX_BINARY_BYTES,
@@ -128,7 +128,7 @@ export function packExcalidraw({ name = "excalidraw-native", outputDir = outDir,
 }
 
 /**
- * What `oxreact build --out <binary>` produced. On Linux that is the binary
+ * What `vellium build --out <binary>` produced. On Linux that is the binary
  * itself, on Windows `<binary>.exe`, and on macOS `<binary>.app`, whose
  * executable runs the pack in `Contents/Resources`. `bundle` is the `.app`
  * path on macOS and null elsewhere. Bytes count the runtime and its pack
@@ -142,13 +142,13 @@ export function launchable(binary, name = path.basename(binary)) {
     return { executable: file, bundle: null, bytes: fs.statSync(file).size };
   }
   const executable = path.join(bundle, "Contents", "MacOS", name);
-  const pack = path.join(bundle, "Contents", "Resources", "app.oxpak");
+  const pack = path.join(bundle, "Contents", "Resources", "app.velpak");
   return { executable, bundle, bytes: fs.statSync(executable).size + fs.statSync(pack).size };
 }
 
 export function inspectPack(binary) {
   const info = JSON.parse(
-    execFileSync(oxreactBin, ["inspect", "--dump-pack", binary, "--json"], {
+    execFileSync(velliumBin, ["inspect", "--dump-pack", binary, "--json"], {
       encoding: "utf8",
       timeout: 120_000,
       maxBuffer: 32 * 1024 * 1024,

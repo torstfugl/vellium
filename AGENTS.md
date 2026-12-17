@@ -1,11 +1,11 @@
-# Working on Oxreact
+# Working on Vellium
 
 These rules apply to everyone who changes this repository, people and
 agents alike.
 
 ## What the project is
 
-Oxreact runs unmodified React apps, react-dom included, as native apps
+Vellium runs unmodified React apps, react-dom included, as native apps
 with no WebView. v0.1.0 turns upstream **Excalidraw v0.18.1** into a native
 app on Linux, macOS and Windows without changing a line of Excalidraw's
 source.
@@ -16,7 +16,7 @@ describes the problem and the options.
 
 The supported scope is the desktop: Linux (Wayland and X11, Vulkan), macOS
 12+ (Metal) and Windows 10+ (Direct3D 12), in Compat mode (react-dom on
-oxreact-dom) on V8, with accessibility through AccessKit. Direct mode,
+vellium-dom) on V8, with accessibility through AccessKit. Direct mode,
 QuickJS-ng, mobile, embedded and the web target are out of scope for now;
 open an issue before working on any of them.
 
@@ -28,13 +28,13 @@ you can.
 
 | Area | Paths |
 | --- | --- |
-| dom | `packages/@oxreact/dom` (the JavaScript DOM, events, CSSOM, observers, timers, History and every Web API facade, including Canvas 2D's recorder, FontFace, storage, crypto, clipboard and files, and the journal encoder); `crates/oxreact-js` (the V8 embedding, module loader, event loop, `__oxreact` bindings, structuredClone); `crates/oxreact-journal`; `crates/oxreact-net`; `crates/oxreact-native` and `crates/oxreact-native-macros` (native modules for apps) |
-| engine | `crates/oxreact-mirror`, `crates/oxreact-style`, `crates/oxreact-layout`, `crates/oxreact-text`, `crates/oxreact-assets`, `crates/oxreact-a11y`, and code forked from Blitz |
-| gpu | `crates/oxreact-paint`, `crates/oxreact-compositor`, `crates/oxreact-gpu` (with `shaders/*.wgsl`), `crates/oxreact-canvas`, `crates/oxreact-updater`, `crates/oxreact-host` (with the `oxreact-runtime` binary that wires the areas together) |
-| tools | `crates/oxreact-cli`, `packages/oxreact`, `packages/@oxreact/vite-plugin`, the optional compatibility modules (`packages/@oxreact/tauri`, `crates/oxreact-tauri`, `crates/oxreact-tauri-macros`), `npm/` (the per-platform binary packages), `tests/`, `apps/`, `vendor/`, `.github/`, `scripts/`, `deny.toml`, the root `Cargo.toml` and `package.json`, `rust-toolchain.toml` |
+| dom | `packages/@vellium/dom` (the JavaScript DOM, events, CSSOM, observers, timers, History and every Web API facade, including Canvas 2D's recorder, FontFace, storage, crypto, clipboard and files, and the journal encoder); `crates/vellium-js` (the V8 embedding, module loader, event loop, `__vellium` bindings, structuredClone); `crates/vellium-journal`; `crates/vellium-net`; `crates/vellium-native` and `crates/vellium-native-macros` (native modules for apps) |
+| engine | `crates/vellium-mirror`, `crates/vellium-style`, `crates/vellium-layout`, `crates/vellium-text`, `crates/vellium-assets`, `crates/vellium-a11y`, and code forked from Blitz |
+| gpu | `crates/vellium-paint`, `crates/vellium-compositor`, `crates/vellium-gpu` (with `shaders/*.wgsl`), `crates/vellium-canvas`, `crates/vellium-updater`, `crates/vellium-host` (with the `vellium-runtime` binary that wires the areas together) |
+| tools | `crates/vellium-cli`, `packages/vellium`, `packages/@vellium/vite-plugin`, the optional compatibility modules (`packages/@vellium/tauri`, `crates/vellium-tauri`, `crates/vellium-tauri-macros`), `npm/` (the per-platform binary packages), `tests/`, `apps/`, `vendor/`, `.github/`, `scripts/`, `deny.toml`, the root `Cargo.toml` and `package.json`, `rust-toolchain.toml` |
 | docs | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `NOTICE`, `AGENTS.md`, `docs/`, `skills/`, `site/` (the documentation site) |
 
-**Shared types.** `crates/oxreact-types` holds one module per seam between
+**Shared types.** `crates/vellium-types` holds one module per seam between
 areas. A change to a module affects both sides of its seam: the commit body
 says how it affects the other area, and review covers both.
 
@@ -63,9 +63,9 @@ issue that says exactly what you need.
 
 - **Rust** for crates: edition 2024, the toolchain pinned in
   `rust-toolchain.toml`, and `[lints] workspace = true` in every crate.
-- **`unsafe`** is denied across the workspace. Only `oxreact-js` (V8) opts in
-  at the crate root. `oxreact-mirror` opts in only in the module that
-  implements Stylo's DOM traits. In `oxreact-host`, narrow `unsafe` opt-ins are
+- **`unsafe`** is denied across the workspace. Only `vellium-js` (V8) opts in
+  at the crate root. `vellium-mirror` opts in only in the module that
+  implements Stylo's DOM traits. In `vellium-host`, narrow `unsafe` opt-ins are
   limited to: the Windows named-pipe transport (`control/pipe.rs`) for Win32
   calls std does not wrap; the macOS Launch Services receiver
   (`window/apple_events.rs`) to initialize its Objective-C subclass and register
@@ -77,13 +77,13 @@ issue that says exactly what you need.
   uses safe `x11rb`); Linux glibc `memory.rs` to call `mallopt` and
   `malloc_trim`, which std does not wrap; and `crash_signal.rs`, whose one
   `unsafe impl crash_handler::CrashEvent` hands the crashing thread's context
-  to the already connected crash monitor without allocating or taking locks. In `oxreact-assets`, the only opt-in is the `ffi` module
+  to the already connected crash monitor without allocating or taking locks. In `vellium-assets`, the only opt-in is the `ffi` module
   in `src/avif.rs`, which calls rav1d's C ABI (`dav1d_*`); the crate root stays
   denied. Every `unsafe` block or `unsafe fn` impl carries a `// SAFETY:`
   comment. Prefer a maintained safe crate, `bytemuck` and safe wgpu APIs; a
   new opt-in needs agreement in an issue first.
-- **TypeScript** (strict) for packages, shipped as ESM. oxreact-dom must run
-  unbundled both in Node, for its own tests, and in oxreact-js.
+- **TypeScript** (strict) for packages, shipped as ESM. vellium-dom must run
+  unbundled both in Node, for its own tests, and in vellium-js.
 - **No new C or C++** beyond what a crate's build already pulls in, such as
   V8's prebuilt library.
 
@@ -116,7 +116,7 @@ these rules.
 - **Apps stay unmodified.** Do not fork, patch or alias React, react-dom or
   any app's source, including `vendor/excalidraw`. Making them work is the
   DOM's job.
-- **Feature detection tells the truth.** Do not define an API Oxreact
+- **Feature detection tells the truth.** Do not define an API Vellium
   does not implement. Where a stub is unavoidable, it must behave like a
   browser that lacks the feature, so the app's fallback path runs.
 - **Chromium is the reference.** Behaviour and pixels are compared against
@@ -127,16 +127,16 @@ these rules.
 
 - `cargo build --workspace` and `cargo test --workspace` build and test all
   Rust. Tests must pass with no window system. Tests that need a GPU or a
-  window are `#[ignore]`d or gated on `OXREACT_GPU_TESTS=1` or
-  `OXREACT_WINDOW_TESTS=1`.
+  window are `#[ignore]`d or gated on `VELLIUM_GPU_TESTS=1` or
+  `VELLIUM_WINDOW_TESTS=1`.
 - `npm install` and `npm test` at the root install and test every package.
-- `cargo run -p oxreact-cli -- <command>` runs the `oxreact` CLI: `dev`, `build`,
+- `cargo run -p vellium-cli -- <command>` runs the `vellium` CLI: `dev`, `build`,
   `pack`, `screenshot` and `inspect`.
 - `scripts/check.sh` runs everything a push must pass; it wraps
   `node scripts/check.mjs`, which Windows runs directly.
   `scripts/check-lavapipe.sh` runs the GPU tests on Mesa's software adapter.
-- On macOS, `oxreact build` writes an app bundle, `dist/<name>.app`: the
-  runtime in `Contents/MacOS`, the pack in `Contents/Resources/app.oxpak`,
+- On macOS, `vellium build` writes an app bundle, `dist/<name>.app`: the
+  runtime in `Contents/MacOS`, the pack in `Contents/Resources/app.velpak`,
   and an ad-hoc signature over the whole bundle. Linux and Windows get one
   binary with the pack appended.
 - `scripts/npm/README.md` says how the npm packages are staged, checked

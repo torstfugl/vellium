@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Native `oxreact dev` measurement: save in a component to the
+// Native `vellium dev` measurement: save in a component to the
 // presented frame, with React Fast Refresh keeping component state.
 //
 // The clock bridge: `frame.nextPresented` reports `presentedAtMs` on the
@@ -12,7 +12,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
+import { VelliumDriver } from "../../compat/src/vellium-driver.mjs";
 import { comparePngBuffers } from "../../reftests/src/compare.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -29,8 +29,8 @@ export function checkoutRelative(file) {
     : file;
 }
 
-export function defaultOxreactBin() {
-  return process.env.OXREACT_BIN || path.join(repoRoot, "target/debug/oxreact");
+export function defaultVelliumBin() {
+  return process.env.VELLIUM_BIN || path.join(repoRoot, "target/debug/vellium");
 }
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,14 +63,14 @@ function percentiles(samples) {
 }
 
 /**
- * Runs `oxreact dev <app>` headless with test control, edits the app's heading
+ * Runs `vellium dev <app>` headless with test control, edits the app's heading
  * `iterations` times, and times save -> presented frame for each edit.
  */
 export async function measureNativeDevLoop({
   appName = "shadcn",
   iterations = 3,
-  oxreactBin = defaultOxreactBin(),
-  workRoot = path.join(repoRoot, "target/oxreact-dev/native"),
+  velliumBin = defaultVelliumBin(),
+  workRoot = path.join(repoRoot, "target/vellium-dev/native"),
   reportPath = null,
   mountTimeoutMs = 90_000,
   editTimeoutMs = 20_000,
@@ -101,8 +101,8 @@ export async function measureNativeDevLoop({
   const launchedAt = performance.now();
   let driver = null;
   try {
-    driver = await OxreactDriver.launch({
-      binaryPath: oxreactBin,
+    driver = await VelliumDriver.launch({
+      binaryPath: velliumBin,
       args: ["dev", appDir, "--port", "0", "--work-dir", workDir],
       headless: true,
       width: 1280,
@@ -113,7 +113,7 @@ export async function measureNativeDevLoop({
     let mounted = false;
     try {
       await waitFor(driver, `!!document.querySelector('[data-testid="profile-form"]')`, {
-        label: "shadcn to mount through oxreact dev",
+        label: "shadcn to mount through vellium dev",
         timeoutMs: mountTimeoutMs,
         intervalMs: 50,
       });
@@ -139,7 +139,7 @@ export async function measureNativeDevLoop({
 
     // One untimed save first: the first HMR update also re-applies the CSS
     // module, so it pays a full restyle that a steady-state edit does not.
-    const warmupMarker = `OXREACT_HMR_WARMUP_${process.pid}`;
+    const warmupMarker = `VELLIUM_HMR_WARMUP_${process.pid}`;
     const warmupStart = performance.now();
     fs.writeFileSync(sourcePath, pristine.replace(editAnchor, `${editAnchor} ${warmupMarker}`));
     await waitFor(
@@ -160,7 +160,7 @@ export async function measureNativeDevLoop({
 
     const results = [];
     for (let i = 0; i < iterations; i += 1) {
-      const marker = `OXREACT_HMR_${process.pid}_${i}`;
+      const marker = `VELLIUM_HMR_${process.pid}_${i}`;
 
       // Runtime-clock baseline: the frame presented before the save.
       const before = await driver.nextPresented();
@@ -227,8 +227,8 @@ export async function measureNativeDevLoop({
       app: appName,
       engine: "native",
       headless: true,
-      oxreactBin: checkoutRelative(oxreactBin),
-      gpuAdapter: process.env.OXREACT_GPU_ADAPTER ?? "auto",
+      velliumBin: checkoutRelative(velliumBin),
+      gpuAdapter: process.env.VELLIUM_GPU_ADAPTER ?? "auto",
       vkIcd: process.env.VK_ICD_FILENAMES ?? null,
       iterations,
       mountMs: Number(mountMs.toFixed(2)),
@@ -247,7 +247,7 @@ export async function measureNativeDevLoop({
     return report;
   } catch (error) {
     const log = driver?.stderrText?.() ?? "";
-    throw new Error(`${error.message}${log ? `\n--- oxreact dev log ---\n${log}` : ""}`);
+    throw new Error(`${error.message}${log ? `\n--- vellium dev log ---\n${log}` : ""}`);
   } finally {
     await driver?.close().catch(() => undefined);
     fs.rmSync(appDir, { recursive: true, force: true });
@@ -258,7 +258,7 @@ export async function measureNativeDevLoop({
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const report = await measureNativeDevLoop({
-    iterations: Number(process.env.OXREACT_DEV_ITERATIONS ?? 3),
+    iterations: Number(process.env.VELLIUM_DEV_ITERATIONS ?? 3),
     reportPath: path.join(repoRoot, "tests/results/interactive-apps/dev-loop.json"),
   });
   console.log(

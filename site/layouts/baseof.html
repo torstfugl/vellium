@@ -11,7 +11,7 @@
 {{- $description := .Description -}}
 {{- if not $description }}{{ $description = .Summary | plainify | htmlUnescape | replaceRE `\s+` " " | strings.TrimSpace | truncate 200 }}{{ end -}}
 {{- if not $description }}{{ $description = site.Home.Description }}{{ end -}}
-{{- $title := printf "%s — Oxreact %s documentation" (.Title | plainify) $build.version -}}
+{{- $title := printf "%s — Vellium %s documentation" (.Title | plainify) $build.version -}}
 {{- if .IsHome }}{{ $title = .Title | plainify }}{{ with .Description }}{{ $title = printf "%s — %s" $title (index (split . ". ") 0 | strings.TrimSuffix ".") }}{{ end }}{{ end }}
 <title>{{ $title }}</title>
 <meta name="description" content="{{ $description }}">

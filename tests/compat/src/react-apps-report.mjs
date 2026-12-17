@@ -3,7 +3,7 @@
 // Generates tests/results/react-apps/summary.json containing every React app metric:
 // - React 19.0.0 react-dom test-suite subset (tests/react-dom/cases.json)
 // - WPT DOM subset (tests/wpt/run.mjs)
-// - apps/counter and apps/todomvc OxreactDriver vs ChromiumDriver checkpoints and
+// - apps/counter and apps/todomvc VelliumDriver vs ChromiumDriver checkpoints and
 //   screenshot comparisons at the app screenshot tolerance.
 
 import fs from "node:fs";
@@ -63,9 +63,9 @@ function readR1Summary() {
 }
 
 export async function generateReactAppsSummary({
-  oxreactBin = process.env.OXREACT_BIN || path.join(repoRoot, "target/debug/oxreact"),
-  runtimeBin = process.env.OXREACT_RUNTIME_BIN || path.join(repoRoot, "target/debug/oxreact-runtime"),
-  gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
+  velliumBin = process.env.VELLIUM_BIN || path.join(repoRoot, "target/debug/vellium"),
+  runtimeBin = process.env.VELLIUM_RUNTIME_BIN || path.join(repoRoot, "target/debug/vellium-runtime"),
+  gpuAdapter = process.env.VELLIUM_GPU_ADAPTER || "auto",
   outPath = path.join(repoRoot, "tests/results/react-apps/summary.json"),
 } = {}) {
   const reactDom = readReactDomSummary();
@@ -85,7 +85,7 @@ export async function generateReactAppsSummary({
   for (const appName of ["counter", "todomvc"]) {
     apps[appName] = await compareAppAcrossEngines({
       appName,
-      oxreactBin,
+      velliumBin,
       runtimeBin,
       gpuAdapter,
     });
@@ -117,7 +117,7 @@ function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--oxreact-bin" && argv[i + 1]) opts.oxreactBin = argv[++i];
+    if (a === "--vellium-bin" && argv[i + 1]) opts.velliumBin = argv[++i];
     else if (a === "--runtime" && argv[i + 1]) opts.runtimeBin = argv[++i];
     else if (a === "--gpu-adapter" && argv[i + 1]) opts.gpuAdapter = argv[++i];
     else if (a === "--out" && argv[i + 1]) opts.outPath = path.resolve(argv[++i]);

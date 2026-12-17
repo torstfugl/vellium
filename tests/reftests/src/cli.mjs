@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// CLI entry point for @oxreact/reftests.
+// CLI entry point for @vellium/reftests.
 
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,9 +16,9 @@ function parseArgs(argv) {
     suite: "smoke",
     mode: "chromium",
     filter: null,
-    oxreactBin: process.env.OXREACT_BIN || "oxreact",
-    runtime: process.env.OXREACT_RUNTIME_BIN || null,
-    gpuAdapter: process.env.OXREACT_GPU_ADAPTER || null,
+    velliumBin: process.env.VELLIUM_BIN || "vellium",
+    runtime: process.env.VELLIUM_RUNTIME_BIN || null,
+    gpuAdapter: process.env.VELLIUM_GPU_ADAPTER || null,
     minPassRate: null,
     reportOnly: false,
     json: false,
@@ -28,7 +28,7 @@ function parseArgs(argv) {
     if (arg === "--suite" && argv[i + 1]) opts.suite = argv[++i];
     else if (arg === "--mode" && argv[i + 1]) opts.mode = argv[++i];
     else if (arg === "--filter" && argv[i + 1]) opts.filter = argv[++i];
-    else if (arg === "--oxreact-bin" && argv[i + 1]) opts.oxreactBin = argv[++i];
+    else if (arg === "--vellium-bin" && argv[i + 1]) opts.velliumBin = argv[++i];
     else if (arg === "--runtime" && argv[i + 1]) opts.runtime = argv[++i];
     else if (arg === "--gpu-adapter" && argv[i + 1]) opts.gpuAdapter = argv[++i];
     else if (arg === "--min-pass-rate" && argv[i + 1]) opts.minPassRate = Number(argv[++i]);
@@ -49,7 +49,7 @@ const summary = await runReftests({
   suite: opts.suite,
   mode: opts.mode,
   filter: opts.filter,
-  oxreactBin: opts.oxreactBin,
+  velliumBin: opts.velliumBin,
   runtime: opts.runtime,
   gpuAdapter: opts.gpuAdapter,
 });

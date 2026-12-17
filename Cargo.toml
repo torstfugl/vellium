@@ -10,14 +10,14 @@ exclude = ["vendor/crash-context", "vendor/minidump-writer", "vendor/crash-handl
 version = "0.6.1"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/project-oxreact/oxreact"
+repository = "https://github.com/torstfugl/vellium"
 rust-version = "1.98"
 publish = false
 
 [workspace.dependencies]
 # Internal crates
-oxreact-journal = { path = "crates/oxreact-journal", version = "0.6.1" }
-oxreact-types = { path = "crates/oxreact-types", version = "0.6.1" }
+vellium-journal = { path = "crates/vellium-journal", version = "0.6.1" }
+vellium-types = { path = "crates/vellium-types", version = "0.6.1" }
 
 # Pins checked on crates.io on 2026-11-25. Exact pins (=) for the engines whose
 # APIs churn; move one in its own commit and say why.
@@ -62,7 +62,7 @@ lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
 
-# Shipped binaries (`oxreact build` appends the pack to this runtime): no debug
+# Shipped binaries (`vellium build` appends the pack to this runtime): no debug
 # info and stripped symbols. A release build keeps line tables for profiling
 # and is about three times larger.
 [profile.dist]

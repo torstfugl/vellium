@@ -11,7 +11,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { ChromiumDriver } from "./chromium-driver.mjs";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const fixture = path.join(root, "tests/fixtures/script-errors");
@@ -28,7 +28,7 @@ async function settled(driver) {
 const key = (row) => JSON.stringify(row);
 
 test("script errors and unhandled rejections match Chromium", {
-  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+  skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000,
 }, async () => {
   const chromium = await ChromiumDriver.launch({ distDir: fixture });
   let expected;
@@ -41,12 +41,12 @@ test("script errors and unhandled rejections match Chromium", {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "script-errors-"));
   let driver;
   try {
-    const pack = path.join(work, "errors.oxpak");
-    execFileSync(process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact" + suffix),
+    const pack = path.join(work, "errors.velpak");
+    execFileSync(process.env.VELLIUM_BIN ?? path.join(root, "target/debug/vellium" + suffix),
       ["pack", fixture, "--out", pack], { timeout: 15_000 });
-    driver = await OxreactDriver.launch({
-      binaryPath: process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime" + suffix),
-      args: [pack], width: 520, height: 400, gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
+    driver = await VelliumDriver.launch({
+      binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? path.join(root, "target/debug/vellium-runtime" + suffix),
+      args: [pack], width: 520, height: 400, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER,
     });
     const actual = await settled(driver);
     // Chromium orders some events differently across contexts; compare as sets.

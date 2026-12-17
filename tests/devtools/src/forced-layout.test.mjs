@@ -2,7 +2,7 @@
 // The forced-layout detector and React DevTools both need React's DevTools
 // hook. The detector's render-phase signal comes through the hook's `inject`,
 // so it must survive the backend replacing the hook it installs first.
-// Needs a Vulkan device: OXREACT_GPU_TESTS=1 or OXREACT_NATIVE_DEV_TESTS=1.
+// Needs a Vulkan device: VELLIUM_GPU_TESTS=1 or VELLIUM_NATIVE_DEV_TESTS=1.
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -10,7 +10,7 @@ import test from "node:test";
 import { Frontend, sleep } from "./bridge.mjs";
 import { enabled, start } from "./session.mjs";
 
-const skip = enabled ? false : "set OXREACT_GPU_TESTS=1 to run the React DevTools tests";
+const skip = enabled ? false : "set VELLIUM_GPU_TESTS=1 to run the React DevTools tests";
 const options = { timeout: 240_000, skip };
 
 async function until(check, what, timeout = 10_000) {
@@ -54,7 +54,7 @@ test("with React DevTools too, the render phase is still told apart and the tree
     await frontend.ready();
     // The real hook, not the detector's minimal one, is installed.
     assert.equal(await driver.eval(`"rendererInterfaces" in window.__REACT_DEVTOOLS_GLOBAL_HOOK__`), true);
-    assert.equal(await driver.eval(`"__oxreactHook" in window.__REACT_DEVTOOLS_GLOBAL_HOOK__`), false);
+    assert.equal(await driver.eval(`"__velliumHook" in window.__REACT_DEVTOOLS_GLOBAL_HOOK__`), false);
 
     frontend.send("startProfiling", { recordChangeDescriptions: true, recordTimeline: false });
     await frontend.next("profilingStatus", (status) => status === true || status?.isProfiling === true);

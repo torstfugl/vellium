@@ -12,7 +12,7 @@ export const MIN_USER_NODE_ENGINE = ">=22.18.0";
 export const PLATFORM_TARGETS = [
   {
     id: "darwin-arm64",
-    packageName: "@oxreact/cli-darwin-arm64",
+    packageName: "@vellium/cli-darwin-arm64",
     dir: "npm/cli-darwin-arm64",
     os: "darwin",
     cpu: "arm64",
@@ -23,7 +23,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "darwin-x64",
-    packageName: "@oxreact/cli-darwin-x64",
+    packageName: "@vellium/cli-darwin-x64",
     dir: "npm/cli-darwin-x64",
     os: "darwin",
     cpu: "x64",
@@ -34,7 +34,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "linux-x64",
-    packageName: "@oxreact/cli-linux-x64",
+    packageName: "@vellium/cli-linux-x64",
     dir: "npm/cli-linux-x64",
     os: "linux",
     cpu: "x64",
@@ -45,7 +45,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "linux-arm64",
-    packageName: "@oxreact/cli-linux-arm64",
+    packageName: "@vellium/cli-linux-arm64",
     dir: "npm/cli-linux-arm64",
     os: "linux",
     cpu: "arm64",
@@ -56,7 +56,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "win32-x64",
-    packageName: "@oxreact/cli-win32-x64",
+    packageName: "@vellium/cli-win32-x64",
     dir: "npm/cli-win32-x64",
     os: "win32",
     cpu: "x64",
@@ -67,7 +67,7 @@ export const PLATFORM_TARGETS = [
   },
   {
     id: "win32-arm64",
-    packageName: "@oxreact/cli-win32-arm64",
+    packageName: "@vellium/cli-win32-arm64",
     dir: "npm/cli-win32-arm64",
     os: "win32",
     cpu: "arm64",
@@ -80,9 +80,9 @@ export const PLATFORM_TARGETS = [
 
 export const JS_PACKAGES = [
   {
-    id: "oxreact",
-    packageName: "@oxreact/cli",
-    dir: "packages/oxreact",
+    id: "vellium",
+    packageName: "@vellium/cli",
+    dir: "packages/vellium",
     scoped: true,
     expectedFiles: [
       "LICENSE",
@@ -106,8 +106,8 @@ export const JS_PACKAGES = [
   },
   {
     id: "vite-plugin",
-    packageName: "@oxreact/vite-plugin",
-    dir: "packages/@oxreact/vite-plugin",
+    packageName: "@vellium/vite-plugin",
+    dir: "packages/@vellium/vite-plugin",
     scoped: true,
     expectedFiles: [
       "LICENSE",
@@ -124,11 +124,11 @@ export const JS_PACKAGES = [
     ],
   },
   {
-    // The optional Tauri 2 frontend shim: an oxreact.config helper and the
-    // classic script `oxreact build` and `oxreact dev` load from node_modules.
+    // The optional Tauri 2 frontend shim: an vellium.config helper and the
+    // classic script `vellium build` and `vellium dev` load from node_modules.
     id: "tauri",
-    packageName: "@oxreact/tauri",
-    dir: "packages/@oxreact/tauri",
+    packageName: "@vellium/tauri",
+    dir: "packages/@vellium/tauri",
     scoped: true,
     expectedFiles: [
       "LICENSE",
@@ -156,8 +156,8 @@ export const JS_PACKAGES = [
 ];
 
 export function platformBinaries(target) {
-  const files = { oxreact: `oxreact${target.exeSuffix}`, runtime: `oxreact-runtime${target.exeSuffix}` };
-  if (target.os === "linux") files.launcher = "oxreact-appimage";
+  const files = { vellium: `vellium${target.exeSuffix}`, runtime: `vellium-runtime${target.exeSuffix}` };
+  if (target.os === "linux") files.launcher = "vellium-appimage";
   return files;
 }
 

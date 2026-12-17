@@ -6,7 +6,7 @@ if ($env:GITHUB_ACTIONS -cne 'true') {
     throw 'check-windows-installer.ps1 changes the machine trust store and runs only on CI runners'
 }
 $fixture = Join-Path $env:RUNNER_TEMP ("ox-sign-" + [guid]::NewGuid())
-$support = 'crates/oxreact-cli/tests/support'
+$support = 'crates/vellium-cli/tests/support'
 $previousPath = $env:PATH
 $failures = [Collections.Generic.List[System.Management.Automation.ErrorRecord]]::new()
 $keyAttempted = $false
@@ -53,16 +53,16 @@ try {
     $keyAttempted = $true
     Invoke-Step 'Create the current-user signing key' 90 powershell.exe @('-NoProfile', '-NonInteractive', '-Command', $create.ToString())
     Write-Host '[NSIS] Read the fixture signing thumbprint'
-    $env:OXREACT_WINDOWS_SIGN_THUMBPRINT = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:OX_TEST_PUBLIC_CERT).Thumbprint
+    $env:VELLIUM_WINDOWS_SIGN_THUMBPRINT = [Security.Cryptography.X509Certificates.X509Certificate2]::new($env:OX_TEST_PUBLIC_CERT).Thumbprint
 
     # CurrentUser\Root can display a consent dialog, even in a noninteractive
     # shell. Hosted runners are disposable and already elevated. Trust only the
     # public code-signing cert in the machine store; the private key stays per-user.
     $trustAttempted = $true
     Invoke-Step 'Trust fixture certificate on the disposable runner' 30 certutil.exe @('-f', '-addstore', 'Root', $env:OX_TEST_PUBLIC_CERT)
-    $env:OXREACT_WINDOWS_TIMESTAMP_URL = 'https://timestamp.invalid/fixture'
+    $env:VELLIUM_WINDOWS_TIMESTAMP_URL = 'https://timestamp.invalid/fixture'
     $env:PATH = "$fixture;$previousPath"
-    Invoke-Step 'Run signed per-user installer lifecycle' 480 python @('-u', "$support/windows_nsis.py", 'target/debug/oxreact.exe', "$fixture/probe.exe")
+    Invoke-Step 'Run signed per-user installer lifecycle' 480 python @('-u', "$support/windows_nsis.py", 'target/debug/vellium.exe', "$fixture/probe.exe")
 } catch {
     $failures.Add($_)
 } finally {
@@ -76,7 +76,7 @@ try {
     }
     if ($trustAttempted) {
         Invoke-Cleanup {
-            Invoke-Step 'Remove fixture certificate from machine trust' 30 certutil.exe @('-delstore', 'Root', $env:OXREACT_WINDOWS_SIGN_THUMBPRINT)
+            Invoke-Step 'Remove fixture certificate from machine trust' 30 certutil.exe @('-delstore', 'Root', $env:VELLIUM_WINDOWS_SIGN_THUMBPRINT)
         }
     }
     if ($keyAttempted) {

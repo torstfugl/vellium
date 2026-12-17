@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// What a window global defines, read the same way from oxreact-dom (installed
-// in a Node vm realm, as oxreact-js installs it) and from the reference
+// What a window global defines, read the same way from vellium-dom (installed
+// in a Node vm realm, as vellium-js installs it) and from the reference
 // Chromium (src/chromium.mjs).
 
 import { readFileSync } from "node:fs";
@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
-export const DOM_DIST = resolve(repoRoot, "packages/@oxreact/dom/dist");
-const runtimeSources = ["context.rs", "frames.rs"].map(name => resolve(repoRoot, "crates/oxreact-js/src/document", name));
+export const DOM_DIST = resolve(repoRoot, "packages/@vellium/dom/dist");
+const runtimeSources = ["context.rs", "frames.rs"].map(name => resolve(repoRoot, "crates/vellium-js/src/document", name));
 
 /**
  * Every name a window defines, own or inherited below Object.prototype,
@@ -61,9 +61,9 @@ function url(parts) {
 }
 
 /**
- * A stand-in for the `__oxreact` host object oxreact-js builds. Every binding
+ * A stand-in for the `__vellium` host object vellium-js builds. Every binding
  * exists and does nothing, as on a desktop runtime with every host service;
- * the few that oxreact-dom reads while it installs answer as oxreact-js does.
+ * the few that vellium-dom reads while it installs answer as vellium-js does.
  */
 export function stubHost() {
   const bindings = {
@@ -93,7 +93,7 @@ export function stubHost() {
 }
 
 /**
- * The install calls oxreact-js makes on a new document realm, in its order
+ * The install calls vellium-js makes on a new document realm, in its order
  * including the frame installer in the desktop host. A test keeps the two lists equal.
  */
 export const INSTALLERS = [
@@ -118,7 +118,7 @@ export const INSTALLERS = [
   ["installFrames", (api, global, document, host) => api.installFrames(global, document, host.attach, host.detach)],
 ];
 
-/** The install functions oxreact-js calls, read from its source. */
+/** The install functions vellium-js calls, read from its source. */
 export function runtimeInstallers(source = runtimeSources.map(path => readFileSync(path, "utf8")).join("\n")) {
   const names = new Set();
   for (const [, name] of source.matchAll(/function\(scope, api, "(install\w+)"\)/g)) names.add(name);
@@ -137,24 +137,24 @@ function loadModule(context, identifier, modules, dist) {
     source = readFileSync(identifier, "utf8");
   } catch (error) {
     throw new Error(
-      `Cannot read ${identifier}. Build oxreact-dom first: npm run build --workspace @oxreact/dom.`,
+      `Cannot read ${identifier}. Build vellium-dom first: npm run build --workspace @vellium/dom.`,
       { cause: error },
     );
   }
-  if (relative(dist, identifier).startsWith(".." + sep)) throw new Error(`${identifier} is outside oxreact-dom`);
+  if (relative(dist, identifier).startsWith(".." + sep)) throw new Error(`${identifier} is outside vellium-dom`);
   module = new vm.SourceTextModule(source, { context, identifier });
   modules.set(identifier, module);
   return module;
 }
 
 /**
- * The window oxreact-dom builds: its built dist installed into a fresh vm
- * realm the way oxreact-js installs it. Needs --experimental-vm-modules.
+ * The window vellium-dom builds: its built dist installed into a fresh vm
+ * realm the way vellium-js installs it. Needs --experimental-vm-modules.
  * Returns the kinds of its names, ECMAScript's built-ins left out.
  */
-export async function readOxreactWindow(builtins = javascriptBuiltins(), dist = DOM_DIST) {
+export async function readVelliumWindow(builtins = javascriptBuiltins(), dist = DOM_DIST) {
   if (typeof vm.SourceTextModule !== "function") {
-    throw new Error("Reading oxreact-dom's window needs node --experimental-vm-modules.");
+    throw new Error("Reading vellium-dom's window needs node --experimental-vm-modules.");
   }
   const context = vm.createContext({});
   const global = vm.runInContext("globalThis", context);
@@ -167,7 +167,7 @@ export async function readOxreactWindow(builtins = javascriptBuiltins(), dist = 
   const host = stubHost();
   let document;
   for (const [name, install] of INSTALLERS) {
-    if (typeof api[name] !== "function") throw new Error(`oxreact-dom does not export ${name}`);
+    if (typeof api[name] !== "function") throw new Error(`vellium-dom does not export ${name}`);
     const result = install(api, global, document, host);
     if (name === "installDOM") document = result;
   }

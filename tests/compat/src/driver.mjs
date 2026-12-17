@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Abstract AppDriver contract shared between ChromiumDriver (Playwright) and
-// OxreactDriver (NDJSON --test-control client).
+// VelliumDriver (NDJSON --test-control client).
 
 /**
  * Base driver interface for cross-engine app interaction scripts.

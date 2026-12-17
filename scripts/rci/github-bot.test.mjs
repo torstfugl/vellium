@@ -76,7 +76,7 @@ test("renderPrComment formats 4-target summary table and failed logs", () => {
     phase: "failed",
     sha: "1310a619876543210fedcba9876543210abcdef0",
     prNumber: 12,
-    pipelineName: "oxreact-trusted-pr",
+    pipelineName: "vellium-trusted-pr",
     runId: "run_TEST123",
     approvedBy: "sinisterMage",
     checkRunUrl: "https://github.com/project-oxreact/oxreact/runs/9",

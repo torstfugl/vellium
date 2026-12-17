@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { chromium } from "playwright-core";
 
-import { OxreactDriver } from "../compat/src/oxreact-driver.mjs";
+import { VelliumDriver } from "../compat/src/vellium-driver.mjs";
 import { chromiumRenderOptions, findChromiumPath } from "../../scripts/chromium-path.mjs";
 import { InputDispatcher, chromiumBackend, nativeBackend } from "./ui/actions.mjs";
 
@@ -50,12 +50,12 @@ export const REPORT_PROBE = `
   // This test replaces its body on each drag and detaches testharness's results
   // container. Other pointer pages use the space occupied by the HTML report.
   if (location.pathname === "/selection/anchor-removal.html") setup({ output: false });
-  window.__oxreactWpt = { done: false, tests: [], harnessStatus: null, harnessMessage: "" };
+  window.__velliumWpt = { done: false, tests: [], harnessStatus: null, harnessMessage: "" };
   add_completion_callback(function (tests, harnessStatus) {
-    window.__oxreactWpt.done = true;
-    window.__oxreactWpt.harnessStatus = harnessStatus ? harnessStatus.status : null;
-    window.__oxreactWpt.harnessMessage = harnessStatus && harnessStatus.message ? String(harnessStatus.message) : "";
-    window.__oxreactWpt.tests = tests.map(function (test) {
+    window.__velliumWpt.done = true;
+    window.__velliumWpt.harnessStatus = harnessStatus ? harnessStatus.status : null;
+    window.__velliumWpt.harnessMessage = harnessStatus && harnessStatus.message ? String(harnessStatus.message) : "";
+    window.__velliumWpt.tests = tests.map(function (test) {
       return { name: test.name || "", status: test.status, message: test.message || "" };
     });
   });
@@ -219,8 +219,8 @@ export function summarize(engine, cases, results) {
 }
 
 const HARNESS_STATE = `(() => {
-  const report = window.__oxreactWpt;
-  const driver = window.__oxreactTestdriver;
+  const report = window.__velliumWpt;
+  const driver = window.__velliumTestdriver;
   const requests = driver ? driver.take() : [];
   return { report: report && report.done ? report : null, requests };
 })()`;
@@ -251,7 +251,7 @@ export async function awaitPageResult(evaluate, dispatcher, timeoutMs, probe, la
       } catch (cause) {
         error = cause?.message || String(cause);
       }
-      await evaluate(`window.__oxreactTestdriver.settle(${request.id}, ${JSON.stringify(error)})`);
+      await evaluate(`window.__velliumTestdriver.settle(${request.id}, ${JSON.stringify(error)})`);
     }
     if (requests.length === 0) await sleep(POLL_MS);
   }
@@ -371,10 +371,10 @@ export function stageVendorPages(vendorRoot, cases) {
 }
 
 export function nativeBinaries({
-  oxreactBin = process.env.OXREACT_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/oxreact.exe" : "target/debug/oxreact"),
-  runtimeBin = process.env.OXREACT_RUNTIME_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/oxreact-runtime.exe" : "target/debug/oxreact-runtime"),
+  velliumBin = process.env.VELLIUM_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/vellium.exe" : "target/debug/vellium"),
+  runtimeBin = process.env.VELLIUM_RUNTIME_BIN ?? path.join(repoRoot, process.platform === "win32" ? "target/debug/vellium-runtime.exe" : "target/debug/vellium-runtime"),
 } = {}) {
-  return { oxreactBin, runtimeBin, missing: !fs.existsSync(oxreactBin) || !fs.existsSync(runtimeBin) };
+  return { velliumBin, runtimeBin, missing: !fs.existsSync(velliumBin) || !fs.existsSync(runtimeBin) };
 }
 
 /**
@@ -386,7 +386,7 @@ export async function runNativeCases({
   cases,
   stage,
   expected,
-  oxreactBin,
+  velliumBin,
   runtimeBin,
   gpuAdapter = null,
   env = null,
@@ -405,13 +405,13 @@ export async function runNativeCases({
     const results = [];
     for (const id of cases) {
       const { file, variant } = splitCase(id);
-      const pack = path.join(work, "case.oxpak");
+      const pack = path.join(work, "case.velpak");
       let driver;
       let result;
       try {
         fs.writeFileSync(reportPath, upstreamReport + reportProbe(variant));
-        await exec(oxreactBin, ["pack", root, "--html", htmlFor(file), "--out", pack], { timeout: timeoutMs });
-        driver = await OxreactDriver.launch({
+        await exec(velliumBin, ["pack", root, "--html", htmlFor(file), "--out", pack], { timeout: timeoutMs });
+        driver = await VelliumDriver.launch({
           binaryPath: runtimeBin,
           args: [pack],
           ...(viewportForCase?.(id) ?? { width: 800, height: 600 }),

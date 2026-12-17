@@ -26,16 +26,16 @@ test("Canvas 2D WPT subset passes in Chromium", { timeout: 300_000 }, async () =
 test("native canvas WPT reports missing executables", async () => {
   const summary = await runCanvasWpt({
     engine: "native",
-    oxreactBin: path.join(repoRoot, "target/wpt-canvas-missing/oxreact"),
-    runtimeBin: path.join(repoRoot, "target/wpt-canvas-missing/oxreact-runtime"),
+    velliumBin: path.join(repoRoot, "target/wpt-canvas-missing/vellium"),
+    runtimeBin: path.join(repoRoot, "target/wpt-canvas-missing/vellium-runtime"),
   });
   assert.equal(summary.status, "blocked");
-  assert.match(summary.reason, /oxreact-runtime/);
+  assert.match(summary.reason, /vellium-runtime/);
 });
 
 test("native canvas WPT packs and runs a pinned pixel assertion", {
   timeout: 60_000,
-  skip: process.env.OXREACT_GPU_TESTS !== "1",
+  skip: process.env.VELLIUM_GPU_TESTS !== "1",
 }, async () => {
   const summary = await runCanvasWpt({ engine: "native", filter: "2d.fillRect.basic.html" });
   assert.equal(summary.status, "passing", JSON.stringify(summary.cases));

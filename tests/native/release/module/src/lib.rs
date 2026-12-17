@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use oxreact_native::{App, Event, Module, export, handlers};
+use vellium_native::{App, Event, Module, export, handlers};
 
 const CHANGED: Event<String> = Event::new("sample:changed");
 

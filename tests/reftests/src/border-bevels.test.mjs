@@ -13,11 +13,11 @@ import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromi
 const fixture = new URL("../fixtures/border-bevels.html", import.meta.url);
 const viewport = { width: 490, height: 470 };
 const suffix = process.platform === "win32" ? ".exe" : "";
-const bin = process.env.OXREACT_BIN || fileURLToPath(new URL(`../../../target/debug/oxreact${suffix}`, import.meta.url));
-const runtime = process.env.OXREACT_RUNTIME_BIN || fileURLToPath(new URL(`../../../target/debug/oxreact-runtime${suffix}`, import.meta.url));
+const bin = process.env.VELLIUM_BIN || fileURLToPath(new URL(`../../../target/debug/vellium${suffix}`, import.meta.url));
+const runtime = process.env.VELLIUM_RUNTIME_BIN || fileURLToPath(new URL(`../../../target/debug/vellium-runtime${suffix}`, import.meta.url));
 
 // Two things differ in the corners whatever the colours: Chromium antialiases
-// the mitre between two sides, and Oxreact rounds the outer corners of
+// the mitre between two sides, and Vellium rounds the outer corners of
 // outlines.
 function corner(boxes, x, y, pixel) {
   return boxes.some((box) => {
@@ -35,7 +35,7 @@ function corner(boxes, x, y, pixel) {
 }
 
 test("inset, outset, groove and ridge borders shade like Chromium", {
-  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+  skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000,
 }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-bevels-"));
   const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });
@@ -57,13 +57,13 @@ test("inset, outset, groove and ridge borders shade like Chromium", {
       const out = path.join(dir, `native-${dpr}.png`);
       execFileSync(bin, ["screenshot", fileURLToPath(fixture), "--runtime", runtime,
         "--width", String(viewport.width), "--height", String(viewport.height), "--dpr", String(dpr),
-        "--gpu-adapter", process.env.OXREACT_GPU_ADAPTER || "software", "--out", out, "--timeout", "30"], {
+        "--gpu-adapter", process.env.VELLIUM_GPU_ADAPTER || "software", "--out", out, "--timeout", "30"], {
         timeout: 35_000, env: { ...process.env, XDG_DATA_HOME: dir },
       });
       const actual = PNG.sync.read(fs.readFileSync(out));
-      if (process.env.OXREACT_BEVEL_OUT) {
-        fs.writeFileSync(path.join(process.env.OXREACT_BEVEL_OUT, `expected-${dpr}.png`), PNG.sync.write(expected));
-        fs.writeFileSync(path.join(process.env.OXREACT_BEVEL_OUT, `actual-${dpr}.png`), PNG.sync.write(actual));
+      if (process.env.VELLIUM_BEVEL_OUT) {
+        fs.writeFileSync(path.join(process.env.VELLIUM_BEVEL_OUT, `expected-${dpr}.png`), PNG.sync.write(expected));
+        fs.writeFileSync(path.join(process.env.VELLIUM_BEVEL_OUT, `actual-${dpr}.png`), PNG.sync.write(actual));
       }
       assert.deepEqual([actual.width, actual.height], [expected.width, expected.height]);
       // A channel differs when it is off by more than rounding.

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
+import { VelliumDriver } from "../../compat/src/vellium-driver.mjs";
 import { nativeBinaries } from "../../wpt/lanes.mjs";
 import { chromiumBackend, nativeBackend } from "../../wpt/ui/actions.mjs";
 
@@ -126,7 +126,7 @@ async function exercise({ evaluate, screenshot, input, idle }) {
 }
 
 test("visible Chromium and the compositor handle the same scrollbar gestures", {
-  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+  skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000,
 }, async () => {
   const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions({ visibleScrollbars: true, classicScrollbars: true }) });
   try {
@@ -150,12 +150,12 @@ test("visible Chromium and the compositor handle the same scrollbar gestures", {
     });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-bar-input-"));
     try {
-      const { oxreactBin, runtimeBin } = nativeBinaries();
-      const pack = path.join(dir, "fixture.oxpak");
+      const { velliumBin, runtimeBin } = nativeBinaries();
+      const pack = path.join(dir, "fixture.velpak");
       const file = fileURLToPath(fixture);
-      execFileSync(oxreactBin, ["pack", path.dirname(file), "--html", file, "--out", pack], { timeout: 15_000 });
-      const driver = await OxreactDriver.launch({ binaryPath: runtimeBin, args: [pack], ...viewport,
-        env: { OXREACT_VISIBLE_SCROLLBARS: "1", OXREACT_TEST_CLASSIC_SCROLLBARS: "1" }, gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
+      execFileSync(velliumBin, ["pack", path.dirname(file), "--html", file, "--out", pack], { timeout: 15_000 });
+      const driver = await VelliumDriver.launch({ binaryPath: runtimeBin, args: [pack], ...viewport,
+        env: { VELLIUM_VISIBLE_SCROLLBARS: "1", VELLIUM_TEST_CLASSIC_SCROLLBARS: "1" }, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER });
       try {
         const actual = await exercise({ evaluate: expr => driver.eval(expr), screenshot: () => driver.screenshot(),
           input: nativeBackend(driver), idle: () => driver.waitForIdle(2) });

@@ -1,6 +1,6 @@
-# Contributing to Oxreact
+# Contributing to Vellium
 
-Thanks for helping make Oxreact better! Whether you're fixing a CSS or
+Thanks for helping make Vellium better! Whether you're fixing a CSS or
 DOM gap, adding a library test app, improving docs, or reporting a bug, this
 guide gets you from clone to pull request.
 
@@ -10,12 +10,12 @@ By participating, you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ### 1. Prerequisites
 
-To build Oxreact from source, you need:
+To build Vellium from source, you need:
 
 - **Rust** via [rustup](https://rustup.rs) (automatically picks up the toolchain
   pinned in `rust-toolchain.toml`).
 - **Node.js 26** (users of the published npm package only need Node >= 22.18.0;
-  Node 26 is only required for developing Oxreact itself).
+  Node 26 is only required for developing Vellium itself).
 - **Platform build tools:**
   - **Linux:** a Vulkan driver (or Mesa lavapipe for headless software rendering),
     `pkg-config`, and fontconfig headers (`libfontconfig1-dev` on Debian/Ubuntu).
@@ -27,7 +27,7 @@ To build Oxreact from source, you need:
 
 ```sh
 git clone https://github.com/project-oxreact/oxreact.git
-cd oxreact
+cd vellium
 npm install
 npm run build --workspaces --if-present
 cargo build --workspace
@@ -41,9 +41,9 @@ showcase tests.
 
 You don't need to run the entire suite after every edit:
 
-- **JavaScript DOM tests:** `npm test --workspace @oxreact/dom`
-- **A single Rust crate:** `cargo test -p oxreact-layout` (or `oxreact-style`,
-  `oxreact-js`, etc.)
+- **JavaScript DOM tests:** `npm test --workspace @vellium/dom`
+- **A single Rust crate:** `cargo test -p vellium-layout` (or `vellium-style`,
+  `vellium-js`, etc.)
 - **Compare a demo/library app against Chromium:**
   ```sh
   node tests/compat/src/compare-apps.mjs --apps shadcn --gpu-adapter software
@@ -68,7 +68,7 @@ node scripts/check.mjs    # Windows
 - Check the generated [support table](docs/support.md) to see which CSS
   properties and Web APIs are not implemented yet.
 - The current scope is desktop apps (Linux, macOS, Windows) in Compat mode
-  (`react-dom` on `oxreact-dom`) on V8. If you want to work on something outside
+  (`react-dom` on `vellium-dom`) on V8. If you want to work on something outside
   that scope (mobile, Direct mode, QuickJS-ng, etc.), open an issue first to
   discuss it.
 
@@ -78,10 +78,10 @@ Changes are grouped into five areas (use the area as your commit prefix):
 
 | Area | Owns |
 | --- | --- |
-| `dom` | `packages/@oxreact/dom`, `crates/oxreact-js`, `oxreact-journal`, `oxreact-net`, `oxreact-native*` |
-| `engine` | `crates/oxreact-mirror`, `oxreact-style`, `oxreact-layout`, `oxreact-text`, `oxreact-assets`, `oxreact-a11y` |
-| `gpu` | `crates/oxreact-paint`, `oxreact-compositor`, `oxreact-gpu`, `oxreact-canvas`, `oxreact-host` |
-| `tools` | `crates/oxreact-cli`, `packages/oxreact`, `packages/@oxreact/vite-plugin`, `packages/@oxreact/tauri`, `apps/`, `tests/`, `scripts/`, `.github/` |
+| `dom` | `packages/@vellium/dom`, `crates/vellium-js`, `vellium-journal`, `vellium-net`, `vellium-native*` |
+| `engine` | `crates/vellium-mirror`, `vellium-style`, `vellium-layout`, `vellium-text`, `vellium-assets`, `vellium-a11y` |
+| `gpu` | `crates/vellium-paint`, `vellium-compositor`, `vellium-gpu`, `vellium-canvas`, `vellium-host` |
+| `tools` | `crates/vellium-cli`, `packages/vellium`, `packages/@vellium/vite-plugin`, `packages/@vellium/tauri`, `apps/`, `tests/`, `scripts/`, `.github/` |
 | `docs` | `README.md`, `CONTRIBUTING.md`, `docs/`, `site/`, `skills/` |
 
 The design behind each layer lives in [docs/architecture.md](docs/architecture.md).

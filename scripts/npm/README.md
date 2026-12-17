@@ -1,31 +1,31 @@
-# Cutting an npm release for Oxreact
+# Cutting an npm release for Vellium
 
-This directory contains the release tooling for publishing `@oxreact/cli`, `@oxreact/vite-plugin`, the optional `@oxreact/tauri` compatibility module, and the six per-platform native binary packages (`@oxreact/cli-<os>-<cpu>`).
+This directory contains the release tooling for publishing `@vellium/cli`, `@vellium/vite-plugin`, the optional `@vellium/tauri` compatibility module, and the six per-platform native binary packages (`@vellium/cli-<os>-<cpu>`).
 
 ## Package layout
 
 | Package | Path | Contents |
 | --- | --- | --- |
-| `@oxreact/cli` | `packages/oxreact` | `defineConfig` / config loader (`dist/`) + `oxreact` CLI shim (`dist/cli.js`), with exact-version `optionalDependencies` on all 6 platform packages |
-| `@oxreact/vite-plugin` | `packages/@oxreact/vite-plugin` | Vite plugin and `oxreact dev` launcher (`dist/`) |
-| `@oxreact/tauri` | `packages/@oxreact/tauri` | Optional Tauri 2 frontend shim: the `tauri()` oxreact.config helper (`dist/config.js`), the shim module (`dist/index.js`) and the classic script `oxreact build` loads from `node_modules` (`dist/tauri.classic.js`). Not a dependency of the other packages |
-| `@oxreact/cli-darwin-arm64` | `npm/cli-darwin-arm64` | `bin/oxreact`, `bin/oxreact-runtime` (`aarch64-apple-darwin`) |
-| `@oxreact/cli-darwin-x64` | `npm/cli-darwin-x64` | `bin/oxreact`, `bin/oxreact-runtime` (`x86_64-apple-darwin`) |
-| `@oxreact/cli-linux-x64` | `npm/cli-linux-x64` | `bin/oxreact`, `bin/oxreact-runtime`, `bin/oxreact-appimage` (`x86_64-unknown-linux-gnu`, `libc: ["glibc"]`) |
-| `@oxreact/cli-linux-arm64` | `npm/cli-linux-arm64` | `bin/oxreact`, `bin/oxreact-runtime`, `bin/oxreact-appimage` (`aarch64-unknown-linux-gnu`, `libc: ["glibc"]`) |
-| `@oxreact/cli-win32-x64` | `npm/cli-win32-x64` | `bin/oxreact.exe`, `bin/oxreact-runtime.exe` (`x86_64-pc-windows-msvc`) |
-| `@oxreact/cli-win32-arm64` | `npm/cli-win32-arm64` | `bin/oxreact.exe`, `bin/oxreact-runtime.exe` (`aarch64-pc-windows-msvc`) |
+| `@vellium/cli` | `packages/vellium` | `defineConfig` / config loader (`dist/`) + `vellium` CLI shim (`dist/cli.js`), with exact-version `optionalDependencies` on all 6 platform packages |
+| `@vellium/vite-plugin` | `packages/@vellium/vite-plugin` | Vite plugin and `vellium dev` launcher (`dist/`) |
+| `@vellium/tauri` | `packages/@vellium/tauri` | Optional Tauri 2 frontend shim: the `tauri()` vellium.config helper (`dist/config.js`), the shim module (`dist/index.js`) and the classic script `vellium build` loads from `node_modules` (`dist/tauri.classic.js`). Not a dependency of the other packages |
+| `@vellium/cli-darwin-arm64` | `npm/cli-darwin-arm64` | `bin/vellium`, `bin/vellium-runtime` (`aarch64-apple-darwin`) |
+| `@vellium/cli-darwin-x64` | `npm/cli-darwin-x64` | `bin/vellium`, `bin/vellium-runtime` (`x86_64-apple-darwin`) |
+| `@vellium/cli-linux-x64` | `npm/cli-linux-x64` | `bin/vellium`, `bin/vellium-runtime`, `bin/vellium-appimage` (`x86_64-unknown-linux-gnu`, `libc: ["glibc"]`) |
+| `@vellium/cli-linux-arm64` | `npm/cli-linux-arm64` | `bin/vellium`, `bin/vellium-runtime`, `bin/vellium-appimage` (`aarch64-unknown-linux-gnu`, `libc: ["glibc"]`) |
+| `@vellium/cli-win32-x64` | `npm/cli-win32-x64` | `bin/vellium.exe`, `bin/vellium-runtime.exe` (`x86_64-pc-windows-msvc`) |
+| `@vellium/cli-win32-arm64` | `npm/cli-win32-arm64` | `bin/vellium.exe`, `bin/vellium-runtime.exe` (`aarch64-pc-windows-msvc`) |
 
-The main package is scoped because npm refuses the unscoped name `oxreact`
-as too similar to `react` and `preact`. Its command is still `oxreact`.
+The main package is scoped because npm refuses the unscoped name `vellium`
+as too similar to `react` and `preact`. Its command is still `vellium`.
 
-Platform package templates live under `npm/` (outside the root `workspaces` globs) so `npm ci` at the monorepo root does not try to resolve `os`/`cpu`-filtered binary packages. Likewise, `@oxreact/cli`'s `optionalDependencies` on the 6 platform packages are injected into the staged `package.json` by `scripts/npm/stage.mjs` (into `target/npm/stage/`) rather than committed in `packages/oxreact/package.json`, so `npm ci` in a clean checkout succeeds before a new version is published on npm.
+Platform package templates live under `npm/` (outside the root `workspaces` globs) so `npm ci` at the monorepo root does not try to resolve `os`/`cpu`-filtered binary packages. Likewise, `@vellium/cli`'s `optionalDependencies` on the 6 platform packages are injected into the staged `package.json` by `scripts/npm/stage.mjs` (into `target/npm/stage/`) rather than committed in `packages/vellium/package.json`, so `npm ci` in a clean checkout succeeds before a new version is published on npm.
 
 ## Minimum Node.js version for users (`>=22.18.0`)
 
 Published packages declare `"engines": { "node": ">=22.18.0" }` (whereas developing the monorepo itself uses Node 26):
 
-- `oxreact build` and `@oxreact/cli`'s `resolveConfig()` import `oxreact.config.ts` directly with Node's native TypeScript type stripping and no extra flags; unflagged type stripping landed in Node 22.18.0 (LTS) and 23.6.0+.
+- `vellium build` and `@vellium/cli`'s `resolveConfig()` import `vellium.config.ts` directly with Node's native TypeScript type stripping and no extra flags; unflagged type stripping landed in Node 22.18.0 (LTS) and 23.6.0+.
 - Every peer-supported Vite major (Vite 6, and Vite 7 and 8, which require `^20.19.0 || >=22.12.0`) works on Node `>=22.18.0`.
 - The compiled TypeScript output targets `ES2024`, fully supported by Node 22+.
 
@@ -37,7 +37,7 @@ the Linux binaries need glibc 2.35 at most, smoke-tests the npm install on
 each runner that can run its own build, checks that `THIRD_PARTY_NOTICES.txt`
 is current, stages and verifies all nine packages, and publishes them with
 provenance through `scripts/npm/publish.mjs`. That script publishes the
-platform packages first and `@oxreact/tauri`, which nothing depends
+platform packages first and `@vellium/tauri`, which nothing depends
 on, last, skips any version npm already has, so a release that
 failed part-way can run again, and sends a prerelease version (one with a
 `-`, such as `0.2.0-rc.1`) to the `next` dist-tag instead of `latest`. A
@@ -61,8 +61,8 @@ node scripts/native/check-packages.mjs
 
 This packages both public crates, runs Cargo's publication dry run and
 compiles a registry consumer. For the actual release, once the consumer
-checks pass, the tagged workflow publishes `oxreact-native-macros` and then
-`oxreact-native` at the same version, skipping a version crates.io already
+checks pass, the tagged workflow publishes `vellium-native-macros` and then
+`vellium-native` at the same version, skipping a version crates.io already
 has (see [crates.io credentials](#cratesio-credentials)), and attaches the
 source archive and checksum to the GitHub release. A retry compares
 existing asset bytes.
@@ -76,8 +76,8 @@ provenance only for public source repositories.
 ### crates.io credentials
 
 The `crates` job publishes with the `CARGO_REGISTRY_TOKEN` repository
-secret, an API token from crates.io scoped to `oxreact-native` and
-`oxreact-native-macros`. The first release of a crate needs the
+secret, an API token from crates.io scoped to `vellium-native` and
+`vellium-native-macros`. The first release of a crate needs the
 `publish-new` scope, which makes the token's owner the crate's owner; later
 releases need only `publish-update`, so replace the token after the first
 one. Give it a short expiry and renew it before each release.
@@ -88,10 +88,10 @@ npm can set up trusted publishing (OIDC, no token) only for a package that
 already exists, so the first release of a new package uses a token and later
 ones do not:
 
-1. Create the `oxreact` npm organization, which owns the
-   `@oxreact` scope.
+1. Create the `vellium` npm organization, which owns the
+   `@vellium` scope.
 2. Create a granular access token with read and write access to all
-   packages and the `@oxreact` scope, with **Bypass two-factor
+   packages and the `@vellium` scope, with **Bypass two-factor
    authentication** ticked, and store it as the `NPM_TOKEN` repository
    secret. Without the bypass, `npm publish` fails with `EOTP`. npm caps a
    write token's lifetime, so give it a short one.
@@ -109,7 +109,7 @@ registry shows only a `0.0.0-stage` placeholder version, which then stays in
 the package's version list. For 0.1.0 all eight packages were live within
 seven minutes.
 
-`@oxreact/tauri` was first published in 0.3.0, through the token
+`@vellium/tauri` was first published in 0.3.0, through the token
 path above, so all nine packages now exist on npm and every one of them can
 have a trusted publisher (step 5). A package added later starts on the token
 path again. Because `publish.mjs` skips versions npm already has, re-running
@@ -120,7 +120,7 @@ package settings such as trusted publishers (do that on the website), and
 npm plans to stop them publishing directly from January 2027. After that, a
 new package's first version needs npm's staged publishing, `npm stage
 publish` from the workflow then approval with 2FA, which `publish.mjs` does
-not do yet; that would apply to `@oxreact/tauri` if its first release
+not do yet; that would apply to `@vellium/tauri` if its first release
 comes later.
 
 The manual steps, for a local release or to debug the workflow:
@@ -133,19 +133,19 @@ On Linux, build the launcher before the CLI so the CLI can verify its digest.
 
 ```sh
 scripts/build-linux-tools.sh "$TRIPLE"
-cargo build --locked --profile dist --target "$TRIPLE" --bin oxreact-runtime
+cargo build --locked --profile dist --target "$TRIPLE" --bin vellium-runtime
 ```
 
 On macOS and Windows, build the CLI and runtime together.
 
 ```sh
-cargo build --locked --profile dist --target "$TRIPLE" -p oxreact-cli --bin oxreact -p oxreact-host --bin oxreact-runtime
+cargo build --locked --profile dist --target "$TRIPLE" -p vellium-cli --bin vellium -p vellium-host --bin vellium-runtime
 ```
 
 Build the TypeScript packages:
 
 ```sh
-npm run build --workspace packages/oxreact --workspace packages/@oxreact/vite-plugin --workspace packages/@oxreact/tauri
+npm run build --workspace packages/vellium --workspace packages/@vellium/vite-plugin --workspace packages/@vellium/tauri
 ```
 
 ### 2. Sync version and stage packages
@@ -167,7 +167,7 @@ node scripts/npm/stage.mjs --require-all
 ```
 
 `set-version.mjs` does not edit `package-lock.json`. Its workspace entries
-and `tests/dev`'s exact pin on `@oxreact/vite-plugin` must move with the
+and `tests/dev`'s exact pin on `@vellium/vite-plugin` must move with the
 version, or `npm ci` fails, so refresh the lockfile in the same commit.
 
 For local testing, omit the target argument from the build commands above to place the host binaries under `target/dist/`. Generate the source archive as above, then stage the host platform.
@@ -176,7 +176,7 @@ For local testing, omit the target argument from the build commands above to pla
 node scripts/npm/stage.mjs
 ```
 
-`stage.mjs` writes publish-ready copies under `target/npm/stage/` (injecting the exact-version `optionalDependencies` into `target/npm/stage/oxreact/package.json`) and writes a JSON pack manifest (`target/npm/pack-manifest.json`) recording each package's version, expected file list, and binary sizes/SHA-256 digests.
+`stage.mjs` writes publish-ready copies under `target/npm/stage/` (injecting the exact-version `optionalDependencies` into `target/npm/stage/vellium/package.json`) and writes a JSON pack manifest (`target/npm/pack-manifest.json`) recording each package's version, expected file list, and binary sizes/SHA-256 digests.
 
 ### 3. Verify tarballs and run the local install smoke test
 
@@ -192,26 +192,26 @@ Run the end-to-end tarball install smoke test on the host platform:
 node scripts/npm/smoke-test.mjs
 ```
 
-This packs the staged host platform package, `@oxreact/cli`, `@oxreact/vite-plugin` and `@oxreact/tauri`, installs the tarballs into an isolated temp project, and runs `npx --no-install oxreact --help` and `npx --no-install oxreact build --skip-app-build` with `OXREACT_BIN` / `OXREACT_RUNTIME_BIN` unset and a clean `PATH`. It then imports the JavaScript packages and checks that the prelude `tauri()` names is installed where `oxreact build` looks for it, under `node_modules`.
+This packs the staged host platform package, `@vellium/cli`, `@vellium/vite-plugin` and `@vellium/tauri`, installs the tarballs into an isolated temp project, and runs `npx --no-install vellium --help` and `npx --no-install vellium build --skip-app-build` with `VELLIUM_BIN` / `VELLIUM_RUNTIME_BIN` unset and a clean `PATH`. It then imports the JavaScript packages and checks that the prelude `tauri()` names is installed where `vellium build` looks for it, under `node_modules`.
 
 ### 4. Publish (platform packages first)
 
 Make sure you are authenticated (`npm whoami`), then publish the staged
 packages. The script publishes the six platform packages before
-`@oxreact/vite-plugin` and `@oxreact/cli`, so its
+`@vellium/vite-plugin` and `@vellium/cli`, so its
 `optionalDependencies` resolve as soon as it appears, then
-`@oxreact/tauri`, and it skips any version npm already has. The registry
+`@vellium/tauri`, and it skips any version npm already has. The registry
 serves a new version a few minutes after `npm publish` returns, and `npm
 publish` can exit 0 and print `+ name@version` for a version npm only staged,
-while `@oxreact/cli` pins its platform packages exactly. So the script
-publishes every package before `@oxreact/cli` (the six platform packages and
-`@oxreact/vite-plugin`), then polls `npm view <name>@<version> --prefer-online`
+while `@vellium/cli` pins its platform packages exactly. So the script
+publishes every package before `@vellium/cli` (the six platform packages and
+`@vellium/vite-plugin`), then polls `npm view <name>@<version> --prefer-online`
 every 15 s until the registry serves all of them, against one shared deadline of
 20 minutes. If any is missing at the deadline it stops before publishing
-`@oxreact/cli`, and names every missing package; run `npm stage list <name>`
+`@vellium/cli`, and names every missing package; run `npm stage list <name>`
 and `npm stage approve <id>` (needs 2FA) for each, or check the package on
-npmjs.com, then run the release again. Then it publishes `@oxreact/cli` and
-`@oxreact/tauri` and waits for them the same way. An `E409 ... previously
+npmjs.com, then run the release again. Then it publishes `@vellium/cli` and
+`@vellium/tauri` and waits for them the same way. An `E409 ... previously
 staged version` from `npm publish` fails the same way. A dry run does not wait.
 The workflow's publish job allows 60 minutes for the two waits.
 

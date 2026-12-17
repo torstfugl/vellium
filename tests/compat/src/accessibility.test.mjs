@@ -8,8 +8,8 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { findChromiumPath, chromiumRenderOptions } from "../../../scripts/chromium-path.mjs";
-import { Client } from "../../../crates/oxreact-js/tests/fixtures/cdp.mjs";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { Client } from "../../../crates/vellium-js/tests/fixtures/cdp.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const fixture = path.join(root, "tests/a11y/basic.html");
@@ -17,19 +17,19 @@ const bin = name => path.join(root, "target/debug", name + (process.platform ===
 
 for (const dpr of [1, 2]) {
   test(`the window accessibility tree follows layout, control state and focus at DPR ${dpr}`, {
-    skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+    skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000,
   }, () => compareWindowTree(dpr));
 }
 
 async function compareWindowTree(dpr) {
-  const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-a11y-"));
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), "vellium-a11y-"));
   let driver, browser;
   try {
-    const pack = path.join(work, "fixture.oxpak");
-    execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"),
+    const pack = path.join(work, "fixture.velpak");
+    execFileSync(process.env.VELLIUM_BIN ?? bin("vellium"),
       ["pack", path.dirname(fixture), "--html", fixture, "--out", pack], { timeout: 15_000 });
-    driver = await OxreactDriver.launch({ binaryPath: process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
-      args: [pack], width: 800, height: 600, dpr, gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
+    driver = await VelliumDriver.launch({ binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? bin("vellium-runtime"),
+      args: [pack], width: 800, height: 600, dpr, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER });
     browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });
     const page = await browser.newPage({ viewport: { width: 800, height: 600 }, deviceScaleFactor: dpr });
     await page.setContent(await fs.readFile(fixture, "utf8"));
@@ -356,18 +356,18 @@ async function compareEditingEdges(page, cdp, driver) {
 }
 
 test("accessibility dumps report an inspector pause and observe the resumed checkpoint", {
-  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 60_000,
+  skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 60_000,
 }, async () => {
-  const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-a11y-pause-"));
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), "vellium-a11y-pause-"));
   let driver, browser, client;
   try {
     const markup = '<button id="pause-target">Before</button><script type="module" src="./start.js"></script>';
     await fs.writeFile(path.join(work, "index.html"), markup);
     await fs.writeFile(path.join(work, "start.js"), 'globalThis.started = true;');
-    const pack = path.join(work, "inspect.oxpak");
-    execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"), ["pack", work, "--html", path.join(work,"index.html"), "--out", pack], {timeout:15_000});
-    driver = await OxreactDriver.launch({ binaryPath:process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
-      args:[pack, "--inspect-brk=0"], gpuAdapter:process.env.OXREACT_GPU_ADAPTER, width:320, height:200 });
+    const pack = path.join(work, "inspect.velpak");
+    execFileSync(process.env.VELLIUM_BIN ?? bin("vellium"), ["pack", work, "--html", path.join(work,"index.html"), "--out", pack], {timeout:15_000});
+    driver = await VelliumDriver.launch({ binaryPath:process.env.VELLIUM_RUNTIME_BIN ?? bin("vellium-runtime"),
+      args:[pack, "--inspect-brk=0"], gpuAdapter:process.env.VELLIUM_GPU_ADAPTER, width:320, height:200 });
     const endpoint = driver.stderrText().match(/Inspector listening on (http:\/\/\S+)/)?.[1];
     assert.ok(endpoint, driver.stderrText());
     const targets = await (await fetch(endpoint+"/json/list",{signal:AbortSignal.timeout(5000)})).json();

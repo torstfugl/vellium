@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
-# The native module of tests/native: built into an app runtime by `oxreact build`.
+# The native module of tests/native: built into an app runtime by `vellium build`.
 [package]
-name = "oxreact-native-fixture"
+name = "vellium-native-fixture"
 version = "0.0.0"
 edition = "2024"
 license = "MIT"
@@ -10,6 +10,6 @@ publish = false
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-oxreact-native = { path = "../../../crates/oxreact-native" }
-oxreact-tauri = { path = "../../../crates/oxreact-tauri" }
+vellium-native = { path = "../../../crates/vellium-native" }
+vellium-tauri = { path = "../../../crates/vellium-tauri" }
 tokio = { version = "1", features = ["time"] }

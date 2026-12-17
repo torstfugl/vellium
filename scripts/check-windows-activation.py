@@ -123,7 +123,7 @@ def registry_value(key, name=""):
 def verify_pipe(endpoint):
     record = endpoint.read_bytes()
     assert record[:4] == b"SQI1" and len(record) == 20, "invalid instance record"
-    pipe = "oxreact-launch-" + hashlib.sha256(record[4:]).hexdigest()[:32]
+    pipe = "vellium-launch-" + hashlib.sha256(record[4:]).hexdigest()[:32]
     # Windows PowerShell uses the .NET Framework PipeStream security API.
     command = """
 $ErrorActionPreference = 'Stop'
@@ -216,7 +216,7 @@ $found | ForEach-Object {
 
 def exercise(root, receipts):
     token = uuid.uuid4().hex[:12]
-    scheme, ext, app_id = "ox-open-" + token, "ox" + token, "org.oxreact.open" + token
+    scheme, ext, app_id = "ox-open-" + token, "ox" + token, "org.vellium.open" + token
     progid = app_id + ".File." + ext
     document = root / ("Open snow 雪." + ext)
     document.touch()
@@ -225,7 +225,7 @@ def exercise(root, receipts):
     installed = Path(os.environ["LOCALAPPDATA"]) / "Programs" / app_id / "current"
     uninstaller = installed / "uninstall.exe"
     instance_key = hashlib.sha256(("app\0" + app_id).encode()).hexdigest()[:32]
-    endpoint = Path(os.environ["LOCALAPPDATA"]) / "Oxreact/instances" / (instance_key + ".endpoint")
+    endpoint = Path(os.environ["LOCALAPPDATA"]) / "Vellium/instances" / (instance_key + ".endpoint")
     config = {"name": "open-test", "distribution": {"identifier": app_id, "displayName": "OX Open " + token},
               "shell": {"urlSchemes": [scheme], "fileAssociations": [
                   {"name": "OX document", "extensions": [ext], "mimeType": "application/x-" + ext}]}}
@@ -238,11 +238,11 @@ def exercise(root, receipts):
         origin = f"http://127.0.0.1:{receipts.server_port}"
         config["network"] = {"allow": [origin]}
         inputs["receipt"] = origin + "/finish"
-    (root / "oxreact.config.json").write_text(json.dumps(config))
+    (root / "vellium.config.json").write_text(json.dumps(config))
     (web / "inputs.js").write_text("const inputs = " + json.dumps(inputs) + ";")
     binaries = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "debug"
-    subprocess.run([binaries / "oxreact.exe", "build", root, "--skip-app-build", "--dist", web,
-                    "--out", root / "output/app.exe", "--runtime", binaries / "oxreact-runtime.exe"],
+    subprocess.run([binaries / "vellium.exe", "build", root, "--skip-app-build", "--dist", web,
+                    "--out", root / "output/app.exe", "--runtime", binaries / "vellium-runtime.exe"],
                    check=True, timeout=300)
     setup, = (root / "output/installers").glob("*-setup.exe")
     try:

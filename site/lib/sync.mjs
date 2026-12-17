@@ -199,7 +199,7 @@ export function planSync({ repoRoot, manifest, commit }) {
     if (file && !fs.existsSync(path.join(repoRoot, file))) throw new SyncError(`pages.json: ${file} does not exist`);
   }
   const socialSize = social ? pngSize(fs.readFileSync(path.join(repoRoot, social.image)), social.image) : undefined;
-  const version = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages/oxreact/package.json"), "utf8")).version;
+  const version = JSON.parse(fs.readFileSync(path.join(repoRoot, "packages/vellium/package.json"), "utf8")).version;
   const data = buildData({ repo, pages, media, icon, social, socialSize, commit, version });
   files.set("data/build.json", Buffer.from(`${JSON.stringify(data, null, 2)}\n`));
   return new Map([...files].sort(([a], [b]) => (a < b ? -1 : 1)));

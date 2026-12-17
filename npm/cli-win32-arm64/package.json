@@ -1,9 +1,9 @@
 {
-  "name": "@oxreact/cli-win32-arm64",
+  "name": "@vellium/cli-win32-arm64",
   "version": "0.6.1",
-  "description": "Native oxreact CLI and oxreact-runtime binaries for Windows arm64.",
+  "description": "Native vellium CLI and vellium-runtime binaries for Windows arm64.",
   "keywords": [
-    "oxreact",
+    "vellium",
     "react",
     "native",
     "desktop",
@@ -41,7 +41,7 @@
   ],
   "exports": {
     "./package.json": "./package.json",
-    "./bin/oxreact.exe": "./bin/oxreact.exe",
-    "./bin/oxreact-runtime.exe": "./bin/oxreact-runtime.exe"
+    "./bin/vellium.exe": "./bin/vellium.exe",
+    "./bin/vellium-runtime.exe": "./bin/vellium-runtime.exe"
   }
 }

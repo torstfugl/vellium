@@ -43,7 +43,7 @@ interface FrameTimelineSummary {
 
 declare global {
   interface Window {
-    __oxreactFrameTimeline?: FrameTimelineProbe;
+    __velliumFrameTimeline?: FrameTimelineProbe;
   }
 }
 
@@ -83,7 +83,7 @@ export function App() {
       rafId = requestAnimationFrame(tick);
     };
 
-    window.__oxreactFrameTimeline = {
+    window.__velliumFrameTimeline = {
       start() {
         if (rafId !== null) cancelAnimationFrame(rafId);
         deltas = [];
@@ -104,7 +104,7 @@ export function App() {
 
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
-      delete window.__oxreactFrameTimeline;
+      delete window.__velliumFrameTimeline;
     };
   }, []);
 

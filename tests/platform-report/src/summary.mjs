@@ -22,8 +22,8 @@ const suites = {
   cases: path.join(repoRoot, "tests/reftests/cases"),
   results: path.join(repoRoot, "tests/results"),
 };
-const defaultOxreact = path.join(repoRoot, "target/debug/oxreact");
-const defaultRuntime = path.join(repoRoot, "target/debug/oxreact-runtime");
+const defaultVellium = path.join(repoRoot, "target/debug/vellium");
+const defaultRuntime = path.join(repoRoot, "target/debug/vellium-runtime");
 
 function submoduleCommit() {
   try {
@@ -70,15 +70,15 @@ export function excalidrawStatus(reportRelPath = "platform/excalidraw-native.jso
  * Report-only: the numbers land in the summary whether or not they pass.
  */
 export async function r3Status({
-  oxreactBin = process.env.OXREACT_BIN || defaultOxreact,
-  runtimeBin = process.env.OXREACT_RUNTIME_BIN || defaultRuntime,
-  gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
+  velliumBin = process.env.VELLIUM_BIN || defaultVellium,
+  runtimeBin = process.env.VELLIUM_RUNTIME_BIN || defaultRuntime,
+  gpuAdapter = process.env.VELLIUM_GPU_ADAPTER || "auto",
   env = null,
 } = {}) {
-  if (!fs.existsSync(oxreactBin) || !fs.existsSync(runtimeBin)) {
+  if (!fs.existsSync(velliumBin) || !fs.existsSync(runtimeBin)) {
     return {
       status: "not-run",
-      reason: `missing ${fs.existsSync(oxreactBin) ? "runtime" : "oxreact"} binary; build the workspace first`,
+      reason: `missing ${fs.existsSync(velliumBin) ? "runtime" : "vellium"} binary; build the workspace first`,
     };
   }
   try {
@@ -90,7 +90,7 @@ export async function r3Status({
       resultsRoot: path.join(repoRoot, "target/platform-report", `r3-${gpuAdapter}`),
       suite: "r3-canvas",
       mode: "compare",
-      oxreactBin,
+      velliumBin,
       runtimeBin,
       gpuAdapter,
       env,
@@ -161,7 +161,7 @@ export async function generatePlatformSummary({
   outPath = path.join(suites.results, "platform/summary.json"),
   canvasChromium = null,
   includeNative = true,
-  oxreactBin,
+  velliumBin,
   runtimeBin,
   gpuAdapter,
 } = {}) {
@@ -174,12 +174,12 @@ export async function generatePlatformSummary({
   const hardwareEnv = { VK_ICD_FILENAMES: null };
   const nativeBlocked = {
     status: "blocked",
-    reason: "set OXREACT_GPU_TESTS=1 to run native Canvas WPT",
+    reason: "set VELLIUM_GPU_TESTS=1 to run native Canvas WPT",
   };
   const [nativeSoftware, nativeHardware] = includeNative
     ? await Promise.all([
-        runCanvasWpt({ engine: "native", oxreactBin, runtimeBin, gpuAdapter: "software", env: softwareEnv }),
-        runCanvasWpt({ engine: "native", oxreactBin, runtimeBin, gpuAdapter: "auto", env: hardwareEnv }),
+        runCanvasWpt({ engine: "native", velliumBin, runtimeBin, gpuAdapter: "software", env: softwareEnv }),
+        runCanvasWpt({ engine: "native", velliumBin, runtimeBin, gpuAdapter: "auto", env: hardwareEnv }),
       ])
     : [nativeBlocked, nativeBlocked];
   const native = nativeSoftware;
@@ -187,13 +187,13 @@ export async function generatePlatformSummary({
   // sequentially rather than racing on stageSuite's copy.
   const r3Skipped = {
     status: "not-run",
-    reason: "set OXREACT_GPU_TESTS=1 to run native R3 compare",
+    reason: "set VELLIUM_GPU_TESTS=1 to run native R3 compare",
   };
   const r3Software = includeNative
-    ? await r3Status({ oxreactBin, runtimeBin, gpuAdapter: "software", env: softwareEnv })
+    ? await r3Status({ velliumBin, runtimeBin, gpuAdapter: "software", env: softwareEnv })
     : r3Skipped;
   const r3Hardware = includeNative
-    ? await r3Status({ oxreactBin, runtimeBin, gpuAdapter: "auto", env: hardwareEnv })
+    ? await r3Status({ velliumBin, runtimeBin, gpuAdapter: "auto", env: hardwareEnv })
     : r3Skipped;
   const excalidrawSoftware = excalidrawStatus("platform/excalidraw-native.json");
   const excalidrawHardware = excalidrawStatus("platform/excalidraw-native-auto.json");
@@ -234,8 +234,8 @@ export async function generatePlatformSummary({
       auto: excalidrawHardware,
     },
     checks: {
-      checkSh: process.env.OXREACT_CHECK_SH_RESULT || "not-recorded",
-      lavapipe: process.env.OXREACT_LAVAPIPE_RESULT || "not-recorded",
+      checkSh: process.env.VELLIUM_CHECK_SH_RESULT || "not-recorded",
+      lavapipe: process.env.VELLIUM_LAVAPIPE_RESULT || "not-recorded",
     },
     generatedBy: "tests/platform-report/src/summary.mjs",
   };

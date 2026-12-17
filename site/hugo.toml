@@ -4,7 +4,7 @@
 
 baseURL = "https://project-oxreact.github.io/oxreact/"
 locale = "en"
-title = "Oxreact documentation"
+title = "Vellium documentation"
 disableKinds = ["taxonomy", "term", "rss", "sitemap"]
 enableGitInfo = false
 enableRobotsTXT = false

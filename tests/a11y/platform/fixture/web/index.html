@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Oxreact accessibility fixture</title></head>
+<head><meta charset="utf-8"><title>Vellium accessibility fixture</title></head>
 <body>
   <main>
     <h1>Native accessibility</h1>
@@ -41,7 +41,7 @@ BC</textarea></label>
       close.addEventListener("click", () => window.close());
       document.querySelector("main").replaceChildren(heading, close);
     } else {
-      const native = globalThis[Symbol.for("oxreact.native")];
+      const native = globalThis[Symbol.for("vellium.native")];
       if (native?.window) {
         // A separate native readback of DOM focus, even if the AX tree stops updating.
         document.addEventListener("focusin", event => {

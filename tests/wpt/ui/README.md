@@ -24,7 +24,7 @@ The promise-job incumbent page checks the reply window for each
 The `popover` subset is the HTML popovers directory (`html/semantics/popovers/`) and
 the `close-watcher`, `interestfor` and shadow-dom focus-navigation helper pages it loads, in
 the packed native runtime only (the pages need layout, input and focus). It leaves out the
-files Chromium itself does not pass at the pinned build. What does not pass in Oxreact has an entry
+files Chromium itself does not pass at the pinned build. What does not pass in Vellium has an entry
 in [expected-failures.json](expected-failures.json) with the reason: `command` and
 `commandfor` invokers, `interestfor`, declarative shadow DOM, element fullscreen, the
 `overlay` property, CSS anchor positioning, touch input and `document.currentScript` are not
@@ -46,7 +46,7 @@ upstream file, with its `<meta name="variant">` query when it has variants
 
 | Lane | Runs in | Cases |
 | --- | --- | --- |
-| `node` | oxreact-dom in Node ([../run.mjs](../run.mjs)), no layout, style or selectors | event constructors, `getModifierState`, legacy `init*Event`, IDL attributes |
+| `node` | vellium-dom in Node ([../run.mjs](../run.mjs)), no layout, style or selectors | event constructors, `getModifierState`, legacy `init*Event`, IDL attributes |
 | `native` | the packed native runtime, through test-control | everything that needs layout, style, hit testing or input |
 | `chromium` | Chromium only | pen and touch cases: test-control input has a mouse only |
 
@@ -65,7 +65,7 @@ column):
 | ResizeObserver (`resize-observer/`) | 32 | 0 | 32 | 0 |
 | IntersectionObserver (`intersection-observer/`) | 97 | 0 | 97 | 0 |
 
-The Node lane holds the files that need nothing but oxreact-dom's JavaScript:
+The Node lane holds the files that need nothing but vellium-dom's JavaScript:
 the Node runner has no selector engine, style or layout, so a file that calls
 `querySelector` or `getComputedStyle` runs natively instead.
 
@@ -172,10 +172,10 @@ node tests/wpt/ui/run.mjs --engine native --report-only --out tests/results/wpt-
 ```
 
 Results go to `tests/results/wpt-ui/<engine>.json`. `npm test` in
-`@oxreact/wpt` runs Chromium and the Node lane; the native lane runs
-there when `OXREACT_GPU_TESTS=1` and reports `blocked` when `oxreact` and
-`oxreact-runtime` are not built (`OXREACT_BIN`, `OXREACT_RUNTIME_BIN` and
-`OXREACT_GPU_ADAPTER` override the defaults).
+`@vellium/wpt` runs Chromium and the Node lane; the native lane runs
+there when `VELLIUM_GPU_TESTS=1` and reports `blocked` when `vellium` and
+`vellium-runtime` are not built (`VELLIUM_BIN`, `VELLIUM_RUNTIME_BIN` and
+`VELLIUM_GPU_ADAPTER` override the defaults).
 
 Wall times on a 32-thread Linux machine: Chromium about 85 s for all 358
 cases, the Node lane under a second, the native lane about 14 minutes for its

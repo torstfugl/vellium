@@ -59,7 +59,7 @@ text. The image must be a PNG; the sync reads its size from the file.
 1. **Install Pagefind** from `site/package-lock.json`, if it isn't installed.
 2. **Fetch Hugo.** `lib/hugo.mjs` downloads the release pinned in
    `site/tools.json` into `target/site-tools/` and checks its sha256. To use
-   a Hugo you already have, set `OXREACT_HUGO` to its path. It must be the
+   a Hugo you already have, set `VELLIUM_HUGO` to its path. It must be the
    pinned version.
 3. **Sync.** `lib/sync.mjs` turns each listed page into Hugo content under
    `site/.gen/`, which git ignores:

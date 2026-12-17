@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-// Native `oxreact build` and `oxreact dev` on every supported Vite major, with
+// Native `vellium build` and `vellium dev` on every supported Vite major, with
 // a React plugin (see vite-matrix.mjs): a production build runs in
-// the real runtime, and under `oxreact dev` an edit arrives through HMR while
+// the real runtime, and under `vellium dev` an edit arrives through HMR while
 // Fast Refresh keeps component state. Needs a GPU device, so it runs only
-// when OXREACT_GPU_TESTS=1 or OXREACT_NATIVE_DEV_TESTS=1.
+// when VELLIUM_GPU_TESTS=1 or VELLIUM_NATIVE_DEV_TESTS=1.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -11,13 +11,13 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 
-import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
+import { VelliumDriver } from "../../compat/src/vellium-driver.mjs";
 import { launchable } from "../../excalidraw/src/build.mjs";
-import { defaultOxreactBin } from "./measure-native.mjs";
+import { defaultVelliumBin } from "./measure-native.mjs";
 import { VITE_MATRIX, createFixtureApp } from "./vite-matrix.mjs";
 
 const enabled =
-  process.env.OXREACT_GPU_TESTS === "1" || process.env.OXREACT_NATIVE_DEV_TESTS === "1";
+  process.env.VELLIUM_GPU_TESTS === "1" || process.env.VELLIUM_NATIVE_DEV_TESTS === "1";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -42,16 +42,16 @@ async function waitFor(driver, expression, label, timeoutMs = 20_000) {
 
 for (const fixture of VITE_MATRIX) {
   test(
-    `oxreact build packs a Vite ${fixture.vite} production build with ${fixture.react.name} that runs natively`,
+    `vellium build packs a Vite ${fixture.vite} production build with ${fixture.react.name} that runs natively`,
     {
       timeout: 180_000,
-      skip: enabled ? false : "set OXREACT_GPU_TESTS=1 or OXREACT_NATIVE_DEV_TESTS=1 to run native oxreact build",
+      skip: enabled ? false : "set VELLIUM_GPU_TESTS=1 or VELLIUM_NATIVE_DEV_TESTS=1 to run native vellium build",
     },
     async () => {
       const { appDir, workDir, cleanup } = createFixtureApp(fixture, "build");
       let driver = null;
       try {
-        // oxreact build runs the app's own `npm run build`, as `npx oxreact build`
+        // vellium build runs the app's own `npm run build`, as `npx vellium build`
         // would, but keeps its output; run it once here to see which Vite builds.
         const npm = process.platform === "win32" ? "npm.cmd" : "npm";
         const banner = execFileSync(npm, ["run", "build"], {
@@ -62,20 +62,20 @@ for (const fixture of VITE_MATRIX) {
         });
         assert.match(banner, new RegExp(`vite v${fixture.vite.replaceAll(".", "\\.")}\\b`));
 
-        const oxreactBin = defaultOxreactBin();
+        const velliumBin = defaultVelliumBin();
         const runtime =
-          process.env.OXREACT_RUNTIME_BIN ||
-          path.join(path.dirname(oxreactBin), `oxreact-runtime${process.platform === "win32" ? ".exe" : ""}`);
+          process.env.VELLIUM_RUNTIME_BIN ||
+          path.join(path.dirname(velliumBin), `vellium-runtime${process.platform === "win32" ? ".exe" : ""}`);
         const out = path.join(workDir, "counter");
         fs.mkdirSync(workDir, { recursive: true });
-        execFileSync(oxreactBin, ["build", "--no-installer", appDir, "--developer-hooks", "--runtime", runtime, "--out", out], {
+        execFileSync(velliumBin, ["build", "--no-installer", appDir, "--developer-hooks", "--runtime", runtime, "--out", out], {
           stdio: ["ignore", "pipe", "pipe"],
           timeout: 120_000,
         });
         const built = fs.readFileSync(path.join(appDir, "dist/index.html"), "utf8");
         assert.match(built, /<script type="module"[^>]*src="\/assets\/[^"]+\.js"/);
 
-        driver = await OxreactDriver.launch({
+        driver = await VelliumDriver.launch({
           binaryPath: launchable(out).executable,
           headless: true,
           width: 800,
@@ -103,17 +103,17 @@ for (const fixture of VITE_MATRIX) {
   );
 
   test(
-    `native oxreact dev on Vite ${fixture.vite} with ${fixture.react.name} ${fixture.react.version} keeps state across an edit`,
+    `native vellium dev on Vite ${fixture.vite} with ${fixture.react.name} ${fixture.react.version} keeps state across an edit`,
     {
       timeout: 180_000,
-      skip: enabled ? false : "set OXREACT_GPU_TESTS=1 or OXREACT_NATIVE_DEV_TESTS=1 to run native oxreact dev",
+      skip: enabled ? false : "set VELLIUM_GPU_TESTS=1 or VELLIUM_NATIVE_DEV_TESTS=1 to run native vellium dev",
     },
     async () => {
       const { appDir, workDir, cleanup } = createFixtureApp(fixture, "native");
       let driver = null;
       try {
-        driver = await OxreactDriver.launch({
-          binaryPath: defaultOxreactBin(),
+        driver = await VelliumDriver.launch({
+          binaryPath: defaultVelliumBin(),
           args: ["dev", appDir, "--port", "0", "--work-dir", workDir],
           headless: true,
           width: 800,
@@ -123,7 +123,7 @@ for (const fixture of VITE_MATRIX) {
         await waitFor(
           driver,
           `document.querySelector('[data-testid="count"]')?.textContent.trim() === "0"`,
-          "the counter to mount through oxreact dev",
+          "the counter to mount through vellium dev",
           90_000,
         );
         // Interact only once the first frames have settled, as compare-apps

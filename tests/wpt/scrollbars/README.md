@@ -21,4 +21,4 @@ The command fails for unexpected results. Both lanes render the iframe viewport 
 including their match and mismatch references.
 
 Run the paired pointer checks with
-`OXREACT_GPU_TESTS=1 node --test tests/reftests/src/scrollbar-input.test.mjs`.
+`VELLIUM_GPU_TESTS=1 node --test tests/reftests/src/scrollbar-input.test.mjs`.

@@ -13,8 +13,8 @@
       "/Assistant-Regular.woff2",
       "/Cascadia.woff2",
       "/Virgil.woff2",
-      "/__oxreact/document.bin",
-      "/__oxreact/manifest.json",
+      "/__vellium/document.bin",
+      "/__vellium/manifest.json",
       "/_headers",
       "/android-chrome-192x192.png",
       "/android-chrome-512x512.png",
@@ -402,7 +402,7 @@
     "height": 800
   },
   "runtime": {
-    "path": "target/dist/oxreact-runtime",
+    "path": "target/dist/vellium-runtime",
     "profile": "dist",
     "bytes": 80522648
   },
@@ -426,7 +426,7 @@
   "checks": [
     {
       "name": "the pack serves every asset the app requests",
-      "component": "oxreact-cli (packing)",
+      "component": "vellium-cli (packing)",
       "pass": true,
       "detail": {
         "requests": 9,
@@ -436,7 +436,7 @@
     },
     {
       "name": "app mounts",
-      "component": "oxreact-dom (document JavaScript)",
+      "component": "vellium-dom (document JavaScript)",
       "pass": true,
       "detail": {
         "canvases": 2
@@ -444,7 +444,7 @@
     },
     {
       "name": "toolbar is present",
-      "component": "oxreact-layout / oxreact-paint",
+      "component": "vellium-layout / vellium-paint",
       "pass": true,
       "detail": {
         "buttons": 12
@@ -452,7 +452,7 @@
     },
     {
       "name": "drawing a rectangle changes the canvas",
-      "component": "oxreact-canvas / oxreact-dom canvas recorder",
+      "component": "vellium-canvas / vellium-dom canvas recorder",
       "pass": true,
       "detail": {
         "differingPixels": 7592,
@@ -537,7 +537,7 @@
     "moduleErrorProbe": {
       "moduleRan": "yes",
       "reported": true,
-      "stderrTail": "JavaScript error: Error: oxreact-module-probe\n    at http://oxreact.invalid/index.html:1:35\nconsole.error: Error: oxreact-module-probe\n    at http://oxreact.invalid/index.html:1:35\n"
+      "stderrTail": "JavaScript error: Error: vellium-module-probe\n    at http://vellium.invalid/index.html:1:35\nconsole.error: Error: vellium-module-probe\n    at http://vellium.invalid/index.html:1:35\n"
     },
     "stderrTail": ""
   },

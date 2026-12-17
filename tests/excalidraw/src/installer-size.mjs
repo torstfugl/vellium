@@ -20,8 +20,8 @@ export function payloadBytes(file) {
 }
 
 function startup(binary, image) {
-  if (process.env.OXREACT_WINDOW_TESTS !== "1") {
-    return { status: "not measured", reason: "set OXREACT_WINDOW_TESTS=1 on a Linux desktop with FUSE" };
+  if (process.env.VELLIUM_WINDOW_TESTS !== "1") {
+    return { status: "not measured", reason: "set VELLIUM_WINDOW_TESTS=1 on a Linux desktop with FUSE" };
   }
   const samples = JSON.parse(run("python3", [
     path.join(repoRoot, "tests/excalidraw/appimage-startup.py"), binary, image,

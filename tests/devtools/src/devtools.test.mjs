@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
-// `oxreact dev --react-devtools` against a scripted DevTools frontend: the
+// `vellium dev --react-devtools` against a scripted DevTools frontend: the
 // real backend (react-devtools-core) runs inside the app, in the real runtime.
-// Needs a Vulkan device, so it runs only when OXREACT_GPU_TESTS=1 (CI's
-// lavapipe job) or OXREACT_NATIVE_DEV_TESTS=1.
+// Needs a Vulkan device, so it runs only when VELLIUM_GPU_TESTS=1 (CI's
+// lavapipe job) or VELLIUM_NATIVE_DEV_TESTS=1.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -13,9 +13,9 @@ import test from "node:test";
 import zlib from "node:zlib";
 
 import { Frontend, sleep } from "./bridge.mjs";
-import { enabled, fixture, oxreactBin, start } from "./session.mjs";
+import { enabled, fixture, velliumBin, start } from "./session.mjs";
 
-const skip = enabled ? false : "set OXREACT_GPU_TESTS=1 to run the React DevTools tests";
+const skip = enabled ? false : "set VELLIUM_GPU_TESTS=1 to run the React DevTools tests";
 const options = { timeout: 240_000, skip };
 
 /** Waits for `condition` in the page, polling, because React commits asynchronously. */
@@ -562,7 +562,7 @@ test("without the flag there is no hook, no backend and no connection", options,
     assert.equal(await session.driver.queryText("#inc"), "count 0");
     assert.equal(frontend.connections, 0);
     assert.equal(frontend.events.length, 0);
-    const pack = fs.readFileSync(path.join(session.work, "dev.oxpak"));
+    const pack = fs.readFileSync(path.join(session.work, "dev.velpak"));
     assert.ok(!pack.includes("__REACT_DEVTOOLS_GLOBAL_HOOK__"), "the dev pack has no DevTools code");
   } finally {
     await session.close();
@@ -574,7 +574,7 @@ test("the environment variable does what the flag does", options, async () => {
   const session = await start({
     frontend,
     flags: [],
-    env: { OXREACT_REACT_DEVTOOLS: `127.0.0.1:${frontend.port}` },
+    env: { VELLIUM_REACT_DEVTOOLS: `127.0.0.1:${frontend.port}` },
   });
   try {
     await frontend.ready();
@@ -586,7 +586,7 @@ test("the environment variable does what the flag does", options, async () => {
 
 test(
   "a window the app opens is not instrumented, so the frontend keeps the first window",
-  { timeout: 240_000, skip: process.env.OXREACT_WINDOW_TESTS === "1" ? false : "set OXREACT_WINDOW_TESTS=1 to run with real windows" },
+  { timeout: 240_000, skip: process.env.VELLIUM_WINDOW_TESTS === "1" ? false : "set VELLIUM_WINDOW_TESTS=1 to run with real windows" },
   async () => {
     // Headless runs expose only the primary window, so this one needs a window system.
     const session = await start({ headless: false });
@@ -622,7 +622,7 @@ test(
 
 test(
   "a noopener window, which has no opener and no name, is not taken for the first",
-  { timeout: 240_000, skip: process.env.OXREACT_WINDOW_TESTS === "1" ? false : "set OXREACT_WINDOW_TESTS=1 to run with real windows" },
+  { timeout: 240_000, skip: process.env.VELLIUM_WINDOW_TESTS === "1" ? false : "set VELLIUM_WINDOW_TESTS=1 to run with real windows" },
   async () => {
     const session = await start({ headless: false });
     try {
@@ -651,8 +651,8 @@ test(
   },
 );
 
-/** Runs `oxreact dev` until `stop(stderr)` says so, then ends it; returns what it wrote to stderr. */
-async function dev(args, { cwd, stop, binary = oxreactBin }) {
+/** Runs `vellium dev` until `stop(stderr)` says so, then ends it; returns what it wrote to stderr. */
+async function dev(args, { cwd, stop, binary = velliumBin }) {
   const child = spawn(binary, ["dev", ...args], { cwd, stdio: ["ignore", "ignore", "pipe"] });
   let stderr = "";
   const exited = new Promise((resolve) => child.once("close", (code) => resolve(code)));
@@ -667,11 +667,11 @@ async function dev(args, { cwd, stop, binary = oxreactBin }) {
 }
 
 test("a missing react-devtools-core fails at once with how to install it", { skip }, async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-devtools-bare-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-devtools-bare-"));
   try {
     // A copy of the binary outside the checkout, so no node_modules above it has the package.
-    const binary = path.join(dir, path.basename(oxreactBin));
-    fs.copyFileSync(oxreactBin, binary);
+    const binary = path.join(dir, path.basename(velliumBin));
+    fs.copyFileSync(velliumBin, binary);
     fs.chmodSync(binary, 0o755);
     const app = path.join(dir, "app");
     fs.mkdirSync(app);

@@ -11,7 +11,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const fixture = path.join(root, "tests/fixtures/popover");
@@ -33,12 +33,12 @@ async function both(body) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "popover-"));
   let native;
   try {
-    const pack = path.join(work, "popover.oxpak");
-    execFileSync(process.env.OXREACT_BIN ?? path.join(root, "target/debug/oxreact" + suffix),
+    const pack = path.join(work, "popover.velpak");
+    execFileSync(process.env.VELLIUM_BIN ?? path.join(root, "target/debug/vellium" + suffix),
       ["pack", fixture, "--out", pack], { timeout: 15_000 });
-    native = await OxreactDriver.launch({
-      binaryPath: process.env.OXREACT_RUNTIME_BIN ?? path.join(root, "target/debug/oxreact-runtime" + suffix),
-      args: [pack], ...SIZE, gpuAdapter: process.env.OXREACT_GPU_ADAPTER,
+    native = await VelliumDriver.launch({
+      binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? path.join(root, "target/debug/vellium-runtime" + suffix),
+      args: [pack], ...SIZE, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER,
     });
     await body(chromium, native);
   } finally {
@@ -48,7 +48,7 @@ async function both(body) {
   }
 }
 
-const gated = { skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 120_000 };
+const gated = { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 120_000 };
 
 for (const name of ["types", "events", "stack", "invokers", "layout", "trace", "overflow", "dialogs", "focus"]) {
   test(`popover ${name} match Chromium`, gated, async () => {

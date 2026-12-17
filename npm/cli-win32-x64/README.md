@@ -1,6 +1,6 @@
-# @oxreact/cli-win32-x64
+# @vellium/cli-win32-x64
 
-Prebuilt native `oxreact` CLI and `oxreact-runtime` binaries for **Windows x64**. This platform package is normally installed automatically by `@oxreact/cli`.
+Prebuilt native `vellium` CLI and `vellium-runtime` binaries for **Windows x64**. This platform package is normally installed automatically by `@vellium/cli`.
 
 ## Requirements
 
@@ -12,24 +12,24 @@ Prebuilt native `oxreact` CLI and `oxreact-runtime` binaries for **Windows x64**
 Install the user-facing CLI:
 
 ```sh
-npm install -D @oxreact/cli
+npm install -D @vellium/cli
 ```
 
 Build and run an app:
 
 ```powershell
-npx oxreact build
+npx vellium build
 .\dist\my-app.exe
 ```
 
-`oxreact build` writes `dist/my-app.exe`; replace `my-app` with the app name.
+`vellium build` writes `dist/my-app.exe`; replace `my-app` with the app name.
 
-For Vite live development, install `@oxreact/vite-plugin` and run `npx oxreact dev`.
+For Vite live development, install `@vellium/vite-plugin` and run `npx vellium dev`.
 
-If npm skipped this platform package with `--omit=optional`, restore optional dependencies with `npm install --include=optional -D @oxreact/cli`, or install both packages explicitly:
+If npm skipped this platform package with `--omit=optional`, restore optional dependencies with `npm install --include=optional -D @vellium/cli`, or install both packages explicitly:
 
 ```sh
-npm install -D @oxreact/cli @oxreact/cli-win32-x64
+npm install -D @vellium/cli @vellium/cli-win32-x64
 ```
 
 ## License

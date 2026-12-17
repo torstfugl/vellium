@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { npmCommand } from "./npm-command.mjs";
-import { OxreactDriver, controlSocketPath } from "./oxreact-driver.mjs";
+import { VelliumDriver, controlSocketPath } from "./vellium-driver.mjs";
 
 const inputs = path.dirname(fileURLToPath(import.meta.url));
 const spec = JSON.parse(fs.readFileSync(path.join(inputs, "inputs.json")));
@@ -17,7 +17,7 @@ const mode = process.argv[2];
 const windows = process.platform === "win32";
 const env = { ...process.env };
 for (const key of Object.keys(env)) {
-  if (/^OXREACT_(BIN|RUNTIME_BIN|SOURCE_DIR|SOURCE_ARCHIVE|RUNTIME_SOURCE_MANIFEST|VITE_PLUGIN)$/i.test(key)) delete env[key];
+  if (/^VELLIUM_(BIN|RUNTIME_BIN|SOURCE_DIR|SOURCE_ARCHIVE|RUNTIME_SOURCE_MANIFEST|VITE_PLUGIN)$/i.test(key)) delete env[key];
 }
 const cacheHome = path.join(app, "cache");
 if (windows) env.LOCALAPPDATA = cacheHome;
@@ -28,9 +28,9 @@ else {
   env.HOME = cacheHome;
 }
 env.PYTHON3 = path.join(app, "unused-stylo-interpreter");
-const cli = path.join(app, "node_modules/@oxreact/cli/dist/cli.js");
+const cli = path.join(app, "node_modules/@vellium/cli/dist/cli.js");
 const platformBin = path.join(app, "node_modules", spec.platformPackage, "bin");
-const generated = path.join(app, "target/oxreact-runtime");
+const generated = path.join(app, "target/vellium-runtime");
 const expected = JSON.stringify(["hello release", "hello release", "name required"]);
 const timeout = 90 * 60_000;
 
@@ -38,7 +38,7 @@ function run(command, args, cwd = app, capture = false) {
   return execFileSync(command, args, { cwd, env, timeout, encoding: "utf8",
     stdio: ["ignore", capture ? "pipe" : "inherit", capture ? "pipe" : "inherit"], maxBuffer: 64 * 1024 * 1024 });
 }
-function oxreact(...args) { run(process.execPath, [cli, ...args]); }
+function vellium(...args) { run(process.execPath, [cli, ...args]); }
 
 async function checkPage(driver) {
   try {
@@ -68,7 +68,7 @@ name = "release-sample"
 version = "0.1.0"
 edition = "2024"
 [dependencies]
-oxreact-native = "=${spec.version}"
+vellium-native = "=${spec.version}"
 `);
   const install = npmCommand("npm", ["install", "--no-audit", "--no-fund",
     ...spec.tarballs.map(file => path.join(inputs, file))]);
@@ -77,15 +77,15 @@ oxreact-native = "=${spec.version}"
   const pin = JSON.parse(fs.readFileSync(path.join(platformBin, "runtime-source.json")));
   assert.equal(pin.sha256, createHash("sha256").update(fs.readFileSync(archive)).digest("hex"));
   assert.equal(pin.size, fs.statSync(archive).size);
-  env.OXREACT_SOURCE_ARCHIVE = archive;
-  oxreact("types");
-  oxreact("types", "--check");
+  env.VELLIUM_SOURCE_ARCHIVE = archive;
+  vellium("types");
+  vellium("types", "--check");
   run(process.execPath, [path.join(app, "node_modules/typescript/bin/tsc"), "--strict", "--noEmit",
-    "--module", "NodeNext", "main.ts", "oxreact-native.d.ts"]);
-  oxreact("build", "--developer-hooks", "--no-installer");
+    "--module", "NodeNext", "main.ts", "vellium-native.d.ts"]);
+  vellium("build", "--developer-hooks", "--no-installer");
   const graph = JSON.parse(run("cargo", ["metadata", "--format-version=1", "--locked",
     "--filter-platform", "host-tuple"], generated, true));
-  for (const name of ["oxreact-host", "oxreact-native", "oxreact-native-macros"]) {
+  for (const name of ["vellium-host", "vellium-native", "vellium-native-macros"]) {
     const packages = graph.packages.filter(p => p.name === name);
     assert.equal(packages.length, 1, name);
     const source = fs.realpathSync(packages[0].manifest_path).split(path.sep);
@@ -105,27 +105,27 @@ oxreact-native = "=${spec.version}"
   console.log(`runtime source ${pin.size} bytes; packed app ${size} bytes`);
   assert.ok(size < 150 * 1024 * 1024, "packed fixture exceeds the release budget");
   if (process.platform === "linux") {
-    await checkPage(await OxreactDriver.launch({ binaryPath, env, gpuAdapter: "software", timeoutMs: 60_000 }));
+    await checkPage(await VelliumDriver.launch({ binaryPath, env, gpuAdapter: "software", timeoutMs: 60_000 }));
   }
 } else if (mode === "offline") {
   env.CARGO_NET_OFFLINE = "true";
-  oxreact("types", "--check");
-  oxreact("build", "--skip-app-build", "--developer-hooks", "--no-installer");
+  vellium("types", "--check");
+  vellium("build", "--skip-app-build", "--developer-hooks", "--no-installer");
   const pin = JSON.parse(fs.readFileSync(path.join(platformBin, "runtime-source.json")));
-  const root = windows ? path.join(cacheHome, "oxreact/Cache")
-    : path.join(cacheHome, process.platform === "darwin" ? "Library/Caches/oxreact" : "oxreact");
+  const root = windows ? path.join(cacheHome, "vellium/Cache")
+    : path.join(cacheHome, process.platform === "darwin" ? "Library/Caches/vellium" : "vellium");
   const cached = path.join(root, "runtime-source", spec.version, pin.sha256);
-  assert.equal(fs.readFileSync(path.join(cached, ".oxreact-source-sha256"), "utf8"), pin.sha256);
+  assert.equal(fs.readFileSync(path.join(cached, ".vellium-source-sha256"), "utf8"), pin.sha256);
   fs.rmSync(cached, { recursive: true }); // Only this fixture's private cache.
   assert.throws(() => run(process.execPath, [cli, "types", "--check"], app, true),
     error => error.status === 1 && error.stderr?.includes("no verified cached runtime source"));
-  env.OXREACT_SOURCE_ARCHIVE = path.join(inputs, spec.archive);
-  oxreact("types", "--check");
+  env.VELLIUM_SOURCE_ARCHIVE = path.join(inputs, spec.archive);
+  vellium("types", "--check");
 } else if (mode === "dev" && process.platform === "linux") {
   env.CARGO_NET_OFFLINE = "true";
   env.RUSTY_V8_ARCHIVE ??= path.join(generated, "target/dist/gn_out/obj/librusty_v8.a");
   const socketPath = controlSocketPath("native-dev");
-  const child = spawn(path.join(platformBin, "oxreact"),
+  const child = spawn(path.join(platformBin, "vellium"),
     ["dev", "--headless", "--port", "0", "--test-control", socketPath], {
       cwd: app, env, stdio: "inherit", detached: true,
     });
@@ -133,9 +133,9 @@ oxreact-native = "=${spec.version}"
     let driver;
     const deadline = Date.now() + timeout;
     while (!driver) {
-      assert.ok(child.exitCode === null && child.signalCode === null, "oxreact dev exited before opening test control");
-      assert.ok(Date.now() < deadline, "oxreact dev timed out");
-      try { driver = await OxreactDriver.connect({ socketPath, timeoutMs: 1000 }); }
+      assert.ok(child.exitCode === null && child.signalCode === null, "vellium dev exited before opening test control");
+      assert.ok(Date.now() < deadline, "vellium dev timed out");
+      try { driver = await VelliumDriver.connect({ socketPath, timeoutMs: 1000 }); }
       catch (error) { if (fs.existsSync(socketPath)) throw error; }
     }
     await checkPage(driver);

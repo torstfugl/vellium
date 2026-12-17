@@ -1,9 +1,9 @@
 {
-  "name": "@oxreact/cli-linux-arm64",
+  "name": "@vellium/cli-linux-arm64",
   "version": "0.6.1",
-  "description": "Native oxreact CLI and oxreact-runtime binaries for Linux arm64 (glibc).",
+  "description": "Native vellium CLI and vellium-runtime binaries for Linux arm64 (glibc).",
   "keywords": [
-    "oxreact",
+    "vellium",
     "react",
     "native",
     "desktop",
@@ -44,7 +44,7 @@
   ],
   "exports": {
     "./package.json": "./package.json",
-    "./bin/oxreact": "./bin/oxreact",
-    "./bin/oxreact-runtime": "./bin/oxreact-runtime"
+    "./bin/vellium": "./bin/vellium",
+    "./bin/vellium-runtime": "./bin/vellium-runtime"
   }
 }

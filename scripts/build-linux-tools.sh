@@ -12,6 +12,6 @@ elif [[ $# -ne 0 ]]; then
   echo "usage: $0 [linux-target-triple]" >&2
   exit 2
 fi
-cargo build "${args[@]}" -p oxreact-appimage
-digest=$(sha256sum < "$dir/dist/oxreact-appimage")
-OXREACT_APPIMAGE_LAUNCHER_SHA256="${digest%% *}" cargo build "${args[@]}" -p oxreact-cli --bin oxreact
+cargo build "${args[@]}" -p vellium-appimage
+digest=$(sha256sum < "$dir/dist/vellium-appimage")
+VELLIUM_APPIMAGE_LAUNCHER_SHA256="${digest%% *}" cargo build "${args[@]}" -p vellium-cli --bin vellium

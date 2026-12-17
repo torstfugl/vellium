@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 export { AppDriver } from "./driver.mjs";
 export { ChromiumDriver, findChromiumPath } from "./chromium-driver.mjs";
-export { OxreactDriver, encodeModifiers, keyToCode } from "./oxreact-driver.mjs";
+export { VelliumDriver, encodeModifiers, keyToCode } from "./vellium-driver.mjs";
 export { startMockTestControlServer } from "./mock-server.mjs";
 export {
   APPS,

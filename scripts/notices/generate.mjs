@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Writes THIRD_PARTY_NOTICES.txt, the licences of the third-party software
-// linked into the shipped oxreact and oxreact-runtime binaries:
+// linked into the shipped vellium and vellium-runtime binaries:
 //   1. the libraries in V8's prebuilt static library, from
 //      scripts/notices/v8/components.json and the licence texts beside it;
 //   2. the Rust crates, from cargo-about with scripts/notices/about.toml.
@@ -111,9 +111,9 @@ function rustSection() {
 
 export function renderNotices() {
   return [
-    "Third-party software in Oxreact",
+    "Third-party software in Vellium",
     "",
-    "The oxreact CLI, the oxreact-runtime binary and every app that `oxreact build`",
+    "The vellium CLI, the vellium-runtime binary and every app that `vellium build`",
     "makes from the runtime include the software listed below. Each entry names",
     "the licence it is used under, followed by the licence text. Print this file",
     "from a runtime or a built app with `--third-party-notices`.",

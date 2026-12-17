@@ -63,7 +63,7 @@ jobs:
           node-version: "26"
           cache: npm
 
-      - name: Build JS workspaces (oxreact-host and oxreact-js embed oxreact-dom)
+      - name: Build JS workspaces (vellium-host and vellium-js embed vellium-dom)
         run: |
           timeout 180 npm ci
           timeout 180 npm run build --workspaces --if-present
@@ -81,7 +81,7 @@ jobs:
         run: timeout 300 cargo test --workspace --no-fail-fast
 
       # The react-dom cases the Node lane excludes need the document engine's
-      # parser and selector bridges, so they run in oxreact-js's document
+      # parser and selector bridges, so they run in vellium-js's document
       # runner. It needs no GPU, but it does need the three React checkouts.
       - name: Cache unmodified React 18.3.1 test checkout
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -136,8 +136,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends chromium-browser fonts-dejavu-core fonts-liberation || \
           sudo apt-get install -y --no-install-recommends chromium fonts-dejavu-core fonts-liberation
 
-      # Build before testing, as scripts/check.mjs does: the oxreact
-      # package's staging tests read @oxreact/vite-plugin's dist/.
+      # Build before testing, as scripts/check.mjs does: the vellium
+      # package's staging tests read @vellium/vite-plugin's dist/.
       - name: Install and build workspace dependencies
         run: |
           timeout 180 npm ci || timeout 180 npm install
@@ -152,7 +152,7 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
       - name: Check npm licences
@@ -190,7 +190,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 60
     steps:
-      # `oxreact build` compiles an app runtime from the generated main.rs and
+      # `vellium build` compiles an app runtime from the generated main.rs and
       # the app's module crate, then runs the packed app headless. Only the
       # release workflow exercised that path before 0.6.1, which is how a
       # template that no longer compiled reached the 0.6.0 tag.
@@ -233,7 +233,7 @@ jobs:
           cache-directories: tests/native/target
 
       - name: Refetch the V8 static library after a cache restore
-        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-* tests/native/target/oxreact-runtime/target/*/build/v8-* tests/native/target/oxreact-runtime/target/*/.fingerprint/v8-*
+        run: rm -rf target/*/build/v8-* target/*/.fingerprint/v8-* tests/native/target/vellium-runtime/target/*/build/v8-* tests/native/target/vellium-runtime/target/*/.fingerprint/v8-*
 
       - name: Setup Node.js 26
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -246,12 +246,12 @@ jobs:
           timeout 180 npm ci || timeout 180 npm install
           timeout 180 npm run build --workspaces --if-present
 
-      - name: Build the oxreact CLI
-        run: timeout 1200 cargo build --locked --bin oxreact
+      - name: Build the vellium CLI
+        run: timeout 1200 cargo build --locked --bin vellium
 
       - name: Build and run an app with native modules
         env:
-          OXREACT_GPU_ADAPTER: software
+          VELLIUM_GPU_ADAPTER: software
         run: timeout 2400 node tests/native/run.mjs
 
   gpu-headless-lavapipe:
@@ -334,7 +334,7 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
       - name: Verify lavapipe Vulkan device
@@ -344,72 +344,72 @@ jobs:
         run: timeout 1200 cargo test --workspace --no-run
 
       - name: Build the stripped dist-profile runtime for the Excalidraw native tests
-        run: timeout 2400 cargo build --profile dist -p oxreact-host --bin oxreact-runtime
+        run: timeout 2400 cargo build --profile dist -p vellium-host --bin vellium-runtime
 
-      - name: Run R1 inline geometry comparison (oxreact-layout)
+      - name: Run R1 inline geometry comparison (vellium-layout)
         run: |
           rm -rf target/r1-packs
           mkdir -p target/r1-packs/01-inline
           for f in tests/reftests/cases/r1/01-inline/*.html; do
             name="$(basename "$f" .html)"
-            timeout 30 target/debug/oxreact pack tests/reftests/cases/r1 --html "$f" --out "target/r1-packs/01-inline/${name}.oxpak" >/dev/null
+            timeout 30 target/debug/vellium pack tests/reftests/cases/r1 --html "$f" --out "target/r1-packs/01-inline/${name}.velpak" >/dev/null
           done
-          OXREACT_R1_PACKS="$PWD/target/r1-packs" timeout 120 cargo test --workspace -- --ignored compares_r1_layout_to_chromium --nocapture
+          VELLIUM_R1_PACKS="$PWD/target/r1-packs" timeout 120 cargo test --workspace -- --ignored compares_r1_layout_to_chromium --nocapture
 
       - name: Run headless GPU tests
         env:
-          OXREACT_GPU_TESTS: "1"
-          OXREACT_GPU_ADAPTER: software
+          VELLIUM_GPU_TESTS: "1"
+          VELLIUM_GPU_ADAPTER: software
         run: timeout 300 cargo test --workspace --no-fail-fast
 
       - name: Compare editing host input and selection pixels on lavapipe
         env:
-          OXREACT_GPU_TESTS: "1"
-          OXREACT_GPU_ADAPTER: software
+          VELLIUM_GPU_TESTS: "1"
+          VELLIUM_GPU_ADAPTER: software
         run: timeout 120 node --test tests/reftests/src/contenteditable-input.test.mjs
 
       - name: Verify crash reports and minidumps across app restarts
         env:
-          OXREACT_GPU_TESTS: "1"
+          VELLIUM_GPU_TESTS: "1"
         run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
 
       - name: Run apps/counter build and headless runtime smoke test
         env:
-          OXREACT_GPU_TESTS: "1"
-          OXREACT_GPU_ADAPTER: software
-        run: timeout 180 npm test --workspace=@oxreact/smoke
+          VELLIUM_GPU_TESTS: "1"
+          VELLIUM_GPU_ADAPTER: software
+        run: timeout 180 npm test --workspace=@vellium/smoke
 
-      - name: Measure native oxreact dev save-to-presented
+      - name: Measure native vellium dev save-to-presented
         env:
-          OXREACT_GPU_TESTS: "1"
-          OXREACT_NATIVE_DEV_TESTS: "1"
-        run: timeout 600 npm run test:native --workspace=@oxreact/dev-tests
+          VELLIUM_GPU_TESTS: "1"
+          VELLIUM_NATIVE_DEV_TESTS: "1"
+        run: timeout 600 npm run test:native --workspace=@vellium/dev-tests
 
       - name: Run the Excalidraw native smoke test (report-only)
         continue-on-error: true
         env:
-          OXREACT_GPU_TESTS: "1"
-        run: timeout 900 npm run test:native --workspace=@oxreact/excalidraw-native
+          VELLIUM_GPU_TESTS: "1"
+        run: timeout 900 npm run test:native --workspace=@vellium/excalidraw-native
 
       - name: Check the 10 canonical scene baselines in Chromium
-        run: timeout 900 npm run scenes:check --workspace=@oxreact/excalidraw-native
+        run: timeout 900 npm run scenes:check --workspace=@vellium/excalidraw-native
 
       - name: Run the Excalidraw end-to-end flow (native report-only)
         continue-on-error: true
         env:
-          OXREACT_GPU_TESTS: "1"
-        run: timeout 1200 npm run e2e --workspace=@oxreact/excalidraw-native
+          VELLIUM_GPU_TESTS: "1"
+        run: timeout 1200 npm run e2e --workspace=@vellium/excalidraw-native
 
       - name: Compare desktop accessibility with pinned Chromium
         env:
-          OXREACT_GPU_TESTS: "1"
-          OXREACT_GPU_ADAPTER: software
+          VELLIUM_GPU_TESTS: "1"
+          VELLIUM_GPU_ADAPTER: software
         run: timeout 420 node --test tests/compat/src/accessibility*.test.mjs
 
       - name: Write the platform report (R3 report-only)
         env:
-          OXREACT_GPU_TESTS: "1"
-        run: timeout 900 npm test --workspace=@oxreact/platform-report
+          VELLIUM_GPU_TESTS: "1"
+        run: timeout 900 npm test --workspace=@vellium/platform-report
 
       - name: Upload the platform report
         if: always()
@@ -428,8 +428,8 @@ jobs:
             --suite r1 \
             --mode compare \
             --gpu-adapter software \
-            --oxreact-bin target/debug/oxreact \
-            --runtime target/debug/oxreact-runtime \
+            --vellium-bin target/debug/vellium \
+            --runtime target/debug/vellium-runtime \
             --min-pass-rate 0.90
 
       - name: Run the React app interaction scripts (counter, todomvc and shadcn) on lavapipe
@@ -437,8 +437,8 @@ jobs:
           timeout 600 node --experimental-vm-modules tests/compat/src/compare-apps.mjs \
             --apps counter,todomvc,shadcn \
             --gpu-adapter software \
-            --oxreact-bin target/debug/oxreact \
-            --runtime target/debug/oxreact-runtime
+            --vellium-bin target/debug/vellium \
+            --runtime target/debug/vellium-runtime
 
   shipped-binary:
     name: Stripped shipping runtime and app binary size
@@ -483,23 +483,23 @@ jobs:
       # [profile.dist] is release + strip = "symbols": the runtime that ships.
       - name: Build the stripped dist-profile runtime
         run: |
-          timeout 3000 cargo build --profile dist -p oxreact-host --bin oxreact-runtime
-          runtime_size="$(stat -c%s target/dist/oxreact-runtime)"
-          echo "stripped oxreact-runtime: ${runtime_size} bytes ($((runtime_size / 1024 / 1024)) MiB)"
+          timeout 3000 cargo build --profile dist -p vellium-host --bin vellium-runtime
+          runtime_size="$(stat -c%s target/dist/vellium-runtime)"
+          echo "stripped vellium-runtime: ${runtime_size} bytes ($((runtime_size / 1024 / 1024)) MiB)"
           # .cargo/config.toml links this target with --icf=safe (about 6% smaller).
           {
-            echo "### Stripped linux x86_64 oxreact-runtime"
+            echo "### Stripped linux x86_64 vellium-runtime"
             echo "${runtime_size} bytes ($(awk -v b="${runtime_size}" 'BEGIN { printf "%.2f", b / 1048576 }') MiB), linked with identical-function folding"
           } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Build the oxreact CLI
-        run: timeout 900 cargo build -p oxreact-cli --bin oxreact
+      - name: Build the vellium CLI
+        run: timeout 900 cargo build -p vellium-cli --bin vellium
 
       - name: Build a shipped app and check its size
         run: |
-          # No --runtime: oxreact build must prefer target/dist/oxreact-runtime over a
+          # No --runtime: vellium build must prefer target/dist/vellium-runtime over a
           # debug sibling, so shipped binaries carry no debug info.
-          timeout 300 target/debug/oxreact build --no-installer apps/counter --out target/dist/counter
+          timeout 300 target/debug/vellium build --no-installer apps/counter --out target/dist/counter
           size="$(stat -c%s target/dist/counter)"
           echo "shipped apps/counter binary: ${size} bytes ($((size / 1024 / 1024)) MiB)"
           echo "shipped apps/counter binary: ${size} bytes ($(awk -v b="${size}" 'BEGIN { printf "%.2f", b / 1048576 }') MiB)" >> "${GITHUB_STEP_SUMMARY}"
@@ -577,10 +577,10 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
-      - name: Build oxreact and oxreact-runtime
+      - name: Build vellium and vellium-runtime
         run: timeout 1200 cargo build --workspace --bins
 
       - name: Run the interactive app interaction scripts (report-only)
@@ -589,8 +589,8 @@ jobs:
             --apps virtual-list \
             --report-only \
             --gpu-adapter software \
-            --oxreact-bin target/debug/oxreact \
-            --runtime target/debug/oxreact-runtime \
+            --vellium-bin target/debug/vellium \
+            --runtime target/debug/vellium-runtime \
             --summary target/interactive-apps-report.json
 
       - name: Upload the interactive app report
@@ -673,10 +673,10 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
-      - name: Build oxreact and oxreact-runtime
+      - name: Build vellium and vellium-runtime
         run: timeout 1200 cargo build --workspace --bins
 
       - name: Run the library app interaction scripts
@@ -684,8 +684,8 @@ jobs:
           timeout 2400 node tests/compat/src/compare-apps.mjs \
             --apps library \
             --gpu-adapter software \
-            --oxreact-bin target/debug/oxreact \
-            --runtime target/debug/oxreact-runtime \
+            --vellium-bin target/debug/vellium \
+            --runtime target/debug/vellium-runtime \
             --summary target/library-apps-report.json
 
       - name: Upload the library app report
@@ -768,21 +768,21 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
-      - name: Build oxreact and oxreact-runtime
+      - name: Build vellium and vellium-runtime
         run: timeout 1200 cargo build --workspace --bins
 
       - name: Run the UI Events, Pointer Events and observer WPT native lane
         env:
-          OXREACT_GPU_ADAPTER: software
+          VELLIUM_GPU_ADAPTER: software
         run: timeout 1800 node tests/wpt/ui/run.mjs --engine native
 
       - name: Compare native scrollbar painting, input and WPT reference pairs
         env:
-          OXREACT_GPU_TESTS: "1"
-          OXREACT_GPU_ADAPTER: software
+          VELLIUM_GPU_TESTS: "1"
+          VELLIUM_GPU_ADAPTER: software
         run: |
           timeout 180 node --test tests/reftests/src/scrollbar-{paint,input}.test.mjs
           timeout 600 node tests/wpt/scrollbars/run.mjs --engine native
@@ -835,8 +835,8 @@ jobs:
           sysctl -n machdep.cpu.brand_string | grep -i Intel
           rm -rf target/*/build/v8-* target/*/.fingerprint/v8-*
           npm ci
-          npm run build --workspace @oxreact/dom
-          cargo build --locked -p oxreact-host -p oxreact-cli --bins
+          npm run build --workspace @vellium/dom
+          cargo build --locked -p vellium-host -p vellium-cli --bins
       - name: Sign with allow-jit alone and check a JavaScript-rendered pixel
         run: node scripts/check-intel-jit.mjs
 
@@ -873,7 +873,7 @@ jobs:
       - name: Install workspace dependencies
         run: npm ci
 
-      - name: Build JS workspaces (oxreact-host and oxreact-js embed oxreact-dom)
+      - name: Build JS workspaces (vellium-host and vellium-js embed vellium-dom)
         run: npm run build --workspaces --if-present
 
       - name: Build workspace
@@ -881,13 +881,13 @@ jobs:
 
       - name: Verify crash reports and minidumps across app restarts
         env:
-          OXREACT_GPU_TESTS: "1"
+          VELLIUM_GPU_TESTS: "1"
         run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
 
       - name: Check the packaged accessibility fixture on an available desktop
         timeout-minutes: 6
         env:
-          OXREACT_WINDOW_TESTS: "1"
+          VELLIUM_WINDOW_TESTS: "1"
         run: node tests/a11y/platform/native.mjs
 
       - name: Test workspace (no window system, no GPU tests)
@@ -902,7 +902,7 @@ jobs:
       - name: Install the pinned reference Chromium
         run: |
           node node_modules/playwright-core/cli.js install chromium
-          echo "OXREACT_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
+          echo "VELLIUM_CHROMIUM_PATH=$(node scripts/chromium-path.mjs)" >> "$GITHUB_ENV"
           node scripts/chromium-path.mjs --version
 
       - name: Run npm test (root)
@@ -930,10 +930,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends squashfs-tools
           scripts/build-linux-tools.sh
-          python3 crates/oxreact-cli/tests/support/linux_appimage.py target/dist/oxreact
+          python3 crates/vellium-cli/tests/support/linux_appimage.py target/dist/vellium
       - name: Verify the signed app on its read-only disk image
         if: runner.os == 'macOS'
-        run: cargo test --locked -p oxreact-cli --test macos_dmg
+        run: cargo test --locked -p vellium-cli --test macos_dmg
 
   windows-installer:
     name: Per-user NSIS installer (${{ matrix.runner }})
@@ -956,7 +956,7 @@ jobs:
       - name: Check NSIS download retries and checksum diagnostics
         run: ./scripts/install-nsis.test.ps1
       - name: Build CLI
-        run: cargo build --locked -p oxreact-cli
+        run: cargo build --locked -p vellium-cli
       - name: Verify signed install, shortcut, update and uninstall
         run: ./scripts/check-windows-installer.ps1
 
@@ -980,18 +980,18 @@ jobs:
           node-version: "26"
           cache: npm
       - run: npm ci
-      - run: npm run build --workspace @oxreact/dom
-      - run: cargo build --locked --bin oxreact --bin oxreact-runtime
+      - run: npm run build --workspace @vellium/dom
+      - run: cargo build --locked --bin vellium --bin vellium-runtime
       - name: Verify instance election, retries and pipe transport
         shell: bash
         run: |
-          cargo test --locked -p oxreact-host --lib shell::instance::tests
-          cargo test --locked -p oxreact-host --lib control::transport::tests
+          cargo test --locked -p vellium-host --lib shell::instance::tests
+          cargo test --locked -p vellium-host --lib control::transport::tests
       - name: Install verified NSIS 3.11
         run: ./scripts/install-nsis.ps1
       - name: Open installed associations, check the pipe ACL and recover after a crash
         env:
-          OXREACT_GPU_ADAPTER: software
+          VELLIUM_GPU_ADAPTER: software
         run: python scripts/check-windows-activation.py
 
   windows-port:
@@ -1030,7 +1030,7 @@ jobs:
         run: |
           node node_modules/playwright-core/cli.js install chromium
           for gui in 0 1; do
-            OXREACT_WINDOW_TESTS=$gui OXREACT_SCROLLBAR_EVIDENCE=target/scrollbar-reference/$gui \
+            VELLIUM_WINDOW_TESTS=$gui VELLIUM_SCROLLBAR_EVIDENCE=target/scrollbar-reference/$gui \
               node scripts/with-timeout.mjs 60 node --test tests/reftests/src/scrollbars.test.mjs
           done
 
@@ -1040,7 +1040,7 @@ jobs:
           name: windows-scrollbar-reference
           path: target/scrollbar-reference
 
-      - name: Build JS workspaces (oxreact-host and oxreact-js embed oxreact-dom)
+      - name: Build JS workspaces (vellium-host and vellium-js embed vellium-dom)
         run: npm run build --workspaces --if-present
 
       - name: Build workspace
@@ -1048,13 +1048,13 @@ jobs:
 
       - name: Verify crash reports and minidumps across app restarts
         env:
-          OXREACT_GPU_TESTS: "1"
+          VELLIUM_GPU_TESTS: "1"
         run: node scripts/with-timeout.mjs 180 node --test tests/compat/src/crash-reports.test.mjs
 
       - name: Check the packaged accessibility fixture on an available desktop
         timeout-minutes: 6
         env:
-          OXREACT_WINDOW_TESTS: "1"
+          VELLIUM_WINDOW_TESTS: "1"
         run: node tests/a11y/platform/native.mjs
 
       - name: Test workspace (no window system, no GPU tests)
@@ -1062,12 +1062,12 @@ jobs:
 
       - name: Compare Windows editing host input and selection pixels on WARP
         env:
-          OXREACT_GPU_TESTS: "1"
-          OXREACT_GPU_ADAPTER: software
+          VELLIUM_GPU_TESTS: "1"
+          VELLIUM_GPU_ADAPTER: software
         run: node scripts/with-timeout.mjs 120 node --test tests/reftests/src/contenteditable-input.test.mjs
 
       - name: Exercise Win32 menu routing on two hidden windows
         env:
-          OXREACT_WINDOW_TESTS: "1"
+          VELLIUM_WINDOW_TESTS: "1"
         # Four sequential PowerShell probes have 60 seconds each.
-        run: node scripts/with-timeout.mjs 300 cargo test --locked -p oxreact-host --lib hidden_windows_keep_separate_menu_bindings
+        run: node scripts/with-timeout.mjs 300 cargo test --locked -p vellium-host --lib hidden_windows_keep_separate_menu_bindings

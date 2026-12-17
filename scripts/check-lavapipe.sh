@@ -29,8 +29,8 @@ if [ -z "$ICD" ] || [ ! -r "$ICD" ]; then
 fi
 echo "==> Using lavapipe ICD: ${ICD}"
 export VK_ICD_FILENAMES="$ICD"
-export OXREACT_GPU_TESTS=1
-export OXREACT_GPU_ADAPTER=software
+export VELLIUM_GPU_TESTS=1
+export VELLIUM_GPU_ADAPTER=software
 
 # 2. Build everything the steps need, like the CI job does.
 echo "==> Installing and building JS workspaces"
@@ -41,63 +41,63 @@ echo "==> Building workspace binaries and test executables"
 timeout 1800 cargo build --workspace --bins
 timeout 1800 cargo test --workspace --no-run
 echo "==> Building the stripped dist runtime for the Excalidraw native tests"
-timeout 2400 cargo build --profile dist -p oxreact-host --bin oxreact-runtime
+timeout 2400 cargo build --profile dist -p vellium-host --bin vellium-runtime
 
-# 3. The adapter wgpu selects. oxreact-hello prints it from wgpu's own AdapterInfo,
+# 3. The adapter wgpu selects. vellium-hello prints it from wgpu's own AdapterInfo,
 # so this is the device wgpu will use, not just what Vulkan lists.
 ADAPTER_LOG="$(mktemp "${ROOT_DIR}/target/lavapipe-adapter-XXXXXX.log")"
-timeout 120 target/debug/oxreact-hello --headless "${ROOT_DIR}/target/lavapipe-adapter.png" 2>"$ADAPTER_LOG" \
-  || fail "oxreact-hello could not create a headless GPU adapter (see ${ADAPTER_LOG})"
+timeout 120 target/debug/vellium-hello --headless "${ROOT_DIR}/target/lavapipe-adapter.png" 2>"$ADAPTER_LOG" \
+  || fail "vellium-hello could not create a headless GPU adapter (see ${ADAPTER_LOG})"
 ADAPTER="$(sed -n 's/^Vulkan adapter: //p' "$ADAPTER_LOG" | head -n1)"
 rm -f "$ADAPTER_LOG" "${ROOT_DIR}/target/lavapipe-adapter.png"
-[ -n "$ADAPTER" ] || fail "oxreact-hello did not report its Vulkan adapter"
+[ -n "$ADAPTER" ] || fail "vellium-hello did not report its Vulkan adapter"
 echo "==> Adapter (wgpu): ${ADAPTER}"
 if ! printf '%s' "$ADAPTER" | grep -Eiq 'llvmpipe|lavapipe'; then
   fail "wgpu selected a hardware adapter (${ADAPTER}); lavapipe must be the only ICD"
 fi
 
-# 4. R1 inline geometry comparison (oxreact-layout).
+# 4. R1 inline geometry comparison (vellium-layout).
 echo "==> R1 inline geometry comparison"
 rm -rf target/r1-packs
 mkdir -p target/r1-packs/01-inline
 for f in tests/reftests/cases/r1/01-inline/*.html; do
   name="$(basename "$f" .html)"
-  timeout 30 target/debug/oxreact pack tests/reftests/cases/r1 --html "$f" \
-    --out "target/r1-packs/01-inline/${name}.oxpak" >/dev/null
+  timeout 30 target/debug/vellium pack tests/reftests/cases/r1 --html "$f" \
+    --out "target/r1-packs/01-inline/${name}.velpak" >/dev/null
 done
-OXREACT_R1_PACKS="$PWD/target/r1-packs" \
+VELLIUM_R1_PACKS="$PWD/target/r1-packs" \
   timeout 120 cargo test --workspace -- --ignored compares_r1_layout_to_chromium --nocapture
 
 # 5. Headless GPU tests.
-echo "==> Headless GPU tests (cargo test --workspace, OXREACT_GPU_TESTS=1)"
+echo "==> Headless GPU tests (cargo test --workspace, VELLIUM_GPU_TESTS=1)"
 timeout 600 cargo test --workspace
 
 # 6. Counter and Excalidraw build/pack/runtime smoke.
-echo "==> Smoke (@oxreact/smoke)"
-timeout 600 npm test --workspace=@oxreact/smoke
+echo "==> Smoke (@vellium/smoke)"
+timeout 600 npm test --workspace=@vellium/smoke
 
 # 7. Native dev save-to-presented measurement.
-echo "==> Native dev measurement (@oxreact/dev-tests test:native)"
-timeout 600 npm run test:native --workspace=@oxreact/dev-tests
+echo "==> Native dev measurement (@vellium/dev-tests test:native)"
+timeout 600 npm run test:native --workspace=@vellium/dev-tests
 
 # 8. Excalidraw native smoke test (report-only).
 echo "==> Excalidraw native smoke test (report-only)"
-if ! timeout 600 npm run test:native --workspace=@oxreact/excalidraw-native; then
+if ! timeout 600 npm run test:native --workspace=@vellium/excalidraw-native; then
   echo "    (report-only: the native smoke checks are failing; see tests/results/platform/excalidraw-native.json)"
 fi
 
 # 9. Excalidraw: canonical scene baselines (Chromium, must pass) and the e2e flow.
 echo "==> Excalidraw canonical scene baselines (Chromium)"
-timeout 900 npm run scenes:check --workspace=@oxreact/excalidraw-native
+timeout 900 npm run scenes:check --workspace=@vellium/excalidraw-native
 echo "==> Excalidraw end-to-end flow (Chromium and native gating, DOM compared at every checkpoint)"
-timeout 1200 npm run e2e --workspace=@oxreact/excalidraw-native
+timeout 1200 npm run e2e --workspace=@vellium/excalidraw-native
 
 echo "==> Desktop accessibility against pinned Chromium"
 timeout 420 node --test tests/compat/src/accessibility*.test.mjs
 
 # 10. Platform report (R3 report-only).
-echo "==> Platform report (@oxreact/platform-report)"
-OXREACT_LAVAPIPE_RESULT=passed timeout 900 npm test --workspace=@oxreact/platform-report
+echo "==> Platform report (@vellium/platform-report)"
+VELLIUM_LAVAPIPE_RESULT=passed timeout 900 npm test --workspace=@vellium/platform-report
 
 # 11. R1 reftest compare on lavapipe.
 echo "==> R1 reftest compare"
@@ -105,18 +105,18 @@ timeout 900 node tests/reftests/src/cli.mjs \
   --suite r1 \
   --mode compare \
   --gpu-adapter software \
-  --oxreact-bin target/debug/oxreact \
-  --runtime target/debug/oxreact-runtime \
+  --vellium-bin target/debug/vellium \
+  --runtime target/debug/vellium-runtime \
   --min-pass-rate 0.90
 
 echo "==> React apps and library apps against Chromium (DOM compared at every checkpoint)"
 timeout 2400 node tests/compat/src/compare-apps.mjs \
   --apps counter,todomvc,shadcn,library \
   --gpu-adapter software \
-  --oxreact-bin target/debug/oxreact \
-  --runtime target/debug/oxreact-runtime
+  --vellium-bin target/debug/vellium \
+  --runtime target/debug/vellium-runtime
 echo "==> UI Events, Pointer Events and observer WPT in the runtime"
-OXREACT_GPU_ADAPTER=software timeout 1800 node tests/wpt/ui/run.mjs --engine native
+VELLIUM_GPU_ADAPTER=software timeout 1800 node tests/wpt/ui/run.mjs --engine native
 echo "==> Scrollbar painting, input and reference pairs on lavapipe"
 timeout 180 node --test tests/reftests/src/scrollbar-{paint,input}.test.mjs
 timeout 600 node tests/wpt/scrollbars/run.mjs --engine native

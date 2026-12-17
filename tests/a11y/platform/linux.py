@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 """AT-SPI smoke test for a normally packed app on a Linux desktop.
 
-Build target/debug/oxreact and oxreact-runtime first, then run
-OXREACT_WINDOW_TESTS=1 python tests/a11y/platform/linux.py
+Build target/debug/vellium and vellium-runtime first, then run
+VELLIUM_WINDOW_TESTS=1 python tests/a11y/platform/linux.py
 Use --chromium for the reference browser, --x11 to exercise X11, or
 --events to check selection, focus notifications, live updates and window teardown.
-Use --dist to pack the stripped target/dist/oxreact-runtime.
+Use --dist to pack the stripped target/dist/vellium-runtime.
 """
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -241,10 +241,10 @@ def run(args, tmp, launcher, registry):
                    f"--user-data-dir={tmp}/chrome", "--app=" + (FIXTURE / "web/index.html").as_uri()]
     else:
         app = tmp / "accessibility-fixture"
-        runtime = ROOT / "target" / ("dist" if args.dist else "debug") / "oxreact-runtime"
-        subprocess.run([ROOT / "target/debug/oxreact", "build", "--no-installer",
+        runtime = ROOT / "target" / ("dist" if args.dist else "debug") / "vellium-runtime"
+        subprocess.run([ROOT / "target/debug/vellium", "build", "--no-installer",
                         "--runtime", runtime,
-                        "--config", FIXTURE / "oxreact.config.json", "--out", app, FIXTURE],
+                        "--config", FIXTURE / "vellium.config.json", "--out", app, FIXTURE],
                        check=True, timeout=90)
         endpoint = tmp / "test-control"
         sealed = subprocess.run([app, "--test-control", endpoint], capture_output=True, text=True, timeout=10)
@@ -306,8 +306,8 @@ def main():
     parser.add_argument("--events", action="store_true", help="also check text selection, notifications and closing a second window")
     parser.add_argument("--inspect-pid", type=int, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if sys.platform != "linux" or os.environ.get("OXREACT_WINDOW_TESTS") != "1":
-        print("SKIP: requires Linux and OXREACT_WINDOW_TESTS=1")
+    if sys.platform != "linux" or os.environ.get("VELLIUM_WINDOW_TESTS") != "1":
+        print("SKIP: requires Linux and VELLIUM_WINDOW_TESTS=1")
         return
     if args.inspect_pid is not None:
         inspect_window(args.inspect_pid, events=args.events, chromium=args.chromium)

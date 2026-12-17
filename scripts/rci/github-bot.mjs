@@ -30,7 +30,7 @@ function configFromEnv() {
     webhookPath: process.env.RCI_BOT_WEBHOOK_PATH || "/webhook/github",
     rciServer: (process.env.RCI_SERVER || "http://127.0.0.1:8443").replace(/\/+$/, ""),
     rciUiUrl: (process.env.RCI_UI_URL || process.env.RCI_SERVER || "http://127.0.0.1:8443").replace(/\/+$/, ""),
-    repo: process.env.OXREACT_GITHUB_REPO || "project-oxreact/oxreact",
+    repo: process.env.VELLIUM_GITHUB_REPO || "project-oxreact/oxreact",
     trustedPrPipeline:
       process.env.RCI_TRUSTED_PR_PIPELINE || path.join(SCRIPT_DIR, "trusted-pr.toml"),
     nightlyPipeline: process.env.RCI_NIGHTLY_PIPELINE || path.join(SCRIPT_DIR, "nightly.toml"),
@@ -502,9 +502,9 @@ class RaspberryCiBot {
         git_ref: gitRef,
         git_sha: sha,
         vars: {
-          OXREACT_GIT_URL: `https://github.com/${repo}.git`,
-          OXREACT_GIT_REF: gitRef,
-          OXREACT_GIT_SHA: sha,
+          VELLIUM_GIT_URL: `https://github.com/${repo}.git`,
+          VELLIUM_GIT_REF: gitRef,
+          VELLIUM_GIT_SHA: sha,
         },
       }),
     });

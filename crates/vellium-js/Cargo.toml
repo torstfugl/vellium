@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "vellium-js"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+vellium-native = { version = "=0.6.1", path = "../vellium-native", default-features = false, features = ["crash-reports", "io-runtime"] }
+base64 = "0.22"
+encoding_rs = "0.8"
+futures-util = { version = "0.3", features = ["sink"] }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+ring = "0.17"
+vellium-assets = { version = "=0.6.1", path = "../vellium-assets" }
+vellium-journal.workspace = true
+vellium-net = { version = "=0.6.1", path = "../vellium-net" }
+vellium-types.workspace = true
+percent-encoding = "2.3"
+data-url = "0.3.2"
+rustix = { version = "1", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-util"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"] }
+url = "2.5"
+v8.workspace = true
+xml5ever.workspace = true
+
+[[test]]
+name = "v8_embedding"
+path = "tests/v8_embedding.rs"
+
+[dev-dependencies]
+tempfile = "3"
+vellium-style = { version = "=0.6.1", path = "../vellium-style" }
+vellium-compositor = { version = "=0.6.1", path = "../vellium-compositor" }
+vellium-layout = { version = "=0.6.1", path = "../vellium-layout" }
+vellium-paint = { version = "=0.6.1", path = "../vellium-paint" }

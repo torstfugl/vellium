@@ -9,39 +9,39 @@ import path from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const runtime =
-  process.env.OXREACT_RUNTIME_BIN ??
+  process.env.VELLIUM_RUNTIME_BIN ??
   path.join(
     root,
     "target/debug",
-    process.platform === "win32" ? "oxreact-runtime.exe" : "oxreact-runtime"
+    process.platform === "win32" ? "vellium-runtime.exe" : "vellium-runtime"
   );
-const fixture = path.join(root, "crates/oxreact-host/tests/fixtures/runtime.oxpak");
-const api = 'globalThis[Symbol.for("oxreact.native")].crashReporter';
+const fixture = path.join(root, "crates/vellium-host/tests/fixtures/runtime.velpak");
+const api = 'globalThis[Symbol.for("vellium.native")].crashReporter';
 
 test("the local crash store has no network feature dependencies", () => {
-  const manifest = fs.readFileSync(path.join(root, "crates/oxreact-native/Cargo.toml"), "utf8");
+  const manifest = fs.readFileSync(path.join(root, "crates/vellium-native/Cargo.toml"), "utf8");
   const features = JSON.parse(manifest.match(/^crash-reports\s*=\s*(\[.*\])/m)[1]);
   assert.deepEqual(features.sort(), ["dep:object", "dep:serde", "dep:serde_json", "dep:tempfile"]);
   for (const source of [
-    "crates/oxreact-native/src/crash.rs",
-    "crates/oxreact-js/src/crash.rs",
-    "crates/oxreact-host/src/crash_monitor.rs",
-    "crates/oxreact-host/src/crash_signal.rs",
+    "crates/vellium-native/src/crash.rs",
+    "crates/vellium-js/src/crash.rs",
+    "crates/vellium-host/src/crash_monitor.rs",
+    "crates/vellium-host/src/crash_signal.rs",
   ]) {
     assert.doesNotMatch(
       fs.readFileSync(path.join(root, source), "utf8"),
-      /\b(?:oxreact_net|reqwest|hyper|ureq)::|\b(?:TcpStream|TcpListener|UdpSocket)\b/,
+      /\b(?:vellium_net|reqwest|hyper|ureq)::|\b(?:TcpStream|TcpListener|UdpSocket)\b/,
       source
     );
   }
 });
 
-// Spawns the runtime binary, which only the jobs that set OXREACT_GPU_TESTS build.
-test("an incompatible owner header is rejected before the helper opens its endpoint", { skip: process.env.OXREACT_GPU_TESTS !== "1" }, () => {
+// Spawns the runtime binary, which only the jobs that set VELLIUM_GPU_TESTS build.
+test("an incompatible owner header is rejected before the helper opens its endpoint", { skip: process.env.VELLIUM_GPU_TESTS !== "1" }, () => {
   const token = randomBytes(16).toString("hex");
   const base = process.platform === "win32" ? os.tmpdir() : "/tmp";
   const dir = path.join(base, `oxc-${token}`);
@@ -81,9 +81,9 @@ async function query(driver, expression) {
 
 test(
   "a host with crash reporting navigates an iframe from its initial blank document",
-  { skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 30000 },
+  { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 30000 },
   async () => {
-    const driver = await OxreactDriver.launch({ binaryPath: runtime, args: [fixture] });
+    const driver = await VelliumDriver.launch({ binaryPath: runtime, args: [fixture] });
     try {
       assert.equal(await driver.eval(`typeof ${api}.pending`), "function");
       const child = await query(driver, `(async () => {
@@ -99,7 +99,7 @@ test(
         ];
       })()`);
       assert.deepEqual(child, ["loaded", true]);
-      assert.equal(await driver.eval('Object.hasOwn(frames[0], Symbol.for("oxreact.native"))'), false);
+      assert.equal(await driver.eval('Object.hasOwn(frames[0], Symbol.for("vellium.native"))'), false);
     } finally {
       await driver.close();
     }
@@ -109,13 +109,13 @@ test(
 test(
   "panics on runtime threads leave reports the next launch can read",
   {
-    skip: process.env.OXREACT_GPU_TESTS !== "1",
+    skip: process.env.VELLIUM_GPU_TESTS !== "1",
     timeout: 120000,
   },
   async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-crash-"));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-crash-"));
     const launch = () =>
-      OxreactDriver.launch({
+      VelliumDriver.launch({
         binaryPath: runtime,
         args: [fixture],
         width: 100,
@@ -171,17 +171,17 @@ test(
 test(
   "a shipped app reads its reports while rejecting fault injection",
   {
-    skip: process.env.OXREACT_WINDOW_TESTS !== "1",
+    skip: process.env.VELLIUM_WINDOW_TESTS !== "1",
     timeout: 90000,
   },
   async () => {
-    const project = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-crash-app-"));
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-crash-app-"));
     const env = { ...process.env, XDG_DATA_HOME: path.join(project, "data") };
     const cli =
-      process.env.OXREACT_BIN ??
-      path.join(path.dirname(runtime), process.platform === "win32" ? "oxreact.exe" : "oxreact");
+      process.env.VELLIUM_BIN ??
+      path.join(path.dirname(runtime), process.platform === "win32" ? "vellium.exe" : "vellium");
     const output = path.join(project, "reader");
-    const pack = path.join(project, "reader.oxpak");
+    const pack = path.join(project, "reader.velpak");
     const binary =
       process.platform === "darwin"
         ? output + ".app/Contents/MacOS/reader"
@@ -216,7 +216,7 @@ test(
             runtime,
             "--out",
             output,
-            "--oxpak-out",
+            "--velpak-out",
             pack,
           ],
           { timeout: 30000 }
@@ -230,7 +230,7 @@ test(
       assert.equal(rejected.status, 1);
       assert.match(rejected.stderr, /test-control disabled/);
       const launch = () =>
-        OxreactDriver.launch({ binaryPath: runtime, args: [pack], env, width: 100, height: 80 });
+        VelliumDriver.launch({ binaryPath: runtime, args: [pack], env, width: 100, height: 80 });
       driver = await launch();
       const directory = await query(driver, `${api}.directory()`);
       const crash = async () => {
@@ -251,7 +251,7 @@ test(
       await exit;
       child = null;
 
-      fs.writeFileSync(path.join(project, "oxreact.config.json"), '{"crashReports":false}');
+      fs.writeFileSync(path.join(project, "vellium.config.json"), '{"crashReports":false}');
       build();
       driver = await launch();
       assert.equal(await query(driver, `${api}.directory()`), null);
@@ -282,13 +282,13 @@ function exceptionStream(dump) {
 test(
   "the native crash monitor leaves a minidump the next launch can acknowledge",
   {
-    skip: process.env.OXREACT_GPU_TESTS !== "1",
+    skip: process.env.VELLIUM_GPU_TESTS !== "1",
     timeout: 60000,
   },
   async () => {
-    const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-native-crash-"));
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-native-crash-"));
     const launch = () =>
-      OxreactDriver.launch({
+      VelliumDriver.launch({
         binaryPath: runtime,
         args: [fixture],
         env: { XDG_DATA_HOME: home },
@@ -418,14 +418,14 @@ async function findMonitor(pid, previous = null) {
 }
 
 test("the runtime reaps and replaces a lost native monitor", {
-  skip: process.platform !== "linux" || process.env.OXREACT_GPU_TESTS !== "1",
+  skip: process.platform !== "linux" || process.env.VELLIUM_GPU_TESTS !== "1",
   timeout: 30000,
 }, async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-monitor-replace-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-monitor-replace-"));
   const install = fs.mkdtempSync(path.join(path.dirname(runtime), ".monitor-update-"));
   const executable = path.join(install, "runtime");
   fs.linkSync(runtime, executable);
-  const launch = () => OxreactDriver.launch({
+  const launch = () => VelliumDriver.launch({
     binaryPath: executable, args: [fixture], env: { XDG_DATA_HOME: home }, width: 100, height: 80,
   });
   let driver = await launch();
@@ -493,13 +493,13 @@ async function waitForFaultThread(pid, previous) {
 }
 
 test("two faulting Linux threads preserve the first thread's minidump", {
-  skip: process.platform !== "linux" || process.env.OXREACT_GPU_TESTS !== "1",
+  skip: process.platform !== "linux" || process.env.VELLIUM_GPU_TESTS !== "1",
   timeout: 30000,
 }, async () => {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-two-faults-"));
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-two-faults-"));
   let driver, stopped;
   try {
-    driver = await OxreactDriver.launch({
+    driver = await VelliumDriver.launch({
       binaryPath: runtime, args: [fixture], env: { XDG_DATA_HOME: home }, width: 100, height: 80,
     });
     await driver.nextPresented();

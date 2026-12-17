@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
-// End-to-end `oxreact build` smoke test on apps/counter with the real oxreact-runtime:
-// app build -> oxreact pack -> append -> headless screenshot via `oxreact screenshot`
+// End-to-end `vellium build` smoke test on apps/counter with the real vellium-runtime:
+// app build -> vellium pack -> append -> headless screenshot via `vellium screenshot`
 // and self-executing appended binary. Verifies React 19 mounts and renders
 // the counter card inside the #f8fafc shell.
 
@@ -15,19 +15,19 @@ import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 
 import { launchable } from "../../excalidraw/src/build.mjs";
-import { oxpakManifest, readOxPak } from "../../dev/src/oxpak.mjs";
+import { velpakManifest, readOxPak } from "../../dev/src/velpak.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
 
 const exeSuffix = process.platform === "win32" ? ".exe" : "";
 
-function defaultOxreactBin() {
-  return process.env.OXREACT_BIN || path.join(repoRoot, `target/debug/oxreact${exeSuffix}`);
+function defaultVelliumBin() {
+  return process.env.VELLIUM_BIN || path.join(repoRoot, `target/debug/vellium${exeSuffix}`);
 }
 
 function defaultRuntimeBin() {
-  return process.env.OXREACT_RUNTIME_BIN || path.join(repoRoot, `target/debug/oxreact-runtime${exeSuffix}`);
+  return process.env.VELLIUM_RUNTIME_BIN || path.join(repoRoot, `target/debug/vellium-runtime${exeSuffix}`);
 }
 
 function execOrThrow(cmd, args, opts = {}) {
@@ -58,17 +58,17 @@ function rgbaDelta(a, b) {
   );
 }
 
-function assertCounterRenderedPng(oxreactShotPath, selfShotPath, expectedWidth, expectedHeight) {
-  const oxreactDecoded = PNG.sync.read(fs.readFileSync(oxreactShotPath));
+function assertCounterRenderedPng(velliumShotPath, selfShotPath, expectedWidth, expectedHeight) {
+  const velliumDecoded = PNG.sync.read(fs.readFileSync(velliumShotPath));
   const selfDecoded = PNG.sync.read(fs.readFileSync(selfShotPath));
-  assert.equal(oxreactDecoded.width, expectedWidth, `expected width ${expectedWidth}, got ${oxreactDecoded.width}`);
-  assert.equal(oxreactDecoded.height, expectedHeight, `expected height ${expectedHeight}, got ${oxreactDecoded.height}`);
+  assert.equal(velliumDecoded.width, expectedWidth, `expected width ${expectedWidth}, got ${velliumDecoded.width}`);
+  assert.equal(velliumDecoded.height, expectedHeight, `expected height ${expectedHeight}, got ${velliumDecoded.height}`);
   assert.equal(selfDecoded.width, expectedWidth);
   assert.equal(selfDecoded.height, expectedHeight);
 
   // Outer shell corner must match #f8fafc (248, 250, 252, 255).
   const expectedShell = [0xf8, 0xfa, 0xfc, 0xff];
-  const corner = pixelAt(oxreactDecoded, 10, 10);
+  const corner = pixelAt(velliumDecoded, 10, 10);
   const cornerDelta = rgbaDelta(corner, expectedShell);
   assert.ok(
     cornerDelta <= 2,
@@ -76,17 +76,17 @@ function assertCounterRenderedPng(oxreactShotPath, selfShotPath, expectedWidth, 
   );
 
   // Verify React mounted the Counter card (including the primary #2563eb "+1" button)
-  // and that `oxreact screenshot` matches direct self-execution pixel-for-pixel.
+  // and that `vellium screenshot` matches direct self-execution pixel-for-pixel.
   const expectedPrimary = [0x25, 0x63, 0xeb, 0xff];
   let primaryBluePixels = 0;
   let nonShellPixels = 0;
   let maxSelfDiff = 0;
-  for (let i = 0; i < oxreactDecoded.data.length; i += 4) {
+  for (let i = 0; i < velliumDecoded.data.length; i += 4) {
     const p = [
-      oxreactDecoded.data[i],
-      oxreactDecoded.data[i + 1],
-      oxreactDecoded.data[i + 2],
-      oxreactDecoded.data[i + 3],
+      velliumDecoded.data[i],
+      velliumDecoded.data[i + 1],
+      velliumDecoded.data[i + 2],
+      velliumDecoded.data[i + 3],
     ];
     const q = [
       selfDecoded.data[i],
@@ -110,12 +110,12 @@ function assertCounterRenderedPng(oxreactShotPath, selfShotPath, expectedWidth, 
   );
   assert.ok(
     maxSelfDiff <= 2,
-    `expected oxreact screenshot and self-executing binary to match (maxDelta<=2), got ${maxSelfDiff}`,
+    `expected vellium screenshot and self-executing binary to match (maxDelta<=2), got ${maxSelfDiff}`,
   );
 
   return {
-    width: oxreactDecoded.width,
-    height: oxreactDecoded.height,
+    width: velliumDecoded.width,
+    height: velliumDecoded.height,
     cornerDelta,
     nonShellPixels,
     primaryBluePixels,
@@ -124,9 +124,9 @@ function assertCounterRenderedPng(oxreactShotPath, selfShotPath, expectedWidth, 
 }
 
 export function runCounterBuildSmoke({
-  oxreactBin = defaultOxreactBin(),
+  velliumBin = defaultVelliumBin(),
   runtimeBin = defaultRuntimeBin(),
-  gpuAdapter = process.env.OXREACT_GPU_ADAPTER || "auto",
+  gpuAdapter = process.env.VELLIUM_GPU_ADAPTER || "auto",
   outDir = path.join(repoRoot, "target/smoke/counter"),
   skipScreenshot = false,
 } = {}) {
@@ -134,17 +134,17 @@ export function runCounterBuildSmoke({
   fs.mkdirSync(outDir, { recursive: true });
 
   const outBinary = path.join(outDir, "counter-native");
-  const outOxpak = path.join(outDir, "counter.oxpak");
-  const outShot = path.join(outDir, "counter-oxreact-screenshot.png");
+  const outOxpak = path.join(outDir, "counter.velpak");
+  const outShot = path.join(outDir, "counter-vellium-screenshot.png");
   const outSelfShot = path.join(outDir, "counter-self-screenshot.png");
 
   for (const p of [outBinary, `${outBinary}.exe`, `${outBinary}.app`, outOxpak, outShot, outSelfShot]) {
     if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
   }
 
-  // 1. Run `oxreact build` end-to-end: Vite app build -> oxreact pack -> append to real oxreact-runtime.
+  // 1. Run `vellium build` end-to-end: Vite app build -> vellium pack -> append to real vellium-runtime.
   const buildStart = performance.now();
-  execOrThrow(oxreactBin, [
+  execOrThrow(velliumBin, [
     "build",
     "--no-installer",
     counterDir,
@@ -152,23 +152,23 @@ export function runCounterBuildSmoke({
     runtimeBin,
     "--out",
     outBinary,
-    "--oxpak-out",
+    "--velpak-out",
     outOxpak,
   ]);
   const buildMs = performance.now() - buildStart;
 
   // Linux and Windows append the pack to the runtime; macOS writes a signed
-  // .app whose executable and app.oxpak live under Contents/.
+  // .app whose executable and app.velpak live under Contents/.
   const artifact = launchable(outBinary, "counter-native");
-  assert.equal(fs.existsSync(artifact.executable), true, "oxreact build produced no executable");
+  assert.equal(fs.existsSync(artifact.executable), true, "vellium build produced no executable");
   const stat = fs.statSync(artifact.executable);
   assert.equal((stat.mode & 0o111) !== 0, true, "assembled runtime must be executable");
 
   // 2. Inspect the pack wherever the platform keeps it.
-  const inspectJson = execOrThrow(oxreactBin, ["inspect", "--dump-pack", artifact.executable, "--json"]);
+  const inspectJson = execOrThrow(velliumBin, ["inspect", "--dump-pack", artifact.executable, "--json"]);
   const inspection = JSON.parse(inspectJson);
   if (process.platform === "darwin") {
-    assert.equal(inspection.container, "standalone-oxpak");
+    assert.equal(inspection.container, "standalone-velpak");
     assert.equal(inspection.trailer, null);
   } else {
     assert.equal(inspection.container, "appended-binary");
@@ -176,16 +176,16 @@ export function runCounterBuildSmoke({
     assert.equal(inspection.trailer.pack_offset % 4096, 0, "pack_offset must be 4096-byte aligned");
   }
 
-  // The standalone pack carries the oxreact.config window block (title and size).
-  const manifest = oxpakManifest(readOxPak(outOxpak));
+  // The standalone pack carries the vellium.config window block (title and size).
+  const manifest = velpakManifest(readOxPak(outOxpak));
   assert.equal(manifest.window?.title, "app-counter");
   assert.equal(manifest.window?.width, 1280);
   assert.equal(manifest.window?.height, 800);
 
   const entries = inspection.pack.entries;
   const byPath = new Map(entries.map((e) => [e.path, e]));
-  assert.ok(byPath.has("/__oxreact/document.bin"), "missing /__oxreact/document.bin");
-  assert.ok(byPath.has("/__oxreact/manifest.json"), "missing /__oxreact/manifest.json");
+  assert.ok(byPath.has("/__vellium/document.bin"), "missing /__vellium/document.bin");
+  assert.ok(byPath.has("/__vellium/manifest.json"), "missing /__vellium/manifest.json");
   assert.ok(byPath.has("/index.html"), "missing /index.html");
   assert.equal(byPath.get("/index.html").mime, "text/html; charset=utf-8");
 
@@ -220,13 +220,13 @@ export function runCounterBuildSmoke({
   };
 
   if (!skipScreenshot) {
-    const xdgDir = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-smoke-counter-xdg-"));
+    const xdgDir = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-smoke-counter-xdg-"));
     try {
       const env = { ...process.env, XDG_DATA_HOME: xdgDir };
-      // 3a. Run headless via `oxreact screenshot <built-binary>`.
+      // 3a. Run headless via `vellium screenshot <built-binary>`.
       const shotStart = performance.now();
       execOrThrow(
-        oxreactBin,
+        velliumBin,
         [
           "screenshot",
           artifact.bundle ?? artifact.executable,
@@ -245,7 +245,7 @@ export function runCounterBuildSmoke({
         ],
         { env },
       );
-      const oxreactScreenshotMs = performance.now() - shotStart;
+      const velliumScreenshotMs = performance.now() - shotStart;
 
       // 3b. Also execute the assembled self-contained binary directly (`./counter-native --screenshot ...`).
       const selfStart = performance.now();
@@ -278,7 +278,7 @@ export function runCounterBuildSmoke({
         cornerDelta: check.cornerDelta,
         nonShellPixels: check.nonShellPixels,
         primaryBluePixels: check.primaryBluePixels,
-        oxreactScreenshotMs: Math.round(oxreactScreenshotMs * 10) / 10,
+        velliumScreenshotMs: Math.round(velliumScreenshotMs * 10) / 10,
         selfBinaryMs: Math.round(selfScreenshotMs * 10) / 10,
         maxDelta: check.maxDelta,
         outShot,

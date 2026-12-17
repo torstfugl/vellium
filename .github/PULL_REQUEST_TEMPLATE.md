@@ -7,10 +7,10 @@
 
 Check the primary area(s) touched (see `CONTRIBUTING.md` / `AGENTS.md`):
 
-- [ ] `dom` (`packages/@oxreact/dom`, `crates/oxreact-js`, `oxreact-journal`, `oxreact-net`, `oxreact-native`)
-- [ ] `engine` (`crates/oxreact-mirror`, `oxreact-style`, `oxreact-layout`, `oxreact-text`, `oxreact-assets`, `oxreact-a11y`)
-- [ ] `gpu` (`crates/oxreact-paint`, `oxreact-compositor`, `oxreact-gpu`, `oxreact-canvas`, `oxreact-host`)
-- [ ] `tools` (`crates/oxreact-cli`, `packages/oxreact`, `apps/`, `tests/`, `scripts/`, `.github/`)
+- [ ] `dom` (`packages/@vellium/dom`, `crates/vellium-js`, `vellium-journal`, `vellium-net`, `vellium-native`)
+- [ ] `engine` (`crates/vellium-mirror`, `vellium-style`, `vellium-layout`, `vellium-text`, `vellium-assets`, `vellium-a11y`)
+- [ ] `gpu` (`crates/vellium-paint`, `vellium-compositor`, `vellium-gpu`, `vellium-canvas`, `vellium-host`)
+- [ ] `tools` (`crates/vellium-cli`, `packages/vellium`, `apps/`, `tests/`, `scripts/`, `.github/`)
 - [ ] `docs` (`README.md`, `CONTRIBUTING.md`, `docs/`, `site/`, `skills/`)
 
 ## Verification

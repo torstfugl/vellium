@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // Writes docs/support.md, the support table, from the code:
-//   1. the CSS classes in crates/oxreact-style/tests/support_table.json, which
-//      `cargo test -p oxreact-style --test support_table` checks against
-//      oxreact-style;
-//   2. what oxreact-dom's build defines on window (src/window.mjs);
+//   1. the CSS classes in crates/vellium-style/tests/support_table.json, which
+//      `cargo test -p vellium-style --test support_table` checks against
+//      vellium-style;
+//   2. what vellium-dom's build defines on window (src/window.mjs);
 //   3. the pinned Chromium's window and CSS properties (data/chromium.json,
 //      written by src/chromium.mjs).
 //
@@ -17,14 +17,14 @@ import { fileURLToPath } from "node:url";
 
 import { pinnedChromium } from "../../../scripts/chromium-path.mjs";
 import { renderPage } from "./render.mjs";
-import { readOxreactWindow } from "./window.mjs";
+import { readVelliumWindow } from "./window.mjs";
 
 const repoRoot = fileURLToPath(new URL("../../../", import.meta.url));
 export const PAGE = resolve(repoRoot, "docs/support.md");
-export const CSS_TABLE = resolve(repoRoot, "crates/oxreact-style/tests/support_table.json");
+export const CSS_TABLE = resolve(repoRoot, "crates/vellium-style/tests/support_table.json");
 export const CHROMIUM_DATA = resolve(repoRoot, "tests/support-table/data/chromium.json");
 
-const REGENERATE = "npm run generate --workspace @oxreact/support-table";
+const REGENERATE = "npm run generate --workspace @vellium/support-table";
 
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
@@ -37,12 +37,12 @@ export async function expectedPage() {
   if (pinned !== null && pinned !== chromium.chromium) {
     throw new Error(
       `${relative(repoRoot, CHROMIUM_DATA)} describes Chromium ${chromium.chromium}, but playwright-core pins ` +
-        `${pinned}. Run npm run chromium --workspace @oxreact/support-table, then ${REGENERATE}.`,
+        `${pinned}. Run npm run chromium --workspace @vellium/support-table, then ${REGENERATE}.`,
     );
   }
   const css = readJson(CSS_TABLE);
-  const oxreact = await readOxreactWindow(chromium.javascriptBuiltins);
-  return renderPage({ css, chromium, oxreact });
+  const vellium = await readVelliumWindow(chromium.javascriptBuiltins);
+  return renderPage({ css, chromium, vellium });
 }
 
 /** Null when the committed page is current, or what to do about it. */

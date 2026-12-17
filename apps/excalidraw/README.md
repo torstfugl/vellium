@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Excalidraw build config
 
-`oxreact.config.ts` here is passed explicitly:
+`vellium.config.ts` here is passed explicitly:
 
 ```bash
-oxreact build vendor/excalidraw/excalidraw-app \
-  --config apps/excalidraw/oxreact.config.ts
+vellium build vendor/excalidraw/excalidraw-app \
+  --config apps/excalidraw/vellium.config.ts
 ```
 
 It declares the four upstream Assistant font files at the paths Excalidraw's

@@ -9,7 +9,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { buildDir as excalidrawBuild } from "../../excalidraw/src/build.mjs";
 import { ChromiumDriver } from "./chromium-driver.mjs";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 import { waitForExpr, waitForFonts } from "./scripts/library-helpers.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -47,22 +47,22 @@ function chromiumNodes({ frames }) {
 }
 
 async function runApp(app, scenario) {
-  const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-accessibility-"));
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), "vellium-accessibility-"));
   let native, chromium;
   try {
     const appDir = path.join(root, "apps", app);
-    let dist = process.env.OXREACT_A11Y_EXCALIDRAW_DIST ?? excalidrawBuild;
+    let dist = process.env.VELLIUM_A11Y_EXCALIDRAW_DIST ?? excalidrawBuild;
     if (app !== "excalidraw") {
       dist = path.join(work, "dist");
       execFileSync(process.execPath, [path.join(root, "node_modules/vite/bin/vite.js"), "build", "--outDir", dist],
         { cwd: appDir, timeout: 60_000, stdio: "pipe" });
     }
-    const pack = path.join(work, "app.oxpak");
-    execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"),
+    const pack = path.join(work, "app.velpak");
+    execFileSync(process.env.VELLIUM_BIN ?? bin("vellium"),
       ["pack", path.resolve(dist), "--html", path.resolve(dist, "index.html"), "--out", pack], { timeout: 60_000 });
     const viewport = { width: 1280, height: 800, dpr: 1 };
-    native = await OxreactDriver.launch({ binaryPath: process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
-      args: [pack], gpuAdapter: process.env.OXREACT_GPU_ADAPTER, ...viewport });
+    native = await VelliumDriver.launch({ binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? bin("vellium-runtime"),
+      args: [pack], gpuAdapter: process.env.VELLIUM_GPU_ADAPTER, ...viewport });
     chromium = await ChromiumDriver.launch({ distDir: dist, ...viewport });
     const both = async action => { for (const driver of [native, chromium]) await action(driver); };
     async function check(label, checks) {
@@ -75,7 +75,7 @@ async function runApp(app, scenario) {
       const actual = await native.accessibilityTree();
       const reference = await chromium.accessibilityTree();
       try {
-        for (const [engine, nodes] of [["Chromium", chromiumNodes(reference)], ["Oxreact", nativeNodes(actual)]]) {
+        for (const [engine, nodes] of [["Chromium", chromiumNodes(reference)], ["Vellium", nativeNodes(actual)]]) {
           for (const [role, name, properties = {}, count = 1] of checks) {
             const matches = nodes.filter(n => n.role === role && n.name === name);
             assert.equal(matches.length, count, `${engine} ${label}: ${role} "${name}" count`);
@@ -87,7 +87,7 @@ async function runApp(app, scenario) {
       } catch (error) {
         const dir = path.join(root, "target/a11y-results", app);
         await fs.mkdir(dir, { recursive: true });
-        for (const [engine, tree] of [["oxreact", actual], ["chromium", reference]]) {
+        for (const [engine, tree] of [["vellium", actual], ["chromium", reference]]) {
           await fs.writeFile(path.join(dir, engine + ".json"), JSON.stringify(tree, null, 2));
         }
         await fs.writeFile(path.join(dir, "difference.txt"), error.message + "\n");
@@ -172,8 +172,8 @@ const scenarios = {
 
 for (const [app, scenario] of Object.entries(scenarios)) {
   test(`${app} accessibility follows the app across interactions`, {
-    skip: process.env.OXREACT_GPU_TESTS !== "1" || (app === "excalidraw" &&
-      !process.env.OXREACT_A11Y_EXCALIDRAW_DIST && !existsSync(path.join(excalidrawBuild, "index.html"))),
+    skip: process.env.VELLIUM_GPU_TESTS !== "1" || (app === "excalidraw" &&
+      !process.env.VELLIUM_A11Y_EXCALIDRAW_DIST && !existsSync(path.join(excalidrawBuild, "index.html"))),
     timeout: 120_000,
   }, () => runApp(app, scenario));
 }

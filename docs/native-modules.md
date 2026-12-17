@@ -14,11 +14,11 @@ migrating a Tauri 2 app, see [Tauri apps](#tauri-apps) below.
 ## What you need
 
 Install the 0.5 CLI in the app project with Node.js 22.18 or later.
-For live reload, also install Vite and the Oxreact Vite plugin.
+For live reload, also install Vite and the Vellium Vite plugin.
 
 ```sh
-npm install --save-dev @oxreact/cli@0.5
-npm install --save-dev vite @oxreact/vite-plugin@0.5
+npm install --save-dev @vellium/cli@0.5
+npm install --save-dev vite @vellium/vite-plugin@0.5
 ```
 
 Building an app with Rust modules needs rustup and the native build tools for
@@ -33,7 +33,7 @@ beside the CLI, then uses its pinned Rust toolchain and Cargo dependencies.
 The release source includes compiled DOM modules and generated Stylo properties.
 Rustup can install the pinned toolchain on demand. The first build compiles
 the engine and can take several minutes. Later builds reuse
-`target/oxreact-runtime/` in the app project.
+`target/vellium-runtime/` in the app project.
 
 ## Write the module
 
@@ -49,7 +49,7 @@ edition = "2024"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-oxreact-native = "0.5"
+vellium-native = "0.5"
 tokio = { version = "1", features = ["fs"] }
 ```
 
@@ -57,7 +57,7 @@ tokio = { version = "1", features = ["fs"] }
 // native/src/lib.rs
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use oxreact_native::{App, Module, State, export, handlers};
+use vellium_native::{App, Module, State, export, handlers};
 
 #[derive(Default)]
 struct Counter(AtomicU32);
@@ -104,7 +104,7 @@ How commands work:
   app handle; `State<T>` is the value you passed to `Module::manage`.
 - **Sync commands** run on a blocking thread. **Async commands** run on the
   Tokio runtime the network stack already owns, so timers and async I/O work
-  without a runtime of your own. `oxreact_native::runtime()` returns its
+  without a runtime of your own. `vellium_native::runtime()` returns its
   handle for spawning.
 - **Events.** `app.emit(event, payload)` works from any thread. Events one
   thread sends arrive at the page in order.
@@ -134,32 +134,32 @@ And `Module` has hooks besides commands:
 
 ## Build it into the app
 
-Name the crate and the modules the app may call in `oxreact.config.ts`:
+Name the crate and the modules the app may call in `vellium.config.ts`:
 
 ```ts
-// oxreact.config.ts
-import { defineConfig } from "@oxreact/cli";
+// vellium.config.ts
+import { defineConfig } from "@vellium/cli";
 
 export default defineConfig({
   name: "my-app",
   native: {
     crate: "native",                     // the module crate, relative to the app
     modules: ["files"],                  // calls to any other module fail
-    // features: ["oxreact"], defaultFeatures: false,
+    // features: ["vellium"], defaultFeatures: false,
   },
 });
 ```
 
-`oxreact build` runs your app's build, writes a small runtime crate under
-`target/oxreact-runtime/` that links `native` in, builds it with the `dist`
-profile from the selected source, and packs your app onto it. `oxreact dev` does the
+`vellium build` runs your app's build, writes a small runtime crate under
+`target/vellium-runtime/` that links `native` in, builds it with the `dist`
+profile from the selected source, and packs your app onto it. `vellium dev` does the
 same with the faster-building `dev` profile before it opens the window, so
 live reload works with modules too.
 
 Only the modules listed in `native.modules` run. A module the crate provides
 but the config doesn't list stays unreachable from the page.
 
-If you build a runtime yourself, `oxreact pack <web-dir> --runtime <runtime>
+If you build a runtime yourself, `vellium pack <web-dir> --runtime <runtime>
 --binary dist/my-app --native-module files` packs onto it and enables the
 module.
 
@@ -170,13 +170,13 @@ Its last two components are the exact CLI version and the archive's SHA-256.
 
 | Platform | Cache root |
 | --- | --- |
-| Linux | `$XDG_CACHE_HOME/oxreact/runtime-source`, or `~/.cache/oxreact/runtime-source` |
-| macOS | `~/Library/Caches/oxreact/runtime-source` |
-| Windows | `%LOCALAPPDATA%\oxreact\Cache\runtime-source` |
+| Linux | `$XDG_CACHE_HOME/vellium/runtime-source`, or `~/.cache/vellium/runtime-source` |
+| macOS | `~/Library/Caches/vellium/runtime-source` |
+| Windows | `%LOCALAPPDATA%\vellium\Cache\runtime-source` |
 
 For a local mirror or an air-gapped machine, copy the release asset
-`oxreact-runtime-source-<version>.tar.gz` and install the matching npm
-packages. Point `OXREACT_SOURCE_ARCHIVE` at the compressed file. The CLI
+`vellium-runtime-source-<version>.tar.gz` and install the matching npm
+packages. Point `VELLIUM_SOURCE_ARCHIVE` at the compressed file. The CLI
 verifies it against the installed pin before use, including on a cache hit.
 An online source download honors the system trust roots and the standard
 `HTTPS_PROXY` and `NO_PROXY` settings.
@@ -190,20 +190,20 @@ From a POSIX shell in the app project, with these inputs in place:
 
 ```sh
 export CARGO_NET_OFFLINE=true
-export OXREACT_SOURCE_ARCHIVE=/media/releases/oxreact-runtime-source-0.5.0.tar.gz
-npx --no-install oxreact types
-npx --no-install oxreact build
-unset OXREACT_SOURCE_ARCHIVE
-npx --no-install oxreact types --check
+export VELLIUM_SOURCE_ARCHIVE=/media/releases/vellium-runtime-source-0.5.0.tar.gz
+npx --no-install vellium types
+npx --no-install vellium build
+unset VELLIUM_SOURCE_ARCHIVE
+npx --no-install vellium types --check
 ```
 
 Use the asset filename for your installed version. In PowerShell set
-`$env:CARGO_NET_OFFLINE = "true"` and `$env:OXREACT_SOURCE_ARCHIVE` to the
-full path, then use `Remove-Item Env:OXREACT_SOURCE_ARCHIVE` for the warm-cache
+`$env:CARGO_NET_OFFLINE = "true"` and `$env:VELLIUM_SOURCE_ARCHIVE` to the
+full path, then use `Remove-Item Env:VELLIUM_SOURCE_ARCHIVE` for the warm-cache
 check. An offline build with an empty cache reports which source it needs.
 
-To test local engine changes, set `native.oxreactSource` to your checkout
-(relative to the app or absolute), or set `OXREACT_SOURCE_DIR` for the shell.
+To test local engine changes, set `native.velliumSource` to your checkout
+(relative to the app or absolute), or set `VELLIUM_SOURCE_DIR` for the shell.
 The config setting takes precedence over the environment. Both select a
 checkout ahead of the release archive and cache. Install the checkout's npm
 dependencies so its host build can compile the DOM.
@@ -215,15 +215,15 @@ builds with `--locked`. If a module requests an incompatible API version or
 points at a second checkout, use a compatible module or select its matching
 CLI and runtime source. For cleanup, close any active builds and remove
 unneeded version directories under the cache root. Delete an app's
-`target/oxreact-runtime/` to reclaim its compiled runtime and generated lock.
+`target/vellium-runtime/` to reclaim its compiled runtime and generated lock.
 
 ## Publish a reusable module
 
 Give your library a unique crates.io package name, version, description,
 license, README and repository URL in `Cargo.toml`. Depend on
-`oxreact-native = "0.5"` from the registry. Its public exports include the
+`vellium-native = "0.5"` from the registry. Its public exports include the
 command and wire-type macros. A public function such as
-`pub fn modules() -> Vec<oxreact_native::Module>` lets an app register your
+`pub fn modules() -> Vec<vellium_native::Module>` lets an app register your
 commands and typed events. Document the module name the app must allow,
 the commands it can call and any setup or platform requirements.
 
@@ -241,14 +241,14 @@ example, if your published crate is `acme-file-tools`, add
 `acme-file-tools = "0.1"` to `native/Cargo.toml` and forward its registrations:
 
 ```rust
-pub fn modules() -> Vec<oxreact_native::Module> {
+pub fn modules() -> Vec<vellium_native::Module> {
     acme_file_tools::modules()
 }
 ```
 
 List the registered module name in the app's `native.modules`, run
-`npx oxreact types` and compile a TypeScript caller. Test the calls in
-`npx oxreact dev` and in the executable produced by `npx oxreact build`.
+`npx vellium types` and compile a TypeScript caller. Test the calls in
+`npx vellium dev` and in the executable produced by `npx vellium build`.
 When the dry run and consumer checks pass and you intend to release that
 version, authenticate to crates.io and run `cargo publish` from the module
 crate. Apps using the new version regenerate their declarations.
@@ -260,7 +260,7 @@ registered symbol and exists only in the native runtime, so the same code can
 feature-detect it and fall back in a browser:
 
 ```ts
-const native = (globalThis as any)[Symbol.for("oxreact.native")];
+const native = (globalThis as any)[Symbol.for("vellium.native")];
 
 if (native) {
   native.modules;                                        // ["files"]
@@ -284,17 +284,17 @@ if (native) {
 
 ## Typed commands and events
 
-Run `oxreact types` in the app directory and include the generated
-`oxreact-native.d.ts` in the app's `tsconfig.json`. The command uses the
+Run `vellium types` in the app directory and include the generated
+`vellium-native.d.ts` in the app's `tsconfig.json`. The command uses the
 Rust crate, features and module allowlist from the same configuration as
-`oxreact build`. It calls `modules()` to read registrations, so keep that
+`vellium build`. It calls `modules()` to read registrations, so keep that
 function free of side effects and put startup work in `.setup()`.
 
-Import `invoke` and `listen` from `@oxreact/cli/native`. For example, the
+Import `invoke` and `listen` from `@vellium/cli/native`. For example, the
 `files` module above gives this call a `Promise<string>` result.
 
 ```ts
-import { invoke } from "@oxreact/cli/native";
+import { invoke } from "@vellium/cli/native";
 
 const text = await invoke("files", "read_text", { path: "notes.txt" });
 ```
@@ -305,7 +305,7 @@ adds the declaration to the `files` module.
 
 ```rust
 use serde::Serialize;
-use oxreact_native::{App, Event, Module, wire_type};
+use vellium_native::{App, Event, Module, wire_type};
 
 #[wire_type]
 #[derive(Serialize)]
@@ -313,7 +313,7 @@ struct Change { session: String }
 
 const CHANGED: Event<Change> = Event::new("changed");
 
-fn notify(app: &App, session: String) -> Result<(), oxreact_native::Error> {
+fn notify(app: &App, session: String) -> Result<(), vellium_native::Error> {
     app.emit_typed(CHANGED, &Change { session })
 }
 
@@ -326,7 +326,7 @@ After regenerating the declarations, the listener receives the serialized
 payload. Call the returned function to unsubscribe.
 
 ```ts
-import { listen } from "@oxreact/cli/native";
+import { listen } from "@vellium/cli/native";
 
 const stop = listen("changed", change => console.log(change.session));
 stop();
@@ -345,7 +345,7 @@ their serialization or deserialization shapes, generation stops and identifies
 both Rust types and their native modules. Give one type a distinct
 `#[serde(rename = "...")]` or share one Rust type between the modules.
 
-Use `oxreact types --check` in CI to check the committed declaration. A
+Use `vellium types --check` in CI to check the committed declaration. A
 missing or stale declaration makes the command exit unsuccessfully and
 preserves the existing file. To choose another destination, pass the
 same `--out <file>` to both generation and checking.
@@ -359,7 +359,7 @@ in the same opener group can be reused. Pass `"_blank"` to create a fresh
 window each time. Top-level windows support the pack’s entry URL and same-origin SPA
 routes. Use an iframe to embed a second HTML file from the pack.
 
-Oxreact deliberately gives same-origin callers a **message-only window
+Vellium deliberately gives same-origin callers a **message-only window
 proxy**. Its API is `postMessage`, `focus`, `close` and `closed`. Synchronous
 access to another window’s DOM through `proxy.document` is unavailable.
 The child can reply to `event.source` or address its opener directly.
@@ -386,7 +386,7 @@ Native window and module APIs are installed on the top-level window. A
 same-origin iframe can explicitly call its parent’s API, or post to its parent or a
 sibling. A message from a child's own timer or message handler carries the
 child's Window as `event.source`, so the receiver can reply with
-`event.source.postMessage(reply, event.origin)`. Oxreact uses V8's
+`event.source.postMessage(reply, event.origin)`. Vellium uses V8's
 entered or microtask context to identify the sender. If a parent calls a
 child-defined function synchronously and that function posts to a sibling,
 the sibling sees the parent as `event.source`. Chromium reports the child.
@@ -407,7 +407,7 @@ receives the window that triggered it. A captured `Window` keeps its
 original ID when focus changes or another window reuses its label.
 
 ```rust
-let editor = app.create_window(oxreact_native::WindowOptions {
+let editor = app.create_window(vellium_native::WindowOptions {
     label: Some("editor".into()),
     url: Some("/editor".into()),
     title: Some("Draft".into()),
@@ -483,7 +483,7 @@ the host, for example the Plasma system tray, Waybar's tray module, or an
 AppIndicator extension on GNOME. Check availability when creating an item.
 
 ```js
-const native = globalThis[Symbol.for("oxreact.native")];
+const native = globalThis[Symbol.for("vellium.native")];
 if (native?.tray) {
   const item = await native.tray.create({
     id: "sync",
@@ -534,7 +534,7 @@ to register. Use the same accelerator syntax as for window menus.
 `CmdOrCtrl` selects Command on macOS and Control on Windows and Linux.
 
 ```js
-const native = globalThis[Symbol.for("oxreact.native")];
+const native = globalThis[Symbol.for("vellium.native")];
 const shortcuts = native?.globalShortcut;
 if (shortcuts) {
   const key = "CmdOrCtrl+Shift+P";
@@ -583,7 +583,7 @@ if ("Notification" in window && Notification.permission === "granted") {
 }
 ```
 
-On macOS, run the signed app bundle that `oxreact build` produces. The bare
+On macOS, run the signed app bundle that `vellium build` produces. The bare
 development executable has no notification identity. A fresh bundle starts
 with permission `"default"`. Call `await Notification.requestPermission()`
 from a button to ask the user through System Settings. A grant or denial is
@@ -593,7 +593,7 @@ a banner appears. A packed image can accompany the message as an attachment.
 On Windows, run the app installed by its per-user installer. At startup the
 host checks the installed executable and its Start-menu shortcut, then opens
 the Windows toast notifier with the app's `distribution.identifier`. The
-standalone executable and `oxreact dev` omit `Notification`. If the shortcut
+standalone executable and `vellium dev` omit `Notification`. If the shortcut
 is missing, reinstall the app and reopen it. The service reports `"granted"`
 when available. Disabling notifications for the app in Windows Settings
 causes delivery to report an error. Clicking a toast delivers an event while
@@ -626,7 +626,7 @@ empty argument list and a null working directory. Launching the executable a
 second time forwards its arguments and working directory to the primary.
 
 ```js
-const native = globalThis[Symbol.for("oxreact.native")];
+const native = globalThis[Symbol.for("vellium.native")];
 if (native?.activation) {
   const stop = native.activation.onOpen(({ targets }) => {
     for (const target of targets) {
@@ -660,7 +660,7 @@ queue.
 
 ## Application updates
 
-When `oxreact.config` has an `updater` section, `app.updater()` checks for a
+When `vellium.config` has an `updater` section, `app.updater()` checks for a
 signed release, downloads and verifies it, and installs it. The
 [updater guide](updater.md) covers signing and publishing releases; this is
 the module's side:
@@ -718,7 +718,7 @@ reports dropped once 256 are waiting. `on_script_error` returns a
 `Subscription`; `cancel()` stops the callback, and dropping it does not.
 
 A native module is part of the app, so this works in an app built with
-`oxreact build`. It reports only what a running page raises: a page that has
+`vellium build`. It reports only what a running page raises: a page that has
 hung, or a native crash, raises nothing.
 
 ## Tauri apps
@@ -726,32 +726,32 @@ hung, or a native crash, raises nothing.
 A Tauri 2 app can keep both halves through the optional Tauri compatibility
 module:
 
-- the **Rust core** builds as a native module against the `oxreact-tauri`
+- the **Rust core** builds as a native module against the `vellium-tauri`
   crate, which provides the Tauri API its commands use (`AppHandle`,
   `State`, `Emitter`, `Manager`, menus, and the dialog and opener plugins);
-- the **frontend** runs unchanged through `@oxreact/tauri`, which
+- the **frontend** runs unchanged through `@vellium/tauri`, which
   provides `window.__TAURI_INTERNALS__` as a prelude.
 
 ```ts
-// oxreact.config.ts
-import { defineConfig } from "@oxreact/cli";
-import { tauri } from "@oxreact/tauri/config";
+// vellium.config.ts
+import { defineConfig } from "@vellium/cli";
+import { tauri } from "@vellium/tauri/config";
 
 export default defineConfig({
   ...tauri({ module: "app" }),
   native: {
     crate: "src-tauri",
     modules: ["app"],
-    features: ["oxreact"],
+    features: ["vellium"],
     defaultFeatures: false,
-    oxreactSource: "../oxreact",
+    velliumSource: "../vellium",
   },
 });
 ```
 
-This example builds the separate `oxreact-tauri` compatibility crate by path
+This example builds the separate `vellium-tauri` compatibility crate by path
 from a matching checkout. The registry instructions above apply to modules
-that use the public `oxreact-native` API.
+that use the public `vellium-native` API.
 
 Use `tauri({ module: "app", label: "workbench" })` to set the primary
 label. Each window’s Tauri metadata reports its own label.
@@ -778,17 +778,17 @@ loop, so spawn the async operation from those hooks.
 
 The step-by-step port, with the table of Tauri features and their
 equivalents, is in the migration skill's
-[Tauri reference](../skills/oxreact-migrate/references/tauri.md).
-Add `@oxreact/tauri` to the frontend's devDependencies at the same
-version as `@oxreact/cli` (`npm install -D @oxreact/tauri`).
+[Tauri reference](../skills/vellium-migrate/references/tauri.md).
+Add `@vellium/tauri` to the frontend's devDependencies at the same
+version as `@vellium/cli` (`npm install -D @vellium/tauri`).
 
 ## Platform notes
 
-- **macOS.** `oxreact build` writes `dist/<name>.app` with the app runtime in
+- **macOS.** `vellium build` writes `dist/<name>.app` with the app runtime in
   `Contents/MacOS` and signs the bundle ad hoc, as it does for the stock
   runtime. Sign it with your own identity for distribution.
 - **Windows.** The runtime links with MSVC, so the Visual Studio Build
-  Tools' C++ workload must be installed. `oxreact build` writes
+  Tools' C++ workload must be installed. `vellium build` writes
   `dist\<name>.exe`.
 - **Linux.** The runtime links against the system's fontconfig, like the
   stock runtime.

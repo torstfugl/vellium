@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "vellium-tauri"
+description = "Optional Tauri 2 compatibility for Vellium native modules: Tauri's backend API over vellium-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+http = "1"
+serde = { version = "1", features = ["derive"] }
+vellium-native = { version = "=0.6.1", path = "../vellium-native" }
+vellium-tauri-macros = { version = "=0.6.1", path = "../vellium-tauri-macros" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vellium-types.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync"] }
+
+[lints]
+workspace = true

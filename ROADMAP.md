@@ -1,6 +1,6 @@
 # Roadmap to v1.0
 
-Oxreact 1.0 is the release where an app author can ship a desktop React app to users and upgrade the runtime without fear.
+Vellium 1.0 is the release where an app author can ship a desktop React app to users and upgrade the runtime without fear.
 
 At **v0.5.0** (released 2026-12-07), the core technical bet, the desktop shell and distribution are in place: unmodified `react-dom`, Excalidraw, Monaco, xterm.js, and 18 library apps run natively across Linux, macOS, and Windows, alongside multiple native windows, same-origin iframes, menu bars, text selection and clipboard support, tray items, notifications, global shortcuts, deep links, installers for every platform, and signed application updates.
 
@@ -13,13 +13,13 @@ The path from 0.6 to 1.0 closes the remaining gaps across two releases (0.7 and 
 
 This roadmap sets no calendar dates. Each release ships when its exit checks pass.
 
-1.0 stays inside the current desktop scope: Linux, macOS, and Windows, Compat mode (`react-dom` on `oxreact-dom`), and V8. The one scope addition for 1.0 is accessibility via AccessKit, which landed in 0.6.
+1.0 stays inside the current desktop scope: Linux, macOS, and Windows, Compat mode (`react-dom` on `vellium-dom`), and V8. The one scope addition for 1.0 is accessibility via AccessKit, which landed in 0.6.
 
-## Where Oxreact stands (v0.6.0)
+## Where Vellium stands (v0.6.0)
 
 ### What is in place
 
-Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules, compatibility test suites, a multi-window desktop shell, distribution, and, in 0.6, accessibility and developer tools. Rows that predate 0.6 keep their v0.5.0 figures:
+Since v0.1.0, Vellium has delivered its core rendering pipeline, native modules, compatibility test suites, a multi-window desktop shell, distribution, and, in 0.6, accessibility and developer tools. Rows that predate 0.6 keep their v0.5.0 figures:
 
 | Area | Current state | Evidence |
 | --- | --- | --- |
@@ -31,9 +31,9 @@ Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules,
 | Generated support table | Every CSS property, at-rule, and Web API interface generated from code and enforced in CI | [docs/support.md](docs/support.md) |
 | Desktop shell | Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes, menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops, drag images, and app icons | [CHANGELOG.md](CHANGELOG.md) |
 | Desktop shell modules | Tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, and saved window state on Linux, macOS, and Windows, from pages, Rust native modules, and the Tauri 2 adapters | [docs/migrating.md](docs/migrating.md) |
-| Distribution | AppImage, DMG, and per-user NSIS installers from `oxreact build`; documented signing and notarization; updates signed with ML-DSA-65; native modules built without a source checkout, with generated TypeScript types; GPU backend fallback with an error dialog | [docs/distribution.md](docs/distribution.md), [docs/updater.md](docs/updater.md) |
+| Distribution | AppImage, DMG, and per-user NSIS installers from `vellium build`; documented signing and notarization; updates signed with ML-DSA-65; native modules built without a source checkout, with generated TypeScript types; GPU backend fallback with an error dialog | [docs/distribution.md](docs/distribution.md), [docs/updater.md](docs/updater.md) |
 | Accessibility | One AccessKit tree per window, built from the document mirror, with AT-SPI (Linux), NSAccessibility (macOS), and UI Automation (Windows) adapters; assistive actions run as trusted events; names, roles, states, and relationships checked against Chromium's tree on the shared fixtures; `a11y.dump` for tests. Checked with scripted drivers, not yet with screen readers on every platform | [docs/accessibility.md](docs/accessibility.md) |
-| Developer tools | `oxreact dev --inspect` and `--inspect-brk` (V8 inspector over CDP, with source maps, breakpoints, CPU profiles, and heap snapshots), `--react-devtools`, `--debug-overlays`, `--forced-layout`, and `--record-journal` with `oxreact replay`; browser-style script-error events, native `on_script_error`, and crash reports | [docs/debugging.md](docs/debugging.md) |
+| Developer tools | `vellium dev --inspect` and `--inspect-brk` (V8 inspector over CDP, with source maps, breakpoints, CPU profiles, and heap snapshots), `--react-devtools`, `--debug-overlays`, `--forced-layout`, and `--record-journal` with `vellium replay`; browser-style script-error events, native `on_script_error`, and crash reports | [docs/debugging.md](docs/debugging.md) |
 | Editable regions (foundation) | `contentEditable`, caret placement, platform text selection, `::selection`, `caret-color`, and copy, cut, paste, and select all | [CHANGELOG.md](CHANGELOG.md) |
 
 ### What remains before 1.0
@@ -52,13 +52,13 @@ Since v0.1.0, Oxreact has delivered its core rendering pipeline, native modules,
 | Promise | What app authors get | Exit test |
 | --- | --- | --- |
 | **Compatible** | A client-rendered React 18.3 or 19.x app using tier 1 APIs behaves as it does in the pinned Chromium | Every tier 1 row in [docs/architecture.md](docs/architecture.md) and every named library has a CI test against Chromium. The `react-dom` suite runs on 18.3 and the newest 19.x, with excluded cases closed or covered in the runtime lane |
-| **Shippable** | An app end users can install, update, and use, including with a screen reader | Installers and documented signing/notarization paths on three platforms from `oxreact build`. Visible menus, scrollbars, and multiple windows. A screen-reader pass on each platform. A fallback when the primary GPU driver fails |
-| **Stable** | Upgrading within 1.x does not break an app | `oxreact.config`, the CLI, the Rust and JavaScript native module APIs, the Tauri shim, and the pack format are documented, versioned, and frozen. At least one release candidate ships with no breaking changes |
+| **Shippable** | An app end users can install, update, and use, including with a screen reader | Installers and documented signing/notarization paths on three platforms from `vellium build`. Visible menus, scrollbars, and multiple windows. A screen-reader pass on each platform. A fallback when the primary GPU driver fails |
+| **Stable** | Upgrading within 1.x does not break an app | `vellium.config`, the CLI, the Rust and JavaScript native module APIs, the Tauri shim, and the pack format are documented, versioned, and frozen. At least one release candidate ships with no breaking changes |
 | **Proven** | Consistent results on every supported platform and architecture | Each release is gated by GPU and window tests on real Vulkan, Metal, and Direct3D 12 hardware, including arm64 coverage on each platform |
 
 ### Performance and size budgets
 
-Oxreact gates releases on five budgets, measured against unmodified Excalidraw v0.18.1 (full details in [docs/excalidraw.md](docs/excalidraw.md)):
+Vellium gates releases on five budgets, measured against unmodified Excalidraw v0.18.1 (full details in [docs/excalidraw.md](docs/excalidraw.md)):
 
 | Metric | Budget | Current (v0.6.0) |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ v0.6.0 was measured with the dist-profile runtime at `39ff33b` against 0.5.2's `
 | **0.2** | Native modules, Tauri shim, workers, Shadow DOM, tables | Shipped | Native-module, worker, Shadow DOM, and table suites pass on all platforms |
 | **0.3** | Compatibility evidence, React 18.3/19.x, budgets, docs site | Shipped | All named library apps, `react-dom` on 3 versions, UI/observer WPTs, and budgets pass |
 | **0.4** | Multiple windows, iframes, menus, scrollbars, drops, selection | Shipped | Multi-window, iframe, menu bar, scrollbar, drop, and selection checks pass vs Chromium |
-| **0.5** | Distribution, installers, shell modules, GPU fallback | Shipped | Signed/installable builds from `oxreact build`, checkout-free native modules, and GPU fallback |
+| **0.5** | Distribution, installers, shell modules, GPU fallback | Shipped | Signed/installable builds from `vellium build`, checkout-free native modules, and GPU fallback |
 | **0.6** | Accessibility and developer tools | Shipped | Screen-reader pass on all three OSes; V8 CDP debugging and React DevTools working |
 | **0.7** | Web platform completeness and rich-text editing | Planned | Tier 2 layout/paint/API additions and `contenteditable` go/no-go check |
 | **0.8** | Beta, API freeze, security review, hardware CI | Planned | Frozen public contracts, support policy, security review, and automated GPU CI green |
@@ -92,14 +92,14 @@ v0.6.0 was measured with the dist-profile runtime at `39ff33b` against 0.5.2's `
 
 Full release notes live in [CHANGELOG.md](CHANGELOG.md):
 
-- **0.1.0 (2026-11-27):** Initial public release of the `oxreact` CLI, prebuilt runtimes on npm, Compat mode on V8 with Stylo/Taffy/Parley/wgpu/Vello, and unmodified Excalidraw v0.18.1 passing across Linux, macOS, and Windows.
-- **0.2.0 (2026-11-28):** Native Rust modules (`oxreact-native`), optional Tauri 2 compatibility (`oxreact-tauri`, `@oxreact/tauri`), dedicated Web Workers, Shadow DOM, custom elements, CSS tables, Range and Selection, and in-page drag and drop.
-- **0.3.0 (2026-12-01):** Compatibility apps for every library listed in the README, `apps/workbench` (Monaco + xterm.js), `react-dom` suites on React 18.3.1, 19.0.0, and 19.3.1 (plus the native runtime lane), UI/Pointer/Observer WPT subsets, generated support tables, idle-frame rendering optimizations, memory and typing-latency budgets, static Windows CRT linking, `@oxreact/tauri` on npm, and the documentation website.
+- **0.1.0 (2026-11-27):** Initial public release of the `vellium` CLI, prebuilt runtimes on npm, Compat mode on V8 with Stylo/Taffy/Parley/wgpu/Vello, and unmodified Excalidraw v0.18.1 passing across Linux, macOS, and Windows.
+- **0.2.0 (2026-11-28):** Native Rust modules (`vellium-native`), optional Tauri 2 compatibility (`vellium-tauri`, `@vellium/tauri`), dedicated Web Workers, Shadow DOM, custom elements, CSS tables, Range and Selection, and in-page drag and drop.
+- **0.3.0 (2026-12-01):** Compatibility apps for every library listed in the README, `apps/workbench` (Monaco + xterm.js), `react-dom` suites on React 18.3.1, 19.0.0, and 19.3.1 (plus the native runtime lane), UI/Pointer/Observer WPT subsets, generated support tables, idle-frame rendering optimizations, memory and typing-latency budgets, static Windows CRT linking, `@vellium/tauri` on npm, and the documentation website.
 - **0.4.0 (2026-12-04):** Multiple native windows with `BroadcastChannel` and shared storage, same-origin iframes (`apps/frame-preview`), menu bars on Linux, macOS, and Windows, visible styleable scrollbars, external file drops and painted drag images, app and window icons, and the editable-region selection and clipboard foundation.
 - **0.5.0 (2026-12-07):** Installers for every platform (AppImage, DMG, per-user NSIS), a documented signing and notarization path, signed application updates, native modules without a source checkout with generated TypeScript types, tray items, notifications, global shortcuts, deep links and file associations, single-instance apps, saved window state, Tauri 2 adapters for those plugins, GPU backend fallback with an error dialog, developer hooks disabled in built apps, AVIF decoding, and much lower memory use (one Vello renderer per window, smaller GPU allocations, a pack read on demand, and idle and hidden windows giving memory back).
-- **0.5.1 (2026-12-09):** The project is renamed from Strange Quark to Oxreact: packages, crates, the CLI, the config file, environment variables, the pack format's names and the repository. No other changes.
-- **0.5.2 (2026-12-09):** The main npm package is `@oxreact/cli`, because npm refused the name `oxreact`, and `oxreact types` declares `@oxreact/cli/native`.
-- **0.6.0 (2026-12-11):** Screen-reader support through AccessKit (AT-SPI, NSAccessibility, and UI Automation) with assistive actions delivered as trusted events and `a11y.dump` for tests; debugging with Chrome DevTools or VS Code (`oxreact dev --inspect`), React DevTools (`--react-devtools`), developer overlays (`--debug-overlays`), forced-layout warnings (`--forced-layout`), and session recording and replay (`--record-journal`, `oxreact replay`); browser-style unhandled-rejection and error events, native `on_script_error`, and crash reports.
+- **0.5.1 (2026-12-09):** The project is renamed from Strange Quark to Vellium: packages, crates, the CLI, the config file, environment variables, the pack format's names and the repository. No other changes.
+- **0.5.2 (2026-12-09):** The main npm package is `@vellium/cli`, because npm refused the name `vellium`, and `vellium types` declares `@vellium/cli/native`.
+- **0.6.0 (2026-12-11):** Screen-reader support through AccessKit (AT-SPI, NSAccessibility, and UI Automation) with assistive actions delivered as trusted events and `a11y.dump` for tests; debugging with Chrome DevTools or VS Code (`vellium dev --inspect`), React DevTools (`--react-devtools`), developer overlays (`--debug-overlays`), forced-layout warnings (`--forced-layout`), and session recording and replay (`--record-journal`, `vellium replay`); browser-style unhandled-rejection and error events, native `on_script_error`, and crash reports.
 
 ### 0.6 Accessibility and developer tools
 
@@ -108,7 +108,7 @@ A screen reader can navigate an app, and a developer can inspect and debug one. 
 - An AccessKit accessibility tree built from the document mirror, with platform adapters for UI Automation (Windows), NSAccessibility (macOS), and AT-SPI (Linux), translating assistive actions back into DOM events.
 - The V8 inspector exposed over the Chrome DevTools Protocol (CDP), supporting source maps, breakpoints, CPU profiles, and heap snapshots.
 - React DevTools integration via `react-devtools-core`.
-- Built-in developer overlays, a forced-layout detector, and a journal tap for inspecting DOM-to-engine traffic, with `oxreact replay` to play a recording back without JavaScript.
+- Built-in developer overlays, a forced-layout detector, and a journal tap for inspecting DOM-to-engine traffic, with `vellium replay` to play a recording back without JavaScript.
 - Hooks for uncaught JavaScript errors and unhandled rejections, and crash reports for native failures, so apps can report failures.
 
 What did not land:
@@ -134,7 +134,7 @@ High-value tier 2 web platform features move to tier 1.
 
 The public surface freezes, hardware CI gates releases, and external apps test the beta line.
 
-- `oxreact.config`, the CLI, the Rust and JavaScript native module APIs, the Tauri compatibility shim, and the pack format are frozen, and the pack format gains an explicit version check.
+- `vellium.config`, the CLI, the Rust and JavaScript native module APIs, the Tauri compatibility shim, and the pack format are frozen, and the pack format gains an explicit version check.
 - A written support policy covering supported React versions, V8 and reference Chromium update cadence, and how long 1.x receives security fixes.
 - A security review covering test control, pack loading, the `network.allow` allowlist, and the updater.
 - Upstreaming local patches in `vendor/stylo` ([vendor/stylo/PATCHES.md](vendor/stylo/PATCHES.md)) and `vendor/parley_engine` ([vendor/parley_engine/PATCHES.md](vendor/parley_engine/PATCHES.md)) where possible, reducing or removing vendored forks.
@@ -151,17 +151,17 @@ Work from 0.5 through 0.8 spans all five repository areas so they can progress i
 
 | Area | 0.5 | 0.6 | 0.7 to 0.8 |
 | --- | --- | --- | --- |
-| **dom** | Checkout-free native module API and generated TypeScript types. Updater, tray, notification, global shortcut, deep-link, single-instance, and window-state modules | V8 inspector in `oxreact-js`. Browser-style script-error and unhandled-rejection reporting, and `on_script_error` for native modules. Crash reports. Assistive actions delivered as trusted events | DOM half of full `contenteditable` (editing commands, typing/deletion, IME, `beforeinput`). Web Animations API. Declarative Shadow DOM, `moveBefore`, worker `MessagePort` transfer. Native API freeze |
-| **engine** | AVIF decoding in `oxreact-assets` | Accessibility tree built from the document mirror | Container queries, floats, and remaining table layout. Caret and editing geometry for full `contenteditable`. `hyphens` and `text-wrap` |
+| **dom** | Checkout-free native module API and generated TypeScript types. Updater, tray, notification, global shortcut, deep-link, single-instance, and window-state modules | V8 inspector in `vellium-js`. Browser-style script-error and unhandled-rejection reporting, and `on_script_error` for native modules. Crash reports. Assistive actions delivered as trusted events | DOM half of full `contenteditable` (editing commands, typing/deletion, IME, `beforeinput`). Web Animations API. Declarative Shadow DOM, `moveBefore`, worker `MessagePort` transfer. Native API freeze |
+| **engine** | AVIF decoding in `vellium-assets` | Accessibility tree built from the document mirror | Container queries, floats, and remaining table layout. Caret and editing geometry for full `contenteditable`. `hyphens` and `text-wrap` |
 | **gpu** | GPU backend fallback and startup error dialog. Shell integration hooks for tray, shortcuts, and window state. Lower GPU memory: one Vello renderer per window, smaller allocation blocks and atlas pages, idle and hidden trims | AccessKit adapters on the main thread. Debug overlays. Journal recording and replay | Paint support for `mask-image`, `border-image`, and `background-blend-mode`. Device-loss recovery. Budgets enforced on real hardware |
-| **tools** | Installers, signing, and notarization in `oxreact build`. Release-build flag gating developer/test hooks. A version 2 pack format, read on demand with a SHA-256 per file | `oxreact dev` flags for the inspector, React DevTools, overlays, forced-layout warnings, and recording; `oxreact replay`; `a11y.dump` checks | Screen-reader test scripts and passes on each platform. Rich-text editor apps in the compatibility suite. Pack format freeze. Automated hardware GPU CI (including arm64). Release candidate process. Upstreaming vendored patches |
+| **tools** | Installers, signing, and notarization in `vellium build`. Release-build flag gating developer/test hooks. A version 2 pack format, read on demand with a SHA-256 per file | `vellium dev` flags for the inspector, React DevTools, overlays, forced-layout warnings, and recording; `vellium replay`; `a11y.dump` checks | Screen-reader test scripts and passes on each platform. Rich-text editor apps in the compatibility suite. Pack format freeze. Automated hardware GPU CI (including arm64). Release candidate process. Upstreaming vendored patches |
 | **docs** | Distribution, signing, and native-module publishing guides | Accessibility guide and debugging guide | Written support and stability policy. Architecture doc updated to reflect 1.0 |
 
 One upcoming feature crosses major area boundaries and will have a dedicated design issue before implementation starts:
 
-- **Full `contenteditable`** spans `dom`, `engine`, and `oxreact-text` across input handling, DOM mutations, layout/caret geometry, and IME composition.
+- **Full `contenteditable`** spans `dom`, `engine`, and `vellium-text` across input handling, DOM mutations, layout/caret geometry, and IME composition.
 
-Accessibility did the same in 0.6: it added a shared seam in `oxreact-types` between `engine` (document mirror) and `gpu` (main-thread platform adapters).
+Accessibility did the same in 0.6: it added a shared seam in `vellium-types` between `engine` (document mirror) and `gpu` (main-thread platform adapters).
 
 ## Out of scope for 1.0
 
@@ -172,7 +172,7 @@ Accessibility did the same in 0.6: it added a shared seam in `oxreact-types` bet
 | Android and iOS | 1.x or 2.0 | Text input needs per-platform mobile bridges, and iOS requires a JIT-less JavaScript engine |
 | QuickJS-ng backend | With mobile and embedded | Serves small and JIT-less targets that 1.0 does not cover |
 | Embedded Linux and web target | Later | Not needed by desktop apps |
-| Direct mode and `@oxreact/reconciler` | 1.x | Serves apps authored specifically for Oxreact; 1.0 focuses on existing React apps |
+| Direct mode and `@vellium/reconciler` | 1.x | Serves apps authored specifically for Vellium; 1.0 focuses on existing React apps |
 | `<GpuView>` and `navigator.gpu` | 1.x | Useful for custom GPU content, but no 1.0 reference app depends on it |
 | `<video>` | 1.x | Requires platform media decoders across three operating systems |
 | Scroll-driven animations, view transitions, anchor positioning, subgrid | 1.x | Ordinary apps already ship fallback paths for these |
@@ -203,8 +203,8 @@ Each decision below will be discussed and resolved in a GitHub issue before impl
 
 - **Bringing accessibility into 1.0 scope.** Decided: AccessKit is in scope, and shipped in 0.6 so 1.0 apps are usable with screen readers on every platform. The manual screen-reader passes are on the 0.6 release checklist.
 - **Keeping full `contenteditable` in 1.0.** Current proposal: target 0.7 with an explicit go/no-go gate, since notes, chat, and document apps frequently rely on rich-text editors.
-- **Building native modules without a source checkout.** Current proposal: publish `oxreact-native` and `oxreact-native-macros` to crates.io and have `oxreact build` fetch the matching runtime source, rather than publishing every internal crate while local Stylo and Parley patches remain.
-- **Developer hooks in shipped apps.** Today every built runtime accepts `--test-control`, a pack path as its first argument, and `OXREACT_OPEN_EXTERNAL_COMMAND` (see [SECURITY.md](SECURITY.md)). Current proposal: disable these by default in release builds unless explicitly requested from `oxreact build`, since a signed app that runs arbitrary packs weakens its signature.
+- **Building native modules without a source checkout.** Current proposal: publish `vellium-native` and `vellium-native-macros` to crates.io and have `vellium build` fetch the matching runtime source, rather than publishing every internal crate while local Stylo and Parley patches remain.
+- **Developer hooks in shipped apps.** Today every built runtime accepts `--test-control`, a pack path as its first argument, and `VELLIUM_OPEN_EXTERNAL_COMMAND` (see [SECURITY.md](SECURITY.md)). Current proposal: disable these by default in release builds unless explicitly requested from `vellium build`, since a signed app that runs arbitrary packs weakens its signature.
 - **GPU fallback order.** Current proposal: try secondary hardware backends (Vulkan on Windows, GLES on Linux) before falling back to software rendering or an error dialog.
 - **Audio playback.** `<audio>` and `<video>` are both tier 2. Current proposal: ship basic `<audio>` playback in 0.7 for notification and UI sounds, and defer `<video>` until after 1.0.
 - **Installer formats.** One primary installer format per platform is enough for 1.0 (for example, AppImage, Flatpak, or `.deb` on Linux; `.dmg` or `.pkg` on macOS; MSI or NSIS on Windows). The exact format per OS is open for input.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // End-to-end headless runtime test for external OS file drops routed through
-// test-control `input.drop` -> DropInput -> oxreact-js -> oxreact-dom DragController.
+// test-control `input.drop` -> DropInput -> vellium-js -> vellium-dom DragController.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -9,15 +9,15 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 
 const suffix = process.platform === "win32" ? ".exe" : "";
-const oxreactBin =
-  process.env.OXREACT_BIN ||
-  fileURLToPath(new URL(`../../../target/debug/oxreact${suffix}`, import.meta.url));
+const velliumBin =
+  process.env.VELLIUM_BIN ||
+  fileURLToPath(new URL(`../../../target/debug/vellium${suffix}`, import.meta.url));
 const runtimeBin =
-  process.env.OXREACT_RUNTIME_BIN ||
-  fileURLToPath(new URL(`../../../target/debug/oxreact-runtime${suffix}`, import.meta.url));
+  process.env.VELLIUM_RUNTIME_BIN ||
+  fileURLToPath(new URL(`../../../target/debug/vellium-runtime${suffix}`, import.meta.url));
 
 const FIXTURE_HTML = `<!DOCTYPE html>
 <html>
@@ -90,28 +90,28 @@ const FIXTURE_HTML = `<!DOCTYPE html>
 
 test(
   "external file drops deliver File objects when dragover calls preventDefault, reject otherwise, and fire dragleave",
-  { skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 60_000 },
+  { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 60_000 },
   async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-ext-drop-"));
     const webDir = path.join(dir, "web");
     fs.mkdirSync(webDir, { recursive: true });
     fs.writeFileSync(path.join(webDir, "index.html"), FIXTURE_HTML);
 
-    const oxpak = path.join(dir, "drop-fixture.oxpak");
-    execFileSync(oxreactBin, ["pack", webDir, "--out", oxpak], { timeout: 20_000 });
+    const velpak = path.join(dir, "drop-fixture.velpak");
+    execFileSync(velliumBin, ["pack", webDir, "--out", velpak], { timeout: 20_000 });
 
     const fileA = path.join(dir, "alpha.txt");
     const fileB = path.join(dir, "beta.json");
     fs.writeFileSync(fileA, "hello alpha");
     fs.writeFileSync(fileB, '{"ok":true}');
 
-    const driver = await OxreactDriver.launch({
+    const driver = await VelliumDriver.launch({
       binaryPath: runtimeBin,
-      args: [oxpak],
+      args: [velpak],
       headless: true,
       width: 400,
       height: 300,
-      gpuAdapter: process.env.OXREACT_GPU_ADAPTER || "auto",
+      gpuAdapter: process.env.VELLIUM_GPU_ADAPTER || "auto",
     });
     try {
       await driver.waitForIdle();
@@ -265,28 +265,28 @@ const IFRAME_DROP_HTML = `<!DOCTYPE html>
 
 test(
   "external file drops route to srcdoc iframes with child-local coordinates, parent outside, and fire dragleave across frames",
-  { skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 60_000 },
+  { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 60_000 },
   async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-ext-drop-iframe-"));
     const webDir = path.join(dir, "web");
     fs.mkdirSync(webDir, { recursive: true });
     fs.writeFileSync(path.join(webDir, "index.html"), IFRAME_DROP_HTML);
 
-    const oxpak = path.join(dir, "drop-iframe.oxpak");
-    execFileSync(oxreactBin, ["pack", webDir, "--out", oxpak], { timeout: 20_000 });
+    const velpak = path.join(dir, "drop-iframe.velpak");
+    execFileSync(velliumBin, ["pack", webDir, "--out", velpak], { timeout: 20_000 });
 
     const fileA = path.join(dir, "alpha.txt");
     const fileB = path.join(dir, "beta.txt");
     fs.writeFileSync(fileA, "into child");
     fs.writeFileSync(fileB, "into parent");
 
-    const driver = await OxreactDriver.launch({
+    const driver = await VelliumDriver.launch({
       binaryPath: runtimeBin,
-      args: [oxpak],
+      args: [velpak],
       headless: true,
       width: 420,
       height: 240,
-      gpuAdapter: process.env.OXREACT_GPU_ADAPTER || "auto",
+      gpuAdapter: process.env.VELLIUM_GPU_ADAPTER || "auto",
     });
     try {
       for (let i = 0; i < 20; i += 1) {

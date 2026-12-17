@@ -11,9 +11,9 @@
     "matchesTag": true
   },
   "build": {
-    "command": "oxreact build vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/oxreact-runtime --config apps/excalidraw/oxreact.config.ts --out dist/excalidraw",
+    "command": "vellium build vendor/excalidraw/excalidraw-app --skip-app-build --dist vendor/excalidraw/excalidraw-app/build --runtime target/dist/vellium-runtime --config apps/excalidraw/vellium.config.ts --out dist/excalidraw",
     "appBuildCommand": "skipped (--skip-app-build): packed the existing vendor/excalidraw/excalidraw-app/build",
-    "runtimeBuildCommand": "cargo build --profile dist -p oxreact-host --bin oxreact-runtime",
+    "runtimeBuildCommand": "cargo build --profile dist -p vellium-host --bin vellium-runtime",
     "runtimeBuildDurationMs": 302.83,
     "appAndPackDurationMs": 2617.34,
     "totalDurationMs": 2920.35,
@@ -29,9 +29,9 @@
       "enabled": false,
       "websocketUrl": ""
     },
-    "config": "apps/excalidraw/oxreact.config.ts",
+    "config": "apps/excalidraw/vellium.config.ts",
     "runtime": {
-      "path": "target/dist/oxreact-runtime",
+      "path": "target/dist/vellium-runtime",
       "profile": "dist",
       "bytes": 89783712
     }
@@ -246,7 +246,7 @@
       "pass": true,
       "detail": {
         "runtime": {
-          "path": "target/dist/oxreact-runtime",
+          "path": "target/dist/vellium-runtime",
           "profile": "dist",
           "bytes": 89783712
         },

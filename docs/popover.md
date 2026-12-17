@@ -1,6 +1,6 @@
 # Popovers and the top layer
 
-Oxreact 0.6 implements the HTML Popover API: the `popover` attribute, the
+Vellium 0.6 implements the HTML Popover API: the `popover` attribute, the
 `showPopover()`, `hidePopover()` and `togglePopover()` methods, `:popover-open`,
 the `beforetoggle` and `toggle` events, light dismiss, and invoker buttons. An
 app that uses them, React DevTools' "Highlight updates when components render"
@@ -84,12 +84,12 @@ reason, either one of the missing features above or an open failure with its
 symptom. Run them with:
 
 ```
-OXREACT_GPU_TESTS=1 node tests/wpt/ui/run.mjs --engine native --subset popover
+VELLIUM_GPU_TESTS=1 node tests/wpt/ui/run.mjs --engine native --subset popover
 ```
 
 ## Checking it by hand
 
-With an app run under `oxreact dev`, in the console:
+With an app run under `vellium dev`, in the console:
 
 ```js
 const p = document.createElement("div");

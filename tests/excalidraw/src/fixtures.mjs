@@ -178,7 +178,7 @@ function scene(elements, appState = {}, files = {}) {
   return {
     type: "excalidraw",
     version: 2,
-    source: "oxreact",
+    source: "vellium",
     elements,
     appState: {
       gridSize: null,

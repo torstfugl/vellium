@@ -1,6 +1,6 @@
 # Desktop accessibility
 
-Oxreact 0.6 connects each native window to the operating system's accessibility API. A packaged application uses the same DOM and React event handlers for assistive actions as it uses for other input. Authors can give a control its role, name, state and keyboard behavior in the application markup.
+Vellium 0.6 connects each native window to the operating system's accessibility API. A packaged application uses the same DOM and React event handlers for assistive actions as it uses for other input. Authors can give a control its role, name, state and keyboard behavior in the application markup.
 
 ## Authoring accessible controls
 
@@ -10,13 +10,13 @@ Use a button for a command, a link with an `href` for navigation, and a label as
 
 Each native window exposes one tree when accessibility is active. The window node carries the native title and updates even if only that title changes. The document beneath it carries its own page title. A reader can follow a same-origin iframe to the focused control in its document. A React portal appears where its DOM renders. Slotted content follows the order in the shadow tree. Scrolling changes the reported position of a control, and content outside the viewport stays available for navigation.
 
-The tree uses each document's layout. It omits inert subtrees and content hidden by `display: none`. A descendant that restores `visibility: visible` can appear under a hidden ancestor. Move focus out of a subtree before applying `aria-hidden="true"`. Oxreact keeps a focused descendant exposed while focus remains there.
+The tree uses each document's layout. It omits inert subtrees and content hidden by `display: none`. A descendant that restores `visibility: visible` can appear under a hidden ancestor. Move focus out of a subtree before applying `aria-hidden="true"`. Vellium keeps a focused descendant exposed while focus remains there.
 
 Text inputs and textareas expose their displayed value, caret and selection, including backward selections across wrapped lines. Text runs use the same shaping data as the editor for mixed-direction text and character boundaries. Password fields expose masked text. During IME composition the displayed text and caret include the provisional edit.
 
 ## HTML and ARIA support
 
-A native element supplies its implicit role. Oxreact reads an explicit `role` list in order and uses the first supported role, subject to its context. Keep an interactive custom control focusable and implement the input behavior its role implies.
+A native element supplies its implicit role. Vellium reads an explicit `role` list in order and uses the first supported role, subject to its context. Keep an interactive custom control focusable and implement the input behavior its role implies.
 
 Role context matters. For example, when a list is presentational, its direct items lose their implicit list-item role while their content stays available. Under a presentational table, native rows and cells become generic containers. An explicit `option`, `listitem` or `treeitem` on a custom element needs an appropriate accessible parent, which can come from `aria-owns`.
 
@@ -42,9 +42,9 @@ A whole-field accessibility value write follows Chromium's native setter. A chan
 
 Assistive tools can also select a range or move the caret in a text field, including a read-only field. A focus handler can read the new range immediately. A changed selection queues trusted `selectionchange` and `select` events and leaves the field value intact.
 
-Linux AT-SPI counts Unicode code points, and its range end is exclusive. In `A😀e\u0301\nBC` (an e with a combining acute accent, followed by a newline), selecting `[1, 5)` includes the emoji, accented e and newline. Oxreact returns those same bounds from `GetSelection`. The equivalent DOM range is `[1, 6)` because the emoji occupies two UTF-16 code units. Chromium 159 also selects through the newline and puts the AT-SPI caret at 5, but its Linux selection getter converts the offsets from UTF-16 twice and reports `[1, 4)`. Oxreact keeps the endpoint at 5 so reading the returned range yields the selected text, including the newline. [AT-SPI text ranges](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/method.Text.get_text.html) · [Chromium 159 selection getter](https://github.com/chromium/chromium/blob/159.0.8154.6/ui/accessibility/platform/ax_platform_node_auralinux.cc#L4993-L5060)
+Linux AT-SPI counts Unicode code points, and its range end is exclusive. In `A😀e\u0301\nBC` (an e with a combining acute accent, followed by a newline), selecting `[1, 5)` includes the emoji, accented e and newline. Vellium returns those same bounds from `GetSelection`. The equivalent DOM range is `[1, 6)` because the emoji occupies two UTF-16 code units. Chromium 159 also selects through the newline and puts the AT-SPI caret at 5, but its Linux selection getter converts the offsets from UTF-16 twice and reports `[1, 4)`. Vellium keeps the endpoint at 5 so reading the returned range yields the selected text, including the newline. [AT-SPI text ranges](https://gnome.pages.gitlab.gnome.org/at-spi2-core/libatspi/method.Text.get_text.html) · [Chromium 159 selection getter](https://github.com/chromium/chromium/blob/159.0.8154.6/ui/accessibility/platform/ax_platform_node_auralinux.cc#L4993-L5060)
 
-Disclosure, scrolling and context-menu requests act on the requested element. Implement a custom context menu on `contextmenu` and make its commands keyboard accessible. An HTML `select` has closed-control selection and keyboard behavior. Oxreact 0.6 has no desktop picker for the open control.
+Disclosure, scrolling and context-menu requests act on the requested element. Implement a custom context menu on `contextmenu` and make its commands keyboard accessible. An HTML `select` has closed-control selection and keyboard behavior. Vellium 0.6 has no desktop picker for the open control.
 
 ## Windows, menus and announcements
 
@@ -56,7 +56,7 @@ Disclosure, scrolling and context-menu requests act on the requested element. Im
 
 Linux draws the application menu in the window. macOS and Windows supply native menus. Test the menu with the same reader as the document, including opening a submenu, activating a command and dismissing it with Escape.
 
-For status messages, update an existing live region. The adapter derives announcements from changes in its tree. With the Linux adapter, adding a named polite status or changing its accessible name produces an announcement. Republishing that same name or removing the status alone produces none. Oxreact 0.6 cannot guarantee fine-grained filtering of additions, text changes and removals through `aria-relevant`. Check the actual announcement with the target reader.
+For status messages, update an existing live region. The adapter derives announcements from changes in its tree. With the Linux adapter, adding a named polite status or changing its accessible name produces an announcement. Republishing that same name or removing the status alone produces none. Vellium 0.6 cannot guarantee fine-grained filtering of additions, text changes and removals through `aria-relevant`. Check the actual announcement with the target reader.
 
 ## Checking a packaged app
 
@@ -69,4 +69,4 @@ Start a normally packaged build and use Orca on Linux, VoiceOver on macOS, or Na
 | Narrator | Use Narrator+Space to toggle scan mode. Use H for a heading or B for a button, then use Enter to activate. [Narrator scan mode](https://support.microsoft.com/en-us/accessibility/windows/narrator/chapter-3-using-scan-mode) |
 | NVDA | Try NVDA+F7 for the elements list. Use NVDA+Space to switch between browse and focus modes in a supported document. [NVDA user guide](https://download.nvaccess.org/documentation/userGuide.html#BrowseMode) |
 
-The native checks package a fixture and inspect it through the OS. From a checkout with the npm dependencies installed, build the DOM with `npm run build --workspace @oxreact/dom`, then build the two debug binaries with `cargo build --locked --bin oxreact --bin oxreact-runtime`. Set `OXREACT_WINDOW_TESTS=1` for the check. On Linux run `python tests/a11y/platform/linux.py` in a graphical session with Python GI and AT-SPI available. Add `--x11` to select X11 or `--chromium` for the reference browser. Use `--events` to select text, move the caret and listen for focus and live updates while opening and closing a second window. To check the Linux shipping binary, build `cargo build --locked --profile dist -p oxreact-host --bin oxreact-runtime` and add `--dist` to the driver command. The driver verifies that the packaged executable rejects test control before launching that same executable for AT-SPI. On macOS and Windows run `node tests/a11y/platform/native.mjs` in an unlocked desktop session. The macOS client needs Accessibility permission for the invoking tool. The drivers report missing prerequisites separately from failed assertions.
+The native checks package a fixture and inspect it through the OS. From a checkout with the npm dependencies installed, build the DOM with `npm run build --workspace @vellium/dom`, then build the two debug binaries with `cargo build --locked --bin vellium --bin vellium-runtime`. Set `VELLIUM_WINDOW_TESTS=1` for the check. On Linux run `python tests/a11y/platform/linux.py` in a graphical session with Python GI and AT-SPI available. Add `--x11` to select X11 or `--chromium` for the reference browser. Use `--events` to select text, move the caret and listen for focus and live updates while opening and closing a second window. To check the Linux shipping binary, build `cargo build --locked --profile dist -p vellium-host --bin vellium-runtime` and add `--dist` to the driver command. The driver verifies that the packaged executable rejects test control before launching that same executable for AT-SPI. On macOS and Windows run `node tests/a11y/platform/native.mjs` in an unlocked desktop session. The macOS client needs Accessibility permission for the invoking tool. The drivers report missing prerequisites separately from failed assertions.

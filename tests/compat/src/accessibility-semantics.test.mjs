@@ -8,21 +8,21 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { findChromiumPath, chromiumRenderOptions } from "../../../scripts/chromium-path.mjs";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const bin = name => path.join(root, "target/debug", name + (process.platform === "win32" ? ".exe" : ""));
 
 test("accessibility semantics match pinned Chromium", {
-  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+  skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000,
 }, async t => {
-  const work = await fs.mkdtemp(path.join(os.tmpdir(), "oxreact-ax-semantics-"));
+  const work = await fs.mkdtemp(path.join(os.tmpdir(), "vellium-ax-semantics-"));
   t.after(() => fs.rm(work, { recursive: true, force: true }));
   await fs.writeFile(path.join(work, "index.html"), "<!doctype html><body></body>");
-  const pack = path.join(work, "fixture.oxpak");
-  execFileSync(process.env.OXREACT_BIN ?? bin("oxreact"), ["pack", work, "--html", path.join(work, "index.html"), "--out", pack], { timeout: 15000 });
-  const driver = await OxreactDriver.launch({ binaryPath: process.env.OXREACT_RUNTIME_BIN ?? bin("oxreact-runtime"),
-    args: [pack], gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
+  const pack = path.join(work, "fixture.velpak");
+  execFileSync(process.env.VELLIUM_BIN ?? bin("vellium"), ["pack", work, "--html", path.join(work, "index.html"), "--out", pack], { timeout: 15000 });
+  const driver = await VelliumDriver.launch({ binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? bin("vellium-runtime"),
+    args: [pack], gpuAdapter: process.env.VELLIUM_GPU_ADAPTER });
   t.after(() => driver.close());
   const options = chromiumRenderOptions();
   const browser = await chromium.launch({ executablePath: findChromiumPath(), ...options,

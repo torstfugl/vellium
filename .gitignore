@@ -2,7 +2,7 @@
 /build/
 /dist/
 node_modules/
-*.oxpak
+*.velpak
 tests/results/**/actual/
 tests/results/**/diff/
 .DS_Store

@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { PNG } from "pngjs";
 import { chromium } from "playwright-core";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { OxreactDriver } from "../../compat/src/oxreact-driver.mjs";
+import { VelliumDriver } from "../../compat/src/vellium-driver.mjs";
 import { nativeBinaries } from "../../wpt/lanes.mjs";
 import { chromiumBackend, nativeBackend } from "../../wpt/ui/actions.mjs";
 
@@ -177,7 +177,7 @@ async function checkInactiveSelection(evaluate, capture) {
 }
 
 test("packed editing host matches the Chromium selection after pointer and keyboard input", {
-  skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000,
+  skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000,
 }, async () => {
   const browser = await chromium.launch({ executablePath: findChromiumPath(), ...chromiumRenderOptions() });
   let expected;
@@ -196,11 +196,11 @@ test("packed editing host matches the Chromium selection after pointer and keybo
   } finally { await browser.close(); }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-editing-input-"));
   try {
-    const { oxreactBin, runtimeBin } = nativeBinaries();
-    const pack = path.join(dir, "editing.oxpak");
+    const { velliumBin, runtimeBin } = nativeBinaries();
+    const pack = path.join(dir, "editing.velpak");
     const file = fileURLToPath(fixture);
-    execFileSync(oxreactBin, ["pack", path.dirname(file), "--html", file, "--out", pack], { timeout: 15_000 });
-    const driver = await OxreactDriver.launch({ binaryPath: runtimeBin, args: [pack], ...viewport, gpuAdapter: process.env.OXREACT_GPU_ADAPTER });
+    execFileSync(velliumBin, ["pack", path.dirname(file), "--html", file, "--out", pack], { timeout: 15_000 });
+    const driver = await VelliumDriver.launch({ binaryPath: runtimeBin, args: [pack], ...viewport, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER });
     try {
       const actual = await exercise(expr => driver.eval(expr), nativeBackend(driver), async () => {
         await driver.waitForIdle(2);

@@ -13,15 +13,15 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 import { PNG } from "pngjs";
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
-import { OxreactDriver } from "./oxreact-driver.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
 
 const suffix = process.platform === "win32" ? ".exe" : "";
-const oxreactBin =
-  process.env.OXREACT_BIN ||
-  fileURLToPath(new URL(`../../../target/debug/oxreact${suffix}`, import.meta.url));
+const velliumBin =
+  process.env.VELLIUM_BIN ||
+  fileURLToPath(new URL(`../../../target/debug/vellium${suffix}`, import.meta.url));
 const runtimeBin =
-  process.env.OXREACT_RUNTIME_BIN ||
-  fileURLToPath(new URL(`../../../target/debug/oxreact-runtime${suffix}`, import.meta.url));
+  process.env.VELLIUM_RUNTIME_BIN ||
+  fileURLToPath(new URL(`../../../target/debug/vellium-runtime${suffix}`, import.meta.url));
 
 const FIXTURE_HTML = `<!DOCTYPE html>
 <html>
@@ -107,7 +107,7 @@ async function pointer(driver, kind, x, y, buttons = kind === "up" ? 0 : 1) {
 
 test(
   "painted drag image follows pointer with grab hotspot, setDragImage override, detached canvas, and Chromium parity",
-  { skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000 },
+  { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000 },
   async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-drag-image-"));
     const webDir = path.join(dir, "web");
@@ -115,16 +115,16 @@ test(
     const htmlPath = path.join(webDir, "index.html");
     fs.writeFileSync(htmlPath, FIXTURE_HTML);
 
-    const oxpak = path.join(dir, "drag-image.oxpak");
-    execFileSync(oxreactBin, ["pack", webDir, "--out", oxpak], { timeout: 20_000 });
+    const velpak = path.join(dir, "drag-image.velpak");
+    execFileSync(velliumBin, ["pack", webDir, "--out", velpak], { timeout: 20_000 });
 
-    const driver = await OxreactDriver.launch({
+    const driver = await VelliumDriver.launch({
       binaryPath: runtimeBin,
-      args: [oxpak],
+      args: [velpak],
       headless: true,
       width: 400,
       height: 300,
-      gpuAdapter: process.env.OXREACT_GPU_ADAPTER || "auto",
+      gpuAdapter: process.env.VELLIUM_GPU_ADAPTER || "auto",
     });
 
     let nativeEvents;
@@ -318,23 +318,23 @@ const IFRAME_FIXTURE_HTML = `<!DOCTYPE html>
 
 test(
   "painted drag image inside an offset, scrolled, clipped srcdoc iframe tracks window coordinates and child canvas fallback",
-  { skip: process.env.OXREACT_GPU_TESTS !== "1", timeout: 90_000 },
+  { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000 },
   async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ox-drag-iframe-"));
     const webDir = path.join(dir, "web");
     fs.mkdirSync(webDir, { recursive: true });
     fs.writeFileSync(path.join(webDir, "index.html"), IFRAME_FIXTURE_HTML);
 
-    const oxpak = path.join(dir, "drag-iframe.oxpak");
-    execFileSync(oxreactBin, ["pack", webDir, "--out", oxpak], { timeout: 20_000 });
+    const velpak = path.join(dir, "drag-iframe.velpak");
+    execFileSync(velliumBin, ["pack", webDir, "--out", velpak], { timeout: 20_000 });
 
-    const driver = await OxreactDriver.launch({
+    const driver = await VelliumDriver.launch({
       binaryPath: runtimeBin,
-      args: [oxpak],
+      args: [velpak],
       headless: true,
       width: 400,
       height: 300,
-      gpuAdapter: process.env.OXREACT_GPU_ADAPTER || "auto",
+      gpuAdapter: process.env.VELLIUM_GPU_ADAPTER || "auto",
     });
 
     try {

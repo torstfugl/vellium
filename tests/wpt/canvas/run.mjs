@@ -65,9 +65,9 @@ export async function runCanvasWpt({
   filter = null,
   outPath = null,
   timeoutMs = 30_000,
-  oxreactBin,
+  velliumBin,
   runtimeBin,
-  gpuAdapter = process.env.OXREACT_GPU_ADAPTER ?? null,
+  gpuAdapter = process.env.VELLIUM_GPU_ADAPTER ?? null,
   env = null,
 } = {}) {
   const casesPath = path.join(__dirname, "cases.json");
@@ -78,19 +78,19 @@ export async function runCanvasWpt({
 
   let summary;
   if (engine === "native") {
-    const bins = nativeBinaries({ oxreactBin, runtimeBin });
+    const bins = nativeBinaries({ velliumBin, runtimeBin });
     if (bins.missing) {
       summary = {
         ...summarize("native", cases, []),
         status: "blocked",
-        reason: "Build oxreact and oxreact-runtime before running native Canvas WPT",
+        reason: "Build vellium and vellium-runtime before running native Canvas WPT",
       };
     } else {
       const results = await runNativeCases({
         cases,
         stage: stageCanvas,
         expected,
-        oxreactBin: bins.oxreactBin,
+        velliumBin: bins.velliumBin,
         runtimeBin: bins.runtimeBin,
         gpuAdapter,
         env,

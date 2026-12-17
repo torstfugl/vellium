@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: MIT
 // End-to-end local install smoke test:
-//   1. Packs Oxreact, @oxreact/vite-plugin, @oxreact/tauri, and the
+//   1. Packs Vellium, @vellium/vite-plugin, @vellium/tauri, and the
 //      host platform package into tarballs in a temp directory.
 //   2. Installs those tarballs into a fresh temp project via `npm install`.
-//   3. Runs `npx --no-install oxreact --help` with OXREACT_BIN unset and a clean PATH
+//   3. Runs `npx --no-install vellium --help` with VELLIUM_BIN unset and a clean PATH
 //      so the shim must resolve the installed platform package binary.
-//   4. Checks that `oxreact-runtime` sits beside `oxreact`, JS imports load cleanly, and
-//      the Tauri shim is installed where `oxreact build` looks for preludes.
+//   4. Checks that `vellium-runtime` sits beside `vellium`, JS imports load cleanly, and
+//      the Tauri shim is installed where `vellium build` looks for preludes.
 //
 // Usage:
 //   node scripts/npm/smoke-test.mjs [--manifest <file>] [--keep-temp]
@@ -25,10 +25,10 @@ import { REPO_ROOT, hostPlatformTarget } from "./platforms.mjs";
 const npmBin = "npm";
 const npxBin = "npx";
 
-const ISOLATED_ENV_KEY = /^(path|oxreact_bin|oxreact_runtime_bin)$/i;
+const ISOLATED_ENV_KEY = /^(path|vellium_bin|vellium_runtime_bin)$/i;
 
 /**
- * Copies `env` without the host's PATH or oxreact binary overrides, then sets one
+ * Copies `env` without the host's PATH or vellium binary overrides, then sets one
  * PATH. On Windows the process environment exposes "Path", while deletes on a
  * plain copy are case-sensitive, so every spelling must be dropped first.
  */
@@ -83,38 +83,38 @@ export function runSmokeTest({
     throw new Error(`Unsupported host platform for smoke test: ${process.platform}-${process.arch}`);
   }
 
-  let oxreactDir = path.join(repoRoot, "packages/oxreact");
-  let vitePluginDir = path.join(repoRoot, "packages/@oxreact/vite-plugin");
-  let tauriDir = path.join(repoRoot, "packages/@oxreact/tauri");
+  let velliumDir = path.join(repoRoot, "packages/vellium");
+  let vitePluginDir = path.join(repoRoot, "packages/@vellium/vite-plugin");
+  let tauriDir = path.join(repoRoot, "packages/@vellium/tauri");
   let platformDir = path.join(repoRoot, host.dir);
 
   if (manifestPath && fs.existsSync(manifestPath)) {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
     const byName = new Map(manifest.packages.map((p) => [p.name, p]));
-    if (byName.has("@oxreact/cli")) oxreactDir = byName.get("@oxreact/cli").dir;
-    if (byName.has("@oxreact/vite-plugin")) vitePluginDir = byName.get("@oxreact/vite-plugin").dir;
-    if (byName.has("@oxreact/tauri")) tauriDir = byName.get("@oxreact/tauri").dir;
+    if (byName.has("@vellium/cli")) velliumDir = byName.get("@vellium/cli").dir;
+    if (byName.has("@vellium/vite-plugin")) vitePluginDir = byName.get("@vellium/vite-plugin").dir;
+    if (byName.has("@vellium/tauri")) tauriDir = byName.get("@vellium/tauri").dir;
     if (byName.has(host.packageName)) {
       const entry = byName.get(host.packageName);
       if (!entry.staged) {
         throw new Error(
           `Host platform package ${host.packageName} is not staged. Build dist binaries with ` +
-            `"cargo build --profile dist -p oxreact-cli -p oxreact-host" and run "node scripts/npm/stage.mjs" first.`,
+            `"cargo build --profile dist -p vellium-cli -p vellium-host" and run "node scripts/npm/stage.mjs" first.`,
         );
       }
       platformDir = entry.dir;
     }
   }
 
-  const expectedOxreact = path.join(platformDir, `bin/oxreact${host.exeSuffix}`);
-  const expectedRuntime = path.join(platformDir, `bin/oxreact-runtime${host.exeSuffix}`);
-  if (!fs.existsSync(expectedOxreact) || !fs.existsSync(expectedRuntime)) {
+  const expectedVellium = path.join(platformDir, `bin/vellium${host.exeSuffix}`);
+  const expectedRuntime = path.join(platformDir, `bin/vellium-runtime${host.exeSuffix}`);
+  if (!fs.existsSync(expectedVellium) || !fs.existsSync(expectedRuntime)) {
     throw new Error(
       `Missing staged binaries in ${platformDir}/bin/. Run "node scripts/npm/stage.mjs" first.`,
     );
   }
 
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "oxreact-npm-smoke-"));
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-npm-smoke-"));
   const tarballsDir = path.join(tmpRoot, "tarballs");
   const projectDir = path.join(tmpRoot, "project");
   const npmCacheDir = path.join(tmpRoot, "npm-cache");
@@ -125,13 +125,13 @@ export function runSmokeTest({
 
   try {
     const platformTgz = packTarball(platformDir, tarballsDir, npmEnv);
-    const oxreactTgz = packTarball(oxreactDir, tarballsDir, npmEnv);
+    const velliumTgz = packTarball(velliumDir, tarballsDir, npmEnv);
     const vitePluginTgz = packTarball(vitePluginDir, tarballsDir, npmEnv);
     const tauriTgz = packTarball(tauriDir, tarballsDir, npmEnv);
 
     fs.writeFileSync(
       path.join(projectDir, "package.json"),
-      `${JSON.stringify({ name: "oxreact-npm-smoke-project", private: true, type: "module" }, null, 2)}\n`,
+      `${JSON.stringify({ name: "vellium-npm-smoke-project", private: true, type: "module" }, null, 2)}\n`,
     );
 
     // Install strictly from the local tarballs; --legacy-peer-deps avoids
@@ -145,7 +145,7 @@ export function runSmokeTest({
         "--offline",
         "--legacy-peer-deps",
         platformTgz,
-        oxreactTgz,
+        velliumTgz,
         vitePluginTgz,
         tauriTgz,
       ],
@@ -153,8 +153,8 @@ export function runSmokeTest({
     );
 
     // Build a restricted PATH containing only node_modules/.bin, Node's bin dir,
-    // and base OS dirs so the shim MUST resolve @oxreact/cli-<host> instead of
-    // any repo or global `oxreact` binary.
+    // and base OS dirs so the shim MUST resolve @vellium/cli-<host> instead of
+    // any repo or global `vellium` binary.
     const nodeBinDir = path.dirname(process.execPath);
     const pathSep = process.platform === "win32" ? ";" : ":";
     const baseDirs =
@@ -163,28 +163,28 @@ export function runSmokeTest({
         : [path.join(projectDir, "node_modules/.bin"), nodeBinDir, "/usr/bin", "/bin"];
     if (host.os === "win32") {
       const nsisDir = process.env.PATH.split(pathSep).find(dir =>
-        dir && fs.existsSync(path.join(dir, "makensis.exe")) && !fs.existsSync(path.join(dir, "oxreact.exe")));
+        dir && fs.existsSync(path.join(dir, "makensis.exe")) && !fs.existsSync(path.join(dir, "vellium.exe")));
       if (!nsisDir) throw new Error("Add the NSIS 3.11 compiler directory to PATH for the Windows installer smoke test");
       baseDirs.push(nsisDir);
     }
     const cleanEnv = cleanChildEnv(process.env, baseDirs.filter(Boolean).join(pathSep));
 
-    const helpRes = runChecked(npxBin, ["--no-install", "oxreact", "--help"], {
+    const helpRes = runChecked(npxBin, ["--no-install", "vellium", "--help"], {
       cwd: projectDir,
       env: cleanEnv,
     });
-    if (!helpRes.stdout.includes("Oxreact")) {
-      throw new Error(`Unexpected "npx oxreact --help" output:\n${helpRes.stdout}`);
+    if (!helpRes.stdout.includes("Vellium")) {
+      throw new Error(`Unexpected "npx vellium --help" output:\n${helpRes.stdout}`);
     }
 
-    // Verify oxreact-runtime sits beside oxreact in the installed platform package AND
-    // that `npx oxreact build --skip-app-build` discovers it automatically without
+    // Verify vellium-runtime sits beside vellium in the installed platform package AND
+    // that `npx vellium build --skip-app-build` discovers it automatically without
     // printing a debug-build fallback warning.
     const installedBinDir = path.join(projectDir, "node_modules", host.packageName, "bin");
-    const installedOxreact = path.join(installedBinDir, `oxreact${host.exeSuffix}`);
-    const installedRuntime = path.join(installedBinDir, `oxreact-runtime${host.exeSuffix}`);
-    if (!fs.existsSync(installedOxreact) || !fs.existsSync(installedRuntime)) {
-      throw new Error(`Installed platform package is missing oxreact or oxreact-runtime in ${installedBinDir}`);
+    const installedVellium = path.join(installedBinDir, `vellium${host.exeSuffix}`);
+    const installedRuntime = path.join(installedBinDir, `vellium-runtime${host.exeSuffix}`);
+    if (!fs.existsSync(installedVellium) || !fs.existsSync(installedRuntime)) {
+      throw new Error(`Installed platform package is missing vellium or vellium-runtime in ${installedBinDir}`);
     }
 
     // The licences of the bundled third-party software ship beside the
@@ -200,7 +200,7 @@ export function runSmokeTest({
     });
     if (printed.status !== 0 || printed.stdout !== fs.readFileSync(installedNotices, "utf8")) {
       throw new Error(
-        `oxreact-runtime --third-party-notices (status ${printed.status}) did not print THIRD_PARTY_NOTICES.txt:\n${printed.stderr}`,
+        `vellium-runtime --third-party-notices (status ${printed.status}) did not print THIRD_PARTY_NOTICES.txt:\n${printed.stderr}`,
       );
     }
 
@@ -208,10 +208,10 @@ export function runSmokeTest({
     fs.mkdirSync(webDir, { recursive: true });
     fs.writeFileSync(
       path.join(webDir, "index.html"),
-      "<!doctype html><html><body><h1>Oxreact smoke</h1></body></html>\n",
+      "<!doctype html><html><body><h1>Vellium smoke</h1></body></html>\n",
     );
     const outBinary = path.join(projectDir, `smoke-out${host.exeSuffix}`);
-    const args = ["--no-install", "oxreact", "build", "--skip-app-build", "--dist", "web", "--out", outBinary];
+    const args = ["--no-install", "vellium", "build", "--skip-app-build", "--dist", "web", "--out", outBinary];
 
     const build = () => runChecked(npxBin, args, { cwd: projectDir, env: cleanEnv });
     const buildRes = build();
@@ -230,12 +230,12 @@ export function runSmokeTest({
       const hash = file => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
       const first = hash(image);
       build();
-      if (hash(image) !== first) throw new Error("AppImage changed across identical oxreact builds");
-      const launcher = path.join(installedBinDir, "oxreact-appimage");
+      if (hash(image) !== first) throw new Error("AppImage changed across identical vellium builds");
+      const launcher = path.join(installedBinDir, "vellium-appimage");
       const original = fs.readFileSync(launcher);
       try {
         fs.appendFileSync(launcher, "changed");
-        const mismatch = spawnSync(path.join(installedBinDir, "oxreact"), args.slice(2), {
+        const mismatch = spawnSync(path.join(installedBinDir, "vellium"), args.slice(2), {
           cwd: projectDir, env: cleanEnv, encoding: "utf8", timeout: 30_000,
         });
         if (mismatch.status === 0 || !mismatch.stderr?.includes("SHA-256 mismatch") || hash(image) !== first) {
@@ -257,7 +257,7 @@ export function runSmokeTest({
     }
     if (buildRes.stderr.includes("debug build")) {
       throw new Error(
-        `Unexpected debug-build fallback warning from installed oxreact build:\n${buildRes.stderr}`,
+        `Unexpected debug-build fallback warning from installed vellium build:\n${buildRes.stderr}`,
       );
     }
     // macOS gets an app bundle around the personalized runtime; Linux and
@@ -265,7 +265,7 @@ export function runSmokeTest({
     const bundle = `${outBinary}.app`;
     if (fs.existsSync(bundle)) {
       const executable = path.join(bundle, "Contents", "MacOS", path.basename(outBinary));
-      const pack = path.join(bundle, "Contents", "Resources", "app.oxpak");
+      const pack = path.join(bundle, "Contents", "Resources", "app.velpak");
       // Signing the bundle replaces the runtime's linker signature, so its
       // size changes; it must still be a Mach-O with no pack of its own.
       const magic = fs.readFileSync(executable).subarray(0, 4).toString("hex");
@@ -281,7 +281,7 @@ export function runSmokeTest({
     } else {
       const outSize = fs.statSync(outBinary).size;
       if (outSize <= fs.statSync(installedRuntime).size) {
-        throw new Error(`Expected packed binary ${outBinary} (${outSize} B) to be larger than oxreact-runtime`);
+        throw new Error(`Expected packed binary ${outBinary} (${outSize} B) to be larger than vellium-runtime`);
       }
     }
 
@@ -290,7 +290,7 @@ export function runSmokeTest({
       : outBinary;
     for (const [args, diagnostic] of [
       [["--test-control", "unused-endpoint"], "--test-control disabled"],
-      [["unused.oxpak"], "pack argument disabled"],
+      [["unused.velpak"], "pack argument disabled"],
     ]) {
       const result = spawnSync(appExecutable, args, { cwd: projectDir, env: cleanEnv, encoding: "utf8", timeout: 10_000 });
       if (result.error || result.status !== 1 || !result.stderr.includes(diagnostic)) {
@@ -298,9 +298,9 @@ export function runSmokeTest({
       }
     }
 
-    // Verify ESM exports from Oxreact, @oxreact/vite-plugin and
-    // @oxreact/tauri, and that the prelude tauri() names is installed
-    // where oxreact build resolves it: node_modules/<file>.
+    // Verify ESM exports from Vellium, @vellium/vite-plugin and
+    // @vellium/tauri, and that the prelude tauri() names is installed
+    // where vellium build resolves it: node_modules/<file>.
     runChecked(
       process.execPath,
       [
@@ -311,16 +311,16 @@ export function runSmokeTest({
         import { createHash } from "node:crypto";
 import fs from "node:fs";
         import path from "node:path";
-        import { defineConfig } from "@oxreact/cli";
-        import vitePkg from "@oxreact/vite-plugin/package.json" with { type: "json" };
-        import { installTauri } from "@oxreact/tauri";
-        import { tauri } from "@oxreact/tauri/config";
+        import { defineConfig } from "@vellium/cli";
+        import vitePkg from "@vellium/vite-plugin/package.json" with { type: "json" };
+        import { installTauri } from "@vellium/tauri";
+        import { tauri } from "@vellium/tauri/config";
         const cfg = defineConfig({ name: "smoke-app", window: { width: 800, height: 600 }, ...tauri({ module: "app" }) });
         assert.equal(cfg.name, "smoke-app");
-        assert.equal(vitePkg.name, "@oxreact/vite-plugin");
+        assert.equal(vitePkg.name, "@vellium/vite-plugin");
         assert.equal(typeof installTauri, "function");
         const [shim] = cfg.preludes;
-        assert.deepEqual(shim.globals, { __OXREACT_TAURI__: { module: "app" } });
+        assert.deepEqual(shim.globals, { __VELLIUM_TAURI__: { module: "app" } });
         const shimSource = fs.readFileSync(path.join("node_modules", shim.file), "utf8");
         assert.ok(shimSource.includes("installTauriFromConfig(globalThis);"), "tauri.classic.js is not the built shim");
         `,
@@ -332,7 +332,7 @@ import fs from "node:fs";
       hostPackage: host.packageName,
       tarballs: [
         path.basename(platformTgz),
-        path.basename(oxreactTgz),
+        path.basename(velliumTgz),
         path.basename(vitePluginTgz),
         path.basename(tauriTgz),
       ],
@@ -367,7 +367,7 @@ if (isMain) {
     const result = runSmokeTest({ manifestPath, keepTemp });
     console.log(`Smoke test passed for ${result.hostPackage}:`);
     console.log(`  tarballs: ${result.tarballs.join(", ")}`);
-    console.log(`  npx oxreact --help: ${result.helpFirstLine}`);
+    console.log(`  npx vellium --help: ${result.helpFirstLine}`);
     if (result.tmpRoot) {
       console.log(`  temp project kept at: ${result.tmpRoot}`);
     }

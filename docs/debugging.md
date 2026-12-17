@@ -1,6 +1,6 @@
-# Debugging an Oxreact app
+# Debugging an Vellium app
 
-An Oxreact app is a native program, but you debug it with the tools you
+An Vellium app is a native program, but you debug it with the tools you
 already use for a web app: React DevTools for components, Chrome DevTools or
 VS Code for JavaScript, and your own error reporting for failures in the
 field. This guide says which tool answers which question and how to turn each
@@ -9,38 +9,38 @@ one on.
 ## Developer hooks
 
 Anything that lets another process inspect or drive an app is a developer
-hook. Hooks are off in an app built with `oxreact build` and on in
-`oxreact dev`, in the bare `oxreact-runtime`, and in a build made with
-`oxreact build --developer-hooks`. [SECURITY.md](../SECURITY.md) lists what
+hook. Hooks are off in an app built with `vellium build` and on in
+`vellium dev`, in the bare `vellium-runtime`, and in a build made with
+`vellium build --developer-hooks`. [SECURITY.md](../SECURITY.md) lists what
 each one allows. Error and crash reporting is not a developer hook: it is a
 feature of the app and works in a shipped build.
 
 ## React DevTools
 
-`oxreact dev --react-devtools` connects the app's React to the standalone
+`vellium dev --react-devtools` connects the app's React to the standalone
 React DevTools, so you get the component tree, props, state, hooks, editing,
 the Profiler, hover highlights and the element picker, as in a browser.
 
 ```bash
-npm i -D react-devtools-core@8        # in the app; nothing is bundled with Oxreact
+npm i -D react-devtools-core@8        # in the app; nothing is bundled with Vellium
 npx react-devtools@8                  # the frontend, same major version
-oxreact dev --react-devtools          # connects to 127.0.0.1:8097
+vellium dev --react-devtools          # connects to 127.0.0.1:8097
 ```
 
 Start the frontend first or after: the backend retries every two seconds.
-The frontend and `react-devtools-core` must be the same version; Oxreact
+The frontend and `react-devtools-core` must be the same version; Vellium
 warns when the backend's major version is not 8, the one it is tested with.
 `--react-devtools=PORT`, `=HOST` or `=HOST:PORT` (`[::1]:8097` for IPv6)
-chooses another endpoint, and `OXREACT_REACT_DEVTOOLS` does the same as the
+chooses another endpoint, and `VELLIUM_REACT_DEVTOOLS` does the same as the
 flag. A host that is not this machine is used only when you name it, and
-Oxreact says so, because the frontend can read and change the app's state.
+Vellium says so, because the frontend can read and change the app's state.
 The endpoint is added to the dev pack's `network.allow` for you.
 
 What to know:
 
-- **Dev only.** `oxreact build` never adds the backend: a production React
+- **Dev only.** `vellium build` never adds the backend: a production React
   has no profiler timings or hook names, and a shipped app must not open a
-  socket to a debugger. Without the flag, `oxreact dev` is unchanged.
+  socket to a debugger. Without the flag, `vellium dev` is unchanged.
 - **One window.** The standalone frontend keeps one backend and closes the
   older when another connects, so only the first window is instrumented. A
   window made by `window.open` is left alone, `noopener` ones included: the
@@ -54,19 +54,19 @@ What to know:
   outlines into a fixed, click-through `<canvas popover="manual">` in the
   top layer, above any `z-index`.
 - **Reload and profile** is not offered. The frontend only shows it when the
-  page has `document.featurePolicy`, which Oxreact does not define, and the
+  page has `document.featurePolicy`, which Vellium does not define, and the
   standalone frontend would not reload the page in any case. Start recording,
   then use the app.
 - **Hook order.** The backend installs React's `__REACT_DEVTOOLS_GLOBAL_HOOK__`
-  before any app script. If `@oxreact/dom` already put a minimal hook there for
+  before any app script. If `@vellium/dom` already put a minimal hook there for
   its forced-layout warnings, the backend takes its place and those warnings
   keep working.
 
 ## Chrome DevTools
 
-Start your project with `oxreact dev --inspect` and paste the printed
+Start your project with `vellium dev --inspect` and paste the printed
 `devtools://` URL into Chrome's address bar. To debug startup, use
-`oxreact dev --inspect-brk`. The primary window waits for a debugger, then
+`vellium dev --inspect-brk`. The primary window waits for a debugger, then
 stops before its first application statement. Set breakpoints in **Sources**
 and press **Resume** to continue.
 
@@ -102,13 +102,13 @@ Configure your bundler to emit source maps (for Vite, set
 `build.sourcemap: true` in its config). Run this command to build a debugging copy.
 
 ```sh
-oxreact build --developer-hooks --include-sourcemaps
+vellium build --developer-hooks --include-sourcemaps
 ```
 
 Launch the resulting executable with `--inspect` or `--inspect-brk`. On
 macOS, run the executable in the app bundle's `Contents/MacOS` directory
-from a terminal to see the URL. A bare `oxreact-runtime` also accepts either
-option alongside the path to an `.oxpak`.
+from a terminal to see the URL. A bare `vellium-runtime` also accepts either
+option alongside the path to an `.velpak`.
 
 Developer hooks enable attachment. The separate source-map option lets you
 choose whether external `.map` files and the authored source they contain
@@ -128,7 +128,7 @@ Add the target to `.vscode/launch.json` using a JavaScript attach configuration.
 {
   "version": "0.2.0",
   "configurations": [{
-    "name": "Attach to Oxreact",
+    "name": "Attach to Vellium",
     "type": "node",
     "request": "attach",
     "websocketAddress": "ws://127.0.0.1:9229/REPLACE_WITH_TARGET_ID",
@@ -140,7 +140,7 @@ Add the target to `.vscode/launch.json` using a JavaScript attach configuration.
 ```
 
 Match `remoteHostHeader` to the host and port in the copied URL. Run
-**Attach to Oxreact** and evaluate `document.title` in the Debug Console
+**Attach to Vellium** and evaluate `document.title` in the Debug Console
 for a window. Copy a fresh URL when you relaunch the app.
 
 ## Layout and paint
@@ -154,7 +154,7 @@ A layout read, such as `getBoundingClientRect()`, `offsetHeight` or
 `getComputedStyle(el).width`, normally returns what the last frame laid out. If
 the DOM changed since, the engine has to lay out first, and a loop that writes
 and reads in turn does that work again on every pass. Start the app with
-`oxreact dev --forced-layout` (or set `OXREACT_FORCED_LAYOUT=1`) and the
+`vellium dev --forced-layout` (or set `VELLIUM_FORCED_LAYOUT=1`) and the
 console warns the first time each pair of code sites does it:
 
 ```text
@@ -202,15 +202,15 @@ a build that does not have them.
 
 Turn them on any of these ways:
 
-- `oxreact dev --debug-overlays layout,tiles`. The names are comma-separated,
-  and `all` and `none` work too. The `oxreact-runtime` binary takes the same
-  `--debug-overlays`, and `OXREACT_DEBUG_OVERLAYS` is the variable. A bad name
+- `vellium dev --debug-overlays layout,tiles`. The names are comma-separated,
+  and `all` and `none` work too. The `vellium-runtime` binary takes the same
+  `--debug-overlays`, and `VELLIUM_DEBUG_OVERLAYS` is the variable. A bad name
   in the flag is an error; a bad name in the variable is reported and ignored.
 - **Ctrl+Alt+Shift** with a digit in a window. The digit is the number in the
   table: it flips that overlay, and **0** turns them all off. The chord is
   matched on the physical key, so it does not depend on the keyboard layout,
   and the page does not see it. On macOS use Control+Option+Shift. The runtime
-  prints the overlays that are on, for example `oxreact: overlays: layout, tiles`.
+  prints the overlays that are on, for example `vellium: overlays: layout, tiles`.
   On a layout where AltGr counts as Ctrl+Alt, AltGr+Shift+digit is the chord
   too, so an app run with hooks on cannot type those characters. While an
   input method is composing, the digit goes to it and to the page, not to the
@@ -219,7 +219,7 @@ Turn them on any of these ways:
 - Test control: `overlays.set` with `{"names": "layout-all"}` (it replaces the
   whole set) and `overlays.get`, or `setOverlays()` and `overlays()` on the
   driver in `tests/compat`. A change draws on the next frame.
-- `oxreact screenshot app.oxpak --out shot.png --overlays layout-all,tiles`
+- `vellium screenshot app.velpak --out shot.png --overlays layout-all,tiles`
   renders a single frame with them, with no window.
 
 Notes. `layers` marks scroll frames and effect groups, not every compositing
@@ -261,10 +261,10 @@ way to reach them when the page itself is what broke:
 
 ### Crash reports
 
-Oxreact saves Rust panics and fatal V8 errors, including an exhausted JavaScript heap, in the app data directory under `crashes/`. Reports work in shipped apps. Set the top-level `crashReports` option to `false` to disable capture. No report is uploaded by the runtime.
+Vellium saves Rust panics and fatal V8 errors, including an exhausted JavaScript heap, in the app data directory under `crashes/`. Reports work in shipped apps. Set the top-level `crashReports` option to `false` to disable capture. No report is uploaded by the runtime.
 
 ```ts
-import { crashReporter } from "@oxreact/cli/native";
+import { crashReporter } from "@vellium/cli/native";
 
 await crashReporter.setExtra("channel", "beta");
 for (const report of await crashReporter.pending()) {
@@ -276,7 +276,7 @@ for (const report of await crashReporter.pending()) {
 
 `pending()` returns reports from completed runs, newest first. Two instances of the same app can share a store. New version-1 records identify their producing run by `process.pid` and `process.run_started_at` (Unix time in milliseconds). A report stays out of the list while its app or crash helper holds that run open. Older version-1 files remain readable. Without a start time, the store can identify reports from the current run by PID and timestamp, but cannot reliably identify a live peer.
 
-Each report identifies the app, runtime, kind of failure and process uptime. Location, build ID, thread name and window are included when available. On a document thread the recorded window URL follows same-document navigation. A panic caught by an Oxreact recovery boundary can have `recovered: true`.
+Each report identifies the app, runtime, kind of failure and process uptime. Location, build ID, thread name and window are included when available. On a document thread the recorded window URL follows same-document navigation. A panic caught by an Vellium recovery boundary can have `recovered: true`.
 
 For a Rust panic, V8 CHECK failure or isolate heap OOM, the first JSON record contains the message and available failure details with `stack_pending: true`. The hook waits up to its three-second publication deadline for that write. Once publication is confirmed, the failing thread attempts stack capture, which can outlast that deadline. If capture and symbolization finish, an atomic update of the same ID fills `backtrace` and clears the marker. If the process exits first, `pending()` can return that minimal record with the marker still set and the reason in `backtrace`. The app can handle and acknowledge that record immediately. Keep your build's symbols to resolve stripped addresses using the build ID.
 

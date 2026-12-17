@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// `oxreact dev` checks:
-//   1. a real `oxreact dev` run writes a dev pack that points the runtime at the
+// `vellium dev` checks:
+//   1. a real `vellium dev` run writes a dev pack that points the runtime at the
 //      Vite origin, and stops the Vite server when it exits;
 //   2. a save reaches Vite's HMR client and the updated module in under
 //      1 second (native.test.mjs covers save to presented frame).
@@ -13,20 +13,20 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { measureDevLoop, repoRoot } from "./measure.mjs";
-import { oxpakEntry, oxpakManifest, readOxPak } from "./oxpak.mjs";
+import { velpakEntry, velpakManifest, readOxPak } from "./velpak.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const windows = process.platform === "win32";
-const oxreactBin = process.env.OXREACT_BIN || path.join(repoRoot, `target/debug/oxreact${windows ? ".exe" : ""}`);
-const runtimeDir = path.join(repoRoot, "target/oxreact-dev/tests");
+const velliumBin = process.env.VELLIUM_BIN || path.join(repoRoot, `target/debug/vellium${windows ? ".exe" : ""}`);
+const runtimeDir = path.join(repoRoot, "target/vellium-dev/tests");
 
-function hasOxreactBinary() {
-  return fs.existsSync(oxreactBin);
+function hasVelliumBinary() {
+  return fs.existsSync(velliumBin);
 }
 
-test("oxreact dev writes a dev pack pointing at the Vite origin and stops Vite", { timeout: 180_000 }, async () => {
-  if (!hasOxreactBinary()) {
-    console.log(`skipping: no oxreact binary at ${oxreactBin} (run cargo build --workspace)`);
+test("vellium dev writes a dev pack pointing at the Vite origin and stops Vite", { timeout: 180_000 }, async () => {
+  if (!hasVelliumBinary()) {
+    console.log(`skipping: no vellium binary at ${velliumBin} (run cargo build --workspace)`);
     return;
   }
   fs.mkdirSync(runtimeDir, { recursive: true });
@@ -35,14 +35,14 @@ test("oxreact dev writes a dev pack pointing at the Vite origin and stops Vite",
   const workDir = path.join(runtimeDir, `work-${process.pid}`);
   fs.rmSync(workDir, { recursive: true, force: true });
   if (!windows) {
-    fs.writeFileSync(fakeRuntime, '#!/bin/sh\nprintf "%s\\n" "$1" > "$OXREACT_TEST_PACK_OUT"\nexit 0\n');
+    fs.writeFileSync(fakeRuntime, '#!/bin/sh\nprintf "%s\\n" "$1" > "$VELLIUM_TEST_PACK_OUT"\nexit 0\n');
     fs.chmodSync(fakeRuntime, 0o755);
   }
 
   let origin = null;
   try {
     const output = execFileSync(
-      oxreactBin,
+      velliumBin,
       [
         "dev",
         path.join(repoRoot, "apps/counter"),
@@ -55,17 +55,17 @@ test("oxreact dev writes a dev pack pointing at the Vite origin and stops Vite",
       {
         encoding: "utf8",
         timeout: 120_000,
-        env: { ...process.env, OXREACT_TEST_PACK_OUT: receivedPath },
+        env: { ...process.env, VELLIUM_TEST_PACK_OUT: receivedPath },
       },
     );
-    assert.match(output, windows ? /wrote dev pack for / : /oxreact dev: /);
+    assert.match(output, windows ? /wrote dev pack for / : /vellium dev: /);
 
-    const packPath = path.join(workDir, "dev.oxpak");
+    const packPath = path.join(workDir, "dev.velpak");
     if (!windows) {
       assert.equal(fs.readFileSync(receivedPath, "utf8").trim(), packPath);
     }
     const entries = readOxPak(packPath);
-    const manifest = oxpakManifest(entries);
+    const manifest = velpakManifest(entries);
     assert.equal(manifest.version, 1);
     assert.equal(manifest.entry_html, "/index.html");
     assert.ok(manifest.dev, "pack manifest must carry the dev block");
@@ -79,14 +79,14 @@ test("oxreact dev writes a dev pack pointing at the Vite origin and stops Vite",
     assert.ok(manifest.network.allow.includes(origin.replace("http:", "ws:")));
 
     // The document compiled from what Vite served: preamble, client, app entry.
-    const document = oxpakEntry(entries, "/__oxreact/document.bin");
+    const document = velpakEntry(entries, "/__vellium/document.bin");
     assert.ok(document && document.length > 0);
-    const html = oxpakEntry(entries, "/index.html").toString("utf8");
+    const html = velpakEntry(entries, "/index.html").toString("utf8");
     assert.match(html, /\/@vite\/client/);
     assert.match(html, /\/src\/main\.tsx/);
 
-    // `oxreact dev` kills Vite before it returns.
-    await assert.rejects(fetch(`${origin}/__oxreact/health`), /fetch failed|ECONNREFUSED/);
+    // `vellium dev` kills Vite before it returns.
+    await assert.rejects(fetch(`${origin}/__vellium/health`), /fetch failed|ECONNREFUSED/);
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
     fs.rmSync(fakeRuntime, { force: true });
@@ -97,7 +97,7 @@ test("oxreact dev writes a dev pack pointing at the Vite origin and stops Vite",
 test("a save reaches the HMR client and the updated module in under 1 second", { timeout: 180_000 }, async () => {
   const report = await measureDevLoop({
     iterations: 3,
-    workRoot: path.join(repoRoot, "target/oxreact-dev/tests"),
+    workRoot: path.join(repoRoot, "target/vellium-dev/tests"),
   });
   console.log(
     `dev-loop: save -> hmr update p50 ${report.saveToHmrUpdateMs.p50} ms ` +

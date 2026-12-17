@@ -375,27 +375,27 @@
       {
         "name": "the pack serves every asset the app requests",
         "pass": true,
-        "component": "oxreact-cli (packing)"
+        "component": "vellium-cli (packing)"
       },
       {
         "name": "app mounts",
         "pass": true,
-        "component": "oxreact-dom (document JavaScript)"
+        "component": "vellium-dom (document JavaScript)"
       },
       {
         "name": "toolbar is present",
         "pass": true,
-        "component": "oxreact-layout / oxreact-paint"
+        "component": "vellium-layout / vellium-paint"
       },
       {
         "name": "drawing a rectangle changes the canvas",
         "pass": true,
-        "component": "oxreact-canvas / oxreact-dom canvas recorder"
+        "component": "vellium-canvas / vellium-dom canvas recorder"
       }
     ],
     "startupError": null,
     "runtime": {
-      "path": "target/dist/oxreact-runtime",
+      "path": "target/dist/vellium-runtime",
       "profile": "dist",
       "bytes": 78568856
     },
@@ -417,8 +417,8 @@
         "/Assistant-Regular.woff2",
         "/Cascadia.woff2",
         "/Virgil.woff2",
-        "/__oxreact/document.bin",
-        "/__oxreact/manifest.json",
+        "/__vellium/document.bin",
+        "/__vellium/manifest.json",
         "/_headers",
         "/android-chrome-192x192.png",
         "/android-chrome-512x512.png",
@@ -813,27 +813,27 @@
         {
           "name": "the pack serves every asset the app requests",
           "pass": true,
-          "component": "oxreact-cli (packing)"
+          "component": "vellium-cli (packing)"
         },
         {
           "name": "app mounts",
           "pass": true,
-          "component": "oxreact-dom (document JavaScript)"
+          "component": "vellium-dom (document JavaScript)"
         },
         {
           "name": "toolbar is present",
           "pass": true,
-          "component": "oxreact-layout / oxreact-paint"
+          "component": "vellium-layout / vellium-paint"
         },
         {
           "name": "drawing a rectangle changes the canvas",
           "pass": true,
-          "component": "oxreact-canvas / oxreact-dom canvas recorder"
+          "component": "vellium-canvas / vellium-dom canvas recorder"
         }
       ],
       "startupError": null,
       "runtime": {
-        "path": "target/dist/oxreact-runtime",
+        "path": "target/dist/vellium-runtime",
         "profile": "dist",
         "bytes": 78568856
       },
@@ -855,8 +855,8 @@
           "/Assistant-Regular.woff2",
           "/Cascadia.woff2",
           "/Virgil.woff2",
-          "/__oxreact/document.bin",
-          "/__oxreact/manifest.json",
+          "/__vellium/document.bin",
+          "/__vellium/manifest.json",
           "/_headers",
           "/android-chrome-192x192.png",
           "/android-chrome-512x512.png",
@@ -1250,27 +1250,27 @@
         {
           "name": "the pack serves every asset the app requests",
           "pass": true,
-          "component": "oxreact-cli (packing)"
+          "component": "vellium-cli (packing)"
         },
         {
           "name": "app mounts",
           "pass": true,
-          "component": "oxreact-dom (document JavaScript)"
+          "component": "vellium-dom (document JavaScript)"
         },
         {
           "name": "toolbar is present",
           "pass": true,
-          "component": "oxreact-layout / oxreact-paint"
+          "component": "vellium-layout / vellium-paint"
         },
         {
           "name": "drawing a rectangle changes the canvas",
           "pass": true,
-          "component": "oxreact-canvas / oxreact-dom canvas recorder"
+          "component": "vellium-canvas / vellium-dom canvas recorder"
         }
       ],
       "startupError": null,
       "runtime": {
-        "path": "target/dist/oxreact-runtime",
+        "path": "target/dist/vellium-runtime",
         "profile": "dist",
         "bytes": 78548376
       },
@@ -1292,8 +1292,8 @@
           "/Assistant-Regular.woff2",
           "/Cascadia.woff2",
           "/Virgil.woff2",
-          "/__oxreact/document.bin",
-          "/__oxreact/manifest.json",
+          "/__vellium/document.bin",
+          "/__vellium/manifest.json",
           "/_headers",
           "/android-chrome-192x192.png",
           "/android-chrome-512x512.png",
