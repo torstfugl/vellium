@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { bootstrapDocument, installDocumentBindings, installDOM } from "@vellium/dom";
 import { Journal, RECORD_BYTES, TracingJournal } from "@vellium/dom/journal";
 import { createRenderProbe, installRenderSignal } from "../dist/render-hook.js";
 
 const HOOK = "__REACT_DEVTOOLS_GLOBAL_HOOK__";
-const fixture = new URL("./fixtures/forced-layout-react.mjs", import.meta.url).pathname;
+const fixture = fileURLToPath(new URL("./fixtures/forced-layout-react.mjs", import.meta.url));
 
 // Internals shaped like what React passes to inject.
 function internals(initial = null) {
@@ -97,7 +98,7 @@ test("the DevTools prelude can take the listeners, replace the hook and keep the
 function runReact(env, mode) {
   const out = execFileSync(process.execPath, [fixture], {
     env: { ...process.env, NODE_ENV: env, VELLIUM_HOOK_MODE: mode },
-    cwd: new URL("..", import.meta.url).pathname,
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
     encoding: "utf8",
   });
   return JSON.parse(out.trim().split("\n").at(-1));
