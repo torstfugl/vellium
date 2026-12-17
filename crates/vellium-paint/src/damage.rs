@@ -1,19 +1,28 @@
 // SPDX-License-Identifier: MIT
 
 use rustc_hash::FxHashMap;
-use vellium_types::{Rect, render::Viewport};
+use vellium_types::{
+    Rect,
+    render::{ResourceSeq, Viewport},
+};
 
 use crate::{
     CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, hit::world_transforms,
     visible::shows_effects,
 };
 
-pub fn frame_damage(previous: &CommittedFrame, viewport: Viewport, next: &Frame) -> Damage {
+/// `changed` is the last resource update that changes frames already drawn.
+pub fn frame_damage(
+    previous: &CommittedFrame,
+    viewport: Viewport,
+    next: &Frame,
+    changed: ResourceSeq,
+) -> Damage {
     let old = &previous.frame;
     if old.focus != next.focus
         || previous.viewport != viewport
         || old.property_trees != next.property_trees
-        || old.resource_updates != next.resource_updates
+        || changed > old.resource_updates
     {
         return Damage::Full;
     }

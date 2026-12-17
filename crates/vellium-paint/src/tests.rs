@@ -710,7 +710,7 @@ fn removing_a_document_invalidates_only_its_own_display_item() {
         publication: None,
     };
     assert_eq!(
-        frame_damage(&previous, viewport, &make_frame(&[right])),
+        frame_damage(&previous, viewport, &make_frame(&[right]), ResourceSeq(0)),
         Damage::Rects {
             base: previous.id,
             rects: Box::new([Rect::new(9.0, 9.0, 22.0, 22.0)]),

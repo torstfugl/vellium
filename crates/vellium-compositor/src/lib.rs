@@ -307,7 +307,7 @@ impl FramePainter for Painter {
                     property_trees: built.property_trees.clone(),
                     hit_test: built.hit_test.clone(),
                     resource_updates: watermark,
-                    damage: if built.resource_updates == watermark {
+                    damage: if self.resources.changed() <= built.resource_updates {
                         Damage::Rects {
                             base: previous.id,
                             rects: Box::new([]),
@@ -335,7 +335,8 @@ impl FramePainter for Painter {
                     &mut self.projections,
                 )?;
                 if let Some(previous) = previous {
-                    frame.damage = frame_damage(previous, viewport, &frame);
+                    frame.damage =
+                        frame_damage(previous, viewport, &frame, self.resources.changed());
                 }
                 frame
             }

@@ -6,7 +6,10 @@ use vellium_paint::{
     ClipId, ClipShape, CommittedFrame, Damage, Matrix, Primitive, ScrollId, TransformId,
     frame_damage, project_bounds, world_transforms,
 };
-use vellium_types::{Rect, Size, render::Viewport};
+use vellium_types::{
+    Rect, Size,
+    render::{ResourceSeq, Viewport},
+};
 
 use super::targets::Target;
 
@@ -87,13 +90,14 @@ impl TileCache {
         self.tiles.iter().map(update).collect()
     }
 
-    pub fn updates(&self, frame: &CommittedFrame) -> Vec<Update> {
+    /// `changed` is the last resource update that changes frames already drawn.
+    pub fn updates(&self, frame: &CommittedFrame, changed: ResourceSeq) -> Vec<Update> {
         let Some(old) = &self.previous else {
             return self.all();
         };
         let a = &old.frame;
         let b = &frame.frame;
-        if a.resource_updates != b.resource_updates {
+        if changed > a.resource_updates {
             return self.all();
         }
         if a.property_trees == b.property_trees && same_items(old, frame) {
@@ -116,7 +120,7 @@ impl TileCache {
                 b.damage.clone()
             }
             // Frames between these two were never drawn.
-            _ => frame_damage(old, frame.viewport, b),
+            _ => frame_damage(old, frame.viewport, b, changed),
         };
         let Damage::Rects { rects, .. } = damage else {
             return self.all();

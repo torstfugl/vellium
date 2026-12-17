@@ -92,6 +92,8 @@ const BELT_CHUNK: u64 = 1024 * 1024;
 
 pub(super) struct Resources {
     watermark: ResourceSeq,
+    /// The last update applied that changes frames already drawn.
+    changed: ResourceSeq,
     floor: ResourceSeq,
     entries: FxHashMap<(DocumentId, ResourceKey), Resource>,
     fonts: FxHashMap<(DocumentId, FontInstanceId), vellium_canvas::Font>,
@@ -136,6 +138,7 @@ impl Resources {
     pub fn new(device: &wgpu::Device) -> Self {
         Self {
             watermark: ResourceSeq(0),
+            changed: ResourceSeq(0),
             floor: ResourceSeq(0),
             entries: FxHashMap::default(),
             fonts: FxHashMap::default(),
@@ -151,6 +154,10 @@ impl Resources {
 
     pub fn watermark(&self) -> ResourceSeq {
         self.watermark
+    }
+
+    pub fn changed(&self) -> ResourceSeq {
+        self.changed
     }
 
     pub fn texture_bytes(&self) -> u64 {
@@ -309,6 +316,7 @@ impl Resources {
                         }
                     }
                 }
+                let changes = message.update.changes_drawn_frames();
                 self.apply_one(
                     device,
                     queue,
@@ -317,6 +325,9 @@ impl Resources {
                     &mut encoder,
                     (message, &following),
                 )?;
+                if changes {
+                    self.changed = self.watermark;
+                }
             }
             Ok::<_, Error>(())
         })();

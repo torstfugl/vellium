@@ -415,6 +415,14 @@ pub enum ResourceUpdate {
     },
 }
 
+impl ResourceUpdate {
+    /// Whether the update can change a frame that is already drawn. A new
+    /// glyph can't, because only frames sent after it use it.
+    pub fn changes_drawn_frames(&self) -> bool {
+        !matches!(self, Self::PutGlyph { .. })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceMessage {
     pub document: DocumentId,
@@ -442,6 +450,8 @@ struct ResourceStream {
 #[derive(Debug, Default)]
 struct StreamState {
     seq: ResourceSeq,
+    /// The last update that changes drawn frames.
+    changed: ResourceSeq,
     last_document: u64,
 }
 
@@ -491,6 +501,7 @@ impl ResourceStream {
                 .checked_add(1)
                 .ok_or(ResourceSendError::SequenceExhausted)?,
         );
+        let changes = update.changes_drawn_frames();
         self.sender
             .send(ResourceMessage {
                 document,
@@ -499,6 +510,9 @@ impl ResourceStream {
             })
             .map_err(|_| ResourceSendError::Disconnected)?;
         state.seq = seq;
+        if changes {
+            state.changed = seq;
+        }
         Ok(seq)
     }
 }
@@ -540,12 +554,21 @@ impl ResourceSender {
     }
 
     pub fn watermark(&self) -> ResourceSeq {
+        self.state().seq
+    }
+
+    /// The last update that changes frames already drawn, see
+    /// [`ResourceUpdate::changes_drawn_frames`].
+    pub fn changed(&self) -> ResourceSeq {
+        self.state().changed
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, StreamState> {
         self.0
             .stream
             .state
             .lock()
             .expect("resource sequence lock poisoned")
-            .seq
     }
 }
 
@@ -772,6 +795,30 @@ mod tests {
         assert_eq!(messages[2].update, ResourceUpdate::RetireDocument);
         assert_ne!(id, sibling.document());
         assert_eq!(root.watermark(), ResourceSeq(3));
+    }
+
+    #[test]
+    fn a_new_glyph_does_not_change_drawn_frames() {
+        let (sender, _incoming) = resource_channel();
+        let resize = ResourceUpdate::ResizeCanvas {
+            id: NodeId::from_raw(7),
+            size: [2, 3],
+        };
+        sender.send(resize).unwrap();
+        sender
+            .send(ResourceUpdate::PutGlyph {
+                key: GlyphKey::for_position(FontInstanceId(1), 3, Point::default(), 1.0),
+                bitmap: Bitmap {
+                    size: [1, 1],
+                    stride: 1,
+                    format: BitmapFormat::R8Coverage,
+                    pixels: Arc::from([255]),
+                },
+                bearing: [0, 0],
+            })
+            .unwrap();
+        assert_eq!(sender.watermark(), ResourceSeq(2));
+        assert_eq!(sender.changed(), ResourceSeq(1));
     }
 
     #[test]

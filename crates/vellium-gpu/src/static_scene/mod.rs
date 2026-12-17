@@ -748,7 +748,7 @@ impl StaticRenderer {
             .take()
             .filter(|cache| cache.viewport == viewport)
             .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
-        let mut updates = cache.updates(frame);
+        let mut updates = cache.updates(frame, self.resources.changed());
         let changed = updates.iter().any(|update| *update != Update::Keep);
         let shows_effects = changed && vellium_paint::shows_effects(&frame.frame, viewport);
         if changed && (shows_effects || cache.shows_effects) {

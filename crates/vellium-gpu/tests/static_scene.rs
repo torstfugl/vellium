@@ -1989,7 +1989,12 @@ fn retained_tiles_rasterize_only_damage_and_match_full_rendering() {
         .background_color = color(0.0, 1.0, 0.0);
     let mut next = scene.commit(ResourceSeq(0));
     next.id = FrameId(2);
-    next.frame.damage = frame_damage(&original, next.viewport, &next.frame);
+    next.frame.damage = frame_damage(
+        &original,
+        next.viewport,
+        &next.frame,
+        next.frame.resource_updates,
+    );
     assert_tiles_equal(&mut gpu, &next);
     assert_eq!(
         gpu.tile_stats(),
@@ -3238,7 +3243,7 @@ fn canvas_frame_batches_keep_state_and_stop_at_an_intervening_sample() {
 }
 
 /// Text and icons can draw outside their boxes. Change some of each all over
-/// the window, then scroll a part of it, and compare with a full render.
+/// the window, with new glyphs for moved text, and compare with a full render.
 #[test]
 fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
     let Some(mut gpu) = gpu() else { return };
@@ -3290,26 +3295,58 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
     gpu.drain_resources(&receiver).unwrap();
     let mut previous = scene.commit(prefix);
     assert_tiles_equal(&mut gpu, &previous);
+    let mut uploads = 0;
     for (step, id) in (2..).zip(items) {
         let item = scene.tree.nodes.get_mut(&id).unwrap();
         match &mut item.content {
             FragmentContent::None => {
                 Arc::make_mut(&mut item.style).art.background_color = color(0.9, 0.1, 0.1);
             }
-            FragmentContent::Text(runs) => runs[0].glyphs[0].position.x += 9.0,
+            FragmentContent::Text(runs) => {
+                let moved = &mut runs[0].glyphs[0].position;
+                moved.x += 9.3;
+                let key = glyph(moved.x, moved.y);
+                if keys.insert(key) {
+                    uploads += 1;
+                    prefix = sender
+                        .send(ResourceUpdate::PutGlyph {
+                            key,
+                            bitmap: solid_bitmap([60, 40], [0, 80, 0, 255]),
+                            bearing: [-5, 30],
+                        })
+                        .unwrap();
+                }
+            }
             content => *content = svg_rect(Rect::new(2.0, 2.0, 30.0, 9.0), color(1.0, 0.0, 0.0)),
         }
         let mut next = scene.commit(prefix);
         next.id = FrameId(step);
-        next.frame.damage = frame_damage(&previous, next.viewport, &next.frame);
+        next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, sender.changed());
         previous = next;
         // The renderer never sees every third frame.
         if step % 3 != 0 {
+            gpu.drain_resources(&receiver).unwrap();
             assert_tiles_equal(&mut gpu, &previous);
             let drawn = gpu.tile_stats().rasterized;
             assert!((1..6).contains(&drawn), "step {step}: {drawn} tiles");
         }
     }
+
+    assert!(uploads > 2, "{uploads} new glyphs");
+
+    // Any other resource can change what is already drawn.
+    let ramp = vellium_types::render::GradientKey(9);
+    let ramp = ResourceUpdate::PutGradient {
+        key: ramp,
+        ramp: solid_bitmap([4, 1], [0, 0, 0, 255]),
+    };
+    let mut next = scene.commit(sender.send(ramp).unwrap());
+    next.id = FrameId(previous.id.0 + 1);
+    next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, sender.changed());
+    assert_eq!(next.frame.damage, Damage::Full);
+    gpu.drain_resources(&receiver).unwrap();
+    assert_tiles_equal(&mut gpu, &next);
+    assert_eq!(gpu.tile_stats().rasterized, 6);
 }
 
 /// A scroll moves pixels inside the scrollport only. What is beside it in the
