@@ -12,6 +12,7 @@
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -90,21 +91,32 @@ function rustSection() {
   const metadata = JSON.parse(execFileSync("cargo",
     ["metadata", "--format-version=1", "--no-deps", "--locked", "--offline"],
     { cwd: repoRoot, encoding: "utf8" }));
-  const report = execFileSync(
-    "cargo",
-    [
-      "about",
-      "generate",
-      "--locked",
-      "--offline",
-      "--fail",
-      "--workspace",
-      "-c",
-      path.join(here, "about.toml"),
-      "--format", "json",
-    ],
-    { cwd: repoRoot, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] },
-  );
+  // Written to a file because cargo-about refuses a redirected stdout when it
+  // finds PowerShell's environment.
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "vellium-notices-"));
+  let report;
+  try {
+    const output = path.join(folder, "about.json");
+    execFileSync(
+      "cargo",
+      [
+        "about",
+        "generate",
+        "--locked",
+        "--offline",
+        "--fail",
+        "--workspace",
+        "-c",
+        path.join(here, "about.toml"),
+        "--format", "json",
+        "--output-file", output,
+      ],
+      { cwd: repoRoot, stdio: ["ignore", "ignore", "inherit"] },
+    );
+    report = fs.readFileSync(output, "utf8");
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
   const text = renderRustLicenses(JSON.parse(report).licenses, metadata.workspace_members);
   return ["Part 2: Rust crates", "", text, ""].join("\n");
 }
