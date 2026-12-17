@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::Deserialize;
+use serde_json::json;
 use vellium_assets::Pack;
 use vellium_compositor::HitSnapshots;
 use vellium_gpu::{
@@ -41,8 +43,6 @@ use vellium_types::{
     native::{NativeDispatcher, OpenWindowReply, WindowOp, WindowOptions},
     render::{FrameTick, Viewport, WindowFrameId},
 };
-use serde::Deserialize;
-use serde_json::json;
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},

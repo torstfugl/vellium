@@ -10,7 +10,6 @@ use cssparser::{
     AtRuleParser, CowRcStr, DeclarationParser, ParseError, Parser, ParserState,
     QualifiedRuleParser, RuleBodyItemParser, RuleBodyParser, StyleSheetParser,
 };
-use vellium_types::NodeId;
 use style::context::QuirksMode;
 use style::parser::ParserContext;
 use style::servo_arc::Arc;
@@ -21,6 +20,7 @@ use style::stylesheets::{
 };
 use style_traits::ParsingMode;
 use url::Url;
+use vellium_types::NodeId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Consumer {

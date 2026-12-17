@@ -3,9 +3,9 @@
 //! App-facing window commands. Look up the label and apply the operation in
 //! the same event-loop turn so that label reuse cannot redirect queued work.
 
-use vellium_types::native::{NativeReply, ShellError, ShellValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use vellium_types::native::{NativeReply, ShellError, ShellValue};
 
 use super::{ActiveEventLoop, App, AppWindowId, OpenReply, WindowOp, WindowOptions};
 

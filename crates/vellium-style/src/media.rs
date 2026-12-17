@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use cssparser::Parser;
-use vellium_types::engine::{Contrast, MediaState};
 use style::{media_queries::MediaList, parser::ParserContext, queries::QueryCondition};
+use vellium_types::engine::{Contrast, MediaState};
 
 /// Features not represented by the pinned Servo Device's MediaData. Resolve
 /// their parsed leaves before Stylo evaluates the rest of the media AST.

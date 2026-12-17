@@ -2,8 +2,8 @@
 
 //! Accept compositor samples by owner generation and expose a borrowed frame view.
 
-use vellium_types::{ScrollOffset, engine::ScrollSync, render::FrameId};
 use v8::{Local, Object, PinScope, Value};
+use vellium_types::{ScrollOffset, engine::ScrollSync, render::FrameId};
 
 use crate::bindings::{array, set};
 

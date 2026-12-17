@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+use std::sync::Mutex;
 use vellium_journal::{JournalTap, TapFrame};
 use vellium_types::DocumentId;
-use std::sync::Mutex;
 
 use super::*;
 

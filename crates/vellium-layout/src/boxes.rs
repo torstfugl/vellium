@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT
 use std::rc::Rc;
 
-use vellium_assets::{ElementImage, ImageCatalog, IntrinsicSize, Resources, svg_intrinsic};
-use vellium_mirror::Document;
-use vellium_types::{NodeId, Size, fragment::FragmentKind};
 use style::selector_parser::PseudoElement;
 use style::values::{
     generics::counters::{Content as CssContent, ContentItem},
@@ -11,6 +8,9 @@ use style::values::{
 };
 use taffy::prelude::{TaffyAuto, TaffyZero};
 use taffy::{Dimension, Display, Style};
+use vellium_assets::{ElementImage, ImageCatalog, IntrinsicSize, Resources, svg_intrinsic};
+use vellium_mirror::Document;
+use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
     BoxTree, Content, Css, Id, Replacement,
@@ -1045,8 +1045,8 @@ pub(crate) fn marker_label(
     owner: NodeId,
     css: &Css,
 ) -> Option<String> {
-    use vellium_types::fragment::MirrorRead;
     use style::counter_style::CounterStyle;
+    use vellium_types::fragment::MirrorRead;
     Some(match &css.get_list_style_type().0 {
         CounterStyle::None => return None,
         CounterStyle::String(label) => label.as_str().to_owned(),

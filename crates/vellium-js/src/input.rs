@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+use v8::{Function, Local, Object, PinScope, Value};
 use vellium_types::{
     Point,
     host::{
@@ -14,7 +15,6 @@ use vellium_types::{
     },
     render::InputCoordinates,
 };
-use v8::{Function, Local, Object, PinScope, Value};
 
 use crate::{
     bindings::{set, unsigned, with_bridge},
@@ -592,8 +592,8 @@ mod tests {
 
     #[test]
     fn drop_inputs_encode_hover_leave_and_files_for_v8() {
-        use vellium_types::host::FileHandle;
         use std::sync::Arc;
+        use vellium_types::host::FileHandle;
 
         crate::initialize_test_v8();
         let origin = Instant::now();

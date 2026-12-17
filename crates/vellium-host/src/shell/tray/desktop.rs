@@ -7,17 +7,17 @@ use crate::{
     menu::{Activation, MenuState},
     window::native_menu::MenuBindings,
 };
-use vellium_assets::Pack;
-use vellium_types::native::{
-    AppWindowId, Menu, ShellError, ShellReply, ShellValue, TrayClient, TrayEventKind, TrayGeometry,
-    TrayOptions, TrayRequest, TrayUpdate,
-};
 use std::{
     collections::HashMap,
     sync::{Arc, Weak, atomic::Ordering},
 };
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent, TrayIconId,
+};
+use vellium_assets::Pack;
+use vellium_types::native::{
+    AppWindowId, Menu, ShellError, ShellReply, ShellValue, TrayClient, TrayEventKind, TrayGeometry,
+    TrayOptions, TrayRequest, TrayUpdate,
 };
 
 pub(crate) enum Command {

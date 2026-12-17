@@ -4,8 +4,8 @@
 
 use super::item::Item;
 use crate::menu::{MenuState, role_label};
-use vellium_types::native::{Menu, MenuItem};
 use std::collections::BTreeMap;
+use vellium_types::native::{Menu, MenuItem};
 use zbus::{
     fdo,
     object_server::SignalEmitter,

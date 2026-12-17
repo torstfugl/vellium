@@ -4,9 +4,6 @@ use std::rc::Rc;
 
 mod appearance;
 
-use vellium_mirror::Document;
-use vellium_style::Cascade;
-use vellium_types::{NodeId, Size, engine::ScrollbarTheme, fragment::Edges};
 use style::{
     selector_parser::{PseudoElement, ScrollbarState},
     values::{
@@ -18,6 +15,9 @@ use taffy::{
     AvailableSpace, BoxSizing, Dimension, LengthPercentage, ResolveOrZero,
     style::ExpandedLengthPercentage,
 };
+use vellium_mirror::Document;
+use vellium_style::Cascade;
+use vellium_types::{NodeId, Size, engine::ScrollbarTheme, fragment::Edges};
 
 use crate::{
     BoxNode, BoxTree, Content, Id,

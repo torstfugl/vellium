@@ -2,13 +2,13 @@
 
 use std::time::{Duration, Instant};
 
-use vellium_js::document::DocumentTask;
-use vellium_types::render::{FrameDemand, FrameRequest, FrameTick, Viewport};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, Ordering},
     mpsc::Sender,
 };
+use vellium_js::document::DocumentTask;
+use vellium_types::render::{FrameDemand, FrameRequest, FrameTick, Viewport};
 
 pub(crate) const DEFAULT_REFRESH: Duration = Duration::from_nanos(16_666_667);
 
@@ -250,8 +250,8 @@ impl TickChannel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vellium_types::Size;
     use std::sync::mpsc;
+    use vellium_types::Size;
 
     fn viewport(epoch: u64) -> Viewport {
         Viewport {

@@ -1,11 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_mirror::Document;
-use vellium_text::TextBrush;
-use vellium_types::{
-    NodeId,
-    fragment::{DecorationKind, DecorationSpan, DecorationStyle},
-};
 use parley::layout::GlyphRun;
 use style::{
     computed_value_flags::ComputedValueFlags,
@@ -15,6 +9,12 @@ use style::{
         generics::text::GenericTextDecorationLength,
         specified::box_::{DisplayInside, DisplayOutside},
     },
+};
+use vellium_mirror::Document;
+use vellium_text::TextBrush;
+use vellium_types::{
+    NodeId,
+    fragment::{DecorationKind, DecorationSpan, DecorationStyle},
 };
 
 use crate::paint;

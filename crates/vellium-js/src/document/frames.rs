@@ -10,11 +10,11 @@ use std::{
     time::Instant,
 };
 
+use url::Url;
+use v8::{Function, FunctionCallbackArguments, Global, Local, Object, PinScope, ReturnValue};
 use vellium_types::{
     NodeId, engine::DocumentEngine, host::WindowSession, pack::QuirksMode, render::FramePainter,
 };
-use url::Url;
-use v8::{Function, FunctionCallbackArguments, Global, Local, Object, PinScope, ReturnValue};
 
 use super::{
     DocumentError, DocumentOptions, DocumentRunner, Realm, RealmInit, frame_viewport, function,

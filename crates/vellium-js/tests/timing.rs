@@ -7,8 +7,8 @@ mod support;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use vellium_js::task_loop::{TaskLoop, install_task_host};
 use support::{export, initialize_v8, load_dom_fixture};
+use vellium_js::task_loop::{TaskLoop, install_task_host};
 
 fn read_fixture<'s>(
     scope: &mut v8::PinScope<'s, '_>,

@@ -1192,8 +1192,8 @@ fn qualified(value: &[u16]) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
-    use vellium_journal::{BatchWriter, Operand};
     use style::context::QuirksMode;
+    use vellium_journal::{BatchWriter, Operand};
 
     use super::*;
 

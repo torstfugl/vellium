@@ -5,13 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::json;
 use vellium_js::document::{DocumentError, DocumentTask, InputResult};
 use vellium_types::{
     Point,
     host::{DropInput, HostValue, Input, InputTask, WindowVisibility, WindowVisibilityUpdate},
     native::{CloseRequest, ShellError, ShellValue, WindowOp},
 };
-use serde_json::json;
 use winit::{
     dpi::PhysicalSize,
     event::{ElementState, Ime, WindowEvent},

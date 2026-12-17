@@ -1,12 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_types::{
-    Point, Size,
-    fragment::{
-        AnimatedValue, BlendMode, Filter, GeometryBox, LengthPercentage, Position2D,
-        PropertyValues, Shadow, Transform,
-    },
-};
 use style::{
     color::AbsoluteColor,
     computed_values::mix_blend_mode::T as CssBlend,
@@ -18,6 +11,13 @@ use style::{
         transform::{Transform as CssTransform, TransformOperation as Op, TransformStyle},
     },
     values::generics::transform::get_normalized_vector_and_angle,
+};
+use vellium_types::{
+    Point, Size,
+    fragment::{
+        AnimatedValue, BlendMode, Filter, GeometryBox, LengthPercentage, Position2D,
+        PropertyValues, Shadow, Transform,
+    },
 };
 
 use super::{color, length_percentage, position2d};

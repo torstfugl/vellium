@@ -501,7 +501,6 @@ pub(crate) fn computed_style(
     pseudo: Option<vellium_types::engine::Pseudo>,
     property: &str,
 ) -> String {
-    use vellium_types::engine::Pseudo;
     use style::{
         properties::{
             Importance, LonghandId, PropertyDeclarationBlock, PropertyDeclarationId, PropertyId,
@@ -510,6 +509,7 @@ pub(crate) fn computed_style(
         selector_parser::PseudoElement,
         stylesheets::{CssRuleType, Origin},
     };
+    use vellium_types::engine::Pseudo;
     let pseudo_element = pseudo.map(|pseudo| match pseudo {
         Pseudo::Before => PseudoElement::Before,
         Pseudo::After => PseudoElement::After,

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
-use vellium_types::{
-    NodeId, Rect,
-    fragment::{FragmentId, FragmentKind, PaintColor},
-};
 use style::{
     computed_values::direction,
     values::{generics::color::ColorOrAuto, specified::text::TextAlignKeyword},
+};
+use vellium_types::{
+    NodeId, Rect,
+    fragment::{FragmentId, FragmentKind, PaintColor},
 };
 
 use super::Emitter;

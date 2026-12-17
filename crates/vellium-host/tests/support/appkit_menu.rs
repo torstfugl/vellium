@@ -10,8 +10,8 @@ use std::{
 use dispatch2::DispatchQueue;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventModifierFlags, NSEventType, NSMenu};
 use objc2_foundation::{MainThreadMarker, NSPoint, NSString};
-use vellium_types::native::NativeReply;
 use serde_json::{Value, json};
+use vellium_types::native::NativeReply;
 
 fn snapshot(menu: &NSMenu) -> Value {
     Value::Array(

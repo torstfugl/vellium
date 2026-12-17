@@ -4,14 +4,14 @@ use crate::{
     bindings::{set, string, throw, unsigned},
     context_slots::ContextSlots,
 };
-use vellium_types::native::{
-    ShellError, ShellValue, ShortcutChange, ShortcutClient, ShortcutRegistration, ShortcutRequest,
-    ShortcutState,
-};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use v8::{FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
+use vellium_types::native::{
+    ShellError, ShellValue, ShortcutChange, ShortcutClient, ShortcutRegistration, ShortcutRequest,
+    ShortcutState,
+};
 
 fn registration(r: ShortcutRegistration) -> Value {
     json!({"id":r.id.to_string(), "accelerator":r.accelerator, "triggerDescription":r.trigger_description})

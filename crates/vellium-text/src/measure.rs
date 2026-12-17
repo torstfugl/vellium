@@ -1,10 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_types::{
-    NodeId,
-    engine::{Direction, MeasureText, TextMetrics},
-    render::FontInstanceId,
-};
 use parley::{
     BaseDirection, FontFeature, FontFeatures, Layout, PositionedLayoutItem, TextStyle,
     TextWrapMode, WhiteSpaceCollapse, setting::Tag,
@@ -16,6 +11,11 @@ use skrifa::{
     raw::TableProvider,
 };
 use style::{properties::ComputedValues, values::computed::font::SingleFontFamily};
+use vellium_types::{
+    NodeId,
+    engine::{Direction, MeasureText, TextMetrics},
+    render::FontInstanceId,
+};
 
 use crate::{Fonts, TextBrush};
 

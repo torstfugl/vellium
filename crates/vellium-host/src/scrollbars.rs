@@ -40,8 +40,8 @@ pub(crate) fn refresh(last: &mut MediaState, current: MediaState, tasks: &Sender
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vellium_types::engine::ScrollbarTheme;
     use std::sync::mpsc;
+    use vellium_types::engine::ScrollbarTheme;
 
     #[test]
     fn scrollbar_preferences_reach_each_window_once() {

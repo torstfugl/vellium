@@ -5,8 +5,8 @@ use ml_dsa::{
     EncodedSignature, EncodedVerifyingKey, ExpandedSigningKey, ExpandedSigningKeyBytes, MlDsa65,
     Signature, VerifyingKey,
 };
-use vellium_updater::SecretKey;
 use serde::Deserialize;
+use vellium_updater::SecretKey;
 
 #[derive(Deserialize)]
 struct AcvpFixture {

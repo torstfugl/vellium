@@ -5,9 +5,9 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use base64::Engine as _;
-use vellium_types::render::{Bitmap, BitmapFormat, ImageKey};
 use percent_encoding::percent_decode_str;
 use url::Url;
+use vellium_types::render::{Bitmap, BitmapFormat, ImageKey};
 
 use crate::Pack;
 

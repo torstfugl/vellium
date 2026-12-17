@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 
-use vellium_types::render::{FontInstanceId, GlyphKey};
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
     instance::{NormalizedCoord, Size},
@@ -19,6 +18,7 @@ use swash::{
     },
     zeno::{Command, Mask, Origin, Scratch, Vector},
 };
+use vellium_types::render::{FontInstanceId, GlyphKey};
 
 use crate::{FontInstance, Synthesis};
 

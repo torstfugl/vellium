@@ -5,14 +5,14 @@ use crate::{
     bindings::{set, string, throw, unsigned},
     context_slots::ContextSlots,
 };
-use vellium_types::native::{
-    ShellError, ShellValue, TrayChange, TrayClient, TrayEventKind, TrayOptions, TrayRequest,
-    TrayUpdate,
-};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use v8::{FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
+use vellium_types::native::{
+    ShellError, ShellValue, TrayChange, TrayClient, TrayEventKind, TrayOptions, TrayRequest,
+    TrayUpdate,
+};
 
 pub(super) fn install(
     scope: &mut PinScope<'_, '_>,

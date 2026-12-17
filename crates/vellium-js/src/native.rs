@@ -16,12 +16,12 @@ use std::{
     time::Duration,
 };
 
+use v8::{FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 use vellium_types::host::{ActivationReceiver, AppWindowId};
 use vellium_types::native::{
     Activation, ActivationSource, NativeCall, NativeDispatcher, NativeEvents, NativeResult,
     OpenTarget,
 };
-use v8::{FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 
 use crate::{
     bindings::{set, string, throw, unsigned},

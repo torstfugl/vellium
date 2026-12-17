@@ -229,10 +229,10 @@ fn run_ok(args: &[&std::ffi::OsStr], key: Option<&str>) -> std::process::Output 
 
 #[test]
 fn sign_from_artifacts_signs_every_build_record_and_verifies_like_an_installed_app() {
+    use semver::Version;
     use vellium_updater::{
         MAX_ARTIFACT_BYTES, PublicKey, PublicKeys, Target, evaluate_manifest, verify_reader,
     };
-    use semver::Version;
 
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("dist");

@@ -5,16 +5,16 @@ use global_hotkey::{
     GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState,
     hotkey::{HotKey, Modifiers},
 };
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, Weak},
+};
 use vellium_types::{
     host::AppWindowId,
     native::{
         ShellError, ShellReply, ShellValue, ShortcutChange, ShortcutClient, ShortcutEvent,
         ShortcutRegistration, ShortcutRequest, ShortcutState,
     },
-};
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, Weak},
 };
 
 fn chord(input: &str) -> Result<HotKey, ShellError> {

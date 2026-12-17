@@ -5,9 +5,9 @@ use std::{
     sync::{Arc, Mutex, Weak, mpsc},
 };
 
+use url::Url;
 use vellium_net::{Allowlist, Event, Redirect, Request, Transport};
 use vellium_types::{pack::MANIFEST_PATH, render::FrameDemand};
-use url::Url;
 
 use crate::{Pack, Resource};
 

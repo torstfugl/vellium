@@ -5,6 +5,7 @@ mod pointer;
 use lines::OnLine;
 use std::{collections::HashMap, ops::Range};
 
+use unicode_segmentation::UnicodeSegmentation;
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId,
@@ -13,7 +14,6 @@ use vellium_types::{
         MovedCaret,
     },
 };
-use unicode_segmentation::UnicodeSegmentation;
 
 use super::{Caret, Flows, position, selectability};
 use crate::query::Geometry;

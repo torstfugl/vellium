@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde_json::json;
 use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId,
@@ -15,7 +16,6 @@ use vellium_types::{
     pack::MANIFEST_PATH,
     render::{FrameTick, ResourceUpdate, Viewport, resource_channel},
 };
-use serde_json::json;
 
 use super::{BODY, Fixture, VIEWPORT};
 

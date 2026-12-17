@@ -11,10 +11,10 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use vellium_net::{Allowlist, Event, Redirect, Request, Transport};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, Semaphore, mpsc as channel};
 use url::Url;
+use vellium_net::{Allowlist, Event, Redirect, Request, Transport};
 
 use super::{Link, MAX_MESSAGE};
 

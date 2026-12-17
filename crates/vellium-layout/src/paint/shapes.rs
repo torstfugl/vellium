@@ -1,9 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_types::{
-    Size,
-    fragment::{Clip, ClipShape, Edges, FillRule, GeometryBox, LengthPercentage, Position2D},
-};
 use style::values::{
     computed::{
         Position,
@@ -13,6 +9,10 @@ use style::values::{
         basic_shape::{ShapeBox, ShapeGeometryBox},
         position::GenericPositionOrAuto,
     },
+};
+use vellium_types::{
+    Size,
+    fragment::{Clip, ClipShape, Edges, FillRule, GeometryBox, LengthPercentage, Position2D},
 };
 
 use super::{length_percentage, position2d, radius};

@@ -3175,7 +3175,12 @@ fn line_breaks_have_a_zero_width_box_on_the_line_they_end() {
     };
     assert_rects(
         &[ended],
-        &[Rect::new(text.max_x(), text.origin.y, 0.0, text.size.height)],
+        &[Rect::new(
+            text.max_x(),
+            text.origin.y,
+            0.0,
+            text.size.height,
+        )],
     );
     assert_eq!((held.origin.x, held.size.width), (block.origin.x, 0.0));
     assert!(held.origin.y >= block.origin.y && held.max_y() <= block.max_y());
@@ -3235,7 +3240,10 @@ fn a_caret_beside_a_padded_inline_stays_outside_its_box() {
     };
     assert!((start - (text.origin.x - 5.0)).abs() < 0.01, "{start}");
     assert!((middle - (text.max_x() + 5.0)).abs() < 0.01, "{middle}");
-    assert!((end - (start + 2.0 * (middle - start))).abs() < 0.01, "{end}");
+    assert!(
+        (end - (start + 2.0 * (middle - start))).abs() < 0.01,
+        "{end}"
+    );
 }
 
 #[test]

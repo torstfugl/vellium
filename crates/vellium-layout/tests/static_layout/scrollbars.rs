@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 use super::{BODY, Fixture, find};
+use std::time::Instant;
 use vellium_layout::StaticDocument;
 use vellium_types::{
     Rect,
     engine::{DocumentEngine, FrameInput, ScrollbarTheme},
     render::{FrameTick, Viewport, resource_channel},
 };
-use std::time::Instant;
 
 pub(super) fn input(theme: ScrollbarTheme) -> FrameInput<'static> {
     let now = Instant::now();

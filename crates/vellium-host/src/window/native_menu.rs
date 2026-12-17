@@ -4,8 +4,8 @@ use crate::menu::{MenuSelection, MenuState};
 use muda::{
     AboutMetadata, CheckMenuItem, IsMenuItem, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
-use vellium_types::native::{MenuItem as ModelItem, MenuRole};
 use std::collections::HashMap;
+use vellium_types::native::{MenuItem as ModelItem, MenuRole};
 
 #[derive(Default)]
 pub(crate) struct MenuBindings {

@@ -4,8 +4,8 @@
 //! shape Electron's `Menu.buildFromTemplate` takes, read into the seam's
 //! [`Menu`].
 
-use vellium_types::native::{AboutInfo, Menu, MenuItem, MenuRole};
 use serde_json::{Map, Value};
+use vellium_types::native::{AboutInfo, Menu, MenuItem, MenuRole};
 
 /// Reads `null` (no menu) or an array of top-level items.
 pub(crate) fn parse_menu(json: &str) -> Result<Option<Menu>, String> {

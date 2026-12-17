@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 
+use resvg::{
+    tiny_skia::PathSegment,
+    usvg::{self, Color, Group, Node, Paint, PaintOrder},
+};
 use vellium_types::{
     Point,
     fragment::{
         FillRule, LineCap, LineJoin, PaintColor, PathCommand, SvgGeometry, SvgPaint, SvgPath,
         SvgStroke,
     },
-};
-use resvg::{
-    tiny_skia::PathSegment,
-    usvg::{self, Color, Group, Node, Paint, PaintOrder},
 };
 
 pub fn svg_geometry(xml: &str) -> Option<SvgGeometry> {

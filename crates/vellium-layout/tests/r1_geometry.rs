@@ -3,6 +3,8 @@
 
 use std::{collections::BTreeMap, fs::File, path::PathBuf};
 
+use serde_json::Value;
+use url::Url;
 use vellium_assets::Pack;
 use vellium_layout::LayoutEngine;
 use vellium_style::{Cascade, screen};
@@ -10,8 +12,6 @@ use vellium_types::{
     Rect, Size,
     fragment::{Fragment, FragmentKind, FragmentTree},
 };
-use serde_json::Value;
-use url::Url;
 
 #[cfg(not(target_os = "linux"))]
 #[path = "font_warning.rs"]

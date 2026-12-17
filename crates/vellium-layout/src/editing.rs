@@ -2,9 +2,9 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
+use parley::Layout;
 use vellium_text::{TextBrush, TextPositions};
 use vellium_types::{NodeId, Point, Rect, fragment::FragmentId};
-use parley::Layout;
 
 pub(crate) type Fields = BTreeMap<NodeId, Field>;
 

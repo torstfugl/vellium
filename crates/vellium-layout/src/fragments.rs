@@ -4,6 +4,8 @@ use std::{
     sync::Arc,
 };
 
+use parley::{InlineBoxKind, PositionedLayoutItem};
+use style::values::specified::box_::{Contain, Overflow};
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
 use vellium_types::{
@@ -14,8 +16,6 @@ use vellium_types::{
         PositionedGlyph, PositionedRun, ScrollFrame, StickyConstraints, TextRange,
     },
 };
-use parley::{InlineBoxKind, PositionedLayoutItem};
-use style::values::specified::box_::{Contain, Overflow};
 
 use crate::{
     BoxTree, Content, Id, decorations, editing,

@@ -12,12 +12,12 @@
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+use url::Url;
 use vellium_types::{
     Point,
     host::{DropInput, FileHandle, HostError},
 };
-#[cfg(target_os = "linux")]
-use url::Url;
 
 use crate::{
     control::{DropControl, DropKind},

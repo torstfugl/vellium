@@ -13,13 +13,13 @@ pub(crate) mod selection;
 
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
+use parley::{Layout, Line, PositionedLayoutItem};
 use vellium_mirror::Document;
 use vellium_text::TextBrush;
 use vellium_types::{
     NodeId, Point, Rect,
     fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, PositionKind},
 };
-use parley::{Layout, Line, PositionedLayoutItem};
 
 use crate::{inline::Source, query::Geometry};
 

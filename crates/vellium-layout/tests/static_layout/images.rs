@@ -230,8 +230,8 @@ fn counts_every_src_write_and_discards_superseded_completions() {
 
 #[test]
 fn resolves_blob_urls_for_image_elements_and_css_backgrounds() {
-    use vellium_types::fragment::BackgroundImage;
     use std::sync::Arc;
+    use vellium_types::fragment::BackgroundImage;
 
     let mut fixture = Fixture::new(
         r#"#background { width: 48px; height: 32px; background-image: url("blob:https://example.test/photo") }"#,

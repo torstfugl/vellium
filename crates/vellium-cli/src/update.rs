@@ -9,13 +9,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use semver::Version;
+use serde::Deserialize;
 use vellium_updater::{
     MAX_ARTIFACT_BYTES, PlatformArtifact, ReleaseManifest, SecretKey, SignedFragment,
     SignedPayload, Target, create_app_archive, encode_sha256_hex, extract_app_archive, hash_reader,
     validate_https_url,
 };
-use semver::Version;
-use serde::Deserialize;
 use zeroize::Zeroizing;
 
 use crate::{config::CONFIG_FILENAMES, error::CliError};

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Conversion functions from Stylo types to Parley types
-use vellium_types::NodeId;
 use std::borrow::Cow;
+use vellium_types::NodeId;
 
 use style::values::computed::Length;
 

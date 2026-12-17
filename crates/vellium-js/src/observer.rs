@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+use v8::{Function, Local, Object, PinScope, Value};
 use vellium_types::{
     NodeId,
     engine::{
         CssLength, IntersectionEntry, IntersectionOptions, LogicalSize, ResizeBox, ResizeEntry,
     },
 };
-use v8::{Function, Local, Object, PinScope, Value};
 
 use crate::{
     bindings::{array, get, rect, set, string, unsigned, with_bridge},

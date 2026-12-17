@@ -8,12 +8,12 @@
 
 use std::path::PathBuf;
 
+use serde_json::{Value, json};
 use vellium_compositor::{Compositor, HitSnapshots};
 use vellium_types::{
     host::{Input, InputTask, Modifiers, PointerKind, PointerType},
     render::ResourceSeq,
 };
-use serde_json::{Value, json};
 
 use super::domparser_tests::open_basic_pack;
 use super::*;

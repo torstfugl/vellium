@@ -7,10 +7,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use vellium_net::{Allowlist, Data, Event, Headers, Redirect, Request, Response, Transport};
 use serde::Deserialize;
 use url::Url;
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
+use vellium_net::{Allowlist, Data, Event, Headers, Redirect, Request, Response, Transport};
 
 use crate::{
     DocumentShutdown,

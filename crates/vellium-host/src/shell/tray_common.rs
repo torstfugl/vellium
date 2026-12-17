@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! Tray ownership and delivery shared by the session bus and native event loop.
-use vellium_assets::Pack;
-use vellium_types::{
-    native::{AppWindowId, ShellError, TrayChange, TrayEvent, TrayEventKind, TrayGeometry},
-    pack::{ICON_PATH, is_valid_pack_path},
-};
 use std::{
     io::Cursor,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
+};
+use vellium_assets::Pack;
+use vellium_types::{
+    native::{AppWindowId, ShellError, TrayChange, TrayEvent, TrayEventKind, TrayGeometry},
+    pack::{ICON_PATH, is_valid_pack_path},
 };
 
 pub(crate) enum Action {

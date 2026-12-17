@@ -8,11 +8,11 @@ use std::{
     sync::Arc,
 };
 
-use vellium_assets::{AssetBytes, Pack, PackError};
-use vellium_types::pack::{ScriptKind, is_valid_pack_path};
 use percent_encoding::percent_decode_str;
 use url::Url;
 use v8::{Local, PinScope};
+use vellium_assets::{AssetBytes, Pack, PackError};
+use vellium_types::pack::{ScriptKind, is_valid_pack_path};
 
 use crate::{context_slots::ContextSlots, module_cache};
 
@@ -1092,7 +1092,10 @@ mod tests {
     #[test]
     fn worker_lookup_shares_a_verified_entry_owner() {
         let pack = Arc::new(
-            Pack::embedded(include_bytes!("../../../tests/fixtures/pack/lazy-v2.velpak")).unwrap(),
+            Pack::embedded(include_bytes!(
+                "../../../tests/fixtures/pack/lazy-v2.velpak"
+            ))
+            .unwrap(),
         );
         let sources = ScriptSources::from_pack(pack, |_| None);
         let worker = sources.share();

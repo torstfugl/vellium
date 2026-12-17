@@ -5,6 +5,11 @@ use std::{
     sync::Arc,
 };
 
+use style::{
+    properties::{LonghandId, PropertyDeclarationId},
+    selector_parser::PseudoElement,
+    stylesheets::Origin,
+};
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Rect,
@@ -12,11 +17,6 @@ use vellium_types::{
         Clip, ClipShape, DecorationKind, DecorationSpan, DecorationStyle, Edges, Fragment,
         FragmentContent, FragmentId, FragmentKind, GeometryBox, LengthPercentage, PaintColor,
     },
-};
-use style::{
-    properties::{LonghandId, PropertyDeclarationId},
-    selector_parser::PseudoElement,
-    stylesheets::Origin,
 };
 
 use super::Emitter;

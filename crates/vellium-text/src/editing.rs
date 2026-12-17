@@ -2,12 +2,12 @@
 
 use std::ops::Range;
 
-use vellium_types::{Point, Rect};
 use parley::{
     BoundingBox, Layout,
     editing::{Cursor, Selection},
     layout::Affinity,
 };
+use vellium_types::{Point, Rect};
 
 use crate::TextBrush;
 

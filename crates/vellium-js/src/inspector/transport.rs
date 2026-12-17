@@ -9,7 +9,6 @@ use std::{
 };
 
 use futures_util::{SinkExt, StreamExt};
-use vellium_types::pack::runtime_hooks::RuntimeHooks;
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -28,6 +27,7 @@ use tokio_tungstenite::{
         protocol::{Role, WebSocketConfig},
     },
 };
+use vellium_types::pack::runtime_hooks::RuntimeHooks;
 
 use super::{InspectorRegistry, MAX_MESSAGE, SocketSession};
 

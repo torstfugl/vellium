@@ -2,11 +2,11 @@
 //! The build changes data after the Rust optimizer and linker have finished.
 //! Exercise the host's actual reader in a stripped executable on this target.
 
-use vellium_types::pack::runtime_hooks::{RUNTIME_HOOK_TEMPLATE, RuntimeHooks};
-use vellium_types::pack::v2::CAPABILITY;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use vellium_types::pack::runtime_hooks::{RUNTIME_HOOK_TEMPLATE, RuntimeHooks};
+use vellium_types::pack::v2::CAPABILITY;
 
 fn checked(output: Output) -> Output {
     assert!(output.status.success(), "{output:?}");

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
+use std::sync::mpsc as sync;
 use vellium_types::native::{
     Menu, MenuItem, MenuRole, TrayEvent, TrayEventKind, TrayOptions, TrayUpdate,
 };
-use std::sync::mpsc as sync;
 use zbus::{
     message::Header,
     zvariant::{OwnedValue, Value},

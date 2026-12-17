@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+use style::computed_values::direction::T;
 use vellium_mirror::Document;
 use vellium_text::Fonts;
 use vellium_types::{
     NodeId, Point, Rect,
     engine::{Direction, MeasureText},
 };
-use style::computed_values::direction::T;
 
 #[derive(Default)]
 pub(crate) struct TextGeometry {

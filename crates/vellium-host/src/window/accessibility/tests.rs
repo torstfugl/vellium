@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 use super::*;
 use accesskit::{Action, Node, NodeId, Role, TreeId, TreeInfo};
-use vellium_types::a11y::FullOrDelta;
 use std::{cell::Cell, sync::mpsc, time::Duration};
+use vellium_types::a11y::FullOrDelta;
 
 fn publication(epoch: u64, seq: u64) -> A11yUpdate {
     let root = NodeId(1);

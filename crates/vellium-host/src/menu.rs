@@ -22,12 +22,12 @@ use std::{
     time::Duration,
 };
 
+use serde_json::{Value, json};
 use vellium_js::document::{DocumentError, InputResult};
 use vellium_types::{
     host::{Input, InputTask, KeyKind, Modifiers},
     native::{AboutInfo, EditCommand, Menu, MenuItem, MenuRole},
 };
-use serde_json::{Value, json};
 
 /// What activating a menu item does.
 #[derive(Clone, Debug, PartialEq, Eq)]

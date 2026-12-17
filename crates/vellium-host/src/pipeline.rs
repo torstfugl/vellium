@@ -472,8 +472,8 @@ mod tests {
 
     #[test]
     fn held_button_repeats_on_the_frame_clock_and_blur_releases_capture() {
-        use vellium_types::{engine::ScrollbarTheme, fragment::FragmentKind};
         use std::time::Duration;
+        use vellium_types::{engine::ScrollbarTheme, fragment::FragmentKind};
         let (mut document, mut render, hits) = connect(StartupReplay::Disabled);
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-control.velpak");

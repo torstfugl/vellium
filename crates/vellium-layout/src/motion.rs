@@ -6,15 +6,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use vellium_mirror::Document;
-use vellium_style::Cascade;
-use vellium_types::{
-    NodeId, Size,
-    fragment::{
-        AnimationDirection, AnimationFill, AnimationKeyframe, CompositorAnimation, Easing,
-        FragmentKind, FragmentTree,
-    },
-};
 use style::{
     animation::{
         Animation, AnimationState, ElementAnimationSet, KeyframesIterationState, Transition,
@@ -32,6 +23,15 @@ use style::{
     },
 };
 use style_traits::ToCss;
+use vellium_mirror::Document;
+use vellium_style::Cascade;
+use vellium_types::{
+    NodeId, Size,
+    fragment::{
+        AnimationDirection, AnimationFill, AnimationKeyframe, CompositorAnimation, Easing,
+        FragmentKind, FragmentTree,
+    },
+};
 
 use crate::paint::animated_value;
 

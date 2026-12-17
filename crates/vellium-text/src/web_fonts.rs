@@ -7,11 +7,11 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::{Arc, OnceLock};
 
-use vellium_assets::Resources;
 use parley::{FontContext, fontique};
 use skrifa::{FontRef, raw::types::Tag};
 use style::font_face::{Descriptors, Source};
 use url::Url;
+use vellium_assets::Resources;
 
 use crate::FaceAttributes;
 use crate::document_fonts::{Coverage, FaceSet};

@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! Desktop notification requests, permission watches and per-document delivery.
 
+use std::{
+    sync::{Arc, Mutex, Weak, mpsc},
+    time::Duration,
+};
+use tokio::sync::mpsc as channel;
+use url::Url;
 use vellium_assets::Pack;
 use vellium_types::{
     host::{DesktopNotificationReceiver, DesktopNotificationUpdate, DesktopNotifications},
@@ -10,12 +16,6 @@ use vellium_types::{
     },
     pack::is_valid_pack_path,
 };
-use std::{
-    sync::{Arc, Mutex, Weak, mpsc},
-    time::Duration,
-};
-use tokio::sync::mpsc as channel;
-use url::Url;
 
 #[cfg(target_os = "linux")]
 mod linux;

@@ -576,7 +576,9 @@ fn document_selection_matches_node_vector_and_rejects_invalid_projections() {
     }
     let mut writer = BatchWriter::new();
     let composing: &[u16] = &[0, 0, 0, 0, 0, 0, 1, 0, 3, 0];
-    writer.record(DocumentSelection, 0, 1, 2, composing).unwrap();
+    writer
+        .record(DocumentSelection, 0, 1, 2, composing)
+        .unwrap();
     decoder.validate(&writer.finish()[0]).unwrap().commit();
 }
 

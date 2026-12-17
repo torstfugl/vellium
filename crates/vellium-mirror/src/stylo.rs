@@ -7,8 +7,6 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use markup5ever::{LocalName, Namespace, ns};
-use vellium_types::NodeId;
-use vellium_types::journal::ElementState as JournalState;
 use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
 use selectors::matching::{ElementSelectorFlags, MatchingContext, VisitedHandlingMode};
 use selectors::sink::Push;
@@ -39,6 +37,8 @@ use style::traversal::{DomTraversal, recalc_style_at};
 use style::values::{AtomIdent, AtomString, GenericAtomIdent};
 use style::{animation::AnimationSetKey, applicable_declarations::ApplicableDeclarationBlock};
 use stylo_dom::ElementState;
+use vellium_types::NodeId;
+use vellium_types::journal::ElementState as JournalState;
 
 use super::{Document, Element, ElementSnapshot, Node, NodeKind, StructuralEdit};
 
@@ -1460,11 +1460,11 @@ impl Document {
         mode: vellium_types::engine::SelectMode,
         url: &UrlExtraData,
     ) -> Result<vellium_types::engine::QueryValue, vellium_types::engine::EngineError> {
-        use vellium_types::engine::{EngineError, QueryValue, SelectMode};
         use selectors::context::{
             MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
         };
         use style::selector_parser::SelectorParser;
+        use vellium_types::engine::{EngineError, QueryValue, SelectMode};
 
         let selectors = SelectorParser::parse_author_origin_no_namespace(source, url)
             .map_err(|_| EngineError::InvalidSelector)?;

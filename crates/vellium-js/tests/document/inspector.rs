@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
-use vellium_js::{
-    DocumentShutdown,
-    document::ChildDocumentServices,
-    inspector::{InspectorServer, TargetKind},
-};
 use std::{
     io::{BufRead, BufReader},
     process::{Command, Stdio},
     thread,
+};
+use vellium_js::{
+    DocumentShutdown,
+    document::ChildDocumentServices,
+    inspector::{InspectorServer, TargetKind},
 };
 
 const MODULE: &str = r#"globalThis.firstRan = true;

@@ -2,6 +2,7 @@
 
 use std::{collections::BTreeMap, sync::mpsc::Sender};
 
+use serde_json::{Value, json};
 use vellium_types::{
     a11y::{
         A11yFieldPatch, A11yNode, A11yNodeIds, A11yUpdate, AccessibleDocument, FullOrDelta,
@@ -9,7 +10,6 @@ use vellium_types::{
     },
     render::FrameTick,
 };
-use serde_json::{Value, json};
 
 use super::a11y_plane::Plane;
 use super::{DocumentError, DocumentRunner, setup, with_bridge};

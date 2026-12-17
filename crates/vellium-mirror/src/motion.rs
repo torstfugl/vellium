@@ -5,10 +5,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use vellium_types::{
-    NodeId,
-    engine::{AnimationEvent, AnimationEventType::*},
-};
 use style::{
     animation::{
         Animation, AnimationSetKey, AnimationState, DocumentAnimationSet, ElementAnimationSet,
@@ -16,6 +12,10 @@ use style::{
     },
     dom::OpaqueNode,
     values::computed::{AnimationDirection, AnimationFillMode},
+};
+use vellium_types::{
+    NodeId,
+    engine::{AnimationEvent, AnimationEventType::*},
 };
 
 use crate::Document;

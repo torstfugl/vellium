@@ -1004,10 +1004,7 @@ fn publishes_viewport_ime_caret_and_preedit_bounds_with_scroll_and_focus() {
         .unwrap();
     apply(&mut engine, &mut journal, writer);
     let initial = caret(&mut engine, editor, 3);
-    assert_eq!(
-        engine.snapshot().0.ime_area,
-        Some(initial)
-    );
+    assert_eq!(engine.snapshot().0.ime_area, Some(initial));
     assert!(initial.origin.x > 10.0);
 
     let mut writer = BatchWriter::new();

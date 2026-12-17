@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_types::pack::ScriptKind;
 use v8::{Function, Local, Object, PinScope, Value};
+use vellium_types::pack::ScriptKind;
 
 use crate::{
     bindings::{array, set, two_byte, utf16, with_bridge},

@@ -10,7 +10,6 @@ mod window;
 
 use std::{sync::mpsc, time::Duration};
 
-use vellium_paint::display_items::Frame;
 use primitives::Primitives;
 pub use selection::{
     AdapterCapabilities, AdapterSource, AdapterSummary, AdapterTier, BackendAttempt, BackendKind,
@@ -20,6 +19,7 @@ pub use selection::{
 };
 pub use startup::StartupSpan;
 pub use static_scene::{CanvasPixels, StaticRenderer, TileStats, Trim};
+use vellium_paint::display_items::Frame;
 pub use window::{
     SharedWindowRenderer, StaticWindowRenderer, WindowGraphics, WindowRenderer, WindowSurface,
 };

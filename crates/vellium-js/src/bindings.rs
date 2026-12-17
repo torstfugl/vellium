@@ -4,6 +4,7 @@
 
 use std::{cell::RefCell, ptr::NonNull};
 
+use v8::{Local, PinScope, Value};
 use vellium_journal::BatchDecoder;
 use vellium_types::{
     NodeId, Point, Rect, ScrollOffset,
@@ -14,7 +15,6 @@ use vellium_types::{
     journal::Opcode,
     render::{DragImageSpec, FrameId, FramePainter, FrameTick},
 };
-use v8::{Local, PinScope, Value};
 
 use crate::{
     DocumentShutdown, canvas::Staging, context_slots::ContextSlots, document::DocumentError,

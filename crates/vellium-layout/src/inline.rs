@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 use std::{collections::HashMap, ops::Range, rc::Rc};
 
-use vellium_text::{EditText, TextBrush, TextPositions};
-use vellium_types::{NodeId, fragment::TextRange};
 use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout};
 use style::values::{computed::TextTransform, generics::text::GenericTextIndent};
 use taffy::prelude::TaffyAuto;
@@ -10,6 +8,8 @@ use taffy::{
     AvailableSpace, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, OofCandidates,
     ResolveOrZero, RunMode, Size,
 };
+use vellium_text::{EditText, TextBrush, TextPositions};
+use vellium_types::{NodeId, fragment::TextRange};
 
 use crate::{BoxTree, Content, Css, Id};
 

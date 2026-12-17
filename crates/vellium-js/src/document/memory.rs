@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_types::host::{WindowVisibility, WindowVisibilityUpdate};
 use std::time::{Duration, Instant};
+use vellium_types::host::{WindowVisibility, WindowVisibilityUpdate};
 
 /// The platform can post delayed V8 work without waking the document channel.
 pub(super) struct IdlePumps {

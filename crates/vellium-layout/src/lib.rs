@@ -41,6 +41,8 @@ use std::{
     rc::Rc,
 };
 
+use style::{properties::ComputedValues, servo_arc::Arc};
+use taffy::{Baselines, Cache, ContainingBlockClaims, DetailedLayoutInfo, Layout};
 use vellium_assets::{Image, ImageCatalog, IntrinsicSize};
 use vellium_mirror::Document;
 use vellium_style::Cascade;
@@ -49,8 +51,6 @@ use vellium_types::{
     NodeId, Size,
     fragment::{FragmentKind, FragmentTree},
 };
-use style::{properties::ComputedValues, servo_arc::Arc};
-use taffy::{Baselines, Cache, ContainingBlockClaims, DetailedLayoutInfo, Layout};
 
 use css::Calcs;
 use inline::Inline;

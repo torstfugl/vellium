@@ -5,12 +5,12 @@ use super::{
     menu::{MenuObject, Tree},
 };
 use crate::menu::Activation;
-use vellium_assets::Pack;
-use vellium_types::native::{TrayEventKind, TrayGeometry, TrayOptions, TrayUpdate};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+use vellium_assets::Pack;
+use vellium_types::native::{TrayEventKind, TrayGeometry, TrayOptions, TrayUpdate};
 use zbus::{Connection, fdo, object_server::SignalEmitter, zvariant::ObjectPath};
 
 pub(super) const PATH: &str = "/StatusNotifierItem";

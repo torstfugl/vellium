@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Used selection behavior for pointer defaults, highlight spans and plain text.
-use vellium_mirror::Document;
-use vellium_types::NodeId;
 use style::values::specified::{
     box_::{DisplayInside, DisplayOutside},
     ui::UserSelect,
 };
+use vellium_mirror::Document;
+use vellium_types::NodeId;
 
 use super::{Caret, beside};
 use crate::LayoutEngine;

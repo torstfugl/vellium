@@ -30,6 +30,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use url::Url;
+use v8::{Function, Global, Local, Object, PinScope, Value};
 use vellium_types::{
     NodeId, Rect, ScrollOffset,
     engine::{
@@ -40,8 +42,6 @@ use vellium_types::{
     pack::{DOCUMENT_HEADER_SIZE, DocumentHeader, ScriptKind},
     render::{FrameDemand, FrameFocus, FrameId, FramePainter, FrameRequest, FrameTick, Viewport},
 };
-use url::Url;
-use v8::{Function, Global, Local, Object, PinScope, Value};
 
 use crate::{
     DocumentShutdown,

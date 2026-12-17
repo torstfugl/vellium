@@ -5,6 +5,11 @@ use crate::{
     bindings::{set, string, throw, unsigned},
     context_slots::ContextSlots,
 };
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+use v8::{FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
 use vellium_types::{
     host::{DesktopNotificationReceiver, DesktopNotificationUpdate, DesktopNotifications},
     native::{
@@ -12,11 +17,6 @@ use vellium_types::{
         NotificationRequest as Request, ShellValue,
     },
 };
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
-use v8::{FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
 
 pub(super) struct Page {
     desktop: Arc<dyn DesktopNotifications>,

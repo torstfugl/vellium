@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use vellium_types::host::{Input, KeyKind, PointerKind};
 use std::collections::{HashMap, HashSet};
+use vellium_types::host::{Input, KeyKind, PointerKind};
 
 /// Runtime-owned contents and services for one private menu generation.
 pub struct MenuDocument<'engine> {

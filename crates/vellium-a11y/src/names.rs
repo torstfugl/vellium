@@ -3,8 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use vellium_mirror::Document;
-use vellium_types::{NodeId, a11y::accesskit::Role};
 use style::{
     selector_parser::PseudoElement,
     values::{
@@ -12,6 +10,8 @@ use style::{
         specified::box_::DisplayOutside,
     },
 };
+use vellium_mirror::Document;
+use vellium_types::{NodeId, a11y::accesskit::Role};
 
 use crate::{excluded, roles};
 

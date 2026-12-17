@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_types::render::{Bitmap, BitmapFormat, GlyphKey, ResourceUpdate};
 use swash::{
     FontRef,
     scale::{Render, ScaleContext, Source, StrikeWith, image::Content},
     zeno::{Format, Transform, Vector},
 };
+use vellium_types::render::{Bitmap, BitmapFormat, GlyphKey, ResourceUpdate};
 
 use crate::{FontInstance, Synthesis, outline::GrayOutlines};
 

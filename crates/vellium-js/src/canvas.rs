@@ -4,11 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 use vellium_types::{
     NodeId,
     journal::{Opcode, Record},
 };
-use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 
 use crate::{
     bindings::{array, set, string, throw, two_byte, unsigned, utf16, with_bridge},

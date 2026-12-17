@@ -1,13 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_mirror::{Document, InputKind};
-use vellium_style::Cascade;
-use vellium_text::{ControlMetrics, EditText, Fonts};
-use vellium_types::{
-    NodeId,
-    engine::{Direction, MeasureText},
-    journal::ElementState as State,
-};
 use style::{
     selector_parser::PseudoElement,
     servo_arc::Arc,
@@ -16,6 +8,14 @@ use style::{
 use taffy::{
     AvailableSpace, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, ResolveOrZero,
     RunMode, Size,
+};
+use vellium_mirror::{Document, InputKind};
+use vellium_style::Cascade;
+use vellium_text::{ControlMetrics, EditText, Fonts};
+use vellium_types::{
+    NodeId,
+    engine::{Direction, MeasureText},
+    journal::ElementState as State,
 };
 
 use crate::{BoxTree, Content, Css, Id, inline::Inline};

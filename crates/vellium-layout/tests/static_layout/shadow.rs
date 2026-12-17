@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Shadow trees: style scoping, :host, ::slotted, slots and the flat tree.
 
+use url::Url;
 use vellium_assets::Pack;
 use vellium_layout::{LayoutEngine, StaticDocument};
 use vellium_mirror::Document;
@@ -12,7 +13,6 @@ use vellium_types::{
     journal::{NO_STRING, Opcode, Record},
     render::{FrameTick, Viewport, resource_channel},
 };
-use url::Url;
 
 use super::{BODY, Fixture, VIEWPORT, find};
 

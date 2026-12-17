@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
-use vellium_native::crash::{self, CrashApp, CrashReports};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
+use vellium_native::crash::{self, CrashApp, CrashReports};
 static STARTED: AtomicBool = AtomicBool::new(false);
 pub(crate) fn start() {
     crash::install_hook();

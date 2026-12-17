@@ -6,10 +6,6 @@ mod menu;
 mod watcher;
 
 use item::Item;
-use vellium_assets::Pack;
-use vellium_types::native::{
-    AppWindowId, ShellError, ShellReply, ShellValue, TrayChange, TrayClient, TrayRequest,
-};
 use std::{
     collections::HashMap,
     sync::{
@@ -21,6 +17,10 @@ use std::{
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::{sleep, timeout},
+};
+use vellium_assets::Pack;
+use vellium_types::native::{
+    AppWindowId, ShellError, ShellReply, ShellValue, TrayChange, TrayClient, TrayRequest,
 };
 use watcher::Watcher;
 use zbus::Connection;

@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Journal → Stylo → Taffy/Parley integration test.
 
-use vellium_journal::BatchDecoder;
-use vellium_mirror::Document;
-use vellium_types::journal::{Opcode, Record};
-use vellium_types::{NodeId, Rect};
 use parley::{FontContext, GenericFamily, Layout, LayoutContext, LineHeight, StyleProperty};
 use style::context::QuirksMode;
 use style::device::Device;
@@ -21,6 +17,10 @@ use style::values::computed::font::{
 use style::values::computed::{CSSPixelLength, Length, Size as CssSize};
 use taffy::prelude::TaffyAuto;
 use taffy::{AvailableSpace, BoxSizing, Dimension, Display, Size, Style, TaffyTree};
+use vellium_journal::BatchDecoder;
+use vellium_mirror::Document;
+use vellium_types::journal::{Opcode, Record};
+use vellium_types::{NodeId, Rect};
 
 const VIEWPORT: Size<f32> = Size {
     width: 800.0,

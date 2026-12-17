@@ -18,12 +18,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use vellium_types::{Point, host::FileHandle};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
     io::Errno,
     pipe::{PipeFlags, pipe_with},
 };
+use vellium_types::{Point, host::FileHandle};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::{
     Connection, Dispatch, EventQueue, Proxy, QueueHandle,

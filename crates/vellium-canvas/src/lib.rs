@@ -10,8 +10,8 @@ use std::{
     sync::Arc,
 };
 
-use vellium_types::{DocumentId, NodeId, fragment::Filter, render::FontInstanceId};
 use skrifa::raw::{FileRef, TableProvider};
+use vellium_types::{DocumentId, NodeId, fragment::Filter, render::FontInstanceId};
 use vello::{
     Glyph, Scene,
     kurbo::{Affine, BezPath, Cap, Join, Rect, Shape, Stroke, Vec2},

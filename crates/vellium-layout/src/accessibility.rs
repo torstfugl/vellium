@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeMap, ops::Range};
 
+use parley::Layout;
 use vellium_text::TextBrush;
 use vellium_types::{
     DocumentId, NodeId, Point, Rect,
@@ -11,7 +12,6 @@ use vellium_types::{
     engine::EngineError,
     fragment::Fragment,
 };
-use parley::Layout;
 
 use crate::{LayoutEngine, controls, query::Geometry};
 

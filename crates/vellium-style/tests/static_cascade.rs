@@ -2,14 +2,14 @@
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 
+use style::servo_arc::Arc;
+use url::Url;
 use vellium_assets::Pack;
 use vellium_journal::BatchDecoder;
 use vellium_mirror::Document;
 use vellium_style::{Cascade, screen};
 use vellium_types::NodeId;
 use vellium_types::journal::{Opcode, Record, STYLE_IMPORTANT};
-use style::servo_arc::Arc;
-use url::Url;
 
 const HTML: u32 = 2;
 const STYLE: u32 = 3;

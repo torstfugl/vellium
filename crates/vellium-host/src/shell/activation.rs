@@ -2,13 +2,13 @@
 //! Classify launch operands without opening them. The launching process supplies
 //! its working directory, since the primary instance may have a different one.
 
-use vellium_types::native::{Activation, ActivationSource, OpenTarget as Target};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
 use url::Url;
+use vellium_types::native::{Activation, ActivationSource, OpenTarget as Target};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

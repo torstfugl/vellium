@@ -3,10 +3,10 @@
 
 use std::path::PathBuf;
 
+use thiserror::Error;
 use vellium_journal::JournalError;
 use vellium_packer::PackerError;
 use vellium_types::pack::PackFormatError;
-use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum CliError {

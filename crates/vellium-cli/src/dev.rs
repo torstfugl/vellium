@@ -18,10 +18,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use vellium_packer::{MimeSpec, PackBuilder, compile_html_to_document_bin};
-use vellium_types::pack::{DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH};
 use serde::{Deserialize, Serialize};
 use url::Url;
+use vellium_packer::{MimeSpec, PackBuilder, compile_html_to_document_bin};
+use vellium_types::pack::{DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH};
 
 use crate::config::{ProjectConfig, RuntimePreference, resolve_runtime_binary};
 use crate::error::CliError;

@@ -22,9 +22,9 @@ pub use web_fonts::{FaceSource, WebFont};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
+use parley::{FontContext, FontData, LayoutContext, fontique};
 use vellium_assets::Resources;
 use vellium_types::{NodeId, render::FontInstanceId};
-use parley::{FontContext, FontData, LayoutContext, fontique};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextBrush(pub NodeId);

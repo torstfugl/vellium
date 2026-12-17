@@ -12,6 +12,7 @@ use std::{
 };
 
 use crate::overlay_control::OverlayControl;
+use serde_json::json;
 use vellium_compositor::HitSnapshots;
 use vellium_gpu::StaticRenderer;
 use vellium_js::{DocumentShutdown, document::DocumentTask};
@@ -20,7 +21,6 @@ use vellium_types::{
     native::{NativeDispatcher, WindowOp},
     render::{FrameId, Viewport, WindowFrameId},
 };
-use serde_json::json;
 
 use crate::{
     HostError, ScreenshotRequest,

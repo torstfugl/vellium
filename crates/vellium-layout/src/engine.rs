@@ -7,6 +7,11 @@ use std::{
     time::Instant,
 };
 
+use style::{
+    device::servo::MediaData, queries::values::PrefersColorScheme,
+    servo::media_features::PointerCapabilities,
+};
+use url::Url;
 use vellium_assets::Pack;
 use vellium_mirror::{Document, ScrollCommand};
 use vellium_style::{Cascade, screen};
@@ -22,11 +27,6 @@ use vellium_types::{
     journal::Opcode,
     render::{FrameDemand, ResourceSender, ResourceUpdate, Viewport},
 };
-use style::{
-    device::servo::MediaData, queries::values::PrefersColorScheme,
-    servo::media_features::PointerCapabilities,
-};
-use url::Url;
 
 use crate::{
     ImageEvent, LayoutEngine,

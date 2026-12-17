@@ -4,12 +4,12 @@ use crate::{
     bindings::{set, string},
     context_slots::ContextSlots,
 };
-use vellium_types::host::{AppWindowId, AuxiliaryWindow, WindowContext};
 use std::{
     collections::HashMap,
     sync::{Arc, Weak},
 };
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue};
+use vellium_types::host::{AppWindowId, AuxiliaryWindow, WindowContext};
 
 struct Windows {
     origin: String,

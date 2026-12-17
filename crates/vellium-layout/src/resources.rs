@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use rayon::prelude::*;
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_text::{Fonts, GlyphRasterizer};
 use vellium_types::{
@@ -16,7 +17,6 @@ use vellium_types::{
         ResourceUpdate,
     },
 };
-use rayon::prelude::*;
 
 use crate::LayoutEngine;
 

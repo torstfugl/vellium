@@ -6,11 +6,11 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use serde_json::Value;
 use vellium_types::{
     host::{ActivationReceiver, AppWindowId},
     native::{NativeDispatcher, ShellEvent},
 };
-use serde_json::Value;
 use winit::event_loop::EventLoopProxy;
 
 use super::{Event, WindowRegistry, WindowState};

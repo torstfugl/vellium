@@ -133,8 +133,9 @@ fn unsupported_packed_fetch_method_skips_the_lookup() {
 
 #[test]
 fn packed_assets_and_network_failures_reach_javascript() {
-    let pack =
-        Arc::new(Pack::open(&File::open(key("tests/fixtures/pack/basic.velpak")).unwrap()).unwrap());
+    let pack = Arc::new(
+        Pack::open(&File::open(key("tests/fixtures/pack/basic.velpak")).unwrap()).unwrap(),
+    );
     let font = pack.entry("/fonts/sample.woff2").unwrap();
     let expected = font.bytes.len();
     let mime = font.mime.to_owned();

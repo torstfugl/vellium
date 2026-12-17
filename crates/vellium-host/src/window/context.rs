@@ -5,11 +5,11 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+use url::Url;
 use vellium_assets::Pack;
 use vellium_types::host::{
     AppWindowId, AuxiliaryWindow, HostError, WindowContext, WindowDelivery, WindowReceiver,
 };
-use url::Url;
 type SendEvent = Arc<dyn Fn(Event) -> bool + Send + Sync>;
 
 use super::{

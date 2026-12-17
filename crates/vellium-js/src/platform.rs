@@ -2,6 +2,7 @@
 
 use std::sync::mpsc::Sender;
 
+use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 use vellium_types::{
     host::{
         ClipboardItem, FileHandle, HostError, HostRequest, HostValue, UpdateInfo, UpdateProgress,
@@ -9,7 +10,6 @@ use vellium_types::{
     },
     native::WindowOp,
 };
-use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 
 use crate::{
     bindings::{array, set, string, throw, unsigned},

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 #![allow(unsafe_code)]
 
-use vellium_types::journal::{RECORD_SIZE, Record, decode_all};
 use std::path::{Path, PathBuf};
+use vellium_types::journal::{RECORD_SIZE, Record, decode_all};
 
 #[derive(Default)]
 struct Harness {

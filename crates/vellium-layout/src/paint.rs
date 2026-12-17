@@ -7,15 +7,6 @@ use std::sync::Arc;
 
 use vellium_types::Size;
 
-use vellium_assets::{ImageCatalog, Resources};
-use vellium_types::fragment::{
-    ArtValues, BackgroundClip, BackgroundImage, BackgroundLayer, BorderSide, BorderStyle,
-    BoxPaintValues, ColorSpace, Containment, Cursor, DisplayKind, Edges, GeometryBox, Gradient,
-    GradientGeometry, GradientStop, HueInterpolation, ImageRendering, ImageSize, InteractionValues,
-    LengthPercentage, ObjectFit, Outline, Overflow, OverscrollBehavior, PaintColor, PaintValues,
-    PointerEvents, Position2D, PositionKind, RadialExtent, Repeat, StackingValues, StopPosition,
-    Visibility,
-};
 use style::{
     color::{
         AbsoluteColor, ColorSpace as CssSpace,
@@ -35,6 +26,15 @@ use style::{
             box_::{DisplayInside, DisplayOutside, Overflow as CssOverflow},
         },
     },
+};
+use vellium_assets::{ImageCatalog, Resources};
+use vellium_types::fragment::{
+    ArtValues, BackgroundClip, BackgroundImage, BackgroundLayer, BorderSide, BorderStyle,
+    BoxPaintValues, ColorSpace, Containment, Cursor, DisplayKind, Edges, GeometryBox, Gradient,
+    GradientGeometry, GradientStop, HueInterpolation, ImageRendering, ImageSize, InteractionValues,
+    LengthPercentage, ObjectFit, Outline, Overflow, OverscrollBehavior, PaintColor, PaintValues,
+    PointerEvents, Position2D, PositionKind, RadialExtent, Repeat, StackingValues, StopPosition,
+    Visibility,
 };
 
 /// Project one specified/computed background image. `image-set()` stores the

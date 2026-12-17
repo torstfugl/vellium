@@ -10,12 +10,12 @@ use std::{
     time::Duration,
 };
 
+use serde::{Deserialize, Serialize};
 use vellium_native::bridge::{NativeCall, NativeDispatcher, NativeEvents, NativeHost};
 use vellium_native::{
     App, CloseRequest, DialogRequest, Module, ScriptErrorKind, ScriptErrorRealm, ScriptErrorReport,
     State, WindowOp, dispatcher, export, handlers,
 };
-use serde::{Deserialize, Serialize};
 
 #[derive(Default)]
 struct Counter(AtomicUsize);

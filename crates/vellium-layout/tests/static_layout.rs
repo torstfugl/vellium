@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::io::Write;
 
+use url::Url;
 use vellium_assets::Pack;
 use vellium_journal::{BatchDecoder, BatchWriter};
 use vellium_layout::{LayoutEngine, StaticDocument};
@@ -18,7 +19,6 @@ use vellium_types::{
         PACK_HEADER_SIZE, PackEntry, PackHeader, QuirksMode, fnv1a_64,
     },
 };
-use url::Url;
 
 #[path = "static_layout/canvas_fonts.rs"]
 mod canvas_font_tests;

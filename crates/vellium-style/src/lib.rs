@@ -10,9 +10,6 @@ use std::collections::{BTreeMap, HashSet};
 use vellium_types::{NodeId, engine::MediaState};
 
 use cssparser::Parser;
-use vellium_assets::{Pack, ScriptKind};
-use vellium_journal::BatchDecoder;
-use vellium_mirror::Document;
 use style::context::QuirksMode;
 use style::device::Device;
 use style::device::servo::{FontMetricsProvider, MediaData};
@@ -32,6 +29,9 @@ use style::values::computed::font::{GenericFontFamily, QueryFontMetricsFlags};
 use style::values::computed::{CSSPixelLength, Length};
 use style_traits::{ParsingMode, ToCss};
 use url::Url;
+use vellium_assets::{Pack, ScriptKind};
+use vellium_journal::BatchDecoder;
+use vellium_mirror::Document;
 
 #[derive(Debug)]
 pub enum LoadError {

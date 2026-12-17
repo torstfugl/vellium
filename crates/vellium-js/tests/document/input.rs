@@ -938,8 +938,8 @@ fn rendering_update_blurs_a_focused_control_that_became_disabled() {
 
 #[test]
 fn in_page_drag_updates_painter_drag_image_and_external_drop_delivers_files() {
-    use vellium_types::host::{DropInput, FileHandle};
     use std::sync::Arc;
+    use vellium_types::host::{DropInput, FileHandle};
 
     let mut fixture = Fixture::script(
         r#"

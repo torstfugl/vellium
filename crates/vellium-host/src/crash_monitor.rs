@@ -4,7 +4,6 @@
 
 use crash_handler::CrashHandler;
 use minidumper::{Client, LoopAction, Server, ServerHandler, SocketName};
-use vellium_native::crash::{self, CrashApp, CrashReports};
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File},
@@ -20,6 +19,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tempfile::NamedTempFile;
+use vellium_native::crash::{self, CrashApp, CrashReports};
 
 const MAX_DUMP: u64 = 64 * 1024 * 1024;
 struct Supervisor {

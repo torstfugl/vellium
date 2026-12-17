@@ -16,6 +16,9 @@ use std::{
     time::Duration,
 };
 
+use semver::Version;
+use serde::Deserialize;
+use url::Url;
 use vellium_js::document::DocumentTask;
 use vellium_net::updater::{
     DEFAULT_CHUNK_TIMEOUT, DEFAULT_TOTAL_TIMEOUT, DownloadOptions, MAX_REDIRECTS, download_bytes,
@@ -33,9 +36,6 @@ use vellium_updater::{
     UpdaterConfig, UpdaterError, VerifiedUpdate, encode_sha256_hex, evaluate_manifest,
     require_upgrade,
 };
-use semver::Version;
-use serde::Deserialize;
-use url::Url;
 
 use crate::{failure, native::WindowSink};
 

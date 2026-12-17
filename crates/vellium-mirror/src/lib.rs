@@ -6,14 +6,14 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use markup5ever::{LocalName, Namespace, ns};
-use vellium_types::NodeId;
-use vellium_types::journal::DocumentSelection;
 use style::context::QuirksMode;
 use style::data::ElementDataWrapper;
 use style::properties::PropertyDeclarationBlock;
 use style::servo_arc::Arc;
 use style::shared_lock::{Locked, SharedRwLock};
 use style::stylist::CascadeData;
+use vellium_types::NodeId;
+use vellium_types::journal::DocumentSelection;
 
 mod forms;
 mod replay;

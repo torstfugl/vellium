@@ -6,10 +6,6 @@ mod portal;
 mod x11;
 
 use chord::Chord;
-use vellium_types::native::{
-    AppWindowId, ShellError, ShellReply, ShellValue, ShortcutChange, ShortcutClient, ShortcutEvent,
-    ShortcutRegistration, ShortcutRequest, ShortcutState,
-};
 use std::{
     collections::HashMap,
     sync::{
@@ -18,6 +14,10 @@ use std::{
     },
 };
 use tokio::sync::watch;
+use vellium_types::native::{
+    AppWindowId, ShellError, ShellReply, ShellValue, ShortcutChange, ShortcutClient, ShortcutEvent,
+    ShortcutRegistration, ShortcutRequest, ShortcutState,
+};
 
 type Listener = dyn Fn(ShortcutChange) + Send + Sync;
 type Emit = dyn Fn(AppWindowId, ShortcutEvent) + Send + Sync;

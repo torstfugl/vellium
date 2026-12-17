@@ -2,6 +2,7 @@
 
 use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc, time::Instant};
 
+use v8::{Global, Local, PinScope};
 use vellium_compositor::{FrameMailbox, Painter};
 use vellium_types::{
     NodeId,
@@ -13,7 +14,6 @@ use vellium_types::{
     journal::Opcode,
     render::{FrameTick, Viewport, resource_channel},
 };
-use v8::{Global, Local, PinScope};
 
 use super::{
     DocumentOptions,
@@ -219,8 +219,8 @@ fn documents_on_one_isolate_have_separate_constructors_journals_and_selectors() 
 #[test]
 fn window_turns_drive_live_children_and_discard_retired_work() {
     use super::{DocumentRunner, InitialViewport};
-    use vellium_types::render::{FrameDemand, FrameRequest};
     use std::{cell::Cell, sync::Mutex, time::Duration};
+    use vellium_types::render::{FrameDemand, FrameRequest};
 
     crate::initialize_test_v8();
     let logs = [RefCell::default(), RefCell::default(), RefCell::default()];

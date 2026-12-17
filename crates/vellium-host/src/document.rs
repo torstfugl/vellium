@@ -8,6 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use url::Url;
 use vellium_assets::Pack;
 use vellium_compositor::Painter;
 use vellium_js::{
@@ -24,7 +25,6 @@ use vellium_types::{
     pack::{MANIFEST_PATH, is_valid_pack_path},
     render::{FrameDemand, ResourceSender},
 };
-use url::Url;
 use winit::window::Theme;
 
 use crate::{HostError, canvas::PendingCanvasRequests, failure, pipeline::DocumentPipeline};
@@ -706,7 +706,8 @@ mod tests {
     }
 
     fn fixture_pack() -> Arc<Pack> {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-js.velpak");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-js.velpak");
         Arc::new(open_pack(&fixture).unwrap())
     }
 

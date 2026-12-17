@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use vellium_types::engine::FaceId;
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
+use vellium_types::engine::FaceId;
 
 use crate::bindings::{array, set, throw, unsigned, utf16, with_bridge};
 

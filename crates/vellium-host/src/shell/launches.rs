@@ -3,11 +3,11 @@
 //! Both recipients see the same order independent of which one is ready first.
 
 use super::activation::{Associations, Launch};
-use vellium_types::native::{Activation, ActivationSource};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
+use vellium_types::native::{Activation, ActivationSource};
 
 const CAPACITY: usize = 256;
 

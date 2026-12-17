@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 
+use style::values::computed::CSSPixelLength;
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Rect,
     fragment::{Edges, PaintValues},
 };
-use style::values::computed::CSSPixelLength;
 
 use crate::{Css, paint};
 

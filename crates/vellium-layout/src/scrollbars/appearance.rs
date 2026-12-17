@@ -1,4 +1,8 @@
 // SPDX-License-Identifier: MIT
+use style::{
+    selector_parser::{PseudoElement as Pseudo, ScrollbarState as State},
+    values::{computed::Color, generics::ui::ScrollbarColor, specified::ui::ScrollbarWidth},
+};
 use vellium_mirror::Document;
 use vellium_style::Cascade;
 use vellium_types::{
@@ -6,10 +10,6 @@ use vellium_types::{
     fragment::{
         BorderSide, FragmentKind, ScrollbarAppearance, ScrollbarPart as Part, ScrollbarPartStyle,
     },
-};
-use style::{
-    selector_parser::{PseudoElement as Pseudo, ScrollbarState as State},
-    values::{computed::Color, generics::ui::ScrollbarColor, specified::ui::ScrollbarWidth},
 };
 
 use super::{Candidate, constrained_size};

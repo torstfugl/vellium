@@ -8,12 +8,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+use serde::Serialize;
 use vellium_paint::CommittedFrame;
 use vellium_types::{
     host::{Input, InputTask, KeyKind, PointerKind},
     render::FrameTick,
 };
-use serde::Serialize;
 
 use crate::{HostError, failure};
 

@@ -4,6 +4,12 @@ use std::{
     sync::{Arc, mpsc},
 };
 
+use style::{
+    font_face::{DescriptorId, Source},
+    properties::ComputedValues,
+    values::computed::font::SingleFontFamily,
+};
+use url::Url;
 use vellium_assets::{Pack, RemoteResources, Resource, Resources};
 use vellium_mirror::Document;
 use vellium_style::Cascade;
@@ -13,12 +19,6 @@ use vellium_types::{
     journal::{FontFaceAction, Record},
     render::FrameDemand,
 };
-use style::{
-    font_face::{DescriptorId, Source},
-    properties::ComputedValues,
-    values::computed::font::SingleFontFamily,
-};
-use url::Url;
 
 type ResultBytes = Option<Arc<[u8]>>;
 type Token = (u32, u64);

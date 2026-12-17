@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-use vellium_native::crash;
 use std::{ffi::CStr, process};
+use vellium_native::crash;
 
 /// Register process-wide V8 CHECK failures during platform initialization.
 pub fn install_fatal_handler() {

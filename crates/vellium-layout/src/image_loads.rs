@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 use std::collections::{BTreeMap, HashMap};
 
+use rayon::prelude::*;
+use url::Url;
 use vellium_assets::{
     DecodedImage, ElementImage, ImageCatalog, Pack, RemoteResources, Resource, Resources,
 };
 use vellium_mirror::Document;
 use vellium_types::{NodeId, engine::ImageEvent, render::FrameDemand};
-use rayon::prelude::*;
-use url::Url;
 
 pub(crate) struct ImageLoads {
     remote: RemoteResources<DecodedImage>,

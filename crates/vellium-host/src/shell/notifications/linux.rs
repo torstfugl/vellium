@@ -4,9 +4,9 @@
 use super::*;
 use futures_util::{FutureExt, StreamExt, future::join_all, stream::Peekable};
 use ordered_stream::{IntoStream, Join, OrderedStreamExt};
-use vellium_types::pack::ICON_PATH;
 use std::{collections::HashMap, io::Cursor, pin::Pin};
 use tokio::time::timeout;
+use vellium_types::pack::ICON_PATH;
 use zbus::{Connection, MatchRule, Message, MessageStream, message::Type, zvariant::Value};
 pub(super) const NAME: &str = "org.freedesktop.Notifications";
 pub(super) const PATH: &str = "/org/freedesktop/Notifications";

@@ -4,11 +4,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
 use vellium_packer::{CompiledDocument, MimeSpec, PackBuilder, compile_html_to_document_bin};
 use vellium_types::pack::{
     DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH, PackTrailer, TRAILER_ALIGN, is_valid_pack_path,
 };
-use serde::Serialize;
 use walkdir::WalkDir;
 
 use crate::error::CliError;

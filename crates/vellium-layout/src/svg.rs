@@ -2,15 +2,15 @@
 
 use std::fmt::Write;
 
+use style::{
+    color::AbsoluteColor,
+    values::computed::{SVGPaint, SVGPaintKind},
+};
 use vellium_mirror::Document;
 use vellium_text::Fonts;
 use vellium_types::{
     NodeId, Rect, Size,
     fragment::{MirrorRead, SvgGeometry},
-};
-use style::{
-    color::AbsoluteColor,
-    values::computed::{SVGPaint, SVGPaintKind},
 };
 
 pub(crate) fn geometry(document: &Document, root: NodeId, size: Size) -> Option<SvgGeometry> {

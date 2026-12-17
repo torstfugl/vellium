@@ -70,12 +70,12 @@ impl Drop for AttachedMenu {
 mod tests {
     use super::*;
     use crate::menu::Activation;
-    use vellium_types::native::{Menu as Model, MenuItem};
     use std::{
         path::Path,
         process::{self, Command},
         time::{Duration, Instant},
     };
+    use vellium_types::native::{Menu as Model, MenuItem};
     use winit::{
         event_loop::EventLoop,
         platform::{pump_events::EventLoopExtPumpEvents, windows::EventLoopBuilderExtWindows},

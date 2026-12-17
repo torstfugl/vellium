@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! AccessKit indices belong to the projected reading order, after aria-owns.
 
-use vellium_types::a11y::accesskit::{Node, NodeId, Role};
 use std::{collections::BTreeMap, ops::Range};
+use vellium_types::a11y::accesskit::{Node, NodeId, Role};
 
 /// A sparse segment tree over column indices. An explicitly positioned cell
 /// can overlap another span. Count covers so expiring one cannot open a hole

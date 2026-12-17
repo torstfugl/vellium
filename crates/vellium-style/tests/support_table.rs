@@ -11,11 +11,11 @@
 
 use std::path::Path;
 
+use serde_json::{Value, json};
 use vellium_style::support::{
     AtRuleSupport, Gap, PropertyKind, PropertySupport, Support, Values, at_rules, properties,
 };
 use vellium_style::{Consumer, support::DROPPED_SELECTORS, support::GAPS};
-use serde_json::{Value, json};
 
 fn consumer(consumer: Consumer) -> &'static str {
     match consumer {

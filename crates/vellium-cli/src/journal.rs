@@ -7,9 +7,9 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
+use serde::Serialize;
 use vellium_journal::{TapError, TapEvent, TapReader, tap_flags};
 use vellium_types::journal::{BATCH_HEADER_SIZE, BatchHeader};
-use serde::Serialize;
 
 use crate::error::CliError;
 

@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
 
+use serde::Serialize;
 use vellium_journal::BatchDecoder;
 use vellium_types::NodeId;
 use vellium_types::journal::{AtomKind, Opcode, Record};
@@ -16,7 +17,6 @@ use vellium_types::pack::{
     QuirksMode, SCRIPT_ENTRY_SIZE, ScriptEntry, ScriptFlags, ScriptKind, decode_utf16_string_table,
     fnv1a_64, is_valid_pack_path, mime_from_id,
 };
-use serde::Serialize;
 
 use crate::error::CliError;
 

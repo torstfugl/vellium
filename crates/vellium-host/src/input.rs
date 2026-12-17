@@ -1022,9 +1022,9 @@ mod tests {
 
     #[test]
     fn native_click_through_the_document_channel_commits_the_js_handler() {
+        use std::sync::mpsc;
         use vellium_js::document::DocumentTask;
         use vellium_paint::Primitive;
-        use std::sync::mpsc;
 
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-js.velpak");
         let pack = Arc::new(crate::document::open_pack(&path).unwrap());

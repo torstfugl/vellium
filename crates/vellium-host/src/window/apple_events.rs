@@ -11,8 +11,8 @@ use objc2_foundation::{
     NSAppleEventDescriptor as Descriptor, NSAppleEventManager, NSNotification,
     NSNotificationCenter, NSObject,
 };
-use vellium_types::native::OpenTarget;
 use std::cell::Cell;
+use vellium_types::native::OpenTarget;
 
 const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
 const CORE: u32 = u32::from_be_bytes(*b"aevt");
