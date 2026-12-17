@@ -61,6 +61,20 @@ export class AppDriver {
     throw new Error("AppDriver.press not implemented");
   }
 
+  /**
+   * Shows IME composition text in place of what was composed before. The
+   * caret goes after `_caret` UTF-16 units. Empty text cancels.
+   * @param {string} _text @param {number} [_caret]
+   */
+  async compose(_text, _caret = _text.length) {
+    throw new Error("AppDriver.compose not implemented");
+  }
+
+  /** Commits IME text, ending the composition if there is one. @param {string} _text */
+  async commit(_text) {
+    throw new Error("AppDriver.commit not implemented");
+  }
+
   /** @param {string} _selector @param {number} [_timeoutMs] */
   async waitForSelector(_selector, _timeoutMs = 10_000) {
     throw new Error("AppDriver.waitForSelector not implemented");

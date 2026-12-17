@@ -585,6 +585,18 @@ export class VelliumDriver extends AppDriver {
     });
   }
 
+  async compose(text, caret = text.length) {
+    // The IME is on once a frame has placed the caret, as it is in a window.
+    await this.waitForIdle(1);
+    const cursor = Buffer.byteLength(text.slice(0, caret));
+    await this.request("input.ime", { kind: "preedit", text, cursor: [cursor, cursor] });
+  }
+
+  async commit(text) {
+    await this.waitForIdle(1);
+    await this.request("input.ime", { kind: "commit", text });
+  }
+
   async waitForSelector(selector, timeoutMs = 10_000) {
     const deadline = Date.now() + timeoutMs;
     while (true) {

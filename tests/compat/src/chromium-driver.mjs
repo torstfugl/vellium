@@ -229,6 +229,19 @@ export class ChromiumDriver extends AppDriver {
     await this._page.keyboard.press(formatKeyChord(key, platformModifiers(modifiers)));
   }
 
+  async compose(text, caret = text.length) {
+    await this._devtools("Input.imeSetComposition", { text, selectionStart: caret, selectionEnd: caret });
+  }
+
+  async commit(text) {
+    await this._devtools("Input.insertText", { text });
+  }
+
+  async _devtools(method, params) {
+    this._session ??= await this._context.newCDPSession(this._page);
+    return this._session.send(method, params);
+  }
+
   async waitForSelector(selector, timeoutMs = 10_000) {
     await this._page.waitForSelector(selector, { timeout: timeoutMs });
   }

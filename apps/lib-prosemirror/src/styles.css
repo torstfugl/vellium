@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: MIT */
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font-family: system-ui, sans-serif;
+}
+
+.shell {
+  padding: 16px;
+}
+
+.title {
+  margin: 0 0 12px;
+  font-size: 20px;
+}
+
+.ProseMirror {
+  min-height: 320px;
+  padding: 12px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-size: 16px;
+  line-height: 24px;
+  outline: none;
+}
+
+.ProseMirror p,
+.ProseMirror h2 {
+  margin: 0 0 8px;
+}
+
+.mention {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: #dbeafe;
+  color: #1d4ed8;
+}
