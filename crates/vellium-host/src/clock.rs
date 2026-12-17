@@ -49,7 +49,7 @@ impl FrameClock {
         }
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", windows, test))]
     pub fn use_nominal_pacing(&mut self) {
         self.nominal_pacing = true;
     }

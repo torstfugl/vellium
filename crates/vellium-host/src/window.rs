@@ -2146,9 +2146,9 @@ fn run_render(
     system: WindowSystem,
 ) -> Result<(), WorkerError> {
     let mut clock = FrameClock::new(system.self_paced);
-    // AppKit redraws arrive after our timer fires. Submission intervals
-    // include that delay and feeding them back into the clock compounds it.
-    #[cfg(target_os = "macos")]
+    // Redraws arrive after our timer fires. Submission intervals include that
+    // delay and feeding them back into the clock compounds it.
+    #[cfg(any(target_os = "macos", windows))]
     clock.use_nominal_pacing();
     let mut timeline = Timeline::new();
     clock.limit_refresh(timeline.cadence_limit()?);
