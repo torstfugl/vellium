@@ -34,6 +34,27 @@ try {
     values.push(pixel(frames[1].ctx));
     return values;
   })()`), [[255, 0, 0, 255], [0, 0, 255, 255], [0, 0, 255, 255]]);
+  // One task that draws a page of text, glyph by glyph, under a clip.
+  const ink = await driver.eval(`(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 900;
+    canvas.height = 1200;
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, 900, 1200);
+    context.fillStyle = "#000000";
+    context.rect(0, 0, 900, 1200);
+    context.clip();
+    context.font = "30px serif";
+    const cells = Array.from({ length: 400 }, (_, i) => [(i % 20) * 45, Math.floor(i / 20) * 60]);
+    for (const [x, y] of cells) context.fillText("A", x + 10, y + 40);
+    return cells.map(([x, y]) => {
+      const { data } = context.getImageData(x, y, 45, 60);
+      return data.filter((value, i) => i % 4 === 0 && value < 128 && data[i + 3] === 255).length;
+    });
+  })()`);
+  assert.ok(ink[0] > 20);
+  assert.deepEqual(ink, ink.map(() => ink[0]));
   const memory = await driver.request("memory.sample");
   assert.ok(memory.gpu.canvasTextureBytes > 0);
   assert.ok(memory.v8.registeredExternalBytes >= memory.gpu.canvasTextureBytes);

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Decode and execute document-thread Canvas 2D commands on the render device.
 
+mod batch;
 mod hairline;
+mod text;
 mod wire;
 
 use std::{
@@ -13,7 +15,7 @@ use std::{
 use skrifa::raw::{FileRef, TableProvider};
 use vellium_types::{DocumentId, NodeId, fragment::Filter, render::FontInstanceId};
 use vello::{
-    Glyph, Scene,
+    Scene,
     kurbo::{Affine, BezPath, Cap, Join, Rect, Shape, Stroke, Vec2},
     peniko::{
         Blob, Brush, Color, Compose, Fill, FontData, ImageAlphaType, ImageBrush, ImageData,
@@ -21,6 +23,7 @@ use vello::{
     },
 };
 
+use batch::{Batch, tiles};
 use wire::{Command, Draw, Run};
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -299,6 +302,7 @@ impl Renderer {
             overrides: Vec::new(),
             images: HashMap::new(),
             pending: false,
+            batch: Batch::default(),
             changed: false,
         };
         for stream in streams {
@@ -443,6 +447,7 @@ struct Playback<'a, I> {
     overrides: Vec<ImageData>,
     images: HashMap<Source, ImageData>,
     pending: bool,
+    batch: Batch,
     changed: bool,
 }
 
@@ -526,7 +531,7 @@ impl<I: Inputs> Playback<'_, I> {
                 }
                 Command::DrawRect(draw, rect) if state.invertible() => {
                     if draw == Draw::Clear {
-                        self.clear(state, rect);
+                        self.clear(state, rect)?;
                     } else if draw == Draw::Stroke && (rect.width() == 0.0 || rect.height() == 0.0)
                     {
                         let mut path = BezPath::new();
@@ -549,7 +554,7 @@ impl<I: Inputs> Playback<'_, I> {
                 Command::Text(stroke, runs) if state.invertible() => {
                     self.text(state, stroke, runs)?
                 }
-                Command::Pixels(origin, size, rgba) => self.put_pixels(origin, size, rgba),
+                Command::Pixels(origin, size, rgba) => self.put_pixels(origin, size, rgba)?,
                 Command::Filters(filters) => state.filters = filters.into(),
                 Command::DrawRect(..)
                 | Command::Image(..)
@@ -570,6 +575,7 @@ impl<I: Inputs> Playback<'_, I> {
     }
 
     fn register_bitmap(&mut self, texture: wgpu::Texture) -> ImageData {
+        self.batch.add_image(texture.width(), texture.height());
         let image = self.renderer.register(&Image {
             size: [texture.width(), texture.height()],
             texture,
@@ -604,15 +610,45 @@ impl<I: Inputs> Playback<'_, I> {
         if self.pending {
             self.bitmap = Bitmap::Resident(self.renderer.render(&self.scene, self.size())?);
             self.scene.reset();
+            self.batch = Batch::default();
             self.pending = false;
             self.changed = true;
         }
         Ok(())
     }
 
-    fn draw(&mut self, state: &State, operation: impl FnOnce(&mut Scene)) -> Result<(), Error> {
+    /// Start or continue a batch that has room for a draw within `area`, its
+    /// clips and, for other than source-over, its layer.
+    fn reserve(&mut self, state: &State, area: Rect, layer: bool) -> Result<(), Error> {
+        let mut visible = self.bounds();
+        let mut cost = if layer { tiles(visible) } else { 0.0 };
+        for (path, _) in &state.clips {
+            visible = visible.intersect(path.control_box());
+            cost += tiles(visible);
+        }
+        cost += tiles(area.intersect(visible));
+        if self.batch.is_full(cost) {
+            self.finish_batch()?;
+        }
         self.begin_batch();
+        self.batch.add_tiles(cost);
+        Ok(())
+    }
+
+    /// Draw an operation that touches only `area` of the bitmap.
+    fn draw(
+        &mut self,
+        state: &State,
+        area: Rect,
+        operation: impl FnOnce(&mut Scene),
+    ) -> Result<(), Error> {
         let bounds = self.bounds();
+        let area = if state.filters.is_empty() {
+            area
+        } else {
+            bounds
+        };
+        self.reserve(state, area, state.compose != Compose::SrcOver)?;
         let scene = &mut self.scene;
         push_clips(scene, state);
         if state.compose != Compose::SrcOver {
@@ -657,11 +693,18 @@ impl<I: Inputs> Playback<'_, I> {
                 self.size(),
             )
         {
-            return self.draw(state, |scene| {
+            let size = Rect::new(0.0, 0.0, image.width.into(), image.height.into());
+            self.batch.add_image(image.width, image.height);
+            return self.draw(state, transform.transform_rect_bbox(size), |scene| {
                 scene.draw_image(image_brush(&image, ImageQuality::Low, 1.0), transform);
             });
         }
-        self.draw(state, |scene| {
+        let mut area = shape.bounding_box();
+        if draw == Draw::Stroke {
+            area = area.inflate(state.outline.width, state.outline.width);
+        }
+        let area = state.matrix.transform_rect_bbox(area);
+        self.draw(state, area, |scene| {
             if draw == Draw::Stroke {
                 scene.stroke(
                     &state.outline,
@@ -682,17 +725,18 @@ impl<I: Inputs> Playback<'_, I> {
         })
     }
 
-    fn clear(&mut self, state: &State, rect: Rect) {
+    fn clear(&mut self, state: &State, rect: Rect) -> Result<(), Error> {
         if rect.width() == 0.0 || rect.height() == 0.0 {
-            return;
+            return Ok(());
         }
         let bounds = self.bounds();
         if state.clears_bitmap(rect, bounds) {
             self.scene.reset();
+            self.batch = Batch::default();
             self.pending = true;
-            return;
+            return Ok(());
         }
-        self.begin_batch();
+        self.reserve(state, state.matrix.transform_rect_bbox(rect.abs()), true)?;
         // Erase using the rasterized rectangle's alpha, including antialiasing
         // and the current clip. Vello's Clear operator covers its whole layer.
         push_composite(&mut self.scene, Compose::DestOut, Affine::IDENTITY, &bounds);
@@ -701,6 +745,7 @@ impl<I: Inputs> Playback<'_, I> {
             .fill(Fill::NonZero, state.matrix, Color::WHITE, None, &rect);
         pop_clips(&mut self.scene, state);
         self.scene.pop_layer();
+        Ok(())
     }
 
     fn draw_image(
@@ -732,7 +777,7 @@ impl<I: Inputs> Playback<'_, I> {
                 if state.compose != Compose::SrcOver
                     && !src.intersect(Rect::new(0., 0., w, h)).is_zero_area()
                 {
-                    self.draw(state, |_| {})?;
+                    self.draw(state, Rect::ZERO, |_| {})?;
                 }
                 return Ok(());
             };
@@ -758,7 +803,8 @@ impl<I: Inputs> Playback<'_, I> {
         if !viable.is_zero_area() {
             let geometry = map.transform_rect_bbox(viable);
             let brush = image_brush(&image, state.quality, state.alpha);
-            self.draw(state, |scene| {
+            let area = state.matrix.transform_rect_bbox(geometry);
+            self.draw(state, area, |scene| {
                 scene.fill(Fill::NonZero, state.matrix, brush, Some(map), &geometry)
             })?;
         }
@@ -793,41 +839,59 @@ impl<I: Inputs> Playback<'_, I> {
             return Ok(());
         }
         let brush = if stroke { &state.stroke } else { &state.fill };
-        let mut text = Scene::new();
+        let outline = stroke.then_some(&state.outline);
+        let bounds = self.bounds();
+        let Some(area) = text::bounds(&runs, state.matrix, outline, bounds) else {
+            // Other compositing operations clear the destination all the same.
+            if state.compose != Compose::SrcOver {
+                self.draw(state, Rect::ZERO, |_| {})?;
+            }
+            return Ok(());
+        };
+        // Each mask covers only its glyphs, so that a page of many short runs
+        // fits in memory and in Vello's image atlas.
+        let size = [area.width() as u32, area.height() as u32];
+        let matrix = Affine::translate(-area.origin().to_vec2()) * state.matrix;
+        let mut scene = Scene::new();
         for group in runs.chunk_by(|a, b| a.0.color == b.0.color) {
             if group[0].0.color {
-                draw_glyphs(&mut text, state, stroke, brush, state.alpha, group);
+                text::draw(&mut scene, group, state.matrix, outline, brush, state.alpha);
                 continue;
             }
             let mut coverage = Scene::new();
             let white = Brush::Solid(Color::WHITE);
-            draw_glyphs(&mut coverage, state, stroke, &white, 1.0, group);
-            let mask = self.renderer.render(&coverage, self.size())?;
+            text::draw(&mut coverage, group, matrix, outline, &white, 1.0);
+            let mask = self.renderer.render(&coverage, size)?;
             let paint = match brush {
                 Brush::Solid(color) => {
                     TextPaint::Solid(color.multiply_alpha(state.alpha).components)
                 }
                 _ => {
                     let mut layer = Scene::new();
-                    let bounds = state.matrix.inverse().transform_rect_bbox(self.bounds());
+                    let bounds = state.matrix.inverse().transform_rect_bbox(area);
                     let brush = brush.clone().multiply_alpha(state.alpha);
-                    layer.fill(Fill::NonZero, state.matrix, &brush, None, &bounds);
-                    TextPaint::Texture(self.renderer.render(&layer, self.size())?)
+                    layer.fill(Fill::NonZero, matrix, &brush, None, &bounds);
+                    TextPaint::Texture(self.renderer.render(&layer, size)?)
                 }
             };
             let texture = self.inputs.colorize_text(mask, paint);
             let image = self.register_bitmap(texture);
-            text.draw_image(
+            scene.draw_image(
                 image_brush(&image, ImageQuality::Low, 1.0),
-                Affine::IDENTITY,
+                Affine::translate(area.origin().to_vec2()),
             );
         }
-        self.draw(state, |scene| scene.append(&text, None))
+        self.draw(state, area, |target| target.append(&scene, None))
     }
 
-    fn put_pixels(&mut self, [x, y]: [i32; 2], [width, height]: [u32; 2], rgba: &[u8]) {
+    fn put_pixels(
+        &mut self,
+        [x, y]: [i32; 2],
+        [width, height]: [u32; 2],
+        rgba: &[u8],
+    ) -> Result<(), Error> {
         if width == 0 || height == 0 {
-            return;
+            return Ok(());
         }
         let offset = Vec2::new(f64::from(x), f64::from(y));
         let rect = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
@@ -839,9 +903,13 @@ impl<I: Inputs> Playback<'_, I> {
             width,
             height,
         };
-        self.clear(&State::default(), rect + offset);
+        let state = State::default();
+        self.clear(&state, rect + offset)?;
+        self.reserve(&state, rect + offset, false)?;
+        self.batch.add_image(width, height);
         self.scene
             .draw_image(image_brush(&pixels, ImageQuality::Low, 1.0), translation);
+        Ok(())
     }
 }
 
@@ -874,31 +942,6 @@ impl State {
 
     fn invertible(&self) -> bool {
         self.matrix.determinant() != 0.0
-    }
-}
-
-fn draw_glyphs(
-    scene: &mut Scene,
-    state: &State,
-    stroke: bool,
-    brush: &Brush,
-    alpha: f32,
-    runs: &[(Font, Vec<Glyph>)],
-) {
-    for (font, glyphs) in runs {
-        let glyphs_builder = scene
-            .draw_glyphs(&font.data)
-            .font_size(font.size)
-            .transform(state.matrix)
-            .normalized_coords(&font.coords)
-            .hint(true)
-            .brush(brush)
-            .brush_alpha(alpha);
-        if stroke {
-            glyphs_builder.draw(&state.outline, glyphs.iter().copied());
-        } else {
-            glyphs_builder.draw(Fill::NonZero, glyphs.iter().copied());
-        }
     }
 }
 
