@@ -27,6 +27,8 @@ type State = {
   navigation: Navigation;
   structureChanged: boolean;
   published: DocumentSelection | null;
+  /** The text an IME is composing in an editing host. */
+  composition: Range | null;
   /** Focus is moving for a pointer selection that goes on from this one. */
   extending: boolean;
 };
@@ -41,7 +43,7 @@ function stateOf(document: Document): State {
   let state = states.get(document);
   if (state === undefined) {
     state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false,
-      navigation: initialNavigation, structureChanged: false, published: null, extending: false };
+      navigation: initialNavigation, structureChanged: false, published: null, composition: null, extending: false };
     states.set(document, state);
   }
   return state;
@@ -90,15 +92,28 @@ export function publishSelection(document: Document): void {
     const focus = state.backward ? range.startContainer : range.endContainer;
     const active = focusedElement(document, false);
     const host = active && editingHostFor(focus) === active ? nodeId(active) : 0;
+    const composed = state.composition;
+    // An edit moves the selection's range and this one in turn, so this one can still be too long.
+    const composition = composed !== null && !composed.collapsed && composed.startContainer === focus && composed.endContainer === focus &&
+      composed.endOffset <= nodeLength(focus) ? [composed.startOffset, composed.endOffset] as const : null;
     next = { anchor: nodeId(anchor), anchorOffset: state.backward ? range.endOffset : range.startOffset,
       focus: nodeId(focus), focusOffset: state.backward ? range.startOffset : range.endOffset,
-      host, caret: host !== 0 && range.collapsed, upstream: state.navigation.upstream };
+      host, caret: host !== 0 && range.collapsed, upstream: state.navigation.upstream, ...composition && { composition } };
     if (previous && previous.anchor === next.anchor && previous.anchorOffset === next.anchorOffset &&
         previous.focus === next.focus && previous.focusOffset === next.focusOffset && previous.host === host &&
-        previous.caret === next.caret && previous.upstream === next.upstream) return;
+        previous.caret === next.caret && previous.upstream === next.upstream &&
+        previous.composition?.[0] === composition?.[0] && previous.composition?.[1] === composition?.[1]) return;
   } else if (previous === null) return;
   journal.documentSelection(next);
   state.published = next;
+}
+
+/** Underline a range as IME text, or nothing. */
+export function publishComposition(document: Document, range: Range | null): void {
+  const state = stateOf(document);
+  if (state.composition === range) return;
+  state.composition = range;
+  publishSelection(document);
 }
 
 /** Structural range fixups precede the Insert/Remove record that makes their new offset valid. */

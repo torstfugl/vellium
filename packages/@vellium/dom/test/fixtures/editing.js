@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // An editing host in a document without layout, and the host input that edits it.
 
-import { installDOM } from "@vellium/dom";
+import { createDocument, installDOM } from "@vellium/dom";
+import { Journal, RECORD_BYTES } from "@vellium/dom/journal";
 import { installInput } from "../../dist/input.js";
 
 const VOID = new Set(["br", "img", "hr"]);
@@ -21,9 +22,14 @@ function parseInto(document, parent, markup) {
   }
 }
 
-/** `markup` marks the caret with |, or the selection with [ and ]. */
-export function editor(markup, { state = "true", os = "windows" } = {}) {
-  const document = installDOM({}, undefined, { url: "https://app.test/" });
+/** `markup` marks the caret with |, or the selection with [ and ]. With `journal` the document has one. */
+export function editor(markup, { state = "true", os = "windows", journal = false } = {}) {
+  let document;
+  if (journal) {
+    document = createDocument(new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES));
+    document.appendChild(document.createElement("html")).append(document.createElement("head"), document.createElement("body"));
+  }
+  document = installDOM({}, document, { url: "https://app.test/" });
   const host = document.body.appendChild(document.createElement("div"));
   host.contentEditable = state;
   // The engine's own style sheet, which is not here, says this.

@@ -96,6 +96,8 @@ type Flush = (buffer: ArrayBuffer, length: number) => number;
 export type DocumentSelection = {
   anchor: number; anchorOffset: number; focus: number; focusOffset: number;
   host: number; caret: boolean; upstream: boolean;
+  /** The text an IME is composing, as offsets in the focus node. */
+  composition?: readonly [number, number];
 };
 export type JournalAtom = { kind: AtomKind; text: string };
 
@@ -172,9 +174,9 @@ export class Journal {
       this.record(Opcode.DocumentSelection, 0, 0, NO_STRING);
       return;
     }
-    const { anchor, anchorOffset, focus, focusOffset, host, caret, upstream } = value;
-    const payload = String.fromCharCode(anchorOffset & 0xffff, anchorOffset >>> 16,
-      focusOffset & 0xffff, focusOffset >>> 16, host & 0xffff, host >>> 16);
+    const { anchor, anchorOffset, focus, focusOffset, host, caret, upstream, composition } = value;
+    const payload = String.fromCharCode(...[anchorOffset, focusOffset, host, ...composition ?? []]
+      .flatMap(word => [word & 0xffff, word >>> 16]));
     this.record(Opcode.DocumentSelection, anchor, focus, payload, Number(caret) | (Number(upstream) << 1));
   }
 

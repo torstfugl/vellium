@@ -18,8 +18,9 @@ import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
 import { backspaceStart, clusterEnd, clusterStart } from "./editing/characters.js";
 import { runTextCommand, textCommand } from "./editing/commands.js";
+import { composeInHost, finishHostComposition, hostComposing } from "./editing/composition.js";
 import { documentClip } from "./editing/copy.js";
-import { editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
+import { editingHostFor, editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
 import { selectAllContents, selectAllRange } from "./editing/select-all.js";
 import { selectedRange } from "./editing/typing.js";
 import { renderedInnerText } from "./inner-text.js";
@@ -2947,6 +2948,7 @@ function fireComposition(control: TextControl, type: string, data: string, time?
 }
 
 function finishComposition(document: Document, time?: number): void {
+  finishHostComposition(document, time);
   const current = compositions.get(document);
   if (current === undefined) return;
   compositions.delete(document);
@@ -2960,7 +2962,7 @@ function finishComposition(document: Document, time?: number): void {
 }
 
 export function isComposing(document: Document): boolean {
-  return compositions.has(document);
+  return compositions.has(document) || hostComposing(document);
 }
 
 function editable(control: TextControl): boolean {
@@ -3033,6 +3035,7 @@ export function inputComposition(document: Document, target: number, kind: ImeKi
   text: string, selection: readonly [number, number] | null, time: number): boolean {
   const control = focusedElement(document);
   if (target !== 0 && (control === null || nodeId(control) !== target)) return false;
+  if (control !== null && editingHostFor(control) === control && !textControl(control)) return composeInHost(control, kind, text, selection, time);
   let session = compositions.get(document);
   if (session !== undefined && session.control !== control) return false;
   if (!textControl(control) || !editable(control)) {
@@ -3408,8 +3411,7 @@ export function menuEdit(document: Document, command: string, time: number, targ
 export function keyboardDefault(document: Document, target: Element, key: KeyboardEvent, time: number, text: string | null): boolean {
   if (key.type === "keydown" && key.key === "Escape" && !key.ctrlKey && !key.altKey && !key.metaKey) {
     if (!key.isComposing) popoverHooks.closeRequest(document);
-    const session = compositions.get(document);
-    if (session !== undefined) inputComposition(document, nodeId(session.control), "end", "", null, time);
+    if (isComposing(document)) inputComposition(document, 0, "end", "", null, time);
     else if (!key.isComposing && implementsNode(target, HTMLInputElement) && target.type === "search" && editable(target) &&
         target.value !== "" && target[userValue]("")) {
       dispatchTrustedEvent(target, new Event("input", { bubbles: true, composed: true }), time);
