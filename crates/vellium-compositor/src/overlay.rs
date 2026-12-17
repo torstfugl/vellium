@@ -67,7 +67,7 @@ impl DragOverlaySlot {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::sync::Arc;
 
     use vellium_paint::{DragOverlay, build_drag_image};
     use vellium_types::{
