@@ -1,0 +1,9 @@
+{
+  "name": "vellium",
+  "exe": "path/to/mnemo/launcher.exe",
+  "args": [],
+  "env": { "MNEMO_DATA_DIR": "${DATA_DIR}" },
+  "windowMatch": "Mnemo",
+  "webview2": false,
+  "installDir": "path/to/mnemo"
+}

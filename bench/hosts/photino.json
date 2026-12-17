@@ -1,0 +1,8 @@
+{
+  "name": "photino",
+  "exe": "../../../publish-photino/Mnemo.Host.exe",
+  "args": [],
+  "env": {},
+  "windowMatch": "Mnemo",
+  "webview2": true
+}

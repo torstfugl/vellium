@@ -1,0 +1,4 @@
+.build/
+native/bin/
+native/obj/
+results/
