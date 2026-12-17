@@ -290,6 +290,9 @@ pub struct ScrollFrame {
     /// (see `crate::scroll`).
     pub offset: crate::Point,
     pub generation: u64,
+    /// The sum of the document's own scrolls of this owner. The compositor adds
+    /// what is new in it to an offset the document hasn't seen yet.
+    pub moved: crate::Point,
     pub scrollport: Rect,
     pub content: Rect,
     pub gutter: Edges<f32>,

@@ -300,6 +300,8 @@ pub enum Input {
         css: Point,
         delta: [f64; 3],
         mode: DeltaMode,
+        /// The delta is whole mouse wheel notches, not a touchpad's or a finer wheel's.
+        notch: bool,
     },
     Key {
         kind: KeyKind,

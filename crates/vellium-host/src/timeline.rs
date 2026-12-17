@@ -322,6 +322,7 @@ mod tests {
             css: Point { x: 1.0, y: 2.0 },
             delta: [0.0, 10.0, 0.0],
             mode: DeltaMode::Pixel,
+            notch: false,
         };
         timeline.input(&task(9, received, wheel), 4);
         let mut sample = timeline.latch(tick(4, received));

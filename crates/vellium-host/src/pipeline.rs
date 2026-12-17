@@ -323,6 +323,9 @@ impl RenderPipeline {
             renderer.apply_resources(batch)
         }
         .map_err(|error| failure("GpuError", error))?;
+        let gliding = self
+            .compositor
+            .advance_scroll(tick.vsync, viewport.scale as f32);
         let mut repaints = None;
         if let Some(adoption) = self.compositor.adopt_before(viewport, applied, deadline) {
             renderer
@@ -350,7 +353,7 @@ impl RenderPipeline {
         Ok(self.current().map(|frame| LatchedFrame {
             frame,
             changed: scrolled || animation.changed || overlay_changed,
-            animating: animation.running || repeat,
+            animating: animation.running || repeat || gliding,
             repaints,
         }))
     }

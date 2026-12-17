@@ -48,6 +48,7 @@ pub struct ScrollFrame {
     pub content: Rect,
     pub offset: Point,
     pub generation: u64,
+    pub moved: Point,
     pub scroll_x: bool,
     pub scroll_y: bool,
     pub clip_x: bool,

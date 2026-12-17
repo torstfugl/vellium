@@ -152,6 +152,8 @@ pub struct ScrollNode {
     pub overflow: Rect,
     pub initial_offset: Point,
     pub generation: u64,
+    /// See `vellium_types::fragment::ScrollFrame::moved`.
+    pub moved: Point,
     pub axes: [bool; 2],
     pub wheel_axes: [bool; 2],
     pub overlay_scrollbars: bool,
@@ -242,6 +244,7 @@ impl PropertyBuilder {
                 overflow: Rect::default(),
                 initial_offset: Point::default(),
                 generation: 0,
+                moved: Point::default(),
                 axes: [false; 2],
                 wheel_axes: [false; 2],
                 overlay_scrollbars: false,
@@ -528,6 +531,7 @@ impl PropertyBuilder {
                 overflow: scroll.content,
                 initial_offset: scroll.offset,
                 generation: scroll.generation,
+                moved: scroll.moved,
                 axes,
                 wheel_axes: scroll.wheel_axes,
                 overlay_scrollbars: fragment

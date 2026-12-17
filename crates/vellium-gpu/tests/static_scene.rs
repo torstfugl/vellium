@@ -1293,6 +1293,7 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
         owner: scroll_owner,
         offset: Point::default(),
         generation: 0,
+        moved: Default::default(),
         scrollport,
         content: Rect::new(5.0, 5.0, 40.0, 520.0),
         gutter: Edges {
@@ -2120,6 +2121,7 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
         owner: root.owner,
         offset: Point::default(),
         generation: 0,
+        moved: Default::default(),
         scrollport: root.border_box,
         content: Rect::new(0.0, 0.0, 1100.0, 800.0),
         gutter: Default::default(),
@@ -2139,6 +2141,7 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
     gpu.render_cached(&frame).unwrap();
     frame.frame.property_trees.scrolls[1].initial_offset.y = 40.0;
     frame.frame.property_trees.scrolls[1].generation = 1;
+    frame.frame.property_trees.scrolls[1].moved.y = 40.0;
     assert_tiles_equal(&mut gpu, &frame);
     assert_eq!(
         gpu.tile_stats(),
@@ -2184,6 +2187,41 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
             reused: 0
         }
     );
+}
+
+#[test]
+fn a_long_page_scrolled_by_device_pixels_shifts_its_tiles_at_a_fractional_scale() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([1100, 650], 1.25, solid(color(0.9, 0.9, 0.9)));
+    let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+    let port = root.border_box;
+    root.scroll = Some(Box::new(ScrollFrame {
+        owner: root.owner,
+        offset: Point::default(),
+        generation: 0,
+        moved: Default::default(),
+        scrollport: port,
+        content: Rect::new(0.0, 0.0, port.size.width, 60000.0),
+        gutter: Default::default(),
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    }));
+    scene.add(
+        ROOT,
+        Rect::new(40.0, 50100.0, 600.0, 20.0),
+        solid(color(0.8, 0.1, 0.3)),
+    );
+    let mut frame = scene.commit(ResourceSeq(0));
+    for step in 0..4 {
+        let scroll = &mut frame.frame.property_trees.scrolls[1];
+        scroll.initial_offset.y = (62500.0 + 7.0 * step as f32) / 1.25;
+        scroll.generation = step;
+        gpu.render_cached(&frame).unwrap();
+        assert!(step == 0 || gpu.tile_stats().shifted > 0, "step {step}");
+        assert_tiles_equal(&mut gpu, &frame);
+    }
 }
 
 #[test]
@@ -2546,6 +2584,7 @@ fn clip_box(scene: &mut Scene, parent: FragmentId, rect: Rect, style: PaintValue
         owner: clipper.owner,
         offset: Point::default(),
         generation: 0,
+        moved: Default::default(),
         scrollport: rect,
         content: rect,
         gutter: Edges::default(),
@@ -2648,6 +2687,7 @@ fn custom_scrollbar_thumb_paints_the_chromium_interaction_colors() {
         owner: root.owner,
         offset: Point::default(),
         generation: 0,
+        moved: Default::default(),
         scrollport: Rect::new(0., 0., 97., 120.),
         content: Rect::new(0., 0., 97., 520.),
         gutter: Edges {
@@ -2708,6 +2748,7 @@ fn mac_legacy_scrollbars_inset_the_knob_and_respect_authored_track_colors() {
             owner: root.owner,
             offset: Point::default(),
             generation: 0,
+            moved: Default::default(),
             scrollport: Rect::new(0., 0., 105., 105.),
             content: Rect::new(0., 0., 105., 520.),
             gutter: Edges {
@@ -3009,6 +3050,7 @@ fn mac_overlay_knob_contrasts_with_its_owner_and_expands_over_content() {
             owner: root.owner,
             offset: Point { x: 0., y: 30. },
             generation: 1,
+            moved: Default::default(),
             scrollport: Rect::new(0., 0., 120., 120.),
             content: Rect::new(0., 0., 250., 520.),
             gutter: Default::default(),
@@ -3074,6 +3116,7 @@ fn fluent_scrollbars_match_windows_chromium() {
                 owner,
                 offset: Point::default(),
                 generation: 0,
+                moved: Default::default(),
                 scrollport: port,
                 content,
                 gutter,

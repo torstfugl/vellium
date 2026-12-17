@@ -332,6 +332,7 @@ fn property_trees_preserve_ancestor_clips_and_transform_spaces() {
         wheel_axes: [true; 2],
         offset: point(2.0, 3.0),
         generation: 7,
+        moved: Default::default(),
     }));
     let tree = tree([
         fragment(1, None, &[2], PaintValues::default()),
@@ -412,6 +413,7 @@ fn path_clips_respect_even_odd_and_absolute_children_can_escape_overflow() {
         wheel_axes: [true; 2],
         offset: Point::default(),
         generation: 0,
+        moved: Default::default(),
     }));
     let mut abs = fragment(
         3,
@@ -746,6 +748,7 @@ fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
         content: Rect::new(0., 0., 100., 400.),
         offset: Point::default(),
         generation: 0,
+        moved: Default::default(),
         scroll_x: false,
         scroll_y: true,
         clip_x: true,
@@ -934,6 +937,7 @@ fn a_fixed_box_stays_in_the_document_viewport_while_an_absolute_sibling_scrolls(
         content: Rect::new(0., 0., 100., 400.),
         offset: point(0., 200.),
         generation: 1,
+        moved: Default::default(),
         scroll_x: false,
         scroll_y: true,
         clip_x: true,

@@ -12,6 +12,7 @@ use vellium_types::{
 struct Position {
     offset: Point,
     generation: u64,
+    moved: Point,
 }
 
 #[derive(Debug, Default)]
@@ -65,8 +66,9 @@ impl ScrollState {
                         .map(|position| position.generation),
                 )
             {
-                self.positions
-                    .insert(owner, Position { offset, generation });
+                let position = self.positions.entry(owner).or_default();
+                position.offset = offset;
+                position.generation = generation;
                 self.publish(tree, owner);
                 applied = true;
             }
@@ -89,11 +91,14 @@ impl ScrollState {
         let offset = clamp(frame, request);
         let position = self.positions.entry(owner).or_default();
         if position.offset != offset {
+            position.moved.x += offset.x - position.offset.x;
+            position.moved.y += offset.y - position.offset.y;
             position.offset = offset;
             position.generation = position.generation.saturating_add(1);
         }
         frame.offset = position.offset;
         frame.generation = position.generation;
+        frame.moved = position.moved;
     }
 
     pub(crate) fn publish(&mut self, tree: &mut FragmentTree, owner: NodeId) {
@@ -118,6 +123,7 @@ fn publish(
         }
         frame.offset = offset;
         frame.generation = position.generation;
+        frame.moved = position.moved;
     }
 }
 

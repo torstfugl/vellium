@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 
-use vellium_paint::{HitSnapshot, PropertyTrees, ScrollNode};
+use vellium_paint::{PropertyTrees, ScrollNode};
 use vellium_types::{
     DocumentNode, Point, ScrollOffset, fragment::OverscrollBehavior, host::DeltaMode,
 };
+
+use crate::glide::Glide;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Offset {
@@ -27,6 +29,54 @@ struct State {
     current: BTreeMap<DocumentNode, Offset>,
     presented: BTreeMap<DocumentNode, Offset>,
     echo: Vec<ScrollOffset>,
+    glides: BTreeMap<DocumentNode, Glide>,
+    /// The frame time the running glides were last moved to.
+    advanced: Option<Instant>,
+    /// The document's own scrolling already applied, see `ScrollFrame::moved`.
+    moved: BTreeMap<DocumentNode, Point>,
+}
+
+impl State {
+    fn offset(&self, node: &ScrollNode) -> Offset {
+        self.current
+            .get(&node.owner)
+            .copied()
+            .filter(|offset| offset.generation >= node.generation)
+            .unwrap_or_else(|| Offset::from(node))
+    }
+
+    /// The document scrolls from the last offset it was sent, which is older
+    /// than what is on screen while the user scrolls. Its scrolls therefore
+    /// apply as distances, so a page that corrects its position after a change
+    /// of height doesn't undo the user's scroll or lose its correction. A
+    /// running glide still goes the rest of its way, as in Chromium.
+    fn follow_document(&mut self, node: &ScrollNode) {
+        let moved = node.moved;
+        let Some(seen) = self.moved.insert(node.owner, moved) else {
+            return;
+        };
+        let by = Point {
+            x: moved.x - seen.x,
+            y: moved.y - seen.y,
+        };
+        if by == Point::default() {
+            return;
+        }
+        let glide = self.glides.get_mut(&node.owner);
+        let gliding = glide.is_some();
+        if let Some(glide) = glide {
+            glide.shift(by);
+        }
+        // Several scrolls in one commit can take the document's generation past
+        // that of a glide it hasn't seen.
+        if let Some(offset) = self.current.get_mut(&node.owner)
+            && (gliding || offset.generation >= node.generation)
+        {
+            offset.point.x += by.x;
+            offset.point.y += by.y;
+            offset.generation = offset.generation.max(node.generation).saturating_add(1);
+        }
+    }
 }
 
 /// Wheel updates are staged until the render latch. Only presented offsets are
@@ -35,31 +85,80 @@ struct State {
 pub struct ScrollOffsets(Mutex<State>);
 
 impl ScrollOffsets {
+    /// `glide` is the time of a mouse wheel notch, which moves over several
+    /// frames. Other deltas already arrive once per frame and apply at once.
     pub fn wheel(
         &self,
-        snapshot: &HitSnapshot,
+        scrolls: &[ScrollNode],
         chain: &[DocumentNode],
         delta: [f64; 2],
         mode: DeltaMode,
+        glide: Option<Instant>,
     ) -> bool {
         let mut state = self.0.lock().unwrap();
         let mut changed = false;
         let mut remainder = delta;
         for &owner in chain {
-            let Some(node) = snapshot
-                .scrolls
-                .iter()
-                .skip(1)
-                .find(|node| node.owner == owner)
-            else {
+            let Some(node) = scrolls.iter().skip(1).find(|node| node.owner == owner) else {
                 continue;
             };
-            changed |= wheel_node(node, &mut state.current, &mut remainder, mode);
+            let saved = state.offset(node);
+            let here = clamped(node, saved.point);
+            let running = state.glides.get(&owner).copied();
+            let before = match running {
+                Some(running) if glide.is_some() => clamped(node, running.to),
+                _ => here,
+            };
+            let after = wheel_node(node, before, &mut remainder, mode);
+            if before != after && saved.generation != u64::MAX {
+                changed = true;
+                if let Some(now) = glide {
+                    // A running glide stands where the last frame left it. Starting
+                    // later would lose the time in between.
+                    let start = running.and(state.advanced).unwrap_or(now);
+                    let next = Glide::new(here, after, running.as_ref(), start);
+                    state.glides.insert(owner, next);
+                } else {
+                    state.glides.remove(&owner);
+                    state.current.insert(
+                        owner,
+                        Offset {
+                            point: after,
+                            generation: saved.generation + 1,
+                        },
+                    );
+                }
+            }
             if remainder == [0.0; 2] {
                 break;
             }
         }
         changed
+    }
+
+    /// Moves the running glides to where they are at `now`, in steps of whole
+    /// pixels at `scale`. Returns whether any needs another frame.
+    pub(crate) fn advance(&self, now: Instant, scale: f32) -> bool {
+        let mut state = self.0.lock().unwrap();
+        let State {
+            current,
+            glides,
+            advanced,
+            ..
+        } = &mut *state;
+        glides.retain(|owner, glide| {
+            let offset = current.entry(*owner).or_default();
+            let point = glide.at(now, scale);
+            if point != offset.point {
+                *offset = Offset {
+                    point,
+                    generation: offset.generation.saturating_add(1),
+                };
+            }
+            !glide.finished(now)
+        });
+        *advanced = (!glides.is_empty()).then_some(now);
+        advanced.is_some()
     }
 
     /// Stage an absolute drag or relative step against the newest generation.
@@ -72,12 +171,7 @@ impl ScrollOffsets {
         relative: bool,
     ) -> bool {
         let mut state = self.0.lock().unwrap();
-        let saved = state
-            .current
-            .get(&node.owner)
-            .copied()
-            .filter(|o| o.generation >= node.generation)
-            .unwrap_or_else(|| Offset::from(node));
+        let saved = state.offset(node);
         let mut point = clamped(node, saved.point);
         let position = match axis {
             vellium_paint::ScrollAxis::Horizontal => &mut point.x,
@@ -93,6 +187,7 @@ impl ScrollOffsets {
             return false;
         }
         *position = next;
+        state.glides.remove(&node.owner);
         state.current.insert(
             node.owner,
             Offset {
@@ -108,6 +203,7 @@ impl ScrollOffsets {
         let mut changed = false;
         for scroll in scrolls.iter_mut().skip(1) {
             let document = Offset::from(&*scroll);
+            state.follow_document(scroll);
             if let Some(&offset) = state.current.get(&scroll.owner)
                 && offset.generation >= document.generation
             {
@@ -195,18 +291,14 @@ fn clamped(node: &ScrollNode, offset: Point) -> Point {
     }
 }
 
+/// Where `remaining` takes the node from `before`. The part it cannot use stays
+/// in `remaining` for the next container in the chain.
 fn wheel_node(
     node: &ScrollNode,
-    offsets: &mut BTreeMap<DocumentNode, Offset>,
+    before: Point,
     remaining: &mut [f64; 2],
     mode: DeltaMode,
-) -> bool {
-    let saved = offsets
-        .get(&node.owner)
-        .copied()
-        .filter(|offset| offset.generation >= node.generation)
-        .unwrap_or_else(|| Offset::from(node));
-    let before = clamped(node, saved.point);
+) -> Point {
     let mut after = [before.x, before.y];
     let limit = node.offset_limits();
     let units = match mode {
@@ -237,25 +329,16 @@ fn wheel_node(
             0.0
         };
     }
-    let after = Point {
+    Point {
         x: after[0],
         y: after[1],
-    };
-    if before == after || saved.generation == u64::MAX {
-        return false;
     }
-    offsets.insert(
-        node.owner,
-        Offset {
-            point: after,
-            generation: saved.generation + 1,
-        },
-    );
-    true
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use vellium_paint::{ScrollId, TransformId};
     use vellium_types::Rect;
 
@@ -270,6 +353,7 @@ mod tests {
             overflow: Rect::new(0.0, 0.0, 40.0, extent),
             initial_offset: Point::default(),
             generation: 0,
+            moved: Point::default(),
             axes: [false, true],
             overlay_scrollbars: false,
             scrollbar_interaction: Default::default(),
@@ -278,26 +362,34 @@ mod tests {
         }
     }
 
+    /// Applies a wheel delta to one node and tells whether it moved.
+    fn turn(
+        node: &ScrollNode,
+        offsets: &mut BTreeMap<DocumentNode, Offset>,
+        remaining: &mut [f64; 2],
+    ) -> bool {
+        let saved = offsets
+            .get(&node.owner)
+            .copied()
+            .unwrap_or_else(|| Offset::from(node));
+        let point = wheel_node(node, saved.point, remaining, DeltaMode::Pixel);
+        let generation = saved.generation + u64::from(point != saved.point);
+        if point != saved.point {
+            offsets.insert(node.owner, Offset { point, generation });
+        }
+        point != saved.point
+    }
+
     #[test]
     fn wheel_clamps_and_chains_the_unused_delta() {
         let inner = scroll_node_for_test(2, 25.0);
         let outer = scroll_node_for_test(3, 60.0);
         let mut offsets = BTreeMap::new();
         let mut delta = [0.0, 20.0];
-        assert!(wheel_node(
-            &inner,
-            &mut offsets,
-            &mut delta,
-            DeltaMode::Pixel
-        ));
+        assert!(turn(&inner, &mut offsets, &mut delta));
         assert_eq!(offsets[&inner.owner].point.y, 5.0);
         assert_eq!(delta, [0.0, 15.0]);
-        assert!(wheel_node(
-            &outer,
-            &mut offsets,
-            &mut delta,
-            DeltaMode::Pixel
-        ));
+        assert!(turn(&outer, &mut offsets, &mut delta));
         assert_eq!(offsets[&outer.owner].point.y, 15.0);
         assert_eq!(delta, [0.0, 0.0]);
     }
@@ -313,7 +405,7 @@ mod tests {
         {
             let mut state = offsets.0.lock().unwrap();
             for node in nodes[1..].iter().rev() {
-                wheel_node(node, &mut state.current, &mut delta, DeltaMode::Pixel);
+                turn(node, &mut state.current, &mut delta);
             }
         }
         assert_eq!(delta, [0.0; 2]);
@@ -334,31 +426,16 @@ mod tests {
         node.overscroll[1] = OverscrollBehavior::Contain;
         let mut offsets = BTreeMap::new();
         let mut delta = [0.0, 20.0];
-        assert!(wheel_node(
-            &node,
-            &mut offsets,
-            &mut delta,
-            DeltaMode::Pixel
-        ));
+        assert!(turn(&node, &mut offsets, &mut delta));
         assert_eq!(delta, [0.0, 0.0]);
         assert_eq!(offsets[&node.owner].point.y, 5.0);
         node.wheel_axes[1] = false;
         let mut delta = [0.0, -10.0];
-        assert!(!wheel_node(
-            &node,
-            &mut offsets,
-            &mut delta,
-            DeltaMode::Pixel
-        ));
+        assert!(!turn(&node, &mut offsets, &mut delta));
         assert_eq!(delta, [0.0, 0.0]);
         node.overscroll[1] = OverscrollBehavior::Auto;
         let mut delta = [0.0, -10.0];
-        assert!(!wheel_node(
-            &node,
-            &mut offsets,
-            &mut delta,
-            DeltaMode::Pixel
-        ));
+        assert!(!turn(&node, &mut offsets, &mut delta));
         assert_eq!(delta, [0.0, -10.0]);
         assert_eq!(offsets[&node.owner].point.y, 5.0);
     }
@@ -388,12 +465,7 @@ mod tests {
         let mut delta = [0.0, 9.0];
         {
             let mut state = scroll.0.lock().unwrap();
-            assert!(wheel_node(
-                &nodes[1],
-                &mut state.current,
-                &mut delta,
-                DeltaMode::Pixel
-            ));
+            assert!(turn(&nodes[1], &mut state.current, &mut delta));
             assert_eq!(state.current[&owner].generation, 8);
             assert!(!state.current.contains_key(&nodes[2].owner));
         }
@@ -424,11 +496,10 @@ mod tests {
         let scroll = ScrollOffsets::default();
         let mut nodes = [scroll_node_for_test(0, 20.0), scroll_node_for_test(1, 50.0)];
         let node = &mut nodes[1];
-        assert!(wheel_node(
+        assert!(turn(
             node,
             &mut scroll.0.lock().unwrap().current,
-            &mut [0.0, 9.0],
-            DeltaMode::Pixel
+            &mut [0.0, 9.0]
         ));
         node.initial_offset.y = 12.0;
         node.generation = 1;
@@ -443,5 +514,129 @@ mod tests {
                 generation: 2,
             }]
         );
+    }
+
+    #[test]
+    fn a_notch_glides_and_the_next_one_adds_to_where_it_was_going() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(1, 1000.0),
+        ];
+        let (scroll, start) = (ScrollOffsets::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        let notch = |now| {
+            let chain = [nodes[1].owner];
+            let delta = [0.0, 100.0];
+            scroll.wheel(&nodes, &chain, delta, DeltaMode::Pixel, Some(now))
+        };
+        assert!(notch(at(0)));
+        assert!(notch(at(0)));
+        let mut seen = Vec::new();
+        for frame in 1..=20 {
+            let running = scroll.advance(at(frame * 16), 1.0);
+            scroll.latch(&mut nodes);
+            seen.push(nodes[1].initial_offset.y);
+            if !running {
+                break;
+            }
+        }
+        assert!(
+            seen.is_sorted() && seen[0] > 0.0 && seen.len() > 5,
+            "{seen:?}"
+        );
+        assert_eq!(seen.last(), Some(&200.0));
+        assert!(!scroll.advance(at(1000), 1.0));
+    }
+
+    #[test]
+    fn a_page_correcting_its_position_moves_the_glide_along() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(1, 1000.0),
+        ];
+        let (scroll, start) = (ScrollOffsets::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        scroll.latch(&mut nodes);
+        let chain = [nodes[1].owner];
+        let turn = [0.0, 100.0];
+        scroll.wheel(&nodes, &chain, turn, DeltaMode::Pixel, Some(start));
+        assert!(scroll.advance(at(60), 1.0));
+        scroll.latch(&mut nodes);
+        let before = nodes[1].initial_offset.y;
+
+        // The document has seen none of this yet and scrolls 15 px from zero.
+        nodes[1].initial_offset.y = 15.0;
+        nodes[1].generation = 1;
+        nodes[1].moved.y = 15.0;
+        scroll.latch(&mut nodes);
+        assert_eq!(nodes[1].initial_offset.y, before + 15.0);
+        scroll.advance(at(500), 1.0);
+        scroll.latch(&mut nodes);
+        assert_eq!(nodes[1].initial_offset.y, 115.0);
+    }
+
+    #[test]
+    fn several_document_scrolls_in_one_commit_do_not_hide_the_glide() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(1, 1000.0),
+        ];
+        let (scroll, start) = (ScrollOffsets::default(), Instant::now());
+        scroll.latch(&mut nodes);
+        let chain = [nodes[1].owner];
+        let turn = [0.0, 100.0];
+        scroll.wheel(&nodes, &chain, turn, DeltaMode::Pixel, Some(start));
+        scroll.advance(start + Duration::from_millis(60), 1.0);
+        scroll.latch(&mut nodes);
+        let before = nodes[1].initial_offset.y;
+        nodes[1].initial_offset.y = 700.0;
+        nodes[1].generation = 9;
+        nodes[1].moved.y = 700.0;
+        scroll.latch(&mut nodes);
+        assert_eq!(nodes[1].initial_offset.y, before + 700.0);
+        scroll.advance(start + Duration::from_millis(500), 1.0);
+        scroll.latch(&mut nodes);
+        assert_eq!(nodes[1].initial_offset.y, 800.0);
+    }
+
+    #[test]
+    fn two_notches_after_a_pause_still_glide() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(1, 1000.0),
+        ];
+        let (scroll, start) = (ScrollOffsets::default(), Instant::now());
+        scroll.advance(start, 1.0);
+        let chain = [nodes[1].owner];
+        let now = start + Duration::from_secs(5);
+        for _ in 0..2 {
+            scroll.wheel(&nodes, &chain, [0.0, 100.0], DeltaMode::Pixel, Some(now));
+        }
+        assert!(scroll.advance(now + Duration::from_millis(16), 1.0));
+        scroll.latch(&mut nodes);
+        let y = nodes[1].initial_offset.y;
+        assert!(y > 0.0 && y < 100.0, "{y}");
+    }
+
+    #[test]
+    fn a_notch_between_frames_does_not_hold_up_the_glide() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(1, 1000.0),
+        ];
+        let (scroll, start) = (ScrollOffsets::default(), Instant::now());
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut last = 0.0;
+        for frame in 1..8 {
+            // The notch comes after the time of the frame being prepared.
+            let notch = Some(at(frame * 16 + 12));
+            let chain = [nodes[1].owner];
+            scroll.wheel(&nodes, &chain, [0.0, 50.0], DeltaMode::Pixel, notch);
+            scroll.advance(at(frame * 16), 1.0);
+            scroll.latch(&mut nodes);
+            let y = nodes[1].initial_offset.y;
+            assert!(frame == 1 || y > last, "frame {frame}: {last} to {y}");
+            last = y;
+        }
     }
 }

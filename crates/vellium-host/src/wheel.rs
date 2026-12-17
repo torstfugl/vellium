@@ -3,6 +3,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, mpsc},
+    time::Instant,
 };
 
 use vellium_compositor::ScrollOffsets;
@@ -25,6 +26,7 @@ struct Wheel {
     chain: Box<[DocumentNode]>,
     delta: [f64; 2],
     mode: DeltaMode,
+    notch: bool,
     request: u32,
     decision: Option<mpsc::Receiver<Result<InputResult, DocumentError>>>,
 }
@@ -48,8 +50,15 @@ impl InputQueue {
         // decision; wheels make their own below.
         let mut reply = decision;
         let mut wheel = None;
-        if let (Input::Wheel { css, delta, mode }, Some(snapshot)) =
-            (&task.input, snapshot.as_ref())
+        if let (
+            Input::Wheel {
+                css,
+                delta,
+                mode,
+                notch,
+            },
+            Some(snapshot),
+        ) = (&task.input, snapshot.as_ref())
             && let Some(hit) = hit_test(snapshot, *css)
             && hit.document == task.document
             && hit.target == task.target
@@ -66,6 +75,7 @@ impl InputQueue {
                 chain: hit.scroll_chain,
                 delta: [delta[0], delta[1]],
                 mode: *mode,
+                notch: *notch,
                 request: task.request,
                 decision,
             });
@@ -83,11 +93,21 @@ impl InputQueue {
             if wheel.decision.is_some() {
                 self.wheels.push_back(wheel);
             } else {
-                self.scroll
-                    .wheel(&wheel.snapshot, &wheel.chain, wheel.delta, wheel.mode);
+                self.scroll(&wheel);
             }
         }
         Ok(())
+    }
+
+    fn scroll(&self, wheel: &Wheel) -> bool {
+        let glide = wheel.notch.then(Instant::now);
+        self.scroll.wheel(
+            &wheel.snapshot.scrolls,
+            &wheel.chain,
+            wheel.delta,
+            wheel.mode,
+            glide,
+        )
     }
 
     pub fn pending(&self) -> bool {
@@ -108,9 +128,7 @@ impl InputQueue {
             };
             let wheel = self.wheels.pop_front().unwrap();
             if !canceled {
-                changed |=
-                    self.scroll
-                        .wheel(&wheel.snapshot, &wheel.chain, wheel.delta, wheel.mode);
+                changed |= self.scroll(&wheel);
             }
         }
         changed

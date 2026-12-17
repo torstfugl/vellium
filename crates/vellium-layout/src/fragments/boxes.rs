@@ -152,6 +152,7 @@ impl Emitter<'_, '_> {
                         // The document reconciles offsets after fragment construction.
                         offset: position.map_or(Point::default(), |scroll| scroll.offset),
                         generation: position.map_or(0, |scroll| scroll.generation),
+                        moved: position.map_or(Point::default(), |scroll| scroll.moved),
                         scrollport,
                         content: overflow,
                         gutter,

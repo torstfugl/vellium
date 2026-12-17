@@ -661,6 +661,7 @@ mod tests {
             overflow: Rect::new(-85., 8.25, 204., 278.75),
             initial_offset: Point { x: -40.25, y: 79.5 },
             generation: 0,
+            moved: Point::default(),
             axes: [true; 2],
             overlay_scrollbars: false,
             scrollbar_interaction: Default::default(),

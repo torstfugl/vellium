@@ -2,6 +2,7 @@
 //! Document-to-render handoff and static frame adoption.
 
 mod caret;
+mod glide;
 mod overlay;
 mod scroll;
 mod scrollbars;
@@ -522,6 +523,12 @@ impl Compositor {
 
     pub fn current(&self) -> Option<&CommittedFrame> {
         self.current.as_ref()
+    }
+
+    /// Moves wheel glides to `now` on a display of `scale`, before the latch applies their offsets.
+    /// Returns whether one needs another frame.
+    pub fn advance_scroll(&self, now: Instant, scale: f32) -> bool {
+        self.scroll.advance(now, scale)
     }
 
     /// Apply pending scroll offsets to the retained frame at the render latch.

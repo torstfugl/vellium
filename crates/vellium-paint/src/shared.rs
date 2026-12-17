@@ -367,6 +367,7 @@ fn project(
                 content: frame.content,
                 offset: frame.offset,
                 generation: frame.generation,
+                moved: frame.moved,
                 scroll_x: frame.scroll_x,
                 scroll_y: frame.scroll_y,
                 clip_x: frame.clip_x,

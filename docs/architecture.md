@@ -431,7 +431,7 @@ Consider a click on a span inside a button, on a 2× display. Release produces p
 
 - **Pointer and mouse.** One press produces `pointerdown` then `mousedown`. Release produces `pointerup`, `mouseup` and `click`, per UI Events. `pointermove` is coalesced to one dispatch per frame, and `getCoalescedEvents()` returns the rest. `setPointerCapture` pins the target in the hit tester.
 
-- **Scrolling.** Paint marks the regions covered by non-passive `wheel` and `touchmove` listeners. Outside them, the main thread sends the gesture straight to the compositor, which scrolls at the next vsync without JavaScript. Inside them, the event goes to JavaScript first and scrolling waits until `preventDefault()` is decided.
+- **Scrolling.** Paint marks the regions covered by non-passive `wheel` and `touchmove` listeners. Outside them, the main thread sends the gesture straight to the compositor, which scrolls at the next vsync without JavaScript. Inside them, the event goes to JavaScript first and scrolling waits until `preventDefault()` is decided. A wheel notch glides to its target over 100 to 200 ms, as in Chromium. The distance is Chromium's for the platform. Smaller steps, as from a trackpad, move the content directly. When the document scrolls the same box during a glide, its movement is added to the glide.
 
 - **Keyboard and focus.** Keys go to the focused element, or to `body`. Tab order follows `tabindex` and document order, computed in vellium-dom. `:focus-visible` follows the browser heuristic: keyboard focus shows it, pointer focus on buttons does not.
 

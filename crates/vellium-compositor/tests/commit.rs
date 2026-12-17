@@ -448,6 +448,7 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
         owner: root.owner,
         offset: Point::default(),
         generation: 0,
+        moved: Default::default(),
         scrollport: root.border_box,
         content: Rect::new(0.0, 0.0, 200.0, 400.0),
         gutter: Default::default(),
@@ -477,10 +478,11 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     assert!(hit_test(&visible, pointer).is_none());
 
     assert!(scroll.wheel(
-        &visible,
+        &visible.scrolls,
         &[vellium_types::DocumentId::ROOT.node(NodeId::NONE)],
         [0.0, 12.0],
-        DeltaMode::Pixel
+        DeltaMode::Pixel,
+        None
     ));
     assert!(
         compositor
@@ -627,6 +629,7 @@ fn nested_wheel_hits_latch_and_echo_to_their_own_documents() {
         owner: NodeId::from_raw(1),
         offset: Point::default(),
         generation: 0,
+        moved: Default::default(),
         scrollport: Rect::new(0., 0., size, size),
         content: Rect::new(0., 0., size, size + overflow_y),
         gutter: Default::default(),
@@ -675,7 +678,13 @@ fn nested_wheel_hits_latch_and_echo_to_their_own_documents() {
         &*hit.scroll_chain,
         &[child_id.node(node), DocumentId::ROOT.node(node)]
     );
-    assert!(scroll.wheel(&presented, &hit.scroll_chain, [0., 20.], DeltaMode::Pixel));
+    assert!(scroll.wheel(
+        &presented.scrolls,
+        &hit.scroll_chain,
+        [0., 20.],
+        DeltaMode::Pixel,
+        None
+    ));
     assert!(compositor.latch_scroll());
     assert!(compositor.mark_presented());
     assert_eq!(child_painter.hit_test(&child, &Mirror, local), Some(TARGET));
@@ -715,6 +724,7 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
             owner: TARGET,
             offset: Point::default(),
             generation: 0,
+            moved: Default::default(),
             scrollport: Rect::new(0., 0., size - 15., size),
             content: Rect::new(0., 0., size - 15., size + 400.),
             gutter: vellium_types::fragment::Edges {

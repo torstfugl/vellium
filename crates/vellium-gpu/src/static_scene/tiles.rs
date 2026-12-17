@@ -308,6 +308,7 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     let mut geometry = scroller.clone();
     geometry.initial_offset = previous.initial_offset;
     geometry.generation = previous.generation;
+    geometry.moved = previous.moved;
     geometry.scrollbar_interaction = previous.scrollbar_interaction;
     if &geometry != previous {
         return None;
@@ -330,9 +331,13 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
         f64::from(previous.initial_offset.x - scroller.initial_offset.x) * scale,
         f64::from(previous.initial_offset.y - scroller.initial_offset.y) * scale,
     ];
+    // Far down a page, an f32 offset can't sit exactly on a device pixel.
+    let offsets = [previous.initial_offset, scroller.initial_offset];
+    let largest = offsets.map(|at| f64::from(at.x.abs().max(at.y.abs())));
+    let slack = (largest[0].max(largest[1]) * scale * f64::from(f32::EPSILON)).max(1e-4);
     if delta
         .iter()
-        .any(|n| !n.is_finite() || (n - n.round()).abs() > 1e-4)
+        .any(|n| !n.is_finite() || (n - n.round()).abs() > slack)
     {
         return None;
     }

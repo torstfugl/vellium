@@ -694,6 +694,7 @@ fn addressed_wheels_use_the_presented_document_generation() {
                 css: hit.local,
                 delta: [0., 1., 0.],
                 mode: DeltaMode::Pixel,
+                notch: false,
             },
         }
     };

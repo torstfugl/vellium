@@ -792,6 +792,7 @@ mod tests {
             content: Rect::new(0.0, 0.0, 120.0, 300.0),
             offset: Point { x: 0.0, y: 50.0 },
             generation: 1,
+            moved: Default::default(),
             gutter: Default::default(),
             scroll_x: false,
             scroll_y: true,

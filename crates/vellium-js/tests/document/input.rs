@@ -140,6 +140,7 @@ fn wheel(origin: Instant, target: NodeId, request: u32) -> InputTask {
             css: Point { x: 5., y: 8. },
             delta: [2., -5., 0.],
             mode: DeltaMode::Line,
+            notch: false,
         },
     }
 }

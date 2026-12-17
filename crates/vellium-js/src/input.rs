@@ -395,7 +395,9 @@ fn encode<'s>(
                 PointerKind::Cancel => "pointercancel",
             }
         }
-        Input::Wheel { css, delta, mode } => {
+        Input::Wheel {
+            css, delta, mode, ..
+        } => {
             position(scope, fields, *css)?;
             numbers(
                 scope,

@@ -21,6 +21,15 @@ use winit::{
 
 const NO_TARGET: DocumentNode = DocumentId::ROOT.node(NodeId::NONE);
 
+/// CSS pixels per mouse wheel notch, as in Chromium on each platform.
+const NOTCH: f64 = if cfg!(windows) {
+    100.0
+} else if cfg!(target_os = "macos") {
+    40.0
+} else {
+    53.0
+};
+
 pub(crate) struct InputRouter {
     modifiers: Modifiers,
     mouse: Option<PhysicalPosition<f64>>,
@@ -152,23 +161,25 @@ impl InputRouter {
             }
             WindowEvent::MouseWheel { delta, .. } if self.inside => {
                 let css = view.css(self.mouse?);
-                let (delta, mode) = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => {
-                        ([-f64::from(*x), -f64::from(*y), 0.0], DeltaMode::Line)
-                    }
-                    MouseScrollDelta::PixelDelta(delta) => (
-                        [
-                            -delta.x / view.viewport.scale,
-                            -delta.y / view.viewport.scale,
-                            0.0,
-                        ],
-                        DeltaMode::Pixel,
+                let (delta, notch) = match delta {
+                    // Windows reports touchpads in lines too, as fractions of one.
+                    MouseScrollDelta::LineDelta(x, y) => (
+                        [x, y].map(|lines| f64::from(*lines) * NOTCH),
+                        x.fract() == 0.0 && y.fract() == 0.0,
                     ),
+                    MouseScrollDelta::PixelDelta(delta) => {
+                        ([delta.x, delta.y].map(|px| px / view.viewport.scale), false)
+                    }
                 };
                 (
                     view.target(css),
                     NodeId::NONE,
-                    Input::Wheel { css, delta, mode },
+                    Input::Wheel {
+                        css,
+                        delta: [-delta[0], -delta[1], 0.0],
+                        mode: DeltaMode::Pixel,
+                        notch,
+                    },
                 )
             }
             WindowEvent::KeyboardInput { event, .. } => (NO_TARGET, NodeId::NONE, key_event(event)),
@@ -288,6 +299,7 @@ impl InputRouter {
                         css,
                         delta: [args.dx, args.dy, 0.0],
                         mode: DeltaMode::Pixel,
+                        notch: false,
                     },
                 )
             }
@@ -807,7 +819,8 @@ mod tests {
             Input::Wheel {
                 css,
                 delta: [-3.0, 5.0, 0.0],
-                mode: DeltaMode::Pixel
+                mode: DeltaMode::Pixel,
+                notch: false,
             }
         );
         let task = send(WindowEvent::CursorLeft { device_id }).unwrap();
@@ -841,8 +854,23 @@ mod tests {
             task.input,
             Input::Wheel {
                 css,
-                delta: [0.0, 1.0, 0.0],
-                mode: DeltaMode::Line
+                delta: [0.0, NOTCH, 0.0],
+                mode: DeltaMode::Pixel,
+                notch: true,
+            }
+        );
+        let touchpad = WindowEvent::MouseWheel {
+            device_id,
+            phase: TouchPhase::Moved,
+            delta: MouseScrollDelta::LineDelta(0.0, -0.25),
+        };
+        assert_eq!(
+            send(touchpad).unwrap().input,
+            Input::Wheel {
+                css,
+                delta: [0.0, NOTCH / 4.0, 0.0],
+                mode: DeltaMode::Pixel,
+                notch: false,
             }
         );
 
