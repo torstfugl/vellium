@@ -64,6 +64,7 @@ column):
 | Pointer Events (`pointerevents/`) | 144 | 3 | 95 | 76 |
 | ResizeObserver (`resize-observer/`) | 32 | 0 | 32 | 0 |
 | IntersectionObserver (`intersection-observer/`) | 97 | 0 | 97 | 0 |
+| Web Animations (`web-animations/`) | 63 | 0 | 63 | 0 |
 
 The Node lane holds the files that need nothing but vellium-dom's JavaScript:
 the Node runner has no selector engine, style or layout, so a file that calls
@@ -110,6 +111,10 @@ Existing UI pages also exercise frames. The expectation file identifies
 requirements such as body onload content attributes, pointer lock, raw pointer
 updates, and observing an element or Document root from a different realm.
 Pages that cannot start or finish the harness report that failure separately.
+
+The Web Animations files are a selection of the upstream directory.
+`DocumentOrShadowRoot/getAnimations.html` is not in it: the native runtime
+removes its frame before the last subtest ends.
 
 The original four subsets also recorded these independent native gaps at import.
 
