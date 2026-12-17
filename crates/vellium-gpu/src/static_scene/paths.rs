@@ -164,8 +164,7 @@ impl Paths {
     pub fn prepare(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        renderer: &mut vellium_canvas::Renderer,
-        small: &mut SmallPaths,
+        (renderer, small): (&mut vellium_canvas::Renderer, &mut SmallPaths),
         placeholder: &wgpu::TextureView,
         frame: &Frame,
         scale: f64,

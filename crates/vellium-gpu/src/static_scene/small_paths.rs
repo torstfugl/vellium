@@ -29,7 +29,7 @@ pub(super) struct SmallPaths {
     over_budget: bool,
 }
 
-/// A sprite's atlas position, size and pixels.
+/// An atlas position, a size and straight RGBA.
 type Placed = ([u32; 2], [u32; 2], Arc<[u8]>);
 
 /// The path's address, and the matrix it is drawn with.

@@ -835,8 +835,7 @@ impl StaticRenderer {
         let paths = Paths::prepare(
             &self.device,
             &self.queue,
-            &mut self.canvas,
-            &mut self.small_paths,
+            (&mut self.canvas, &mut self.small_paths),
             &self.placeholder,
             &frame.frame,
             scale,
