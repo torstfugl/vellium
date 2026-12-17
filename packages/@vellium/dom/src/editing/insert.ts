@@ -7,7 +7,7 @@ import { newRange, nodeIndex } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { blockOf, isBlock } from "./copy.js";
-import { deleteSelection, placeholderAt } from "./delete.js";
+import { atLineEdge, deleteSelection, placeholderAt } from "./delete.js";
 import { beside, dropHiddenSpaces, isAtom, isElement, isLineBreak, isText, settleSpaces } from "./text.js";
 import type { CaretPoint } from "./text.js";
 
@@ -51,7 +51,9 @@ function typingCaret(range: Range, host: Element): CaretPoint {
   const at = onLine(point);
   const container = blockOf(at[0], host);
   const before = beside(at, container, false);
-  if (before !== null && !isElement(before)) return [before.node, before.offset + 1];
+  // A line feed ends the line before the caret's.
+  const broken = isText(at[0]) && atLineEdge(at, container, false);
+  if (before !== null && !isElement(before) && !broken) return [before.node, before.offset + 1];
   if (isText(at[0])) return at;
   const after = beside(at, container, true);
   // Text after replaced content joins only the node right beside it.

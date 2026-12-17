@@ -144,6 +144,7 @@ test("Shift+Enter breaks the line, as does Enter in a plaintext-only host", () =
     ["<div>|<br></div>", ["Shift+Enter"], "<div><br><br></div>", "0:1"],
     ["ab|cd", ["Enter"], "ab\ncd", "#2:0", pre],
     ["ab|cd", ["Shift+Enter"], "ab\ncd", "#2:0", pre],
+    ["ab|cd", ["Enter", "x"], "ab\nxcd", "#2:1", pre],
   ]);
 });
 

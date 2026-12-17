@@ -26,6 +26,8 @@ export function editor(markup, { state = "true", os = "windows" } = {}) {
   const document = installDOM({}, undefined, { url: "https://app.test/" });
   const host = document.body.appendChild(document.createElement("div"));
   host.contentEditable = state;
+  // The engine's own style sheet, which is not here, says this.
+  if (state === "plaintext-only") host.setAttribute("style", "white-space: pre-wrap");
   parseInto(document, host, markup);
   const marks = {};
   const walk = node => {

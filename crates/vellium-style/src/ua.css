@@ -91,6 +91,9 @@ textarea {
   overflow-wrap: break-word;
   overflow: auto;
 }
+/* Text typed in an editing host wraps, and plain text keeps its line feeds. */
+[contenteditable=""], [contenteditable=true i], [contenteditable=plaintext-only i] { overflow-wrap: break-word; }
+[contenteditable=plaintext-only i] { white-space: pre-wrap; }
 textarea[wrap=off i] { white-space: pre; }
 button, input:is([type=button i], [type=submit i], [type=reset i]) {
   box-sizing: border-box;
