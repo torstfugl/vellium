@@ -56,8 +56,8 @@ an individual is officially representing the community in public spaces.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the project maintainers by opening a private security/conduct report
-via GitHub Security Advisories or emailing the maintainers directly. All
+reported to the project maintainers through GitHub's private vulnerability
+reporting (the repository's Security tab). All
 complaints will be reviewed and investigated promptly and fairly.
 
 All project maintainers are obligated to respect the privacy and security of the

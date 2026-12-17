@@ -92,7 +92,7 @@ pub struct RawNativeConfig {
     /// Modules the app may call. Others are refused at run time.
     #[serde(default)]
     pub modules: Vec<String>,
-    /// An Vellium source checkout to build the app runtime from
+    /// A Vellium source checkout to build the app runtime from
     /// (default: `VELLIUM_SOURCE_DIR`).
     pub vellium_source: Option<String>,
     /// Cargo features of the native crate to enable.

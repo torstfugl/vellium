@@ -1,5 +1,5 @@
-Oxreact
-Copyright (c) 2026 Ofek Bickel. Licensed under the MIT licence (see LICENSE).
+Vellium is a fork of Oxreact 0.6.1 (https://github.com/project-oxreact/oxreact).
+Copyright (c) 2026 Ofek Bickel for the Oxreact code. Licensed under the MIT licence (see LICENSE).
 
 Third-party code included in this repository is listed below with its
 licence and the exact version or commit it came from. Dependencies pulled in
@@ -11,11 +11,11 @@ third-party software linked into the shipped binaries, with its licence texts
 DioxusLabs/blitz (blitz-dom), used under the MIT licence.
 Commit 846ca67795b1e4fb0952fd05a91d682b44330268 (v0.3.0-beta.5).
 Parts of packages/blitz-dom/src/stylo/dom.rs and stylo/traversal.rs
-are adapted in crates/oxreact-mirror/src/stylo.rs. Test mappings in
-crates/oxreact-layout/tests/engine_pipeline.rs adapt packages/blitz-dom/src/
+are adapted in crates/vellium-mirror/src/stylo.rs. Test mappings in
+crates/vellium-layout/tests/engine_pipeline.rs adapt packages/blitz-dom/src/
 stylo_to_parley.rs and packages/stylo_taffy/src/convert.rs (also MIT).
-Production mappings from the same files live in crates/oxreact-text/src/css.rs
-and crates/oxreact-layout/src/css.rs.
+Production mappings from the same files live in crates/vellium-text/src/css.rs
+and crates/vellium-layout/src/css.rs.
 
 Servo Stylo 0.24.0, used under MPL-2.0, in vendor/stylo. Commit
 32359dc3f17780ee269980cb7a3a7f8597a1dc0e. Local patches cover SVG pointer events, font sizing, the
@@ -77,7 +77,7 @@ it in (see AGENTS.md, "Licences").
 Windows installers made with NSIS 3.11 contain its Unicode stubs, zlib
 decompressor and stock System plug-in. The included assembly uses the MIT
 licence. The installer-specific notices and upstream version are in
-crates/oxreact-cli/src/nsis/NOTICE.txt and the installed THIRD_PARTY_NOTICES.txt.
+crates/vellium-cli/src/nsis/NOTICE.txt and the installed THIRD_PARTY_NOTICES.txt.
 
 crash-context 0.8.1 is vendored from https://github.com/rust-minidump/minidump-writer at 9713424017888450417f75386a5887277af1de3a. Its licence is MIT OR Apache-2.0. See vendor/crash-context/PATCHES.md for local changes.
 

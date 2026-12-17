@@ -5,7 +5,7 @@
 //! An app's native modules are an ordinary Rust library crate whose
 //! `modules()` returns `Vec<vellium_native::Module>`. `vellium build` writes a
 //! small binary crate under the app's `target/vellium-runtime/` that passes
-//! them to `vellium_host::runtime_main`, builds it from an Vellium source
+//! them to `vellium_host::runtime_main`, builds it from a Vellium source
 //! checkout, and uses the result as the runtime the pack is appended to.
 //! Apps without native modules keep the prebuilt runtime.
 
@@ -64,7 +64,7 @@ fn vellium_source(project_dir: &Path, native: &RawNativeConfig) -> Result<PathBu
     };
     if !source.join("crates/vellium-host/Cargo.toml").is_file() {
         return Err(CliError::Usage(format!(
-            "{} is not an Vellium source checkout (no crates/vellium-host)",
+            "{} is not a Vellium source checkout (no crates/vellium-host)",
             source.display()
         )));
     }

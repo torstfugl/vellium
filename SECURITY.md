@@ -14,7 +14,7 @@ release.
 
 ## What Vellium protects, and what it doesn't
 
-**An app's JavaScript is trusted code.** An Vellium app is a native
+**An app's JavaScript is trusted code.** A Vellium app is a native
 program built from code its author ships. The runtime exposes only the web
 APIs that vellium-dom implements, but it is not a sandbox for hostile code
 the way a browser tab is. Don't load untrusted remote scripts into an app.

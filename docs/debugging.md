@@ -1,6 +1,6 @@
-# Debugging an Vellium app
+# Debugging a Vellium app
 
-An Vellium app is a native program, but you debug it with the tools you
+A Vellium app is a native program, but you debug it with the tools you
 already use for a web app: React DevTools for components, Chrome DevTools or
 VS Code for JavaScript, and your own error reporting for failures in the
 field. This guide says which tool answers which question and how to turn each
@@ -276,7 +276,7 @@ for (const report of await crashReporter.pending()) {
 
 `pending()` returns reports from completed runs, newest first. Two instances of the same app can share a store. New version-1 records identify their producing run by `process.pid` and `process.run_started_at` (Unix time in milliseconds). A report stays out of the list while its app or crash helper holds that run open. Older version-1 files remain readable. Without a start time, the store can identify reports from the current run by PID and timestamp, but cannot reliably identify a live peer.
 
-Each report identifies the app, runtime, kind of failure and process uptime. Location, build ID, thread name and window are included when available. On a document thread the recorded window URL follows same-document navigation. A panic caught by an Vellium recovery boundary can have `recovered: true`.
+Each report identifies the app, runtime, kind of failure and process uptime. Location, build ID, thread name and window are included when available. On a document thread the recorded window URL follows same-document navigation. A panic caught by a Vellium recovery boundary can have `recovered: true`.
 
 For a Rust panic, V8 CHECK failure or isolate heap OOM, the first JSON record contains the message and available failure details with `stack_pending: true`. The hook waits up to its three-second publication deadline for that write. Once publication is confirmed, the failing thread attempts stack capture, which can outlast that deadline. If capture and symbolization finish, an atomic update of the same ID fills `backtrace` and clears the marker. If the process exits first, `pending()` can return that minimal record with the marker still set and the reason in `backtrace`. The app can handle and acknowledge that record immediately. Keep your build's symbols to resolve stripped addresses using the build ID.
 
