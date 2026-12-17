@@ -58,7 +58,8 @@ and the effects that script plays on an element. In `servo/animation.rs`, an
 `Animation` or `Transition` may carry such a timing, which then decides its
 progress, and the keyframes of script effects are computed with the same code
 as `@keyframes` rules. In `matching.rs`, an element with new script effects
-updates its animations.
+updates its animations, and animations that start with a style change keep
+transitions from starting on the properties they hold.
 
 ## Cascade `::highlight()` in Servo builds
 

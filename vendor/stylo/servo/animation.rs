@@ -620,6 +620,15 @@ impl Animation {
         self.script_timing = Some(timing);
     }
 
+    /// Whether a keyframe of this animation sets the property.
+    pub fn animates(&self, property: PropertyDeclarationId) -> bool {
+        self.computed_steps.first().is_some_and(|step| {
+            step.values.iter().any(|value| {
+                matches!(value, AnimationValueOrReference::AnimationValue(value) if value.id() == property)
+            })
+        })
+    }
+
     /// Fill in an `AnimationValueMap` with the values at a transformed progress,
     /// which an easing may take outside of [0, 1].
     fn sample(&self, progress: f64, map: &mut AnimationValueMap) {

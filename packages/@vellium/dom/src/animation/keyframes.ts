@@ -18,7 +18,8 @@ const reserved = new Set(["offset", "computedOffset", "easing", "composite"]);
 
 /** The CSS property a keyframe attribute names; undefined when it names none. */
 function cssProperty(attribute: string): string | undefined {
-  if (reserved.has(attribute)) return undefined;
+  // Animations cannot change how an element animates.
+  if (reserved.has(attribute) || /^(animation|transition)/.test(attribute)) return undefined;
   if (attribute.startsWith("--")) return attribute;
   if (attribute === "cssFloat" || attribute === "cssOffset") return attribute.slice(3).toLowerCase();
   if (!/^[a-zA-Z]+$/.test(attribute)) return undefined;
@@ -31,6 +32,15 @@ export function attributeName(property: string): string {
   if (property.startsWith("--")) return property;
   if (property === "float" || property === "offset") return "css" + property[0].toUpperCase() + property.slice(1);
   return property.replace(/^-/, "").replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase());
+}
+
+let supports: (property: string, value: string) => boolean = () => true;
+/** Lets the engine say which values parse. The others are left out of keyframes. */
+export function setSupports(test: typeof supports): void { supports = test; }
+
+function setValue(values: Map<string, string>, property: string, value: unknown): void {
+  const text = String(value);
+  if (property.startsWith("--") || supports(property, text)) values.set(property, text);
 }
 
 function offsetValue(value: unknown): number | null {
@@ -46,16 +56,18 @@ export function compositeValue(value: unknown): Composite {
 }
 
 function keyframe(source: Record<string, unknown>): Keyframe {
-  const values = new Map<string, string>();
-  for (const attribute of Object.keys(source)) {
-    const property = cssProperty(attribute), value = source[attribute];
-    if (property !== undefined && value !== undefined && value !== null) values.set(property, String(value));
-  }
-  const { composite } = source;
-  return {
-    offset: offsetValue(source.offset), computedOffset: 0, easing: easing(source.easing ?? "linear").text,
-    composite: composite === undefined || composite === "auto" ? "auto" : compositeValue(composite), values,
+  const { composite = "auto", easing = "linear" } = source;
+  const frame: Keyframe = {
+    offset: offsetValue(source.offset), computedOffset: 0, easing: String(easing),
+    composite: composite === "auto" ? composite : compositeValue(composite), values: new Map(),
   };
+  for (const attribute of Object.keys(source).sort()) {
+    const property = cssProperty(attribute);
+    if (property === undefined) continue;
+    const value = source[attribute];
+    if (value !== undefined && value !== null) setValue(frame.values, property, value);
+  }
+  return frame;
 }
 
 function list(value: unknown): unknown[] {
@@ -65,8 +77,9 @@ function list(value: unknown): unknown[] {
 
 /** The object form: one list of values for each property. */
 function fromLists(source: Record<string, unknown>): Keyframe[] {
+  const { composite, easing: easingList, offset } = source;
   const frames = new Map<number, Keyframe>();
-  for (const attribute of Object.keys(source)) {
+  for (const attribute of Object.keys(source).sort()) {
     const property = cssProperty(attribute);
     if (property === undefined) continue;
     const values = list(source[attribute]);
@@ -74,13 +87,13 @@ function fromLists(source: Record<string, unknown>): Keyframe[] {
       const at = values.length === 1 ? 1 : index / (values.length - 1);
       let frame = frames.get(at);
       if (frame === undefined) frames.set(at, frame = keyframe({}));
-      frame.values.set(property, String(value));
+      setValue(frame.values, property, value);
     });
   }
   const sorted = [...frames].sort(([a], [b]) => a - b).map(([, frame]) => frame);
-  const offsets = list(source.offset).map(offsetValue);
-  const easings = list(source.easing).map(value => easing(value).text);
-  const composites = list(source.composite).map(value => value === "auto" ? value : compositeValue(value));
+  const offsets = list(offset).map(offsetValue);
+  const easings = list(easingList).map(value => easing(value).text);
+  const composites = list(composite).map(value => value === "auto" ? value : compositeValue(value));
   sorted.forEach((frame, index) => {
     frame.offset = offsets[index] ?? null;
     if (easings.length > 0) frame.easing = easings[index % easings.length];
@@ -99,6 +112,8 @@ export function normalizeKeyframes(input: unknown): Keyframe[] {
       return keyframe((item ?? {}) as Record<string, unknown>);
     })
     : fromLists(input as Record<string, unknown>);
+  // A bad easing is reported once everything has been read.
+  for (const frame of frames) frame.easing = easing(frame.easing).text;
   let last = 0;
   for (const { offset } of frames) {
     if (offset === null) continue;

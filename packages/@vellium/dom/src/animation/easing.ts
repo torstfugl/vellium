@@ -86,8 +86,18 @@ export function parseEasing(text: string): Easing | undefined {
   return undefined;
 }
 
+/** CSS serializes the step keywords as functions and leaves out the default position. */
+function serialize(text: string): string {
+  if (text === "step-start") return "steps(1, start)";
+  if (text === "step-end") return "steps(1)";
+  const [, count, position] = /^steps\(\s*\+?(\d+)\s*(?:,\s*([\w-]+)\s*)?\)$/.exec(text) ?? [];
+  if (count === undefined) return text;
+  const start = position === "jump-start" ? "start" : position;
+  return start === undefined || start === "end" || start === "jump-end" ? `steps(${count})` : `steps(${count}, ${start})`;
+}
+
 export function easing(value: unknown): { text: string; run: Easing } {
   const text = String(value).trim(), run = parseEasing(text);
   if (run === undefined) throw new TypeError(`'${text}' is not a valid value for easing`);
-  return { text, run };
+  return { text: serialize(text.toLowerCase()), run };
 }

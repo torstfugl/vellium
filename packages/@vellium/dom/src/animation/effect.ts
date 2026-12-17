@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-import { Element } from "../document.js";
+import { Element, implementsNode } from "../document.js";
+import { DOMException } from "../events.js";
 import { easing } from "./easing.js";
 import type { Easing } from "./easing.js";
 import { compositeValue, describeKeyframes, normalizeKeyframes } from "./keyframes.js";
@@ -127,6 +128,16 @@ export function isRelevant(effect: AnimationEffect): boolean {
     phase === "before" && owner.playbackRate > 0 || phase === "after" && owner.playbackRate < 0;
 }
 
+const pseudoElements = /^::?(before|after|first-line|first-letter)$|^::(marker|backdrop|selection|placeholder|file-selector-button|details-content)$/;
+
+/** A pseudo-element selector in its canonical form. */
+export function pseudoSelector(value: unknown): string {
+  const text = String(value).toLowerCase(), [, legacy, name] = pseudoElements.exec(text) ?? [];
+  if (legacy ?? name) return `::${legacy ?? name}`;
+  if (/^::(highlight|view-transition(-[a-z-]+)?)(\([^()]+\))?$/.test(text)) return String(value);
+  throw new DOMException(`'${String(value)}' is not a pseudo-element`, "SyntaxError");
+}
+
 type EffectOptions = Partial<EffectTiming> & { composite?: string; pseudoElement?: string | null };
 
 export let keyframesOf: (effect: KeyframeEffect) => readonly Keyframe[];
@@ -149,9 +160,9 @@ export class KeyframeEffect extends AnimationEffect {
       this.updateTiming(target.getTiming());
       return;
     }
-    if (target !== null && !(target instanceof Element)) throw new TypeError("The target must be an Element or null");
+    if (target !== null && !implementsNode(target, Element)) throw new TypeError("The target must be an Element or null");
     this.#target = target;
-    const settings: EffectOptions = typeof options === "number" ? { duration: options } : options ?? {};
+    const settings: EffectOptions = typeof options === "object" || options === undefined ? options ?? {} : { duration: Number(options) };
     this.updateTiming(settings);
     if (settings.composite !== undefined) this.#composite = compositeValue(settings.composite);
     this.pseudoElement = settings.pseudoElement ?? null;
@@ -160,13 +171,13 @@ export class KeyframeEffect extends AnimationEffect {
 
   get target(): Element | null { return this.#target; }
   set target(value: Element | null) {
-    if (value !== null && !(value instanceof Element)) throw new TypeError("The target must be an Element or null");
+    if (value !== null && !implementsNode(value, Element)) throw new TypeError("The target must be an Element or null");
     this.#target = value;
     effectState(this).owner?.effectChanged();
   }
   get pseudoElement(): string | null { return this.#pseudo; }
   set pseudoElement(value: string | null) {
-    this.#pseudo = value === null ? null : String(value).replace(/^:(before|after)$/, "::$1");
+    this.#pseudo = value === null ? null : pseudoSelector(value);
     effectState(this).owner?.effectChanged();
   }
   get composite(): Composite { return this.#composite; }
@@ -180,4 +191,8 @@ export class KeyframeEffect extends AnimationEffect {
     effectState(this).owner?.effectChanged();
   }
   override get [Symbol.toStringTag](): string { return "KeyframeEffect"; }
+}
+
+export function propertiesOf(effect: KeyframeEffect): Set<string> {
+  return new Set(keyframesOf(effect).flatMap(frame => [...frame.values.keys()]));
 }

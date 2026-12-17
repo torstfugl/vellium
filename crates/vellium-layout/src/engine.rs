@@ -1160,7 +1160,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 return Err(EngineError::Unsupported("hit test without a frame painter"));
             }
             Query::SheetRules(id) | Query::SheetLoaded(id) | Query::CssAnimations(id) => id,
-            Query::Animate { target, .. } => target,
+            Query::Animate { target, .. } | Query::CommitStyles { target, .. } => target,
             Query::SetHighlights { document, .. } => document,
         };
         if !self.document.contains(node) {
@@ -1181,6 +1181,11 @@ impl DocumentEngine for StaticDocument<'_> {
             self.changed = true;
             self.cascade_dirty = true;
             return Ok(QueryValue::Void);
+        }
+        if let Query::CommitStyles { target, id } = query {
+            self.update_computed_style(input)?;
+            let values = crate::script_animations::committed(&self.document, target, id);
+            return Ok(QueryValue::String(values));
         }
         if let Query::SetHighlights { ranges, .. } = query {
             self.document.highlights = crate::highlights::parse(ranges)?;
@@ -1386,6 +1391,7 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::SheetLoaded(_)
             | Query::Animate { .. }
             | Query::CssAnimations(_)
+            | Query::CommitStyles { .. }
             | Query::SetHighlights { .. } => {
                 unreachable!()
             }

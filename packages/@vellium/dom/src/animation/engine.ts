@@ -3,11 +3,11 @@
 import { nativeRead } from "../document.js";
 import type { Element } from "../document.js";
 import type { Renderer, Time } from "./animation.js";
-import { effectState, keyframesOf } from "./effect.js";
+import { effectState, keyframesOf, propertiesOf } from "./effect.js";
 import type { KeyframeEffect } from "./effect.js";
 import { engineKeyframes } from "./keyframes.js";
 
-const ANIMATE = 22;
+const ANIMATE = 22, COMMIT = 25;
 
 
 /** The timing part of a command. Infinity becomes null in JSON. */
@@ -31,16 +31,24 @@ export class ScriptRenderer implements Renderer {
   #fresh = false;
 
   stale(): void { this.#fresh = false; }
-  show(effect: KeyframeEffect, target: Element, time: Time): void {
+  show(effect: KeyframeEffect, target: Element, time: Time): void { this.#show(effect, target, timing(effect, time)); }
+  #show(effect: KeyframeEffect, target: Element, timing: object): void {
     const pseudo = pseudoName(effect);
     if (pseudo === undefined) return;
     if (this.#shown !== undefined && this.#shown !== target) this.hide();
     const keyframes = this.#fresh ? null : engineKeyframes(keyframesOf(effect));
     nativeRead(target, ANIMATE, JSON.stringify({
-      op: "show", id: this.#id, pseudo, keyframes, composite: effect.composite, timing: timing(effect, time),
+      op: "show", id: this.#id, pseudo, keyframes, composite: effect.composite, timing,
     }));
     this.#shown = target;
     this.#fresh = true;
+  }
+  commit(effect: KeyframeEffect, target: Element, time: Time): Record<string, string> {
+    const values = timing(effect, time), { activeDuration } = effectState(effect).resolved;
+    // Both ends of the active interval count as in effect, even without a fill.
+    const atEnd = time.hold === values.delay || time.hold === values.delay + activeDuration;
+    this.#show(effect, target, atEnd ? { ...values, fill: "both" } : values);
+    return JSON.parse(nativeRead(target, COMMIT, this.#id) as string) as Record<string, string>;
   }
   hide(): void {
     if (this.#shown === undefined) return;
@@ -71,6 +79,11 @@ export class CssRenderer implements Renderer {
       this.steered = true;
       this.#send("steer", timing(effect, time));
     }
+  }
+  commit(effect: KeyframeEffect, target: Element): Record<string, string> {
+    const view = target.ownerDocument.defaultView as unknown as { getComputedStyle(element: Element): { getPropertyValue(name: string): string } };
+    const computed = view.getComputedStyle(target);
+    return Object.fromEntries([...propertiesOf(effect)].map(name => [name, computed.getPropertyValue(name)]));
   }
   hide(natural: boolean, finished: boolean): void {
     if (this.quiet || natural && !this.steered) return;

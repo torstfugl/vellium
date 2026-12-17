@@ -591,6 +591,10 @@ fn prepare_query(
         }
         22 => return Some(Request::Animate(id, string(scope, arg)?)),
         23 => Query::CssAnimations(id),
+        25 => Query::CommitStyles {
+            target: id,
+            id: unsigned(arg)?,
+        },
         24 => return Some(Request::Highlights(id, string(scope, arg)?)),
         6 | 12 | 20 | 21 => {
             let arg = Local::<v8::Object>::try_from(arg).ok()?;

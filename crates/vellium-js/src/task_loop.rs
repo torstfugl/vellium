@@ -378,6 +378,7 @@ impl TaskLoop {
             invoke(scope, callback, &[timestamp.into()]);
             crate::rejections::checkpoint(scope);
         }
+        crate::rejections::checkpoint(scope);
         Ok(())
     }
 }

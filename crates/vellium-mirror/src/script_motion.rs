@@ -6,8 +6,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use style::{
-    animation::{Animation, AnimationSetKey, AnimationState, KeyframesIterationState, Transition},
+    animation::{
+        Animation, AnimationSetKey, AnimationState, ElementAnimationSet, KeyframesIterationState,
+        Transition,
+    },
     dom::OpaqueNode,
+    properties::animated_properties::AnimationValue,
     script_animation::{ScriptEffect, ScriptKey, ScriptTiming},
     selector_parser::PseudoElement,
     stylesheets::keyframes_rule::KeyframesAnimation,
@@ -206,6 +210,29 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// The values that script effect `id` animates on `target`, with the
+    /// effects over it left out.
+    pub fn script_values(&self, target: NodeId, id: u32) -> Vec<AnimationValue> {
+        let values = self.with_animation_set(target, None, |set| {
+            let end = set
+                .animations
+                .iter()
+                .position(|animation| animation.script.is_some_and(|key| key.id == id))?;
+            let below = ElementAnimationSet {
+                animations: set.animations[..=end].to_vec(),
+                ..Default::default()
+            };
+            let values = below.get_value_map_for_active_animations(self.motion.now)?;
+            Some(
+                values
+                    .into_values()
+                    .filter(|value| set.animations[end].animates(value.id()))
+                    .collect(),
+            )
+        });
+        values.flatten().unwrap_or_default()
     }
 
     /// The keyframes of an effect that script created.

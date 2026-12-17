@@ -69,8 +69,8 @@ class TimerHeap {
   }
 }
 
-/** Work that each frame runs before its requestAnimationFrame callbacks. */
-type FrameClock = { readonly active: boolean; frame(timestamp: number): void };
+/** Work that each frame runs before its requestAnimationFrame callbacks, and after them. */
+type FrameClock = { readonly active: boolean; frame(timestamp: number): void; rendered(): void };
 
 type TimingCallbacks = {
   fireTimer(): void;
@@ -241,6 +241,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     }
     frameHandles = [];
     frameIndex = 0;
+    frameClock?.rendered();
   }
 
   // requestIdleCallback: callbacks requested during an idle period wait for

@@ -567,6 +567,12 @@ pub enum Query<'a> {
         target: NodeId,
         command: &'a str,
     },
+    /// The values that script effect `id` and those below it give the
+    /// element's properties, for `Animation.commitStyles`: a JSON object.
+    CommitStyles {
+        target: NodeId,
+        id: u32,
+    },
     /// The CSS transitions and animations in effect, as `QueryValue::String`
     /// with the JSON that vellium-dom's `animation/css.ts` reads.
     CssAnimations(NodeId),

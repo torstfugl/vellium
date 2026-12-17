@@ -236,6 +236,19 @@ pub(crate) fn apply(
     Ok(())
 }
 
+pub(crate) fn committed(document: &Document, target: NodeId, id: u32) -> String {
+    let values = document.script_values(target, id);
+    let values: serde_json::Map<_, _> = values
+        .iter()
+        .map(|value| {
+            let declaration = value.uncompute();
+            let name = declaration.id().to_css_string();
+            (name, declared_value(&declaration).into())
+        })
+        .collect();
+    Value::Object(values).to_string()
+}
+
 /// The document's CSS transitions, then its CSS animations, each in the order
 /// `Animation`'s composite order gives them.
 pub(crate) fn running(document: &Document, cascade: &Cascade<'_>) -> String {

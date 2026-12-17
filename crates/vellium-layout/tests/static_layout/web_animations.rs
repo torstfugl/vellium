@@ -281,3 +281,38 @@ fn a_canceled_transition_jumps_to_its_end_without_a_new_one() {
         assert_eq!(events.last().unwrap().kind, Event::TransitionCancel);
     });
 }
+
+#[test]
+fn committed_values_stop_at_the_effect_that_asks() {
+    play("#box { width: 10px; font-size: 10px }", |player, node| {
+        let held = |id, css: &str| {
+            let held = timing(0, 1000, json!({ "start": null, "hold": 500 }));
+            show(id, json!([frame(1.0, css)]), held)
+        };
+        player.animate(0, node, held(1, "width: 3em; height: 4px"));
+        player.animate(0, node, held(2, "width: 500px"));
+        let commit = Query::CommitStyles {
+            target: node,
+            id: 1,
+        };
+        let Ok(QueryValue::String(values)) = player.engine.query(&player.at(0), commit) else {
+            panic!("expected the committed values");
+        };
+        let values: Value = serde_json::from_str(&values).unwrap();
+        assert_eq!(values["width"], "20px");
+        assert_eq!(values.as_object().unwrap().len(), 2);
+    });
+}
+
+#[test]
+fn an_effect_that_starts_with_a_style_change_keeps_transitions_out() {
+    let css = "#box { opacity: 1; transition: opacity 1s linear }";
+    play(css, |player, node| {
+        player.set_inline(node, "opacity", "0.5");
+        let fade = json!([frame(0.0, "opacity: 0"), frame(1.0, "opacity: 1")]);
+        player.animate(0, node, show(1, fade, timing(0, 1000, json!({}))));
+        assert_eq!(player.style(500, node, "opacity"), "0.5");
+        assert_eq!(player.running(500), json!([]));
+        assert!(player.engine.take_animation_events().is_empty());
+    });
+}

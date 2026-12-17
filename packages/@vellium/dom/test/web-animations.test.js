@@ -16,6 +16,7 @@ function setup() {
     query(kind, id, argument) {
       if (kind === 22) commands.push({ target: id, ...JSON.parse(argument) });
       if (kind === 23) return JSON.stringify(engine.running);
+      if (kind === 25) return JSON.stringify({ opacity: "0.5" });
       if (kind === 4) return argument.property === "display" ? "block" : "0.5";
       return undefined;
     },
@@ -83,11 +84,14 @@ test("pause, seek, play, reverse and playbackRate follow the timing model", asyn
   await frame(120);
   assert.equal(animation.currentTime, 50);
   animation.reverse();
+  assert.equal(animation.playbackRate, 2, "a reversal waits for the next frame");
   await frame(130);
-  assert.equal(animation.currentTime, 30);
+  assert.deepEqual([animation.currentTime, animation.playbackRate], [70, -2]);
   await frame(150);
+  assert.equal(animation.currentTime, 30);
+  await frame(170);
   assert.deepEqual([animation.currentTime, animation.playState], [0, "finished"]);
-  assert.equal(animation.startTime, origin + 145);
+  assert.equal(animation.startTime, origin + 165);
 });
 
 test("cancel rejects finished, clears the effect and fires cancel at the next frame", async () => {
@@ -203,10 +207,11 @@ test("getAnimations() reports the engine's transitions, which script can finish"
   assert.equal(next.playState, "idle");
 });
 
-test("commitStyles writes the computed values inline", () => {
-  const { box } = setup();
-  const animation = box.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 10, fill: "forwards" });
+test("commitStyles writes the engine's values inline, also after the end", () => {
+  const { box, commands } = setup();
+  const animation = box.animate([{ opacity: 0 }, { opacity: 1 }], 10);
   animation.finish();
   animation.commitStyles();
   assert.equal(box.style.opacity, "0.5");
+  assert.deepEqual(commands.slice(-2).map(({ op, timing }) => [op, timing?.fill, timing?.hold]), [["show", "both", 10], ["hide", undefined, undefined]]);
 });

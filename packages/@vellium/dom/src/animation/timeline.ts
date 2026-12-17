@@ -35,6 +35,7 @@ export class AnimationPlaybackEvent extends Event {
   }
 }
 
+type Queued = { target: Animation; event: AnimationPlaybackEvent; due: number; order: number };
 type Advance = (animation: Animation) => void;
 
 /** The frame clock of the realm, with the animations that a frame has to update. */
@@ -42,23 +43,35 @@ class Clock {
   time = 0;
   /** Animations that are pending, or that will finish without another call. */
   readonly moving = new Set<Animation>();
-  #events: { target: Animation; event: AnimationPlaybackEvent }[] = [];
+  /** Elements where a finished animation may now cover an older one. */
+  readonly covering = new Set<Element>();
+  #events: Queued[] = [];
   #byElement = new WeakMap<Element, Set<Animation>>();
   #targets = new Set<WeakRef<Element>>();
 
-  get active(): boolean { return this.moving.size !== 0 || this.#events.length !== 0; }
+  get active(): boolean { return this.moving.size !== 0 || this.covering.size !== 0 || this.#events.length !== 0; }
 
-  queue(target: Animation, type: string, currentTime: number | null): void {
-    this.#events.push({ target, event: new AnimationPlaybackEvent(type, { currentTime, timelineTime: this.time }) });
+  /** `due` is the timeline time the event belongs to, and `order` the animation's place in composite order. */
+  queue(target: Animation, type: string, currentTime: number | null, due: number, order: number): void {
+    const event = new AnimationPlaybackEvent(type, { currentTime, timelineTime: this.time });
+    this.#events.push({ target, event, due, order });
   }
   /** Web Animations' "update animations and send events". */
-  frame(time: number, advance: Advance): void {
+  frame(time: number, advance: Advance, replaceCovered: (target: Element) => void): void {
     this.time = time;
     for (const animation of [...this.moving]) advance(animation);
+    for (const target of this.covering) replaceCovered(target);
+    this.covering.clear();
     // Reactions to the promises settled above run before the events.
     queueMicrotask(() => {
-      for (const { target, event } of this.#events.splice(0)) dispatchTrustedEvent(target, event);
+      const events = this.#events.splice(0).sort((a, b) => a.due === b.due ? a.order - b.order : a.due - b.due);
+      for (const { target, event } of events) dispatchTrustedEvent(target, event);
     });
+  }
+
+  /** Starts what a requestAnimationFrame callback played, so that it runs from this frame. */
+  rendered(advance: Advance): void {
+    for (const animation of [...this.moving]) if (animation.pending) advance(animation);
   }
 
   attach(target: Element, animation: Animation): void {

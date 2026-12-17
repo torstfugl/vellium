@@ -755,6 +755,20 @@ trait PrivateMatchMethods: TElement {
                 &new_values,
                 &mut resolver,
             );
+
+            // The style was cascaded before these animations existed. A property
+            // that one of them now holds must not look changed to transitions.
+            if might_need_transitions_update
+                && let Some(map) = animation_set.get_value_map_for_active_animations(
+                    shared_context.current_time_for_animations,
+                )
+            {
+                let style = after_change_style.get_or_insert_with(|| new_values.clone());
+                let style = Arc::make_mut(style);
+                for value in map.values() {
+                    value.set_in_style_for_servo(style, shared_context);
+                }
+            }
         }
 
         animation_set.update_transitions_for_new_style(
