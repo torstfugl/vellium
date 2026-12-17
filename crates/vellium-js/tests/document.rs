@@ -898,13 +898,13 @@ fn scripts_and_frame_run_on_the_same_realm_with_engine_bindings() {
     .unwrap();
     assert_eq!(
         runner.eval("order").unwrap(),
-        r#"["loading","external","checkpoint","dep","http://vellium.invalid/src/index.html",true,"dynamic"]"#
+        r#"["loading","external","checkpoint","last","dep","http://vellium.invalid/src/index.html",true,"dynamic"]"#
     );
     clock.set(origin + Duration::from_millis(5));
     runner.run_ready().unwrap();
     assert_eq!(
         runner.eval("order.slice(-4)").unwrap(),
-        r#"["awaited","error","last","load:complete"]"#
+        r#"["dynamic","awaited","error","load:complete"]"#
     );
     assert!(
         trace.borrow().is_empty(),
@@ -1417,11 +1417,11 @@ fn inactive_accessibility_never_enters_the_tree_builder() {
 
 #[test]
 fn accessibility_action_module_loads_once_on_first_action() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use vellium_types::a11y::{
         A11yNode,
         accesskit::{Action, ActionRequest, NodeId as AxId, TreeId},
     };
-    use std::sync::atomic::{AtomicUsize, Ordering};
     support::initialize_v8();
     let trace = Trace::default();
     let reads = Arc::new(AtomicUsize::new(0));

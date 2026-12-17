@@ -2,15 +2,22 @@
 
 //! Bootstrap a packed document in a fresh context of the window isolate.
 
-use std::{cell::RefCell, collections::BTreeMap, pin::Pin, rc::Rc, sync::Arc, time::Instant};
-
-use vellium_types::{
-    engine::{DocumentEngine, MediaState},
-    pack::ScriptKind,
-    render::FramePainter,
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    pin::Pin,
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
 };
+
 use url::Url;
 use v8::{Function, Global, Local, Object, PinScope};
+use vellium_types::{
+    engine::{DocumentEngine, MediaState},
+    pack::{ScriptEntry, ScriptFlags, ScriptKind},
+    render::FramePainter,
+};
 
 use super::{
     DocumentError, DocumentOptions, Realm, StartupScript, function, millis, runtime_module,
@@ -564,9 +571,14 @@ impl<'engine> RealmInit<'_, 'engine> {
         let focus_fixup = function(scope, api, "runFocusFixup")?;
         let finish = function(scope, api, "finishDocumentStartup")?;
         let resize = function(scope, api, "notifyWindowResize")?;
-        let scripts = packed
+        // Modules and `defer` scripts wait until the document is parsed.
+        let (mut scripts, deferred): (VecDeque<_>, VecDeque<_>) = packed
             .scripts()
             .filter(|(entry, _, _)| entry.kind != ScriptKind::ExternalStylesheet)
+            .partition(|(entry, _, _)| !is_deferred(entry));
+        scripts.extend(deferred);
+        let scripts = scripts
+            .into_iter()
             .map(|(entry, source, base)| StartupScript {
                 kind: entry.kind,
                 node: entry.node_id,
@@ -622,6 +634,14 @@ impl<'engine> RealmInit<'_, 'engine> {
             clock,
             test_control: options.test_control,
         })
+    }
+}
+
+fn is_deferred(entry: &ScriptEntry) -> bool {
+    match entry.kind {
+        ScriptKind::InlineModule | ScriptKind::ExternalModule => true,
+        ScriptKind::ExternalClassic => entry.flags.contains(ScriptFlags::DEFER),
+        ScriptKind::InlineClassic | ScriptKind::ExternalStylesheet => false,
     }
 }
 
