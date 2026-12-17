@@ -8,7 +8,7 @@ use vellium_paint::{
 };
 use vellium_types::{Rect, Size, render::Viewport};
 
-use super::Target;
+use super::targets::Target;
 
 pub(super) const TILE_SIZE: u32 = 512;
 pub(super) const TEXTURE_BUDGET: u64 = 256 * 1024 * 1024;

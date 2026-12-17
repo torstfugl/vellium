@@ -11,6 +11,7 @@ mod overdraw;
 mod paths;
 mod resources;
 mod small_paths;
+mod targets;
 mod tiles;
 
 use std::{collections::HashSet, fmt, sync::mpsc, time::Duration};
@@ -30,11 +31,12 @@ use self::{
     instances::{Batch, Masks, Prepared, RasterTransform},
     paths::Paths,
     resources::Resources,
+    targets::{Target, Targets},
     tiles::{PixelRect, TEXTURE_BUDGET, TileCache, Update, intersection},
 };
 use crate::{
     AdapterPreference, BackendKind, Error, FailureStage, GpuSelectionConfig, GraphicsError,
-    SCENE_FORMAT, connect, extent, readback_region, readback_rgba, select_headless_renderer,
+    SCENE_FORMAT, connect, readback_region, readback_rgba, select_headless_renderer,
     validate_extent,
 };
 
@@ -51,6 +53,7 @@ pub struct StaticRenderer {
     canvas: vellium_canvas::Renderer,
     small_paths: small_paths::SmallPaths,
     warned_3d: HashSet<FragmentId>,
+    targets: Targets,
     tiles: Option<TileCache>,
     tile_stats: TileStats,
     drag_cache: Option<CachedDragImage>,
@@ -185,6 +188,7 @@ impl StaticRenderer {
             canvas,
             small_paths: Default::default(),
             warned_3d: HashSet::new(),
+            targets: Targets::default(),
             tiles: None,
             tile_stats: TileStats::default(),
             drag_cache: None,
@@ -203,6 +207,7 @@ impl StaticRenderer {
         self.tiles = None;
         self.tile_stats = TileStats::default();
         self.drag_cache = None;
+        self.targets = Targets::default();
         if level == Trim::All {
             self.small_paths = Default::default();
             self.release_vello();
@@ -405,14 +410,17 @@ impl StaticRenderer {
             .retire_before(&self.device, oldest_frame, self.in_flight.as_ref())
     }
 
-    /// Render into an sRGB-encoded, premultiplied RGBA8 target.
+    /// Render into an sRGB-encoded, premultiplied RGBA8 target, which the next
+    /// render may draw over.
     pub fn render(&mut self, frame: &CommittedFrame) -> Result<wgpu::Texture, Error> {
         let [width, height] = frame.viewport.device;
         let scale = frame.viewport.scale as f32;
         let data = self.prepare(frame)?;
         let overlay = self.prepare_drag_overlay(frame)?;
         let size = [width, height];
-        let target = Target::scene(&self.device, size, self.supports_view_formats);
+        let target = self
+            .targets
+            .scene(&self.device, size, self.supports_view_formats);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         drop(target.pass(&mut encoder, wgpu::LoadOp::Clear(wgpu::Color::WHITE)));
         if !data.instances.is_empty() {
@@ -424,6 +432,7 @@ impl StaticRenderer {
                 encoder: &mut encoder,
                 raster,
                 effects: &self.effects,
+                targets: &self.targets,
                 nodes: &frame.frame.property_trees.effects,
                 masks: &data.masks,
                 size,
@@ -477,7 +486,7 @@ impl StaticRenderer {
             let view = self
                 .atlas_view
                 .get_or_insert_with(|| atlas::AtlasView::new(&self.device));
-            let thumbnails = Target::new(&self.device, size);
+            let thumbnails = self.targets.layer(&self.device, size);
             drop(thumbnails.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
             view.draw(&self.device, encoder, &thumbnails, size, &pages, &panels);
             self.effects.draw_in(
@@ -512,7 +521,7 @@ impl StaticRenderer {
             }
         }
         for list in &lists {
-            let overlay = Target::new(&self.device, size);
+            let overlay = self.targets.layer(&self.device, size);
             drop(overlay.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
             let data = self.prepare(list)?;
             if !data.instances.is_empty() {
@@ -524,6 +533,7 @@ impl StaticRenderer {
                     encoder,
                     raster,
                     effects: &self.effects,
+                    targets: &self.targets,
                     nodes: &list.frame.property_trees.effects,
                     masks: &data.masks,
                     size,
@@ -626,6 +636,7 @@ impl StaticRenderer {
                 encoder: &mut encoder,
                 raster,
                 effects: &self.effects,
+                targets: &self.targets,
                 nodes: &drag_frame.frame.property_trees.effects,
                 masks: &data.masks,
                 size,
@@ -676,6 +687,7 @@ impl StaticRenderer {
             })?;
         }
         self.in_flight = Some(self.queue.submit([encoder.finish()]));
+        self.targets.end_frame();
         Ok(())
     }
 
@@ -811,7 +823,9 @@ impl StaticRenderer {
             return Ok(cached_scene.texture);
         }
         // The retained scene stays free of overlay pixels: draw on a copy.
-        let output = Target::scene(&self.device, viewport.device, self.supports_view_formats);
+        let output = self
+            .targets
+            .scene(&self.device, viewport.device, self.supports_view_formats);
         let mut encoder = self.device.create_command_encoder(&Default::default());
         tiles::copy(
             &mut encoder,
@@ -873,85 +887,6 @@ impl StaticRenderer {
             }
         }
         Ok(pixels)
-    }
-}
-
-#[derive(Clone, Debug)]
-struct Target {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
-}
-
-impl Target {
-    fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
-        Self::with_view_formats(device, size, &[])
-    }
-
-    fn scene(device: &wgpu::Device, size: [u32; 2], supports_view_formats: bool) -> Self {
-        Self::with_view_formats(
-            device,
-            size,
-            crate::scene_view_formats(supports_view_formats),
-        )
-    }
-
-    fn with_view_formats(
-        device: &wgpu::Device,
-        [width, height]: [u32; 2],
-        view_formats: &[wgpu::TextureFormat],
-    ) -> Self {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("vellium static render target"),
-            size: extent(width, height),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: SCENE_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-            view_formats,
-        });
-        Self {
-            view: texture.create_view(&Default::default()),
-            texture,
-        }
-    }
-
-    fn pass<'a>(
-        &self,
-        encoder: &'a mut wgpu::CommandEncoder,
-        load: wgpu::LoadOp<wgpu::Color>,
-    ) -> wgpu::RenderPass<'a> {
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("vellium static render pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        })
-    }
-
-    fn copy(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        size: [u32; 2],
-    ) -> Self {
-        let target = Self::new(device, size);
-        encoder.copy_texture_to_texture(
-            self.texture.as_image_copy(),
-            target.texture.as_image_copy(),
-            self.texture.size(),
-        );
-        target
     }
 }
 
@@ -1219,6 +1154,7 @@ struct Passes<'a> {
     encoder: &'a mut wgpu::CommandEncoder,
     raster: BoundRaster<'a>,
     effects: &'a Effects,
+    targets: &'a Targets,
     nodes: &'a [EffectNode],
     masks: &'a [Masks],
     size: [u32; 2],
@@ -1269,7 +1205,7 @@ impl Passes<'_> {
     /// Rasterize mask instance `index`. Only `scissor` of the mask is drawn;
     /// the rest stays transparent, so callers sample it only inside `scissor`.
     fn mask(&mut self, index: u32, scissor: PixelRect) -> Target {
-        let mask = Target::new(self.device, self.size);
+        let mask = self.targets.layer(self.device, self.size);
         let [w, h] = self.size;
         self.raster.draw(
             &mut mask.pass(self.encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
@@ -1324,11 +1260,11 @@ impl Passes<'_> {
         let effect = &self.nodes[id.0 as usize];
         let masks = self.masks[id.0 as usize];
         if let Some(index) = masks.backdrop {
-            let original = parent.copy(self.device, self.encoder, self.size);
+            let original = parent.copy(self.device, self.encoder, self.targets, self.size);
             let filtered = self
                 .effects
                 .filter(
-                    self.device,
+                    (self.device, self.targets),
                     self.encoder,
                     original.clone(),
                     self.size,
@@ -1346,13 +1282,13 @@ impl Passes<'_> {
                 false,
             );
         }
-        let group = Target::new(self.device, self.size);
+        let group = self.targets.layer(self.device, self.size);
         drop(group.pass(self.encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
         self.group(id, &group, batches);
         let filtered = self
             .effects
             .filter(
-                self.device,
+                (self.device, self.targets),
                 self.encoder,
                 group,
                 self.size,
@@ -1381,7 +1317,7 @@ impl Passes<'_> {
                 Some(area),
             );
         } else {
-            let backdrop = parent.copy(self.device, self.encoder, self.size);
+            let backdrop = parent.copy(self.device, self.encoder, self.targets, self.size);
             self.effects.draw(
                 self.device,
                 self.encoder,

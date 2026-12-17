@@ -2,7 +2,7 @@
 //! The overdraw overlay: every draw of the frame is counted per pixel in an
 //! 8-bit target, then mapped to a heat map that is composited over the scene.
 
-use super::{Raster, Target, instances::Batch};
+use super::{Raster, instances::Batch, targets::Target};
 use crate::{SCENE_FORMAT, extent};
 
 pub(super) struct Overdraw {

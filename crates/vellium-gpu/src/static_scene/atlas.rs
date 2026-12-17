@@ -4,7 +4,7 @@
 
 use wgpu::util::DeviceExt;
 
-use super::{PixelRect, Target, resources::AtlasPage};
+use super::{PixelRect, resources::AtlasPage, targets::Target};
 use crate::SCENE_FORMAT;
 
 /// Thumbnail side, gap and bar height, in CSS pixels.

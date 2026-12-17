@@ -6,8 +6,8 @@ use vellium_types::fragment::BlendMode;
 use wgpu::util::DeviceExt;
 
 use super::{
-    Target,
     color::{premul, srgb},
+    targets::{Target, Targets},
     texture_entry,
     tiles::PixelRect,
 };
@@ -225,7 +225,7 @@ impl Effects {
 
     pub fn filter<'a>(
         &'a self,
-        device: &'a wgpu::Device,
+        (device, targets): (&'a wgpu::Device, &'a Targets),
         encoder: &'a mut wgpu::CommandEncoder,
         source: Target,
         size: [u32; 2],
@@ -235,6 +235,7 @@ impl Effects {
         Filters {
             effects: self,
             device,
+            targets,
             encoder,
             source,
             size,
@@ -305,8 +306,16 @@ impl Effects {
             false,
         );
         let filters: Vec<_> = filters.iter().copied().map(Filter::from).collect();
+        let targets = Targets::default();
         let filtered = self
-            .filter(device, &mut encoder, premultiplied, size, 1.0, false)
+            .filter(
+                (device, &targets),
+                &mut encoder,
+                premultiplied,
+                size,
+                1.0,
+                false,
+            )
             .apply(&filters);
         let straight = Target::new(device, size);
         self.draw(
@@ -328,6 +337,7 @@ impl Effects {
 pub(super) struct Filters<'a> {
     effects: &'a Effects,
     device: &'a wgpu::Device,
+    targets: &'a Targets,
     encoder: &'a mut wgpu::CommandEncoder,
     source: Target,
     size: [u32; 2],
@@ -397,7 +407,7 @@ impl Filters<'_> {
         };
         let horizontal = self.pass(params, &self.source.view.clone());
         params.options[1] = 1;
-        let vertical = Target::new(self.device, self.size);
+        let vertical = self.targets.layer(self.device, self.size);
         self.effects.draw(
             self.device,
             self.encoder,
@@ -410,7 +420,7 @@ impl Filters<'_> {
     }
 
     fn pass(&mut self, params: Params, secondary: &wgpu::TextureView) -> Target {
-        let target = Target::new(self.device, self.size);
+        let target = self.targets.layer(self.device, self.size);
         self.effects.draw(
             self.device,
             self.encoder,

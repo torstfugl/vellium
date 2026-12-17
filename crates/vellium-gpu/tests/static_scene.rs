@@ -1753,6 +1753,44 @@ fn trimming_gives_memory_back_and_the_next_frame_draws_the_same() {
 }
 
 #[test]
+fn effect_layers_share_their_textures() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut draw = |layers: u16| {
+        let mut scene = Scene::new([256, 256], 1.0, PaintValues::default());
+        for layer in 0..layers {
+            let mut style = solid(color(0.0, 0.0, 1.0));
+            style.properties.opacity = 0.5;
+            let rect = Rect::new(0.0, f32::from(layer) * 20.0, 256.0, 10.0);
+            scene.add(ROOT, rect, style);
+        }
+        let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        for layer in 0..usize::from(layers) {
+            pixels.near(128, layer * 20 + 5, [128, 128, 255, 255], 1);
+            assert_eq!(pixels.at(128, layer * 20 + 15), WHITE);
+        }
+        let targets = || {
+            let report = gpu.device().generate_allocator_report()?;
+            let target = |name: &str| name == "vellium static render target";
+            Some(
+                report
+                    .allocations
+                    .iter()
+                    .filter(|a| target(&a.name))
+                    .count(),
+            )
+        };
+        (targets(), pixels)
+    };
+    let (one, _) = draw(1);
+    let (many, first) = draw(8);
+    assert_eq!(one, many);
+    // The next frame draws into the same textures and shows none of the last.
+    let (again, second) = draw(8);
+    assert_eq!(again, many);
+    assert!(first.data == second.data);
+}
+
+#[test]
 fn canvas_filters_are_per_draw_and_restore_across_submits() {
     let Some(mut gpu) = gpu() else { return };
     let id = NodeId::new(2, 0).unwrap();
