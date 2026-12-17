@@ -141,6 +141,14 @@ fn screenshot_uses_the_packed_cascade_and_css_viewport_at_dpr() {
     assert_eq!(retina_pixels[4 * 80 + 7], [0xff, 0xc8, 0x00, 255]);
 }
 
+#[cfg(all(windows, target_env = "msvc"))]
+#[test]
+fn the_runtime_asks_windows_for_the_segment_heap() {
+    let binary = std::fs::read(env!("CARGO_BIN_EXE_vellium-runtime")).unwrap();
+    let setting = b">SegmentHeap</heapType>";
+    assert!(binary.windows(setting.len()).any(|bytes| bytes == setting));
+}
+
 #[test]
 fn runtime_cli_validates_its_screenshot_flags() {
     let output = Command::new(env!("CARGO_BIN_EXE_vellium-runtime"))

@@ -7,6 +7,16 @@ use std::{
 };
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        let manifest = fs::canonicalize("windows.manifest").expect("the Windows manifest");
+        println!("cargo:rerun-if-changed=windows.manifest");
+        println!("cargo:rustc-link-arg-bin=vellium-runtime=/MANIFEST:EMBED");
+        println!(
+            "cargo:rustc-link-arg-bin=vellium-runtime=/MANIFESTINPUT:{}",
+            manifest.display()
+        );
+    }
+
     let package = Path::new("../../packages/@vellium/dom");
     let out = env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR");
     let out = Path::new(&out);
