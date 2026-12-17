@@ -3747,6 +3747,13 @@ type FrameList = {
 
 const windowNameTags = new Set(["embed", "form", "img", "object"]);
 
+/**
+ * Every `id` and `name` an element has had. Scripts read globals that don't
+ * exist to detect features, and for those a lookup stops here instead of
+ * walking the document.
+ */
+const elementNames = shared("document.elementNames", () => new Set<string>());
+
 function windowElements(document: Document): Map<string, Element[]> {
   const state = documents.get(document)!;
   if (state.windowElements) return state.windowElements;
@@ -3777,7 +3784,7 @@ function windowNamedProperties(document: Document): object {
     if (typeof key !== "string" || !key || Reflect.has(target, key)) return undefined;
     const frame = documents.get(document)?.frames?.namedWindows.get(key);
     if (frame) return frame;
-    const matches = windowElements(document).get(key);
+    const matches = elementNames.has(key) ? windowElements(document).get(key) : undefined;
     if (!matches || matches.length === 1) return matches?.[0];
     const cached = lists.get(key)?.deref();
     if (cached) return cached;
@@ -5179,6 +5186,7 @@ function attributesFor(element: Element, key: string): Map<string, Attribute> | 
 }
 
 function storeAttribute(element: Element, attribute: Attribute): void {
+  if (namesElement(attribute)) elementNames.add(attribute.value);
   const attributes = nodeState(element).attributes ??= new Map();
   const key = attributeKey(attribute.namespaceURI, attribute.localName);
   const added = !attributes.has(key);
@@ -5190,10 +5198,12 @@ function storeAttribute(element: Element, attribute: Attribute): void {
   }
 }
 
+function namesElement(attribute: Attribute): boolean {
+  return attribute.namespaceURI === null && (attribute.localName === "id" || attribute.localName === "name");
+}
+
 function invalidateWindowName(element: Element, attribute: Attribute): void {
-  if (attribute.namespaceURI === null && (attribute.localName === "id" || attribute.localName === "name")) {
-    documents.get(element.ownerDocument)!.windowElements = undefined;
-  }
+  if (namesElement(attribute)) documents.get(element.ownerDocument)!.windowElements = undefined;
 }
 
 function writeAttribute(element: Element, attribute: Attribute, initial = false): void {

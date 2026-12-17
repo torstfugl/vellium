@@ -102,3 +102,26 @@ test("Window named access follows tree order, respects shadowing and keeps colle
   add("div", "id", "toString");
   assert.equal(global.toString, Object.prototype.toString);
 });
+
+test("Window named access finds names that came from markup, clones and Attr values", () => {
+  const global = {};
+  const document = installDOM(global);
+  const host = document.body.appendChild(document.createElement("div"));
+  assert.equal(global.fromAttr, undefined);
+  host.id = "before";
+  host.getAttributeNode("id").value = "fromAttr";
+  assert.equal(global.fromAttr, host);
+  assert.equal(global.before, undefined);
+  const fresh = document.createAttribute("id");
+  fresh.value = "fromNode";
+  host.setAttributeNode(fresh);
+  assert.equal(global.fromNode, host);
+  const form = document.createElement("form");
+  form.setAttributeNS(null, "name", "fromNS");
+  document.body.append(form);
+  assert.equal(global.fromNS, form);
+  const clone = form.cloneNode();
+  form.remove();
+  document.body.append(clone);
+  assert.equal(global.fromNS, clone);
+});
