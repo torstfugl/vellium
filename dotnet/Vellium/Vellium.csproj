@@ -27,6 +27,8 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="$(VelliumNativePath)" Condition="Exists('$(VelliumNativePath)')" Link="$(VelliumNativeName)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <!-- The licences of what is linked into it ask to travel with it. -->
+    <None Include="../../THIRD_PARTY_NOTICES.txt" Link="Vellium.THIRD_PARTY_NOTICES.txt" CopyToOutputDirectory="PreserveNewest" Pack="true" PackagePath="Vellium.THIRD_PARTY_NOTICES.txt" />
     <None Include="runtimes/**" Pack="true" PackagePath="runtimes" />
   </ItemGroup>
 
