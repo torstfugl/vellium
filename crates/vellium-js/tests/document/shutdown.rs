@@ -142,3 +142,44 @@ fn render_disconnect_closes_a_document_even_before_its_shutdown_message() {
     ));
     assert_eq!(*trace.borrow(), ["query:0"]);
 }
+
+#[test]
+fn close_during_a_timer_stops_the_page_without_an_error() {
+    support::initialize_v8();
+    let origin = Instant::now();
+    let trace = Trace::default();
+    let shutdown = DocumentShutdown::default();
+    let close = shutdown.clone();
+    let mut engine = Engine::new(trace.clone());
+    engine.before_query = Some(Box::new(move || {
+        close.close();
+        Ok(())
+    }));
+    let reported = Arc::new(errors_tests::Recorder::default());
+    let source = sources(|_| None).with_shutdown(shutdown);
+    source.add_script_error_observer(reported.clone());
+    let runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        source,
+        Box::new(engine),
+        Box::new(Paint(trace)),
+        Instant::now,
+    )
+    .unwrap();
+    let (send, receiver) = mpsc::channel();
+    let (reply, eval) = mpsc::channel();
+    send.send(DocumentTask::Eval {
+        script: "setTimeout(() => {
+                Promise.resolve().then(() => { throw new Error('microtask after the close'); });
+                document.body.offsetWidth; while (true) {}
+            });
+            setTimeout(() => { throw new Error('ran after the close'); })"
+            .into(),
+        reply,
+    })
+    .unwrap();
+    runner.run(receiver, |_| {}).unwrap();
+    eval.recv_timeout(WAIT).unwrap().unwrap();
+    assert_eq!(reported.texts(), Vec::<String>::new());
+}

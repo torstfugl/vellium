@@ -169,6 +169,13 @@ pub(crate) fn install(
     Some(())
 }
 
+/// Whether the host closed the document this realm belongs to.
+pub(crate) fn is_closed(scope: &PinScope<'_, '_>) -> bool {
+    scope
+        .context_slot::<Network>()
+        .is_some_and(|net| net.shutdown.is_closed())
+}
+
 fn network<'a>(scope: &'a mut PinScope<'_, '_>) -> &'a mut Network {
     scope
         .context_slot_mut()

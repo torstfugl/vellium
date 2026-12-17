@@ -14,7 +14,7 @@ use vellium_js::document::ChildDocumentServices;
 type Seen = (ScriptErrorKind, ErrorRealm, String, u32, bool, bool);
 
 #[derive(Default)]
-struct Recorder(Mutex<Vec<Seen>>);
+pub(super) struct Recorder(Mutex<Vec<Seen>>);
 
 impl ScriptErrorObserver for Recorder {
     fn reported<'s>(&self, _: &mut v8::PinScope<'s, '_>, error: &ScriptError<'_, 's>) {
@@ -30,7 +30,7 @@ impl ScriptErrorObserver for Recorder {
 }
 
 impl Recorder {
-    fn texts(&self) -> Vec<String> {
+    pub(super) fn texts(&self) -> Vec<String> {
         self.0
             .lock()
             .unwrap()

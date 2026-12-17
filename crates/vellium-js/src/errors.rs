@@ -259,10 +259,16 @@ pub(crate) fn call_reporting<'s>(
         v8::tc_scope!(let scope, scope);
         match function.call(scope, receiver.into(), args) {
             Some(value) => return Some(value),
-            None => (scope.exception(), scope.message()),
+            // Closing the document stopped it, which is not a failure.
+            None if scope.has_terminated() => None,
+            None => Some((scope.exception(), scope.message())),
         }
     };
-    if let (Some(exception), message) = failure {
+    if failure.is_none() && crate::network::is_closed(scope) {
+        // V8 forgets the termination here. Its microtasks must not run either.
+        scope.terminate_execution();
+    }
+    if let Some((Some(exception), message)) = failure {
         report_caught(scope, exception, message);
     }
     None
