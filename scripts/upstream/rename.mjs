@@ -4,6 +4,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { renameFixture } from "./fixtures.mjs";
+
 // Attribution, history and vendored sources keep the upstream name.
 const KEEP = [/^LICENSE$/, /^NOTICE$/, /^CHANGELOG\.md$/, /^THIRD_PARTY_NOTICES\.txt$/, /^vendor\//, /^scripts\/upstream\//];
 const UPSTREAM_LINK = /project-oxreact(?:\/oxreact|\.github\.io\/oxreact)?/g;
@@ -26,7 +28,11 @@ for (const path of files) {
     renameSync(path, target);
   }
   const bytes = readFileSync(target);
-  if (bytes.includes(0)) continue;
+  if (bytes.includes(0)) {
+    const fixture = renameFixture(target, bytes);
+    if (fixture !== null) writeFileSync(target, fixture);
+    continue;
+  }
   const text = bytes.toString("utf8");
   const next = renameContent(text);
   if (next !== text) writeFileSync(target, next);
