@@ -1847,7 +1847,7 @@ fn rules_recorded_for_a_link_style_the_page_and_resolve_against_its_href() {
     else {
         panic!("expected a computed value");
     };
-    assert_eq!(image, "url(\"https://app.test/assets/dot.svg\")".into());
+    assert_eq!(image, "url(\"https://app.test/assets/dot.svg\")");
 }
 
 const TEXT_CSS: &str = "body { margin: 0; font: 16px/20px 'Liberation Mono', monospace }";
