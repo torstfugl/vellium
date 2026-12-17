@@ -106,8 +106,8 @@ impl<'pack> StaticDocument<'pack> {
         Ok(tree)
     }
 
-    pub fn css_warnings(&self) -> &[vellium_style::CssWarning] {
-        self.cascade.css_warnings()
+    pub fn css_warnings(&self) -> Vec<vellium_style::CssWarning> {
+        self.cascade.css_warnings(&self.document)
     }
 
     pub fn css_supports(&self, condition: &[u16]) -> bool {

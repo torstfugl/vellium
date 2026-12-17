@@ -232,6 +232,8 @@ impl Document {
             || focused != self.focused
             || !image_sources.is_empty()
             || self.renders(&slots);
+        self.style_sources.sheets |= !sheets.is_empty();
+        self.track_sheets(&slots);
         self.atoms.extend(atoms);
         self.sheets.extend(sheets);
         self.window_listeners = listeners;
@@ -277,6 +279,7 @@ impl Document {
             edit.following.extend(change.following);
         }
         self.snapshot_changes(&slots);
+        let moved = relocated.clone();
         self.relocated.extend(relocated);
         for (slot, entry) in slots {
             let entry = match entry {
@@ -323,6 +326,15 @@ impl Document {
             self.selector_pending.remove(id);
             self.sheets.remove(&id.raw());
         }
+        // Moving an ancestor moves the sheets below it too.
+        self.style_sources.sheets |= !moved.is_empty()
+            && self.sheet_owners.iter().any(|&owner| {
+                std::iter::successors(Some(owner), |&id| {
+                    let node = self.node(id)?;
+                    node.parent.or_else(|| shadow_host(node))
+                })
+                .any(|id| moved.contains(&id))
+            });
         Ok(FlushReport { applied, released })
     }
 
@@ -358,6 +370,59 @@ impl Document {
                 (_, prior) => prior.is_some_and(|prior| self.is_connected(prior.id)),
             }
         })
+    }
+
+    /// Notes which staged nodes hold style sheets, and whether the batch
+    /// changes any of them.
+    fn track_sheets(&mut self, slots: &BTreeMap<u32, Slot<DomNode>>) {
+        let owns = |id: Option<NodeId>| {
+            id.and_then(|id| match slots.get(&id.slot()) {
+                Some(Slot::Live(node)) => Some(node),
+                Some(_) => None,
+                None => self.node(id).map(|node| &node.dom),
+            })
+            .is_some_and(DomNode::owns_sheets)
+        };
+        let mut sources = self.style_sources;
+        let mut owners = Vec::new();
+        for (slot, entry) in slots {
+            let prior = match self.slots.get(slot) {
+                Some(Slot::Live(node)) => Some(&node.dom),
+                _ => None,
+            };
+            let staged = match entry {
+                Slot::Live(node) => Some(node),
+                _ => None,
+            };
+            for node in [prior, staged].into_iter().flatten() {
+                let holds = node.owns_sheets();
+                if holds {
+                    owners.push((node.id, staged.is_some_and(|staged| staged.id == node.id)));
+                }
+                if holds || matches!(node.kind, NodeKind::Text(_)) && owns(node.parent) {
+                    sources.sheets |= !matches!((prior, staged), (Some(prior), Some(staged))
+                        if prior.same_content(staged));
+                }
+            }
+            if let (Some(prior), Some(staged)) = (prior, staged) {
+                sources.sheets |= prior.shadow_root != staged.shadow_root
+                    || matches!(staged.kind, NodeKind::Document) && prior.list != staged.list;
+                sources.attributes |= prior.element().map(|element| &element.attrs)
+                    != staged.element().map(|element| &element.attrs);
+            } else {
+                sources.attributes |= staged
+                    .and_then(DomNode::element)
+                    .is_some_and(|element| !element.attrs.is_empty());
+            }
+        }
+        self.style_sources = sources;
+        for (id, live) in owners {
+            if live {
+                self.sheet_owners.insert(id);
+            } else {
+                self.sheet_owners.remove(&id);
+            }
+        }
     }
 
     fn snapshot_changes(&mut self, slots: &BTreeMap<u32, Slot<DomNode>>) {
@@ -1546,6 +1611,76 @@ mod tests {
         assert!(apply(&[(Opcode::Remove, CHILD, DETACHED.into(), 0.into())]));
         assert!(!apply(&[attr(DETACHED, "c".into())]));
         assert!(!apply(&[(Opcode::Release, DETACHED, 0.into(), 0.into())]));
+    }
+
+    #[test]
+    fn reports_which_batches_change_the_text_styles_come_from() {
+        use crate::StyleSources;
+        // Atoms, then nodes.
+        const DIV: u32 = 8;
+        const STYLE: u32 = 9;
+        const NAME: u32 = 10;
+        const HTML: u32 = 11;
+        const BOX: u32 = 4;
+        const SHEET: u32 = 5;
+        const CSS: u32 = 6;
+        const TEXT: u32 = 7;
+        let (mut doc, mut decoder) = setup();
+        let mut apply = |records: &[(Opcode, u32, Operand<'_>, Operand<'_>)]| {
+            let mut writer = BatchWriter::new();
+            for &(op, a, b, c) in records {
+                writer.record(op, 0, a, b, c).unwrap();
+            }
+            doc.apply_journal(&mut decoder, &writer.finish()[0])
+                .unwrap();
+            doc.take_style_sources()
+        };
+        let none = StyleSources::default();
+        let sheets = StyleSources {
+            sheets: true,
+            ..none
+        };
+        let insert = |parent, child: u32| (Opcode::Insert, parent, child.into(), 0.into());
+        let remove = |parent, child: u32| (Opcode::Remove, parent, child.into(), 0.into());
+        let text = |id, value| (Opcode::SetText, id, value, 0.into());
+
+        // A cascade has to read a new document, and one with its first sheet.
+        assert!(
+            apply(&[
+                (Opcode::DefineAtom, DIV, "div".into(), 1.into()),
+                (Opcode::DefineAtom, STYLE, "style".into(), 1.into()),
+                (Opcode::DefineAtom, NAME, "style".into(), 2.into()),
+                (
+                    Opcode::DefineAtom,
+                    HTML,
+                    "http://www.w3.org/1999/xhtml".into(),
+                    4.into(),
+                ),
+                (Opcode::CreateElement, CHILD, DIV.into(), HTML.into()),
+                (Opcode::CreateElement, BOX, DIV.into(), HTML.into()),
+                (Opcode::CreateElement, SHEET, STYLE.into(), HTML.into()),
+                (Opcode::CreateText, CSS, "a {}".into(), 0.into()),
+                (Opcode::CreateText, TEXT, "words".into(), 0.into()),
+                insert(SHEET, CSS),
+                insert(BOX, SHEET),
+                insert(CHILD, TEXT),
+                insert(ROOT, CHILD),
+            ])
+            .sheets
+        );
+        assert_eq!(apply(&[text(TEXT, "other words".into())]), none);
+        assert_eq!(
+            apply(&[(Opcode::SetAttr, CHILD, NAME.into(), "color: red".into())]),
+            StyleSources {
+                attributes: true,
+                ..none
+            }
+        );
+        assert_eq!(apply(&[insert(CHILD, BOX)]), sheets, "an ancestor attached");
+        assert_eq!(apply(&[text(CSS, "b {}".into())]), sheets);
+        assert_eq!(apply(&[text(TEXT, "words".into())]), none);
+        assert_eq!(apply(&[remove(CHILD, BOX)]), sheets, "an ancestor removed");
+        assert_eq!(apply(&[remove(CHILD, TEXT)]), none);
     }
 
     #[test]

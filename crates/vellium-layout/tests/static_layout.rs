@@ -798,10 +798,8 @@ fn publishes_snapshot_and_exact_resource_keys_before_paint() {
     assert_eq!(rasterized, glyph_keys);
     assert!(has_ink);
     assert_eq!(sender.watermark(), ResourceSeq(upload_count as u64));
-    let warning = document
-        .css_warnings()
-        .first()
-        .expect("ignored inline float");
+    let warnings = document.css_warnings();
+    let warning = warnings.first().expect("ignored inline float");
     assert_eq!(warning.property, "float");
     assert_eq!(warning.value, "left");
     assert_eq!(warning.stylesheet, url);

@@ -78,8 +78,6 @@ pub struct Cascade<'a> {
     /// Each connected shadow root's stylesheets, in its tree order and then
     /// its adopted order.
     shadow_sources: BTreeMap<NodeId, Vec<Source>>,
-    inline_styles: Vec<(NodeId, String)>,
-    warnings: Vec<CssWarning>,
     reported: HashSet<WarningLocation>,
     device_changed: bool,
     preferences: media::Preferences,
@@ -199,8 +197,6 @@ impl<'a> Cascade<'a> {
                 author_sheets: Vec::new(),
                 sources: Vec::new(),
                 shadow_sources: BTreeMap::new(),
-                inline_styles: Vec::new(),
-                warnings: Vec::new(),
                 reported: HashSet::new(),
                 device_changed: false,
                 preferences: Default::default(),
@@ -212,20 +208,29 @@ impl<'a> Cascade<'a> {
 
     pub fn update(&mut self, document: &mut Document, media: MediaData) -> Result<(), LoadError> {
         self.set_media(document, media);
+        let changed = document.take_style_sources();
+        // Reading every sheet costs far more than a small restyle, so only a
+        // change to one of them does.
         let AuthorSources {
             document: sources,
             shadows,
-            inline_styles,
-        } = self.sources(document);
-        let inline_changed = inline_styles != self.inline_styles;
-        let sheets_changed = self.sources != sources;
-        let shadows_changed = self.shadow_sources != shadows;
+            ..
+        } = if changed.sheets {
+            self.sources(document)
+        } else {
+            AuthorSources {
+                document: std::mem::take(&mut self.sources),
+                shadows: std::mem::take(&mut self.shadow_sources),
+                inline_styles: Vec::new(),
+            }
+        };
+        let sheets_changed = changed.sheets && self.sources != sources;
+        let shadows_changed = changed.sheets && self.shadow_sources != shadows;
         if self.device_changed || sheets_changed || shadows_changed || self.preferences_changed {
             // A shadow root's cascade data evaluates its media queries against
             // the device, so a new device rebuilds it too.
             if shadows_changed || self.device_changed || self.preferences_changed {
                 self.build_shadow_styles(document, &shadows);
-                self.shadow_sources = shadows;
             }
             if sheets_changed || self.preferences_changed {
                 {
@@ -241,7 +246,6 @@ impl<'a> Cascade<'a> {
                         .append_stylesheet(sheet.clone(), &document.style_lock().read());
                     self.author_sheets.push(sheet);
                 }
-                self.sources = sources;
             }
             document.cascade(&mut self.stylist, &self.document_url.clone().into());
             self.device_changed = false;
@@ -249,9 +253,10 @@ impl<'a> Cascade<'a> {
         } else {
             document.restyle(&mut self.stylist, &self.document_url.clone().into());
         }
-        if sheets_changed || inline_changed {
-            self.inline_styles = inline_styles;
-            self.update_warnings();
+        self.sources = sources;
+        self.shadow_sources = shadows;
+        if cfg!(debug_assertions) && (changed.sheets || changed.attributes) {
+            self.report_warnings(document);
         }
         Ok(())
     }
@@ -487,29 +492,18 @@ impl<'a> Cascade<'a> {
             .unwrap_or_default()
     }
 
-    fn update_warnings(&mut self) {
-        self.warnings = self
-            .sources
-            .iter()
-            .flat_map(|source| support::stylesheet(&source.css, &source.url, source.inline_owner))
-            .chain(
-                self.inline_styles
-                    .iter()
-                    .flat_map(|(owner, css)| support::attribute(css, &self.document_url, *owner)),
-            )
-            .collect();
-        if cfg!(debug_assertions) {
-            for warning in &self.warnings {
-                if self.reported.insert(WarningLocation {
-                    stylesheet: warning.stylesheet.clone(),
-                    inline_owner: warning.inline_owner,
-                    style_attribute: warning.style_attribute,
-                    line: warning.line,
-                    column: warning.column,
-                    property: warning.property.clone(),
-                }) {
-                    eprintln!("CSS warning: {warning}");
-                }
+    /// Prints each warning the first time it appears.
+    fn report_warnings(&mut self, document: &Document) {
+        for warning in self.css_warnings(document) {
+            if self.reported.insert(WarningLocation {
+                stylesheet: warning.stylesheet.clone(),
+                inline_owner: warning.inline_owner,
+                style_attribute: warning.style_attribute,
+                line: warning.line,
+                column: warning.column,
+                property: warning.property.clone(),
+            }) {
+                eprintln!("CSS warning: {warning}");
             }
         }
     }
@@ -526,8 +520,21 @@ impl<'a> Cascade<'a> {
     }
 
     /// Unsupported declarations in the current author stylesheet set.
-    pub fn css_warnings(&self) -> &[CssWarning] {
-        &self.warnings
+    pub fn css_warnings(&self, document: &Document) -> Vec<CssWarning> {
+        let AuthorSources {
+            document: sources,
+            inline_styles,
+            ..
+        } = self.sources(document);
+        sources
+            .iter()
+            .flat_map(|source| support::stylesheet(&source.css, &source.url, source.inline_owner))
+            .chain(
+                inline_styles
+                    .iter()
+                    .flat_map(|(owner, css)| support::attribute(css, &self.document_url, *owner)),
+            )
+            .collect()
     }
 
     /// The cascade for a scrollbar part with the given interaction and axis states.

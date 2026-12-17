@@ -54,6 +54,9 @@ pub struct Document {
     /// Whether the last applied batch changed what the document renders.
     batch_rendered: bool,
     accessibility: Option<Box<AccessibilityTracking>>,
+    style_sources: StyleSources,
+    /// Elements and shadow roots that can hold style sheets.
+    sheet_owners: BTreeSet<NodeId>,
     motion: motion::Motion,
     /// The cascade data of each shadow root's stylesheets, which vellium-style
     /// builds and Stylo reads for the elements of that shadow tree.
@@ -64,6 +67,15 @@ pub struct Document {
 struct AccessibilityTracking {
     names: BTreeSet<NodeId>,
     changes: AccessibilityChanges,
+}
+
+/// Whether the text that styles come from changed since the last cascade.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StyleSources {
+    /// The document's style sheets, their order or where they apply.
+    pub sheets: bool,
+    /// The `style` attribute of an element.
+    pub attributes: bool,
 }
 
 /// Dirty state accumulated across successful transactions until the window
@@ -236,6 +248,17 @@ impl DomNode {
         }
     }
 
+    /// Whether style sheets can come from this node, or from the Text in it.
+    fn owns_sheets(&self) -> bool {
+        match &self.kind {
+            NodeKind::Element(element) => {
+                element.namespace == ns!(html) && matches!(&*element.name, "style" | "link")
+            }
+            NodeKind::ShadowRoot { .. } | NodeKind::Sheet { .. } => true,
+            _ => false,
+        }
+    }
+
     fn element(&self) -> Option<&Element> {
         match &self.kind {
             NodeKind::Element(element) => Some(element),
@@ -343,6 +366,11 @@ impl Document {
             restyled_elements: 0,
             batch_rendered: false,
             accessibility: None,
+            style_sources: StyleSources {
+                sheets: true,
+                attributes: true,
+            },
+            sheet_owners: BTreeSet::new(),
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
         })
@@ -635,6 +663,10 @@ impl Document {
         self.accessibility
             .as_mut()
             .map(|state| std::mem::take(&mut state.changes))
+    }
+
+    pub fn take_style_sources(&mut self) -> StyleSources {
+        std::mem::take(&mut self.style_sources)
     }
 
     /// Whether the last applied batch changed what the document renders: a
