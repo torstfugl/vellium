@@ -444,7 +444,7 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
     let tick = tick(1, 1);
     let mut tree = tree(10.0);
     let root = tree.nodes.get_mut(&ROOT).unwrap();
-    root.scroll = Some(ScrollFrame {
+    root.scroll = Some(Box::new(ScrollFrame {
         owner: root.owner,
         offset: Point::default(),
         generation: 0,
@@ -455,7 +455,7 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
         scroll_y: true,
         clip_x: true,
         clip_y: true,
-    });
+    }));
     tree.generation = 1;
     Arc::make_mut(&mut root.style).box_paint.scrollbars =
         Some(Arc::new(vellium_types::fragment::ScrollbarAppearance {
@@ -636,14 +636,14 @@ fn nested_wheel_hits_latch_and_echo_to_their_own_documents() {
         clip_y: true,
     };
     let mut parent = tree(10.);
-    parent.nodes.get_mut(&ROOT).unwrap().scroll = Some(port(200., 100.));
+    parent.nodes.get_mut(&ROOT).unwrap().scroll = Some(Box::new(port(200., 100.)));
     let iframe = parent.nodes.get_mut(&BOX).unwrap();
     iframe.kind = FragmentKind::EmbeddedDocument;
     iframe.border_box = Rect::new(10., 10., 80., 80.);
     let mut child = tree(10.);
     let child_root = child.nodes.get_mut(&ROOT).unwrap();
     child_root.border_box = Rect::new(0., 0., 80., 80.);
-    child_root.scroll = Some(port(80., 5.));
+    child_root.scroll = Some(Box::new(port(80., 5.)));
     let tick = tick(1, 1);
     painter
         .commit_documents(
@@ -711,7 +711,7 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
         let mut tree = tree(10.);
         let root = tree.nodes.get_mut(&ROOT).unwrap();
         root.border_box = Rect::new(0., 0., size, size);
-        root.scroll = Some(ScrollFrame {
+        root.scroll = Some(Box::new(ScrollFrame {
             owner: TARGET,
             offset: Point::default(),
             generation: 0,
@@ -725,7 +725,7 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
             scroll_y: true,
             clip_x: true,
             clip_y: true,
-        });
+        }));
         Arc::make_mut(&mut root.style).box_paint.scrollbars = Some(Arc::new(ScrollbarAppearance {
             theme: ScrollbarTheme::Fluent,
             overlay: false,

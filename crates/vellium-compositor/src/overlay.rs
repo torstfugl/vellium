@@ -438,7 +438,7 @@ mod tests {
                         first_baseline: None,
                         last_baseline: None,
                         scrollable_overflow: Rect::new(0.0, 0.0, 100.0, 200.0),
-                        scroll: Some(ScrollFrame {
+                        scroll: Some(Box::new(ScrollFrame {
                             owner: child_root,
                             scrollport: Rect::new(0.0, 0.0, 100.0, 60.0),
                             content: Rect::new(0.0, 0.0, 100.0, 200.0),
@@ -449,7 +449,7 @@ mod tests {
                             scroll_y: true,
                             clip_x: true,
                             clip_y: true,
-                        }),
+                        })),
                         sticky: None,
                         content: FragmentContent::None,
                         style: Arc::new(root_style),

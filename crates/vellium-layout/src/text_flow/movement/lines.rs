@@ -101,12 +101,18 @@ impl OnLine {
     fn x(self, geometry: &Geometry<'_>, end: bool) -> Option<f32> {
         let f = &geometry.tree.nodes[&self.fragment];
         let p = if end { self.end } else { self.start };
-        let own = f.scroll.map_or(Point::default(), |s| s.offset);
+        let own = f.scroll.as_deref().map_or(Point::default(), |s| s.offset);
         let x = geometry
             .client_plane(f)
             .transform_point2d(euclid::point2(p.x - own.x, p.y - own.y))?
             .x;
-        Some(x + geometry.viewport().scroll.map_or(0., |s| s.offset.x))
+        Some(
+            x + geometry
+                .viewport()
+                .scroll
+                .as_deref()
+                .map_or(0., |s| s.offset.x),
+        )
     }
 }
 

@@ -321,7 +321,7 @@ fn property_trees_preserve_ancestor_clips_and_transform_spaces() {
         },
     );
     scroller.border_box = Rect::new(0.0, 0.0, 50.0, 50.0);
-    scroller.scroll = Some(ScrollFrame {
+    scroller.scroll = Some(Box::new(ScrollFrame {
         owner: node(2),
         scrollport: scroller.border_box,
         content: Rect::new(0.0, 0.0, 100.0, 100.0),
@@ -332,7 +332,7 @@ fn property_trees_preserve_ancestor_clips_and_transform_spaces() {
         wheel_axes: [true; 2],
         offset: point(2.0, 3.0),
         generation: 7,
-    });
+    }));
     let tree = tree([
         fragment(1, None, &[2], PaintValues::default()),
         scroller,
@@ -401,7 +401,7 @@ fn path_clips_respect_even_odd_and_absolute_children_can_escape_overflow() {
             ..PaintValues::default()
         },
     );
-    clipper.scroll = Some(ScrollFrame {
+    clipper.scroll = Some(Box::new(ScrollFrame {
         owner: node(2),
         scrollport: Rect::new(0.0, 0.0, 10.0, 10.0),
         content: Rect::new(0.0, 0.0, 100.0, 100.0),
@@ -412,7 +412,7 @@ fn path_clips_respect_even_odd_and_absolute_children_can_escape_overflow() {
         wheel_axes: [true; 2],
         offset: Point::default(),
         generation: 0,
-    });
+    }));
     let mut abs = fragment(
         3,
         Some(2),
@@ -740,7 +740,7 @@ fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
             ..ink()
         },
     );
-    scroller.scroll = Some(ScrollFrame {
+    scroller.scroll = Some(Box::new(ScrollFrame {
         owner: node(2),
         scrollport: scroller.border_box,
         content: Rect::new(0., 0., 100., 400.),
@@ -751,7 +751,7 @@ fn presented_overlay_hits_respect_visibility_transforms_and_occlusion() {
         clip_x: true,
         clip_y: true,
         wheel_axes: [false, true],
-    });
+    }));
     let mut cover = fragment(
         3,
         Some(1),
@@ -928,7 +928,7 @@ fn the_focused_caret_places_the_window_ime() {
 #[test]
 fn a_fixed_box_stays_in_the_document_viewport_while_an_absolute_sibling_scrolls() {
     let mut viewport = fragment(1, None, &[2, 3], PaintValues::default());
-    viewport.scroll = Some(ScrollFrame {
+    viewport.scroll = Some(Box::new(ScrollFrame {
         owner: NodeId::NONE,
         scrollport: viewport.border_box,
         content: Rect::new(0., 0., 100., 400.),
@@ -939,7 +939,7 @@ fn a_fixed_box_stays_in_the_document_viewport_while_an_absolute_sibling_scrolls(
         clip_x: true,
         clip_y: true,
         wheel_axes: [false, true],
-    });
+    }));
     let positioned = |id, position, y| {
         let mut item = fragment(id, Some(1), &[], PaintValues { position, ..ink() });
         item.border_box = Rect::new(0., y, 20., 20.);

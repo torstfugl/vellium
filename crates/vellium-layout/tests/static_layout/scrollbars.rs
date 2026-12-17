@@ -50,7 +50,7 @@ fn gutters_size_the_formatting_context_and_keep_authored_edges() {
                 "{display} {sizing}"
             );
             assert_eq!((f.border.right, f.padding.right), (2.0, 3.0));
-            let scroll = f.scroll.unwrap();
+            let scroll = f.scroll.as_deref().unwrap();
             assert_eq!((scroll.gutter.right, scroll.gutter.bottom), (23.0, 11.0));
             assert_eq!(
                 scroll.scrollport,
@@ -96,7 +96,7 @@ fn auto_gutters_settle_overflow_and_reset_on_resize_or_theme_change() {
         engine.update_layout(&frame).unwrap();
         let (tree, _) = engine.snapshot();
         for (id, want) in [(inner, inner_gutters), (outer, outer_gutters)] {
-            let g = find(tree, id).scroll.unwrap().gutter;
+            let g = find(tree, id).scroll.as_deref().unwrap().gutter;
             assert_eq!(
                 (g.right, g.bottom),
                 want,
@@ -135,7 +135,7 @@ fn reserves_stable_inline_edges_and_intrinsic_width() {
         (table, 0.0, 0.0),
         (fit, 0.0, 0.0),
     ] {
-        let g = find(&tree, id).scroll.unwrap().gutter;
+        let g = find(&tree, id).scroll.as_deref().unwrap().gutter;
         assert_eq!((g.left, g.right, g.bottom), (left, right, 0.0), "node {id}");
     }
     assert_eq!(find(&tree, intr).border_box.size.width, 64.0);
@@ -197,12 +197,12 @@ fn standard_overrides_and_small_boxes_bound_the_used_gutter() {
             (none, 0.0),
             (colored, theme.gutter(false)),
         ] {
-            let g = find(tree, node).scroll.unwrap().gutter;
+            let g = find(tree, node).scroll.as_deref().unwrap().gutter;
             assert_eq!((g.right, g.bottom), (px, px));
         }
         for (node, width, height) in [(tiny, 11.0, 10.0), (rel, 5.0, 4.0)] {
             let f = find(tree, node);
-            let g = f.scroll.unwrap().gutter;
+            let g = f.scroll.as_deref().unwrap().gutter;
             assert_eq!((g.right, g.bottom), (5.0, 4.0));
             assert_eq!(
                 (f.border_box.size.width, f.border_box.size.height),
@@ -231,7 +231,7 @@ fn hidden_scrollbars_keep_the_full_port_and_scrollable_contents() {
         engine
             .update_layout(&input(ScrollbarTheme::Fluent))
             .unwrap();
-        let scroll = find(engine.snapshot().0, port).scroll.unwrap();
+        let scroll = find(engine.snapshot().0, port).scroll.as_deref().unwrap();
         assert_eq!(
             (scroll.scrollport.size.width, scroll.scrollport.size.height),
             (width, height)
@@ -318,7 +318,7 @@ fn viewport_geometry_distinguishes_reserved_space_from_visible_bars() {
             };
             engine.update_layout(&frame).unwrap();
             let tree = engine.snapshot().0;
-            let root = tree.nodes[&tree.root].scroll.unwrap();
+            let root = tree.nodes[&tree.root].scroll.clone().unwrap();
             assert_eq!(
                 (root.gutter.left, root.gutter.right, root.gutter.bottom),
                 (left, right, bottom),
@@ -371,7 +371,7 @@ fn documents_reconcile_their_own_root_scroll_offsets_after_resize() {
     child.update_layout(&other).unwrap();
     let root = |engine: &StaticDocument<'_>| {
         let tree = engine.snapshot().0;
-        tree.nodes[&tree.root].scroll.unwrap()
+        tree.nodes[&tree.root].scroll.clone().unwrap()
     };
     assert_eq!(root(&parent).offset, Point { x: -115., y: 315. });
     assert_eq!(root(&child).offset, Point::default());
@@ -514,7 +514,7 @@ fn a_fixed_box_larger_than_the_viewport_adds_no_scrollbars_to_the_root() {
         };
         engine.update_layout(&frame).unwrap();
         let tree = engine.snapshot().0;
-        let root = tree.nodes[&tree.root].scroll.unwrap();
+        let root = tree.nodes[&tree.root].scroll.as_deref().unwrap();
         assert_eq!(
             (root.gutter.right, root.gutter.bottom),
             (0., 0.),

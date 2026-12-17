@@ -219,7 +219,7 @@ fn clip_bounds_to_ancestors(
         let Some(anc) = fragments.nodes.get(&anc_id) else {
             break;
         };
-        if let Some(scroll) = anc.scroll {
+        if let Some(scroll) = &anc.scroll {
             let off = scroll_offset(document.node(scroll.owner), scroll.generation)
                 .unwrap_or(scroll.offset);
             visible.origin.x -= off.x;
@@ -240,7 +240,7 @@ fn clip_bounds_to_ancestors(
 
     if root_fixed
         && let Some(viewport) = fragments.nodes.get(&fragments.root)
-        && let Some(scroll) = viewport.scroll
+        && let Some(scroll) = &viewport.scroll
         && (scroll.clip_x || scroll.clip_y)
     {
         let Some(next) = clip_axes(visible, scroll.scrollport, [scroll.clip_x, scroll.clip_y])
@@ -786,7 +786,7 @@ mod tests {
             Rect::new(0.0, 0.0, 120.0, 80.0),
             CssPaintColor::srgb(1.0, 1.0, 1.0, 1.0),
         );
-        viewport.scroll = Some(ScrollFrame {
+        viewport.scroll = Some(Box::new(ScrollFrame {
             owner: doc,
             scrollport: Rect::new(0.0, 0.0, 120.0, 80.0),
             content: Rect::new(0.0, 0.0, 120.0, 300.0),
@@ -797,7 +797,7 @@ mod tests {
             scroll_y: true,
             clip_x: true,
             clip_y: true,
-        });
+        }));
         // Target spans layout y=30..90; scrolled by y=50 -> viewport y=-20..40.
         // Parent clip restricts child visible viewport to y=0..25 -> clipped layout y=50..75.
         let card = box_fragment(

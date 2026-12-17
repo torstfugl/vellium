@@ -35,7 +35,7 @@ pub struct Fragment {
     pub padding: [f32; 4],
     pub border: [f32; 4],
     pub margin: [f32; 4],
-    pub scroll: Option<ScrollFrame>,
+    pub scroll: Option<Box<ScrollFrame>>,
     pub sticky: Option<StickyConstraints>,
     pub content: FragmentContent,
     pub style: Arc<PaintValues>,

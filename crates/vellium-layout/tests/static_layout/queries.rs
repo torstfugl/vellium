@@ -1160,7 +1160,7 @@ fn orders_scrolling_per_owner_and_clamps_to_current_layout() {
             .0
             .nodes
             .values()
-            .filter_map(|fragment| fragment.scroll)
+            .filter_map(|fragment| fragment.scroll.as_deref())
             .find(|frame| frame.owner == id(scroller))
             .unwrap();
         (frame.offset.x, frame.offset.y, frame.generation)
@@ -3116,7 +3116,11 @@ fn reveal_committed_host_caret_walks_scrollports_once() {
     let frame = super::scrollbar_tests::input(vellium_types::engine::ScrollbarTheme::Fluent);
     doc.update_layout(&frame).unwrap();
     let offset = |doc: &StaticDocument<'_>, owner| {
-        super::find(doc.snapshot().0, owner).scroll.unwrap().offset
+        super::find(doc.snapshot().0, owner)
+            .scroll
+            .as_deref()
+            .unwrap()
+            .offset
     };
     assert_eq!(offset(&doc, outer), Point::default());
     let reveal = |offset| Query::RevealCaret {

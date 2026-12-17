@@ -227,7 +227,7 @@ fn captures_sticky_scroll_geometry_and_propagates_body_background() {
     ));
     assert!(find(tree, BODY).style.box_paint.background_propagated);
     assert!(!find(tree, HTML).style.box_paint.background_propagated);
-    let scroll = find(tree, scroller).scroll.unwrap();
+    let scroll = find(tree, scroller).scroll.as_deref().unwrap();
     let width = 85.0;
     assert_eq!(scroll.scrollport, Rect::new(0.0, 0.0, width, 60.0));
     assert_eq!(scroll.content, Rect::new(0.0, 0.0, width, 180.0));
@@ -1814,7 +1814,7 @@ fn sizes_lays_out_and_clips_contained_boxes() {
     // Paint containment clips without scrolling; layout containment alone
     // does not clip. Neither applies to a non-atomic inline box.
     for (id, clips) in [(boxes[3], true), (boxes[4], true), (boxes[5], false)] {
-        let scroll = find(&tree, id).scroll;
+        let scroll = find(&tree, id).scroll.as_deref();
         assert_eq!(
             scroll.map(|frame| (frame.clip_x, frame.clip_y, frame.scroll_x, frame.scroll_y)),
             clips.then_some((true, true, false, false)),

@@ -1289,7 +1289,7 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
     let scroller = scene.add(ancestor, Rect::new(5., 5., 55., 105.), scroller_style);
     let scroll_owner = scroller.owner;
     let parent = scroller.id;
-    scroller.scroll = Some(ScrollFrame {
+    scroller.scroll = Some(Box::new(ScrollFrame {
         owner: scroll_owner,
         offset: Point::default(),
         generation: 0,
@@ -1303,7 +1303,7 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
         scroll_y: true,
         clip_x: true,
         clip_y: true,
-    });
+    }));
     let mut header_style = solid(color(1.0, 0.0, 0.0));
     header_style.stacking.position = PositionKind::Sticky;
     let header = scene.add(parent, Rect::new(6.0, 15.0, 24.0, 8.0), header_style);
@@ -2116,7 +2116,7 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
     let Some(mut gpu) = gpu() else { return };
     let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
     let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
-    root.scroll = Some(ScrollFrame {
+    root.scroll = Some(Box::new(ScrollFrame {
         owner: root.owner,
         offset: Point::default(),
         generation: 0,
@@ -2127,7 +2127,7 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
         scroll_y: true,
         clip_x: true,
         clip_y: true,
-    });
+    }));
     for y in [10.0, 500.0, 538.0, 643.0, 667.0] {
         scene.add(
             ROOT,
@@ -2542,7 +2542,7 @@ fn clip_box(scene: &mut Scene, parent: FragmentId, rect: Rect, style: PaintValue
     let mut style = style;
     style.box_paint.overflow = [Overflow::Hidden, Overflow::Hidden];
     let clipper = scene.add(parent, rect, style);
-    clipper.scroll = Some(ScrollFrame {
+    clipper.scroll = Some(Box::new(ScrollFrame {
         owner: clipper.owner,
         offset: Point::default(),
         generation: 0,
@@ -2553,7 +2553,7 @@ fn clip_box(scene: &mut Scene, parent: FragmentId, rect: Rect, style: PaintValue
         scroll_y: false,
         clip_x: true,
         clip_y: true,
-    });
+    }));
     clipper.id
 }
 
@@ -2644,7 +2644,7 @@ fn custom_scrollbar_thumb_paints_the_chromium_interaction_colors() {
     }));
     let mut scene = Scene::new([120, 120], 1., style);
     let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
-    root.scroll = Some(ScrollFrame {
+    root.scroll = Some(Box::new(ScrollFrame {
         owner: root.owner,
         offset: Point::default(),
         generation: 0,
@@ -2658,7 +2658,7 @@ fn custom_scrollbar_thumb_paints_the_chromium_interaction_colors() {
         scroll_y: true,
         clip_x: true,
         clip_y: true,
-    });
+    }));
     let mut frame = scene.commit(ResourceSeq(0));
     for (state, rgba) in [
         (State::Rest, RED),
@@ -2704,7 +2704,7 @@ fn mac_legacy_scrollbars_inset_the_knob_and_respect_authored_track_colors() {
         }));
         let mut scene = Scene::new([120, 105], 1., style);
         let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
-        root.scroll = Some(ScrollFrame {
+        root.scroll = Some(Box::new(ScrollFrame {
             owner: root.owner,
             offset: Point::default(),
             generation: 0,
@@ -2718,7 +2718,7 @@ fn mac_legacy_scrollbars_inset_the_knob_and_respect_authored_track_colors() {
             scroll_y: true,
             clip_x: true,
             clip_y: true,
-        });
+        }));
         let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
         let (thumb, track, edge) = if colors.is_some() {
             (RED, BLUE, BLUE)
@@ -3005,7 +3005,7 @@ fn mac_overlay_knob_contrasts_with_its_owner_and_expands_over_content() {
         }));
         let mut scene = Scene::new([120, 120], 1., style);
         let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
-        root.scroll = Some(ScrollFrame {
+        root.scroll = Some(Box::new(ScrollFrame {
             owner: root.owner,
             offset: Point { x: 0., y: 30. },
             generation: 1,
@@ -3016,7 +3016,7 @@ fn mac_overlay_knob_contrasts_with_its_owner_and_expands_over_content() {
             scroll_y: true,
             clip_x: true,
             clip_y: true,
-        });
+        }));
         let mut frame = scene.commit(ResourceSeq(0));
         frame.frame.property_trees.scrolls[1].scrollbar_interaction[1].overlay_opacity = 1.;
         assert_tiles_equal(&mut gpu, &frame);
@@ -3069,17 +3069,19 @@ fn fluent_scrollbars_match_windows_chromium() {
                 custom: None,
             }))
         };
-        let scroll = |owner, port: Rect, content: Rect, gutter: Edges<f32>| ScrollFrame {
-            owner,
-            offset: Point::default(),
-            generation: 0,
-            scrollport: port,
-            content,
-            gutter,
-            scroll_x: true,
-            scroll_y: true,
-            clip_x: true,
-            clip_y: true,
+        let scroll = |owner, port: Rect, content: Rect, gutter: Edges<f32>| {
+            Box::new(ScrollFrame {
+                owner,
+                offset: Point::default(),
+                generation: 0,
+                scrollport: port,
+                content,
+                gutter,
+                scroll_x: true,
+                scroll_y: true,
+                clip_x: true,
+                clip_y: true,
+            })
         };
         let mut viewport = solid(color(1., 1., 1.));
         viewport.box_paint.scrollbars = appearance([0., thickness]);

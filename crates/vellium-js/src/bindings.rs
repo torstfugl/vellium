@@ -158,7 +158,7 @@ impl Bridge<'_> {
             let samples = tree
                 .nodes
                 .values()
-                .filter_map(|fragment| fragment.scroll)
+                .filter_map(|fragment| fragment.scroll.as_deref())
                 .map(|frame| ScrollOffset {
                     owner: self.painter.document_id().node(frame.owner),
                     offset: frame.offset,

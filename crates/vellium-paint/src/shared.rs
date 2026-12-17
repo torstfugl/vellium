@@ -360,23 +360,25 @@ fn project(
         padding: edges(fragment.padding),
         border: edges(fragment.border),
         margin: edges(fragment.margin),
-        scroll: fragment.scroll.map(|frame| input::ScrollFrame {
-            owner: frame.owner,
-            scrollport: frame.scrollport,
-            content: frame.content,
-            offset: frame.offset,
-            generation: frame.generation,
-            scroll_x: frame.scroll_x,
-            scroll_y: frame.scroll_y,
-            clip_x: frame.clip_x,
-            clip_y: frame.clip_y,
-            wheel_axes: fragment.style.box_paint.overflow.map(|overflow| {
-                if fragment.kind == css::FragmentKind::Viewport {
-                    !matches!(overflow, css::Overflow::Hidden | css::Overflow::Clip)
-                } else {
-                    matches!(overflow, css::Overflow::Auto | css::Overflow::Scroll)
-                }
-            }),
+        scroll: fragment.scroll.as_deref().map(|frame| {
+            Box::new(input::ScrollFrame {
+                owner: frame.owner,
+                scrollport: frame.scrollport,
+                content: frame.content,
+                offset: frame.offset,
+                generation: frame.generation,
+                scroll_x: frame.scroll_x,
+                scroll_y: frame.scroll_y,
+                clip_x: frame.clip_x,
+                clip_y: frame.clip_y,
+                wheel_axes: fragment.style.box_paint.overflow.map(|overflow| {
+                    if fragment.kind == css::FragmentKind::Viewport {
+                        !matches!(overflow, css::Overflow::Hidden | css::Overflow::Clip)
+                    } else {
+                        matches!(overflow, css::Overflow::Auto | css::Overflow::Scroll)
+                    }
+                }),
+            })
         }),
         sticky: fragment.sticky.map(|constraints| input::StickyConstraints {
             scroll_owner: constraints.scroll_owner,

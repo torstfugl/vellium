@@ -633,6 +633,7 @@ impl<'a> Finder<'a, '_> {
         let point = self.geometry.document_point(fragment, self.point)?;
         let scroll = fragment
             .scroll
+            .as_deref()
             .map_or(Point::default(), |frame| frame.offset);
         Some(Point {
             x: point.x + scroll.x,

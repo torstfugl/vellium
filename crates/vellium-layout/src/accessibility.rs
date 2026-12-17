@@ -263,7 +263,7 @@ pub(crate) fn attach(
         } else {
             geometry.boxes(target.node).find(|f| f.scroll.is_some())
         };
-        if let Some(scroll) = fragment.and_then(|f| f.scroll) {
+        if let Some(scroll) = fragment.and_then(|f| f.scroll.as_deref()) {
             let min = crate::scroll::clamp(
                 scroll,
                 Point {
@@ -409,7 +409,10 @@ pub(crate) fn attach(
             continue;
         };
         let fragment = &geometry.tree.nodes[&field.fragment];
-        let offset = fragment.scroll.map_or(Point::default(), |s| s.offset);
+        let offset = fragment
+            .scroll
+            .as_deref()
+            .map_or(Point::default(), |s| s.offset);
         let p = Paragraph {
             text: &text,
             layout: &field.layout,

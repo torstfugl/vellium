@@ -165,7 +165,7 @@ impl<'a> Geometry<'a> {
             .enumerate()
         {
             if index > 0 {
-                if let Some(scroll) = item.scroll {
+                if let Some(scroll) = &item.scroll {
                     let point = scroll.offset;
                     transform = transform.then_translate(euclid::vec3(-point.x, -point.y, 0.0));
                 }
@@ -231,7 +231,7 @@ impl<'a> Geometry<'a> {
         };
         let Some(frame) = self
             .ancestors(item)
-            .filter_map(|f| f.scroll)
+            .filter_map(|f| f.scroll.as_deref())
             .find(|s| s.owner == sticky.scroll_owner)
         else {
             return Point::default();
@@ -283,7 +283,7 @@ impl<'a> Geometry<'a> {
         let client = if html_root || quirks_body {
             let viewport = self.viewport();
             let mut rect = viewport.border_box;
-            if let Some(scroll) = viewport.scroll {
+            if let Some(scroll) = &viewport.scroll {
                 use vellium_types::fragment::Overflow;
                 let shows = |overflow, extent: f32, port: f32| {
                     overflow == Overflow::Scroll
@@ -308,6 +308,7 @@ impl<'a> Geometry<'a> {
         };
         let scroll = source
             .scroll
+            .as_deref()
             .map_or(source.scrollable_overflow, |frame| frame.content);
         let round = |value: f32| value.round() as i32;
         BoxMetrics {
@@ -320,7 +321,13 @@ impl<'a> Geometry<'a> {
             client_left: if inline {
                 0
             } else {
-                round(first.border.left + first.scroll.map_or(0.0, |scroll| scroll.gutter.left))
+                round(
+                    first.border.left
+                        + first
+                            .scroll
+                            .as_deref()
+                            .map_or(0.0, |scroll| scroll.gutter.left),
+                )
             },
             client_width: if inline { 0 } else { round(client.size.width) },
             client_height: if inline { 0 } else { round(client.size.height) },
@@ -394,7 +401,7 @@ impl<'a> Geometry<'a> {
                 break;
             }
             child = ancestor;
-            let Some(frame) = ancestor.scroll else {
+            let Some(frame) = ancestor.scroll.as_deref() else {
                 continue;
             };
             let old = frame.offset;
@@ -726,6 +733,7 @@ fn usable_padding_box(fragment: &Fragment) -> Rect {
     let inside_border = inset(fragment.border_box, fragment.border);
     fragment
         .scroll
+        .as_deref()
         .map_or(inside_border, |scroll| inset(inside_border, scroll.gutter))
 }
 

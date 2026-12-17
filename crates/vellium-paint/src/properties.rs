@@ -375,7 +375,7 @@ impl PropertyBuilder {
         }
 
         let mut content = decoration;
-        if let Some(scroll) = fragment.scroll {
+        if let Some(scroll) = &fragment.scroll {
             content = self.scroll_content(fragment, scroll, content);
         }
         let mut descendants = content;
@@ -493,7 +493,7 @@ impl PropertyBuilder {
     fn scroll_content(
         &mut self,
         fragment: &Fragment,
-        scroll: ScrollFrame,
+        scroll: &ScrollFrame,
         mut refs: PropertyRefs,
     ) -> PropertyRefs {
         let clip_axes = [scroll.clip_x, scroll.clip_y];

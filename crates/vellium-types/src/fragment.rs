@@ -259,7 +259,7 @@ pub struct Fragment {
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
     pub scrollable_overflow: Rect,
-    pub scroll: Option<ScrollFrame>,
+    pub scroll: Option<Box<ScrollFrame>>,
     pub sticky: Option<StickyConstraints>,
     pub content: FragmentContent,
     pub style: Arc<PaintValues>,
@@ -1177,6 +1177,6 @@ mod tests {
     fn a_fragment_stays_within_its_size_budget() {
         assert_eq!(std::mem::size_of::<Edges<f32>>(), 16);
         let size = std::mem::size_of::<Fragment>();
-        assert!(size <= 320, "Fragment is {size} bytes; the budget is 320");
+        assert!(size <= 256, "Fragment is {size} bytes; the budget is 256");
     }
 }

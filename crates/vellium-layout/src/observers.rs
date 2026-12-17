@@ -126,7 +126,9 @@ impl Observers {
                 .find(|f| f.kind.is_replaced() || f.style.stacking.display != DisplayKind::Inline);
             let content = fragment.map_or_else(Rect::default, |f| {
                 let inner = inset(inset(f.border_box, f.border), f.padding);
-                f.scroll.map_or(inner, |scroll| inset(inner, scroll.gutter))
+                f.scroll
+                    .as_deref()
+                    .map_or(inner, |scroll| inset(inner, scroll.gutter))
             });
             let border = fragment.map_or_else(Size::default, |f| f.border_box.size);
             let device = |coordinate| (f64::from(coordinate) * scale).round();
@@ -294,7 +296,10 @@ pub(crate) fn embedding(geometry: &Geometry<'_>, owner: NodeId) -> IntersectionE
                 .ancestors(frame)
                 .take_while(|f| f.id != root.id)
                 .filter_map(|ancestor| {
-                    let scroll = ancestor.scroll.filter(|s| s.clip_x || s.clip_y)?;
+                    let scroll = ancestor
+                        .scroll
+                        .as_deref()
+                        .filter(|s| s.clip_x || s.clip_y)?;
                     Some(IntersectionClip {
                         rect: scroll.scrollport,
                         axes: [scroll.clip_x, scroll.clip_y],
@@ -426,6 +431,7 @@ fn establishes_boundary(geometry: &Geometry<'_>, target: &Fragment, root: &Fragm
 
 fn root_clip(root: &Fragment) -> Rect {
     root.scroll
+        .as_deref()
         .filter(|s| s.clip_x || s.clip_y)
         .map_or(root.border_box, |s| s.scrollport)
 }
@@ -442,7 +448,7 @@ fn clip_ancestors(
         return Some(rect);
     }
     for parent in geometry.ancestors(fragment).take_while(|f| f.id != root.id) {
-        if let Some(scroll) = parent.scroll.filter(|s| s.clip_x || s.clip_y) {
+        if let Some(scroll) = parent.scroll.as_deref().filter(|s| s.clip_x || s.clip_y) {
             let port = geometry.client_rect(parent, scroll.scrollport);
             let clip = Rect::new(
                 if scroll.clip_x {

@@ -224,7 +224,10 @@ fn reveals_the_caret_in_scrolled_inputs_and_wrapped_textareas() {
             .unwrap();
         apply(&mut engine, &mut journal, writer);
         let last = caret(&mut engine, field, end);
-        let scroll = box_fragment(engine.snapshot().0, field).scroll.unwrap();
+        let scroll = box_fragment(engine.snapshot().0, field)
+            .scroll
+            .as_deref()
+            .unwrap();
         assert!(scroll.generation > 0);
         assert_eq!(scroll.offset.x > 0.0, want_horizontal);
         if !want_horizontal {
@@ -894,7 +897,10 @@ fn editor_scroll_range_includes_end_padding_and_clamps_caret_reveal() {
             (98, extent)
         );
         assert_eq!(editor_metrics.scroll_width, editor_metrics.client_width);
-        let scroll = box_fragment(engine.snapshot().0, editor).scroll.unwrap();
+        let scroll = box_fragment(engine.snapshot().0, editor)
+            .scroll
+            .as_deref()
+            .unwrap();
         assert_eq!(scroll.gutter.right, gutter);
         assert_eq!(scroll.scrollport.size.width, 214.5 - gutter);
         assert_eq!(scroll.offset.x, 0.0);
@@ -1069,7 +1075,7 @@ fn retains_unrelated_fragments_across_textarea_value_and_selection_edits() {
     assert!(std::sync::Arc::ptr_eq(&preview.style, &preview_style));
     assert_eq!(preview.border_box, preview_geometry);
     assert_eq!(editor.border_box, before);
-    assert!(editor.scroll.unwrap().content.size.height > before.size.height);
+    assert!(editor.scroll.as_deref().unwrap().content.size.height > before.size.height);
 
     // A forced full rebuild must produce the same caret and field geometry.
     let after = caret(&mut engine, field, value.len() as u32);
@@ -1099,7 +1105,10 @@ fn textarea_edits_and_listboxes_use_their_resolved_gutters() {
     input.media.scrollbars.theme = vellium_types::engine::ScrollbarTheme::Fluent;
     engine.update_layout(&input).unwrap();
     let box_before = box_fragment(engine.snapshot().0, editor).border_box;
-    let list_frame = box_fragment(engine.snapshot().0, list).scroll.unwrap();
+    let list_frame = box_fragment(engine.snapshot().0, list)
+        .scroll
+        .as_deref()
+        .unwrap();
     assert_eq!(list_frame.gutter.right, 23.);
     for (value, width) in [("a\nb\nc\nd\ne", 10.), ("a", 0.)] {
         let mut writer = BatchWriter::new();
@@ -1109,7 +1118,7 @@ fn textarea_edits_and_listboxes_use_their_resolved_gutters() {
         apply(&mut engine, &mut journal, writer);
         engine.update_layout(&input).unwrap();
         let field = box_fragment(engine.snapshot().0, editor);
-        let scroll = field.scroll.unwrap();
+        let scroll = field.scroll.as_deref().unwrap();
         assert_eq!(field.border_box, box_before);
         assert_eq!(scroll.gutter.right, width);
         assert_eq!(scroll.scrollport.size.width, box_before.size.width - width);

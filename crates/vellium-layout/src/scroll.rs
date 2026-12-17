@@ -23,7 +23,7 @@ pub(crate) struct ScrollState {
 impl ScrollState {
     pub fn reindex(&mut self, tree: &FragmentTree, changes: &Changes) {
         for fragment in &changes.removed {
-            if let Some(scroll) = fragment.scroll
+            if let Some(scroll) = &fragment.scroll
                 && self.fragments.get(&scroll.owner) == Some(&fragment.id)
             {
                 self.fragments.remove(&scroll.owner);
@@ -33,7 +33,7 @@ impl ScrollState {
             let Some(fragment) = tree.nodes.get(id) else {
                 continue;
             };
-            if let Some(scroll) = fragment.scroll {
+            if let Some(scroll) = &fragment.scroll {
                 self.fragments.insert(scroll.owner, fragment.id);
             } else if self.fragments.get(&fragment.owner) == Some(id) {
                 self.fragments.remove(&fragment.owner);
@@ -86,7 +86,7 @@ impl ScrollState {
         let Some(frame) = frame_mut(tree, &self.fragments, owner) else {
             return;
         };
-        let offset = clamp(*frame, request);
+        let offset = clamp(frame, request);
         let position = self.positions.entry(owner).or_default();
         if position.offset != offset {
             position.offset = offset;
@@ -111,7 +111,7 @@ fn publish(
         return;
     };
     if let Some(position) = positions.get_mut(&owner) {
-        let offset = clamp(*frame, position.offset);
+        let offset = clamp(frame, position.offset);
         if position.offset != offset {
             position.offset = offset;
             position.generation = position.generation.saturating_add(1);
@@ -126,10 +126,13 @@ fn frame_mut<'a>(
     fragments: &BTreeMap<NodeId, FragmentId>,
     owner: NodeId,
 ) -> Option<&'a mut ScrollFrame> {
-    tree.nodes.get_mut(fragments.get(&owner)?)?.scroll.as_mut()
+    tree.nodes
+        .get_mut(fragments.get(&owner)?)?
+        .scroll
+        .as_deref_mut()
 }
 
-pub(crate) fn clamp(frame: ScrollFrame, point: Point) -> Point {
+pub(crate) fn clamp(frame: &ScrollFrame, point: Point) -> Point {
     let axis = |value: f32, start: f32, end: f32, allowed| {
         if allowed {
             value.clamp(start.min(0.0), end.max(0.0))

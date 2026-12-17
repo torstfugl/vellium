@@ -667,7 +667,7 @@ fn scrollbar_items(fragment: &Fragment) -> impl Iterator<Item = (Rect, crate::Sc
             appearance: appearance.clone(),
             axis,
         };
-        let bounds = bar.bounds(fragment.scroll?.scrollport);
+        let bounds = bar.bounds(fragment.scroll.as_deref()?.scrollport);
         (bounds.size.width > 0. && bounds.size.height > 0.).then_some((bounds, bar))
     })
 }

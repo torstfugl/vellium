@@ -347,6 +347,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             ),
             scroll_owner: data
                 .scroll
+                .as_deref()
                 .filter(|scroll| scroll.scroll_x || scroll.scroll_y)
                 .map_or(scroll_owner, |scroll| scroll.owner),
             deep,

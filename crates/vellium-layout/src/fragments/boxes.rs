@@ -143,26 +143,28 @@ impl Emitter<'_, '_> {
         };
         let old = self.fragments.nodes.get(&id);
         let is_viewport = kind == FragmentKind::Viewport;
-        let position = old.and_then(|old| old.scroll);
+        let position = old.and_then(|old| old.scroll.as_deref());
         let scroll =
             (is_viewport || overflow_x != Overflow::Visible || overflow_y != Overflow::Visible)
-                .then_some(ScrollFrame {
-                    owner,
-                    // The document reconciles offsets after fragment construction.
-                    offset: position.map_or(Point::default(), |scroll| scroll.offset),
-                    generation: position.map_or(0, |scroll| scroll.generation),
-                    scrollport,
-                    content: overflow,
-                    gutter,
-                    scroll_x: is_viewport || scrolling(overflow_x),
-                    scroll_y: is_viewport || scrolling(overflow_y),
-                    clip_x: is_viewport || overflow_x != Overflow::Visible,
-                    clip_y: is_viewport || overflow_y != Overflow::Visible,
+                .then(|| {
+                    Box::new(ScrollFrame {
+                        owner,
+                        // The document reconciles offsets after fragment construction.
+                        offset: position.map_or(Point::default(), |scroll| scroll.offset),
+                        generation: position.map_or(0, |scroll| scroll.generation),
+                        scrollport,
+                        content: overflow,
+                        gutter,
+                        scroll_x: is_viewport || scrolling(overflow_x),
+                        scroll_y: is_viewport || scrolling(overflow_y),
+                        clip_x: is_viewport || overflow_x != Overflow::Visible,
+                        clip_y: is_viewport || overflow_y != Overflow::Visible,
+                    })
                 });
         let sticky = (data.style.position == taffy::Position::Sticky).then(|| {
             let target = std::iter::successors(data.parent, |&id| self.tree[id].parent)
                 .filter_map(|id| self.tree[id].emission.fragment)
-                .filter_map(|id| self.fragments.nodes.get(&id)?.scroll)
+                .filter_map(|id| self.fragments.nodes.get(&id)?.scroll.as_deref())
                 .find(|scroll| scroll.owner == context.scroll_owner)
                 .map_or(taffy::Size::ZERO, |scroll| taffy::Size {
                     width: scroll.scrollport.size.width,

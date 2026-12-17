@@ -589,6 +589,7 @@ impl<'pack> StaticDocument<'pack> {
         let fragment = &self.snapshot.nodes[&fragment];
         let scroll = fragment
             .scroll
+            .as_deref()
             .map_or(Point::default(), |frame| frame.offset);
         let rect = crate::editing::place(
             Point {
@@ -641,11 +642,14 @@ impl<'pack> StaticDocument<'pack> {
             {
                 current = None;
             }
-            let Some(scroll) = ancestor.scroll else {
+            let Some(scroll) = ancestor.scroll.as_deref() else {
                 continue;
             };
             let source = &self.snapshot.nodes[&id];
-            let own_scroll = source.scroll.map_or(Point::default(), |s| s.offset);
+            let own_scroll = source
+                .scroll
+                .as_deref()
+                .map_or(Point::default(), |s| s.offset);
             let geometry = self.geometry();
             let Some(inverse) = geometry.client_plane(ancestor).inverse() else {
                 continue;
@@ -678,8 +682,8 @@ impl<'pack> StaticDocument<'pack> {
                 },
             );
             if offset != scroll.offset {
-                self.scroll
-                    .scroll_to(&mut self.snapshot, scroll.owner, offset);
+                let owner = scroll.owner;
+                self.scroll.scroll_to(&mut self.snapshot, owner, offset);
                 changed = true;
             }
         }
@@ -702,7 +706,7 @@ impl<'pack> StaticDocument<'pack> {
             && self.reveal_caret.contains(&node)
             && let Some(field) = self.layout.out.editing.get(&node)
             && let Some(fragment) = self.snapshot.nodes.get(&field.fragment)
-            && let Some(scroll) = fragment.scroll
+            && let Some(scroll) = fragment.scroll.as_deref()
         {
             let caret = field.active_caret();
             let view = if self.document.html_element(node) == Some("textarea") {
@@ -1261,6 +1265,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 fragment
                     .and_then(|f| {
                         f.scroll
+                            .as_deref()
                             .filter(|s| s.scroll_x || s.scroll_y)
                             .map(|s| geometry.client_rect(f, s.scrollport))
                     })
@@ -1345,6 +1350,7 @@ impl DocumentEngine for StaticDocument<'_> {
                     .ok_or(EngineError::Unsupported("non-invertible text geometry"))?;
                 let scroll = fragment
                     .scroll
+                    .as_deref()
                     .map_or(Point::default(), |frame| frame.offset);
                 QueryValue::Number(f64::from(field.offset_at(Point {
                     x: point.x + scroll.x,
