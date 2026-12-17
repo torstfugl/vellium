@@ -1583,6 +1583,34 @@ impl Document {
         stylist.scrollbar_pseudo_style(&guards, element, pseudo, &parent, states)
     }
 
+    /// The style of `::highlight(name)` on an element, if a rule matches.
+    pub fn highlight_style(
+        &self,
+        id: NodeId,
+        name: style::selector_parser::HighlightName,
+        stylist: &Stylist,
+    ) -> Option<Arc<ComputedValues>> {
+        let originating = self.computed_style(id)?;
+        let _layout = LayoutThread::enter();
+        let _tree = TraversalTree::new(self);
+        let node = NodeRef(self.node(id)?).as_element()?;
+        let guard = self.style_lock.read();
+        let guards = StylesheetGuards {
+            author: &guard,
+            ua_or_user: &guard,
+        };
+        let pseudo = PseudoElement::Highlight(name);
+        stylist.lazily_compute_pseudo_element_style(
+            &guards,
+            node,
+            &pseudo,
+            style::stylist::RuleInclusion::All,
+            &originating,
+            true,
+            Some(&|candidate| *candidate == pseudo),
+        )
+    }
+
     pub fn query_pseudo_style(
         &self,
         id: NodeId,

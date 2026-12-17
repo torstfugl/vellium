@@ -24,6 +24,8 @@ use vellium_types::{
 mod canvas_font_tests;
 #[path = "static_layout/controls.rs"]
 mod control_tests;
+#[path = "static_layout/highlights.rs"]
+mod highlight_tests;
 #[path = "static_layout/images.rs"]
 mod image_tests;
 #[path = "static_layout/popover.rs"]
@@ -416,7 +418,7 @@ impl Fixture {
         id
     }
 
-    fn text(&mut self, parent: u32, value: &str) {
+    fn text(&mut self, parent: u32, value: &str) -> u32 {
         self.next += 1;
         self.journal
             .record(Opcode::CreateText, 0, self.next, value, 0)
@@ -424,6 +426,7 @@ impl Fixture {
         self.journal
             .record(Opcode::Insert, 0, parent, self.next, 0)
             .unwrap();
+        self.next
     }
 
     fn pack(self) -> Pack {

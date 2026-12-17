@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import { Highlight, HighlightRegistry, highlights } from "./highlight.js";
+
 /** CSSOM's serialize-an-identifier algorithm. */
 function escapeIdentifier(value: string): string {
   const text = String(value);
@@ -18,6 +20,7 @@ function escapeIdentifier(value: string): string {
   return escaped;
 }
 
+/** Installs the CSS namespace and the Custom Highlight API behind `CSS.highlights`. */
 export function installCSSNamespace(global: Record<PropertyKey, unknown>, host: { cssSupports(condition: string): boolean }): void {
   global.CSS = {
     escape: escapeIdentifier,
@@ -25,6 +28,8 @@ export function installCSSNamespace(global: Record<PropertyKey, unknown>, host: 
       if (arguments.length === 0) throw new TypeError("CSS.supports requires a condition");
       return host.cssSupports(arguments.length === 1 ? String(condition) : `(${condition}: ${value})`);
     },
+    highlights,
     [Symbol.toStringTag]: "CSS",
   };
+  Object.assign(global, { Highlight, HighlightRegistry });
 }

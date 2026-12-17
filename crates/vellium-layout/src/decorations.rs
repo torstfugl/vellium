@@ -70,6 +70,29 @@ fn propagates_into(css: &ComputedValues) -> bool {
             ))
 }
 
+pub(crate) fn style(css: &ComputedValues) -> Option<DecorationStyle> {
+    Some(match css.get_text_decoration_style() {
+        TextDecorationStyle::Solid => DecorationStyle::Solid,
+        TextDecorationStyle::Double => DecorationStyle::Double,
+        TextDecorationStyle::Dotted => DecorationStyle::Dotted,
+        TextDecorationStyle::Dashed => DecorationStyle::Dashed,
+        TextDecorationStyle::Wavy => DecorationStyle::Wavy,
+        TextDecorationStyle::None => return None,
+    })
+}
+
+/// The thickness of a line, where `from-font` takes the font's own if it is known.
+pub(crate) fn thickness(css: &ComputedValues, font: Option<f32>) -> f32 {
+    let size = css.get_font().font_size.used_size.0;
+    match css.get_text_decoration_thickness() {
+        GenericTextDecorationLength::LengthPercentage(value) => value.resolve(size).px().max(0.0),
+        GenericTextDecorationLength::FromFont if font.is_some() => font.unwrap_or(1.0).max(1.0),
+        GenericTextDecorationLength::Auto | GenericTextDecorationLength::FromFont => {
+            (size.px() / 10.0).floor().max(1.0)
+        }
+    }
+}
+
 fn append(
     result: &mut Vec<DecorationSpan>,
     css: &ComputedValues,
@@ -86,13 +109,8 @@ fn append(
     {
         return;
     }
-    let style = match css.get_text_decoration_style() {
-        TextDecorationStyle::Solid => DecorationStyle::Solid,
-        TextDecorationStyle::Double => DecorationStyle::Double,
-        TextDecorationStyle::Dotted => DecorationStyle::Dotted,
-        TextDecorationStyle::Dashed => DecorationStyle::Dashed,
-        TextDecorationStyle::Wavy => DecorationStyle::Wavy,
-        TextDecorationStyle::None => return,
+    let Some(style) = style(css) else {
+        return;
     };
     let color = paint::color(
         &css.get_text_decoration_color()
@@ -102,13 +120,6 @@ fn append(
     let run = glyphs.run();
     let metrics = run.font_metrics();
     let scale = font_size.px() / run.font_size().max(f32::MIN_POSITIVE);
-    let thickness = |font_thickness: f32| match css.get_text_decoration_thickness() {
-        GenericTextDecorationLength::LengthPercentage(value) => {
-            value.resolve(font_size).px().max(0.0)
-        }
-        GenericTextDecorationLength::Auto => (font_size.px() / 10.0).floor().max(1.0),
-        GenericTextDecorationLength::FromFont => (font_thickness * scale).max(1.0),
-    };
     let underline_offset = css.get_text_underline_offset().non_auto().map_or_else(
         || (-metrics.underline_offset * scale).max(1.0),
         |offset| offset.resolve(font_size).px(),
@@ -134,7 +145,7 @@ fn append(
         ),
     ] {
         if lines.contains(flag) {
-            let thickness = thickness(font_thickness);
+            let thickness = thickness(css, Some(font_thickness * scale));
             if thickness > 0.0 {
                 result.push(DecorationSpan {
                     x,

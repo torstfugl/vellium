@@ -60,6 +60,13 @@ progress, and the keyframes of script effects are computed with the same code
 as `@keyframes` rules. In `matching.rs`, an element with new script effects
 updates its animations.
 
+## Cascade `::highlight()` in Servo builds
+
+`servo/selector_parser.rs` parses `::highlight(name)` as a lazy pseudo. Its
+names are interned, so `PseudoElement` stays `Copy`. All names share one
+index, and the embedding compares the name through
+`pseudo_element_matching_fn`.
+
 ## Accept AVIF and SVG in `image-set()` type hints
 
 In `device/servo.rs`, `is_supported_mime_type` reports `image/avif` and

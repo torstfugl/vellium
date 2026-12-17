@@ -8,6 +8,7 @@ use parley::{InlineBoxKind, PositionedLayoutItem};
 use style::values::specified::box_::{Contain, Overflow};
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
+use vellium_style::Cascade;
 use vellium_types::{
     NodeId, Point, Rect, Size,
     fragment::{
@@ -26,6 +27,7 @@ use crate::{
 
 mod caret;
 mod highlight;
+mod text_line;
 
 type IdKey = (NodeId, u8, u32);
 
@@ -53,12 +55,13 @@ pub(crate) fn emit(
     tree: BoxTree<'_>,
     root: Id,
     document: &Document,
-    resources: Resources<'_>,
+    cascade: &Cascade<'_>,
     images: &mut ImageCatalog,
     ids: &mut FragmentIds,
     dpr: f64,
 ) -> Emitted {
-    let mut emit = Emitter::new(tree, root, document, resources, images, ids, dpr);
+    let resources = cascade.resources();
+    let mut emit = Emitter::new(tree, root, document, cascade, images, ids, dpr);
     let root_style = emit.tree[root]
         .children
         .first()
@@ -132,7 +135,7 @@ pub(crate) fn emit(
     let root_id = emit.ids_by_box[&root];
     emit.emit_box(root, None, None, document.root(), Some(canvas));
     emit.underline_composition();
-    emit.paint_document_selection();
+    emit.paint_highlights();
     let document_caret = emit.paint_document_caret();
     emit.ids.previous = emit.keys;
     Emitted {
@@ -193,6 +196,7 @@ pub(crate) struct Emitter<'a, 'b> {
     tree: BoxTree<'b>,
     positions: Positions,
     document: &'a Document,
+    cascade: &'a Cascade<'a>,
     resources: Resources<'a>,
     images: &'a mut ImageCatalog,
     ids: &'a mut FragmentIds,
@@ -216,7 +220,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         tree: BoxTree<'b>,
         root: Id,
         document: &'a Document,
-        resources: Resources<'a>,
+        cascade: &'a Cascade<'a>,
         images: &'a mut ImageCatalog,
         ids: &'a mut FragmentIds,
         dpr: f64,
@@ -235,7 +239,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             positions,
             document,
             tree,
-            resources,
+            cascade,
+            resources: cascade.resources(),
             images,
             ids,
             keys: HashMap::new(),

@@ -6,21 +6,22 @@ use std::{
 };
 
 use style::{
-    properties::{LonghandId, PropertyDeclarationId},
+    properties::{ComputedValues, LonghandId, PropertyDeclarationId},
     selector_parser::PseudoElement,
+    servo_arc::Arc as ServoArc,
     stylesheets::Origin,
 };
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Rect,
     fragment::{
-        Clip, ClipShape, DecorationKind, DecorationSpan, DecorationStyle, Edges, Fragment,
-        FragmentContent, FragmentId, FragmentKind, GeometryBox, LengthPercentage, PaintColor,
+        Clip, ClipShape, DecorationKind, DecorationStyle, Edges, Fragment, FragmentContent,
+        FragmentId, FragmentKind, GeometryBox, LengthPercentage, PaintColor,
     },
 };
 
-use super::Emitter;
-use crate::paint;
+use super::{Emitter, text_line::Line};
+use crate::{paint, text_flow::selection::SelectionSpan};
 
 #[derive(Clone, Copy)]
 pub(super) struct Colors {
@@ -30,15 +31,25 @@ pub(super) struct Colors {
     pub inactive_background: Option<PaintColor>,
 }
 
+/// What the author's rules for a highlight pseudo-element set.
+#[derive(Clone, Copy, Default)]
+struct Authored {
+    ink: Option<PaintColor>,
+    background: Option<PaintColor>,
+    line: Option<Line>,
+}
+
 /// Highlight inheritance is per property. An author-set foreground on a
 /// nested mark can inherit the parent's highlight background (and vice versa).
-pub(super) fn colors(document: &Document, owner: NodeId) -> Colors {
-    let mut ink = None;
-    let mut background = None;
-    let mut authored = false;
+fn authored(
+    document: &Document,
+    owner: NodeId,
+    style: impl Fn(NodeId) -> Option<ServoArc<ComputedValues>>,
+) -> Authored {
+    let mut found = Authored::default();
     let guard = document.style_lock().read();
     for node in std::iter::successors(Some(owner), |&node| document.flat_parent(node)) {
-        let Some(css) = document.pseudo_style(node, PseudoElement::Selection) else {
+        let Some(css) = style(node) else {
             continue;
         };
         for rule in css.rules().self_and_ancestors() {
@@ -49,38 +60,51 @@ pub(super) fn colors(document: &Document, owner: NodeId) -> Colors {
                 continue;
             };
             for decl in source.read(&guard).declarations() {
-                match decl.id() {
-                    PropertyDeclarationId::Longhand(LonghandId::Color) => {
-                        ink.get_or_insert_with(|| paint::color(css.get_color()));
-                        authored = true;
+                let PropertyDeclarationId::Longhand(id) = decl.id() else {
+                    continue;
+                };
+                match id {
+                    LonghandId::Color => {
+                        found
+                            .ink
+                            .get_or_insert_with(|| paint::color(css.get_color()));
                     }
-                    PropertyDeclarationId::Longhand(LonghandId::BackgroundColor) => {
-                        background.get_or_insert_with(|| {
+                    LonghandId::BackgroundColor => {
+                        found.background.get_or_insert_with(|| {
                             paint::color(
                                 &css.get_background()
                                     .background_color
                                     .resolve_to_absolute(css.get_color()),
                             )
                         });
-                        authored = true;
+                    }
+                    LonghandId::TextDecorationLine if found.line.is_none() => {
+                        found.line = Line::of(&css);
                     }
                     _ => {}
                 }
             }
         }
-        if ink.is_some() && background.is_some() {
+        if found.ink.is_some() && found.background.is_some() && found.line.is_some() {
             break;
         }
     }
+    found
+}
+
+pub(super) fn colors(document: &Document, owner: NodeId) -> Colors {
+    let authored = authored(document, owner, |node| {
+        document.pseudo_style(node, PseudoElement::Selection)
+    });
     let normal = document
         .computed_style(owner)
         .map_or(PaintColor::BLACK, |s| paint::color(s.get_color()));
-    if authored {
+    if authored.ink.is_some() || authored.background.is_some() {
         Colors {
             inactive_ink: None,
             inactive_background: None,
-            ink: ink.unwrap_or(normal),
-            background: background.unwrap_or(PaintColor::TRANSPARENT),
+            ink: authored.ink.unwrap_or(normal),
+            background: authored.background.unwrap_or(PaintColor::TRANSPARENT),
         }
     } else {
         system_colors(crate::EditingPlatform::default(), normal)
@@ -105,10 +129,55 @@ fn system_colors(platform: crate::EditingPlatform, normal: PaintColor) -> Colors
     }
 }
 
+/// What one highlight paints. A later layer replaces what it sets itself.
+#[derive(Clone, Copy, Default)]
+struct Layer {
+    ink: Option<(PaintColor, Option<PaintColor>)>,
+    background: Option<(PaintColor, Option<PaintColor>)>,
+    line: Option<Line>,
+}
+
 struct Piece {
     node: NodeId,
     rect: Rect,
-    colors: Colors,
+    order: usize,
+    layer: Layer,
+}
+
+#[derive(Clone, Copy)]
+struct Band {
+    start: f32,
+    end: f32,
+    layer: Layer,
+}
+
+type LinePieces = BTreeMap<FragmentId, Vec<Piece>>;
+
+fn collect(
+    document: &Document,
+    spans: Vec<SelectionSpan<'_>>,
+    order: usize,
+    mut layer: impl FnMut(NodeId) -> Layer,
+    lines: &mut LinePieces,
+) {
+    for span in spans {
+        let owner = if document.is_text(span.node) {
+            document.flat_parent(span.node).unwrap_or(span.node)
+        } else {
+            span.node
+        };
+        let layer = layer(owner);
+        span.pieces(&mut |line, rect| {
+            if rect.size.width > 0. {
+                lines.entry(line).or_default().push(Piece {
+                    node: span.node,
+                    rect,
+                    order,
+                    layer,
+                });
+            }
+        });
+    }
 }
 
 impl Emitter<'_, '_> {
@@ -131,87 +200,87 @@ impl Emitter<'_, '_> {
         for (line, rect) in pieces {
             for id in self.nodes[&line].children.clone() {
                 let text = self.nodes.get_mut(&id).unwrap();
+                let underline = Line {
+                    kind: DecorationKind::Underline,
+                    style: DecorationStyle::Solid,
+                    color: text.style.art.color,
+                    thickness: 1.0,
+                    y: 1.0,
+                };
                 let x = [
                     text.border_box.origin.x.max(rect.origin.x),
                     text.border_box.max_x().min(rect.max_x()),
                 ];
-                let color = text.style.art.color;
-                let FragmentContent::Text(runs) = &mut text.content else {
-                    continue;
-                };
-                let Some(run) = runs.first_mut().filter(|_| x[0] < x[1]) else {
-                    continue;
-                };
-                let mut spans = std::mem::take(&mut run.decoration_spans).into_vec();
-                spans.push(DecorationSpan {
-                    x,
-                    y: run.baseline + 1.0,
-                    thickness: 1.0,
-                    style: DecorationStyle::Solid,
-                    color,
-                    kind: DecorationKind::Underline,
-                });
-                run.decoration_spans = spans.into_boxed_slice();
+                underline.draw(text, x);
             }
         }
     }
 
-    pub(super) fn paint_document_selection(&mut self) {
-        let Some(sel) = self.document.document_selection() else {
-            return;
-        };
-        if sel.anchor == sel.focus
-            || self
-                .document
+    /// Paints the custom highlights, and the document selection over them.
+    pub(super) fn paint_highlights(&mut self) {
+        let mut lines = LinePieces::new();
+        let document = self.document;
+        let mut styles = HashMap::new();
+        for (order, range) in document.highlights.iter().enumerate() {
+            let spans = self
+                .flows
+                .range_spans(document, range.start, range.end, |node| {
+                    document.is_text(node)
+                });
+            let layer = |owner| {
+                *styles.entry((range.name, owner)).or_insert_with(|| {
+                    let found = authored(document, owner, |node| {
+                        self.cascade.highlight_style(document, node, range.name)
+                    });
+                    Layer {
+                        ink: found.ink.map(|ink| (ink, None)),
+                        background: found.background.map(|background| (background, None)),
+                        line: found.line,
+                    }
+                })
+            };
+            collect(document, spans, order, layer, &mut lines);
+        }
+        if let Some(sel) = document.document_selection()
+            && sel.anchor != sel.focus
+            && document
                 .focused()
-                .is_some_and(|node| self.editing.contains_key(&node))
+                .is_none_or(|node| !self.editing.contains_key(&node))
         {
-            return;
+            let mut styles = HashMap::new();
+            let spans = self.flows.selection_spans(document, sel.anchor, sel.focus);
+            let layer = |owner| {
+                *styles.entry(owner).or_insert_with(|| {
+                    let colors = colors(document, owner);
+                    Layer {
+                        ink: Some((colors.ink, colors.inactive_ink)),
+                        background: Some((colors.background, colors.inactive_background)),
+                        line: None,
+                    }
+                })
+            };
+            collect(document, spans, usize::MAX, layer, &mut lines);
         }
 
-        let mut lines = BTreeMap::<FragmentId, Vec<Piece>>::new();
-        let mut styles = HashMap::new();
-        for span in self
-            .flows
-            .selection_spans(self.document, sel.anchor, sel.focus)
-        {
-            let owner = if self.document.is_text(span.node) {
-                self.document.flat_parent(span.node).unwrap_or(span.node)
-            } else {
-                span.node
-            };
-            let colors = *styles
-                .entry(owner)
-                .or_insert_with(|| colors(self.document, owner));
-            span.pieces(&mut |line, rect| {
-                if rect.size.width > 0. {
-                    lines.entry(line).or_default().push(Piece {
-                        node: span.node,
-                        rect,
-                        colors,
-                    });
-                }
-            });
-        }
         for (line, mut pieces) in lines {
-            pieces.sort_by(|a, b| a.rect.origin.x.total_cmp(&b.rect.origin.x));
+            pieces.sort_by(|a, b| {
+                (a.order.cmp(&b.order)).then(a.rect.origin.x.total_cmp(&b.rect.origin.x))
+            });
             let old = std::mem::take(&mut self.nodes.get_mut(&line).unwrap().children);
             let mut children = Vec::new();
             let mut backgrounds = Vec::new();
             for part in &pieces {
-                if part.colors.background.alpha == 0. {
+                let Some((color, inactive)) = part.layer.background else {
+                    continue;
+                };
+                if color.alpha == 0. {
                     continue;
                 }
-                let owner = self.document.flat_parent(part.node).unwrap_or(part.node);
-                if let Some(css) = self.document.computed_style(owner) {
-                    backgrounds.push(self.edit_rectangle(
-                        part.node,
-                        line,
-                        part.rect,
-                        part.colors.background,
-                        part.colors.inactive_background,
-                        &css,
-                    ));
+                let owner = document.flat_parent(part.node).unwrap_or(part.node);
+                if let Some(css) = document.computed_style(owner) {
+                    backgrounds.push(
+                        self.edit_rectangle(part.node, line, part.rect, color, inactive, &css),
+                    );
                 }
             }
             for &id in &old {
@@ -221,7 +290,7 @@ impl Emitter<'_, '_> {
                 }
                 children.push(id);
                 if self.nodes[&id].kind == FragmentKind::Text {
-                    self.color_selected_text(id, &pieces, &mut children);
+                    self.paint_highlighted_text(id, &pieces, &mut children);
                 }
             }
             children.append(&mut backgrounds);
@@ -229,7 +298,7 @@ impl Emitter<'_, '_> {
         }
     }
 
-    fn color_selected_text(
+    fn paint_highlighted_text(
         &mut self,
         id: FragmentId,
         pieces: &[Piece],
@@ -239,67 +308,87 @@ impl Emitter<'_, '_> {
         let FragmentContent::Text(runs) = &text.content else {
             return;
         };
-        let left = text.border_box.origin.x;
-        let right = text.border_box.max_x();
-        let normal = text.style.art.color;
-        let mut bands = Vec::new();
-        let mut x = left;
-        for piece in pieces {
-            if !runs
-                .iter()
-                .any(|r| r.source_ranges.iter().any(|s| s.node == piece.node))
-            {
-                continue;
-            }
-            let start = x.max(piece.rect.origin.x);
-            let end = right.min(piece.rect.max_x());
-            if start >= end {
-                continue;
-            }
-            if x < start {
-                bands.push((x, start, normal, None));
-            }
-            bands.push((start, end, piece.colors.ink, piece.colors.inactive_ink));
-            x = end;
-        }
+        let pieces: Vec<_> = pieces
+            .iter()
+            .filter(|piece| {
+                runs.iter()
+                    .any(|r| r.source_ranges.iter().any(|s| s.node == piece.node))
+            })
+            .collect();
+        let bands = bands(&pieces, text.border_box);
         if bands.is_empty() {
             return;
         }
-        if x < right {
-            bands.push((x, right, normal, None));
-        }
 
-        // Clip the ink of a shared glyph (e.g. a ligature) at the selected
+        // Clip the ink of a shared glyph (e.g. a ligature) at the highlighted
         // advance. Partition both colors so translucent ink is drawn once.
-        if bands.len() == 1 {
-            let art = &mut Arc::make_mut(&mut self.nodes.get_mut(&id).unwrap().style).art;
-            art.color = bands[0].2;
-            art.inactive_selection_color = bands[0].3;
+        if let [band] = bands[..] {
+            paint_band(self.nodes.get_mut(&id).unwrap(), &band);
             return;
         }
         let template = text.clone();
-        for (index, (start, end, color, inactive)) in bands.into_iter().enumerate() {
+        for (index, band) in bands.into_iter().enumerate() {
             let mut part = template.clone();
             if index != 0 {
                 part.id = self.identify(part.owner, FragmentKind::Text);
                 children.push(part.id);
             }
-            clip_ink(&mut part, start, end, color, inactive);
+            paint_band(&mut part, &band);
+            clip_ink(&mut part, band.start, band.end);
             self.nodes.insert(part.id, part);
         }
     }
 }
 
-fn clip_ink(
-    part: &mut Fragment,
-    start: f32,
-    end: f32,
-    color: PaintColor,
-    inactive: Option<PaintColor>,
-) {
+/// Divides a text box where its highlights start and end. It is empty when no
+/// highlight reaches into the box.
+fn bands(pieces: &[&Piece], text: Rect) -> Vec<Band> {
+    let (left, right) = (text.origin.x, text.max_x());
+    let mut edges = vec![left, right];
+    for piece in pieces {
+        for x in [piece.rect.origin.x, piece.rect.max_x()] {
+            if x > left && x < right {
+                edges.push(x);
+            }
+        }
+    }
+    edges.sort_by(f32::total_cmp);
+    edges.dedup();
+    let mut covered = false;
+    let bands = edges
+        .windows(2)
+        .map(|edge| {
+            let mut layer = Layer::default();
+            for piece in pieces {
+                if piece.rect.origin.x <= edge[0] && piece.rect.max_x() >= edge[1] {
+                    covered = true;
+                    layer.ink = piece.layer.ink.or(layer.ink);
+                    layer.line = piece.layer.line.or(layer.line);
+                }
+            }
+            Band {
+                start: edge[0],
+                end: edge[1],
+                layer,
+            }
+        })
+        .collect();
+    if covered { bands } else { Vec::new() }
+}
+
+fn paint_band(part: &mut Fragment, band: &Band) {
+    if let Some((ink, inactive)) = band.layer.ink {
+        let art = &mut Arc::make_mut(&mut part.style).art;
+        art.color = ink;
+        art.inactive_selection_color = inactive;
+    }
+    if let Some(line) = band.layer.line {
+        line.draw(part, [band.start, band.end]);
+    }
+}
+
+fn clip_ink(part: &mut Fragment, start: f32, end: f32) {
     let style = Arc::make_mut(&mut part.style);
-    style.art.color = color;
-    style.art.inactive_selection_color = inactive;
     // Text hit testing remains backed by the line's original source map.
     let mut edges = Edges::<LengthPercentage>::default();
     edges.left.px = start - part.border_box.origin.x;

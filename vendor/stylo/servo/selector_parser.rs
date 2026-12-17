@@ -24,9 +24,29 @@ use dom::{DocumentState, ElementState};
 use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
 use selectors::parser::SelectorParseErrorKind;
 use std::fmt;
-use std::mem;
 use std::ops::{Deref, DerefMut};
 use style_traits::{ParseError, StyleParseErrorKind};
+
+/// The name in `::highlight(name)`, interned so that a pseudo-element stays
+/// small and `Copy`.
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, Hash, MallocSizeOf, PartialEq, Serialize, ToShmem,
+)]
+pub struct HighlightName(u32);
+
+static HIGHLIGHT_NAMES: parking_lot::RwLock<Vec<String>> = parking_lot::RwLock::new(Vec::new());
+
+impl HighlightName {
+    /// Intern a name.
+    pub fn new(name: &str) -> Self {
+        let mut names = HIGHLIGHT_NAMES.write();
+        let index = names.iter().position(|known| known == name);
+        Self(index.unwrap_or_else(|| {
+            names.push(name.to_owned());
+            names.len() - 1
+        }) as u32)
+    }
+}
 
 /// A pseudo-element, both public and private.
 ///
@@ -37,8 +57,8 @@ use style_traits::{ParseError, StyleParseErrorKind};
 #[allow(missing_docs)]
 #[repr(u8)]
 pub enum PseudoElement {
-    // Eager pseudos. Keep these first so that eager_index() works.
-    After = 0,
+    // Eager pseudos. Keep these in the order of eager_index().
+    After,
     Before,
     Selection,
     // Make sure the UA sheet has the !important rules some of the
@@ -79,10 +99,14 @@ pub enum PseudoElement {
     ServoAnonymousTableRow,
     ServoTableGrid,
     ServoTableWrapper,
+
+    /// All custom highlights share an index, so whoever matches this pseudo
+    /// has to compare the name.
+    Highlight(HighlightName),
 }
 
 /// The count of all pseudo-elements.
-pub const PSEUDO_COUNT: usize = PseudoElement::ServoTableWrapper as usize + 1;
+pub const PSEUDO_COUNT: usize = PseudoElement::Highlight(HighlightName(0)).index() + 1;
 
 impl ToCss for PseudoElement {
     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
@@ -91,6 +115,11 @@ impl ToCss for PseudoElement {
     {
         use self::PseudoElement::*;
         dest.write_str(match *self {
+            Highlight(name) => {
+                dest.write_str("::highlight(")?;
+                cssparser::serialize_identifier(&HIGHLIGHT_NAMES.read()[name.0 as usize], dest)?;
+                return dest.write_str(")");
+            },
             After => "::after",
             Before => "::before",
             Selection => "::selection",
@@ -153,13 +182,15 @@ impl PseudoElement {
     #[inline]
     pub fn eager_index(&self) -> usize {
         debug_assert!(self.is_eager());
-        self.clone() as usize
+        self.index()
     }
 
     /// An index for this pseudo-element to be indexed in an enumerated array.
     #[inline]
-    pub fn index(&self) -> usize {
-        self.clone() as usize
+    pub const fn index(&self) -> usize {
+        // SAFETY: a `repr(u8)` enum starts with its discriminant, whether or
+        // not the variant has fields.
+        (unsafe { *(self as *const Self as *const u8) }) as usize
     }
 
     /// An array of `None`, one per pseudo-element.
@@ -172,7 +203,13 @@ impl PseudoElement {
     pub fn from_eager_index(i: usize) -> Self {
         const _: () = assert!(EAGER_PSEUDO_COUNT <= (u8::MAX as usize));
         assert!(i < EAGER_PSEUDO_COUNT);
-        let result: PseudoElement = unsafe { mem::transmute(i as u8) };
+        let result = [
+            PseudoElement::After,
+            PseudoElement::Before,
+            PseudoElement::Selection,
+            PseudoElement::FirstLetter,
+            PseudoElement::FirstLine,
+        ][i];
         debug_assert!(result.is_eager());
         result
     }
@@ -288,6 +325,7 @@ impl PseudoElement {
             | PseudoElement::Marker
             | PseudoElement::Placeholder
             | PseudoElement::DetailsContent
+            | PseudoElement::Highlight(_)
             | PseudoElement::SliderFill
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
@@ -324,7 +362,9 @@ impl PseudoElement {
                 PropertyFlags::APPLIES_TO_MARKER
             },
             PseudoElement::Placeholder => PropertyFlags::APPLIES_TO_PLACEHOLDER,
-            PseudoElement::Selection => PropertyFlags::APPLIES_TO_HIGHLIGHT,
+            PseudoElement::Selection | PseudoElement::Highlight(_) => {
+                PropertyFlags::APPLIES_TO_HIGHLIGHT
+            },
             _ => PropertyFlags::empty(),
         }
     }
@@ -345,13 +385,13 @@ impl PseudoElement {
 
     /// Whether this pseudo-element is the ::highlight pseudo.
     pub fn is_highlight(&self) -> bool {
-        false
+        matches!(self, PseudoElement::Highlight(_))
     }
 
     /// Whether this pseudo-element takes an argument.
     #[inline]
     pub fn has_argument(&self) -> bool {
-        false
+        self.is_highlight()
     }
 
     /// Whether this pseudo-element is the ::target-text pseudo.
@@ -777,6 +817,20 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
         };
 
         Ok(pseudo_class)
+    }
+
+    fn parse_functional_pseudo_element(
+        &self,
+        name: &str,
+        parser: &mut CssParser<'i>,
+    ) -> Result<PseudoElement, ParseError> {
+        if name.eq_ignore_ascii_case("highlight") {
+            let name = parser.expect_ident()?;
+            return Ok(PseudoElement::Highlight(HighlightName::new(name)));
+        }
+        Err(ParseError::custom(
+            SelectorParseErrorKind::UnsupportedPseudoClassOrElement,
+        ))
     }
 
     fn parse_pseudo_element(&self, name: &str) -> Result<PseudoElement, ParseError> {

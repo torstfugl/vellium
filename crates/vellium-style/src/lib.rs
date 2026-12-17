@@ -126,6 +126,15 @@ struct AuthorSources {
 }
 
 impl<'a> Cascade<'a> {
+    pub fn highlight_style(
+        &self,
+        document: &Document,
+        node: NodeId,
+        name: style::selector_parser::HighlightName,
+    ) -> Option<Arc<ComputedValues>> {
+        document.highlight_style(node, name, &self.stylist)
+    }
+
     pub fn keyframes(
         &self,
         document: &Document,

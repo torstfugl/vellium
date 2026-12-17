@@ -555,6 +555,12 @@ pub enum Query<'a> {
         anchor: (NodeId, u32),
         focus: (NodeId, u32),
     },
+    /// Replaces the document's custom highlight ranges with the JSON list that
+    /// vellium-dom's `highlight.ts` writes.
+    SetHighlights {
+        document: NodeId,
+        ranges: &'a str,
+    },
     /// One command of the Web Animations API for an effect on the element, as
     /// the JSON that vellium-dom's `animation/engine.ts` writes.
     Animate {

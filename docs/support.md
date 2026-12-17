@@ -131,7 +131,7 @@ then judged by the property tables above.
 
 ## Web APIs
 
-vellium-dom defines 244 of the 1,015 interfaces, functions and
+vellium-dom defines 246 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -150,7 +150,7 @@ and the full list follows it.
 | --- | ---: | ---: | ---: |
 | [DOM](#dom) | 100 | 72 | 28 |
 | [Events](#events) | 38 | 26 | 12 |
-| [CSSOM](#cssom) | 79 | 16 | 63 |
+| [CSSOM](#cssom) | 79 | 18 | 61 |
 | [Geometry](#geometry) | 22 | 12 | 10 |
 | [Timing](#timing) | 71 | 27 | 44 |
 | [Network, storage](#network-storage) | 107 | 47 | 60 |
@@ -158,7 +158,7 @@ and the full list follows it.
 | [Forms, editing](#forms-editing) | 30 | 16 | 14 |
 | [Window and navigation](#window-and-navigation) | 51 | 11 | 40 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
-| **All** | **1,015** | **244** | **771** |
+| **All** | **1,015** | **246** | **769** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -187,13 +187,13 @@ with the GlobalShortcuts portal.
 
 ### CSSOM
 
-**Defined (16):** `CSS`, `CSSAnimation`, `CSSRule`, `CSSRuleList`, `CSSStyleDeclaration`, `CSSStyleRule`, `CSSStyleSheet`, `CSSTransition`, `FontFace`, `FontFaceSet`, `FontFaceSetLoadEvent`, `getComputedStyle()`, `matchMedia()`, `MediaQueryList`, `MediaQueryListEvent`, `StyleSheetList`.
+**Defined (18):** `CSS`, `CSSAnimation`, `CSSRule`, `CSSRuleList`, `CSSStyleDeclaration`, `CSSStyleRule`, `CSSStyleSheet`, `CSSTransition`, `FontFace`, `FontFaceSet`, `FontFaceSetLoadEvent`, `getComputedStyle()`, `Highlight`, `HighlightRegistry`, `matchMedia()`, `MediaQueryList`, `MediaQueryListEvent`, `StyleSheetList`.
 
-**Not defined (63):** `CSS…` (55), `Highlight`, `HighlightRegistry`, `MediaList`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`, `StyleSheet`, `WebKitCSSMatrix`.
+**Not defined (61):** `CSS…` (55), `MediaList`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`, `StyleSheet`, `WebKitCSSMatrix`.
 
 <details><summary>Every name not defined in CSSOM</summary>
 
-`CSSConditionRule`, `CSSContainerRule`, `CSSCounterStyleRule`, `CSSFontFaceRule`, `CSSFontFeatureValuesRule`, `CSSFontPaletteValuesRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors`, `CSSFunctionRule`, `CSSGroupingRule`, `CSSImageValue`, `CSSImportRule`, `CSSKeyframeRule`, `CSSKeyframesRule`, `CSSKeywordValue`, `CSSLayerBlockRule`, `CSSLayerStatementRule`, `CSSMarginRule`, `CSSMathClamp`, `CSSMathInvert`, `CSSMathMax`, `CSSMathMin`, `CSSMathNegate`, `CSSMathProduct`, `CSSMathSum`, `CSSMathValue`, `CSSMatrixComponent`, `CSSMediaRule`, `CSSNamespaceRule`, `CSSNestedDeclarations`, `CSSNumericArray`, `CSSNumericValue`, `CSSPageRule`, `CSSPerspective`, `CSSPositionTryDescriptors`, `CSSPositionTryRule`, `CSSPositionValue`, `CSSPropertyRule`, `CSSPseudoElement`, `CSSRotate`, `CSSScale`, `CSSScopeRule`, `CSSSkew`, `CSSSkewX`, `CSSSkewY`, `CSSStartingStyleRule`, `CSSStyleValue`, `CSSSupportsRule`, `CSSTransformComponent`, `CSSTransformValue`, `CSSTranslate`, `CSSUnitValue`, `CSSUnparsedValue`, `CSSVariableReferenceValue`, `CSSViewTransitionRule`, `Highlight`, `HighlightRegistry`, `MediaList`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`, `StyleSheet`, `WebKitCSSMatrix`
+`CSSConditionRule`, `CSSContainerRule`, `CSSCounterStyleRule`, `CSSFontFaceRule`, `CSSFontFeatureValuesRule`, `CSSFontPaletteValuesRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors`, `CSSFunctionRule`, `CSSGroupingRule`, `CSSImageValue`, `CSSImportRule`, `CSSKeyframeRule`, `CSSKeyframesRule`, `CSSKeywordValue`, `CSSLayerBlockRule`, `CSSLayerStatementRule`, `CSSMarginRule`, `CSSMathClamp`, `CSSMathInvert`, `CSSMathMax`, `CSSMathMin`, `CSSMathNegate`, `CSSMathProduct`, `CSSMathSum`, `CSSMathValue`, `CSSMatrixComponent`, `CSSMediaRule`, `CSSNamespaceRule`, `CSSNestedDeclarations`, `CSSNumericArray`, `CSSNumericValue`, `CSSPageRule`, `CSSPerspective`, `CSSPositionTryDescriptors`, `CSSPositionTryRule`, `CSSPositionValue`, `CSSPropertyRule`, `CSSPseudoElement`, `CSSRotate`, `CSSScale`, `CSSScopeRule`, `CSSSkew`, `CSSSkewX`, `CSSSkewY`, `CSSStartingStyleRule`, `CSSStyleValue`, `CSSSupportsRule`, `CSSTransformComponent`, `CSSTransformValue`, `CSSTranslate`, `CSSUnitValue`, `CSSUnparsedValue`, `CSSVariableReferenceValue`, `CSSViewTransitionRule`, `MediaList`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`, `StyleSheet`, `WebKitCSSMatrix`
 
 </details>
 

@@ -7,6 +7,7 @@ mod canvas;
 mod controls;
 mod engine;
 mod font_loads;
+mod highlights;
 mod html_fragment;
 mod image_loads;
 mod query;
@@ -120,7 +121,7 @@ impl LayoutEngine {
             tree,
             root,
             document,
-            resources,
+            cascade,
             &mut self.images,
             &mut self.ids,
             f64::from(cascade.device_pixel_ratio()),
@@ -195,7 +196,7 @@ impl LayoutEngine {
             tree,
             root,
             document,
-            cascade.resources(),
+            cascade,
             &mut self.images,
             &mut self.ids,
             f64::from(cascade.device_pixel_ratio()),

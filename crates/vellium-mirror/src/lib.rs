@@ -40,6 +40,8 @@ pub struct Document {
     /// The next top-layer position to hand out.
     top_layer_clock: u32,
     document_selection: Option<DocumentSelection>,
+    /// The ranges of the CSS Custom Highlight API, the topmost last.
+    pub highlights: Vec<HighlightRange>,
     scroll_commands: Vec<ScrollCommand>,
     image_sources: Vec<ImageSource>,
     style_lock: SharedRwLock,
@@ -65,6 +67,14 @@ pub struct Document {
     /// The cascade data of each shadow root's stylesheets, which vellium-style
     /// builds and Stylo reads for the elements of that shadow tree.
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
+}
+
+/// A range that `::highlight(name)` styles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HighlightRange {
+    pub name: style::selector_parser::HighlightName,
+    pub start: (NodeId, u32),
+    pub end: (NodeId, u32),
 }
 
 #[derive(Debug, Default)]
@@ -408,6 +418,7 @@ impl Document {
             focused: None,
             top_layer_clock: 0,
             document_selection: None,
+            highlights: Vec::new(),
             scroll_commands: Vec::new(),
             image_sources: Vec::new(),
             style_lock: SharedRwLock::new(),

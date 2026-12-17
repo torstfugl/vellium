@@ -40,6 +40,7 @@ import {
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
   lookupDefinition, markCustom, markFailed, reportException,
 } from "./custom-elements.js";
+import { highlightRanges } from "./highlight.js";
 import { serializeXML, serializeXMLChildren } from "./xml-serializer.js";
 import { createRenderProbe, installRenderSignal } from "./render-hook.js";
 import type { CustomElementDefinition } from "./custom-elements.js";
@@ -186,6 +187,8 @@ type DocumentState = {
   styleSheets?: StyleSheetList;
   cssom?: SheetHost;
   bindings?: DocumentBindings;
+  /** The custom highlight ranges the engine paints. */
+  highlights?: string;
 };
 type PlatformActions = {
   /** On macOS only the Command key makes a Select All shortcut. */
@@ -6046,11 +6049,24 @@ function buildParserErrorDocument(doc: Document, message: string, line: number, 
 }
 
 export function hasPendingRecords(document: Document): boolean {
-  return journalFor(document)?.hasPendingRecords ?? false;
+  return (journalFor(document)?.hasPendingRecords ?? false) || highlightsChanged(document) !== undefined;
 }
 
 export function flushDocument(document: Document): void {
   journalFor(document)?.flush();
+  const ranges = highlightsChanged(document);
+  if (ranges === undefined) return;
+  const state = documents.get(document)!;
+  state.highlights = ranges;
+  state.bindings!.query(24, nodeId(document), ranges);
+}
+
+/** The custom highlight ranges that the engine has not been told of yet. */
+function highlightsChanged(document: Document): string | undefined {
+  const { bindings, highlights = "[]" } = documents.get(document)!;
+  if (bindings === undefined) return undefined;
+  const ranges = highlightRanges(document);
+  return ranges === highlights ? undefined : ranges;
 }
 
 export function notifyWindowResize(global: EventTarget): void {

@@ -112,14 +112,26 @@ impl Flows {
         anchor: Caret,
         focus: Caret,
     ) -> Vec<SelectionSpan<'_>> {
+        let editing = super::selectability::editable_range(document, anchor, focus);
+        self.range_spans(document, anchor, focus, |node| {
+            super::selectability::selectable(document, node, editing)
+        })
+    }
+
+    /// The text between two positions in the nodes that `include` accepts.
+    pub(crate) fn range_spans(
+        &mut self,
+        document: &Document,
+        anchor: Caret,
+        focus: Caret,
+        include: impl Fn(NodeId) -> bool,
+    ) -> Vec<SelectionSpan<'_>> {
         self.prepare();
         let mut spans = Vec::new();
-        let editing = super::selectability::editable_range(document, anchor, focus);
         visit_range(document, anchor, focus, |node, range| {
-            if !super::selectability::selectable(document, node, editing) {
-                return;
+            if include(node) {
+                self.append_spans(node, range, !document.is_text(node), &mut spans);
             }
-            self.append_spans(node, range, !document.is_text(node), &mut spans);
         });
         spans
     }

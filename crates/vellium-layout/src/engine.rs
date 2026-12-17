@@ -1201,6 +1201,7 @@ impl DocumentEngine for StaticDocument<'_> {
             }
             Query::SheetRules(id) | Query::SheetLoaded(id) | Query::CssAnimations(id) => id,
             Query::Animate { target, .. } => target,
+            Query::SetHighlights { document, .. } => document,
         };
         if !self.document.contains(node) {
             return Err(EngineError::MissingNode(node));
@@ -1219,6 +1220,11 @@ impl DocumentEngine for StaticDocument<'_> {
             crate::script_animations::apply(&mut self.document, &self.cascade, target, command)?;
             self.changed = true;
             self.cascade_dirty = true;
+            return Ok(QueryValue::Void);
+        }
+        if let Query::SetHighlights { ranges, .. } = query {
+            self.document.highlights = crate::highlights::parse(ranges)?;
+            self.changed = true;
             return Ok(QueryValue::Void);
         }
         if let Query::CssAnimations(_) = query {
@@ -1420,7 +1426,8 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::SheetRules(_)
             | Query::SheetLoaded(_)
             | Query::Animate { .. }
-            | Query::CssAnimations(_) => {
+            | Query::CssAnimations(_)
+            | Query::SetHighlights { .. } => {
                 unreachable!()
             }
         })
