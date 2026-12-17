@@ -1959,6 +1959,14 @@ fn effects_that_show_nothing_leave_the_tiles_alone() {
         data: gpu.render_cached_rgba(&shown).unwrap(),
     };
     pixels.near(60, 520, [115, 115, 242, 255], 1);
+    // A still effect is kept like everything else.
+    assert_eq!(gpu.tile_stats().reused, 6);
+
+    scene.tree.nodes.get_mut(&away).unwrap().border_box.origin.y = 800.0;
+    let mut gone = scene.commit(ResourceSeq(0));
+    gone.id = FrameId(3);
+    assert_tiles_equal(&mut gpu, &gone);
+    assert_eq!(gpu.tile_stats().rasterized, 6);
 }
 
 /// What is outside the viewport is left out before anything is prepared, so a

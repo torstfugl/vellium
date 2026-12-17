@@ -414,23 +414,41 @@ impl StaticRenderer {
     /// Render into an sRGB-encoded, premultiplied RGBA8 target, which the next
     /// render may draw over.
     pub fn render(&mut self, frame: &CommittedFrame) -> Result<wgpu::Texture, Error> {
-        let [width, height] = frame.viewport.device;
+        let overlay = self.prepare_drag_overlay(frame)?;
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let target = self.targets.scene(
+            &self.device,
+            frame.viewport.device,
+            self.supports_view_formats,
+        );
+        self.draw_scene(frame, &target, &mut encoder)?;
+        if let Some((drag_target, origin, area)) = overlay {
+            self.composite_drag_overlay(&mut encoder, &target, &drag_target, origin, area);
+        }
+        self.draw_debug_overlays(&mut encoder, &target, frame)?;
+        self.submit_frame(encoder)?;
+        Ok(target.texture)
+    }
+
+    /// Draws the whole scene with its effects, without the overlays.
+    fn draw_scene(
+        &mut self,
+        frame: &CommittedFrame,
+        target: &Target,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<(), Error> {
+        let size = frame.viewport.device;
+        let [width, height] = size;
         let scale = frame.viewport.scale as f32;
         let data = self.prepare(frame)?;
-        let overlay = self.prepare_drag_overlay(frame)?;
-        let size = [width, height];
-        let target = self
-            .targets
-            .scene(&self.device, size, self.supports_view_formats);
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        drop(target.pass(&mut encoder, wgpu::LoadOp::Clear(wgpu::Color::WHITE)));
+        drop(target.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::WHITE)));
         if !data.instances.is_empty() {
             let raster = self
                 .raster
                 .bind(&self.device, &data, &[[0, 0, width, height]], scale)?;
             let mut passes = Passes {
                 device: &self.device,
-                encoder: &mut encoder,
+                encoder,
                 raster,
                 effects: &self.effects,
                 targets: &self.targets,
@@ -439,14 +457,9 @@ impl StaticRenderer {
                 size,
                 scale,
             };
-            passes.group(EffectId(0), &target, &data.batches);
+            passes.group(EffectId(0), target, &data.batches);
         }
-        if let Some((drag_target, origin, area)) = overlay {
-            self.composite_drag_overlay(&mut encoder, &target, &drag_target, origin, area);
-        }
-        self.draw_debug_overlays(&mut encoder, &target, frame)?;
-        self.submit_frame(encoder)?;
-        Ok(target.texture)
+        Ok(())
     }
 
     /// Draws the developer overlays over `target`, which the caller then
@@ -706,16 +719,15 @@ impl StaticRenderer {
         self.tile_stats
     }
 
-    /// Update the retained 512-pixel tiles and the assembled scene. Effects that
-    /// sample across tile edges use the full scene pass.
+    /// Update the retained 512-pixel tiles and the assembled scene. Effects
+    /// sample across tile edges, so a changed frame that shows one draws the
+    /// whole scene.
     pub fn render_cached(&mut self, frame: &CommittedFrame) -> Result<wgpu::Texture, Error> {
         let viewport = frame.viewport;
         self.validate_frame(frame)?;
         let [width, height] = viewport.device.map(u64::from);
         let cache_bytes = width * height * 8;
-        if visible::shows_effects(frame)
-            || cache_bytes > TEXTURE_BUDGET.saturating_sub(self.resources.texture_bytes())
-        {
+        if cache_bytes > TEXTURE_BUDGET.saturating_sub(self.resources.texture_bytes()) {
             self.tiles = None;
             self.tile_stats = TileStats::default();
             return self.render(frame);
@@ -725,7 +737,13 @@ impl StaticRenderer {
             .take()
             .filter(|cache| cache.viewport == viewport)
             .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
-        let updates = cache.updates(frame);
+        let mut updates = cache.updates(frame);
+        let changed = updates.iter().any(|update| *update != Update::Keep);
+        let shows_effects = changed && visible::shows_effects(frame);
+        if changed && (shows_effects || cache.shows_effects) {
+            updates.fill(Update::Rasterize);
+            cache.shows_effects = shows_effects;
+        }
         self.debug_tiles = if frame
             .debug
             .as_deref()
@@ -754,7 +772,11 @@ impl StaticRenderer {
             rasterized: areas.len(),
             ..TileStats::default()
         };
-        if updates.iter().any(|update| *update != Update::Keep) {
+        if shows_effects {
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.draw_scene(frame, &cache.scene, &mut encoder)?;
+            self.submit_frame(encoder)?;
+        } else if changed {
             let data = (!areas.is_empty())
                 .then(|| self.prepare(frame))
                 .transpose()?;
