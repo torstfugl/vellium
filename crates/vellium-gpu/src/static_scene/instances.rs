@@ -271,7 +271,13 @@ impl Prepared {
             scissor.push(bounds);
             clips.push(clip);
         }
-        let ramps = Ramps::new(device, queue, (list, visible), placeholder)?;
+        let ramps = Ramps::new(
+            device,
+            queue,
+            (list, visible),
+            (&matrices, scale),
+            placeholder,
+        )?;
         let mut scene = Self {
             instances: Vec::new(),
             batches: Vec::new(),
@@ -496,6 +502,8 @@ impl Prepared {
                     scene.push(draw, props.effect, texture, scissor);
                 }
                 Primitive::GlyphRun(run) => {
+                    let world = scene.matrices[props.transform.0 as usize];
+                    let [nudge_x, nudge_y] = pixel_nudge(world, scale);
                     for &(key, position) in &run.glyphs {
                         let resource =
                             resources.get(item.document, ResourceKey::Glyph(key), prefix)?;
@@ -506,8 +514,8 @@ impl Prepared {
                         let [x, y, w, h] = placed.rect.map(|p| p as f32);
                         let [anchor_x, anchor_y] = key.device_origin(position);
                         let dst = Rect::new(
-                            (anchor_x + bx) / scale,
-                            (anchor_y - by) / scale,
+                            (anchor_x + bx + nudge_x) / scale,
+                            (anchor_y - by + nudge_y) / scale,
                             w / scale,
                             h / scale,
                         );
@@ -650,6 +658,18 @@ fn pixel_aligned(world: Matrix, scale: f32) -> bool {
         && world[3][3] == 1.0
         && (world[3][0] * scale).fract() == 0.0
         && (world[3][1] * scale).fract() == 0.0
+}
+
+/// How far device pixels are from the ones a moved space starts on. Glyph
+/// bitmaps and background tiles stay sharp when they are shifted by it.
+fn pixel_nudge(world: Matrix, scale: f32) -> [f32; 2] {
+    if world[0] != [1.0, 0.0, 0.0, 0.0] || world[1] != [0.0, 1.0, 0.0, 0.0] || world[3][3] != 1.0 {
+        return [0.0; 2];
+    }
+    [0, 1].map(|axis| {
+        let offset = world[3][axis] * scale;
+        (offset + 0.5).floor() - offset
+    })
 }
 
 fn snap_rect(rect: Rect, scale: f32) -> Rect {
@@ -801,6 +821,7 @@ impl Ramps {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         (list, visible): (&[vellium_paint::DisplayItem], &[bool]),
+        (matrices, scale): (&[Matrix], f32),
         placeholder: &wgpu::TextureView,
     ) -> Result<Self, Error> {
         let mut rows = HashMap::new();
@@ -812,9 +833,15 @@ impl Ramps {
             let BackgroundImage::Gradient(value) = &layer.image else {
                 continue;
             };
-            let Some(tile) = tile(layer, *origin, None) else {
+            let Some(mut tile) = tile(layer, *origin, None) else {
                 continue;
             };
+            // A repeated pattern starts on a whole pixel, as in Chromium, or
+            // its hard stops would cover a different number of them.
+            if tile.period != [0.0; 2] {
+                let world = matrices[item.properties.transform.0 as usize];
+                tile.rect.origin = snap_box(tile.rect, world, scale).origin;
+            }
             let gradient = resolve_gradient(value, tile.rect);
             let row = (data.len() / (RAMP_WIDTH * 4)) as u32;
             let (range, bytes) = gradient_ramp(&gradient);

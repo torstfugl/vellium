@@ -648,6 +648,77 @@ fn glyph_coverage_correction_depends_on_text_color() {
     assert_eq!(rgba.at(9, 1), WHITE);
 }
 
+#[test]
+fn glyphs_and_pattern_tiles_stay_on_whole_pixels_in_a_moved_space() {
+    let Some(mut gpu) = gpu() else { return };
+    let black = color(0.0, 0.0, 0.0);
+    let font = FontInstanceId(1);
+    let offset_by = |x, y| Position2D {
+        x: length(x),
+        y: length(y),
+    };
+    let dot = |at: f32, color| GradientStop::Color {
+        position: Some(vellium_types::fragment::StopPosition::Length(length(at))),
+        color,
+    };
+    let (sender, receiver) = resource_channel();
+    let prefix = sender
+        .send(ResourceUpdate::PutGlyph {
+            key: GlyphKey::for_position(font, 1, point(1.0, 2.0), 1.0),
+            bitmap: Bitmap {
+                size: [3, 2],
+                stride: 3,
+                format: BitmapFormat::R8Coverage,
+                pixels: [255; 6].into(),
+            },
+            bearing: [0, 2],
+        })
+        .unwrap();
+    gpu.drain_resources(&receiver).unwrap();
+    let mut render = |offset: f32, tile: f32| {
+        let mut scene = Scene::new([20, 10], 1.0, PaintValues::default());
+        let mut moved = PaintValues::default();
+        moved.art.color = black;
+        moved.properties.transform = Box::new([Transform::Translate {
+            xy: offset_by(offset, offset),
+            z: 0.0,
+        }]);
+        let fragment = scene.add(ROOT, Rect::new(1.0, 0.0, 3.0, 2.0), moved);
+        fragment.kind = FragmentKind::Text;
+        fragment.content = FragmentContent::Text(Box::new([PositionedRun {
+            font,
+            baseline: 2.0,
+            bidi_level: 0,
+            source_ranges: Box::new([]),
+            decoration_spans: Box::new([]),
+            glyphs: Box::new([PositionedGlyph {
+                glyph_id: 1,
+                position: point(1.0, 2.0),
+                cluster: 0,
+            }]),
+        }]));
+        let mut dots = gradient(GradientGeometry::LinearTo {
+            horizontal: 1,
+            vertical: 0,
+        });
+        let layer = &mut dots.box_paint.backgrounds[0];
+        layer.size = ImageSize::Explicit([Some(length(5.0)); 2]);
+        layer.position = offset_by(tile, 0.0);
+        if let BackgroundImage::Gradient(value) = &mut layer.image {
+            Arc::get_mut(value).unwrap().stops = Box::new([
+                dot(0.0, black),
+                dot(2.0, black),
+                dot(2.0, PaintColor::srgb(0.0, 0.0, 0.0, 0.0)),
+                dot(5.0, PaintColor::srgb(0.0, 0.0, 0.0, 0.0)),
+            ]);
+        }
+        scene.add(ROOT, Rect::new(0.0, 5.0, 20.0, 5.0), dots);
+        scene.render(&mut gpu, prefix).unwrap().data
+    };
+    assert_eq!(render(1.5, 1.5), render(2.0, 2.0));
+    assert_eq!(render(1.4, 1.4), render(1.0, 1.0));
+}
+
 fn stops() -> Box<[GradientStop]> {
     Box::new([
         GradientStop::Color {
