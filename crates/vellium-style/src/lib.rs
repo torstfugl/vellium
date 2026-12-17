@@ -2,6 +2,7 @@
 //! Static UA and author cascade. Stylesheet metadata preserves tree order.
 
 mod media;
+mod sheets;
 pub mod support;
 pub use support::{Consumer, CssWarning};
 
@@ -73,7 +74,8 @@ pub struct Cascade<'a> {
     document_url: Url,
     media: MediaData,
     stylist: Stylist,
-    author_sheets: Vec<DocumentStyleSheet>,
+    /// What each of `sources` was parsed into.
+    author_sheets: Vec<sheets::Parts>,
     sources: Vec<Source>,
     /// Each connected shadow root's stylesheets, in its tree order and then
     /// its adopted order.
@@ -110,13 +112,15 @@ struct WarningLocation {
     property: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Source {
     css: String,
     url: Url,
     media: String,
     inline_owner: Option<NodeId>,
     owner: Option<NodeId>,
+    /// The text is a list of rules that script edits one by one.
+    whole_rules: bool,
 }
 
 struct AuthorSources {
@@ -189,6 +193,7 @@ impl<'a> Cascade<'a> {
             media: String::new(),
             inline_owner: None,
             owner: None,
+            whole_rules: false,
             url: document_url.clone(),
         };
         stylist.append_stylesheet(
@@ -222,51 +227,48 @@ impl<'a> Cascade<'a> {
         let changed = document.take_style_sources();
         // Reading every sheet costs far more than a small restyle, so only a
         // change to one of them does.
-        let AuthorSources {
-            document: sources,
-            shadows,
-            ..
-        } = if changed.sheets {
-            self.sources(document)
-        } else {
-            AuthorSources {
-                document: std::mem::take(&mut self.sources),
-                shadows: std::mem::take(&mut self.shadow_sources),
-                inline_styles: Vec::new(),
-            }
-        };
-        let sheets_changed = changed.sheets && self.sources != sources;
-        let shadows_changed = changed.sheets && self.shadow_sources != shadows;
+        let read = changed.sheets.then(|| self.sources(document));
+        let sheets_changed = read
+            .as_ref()
+            .is_some_and(|read| read.document != self.sources);
+        let shadows_changed = read
+            .as_ref()
+            .is_some_and(|read| read.shadows != self.shadow_sources);
         if self.device_changed || sheets_changed || shadows_changed || self.preferences_changed {
+            let everything = shadows_changed || self.device_changed || self.preferences_changed;
+            let mut old = std::mem::take(&mut self.sources);
+            let shadows = std::mem::take(&mut self.shadow_sources);
+            let (sources, shadows) = match read {
+                Some(read) => (read.document, read.shadows),
+                None => (old.clone(), shadows),
+            };
             // A shadow root's cascade data evaluates its media queries against
             // the device, so a new device rebuilds it too.
-            if shadows_changed || self.device_changed || self.preferences_changed {
+            if everything {
                 self.build_shadow_styles(document, &shadows);
             }
+            if self.preferences_changed {
+                let sheets = std::mem::take(&mut self.author_sheets);
+                self.remove_sheets(document, sheets);
+                old.clear();
+            }
             if sheets_changed || self.preferences_changed {
-                {
-                    let guard = document.style_lock().read();
-                    for sheet in self.author_sheets.drain(..) {
-                        self.stylist.remove_stylesheet(sheet, &guard);
-                    }
-                }
-                for source in &sources {
-                    let sheet = parse_sheet(source, document, Origin::Author);
-                    self.resolve_sheet_media(document, &sheet, &source.url);
-                    self.stylist
-                        .append_stylesheet(sheet.clone(), &document.style_lock().read());
-                    self.author_sheets.push(sheet);
-                }
                 self.sheets_revision += 1;
             }
-            document.cascade(&mut self.stylist, &self.document_url.clone().into());
+            let local = self.replace_sheets(document, &old, &sources);
+            let url = self.document_url.clone().into();
+            if local && !everything {
+                document.restyle(&mut self.stylist, &url);
+            } else {
+                document.cascade(&mut self.stylist, &url);
+            }
+            self.sources = sources;
+            self.shadow_sources = shadows;
             self.device_changed = false;
             self.preferences_changed = false;
         } else {
             document.restyle(&mut self.stylist, &self.document_url.clone().into());
         }
-        self.sources = sources;
-        self.shadow_sources = shadows;
         if cfg!(debug_assertions) && (changed.sheets || changed.attributes) {
             self.report_warnings(document);
         }
@@ -430,6 +432,7 @@ impl<'a> Cascade<'a> {
             media: String::new(),
             inline_owner: None,
             owner: None,
+            whole_rules: false,
         };
         let sheet = parse_sheet(&source, document, Origin::Author);
         let lock = document.style_lock();
@@ -486,6 +489,7 @@ impl<'a> Cascade<'a> {
                 media: String::new(),
                 inline_owner: None,
                 owner: Some(owner),
+                whole_rules: true,
             });
         source
             .or(unadopted.as_ref())
@@ -940,6 +944,7 @@ impl<'a> Cascade<'a> {
                 media: attr("media").unwrap_or_default(),
                 inline_owner: (document.html_element(id) == Some("style")).then_some(id),
                 owner: Some(id),
+                whole_rules: document.sheet_rules(id.raw()).is_some(),
             };
             if scope == root {
                 sheets.push(source);
@@ -956,6 +961,7 @@ impl<'a> Cascade<'a> {
                     media: String::from_utf16_lossy(document.sheet_media(sheet)?),
                     inline_owner: None,
                     owner: Some(sheet),
+                    whole_rules: true,
                 })
             })
         };
@@ -1047,6 +1053,7 @@ fn author_rule_count(css: &str, url: Url) -> usize {
         media: String::new(),
         inline_owner: None,
         owner: None,
+        whole_rules: false,
     };
     let sheet = parse_sheet(&source, &document, Origin::Author);
     let guard = document.style_lock().read();

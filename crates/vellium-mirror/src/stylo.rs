@@ -1209,7 +1209,7 @@ impl Document {
                 author: &guard,
                 ua_or_user: &guard,
             };
-            stylist.flush(&guards).process_style(root, None);
+            let sheet_changes = stylist.flush(&guards);
             if !reset {
                 self.invalidate_structure(structural_edits, relocated);
             }
@@ -1266,6 +1266,8 @@ impl Document {
                     }
                 }
             }
+            // A removed rule can have matched a class that is gone as well.
+            sheet_changes.process_style(root, Some(&snapshot_map));
             for (&id, old) in &self.snapshots {
                 if let Some(element) = self.node(id).map(NodeRef)
                     && snapshot_map.get(&element).is_some()

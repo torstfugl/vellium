@@ -804,3 +804,193 @@ fn changing_the_popover_state_restyles_popover_open_selectors() {
         assert_eq!(width(&doc, CHILD), width_px);
     }
 }
+/// Rules that script adds and removes restyle only what they reach, so the
+/// result has to be the one of a cascade that sees every rule at once.
+#[test]
+fn editing_rules_matches_a_fresh_cascade() {
+    use style::properties::{LonghandId, PropertyDeclarationId};
+    const SHEETS: [u32; 2] = [900, 901];
+    const GROUPS: u32 = 8;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let nodes: Vec<u32> = (0..GROUPS)
+        .flat_map(|group| (0..4).map(move |child| 100 + group * 4 + child))
+        .collect();
+    let mut setup = vec![
+        record(Opcode::CreateSheet, SHEETS[0], u32::MAX, 0),
+        record(Opcode::CreateSheet, SHEETS[1], u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, SHEETS[0], 0),
+        record(Opcode::AdoptSheet, 1, SHEETS[1], 0),
+    ];
+    for &node in &nodes {
+        let first = (node - 100) % 4 == 0;
+        let parent = if first { BODY } else { node - (node - 100) % 4 };
+        setup.push(record(
+            Opcode::CreateElement,
+            node,
+            if first { 6 } else { 8 },
+            1,
+        ));
+        setup.push(record(Opcode::Insert, parent, node, 0));
+        setup.push(record(Opcode::SetAttr, node, CLASS, node % 5));
+    }
+    let classes = ["c0", "c1 c2", "c2", "c3", "c4 c0"];
+    let selectors = [
+        ".c0",
+        ".c1",
+        ".c2",
+        "div.c3 > b",
+        "[class] .c4",
+        "b:nth-child(2n+1)",
+        ".c1 ~ .c2",
+        ".c3:has(.c4)",
+        ":is(.c0, .c3)",
+        "b",
+        "*",
+        ".card .c2",
+        "div + div .c0",
+    ];
+    for seed in 1..60_u32 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9);
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % below
+        };
+        let mut batches = vec![batch_bytes(&setup, &classes)];
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        document.apply_journal(&mut decoder, &batches[0]).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let mut lengths = [0_u32; 2];
+        for step in 0..30 {
+            let mut records = Vec::new();
+            let mut strings = Vec::new();
+            for _ in 0..=random(3) {
+                let which = random(2) as usize;
+                let length = &mut lengths[which];
+                match random(8) {
+                    0 | 1 if *length > 0 => {
+                        *length -= 1;
+                        records.push(record(
+                            Opcode::SheetDelete,
+                            SHEETS[which],
+                            random(*length + 1),
+                            0,
+                        ));
+                    }
+                    2 => {
+                        let node = nodes[random(nodes.len() as u32) as usize];
+                        records.push(record(Opcode::SetAttr, node, CLASS, strings.len() as u32));
+                        strings.push(classes[random(5) as usize].to_owned());
+                    }
+                    _ => {
+                        let index = match random(4) {
+                            0 => 0,
+                            1 => random(*length + 1),
+                            _ => *length,
+                        };
+                        let selector = selectors[random(selectors.len() as u32) as usize];
+                        let rule = match random(4) {
+                            0 => format!("width: {}px", random(90)),
+                            1 => format!("height: {}px !important", random(90)),
+                            2 => format!("font-size: {}px", 10 + random(20)),
+                            _ => format!("opacity: 0.{}", random(10)),
+                        };
+                        let rule = format!("{selector} {{ {rule} }}");
+                        records.push(record(
+                            Opcode::SheetInsert,
+                            SHEETS[which],
+                            index,
+                            strings.len() as u32,
+                        ));
+                        strings.push(match random(8) {
+                            0 => format!("@media (min-width: 700px) {{ {rule} }}"),
+                            1 => format!("@layer l{} {{ {rule} }}", random(3)),
+                            2 => format!("@supports (width: 1px) {{ {rule} }}"),
+                            _ => rule,
+                        });
+                        *length += 1;
+                    }
+                }
+            }
+            let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
+            batches.push(batch_bytes(&records, &strings));
+            document
+                .apply_journal(&mut decoder, batches.last().unwrap())
+                .unwrap();
+            cascade.update(&mut document, media.clone()).unwrap();
+
+            let (mut fresh, mut fresh_decoder, mut fresh_cascade) = load(&pack);
+            for batch in &batches {
+                fresh.apply_journal(&mut fresh_decoder, batch).unwrap();
+            }
+            fresh_cascade.update(&mut fresh, media.clone()).unwrap();
+            for &node in &nodes {
+                let values = |document: &Document| {
+                    let style = document.computed_style(id(node)).unwrap();
+                    [
+                        LonghandId::Width,
+                        LonghandId::Height,
+                        LonghandId::FontSize,
+                        LonghandId::Opacity,
+                    ]
+                    .map(|name| {
+                        style.computed_value_to_string(PropertyDeclarationId::Longhand(name))
+                    })
+                };
+                assert_eq!(
+                    values(&document),
+                    values(&fresh),
+                    "seed {seed}, step {step}, node {node}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adding_rules_restyles_only_the_elements_they_name() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let setup = [
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+        record(Opcode::SheetInsert, 900, 0, 0),
+    ];
+    document
+        .apply_journal(
+            &mut decoder,
+            &batch_bytes(&setup, &[".important { height: 1px }"]),
+        )
+        .unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    let unrelated = document.computed_style(id(UNRELATED)).unwrap();
+    for index in 1..80 {
+        let edits = [
+            record(Opcode::SetAttr, CHILD, CLASS, 0),
+            record(Opcode::SheetInsert, 900, index, 1),
+        ];
+        let class = format!("important n{index}");
+        let rule = format!(".n{index} {{ height: {index}px }}");
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&edits, &[&class, &rule]))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let height = document.computed_style(id(CHILD)).unwrap();
+        let height = height.get_position().height.clone();
+        assert_eq!(
+            height,
+            style::values::computed::Size::LengthPercentage(style::values::generics::NonNegative(
+                style::values::computed::LengthPercentage::new_length(
+                    style::values::computed::Length::new(index as f32)
+                )
+            ))
+        );
+    }
+    assert!(Arc::ptr_eq(
+        &unrelated,
+        &document.computed_style(id(UNRELATED)).unwrap()
+    ));
+}
