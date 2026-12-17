@@ -28,6 +28,7 @@ import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
 import { hasTransientActivation } from "./activation.js";
+import { sliderKey, syncSlider } from "./range-input.js";
 import { computedStyle, CSSStyleDeclaration } from "./style.js";
 import { NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
 import { MutationObserver, MutationRecord, observeDetachedSubtree, queueMutation, signalSlotChange } from "./mutation.js";
@@ -919,6 +920,11 @@ function attachShadowRoot(element: Element, init: ShadowRootInit): ShadowRoot {
     return existing;
   }
   return new ShadowRoot(shadowToken, element, init);
+}
+
+/** A shadow root for the parts of a form control, which script cannot reach. */
+export function controlShadow(element: Element): ShadowRoot {
+  return new ShadowRoot(shadowToken, element, { mode: "closed", delegatesFocus: false, slotAssignment: "named", clonable: false, serializable: false });
 }
 
 type GetHTMLOptions = { serializableShadowRoots?: boolean; shadowRoots?: readonly ShadowRoot[] };
@@ -2266,6 +2272,8 @@ const copiedInputState: unique symbol = sharedSymbol("document.copiedInputState"
 const resetControl: unique symbol = sharedSymbol("document.resetControl") as typeof resetControl;
 const openFile: unique symbol = sharedSymbol("document.openFile") as typeof openFile;
 
+const sliderAttributes = new Set(["type", "min", "max", "step", "value", "class", "style"]);
+
 export class HTMLInputElement extends HTMLElement {
   #value: string | null = null;
   #checked: boolean | null = null;
@@ -2340,6 +2348,7 @@ export class HTMLInputElement extends HTMLElement {
     this.#value = this.#sanitize(value);
     if (previous === this.value) return false;
     if (!preview) {
+      if (this.type === "range") syncSlider(this, false);
       writeControlValue(this);
       moveCaret(this, this.value);
     }
@@ -2393,6 +2402,7 @@ export class HTMLInputElement extends HTMLElement {
   [copiedInputState](value: string | null, checked: boolean | null): void {
     this.#value = value;
     this.#checked = checked;
+    syncSlider(this, false);
     if (value !== null) writeValue(this, this.value);
     if (checked !== null) stateOn(this, ElementState.Checked, this.checked);
   }
@@ -2401,6 +2411,7 @@ export class HTMLInputElement extends HTMLElement {
     this.#value = null;
     this.#checked = null;
     this.#files = null;
+    syncSlider(this, false);
     writeValue(this, this.value);
     stateOn(this, ElementState.Checked, this.checked);
     this.syncRadioGroup();
@@ -2427,6 +2438,7 @@ export class HTMLInputElement extends HTMLElement {
 
   override [attributeChanged](name: string, oldValue: string | null = null): void {
     super[attributeChanged](name);
+    if (sliderAttributes.has(name)) syncSlider(this, name === "class" || name === "style");
     if (name === "type" && this.type !== "file") this.#files = null;
     if (name === "checked" && this.#checked === null) {
       stateOn(this, ElementState.Checked, this.checked);
@@ -3174,7 +3186,7 @@ function numericAttribute(input: HTMLInputElement, name: string): number | undef
 }
 
 /** Align to the input's step grid. Off-grid values step to the next legal stop. */
-function alignedInputNumber(input: HTMLInputElement, value: number, direction: -1 | 0 | 1): number {
+export function alignedInputNumber(input: HTMLInputElement, value: number, direction: -1 | 0 | 1): number {
   const range = input.type === "range";
   const min = numericAttribute(input, "min") ?? (range ? 0 : -Infinity);
   const max = Math.max(min, numericAttribute(input, "max") ?? (range ? 100 : Infinity));
@@ -3198,7 +3210,7 @@ export function stepAccessibleValue(input: HTMLInputElement, direction: -1 | 1, 
 }
 
 /** Native setters bypass an application-installed value setter, as user input does. */
-export function setAccessibleValue(target: Element, value: string | number, time: number): void {
+export function setAccessibleValue(target: Element, value: string | number, time: number, events = true): void {
   if (target.getAttribute("aria-readonly") === "true") return;
   if (target instanceof HTMLElement && isEditingHost(target) && typeof value === "string") {
     target.innerText = value;
@@ -3209,6 +3221,7 @@ export function setAccessibleValue(target: Element, value: string | number, time
   if (typeof value === "number" && target instanceof HTMLInputElement) value = alignedInputNumber(target, value, 0);
   if (target.readOnly || disabledControl(target) || !target[userValue](String(value))) return;
   editingHistory.delete(target);
+  if (!events) return;
   dispatchTrustedEvent(target, new Event("input", { bubbles: true, composed: true }), time);
   dispatchTrustedEvent(target, new Event("change", { bubbles: true }), time);
 }
@@ -3439,6 +3452,8 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       !key.altKey && !key.shiftKey) {
     return menuEdit(document, "selectAll", time, target);
   }
+  if (!key.isComposing && key.type === "keydown" && !key.ctrlKey && !key.altKey && !key.metaKey && target === focusedElement(document) &&
+      implementsNode(target, HTMLInputElement) && target.type === "range" && !target.disabled && sliderKey(target, key.key, time)) return true;
   const word = (key.key === "ArrowLeft" || key.key === "ArrowRight") && !key.metaKey &&
     (documents.get(document)!.platform?.mac ? key.altKey && !key.ctrlKey : key.ctrlKey && !key.altKey);
   if (!key.isComposing && key.type === "keydown" && (!key.altKey || word) && target === focusedElement(document) &&
@@ -4189,7 +4204,10 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
   if (inserted) {
     insertedIntoSlots(parent, child);
     const connected = customElementsActive.enabled && child.isConnected;
-    if (implementsNode(child, HTMLInputElement)) child.syncRadioGroup();
+    if (implementsNode(child, HTMLInputElement)) {
+      child.syncRadioGroup();
+      if (child.type === "range") syncSlider(child, true);
+    }
     if (implementsNode(child, HTMLStyleElement)) syncStyleText(child);
     if (implementsNode(child, HTMLLinkElement)) syncLinkSheet(child);
     if (implementsNode(child, HTMLScriptElement) && child.isConnected && !parserInsertedScripts.has(child)) {
@@ -4198,7 +4216,10 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     if (implementsNode(child, HTMLIFrameElement)) connectFrame(child);
     customElementInserted(child, connected);
     for (const node of shadowIncludingDescendants(child)) {
-      if (implementsNode(node, HTMLInputElement) && node.type === "radio") node.syncRadioGroup();
+      if (implementsNode(node, HTMLInputElement)) {
+        if (node.type === "radio") node.syncRadioGroup();
+        else if (node.type === "range") syncSlider(node, true);
+      }
       if (implementsNode(node, HTMLStyleElement)) syncStyleText(node);
       if (implementsNode(node, HTMLLinkElement)) syncLinkSheet(node);
       if (implementsNode(node, HTMLScriptElement) && node.isConnected && !parserInsertedScripts.has(node)) {
@@ -6197,6 +6218,9 @@ type VisibilityOptions = {
 /** Adds APIs that have a synchronous engine backing in the V8 realm. */
 export function installDocumentBindings(global: Record<PropertyKey, unknown>, document: Document, bindings: DocumentBindings): void {
   documents.get(document)!.bindings = bindings;
+  for (const node of shadowIncludingDescendants(document)) {
+    if (implementsNode(node, HTMLInputElement) && node.type === "range") syncSlider(node, true);
+  }
   const generation = bindings.layoutGeneration;
   const tracer = journalFor(document)?.layoutTracer;
   if (tracer !== undefined && typeof generation === "function") {

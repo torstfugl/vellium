@@ -1053,6 +1053,20 @@ fn author_rule_count(css: &str, url: Url) -> usize {
     sheet.0.contents.read_with(&guard).rules(&guard).len()
 }
 
+/// The parts of a range input are real elements in its shadow tree, so the
+/// pseudo-elements that name them select those parts.
+fn slider_parts(css: &str) -> std::borrow::Cow<'_, str> {
+    if !css.contains("::-webkit-slider-") {
+        return css.into();
+    }
+    ["-webkit-slider-runnable-track", "-webkit-slider-thumb"]
+        .iter()
+        .fold(css.to_owned(), |css, part| {
+            css.replace(&format!("::{part}"), &format!("::part({part})"))
+        })
+        .into()
+}
+
 fn parse_sheet(source: &Source, document: &Document, origin: Origin) -> DocumentStyleSheet {
     let lock = document.style_lock();
     let quirks = document.quirks();
@@ -1069,8 +1083,9 @@ fn parse_sheet(source: &Source, document: &Document, origin: Origin) -> Document
         Default::default(),
     );
     let media = MediaList::parse(&mut context, &mut Parser::new(&source.media));
+    let css = slider_parts(&source.css);
     let sheet = Stylesheet::from_str(
-        &source.css,
+        &css,
         url,
         origin,
         Arc::new(lock.wrap(media)),

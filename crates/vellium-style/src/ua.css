@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 @namespace url(http://www.w3.org/1999/xhtml);
 @namespace svg url(http://www.w3.org/2000/svg);
+@namespace math url(http://www.w3.org/1998/Math/MathML);
 
 html, address, article, aside, blockquote, body, center, dd, details, dialog,
 div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5,
@@ -119,8 +120,44 @@ input[type=range i] {
   margin: 2px;
   padding: 0;
   border: none;
+  background-color: transparent;
   overflow: visible;
+  width: 129px;
 }
+/* The parts of a range input's own shadow tree (range-input.ts). */
+[part=-vellium-slider-container] { display: flex; height: 100%; }
+[part=-vellium-slider-container][hidden] { display: none; }
+[part=-webkit-slider-runnable-track] {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  align-self: center;
+  box-sizing: border-box;
+  min-width: 0;
+}
+[part=-webkit-slider-thumb] { display: block; flex: none; box-sizing: border-box; }
+[part=-vellium-slider-before], [part=-vellium-slider-after] { flex: 0 0 0px; align-self: stretch; }
+[native] > [part=-webkit-slider-runnable-track] { height: 16px; }
+[native] > * > [part=-webkit-slider-thumb] {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background-color: #0075ff;
+}
+[native] > * > [part=-vellium-slider-before], [native] > * > [part=-vellium-slider-after] {
+  align-self: center;
+  height: 8px;
+  border-radius: 4px 0 0 4px;
+  background-color: #0075ff;
+  box-shadow: 8px 0 #0075ff;
+}
+[native] > * > [part=-vellium-slider-after] {
+  border-radius: 0 4px 4px 0;
+  background-color: #efefef;
+  box-shadow: -8px 0 #efefef;
+}
+math|annotation, math|annotation-xml { display: none; }
 input[type=search i], select { box-sizing: border-box; }
 select {
   padding: 0;

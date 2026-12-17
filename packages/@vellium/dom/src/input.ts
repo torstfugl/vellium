@@ -9,6 +9,8 @@ import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
 import { editingKey } from "./editing/typing.js";
 import { scrollByKey } from "./keyboard-scroll.js";
+import { dragSlider, pressSlider, releaseSlider } from "./range-input.js";
+import type { SliderDrag } from "./range-input.js";
 import { moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
@@ -60,6 +62,7 @@ type Pointer = {
   /** The press of a non-primary button, which an auxclick completes. */
   auxPress: ClickPress | null;
   selection: PointerSelection | DocumentPress | null;
+  slider: SliderDrag | null;
   /** The press landed on selected text, which keeps its selection until the release. */
   onSelection: boolean;
   buttons: number;
@@ -225,7 +228,7 @@ class InputController {
     let pointer = this.pointers.get(id);
     if (pointer === undefined) {
       if (stale || type === "pointercancel" || type === "pointerup") return false;
-      pointer = { hover: [], active: [], down: null, clickPress: null, auxPress: null, selection: null, buttons: 0,
+      pointer = { hover: [], active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, buttons: 0,
         onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, last: null };
       this.pointers.set(id, pointer);
     }
@@ -336,7 +339,8 @@ class InputController {
           selectionDragAt(this.document, fields.x, fields.y);
         if (!touch && fields.isPrimary) this.drag.arm(target, fields.x, fields.y, id, carried);
         pointer.onSelection = carried !== null;
-        if (!touch && dragSource(target) === null && carried === null) {
+        pointer.slider = fields.isPrimary ? pressSlider(elementChain(target), fields.x, time) : null;
+        if (!touch && pointer.slider === null && dragSource(target) === null && carried === null) {
           pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, fields.shiftKey);
           if (pointer.selection === null && !isComposing(this.document) && !elementChain(target).some(el =>
             el.localName === "input" || el.localName === "textarea" || el.localName === "select")) {
@@ -357,12 +361,15 @@ class InputController {
       canceled = !dispatchTrustedEvent(target, new MouseEvent("mouseup", { ...init, ...pointerEvents, detail, button: fields.button }), time) || canceled;
     }
     if (type === "pointerup" && fields.isPrimary) popoverHooks.pointer(this.document, "pointerup", target ?? this.document);
+    if (type === "pointermove" && mouse && pointer.slider !== null) dragSlider(pointer.slider, fields.x, time);
     if (type === "pointermove" && mouse && !canceled && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
       if ("control" in pointer.selection) updatePointerSelection(pointer.selection, fields.x, fields.y);
       else updateDocumentPress(pointer.selection, hit, fields.x, fields.y, time);
     }
     if (released) {
       if (fields.isPrimary) this.drag.disarm();
+      if (pointer.slider !== null) releaseSlider(pointer.slider, time);
+      pointer.slider = null;
       pointer.selection = null;
       pointer.pendingCapture = null;
       this.capture(pointer, fields, time);
