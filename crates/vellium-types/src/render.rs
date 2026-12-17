@@ -91,6 +91,11 @@ impl FrameDemand {
         }
     }
 
+    /// Whether the next tick has more to do than blink the caret.
+    pub fn has_work(&self) -> bool {
+        self.0.requested.load(Ordering::Acquire) > 1
+    }
+
     pub fn begin_tick(&self) {
         self.0.requested.store(0, Ordering::Release);
     }
@@ -728,6 +733,18 @@ impl DebugOverlayState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caret_blink_is_no_work_for_the_next_tick() {
+        let demand = FrameDemand::default();
+        assert!(!demand.has_work());
+        demand.request(FrameRequest::CaretBlink);
+        assert!(!demand.has_work());
+        demand.request(FrameRequest::Mutation);
+        assert!(demand.has_work());
+        demand.begin_tick();
+        assert!(!demand.has_work());
+    }
 
     #[test]
     fn document_resources_retire_once_after_the_last_sender_in_queue_order() {

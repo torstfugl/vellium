@@ -32,6 +32,29 @@ impl IdlePumps {
     }
 }
 
+/// Collects garbage once after a pause in the user's work. V8 starts a
+/// collection on allocation, so a page that has gone quiet keeps what it
+/// dropped last. The collection stops the page for up to a tenth of a second
+/// or so, which is why it waits for a long pause.
+pub(super) struct IdleCollection(Option<Instant>);
+
+impl IdleCollection {
+    /// No input and no frame with new work for this long before the collection.
+    const DELAY: Duration = Duration::from_secs(15);
+
+    pub(super) fn after(activity: Instant) -> Self {
+        Self(Some(activity + Self::DELAY))
+    }
+
+    pub(super) fn wait(&self, now: Instant) -> Option<Duration> {
+        self.0.map(|at| at.saturating_duration_since(now))
+    }
+
+    pub(super) fn take_due(&mut self, now: Instant) -> bool {
+        self.0.take_if(|at| *at <= now).is_some()
+    }
+}
+
 pub(super) fn visibility_pressure(
     current: &mut WindowVisibilityUpdate,
     update: WindowVisibilityUpdate,
@@ -68,6 +91,18 @@ mod tests {
         assert!(pumps.take_due(at(20)));
         assert!(!pumps.take_due(at(20)));
         assert_eq!(pumps.wait(at(20)), None);
+    }
+
+    #[test]
+    fn garbage_is_collected_once_per_pause() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut idle = IdleCollection::after(start);
+        assert_eq!(idle.wait(at(5)), Some(Duration::from_secs(10)));
+        assert!(!idle.take_due(at(14)));
+        assert!(idle.take_due(at(15)));
+        assert!(!idle.take_due(at(60)));
+        assert_eq!(idle.wait(at(60)), None);
     }
 
     #[test]

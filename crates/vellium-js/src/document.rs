@@ -599,6 +599,7 @@ impl<'engine> DocumentRunner<'engine> {
         committed: &mut impl FnMut(FrameResult),
     ) -> Result<(), DocumentError> {
         let mut idle_pumps = memory::IdlePumps::after(Instant::now());
+        let mut idle_collection = memory::IdleCollection::after(Instant::now());
         let mut last_sequence = None;
         let mut startup_cached = false;
         let mut pending: Option<QueuedInput> = None;
@@ -606,9 +607,13 @@ impl<'engine> DocumentRunner<'engine> {
             self.shutdown.check()?;
             let app_wait = self.next_wakeup();
             let before_wait = Instant::now();
+            // A frame that is already wanted goes before the collection. It
+            // may never come in a hidden window, so it stops the wait as well.
+            let may_collect = !self.realm.demand.has_work();
             let wait = app_wait
                 .into_iter()
                 .chain(idle_pumps.wait(before_wait))
+                .chain(idle_collection.wait(before_wait).filter(|_| may_collect))
                 .min();
             let first = receive_work(receiver, wait, || self.isolate.heap_sample());
             match first {
@@ -645,6 +650,8 @@ impl<'engine> DocumentRunner<'engine> {
                 DocumentTask::Media(media) => Some(*media),
                 _ => None,
             });
+            // A caret blinks for as long as its field has the focus.
+            let mut active = tick.is_some() && self.realm.demand.has_work();
             if tick.is_some() || media.is_some() {
                 self.update_viewport(tick, media)?;
             }
@@ -668,6 +675,7 @@ impl<'engine> DocumentRunner<'engine> {
                     continue;
                 }
                 only_hints = false;
+                active |= matches!(message, DocumentTask::Input { .. });
                 if let DocumentTask::Input {
                     task,
                     reply,
@@ -798,6 +806,9 @@ impl<'engine> DocumentRunner<'engine> {
                 }
                 last_sequence = Some(tick.sequence);
             } else if only_hints && app_wait.is_none_or(|wait| before_wait.elapsed() < wait) {
+                if may_collect && idle_collection.take_due(Instant::now()) {
+                    self.isolate.collect_garbage();
+                }
                 if idle_pumps.take_due(Instant::now()) {
                     self.pump_idle_v8()?;
                 }
@@ -812,6 +823,9 @@ impl<'engine> DocumentRunner<'engine> {
                 }
             }
             idle_pumps = memory::IdlePumps::after(Instant::now());
+            if active {
+                idle_collection = memory::IdleCollection::after(Instant::now());
+            }
         }
     }
 

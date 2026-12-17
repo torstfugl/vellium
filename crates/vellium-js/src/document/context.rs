@@ -253,6 +253,11 @@ impl<'engine> DocumentIsolate<'engine> {
         self.v8.memory_pressure_notification(level);
     }
 
+    /// Collects all garbage now and returns the freed pages to the system.
+    pub(super) fn collect_garbage(&mut self) {
+        self.v8.low_memory_notification();
+    }
+
     pub(super) fn retire(&mut self, mut realm: Realm) {
         let key = realm.key;
         self.enter(&mut realm, |scope, _| {
