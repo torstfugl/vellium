@@ -27,6 +27,10 @@ pub struct Area {
 #[derive(Debug)]
 pub struct Options {
     pub url: Text,
+    /// The page's HTML, if the app has it. Vellium requests it otherwise.
+    pub html: Text,
+    /// `Set-Cookie` values that go with `html`, one per line.
+    pub cookies: Text,
     /// Names the page's storage and the window's class.
     pub app_name: Text,
     pub title: Text,
@@ -142,7 +146,7 @@ mod tests {
     fn structs_keep_their_layout() {
         assert_eq!(size_of::<Text>(), 16);
         assert_eq!(size_of::<Area>(), 16);
-        assert_eq!(size_of::<Options>(), 144);
+        assert_eq!(size_of::<Options>(), 176);
         assert_eq!(size_of::<WindowInfo>(), 48);
         assert_eq!(size_of::<FileDialog>(), 72);
         assert_eq!(size_of::<MessageBox>(), 40);

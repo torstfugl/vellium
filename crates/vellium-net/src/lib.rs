@@ -92,9 +92,18 @@ impl Allowlist {
 
     /// The cookies of the app's own server. Other origins get none.
     fn cookies(&self, url: &Url) -> Option<&'static Jar> {
-        static COOKIES: OnceLock<Jar> = OnceLock::new();
-        (self.served.as_ref()?.origin() == url.origin()).then(|| COOKIES.get_or_init(Jar::default))
+        (self.served.as_ref()?.origin() == url.origin()).then(cookies)
     }
+}
+
+fn cookies() -> &'static Jar {
+    static COOKIES: OnceLock<Jar> = OnceLock::new();
+    COOKIES.get_or_init(Jar::default)
+}
+
+/// Stores a `Set-Cookie` value as if a response from `url` had carried it.
+pub fn store_cookie(url: &Url, value: &str) {
+    cookies().add_cookie_str(value, url);
 }
 
 fn valid(url: &Url) -> bool {
@@ -576,6 +585,11 @@ mod tests {
         let served = Allowlist::new(&[], Some(page.clone()));
         assert_eq!(get(&served, &page), "");
         assert_eq!(get(&served, &page.join("/image.png").unwrap()), "token=42");
+
+        let stored = cookie_server();
+        store_cookie(&stored, "given=1; HttpOnly; Path=/");
+        let served = Allowlist::new(&[], Some(stored.clone()));
+        assert!(get(&served, &stored).contains("given=1"));
 
         // An allowlisted host shares neither the page's cookies nor its own.
         let other = cookie_server();

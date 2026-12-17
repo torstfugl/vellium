@@ -48,6 +48,8 @@ internal struct NativeArea
 internal struct NativeOptions
 {
     public NativeText Url;
+    public NativeText Html;
+    public NativeText Cookies;
     public NativeText AppName;
     public NativeText Title;
     public NativeText Icon;

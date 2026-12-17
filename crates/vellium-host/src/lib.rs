@@ -44,7 +44,7 @@ pub use replay::{
     ReplayFrameLine, ReplayFrames, ReplayOutput, ReplayRequest, ReplaySummary, replay_journal,
 };
 pub use runtime::runtime_main;
-pub use url_document::UrlDocument;
+pub use url_document::{PageResponse, UrlDocument};
 pub use window::{DocumentSource, WindowRequest, embedded, run_window};
 
 use std::{

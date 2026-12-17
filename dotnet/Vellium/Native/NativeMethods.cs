@@ -9,7 +9,7 @@ namespace Vellium.Native;
 
 internal static unsafe partial class NativeMethods
 {
-    internal const uint AbiVersion = 1;
+    internal const uint AbiVersion = 2;
 
     private const string Library = "vellium_ffi";
 

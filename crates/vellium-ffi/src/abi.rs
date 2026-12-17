@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// Both sides check this before anything else.
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
 
 #[derive(Debug, Default)]
 pub struct Window(EmbeddedWindow);
@@ -259,6 +259,8 @@ pub unsafe extern "C" fn vellium_window_run(
         let text = unsafe {
             OptionText {
                 url: raw.url.required()?,
+                html: raw.html.copy()?,
+                cookies: raw.cookies.copy()?,
                 app_name: raw.app_name.copy()?,
                 title: raw.title.copy()?,
                 icon: raw.icon.copy()?,

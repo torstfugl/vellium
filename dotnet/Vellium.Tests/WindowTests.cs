@@ -23,7 +23,7 @@ public class WindowTests
     }
 
     private static readonly string[] StaticFiles =
-        ["/style.css", "/main.js", "/dependency.js", "/lazy.css", "/worker.js"];
+        ["/", "/style.css", "/main.js", "/dependency.js", "/lazy.css", "/worker.js"];
 
     /// <summary>The page cannot tell where its files come from. Only the server's log can.</summary>
     [WindowTheory]
@@ -34,7 +34,7 @@ public class WindowTests
         var (exitCode, output) = await RunHostAsync(scenario);
         Assert.Equal(0, exitCode);
         var requests = output.Where(line => line.StartsWith("request ")).Select(line => line["request ".Length..]).ToHashSet();
-        Assert.Superset(new HashSet<string> { "/", "/private.png", "/events" }, requests);
+        Assert.Superset(new HashSet<string> { "/private.png", "/events" }, requests);
         Assert.Equal(requestsFiles ? StaticFiles : [], StaticFiles.Where(requests.Contains));
         var lines = output.Where(line => !line.StartsWith("request ")).ToArray();
 

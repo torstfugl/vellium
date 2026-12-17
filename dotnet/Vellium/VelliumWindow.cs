@@ -19,6 +19,8 @@ public sealed unsafe partial class VelliumWindow : IDisposable
     private readonly WindowSafeHandle _handle;
     private readonly WindowOptions _options;
     private Uri? _page;
+    private string? _html;
+    private string? _cookies;
     private int _started;
     private volatile bool _closed;
     private volatile Snapshot? _state;
@@ -127,6 +129,25 @@ public sealed unsafe partial class VelliumWindow : IDisposable
         if (_started != 0)
             throw new InvalidOperationException("An open window cannot load another page.");
         _page = page;
+        _html = null;
+        _cookies = null;
+    }
+
+    /// <summary>
+    /// Chooses the page and supplies its HTML, so the window does not wait for the server's first answer, which is
+    /// usually its slowest. The HTML must be what the server would send.
+    /// </summary>
+    /// <param name="page">The page's URL, as for <see cref="Load(Uri)"/>.</param>
+    /// <param name="html">The page itself.</param>
+    /// <param name="setCookies">The <c>Set-Cookie</c> header values the server would send with it.</param>
+    public void Load(Uri page, string html, params IReadOnlyList<string> setCookies)
+    {
+        ArgumentNullException.ThrowIfNull(html);
+        if (setCookies.Any(value => value.AsSpan().ContainsAny('\r', '\n')))
+            throw new ArgumentException("A cookie cannot contain a line break.", nameof(setCookies));
+        Load(page);
+        _html = html;
+        _cookies = string.Join('\n', setCookies);
     }
 
     /// <summary>
@@ -147,6 +168,8 @@ public sealed unsafe partial class VelliumWindow : IDisposable
         var options = new NativeOptions
         {
             Url = text.Add(page.AbsoluteUri),
+            Html = text.Add(_html),
+            Cookies = text.Add(_cookies),
             AppName = text.Add(_options.AppName ?? Assembly.GetEntryAssembly()?.GetName().Name),
             Title = text.Add(_options.Title),
             Icon = text.Add(_options.IconPath),

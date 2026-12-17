@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use url::Url;
 use vellium_host::{
-    UrlDocument,
+    PageResponse, UrlDocument,
     embedded::{
         EmbedOptions, FileDialog, MessageBox, MessageButtons, MessageIcon, MessageResult,
         ResizeDirection, WindowIcon, WindowMode,
@@ -18,6 +18,8 @@ use crate::{error::Error, types};
 #[derive(Debug)]
 pub(crate) struct OptionText {
     pub url: String,
+    pub html: Option<String>,
+    pub cookies: Option<String>,
     pub app_name: Option<String>,
     pub title: Option<String>,
     pub icon: Option<String>,
@@ -47,6 +49,15 @@ pub(crate) fn window(raw: &types::Options, text: OptionText) -> Result<EmbedOpti
     Ok(EmbedOptions {
         document: UrlDocument {
             url,
+            response: text.html.map(|html| PageResponse {
+                html,
+                cookies: text
+                    .cookies
+                    .iter()
+                    .flat_map(|cookies| cookies.lines())
+                    .map(str::to_owned)
+                    .collect(),
+            }),
             title: text.title.unwrap_or_else(|| app_name.clone()),
             app_name,
             width: raw.width,

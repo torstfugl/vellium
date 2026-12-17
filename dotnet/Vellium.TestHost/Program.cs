@@ -38,7 +38,11 @@ internal static class Program
                 _ => throw new ArgumentException($"Unknown scenario {args[0]}."),
             };
             scenario(window);
-            window.Load(new Uri(server.Urls.First()));
+            var url = new Uri(server.Urls.First());
+            if (args[0] == "asset-root")
+                window.Load(url, File.ReadAllText(Path.Combine(PageRoot, "index.html")), "image=secret; HttpOnly; Path=/");
+            else
+                window.Load(url);
             window.Run();
             Console.WriteLine($"run returned open={window.IsOpen} closed={window.IsClosed}");
         }

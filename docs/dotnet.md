@@ -65,6 +65,10 @@ macOS needs the main thread.
 Call `VelliumWindow.Prepare()` before the app starts its server. The graphics
 drivers then load while it does.
 
+A server's first answer is its slowest. If the app has the page's HTML at hand,
+pass it with `Load(url, html)` and the window does not wait for that answer.
+With `AssetRoot` it opens without a single request.
+
 ## The native library
 
 `cargo build --release -p vellium-ffi` builds `vellium_ffi.dll`,

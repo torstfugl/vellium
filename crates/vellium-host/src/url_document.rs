@@ -14,9 +14,19 @@ use vellium_types::pack::{DOCUMENT_PATH, MANIFEST_PATH, is_valid_pack_path};
 
 use crate::{HostError, failure};
 
+/// A response the app already has for its page.
+#[derive(Clone, Debug)]
+pub struct PageResponse {
+    pub html: String,
+    /// `Set-Cookie` values.
+    pub cookies: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct UrlDocument {
     pub url: Url,
+    /// Saves requesting the page, as a server's first answer takes longest.
+    pub response: Option<PageResponse>,
     /// Names the app's storage and its window's class.
     pub app_name: String,
     pub title: String,
@@ -31,7 +41,15 @@ pub struct UrlDocument {
 impl UrlDocument {
     pub(crate) fn load(&self) -> Result<Pack, HostError> {
         let _span = vellium_gpu::StartupSpan::new("load-page");
-        let (url, html) = self.fetch_page()?;
+        let (url, html) = match &self.response {
+            Some(response) => {
+                for cookie in &response.cookies {
+                    vellium_net::store_cookie(&self.url, cookie);
+                }
+                (self.url.clone(), response.html.clone())
+            }
+            None => self.fetch_page()?,
+        };
         let folder = self.asset_root.clone().map(Folder::new);
         let local = |path: &str| {
             folder
@@ -131,6 +149,7 @@ mod tests {
     fn a_fetched_page_becomes_a_pack_served_by_its_origin() {
         let document = UrlDocument {
             url: Url::parse("http://127.0.0.1:5000/").unwrap(),
+            response: None,
             app_name: "Notes".into(),
             title: "Notes".into(),
             width: 640,
