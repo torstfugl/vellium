@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+[package]
+name = "vellium-packer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+crc32fast = "1.5"
+html5ever.workspace = true
+ring = "0.17"
+thiserror = "2"
+url = "2.5"
+vellium-journal.workspace = true
+vellium-types.workspace = true
+
+[lints]
+workspace = true

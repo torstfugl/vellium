@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Library interface for `vellium-cli`: HTML -> `document.bin` compilation, `.velpak`
-//! packing, appended-binary assembly, and pack inspection.
+//! Library interface for `vellium-cli`: `.velpak` packing, appended-binary
+//! assembly, and pack inspection.
 
 #[cfg(target_os = "linux")]
 mod appimage;
@@ -11,7 +11,6 @@ pub mod dev;
 pub mod distribution;
 mod dmg;
 pub mod error;
-pub mod html;
 pub mod icon;
 pub mod inspect;
 pub mod installer;

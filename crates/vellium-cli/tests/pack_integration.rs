@@ -6,12 +6,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use vellium_cli::html::compile_html_to_document_bin;
 use vellium_cli::inspect::{ContainerKind, inspect_bytes, inspect_path, validate_document_bin};
-use vellium_cli::pack::{
-    MimeSpec, PackBuilder, PackOptions, append_pack_to_binary, pack_directory,
-};
+use vellium_cli::pack::{PackOptions, append_pack_to_binary, pack_directory};
 use vellium_journal::BatchDecoder;
+use vellium_packer::{MimeSpec, PackBuilder, compile_html_to_document_bin};
 use vellium_types::NodeId;
 use vellium_types::journal::{AtomKind, MAX_RECORD_BYTES, NodeType, Opcode, RECORD_SIZE};
 use vellium_types::pack::{

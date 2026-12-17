@@ -20,7 +20,7 @@ use vellium_types::pack::{
 };
 use url::Url;
 
-use crate::error::CliError;
+use crate::PackerError;
 
 const SYNTHETIC_ORIGIN: &str = "http://vellium.invalid";
 const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
@@ -41,7 +41,7 @@ pub struct CompiledDocument {
 pub fn compile_html_to_document_bin(
     html: &str,
     entry_pack_path: &str,
-) -> Result<CompiledDocument, CliError> {
+) -> Result<CompiledDocument, PackerError> {
     let sink = DomBuilder::new();
     let tree = parse_document(sink, ParseOpts::default()).one(html);
     serialize_dom_tree(&tree, entry_pack_path)
@@ -367,10 +367,10 @@ struct Serializer<'a> {
 }
 
 impl<'a> Serializer<'a> {
-    fn new(tree: &'a DomTree, entry_pack_path: &str) -> Result<Self, CliError> {
+    fn new(tree: &'a DomTree, entry_pack_path: &str) -> Result<Self, PackerError> {
         let base_str = format!("{SYNTHETIC_ORIGIN}{entry_pack_path}");
         let doc_base_url = Url::parse(&base_str).map_err(|err| {
-            CliError::PackValidation(format!(
+            PackerError::PackValidation(format!(
                 "failed to construct base URL for {entry_pack_path:?}: {err}"
             ))
         })?;
@@ -387,26 +387,26 @@ impl<'a> Serializer<'a> {
         })
     }
 
-    fn alloc_id(&mut self) -> Result<NodeId, CliError> {
+    fn alloc_id(&mut self) -> Result<NodeId, PackerError> {
         let slot = self.next_slot;
-        let id = NodeId::new(slot, 0).ok_or(CliError::SizeOverflow {
+        let id = NodeId::new(slot, 0).ok_or(PackerError::SizeOverflow {
             reason: "DOM node count exceeds 24-bit NodeId slot limit",
         })?;
         self.next_slot = slot + 1;
         Ok(id)
     }
 
-    fn intern_atom(&mut self, kind: AtomKind, text: &str) -> Result<u32, CliError> {
+    fn intern_atom(&mut self, kind: AtomKind, text: &str) -> Result<u32, PackerError> {
         let units: Vec<u16> = text.encode_utf16().collect();
         Ok(self.writer.intern(kind, &units)?)
     }
 
-    fn intern_script_str(&mut self, s: &str) -> Result<u32, CliError> {
+    fn intern_script_str(&mut self, s: &str) -> Result<u32, PackerError> {
         let units: Vec<u16> = s.encode_utf16().collect();
         if let Some(&idx) = self.script_string_map.get(&units) {
             return Ok(idx);
         }
-        let idx = u32::try_from(self.script_strings.len()).map_err(|_| CliError::SizeOverflow {
+        let idx = u32::try_from(self.script_strings.len()).map_err(|_| PackerError::SizeOverflow {
             reason: "script string table exceeds u32::MAX entries",
         })?;
         self.script_string_map.insert(units.clone(), idx);
@@ -441,7 +441,7 @@ impl<'a> Serializer<'a> {
         }
     }
 
-    fn walk_children(&mut self, parent_idx: usize, parent_id: NodeId) -> Result<(), CliError> {
+    fn walk_children(&mut self, parent_idx: usize, parent_id: NodeId) -> Result<(), PackerError> {
         for &child_idx in &self.tree.nodes[parent_idx].children {
             let child_id = self.emit_node(child_idx, None)?;
             self.writer
@@ -454,12 +454,12 @@ impl<'a> Serializer<'a> {
         &mut self,
         idx: usize,
         template_owner: Option<NodeId>,
-    ) -> Result<NodeId, CliError> {
+    ) -> Result<NodeId, PackerError> {
         let id = self.alloc_id()?;
         let node = &self.tree.nodes[idx];
         match &node.data {
             DomNodeData::Document => {
-                return Err(CliError::PackValidation(
+                return Err(PackerError::PackValidation(
                     "nested Document node encountered".to_owned(),
                 ));
             }
@@ -577,7 +577,7 @@ impl<'a> Serializer<'a> {
         node_id: NodeId,
         local_name: &str,
         attrs: &[Attribute],
-    ) -> Result<(), CliError> {
+    ) -> Result<(), PackerError> {
         if local_name == "link" {
             let is_stylesheet = find_attr(attrs, "rel").is_some_and(|rel| {
                 let mut has_stylesheet = false;
@@ -677,17 +677,17 @@ fn collect_text_children(tree: &DomTree, node_idx: usize) -> String {
     out
 }
 
-fn serialize_dom_tree(tree: &DomTree, entry_pack_path: &str) -> Result<CompiledDocument, CliError> {
+fn serialize_dom_tree(tree: &DomTree, entry_pack_path: &str) -> Result<CompiledDocument, PackerError> {
     let document_node_id = NodeId::new(1, 0).expect("slot 1 is always valid");
     let mut ser = Serializer::new(tree, entry_pack_path)?;
     ser.walk_children(0, document_node_id)?;
 
     let node_count = ser.next_slot - 1;
     let batches = ser.writer.finish();
-    let batch_count = u32::try_from(batches.len()).map_err(|_| CliError::SizeOverflow {
+    let batch_count = u32::try_from(batches.len()).map_err(|_| PackerError::SizeOverflow {
         reason: "batch count exceeds u32::MAX",
     })?;
-    let script_count = u32::try_from(ser.scripts.len()).map_err(|_| CliError::SizeOverflow {
+    let script_count = u32::try_from(ser.scripts.len()).map_err(|_| PackerError::SizeOverflow {
         reason: "script count exceeds u32::MAX",
     })?;
     let script_strings_bytes = encode_utf16_string_table(&ser.script_strings)?;
@@ -695,18 +695,18 @@ fn serialize_dom_tree(tree: &DomTree, entry_pack_path: &str) -> Result<CompiledD
     let batch_dir_offset = DOCUMENT_HEADER_SIZE as u64;
     let batch_dir_len = (batches.len() as u64)
         .checked_mul(BATCH_DIR_ENTRY_SIZE as u64)
-        .ok_or(CliError::SizeOverflow {
+        .ok_or(PackerError::SizeOverflow {
             reason: "batch directory overflow",
         })?;
     let mut cursor = batch_dir_offset
         .checked_add(batch_dir_len)
-        .ok_or(CliError::SizeOverflow {
+        .ok_or(PackerError::SizeOverflow {
             reason: "document.bin offset overflow",
         })?;
 
     let mut dir_entries = Vec::with_capacity(batches.len());
     for batch in &batches {
-        cursor = align_up_8(cursor).ok_or(CliError::SizeOverflow {
+        cursor = align_up_8(cursor).ok_or(PackerError::SizeOverflow {
             reason: "batch alignment overflow",
         })?;
         dir_entries.push(BatchDirEntry {
@@ -715,28 +715,28 @@ fn serialize_dom_tree(tree: &DomTree, entry_pack_path: &str) -> Result<CompiledD
         });
         cursor = cursor
             .checked_add(batch.len() as u64)
-            .ok_or(CliError::SizeOverflow {
+            .ok_or(PackerError::SizeOverflow {
                 reason: "batch end offset overflow",
             })?;
     }
 
-    let script_strings_offset = align_up_8(cursor).ok_or(CliError::SizeOverflow {
+    let script_strings_offset = align_up_8(cursor).ok_or(PackerError::SizeOverflow {
         reason: "script string table alignment overflow",
     })?;
     let script_strings_len = script_strings_bytes.len() as u64;
     let script_table_offset = align_up_8(
         script_strings_offset
             .checked_add(script_strings_len)
-            .ok_or(CliError::SizeOverflow {
+            .ok_or(PackerError::SizeOverflow {
                 reason: "script string table end overflow",
             })?,
     )
-    .ok_or(CliError::SizeOverflow {
+    .ok_or(PackerError::SizeOverflow {
         reason: "script table alignment overflow",
     })?;
     let total_len = script_table_offset
         .checked_add((ser.scripts.len() as u64) * (SCRIPT_ENTRY_SIZE as u64))
-        .ok_or(CliError::SizeOverflow {
+        .ok_or(PackerError::SizeOverflow {
             reason: "document.bin total length overflow",
         })?;
 

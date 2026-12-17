@@ -3,7 +3,8 @@
 
 use std::path::PathBuf;
 
-use vellium_journal::{JournalError, WriteError};
+use vellium_journal::JournalError;
+use vellium_packer::PackerError;
 use vellium_types::pack::PackFormatError;
 use thiserror::Error;
 
@@ -33,8 +34,8 @@ pub enum CliError {
     #[error("invalid pack structure: {0}")]
     PackValidation(String),
 
-    #[error("journal write error: {0}")]
-    JournalWrite(#[from] WriteError),
+    #[error(transparent)]
+    Packer(#[from] PackerError),
 
     #[error("invalid journal batch {batch_index}: {source}")]
     JournalBatch {

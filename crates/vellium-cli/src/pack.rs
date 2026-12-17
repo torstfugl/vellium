@@ -1,242 +1,17 @@
 // SPDX-License-Identifier: MIT
-//! `.velpak` archive builder, directory packer, and appended-binary assembler
-//! (the formats in `vellium_types::pack`).
+//! Directory packer and appended-binary assembler (the formats in `vellium_types::pack`).
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use vellium_types::pack::v2;
+use vellium_packer::{CompiledDocument, MimeSpec, PackBuilder, compile_html_to_document_bin};
 use vellium_types::pack::{
-    BUILTIN_MIMES, DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH, MIME_CUSTOM, PACK_DATA_ALIGN,
-    PACK_ENTRY_DATA_ALIGN, PACK_HEADER_SIZE, PackEntry, PackHeader, PackTrailer, TRAILER_ALIGN,
-    fnv1a_64, is_valid_pack_path, mime_id_for_extension, mime_id_from_str,
+    DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH, PackTrailer, TRAILER_ALIGN, is_valid_pack_path,
 };
 use serde::Serialize;
 use walkdir::WalkDir;
 
 use crate::error::CliError;
-use crate::html::{CompiledDocument, compile_html_to_document_bin};
-
-/// MIME specification for an `.velpak` entry.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MimeSpec {
-    Builtin(u16),
-    Custom(String),
-}
-
-impl MimeSpec {
-    /// Picks a built-in MIME ID when possible, falling back to a custom string.
-    pub fn from_mime(mime: &str) -> Self {
-        match mime_id_from_str(mime) {
-            Some(id) => Self::Builtin(id),
-            None => Self::Custom(mime.to_owned()),
-        }
-    }
-
-    /// Infers a MIME spec from a filesystem path's extension.
-    pub fn from_path(path: &Path) -> Self {
-        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext.eq_ignore_ascii_case("xml") {
-            return Self::Custom("application/xml".to_owned());
-        }
-        Self::Builtin(mime_id_for_extension(ext))
-    }
-}
-
-/// Builds a version 1 `.velpak` binary archive in memory.
-#[derive(Debug, Default)]
-pub struct PackBuilder {
-    entries: BTreeMap<String, (MimeSpec, Vec<u8>)>,
-}
-
-impl PackBuilder {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Inserts an entry at a canonical pack path (e.g. `"/assets/app.js"`).
-    ///
-    /// Rejects invalid paths and duplicates.
-    pub fn add_entry(
-        &mut self,
-        path: impl Into<String>,
-        mime: MimeSpec,
-        data: Vec<u8>,
-    ) -> Result<(), CliError> {
-        let path = path.into();
-        if !is_valid_pack_path(&path) {
-            return Err(CliError::InvalidPackPath { path });
-        }
-        if self.entries.contains_key(&path) {
-            return Err(CliError::DuplicatePackPath { path });
-        }
-        if let MimeSpec::Builtin(id) = mime
-            && usize::from(id) >= BUILTIN_MIMES.len()
-        {
-            return Err(CliError::PackValidation(format!(
-                "built-in mime_id {id} out of range"
-            )));
-        }
-        self.entries.insert(path, (mime, data));
-        Ok(())
-    }
-
-    /// Serializes the `.velpak` archive with sorted index, UTF-8 string pool,
-    /// 64-byte aligned data section, and 8-byte aligned entry payloads.
-    pub fn build(self) -> Result<Vec<u8>, CliError> {
-        self.build_version(false)
-    }
-
-    pub fn build_v2(self) -> Result<Vec<u8>, CliError> {
-        self.build_version(true)
-    }
-
-    fn build_version(self, lazy: bool) -> Result<Vec<u8>, CliError> {
-        // `BTreeMap<String, _>` iterates in exact lexicographical UTF-8 byte order.
-        let entry_count =
-            u32::try_from(self.entries.len()).map_err(|_| CliError::SizeOverflow {
-                reason: "entry count exceeds u32::MAX",
-            })?;
-        let index_offset = PACK_HEADER_SIZE as u32;
-        let strings_offset_usize = if lazy {
-            v2::pool_start(entry_count)
-        } else {
-            v2::index_end(entry_count)
-        }
-        .ok_or(CliError::SizeOverflow {
-            reason: "string pool offset overflow",
-        })?;
-
-        let mut string_pool: Vec<u8> = Vec::new();
-        let mut data_section: Vec<u8> = Vec::new();
-        let mut index_entries: Vec<PackEntry> = Vec::with_capacity(self.entries.len());
-
-        for (path, (mime, payload)) in &self.entries {
-            let path_off =
-                u32::try_from(string_pool.len()).map_err(|_| CliError::SizeOverflow {
-                    reason: "string pool exceeds u32::MAX",
-                })?;
-            let path_len = u16::try_from(path.len()).map_err(|_| CliError::SizeOverflow {
-                reason: "pack path exceeds u16::MAX bytes",
-            })?;
-            string_pool.extend_from_slice(path.as_bytes());
-
-            let (mime_id, mime_off, mime_len) = match mime {
-                MimeSpec::Builtin(id) => (*id, 0u32, 0u16),
-                MimeSpec::Custom(custom) => {
-                    let off =
-                        u32::try_from(string_pool.len()).map_err(|_| CliError::SizeOverflow {
-                            reason: "string pool exceeds u32::MAX",
-                        })?;
-                    let len = u16::try_from(custom.len()).map_err(|_| CliError::SizeOverflow {
-                        reason: "custom MIME exceeds u16::MAX bytes",
-                    })?;
-                    string_pool.extend_from_slice(custom.as_bytes());
-                    (MIME_CUSTOM, off, len)
-                }
-            };
-
-            let aligned_data_off = align_up(data_section.len(), PACK_ENTRY_DATA_ALIGN).ok_or(
-                CliError::SizeOverflow {
-                    reason: "data section offset overflow",
-                },
-            )?;
-            data_section.resize(aligned_data_off, 0);
-            let data_off =
-                u32::try_from(data_section.len()).map_err(|_| CliError::SizeOverflow {
-                    reason: "data section exceeds u32::MAX",
-                })?;
-            let data_len = u32::try_from(payload.len()).map_err(|_| CliError::SizeOverflow {
-                reason: "entry payload exceeds u32::MAX",
-            })?;
-            data_section.extend_from_slice(payload);
-
-            index_entries.push(PackEntry {
-                path_hash: fnv1a_64(path.as_bytes()),
-                path_off,
-                path_len,
-                mime_id,
-                data_off,
-                data_len,
-                mime_off,
-                mime_len,
-                entry_flags: 0,
-            });
-        }
-
-        let strings_end =
-            strings_offset_usize
-                .checked_add(string_pool.len())
-                .ok_or(CliError::SizeOverflow {
-                    reason: "string pool end overflow",
-                })?;
-        let data_offset_usize =
-            align_up(strings_end, PACK_DATA_ALIGN).ok_or(CliError::SizeOverflow {
-                reason: "data_offset alignment overflow",
-            })?;
-        if lazy {
-            // Keep the data CRC valid when Authenticode aligns the trailer.
-            let end = align_up(data_section.len(), PACK_ENTRY_DATA_ALIGN).ok_or(
-                CliError::SizeOverflow {
-                    reason: "v2 payload alignment overflow",
-                },
-            )?;
-            data_section.resize(end, 0);
-        }
-        let total_size =
-            data_offset_usize
-                .checked_add(data_section.len())
-                .ok_or(CliError::SizeOverflow {
-                    reason: "pack total size exceeds usize::MAX",
-                })?;
-        // Ensure total pack size fits in `PackTrailer::pack_len` (u32).
-        let _ = u32::try_from(total_size).map_err(|_| CliError::SizeOverflow {
-            reason: "pack total size exceeds 4 GiB (u32::MAX)",
-        })?;
-
-        let header = PackHeader {
-            entry_count,
-            index_offset,
-            strings_offset: u32::try_from(strings_offset_usize).map_err(|_| {
-                CliError::SizeOverflow {
-                    reason: "strings_offset exceeds u32::MAX",
-                }
-            })?,
-            strings_len: u32::try_from(string_pool.len()).map_err(|_| CliError::SizeOverflow {
-                reason: "strings_len exceeds u32::MAX",
-            })?,
-            data_offset: u32::try_from(data_offset_usize).map_err(|_| CliError::SizeOverflow {
-                reason: "data_offset exceeds u32::MAX",
-            })?,
-        };
-
-        let mut out = Vec::with_capacity(total_size);
-        out.extend_from_slice(&header.encode());
-        for entry in &index_entries {
-            out.extend_from_slice(&entry.encode());
-        }
-        let crc_field = out.len();
-        if lazy {
-            out[..8].copy_from_slice(&v2::MAGIC);
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&crc32fast::hash(&data_section).to_le_bytes());
-            for (_, payload) in self.entries.values() {
-                out.extend_from_slice(
-                    ring::digest::digest(&ring::digest::SHA256, payload).as_ref(),
-                );
-            }
-        }
-        out.extend_from_slice(&string_pool);
-        out.resize(data_offset_usize, 0);
-        if lazy {
-            let crc = v2::metadata_crc(&out, crc_field);
-            out[crc_field..crc_field + 4].copy_from_slice(&crc.to_le_bytes());
-        }
-        out.extend_from_slice(&data_section);
-        Ok(out)
-    }
-}
 
 /// Appends an `.velpak` archive and 32-byte `PackTrailer` to a runtime binary buffer.
 pub fn append_pack_to_binary(
@@ -637,7 +412,7 @@ pub(crate) fn pack_directory_with(
         builder.add_entry(pack_path, MimeSpec::from_path(&file_path), bytes)?;
     }
 
-    let entry_count = builder.entries.len();
+    let entry_count = builder.entry_count();
     let (runtime, lazy) = match &options.runtime_binary {
         Some(path) => {
             let mut file = fs::File::open(path).map_err(|source| CliError::Io {
@@ -663,7 +438,11 @@ pub(crate) fn pack_directory_with(
         }
         None => (None, true),
     };
-    let mut velpak = builder.build_version(lazy)?;
+    let mut velpak = if lazy {
+        builder.build_v2()?
+    } else {
+        builder.build()?
+    };
 
     let mut installer_output = None;
     #[cfg(target_os = "linux")]
@@ -998,12 +777,6 @@ fn normalize_output_path(path: &Path) -> Result<PathBuf, std::io::Error> {
         return Ok(fs::canonicalize(parent)?.join(file_name));
     }
     Ok(abs)
-}
-
-fn align_up(value: usize, align: usize) -> Option<usize> {
-    debug_assert!(align.is_power_of_two());
-    let mask = align - 1;
-    value.checked_add(mask).map(|v| v & !mask)
 }
 
 fn align_up_u64(value: u64, align: u64) -> Option<u64> {

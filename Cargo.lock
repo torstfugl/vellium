@@ -6375,9 +6375,7 @@ dependencies = [
  "dunce",
  "editpe",
  "flate2",
- "html5ever",
  "image",
- "markup5ever",
  "memchr",
  "object",
  "reqwest",
@@ -6387,11 +6385,11 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
- "tendril",
  "thiserror 2.0.21",
  "toml",
  "url",
  "vellium-journal",
+ "vellium-packer",
  "vellium-types",
  "vellium-updater",
  "walkdir",
@@ -6611,6 +6609,19 @@ dependencies = [
  "tokio-tungstenite",
  "url",
  "vellium-native",
+]
+
+[[package]]
+name = "vellium-packer"
+version = "0.6.1"
+dependencies = [
+ "crc32fast",
+ "html5ever",
+ "ring",
+ "thiserror 2.0.21",
+ "url",
+ "vellium-journal",
+ "vellium-types",
 ]
 
 [[package]]

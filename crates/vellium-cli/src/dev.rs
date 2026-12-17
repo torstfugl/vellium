@@ -18,14 +18,13 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use vellium_packer::{MimeSpec, PackBuilder, compile_html_to_document_bin};
 use vellium_types::pack::{DOCUMENT_PATH, ICON_PATH, MANIFEST_PATH};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::config::{ProjectConfig, RuntimePreference, resolve_runtime_binary};
 use crate::error::CliError;
-use crate::html::compile_html_to_document_bin;
-use crate::pack::{MimeSpec, PackBuilder};
 
 const READY_PREFIX: &str = "VELLIUM_DEV_READY ";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
