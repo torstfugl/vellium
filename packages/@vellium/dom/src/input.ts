@@ -285,6 +285,8 @@ class InputController {
     }
     const press = fields.button === 0 ? pointer.clickPress : pointer.auxPress?.button === fields.button ? pointer.auxPress : null;
     const detail = fields.clickCount ?? press?.detail ?? 1;
+    // A drag takes the release that would have cleared this.
+    if (pressed && fields.button === 0) pointer.onSelection = false;
     if (pressed && fields.button === 0 && !controlClick) {
       pointer.down = pointer.scrollbar ? null : target;
       this.active(pointer, pointer.down);

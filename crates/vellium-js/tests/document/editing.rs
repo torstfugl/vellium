@@ -1122,6 +1122,7 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
     let first = position("at(a,1)");
     let middle = position("at(b,1)");
     let last = position("at(c,2)");
+    let beyond = position("at(c,4)");
     let mut request = 0;
     let mut dispatch = |r: &mut DocumentRunner<'_>, target, point, kind, count, shift| {
         request += 1;
@@ -1192,7 +1193,8 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
     runner
         .eval("p.onselectstart=e=>e.preventDefault()")
         .unwrap();
-    dispatch(&mut runner, paragraph, first, Down, 1, false);
+    // A press inside the selection would pick the text up instead.
+    dispatch(&mut runner, paragraph, beyond, Down, 1, false);
     dispatch(&mut runner, mark, middle, Move, 1, false);
     dispatch(&mut runner, mark, middle, Up, 1, false);
     assert_eq!(runner.eval("result()").unwrap(), shifted);
@@ -1228,6 +1230,63 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
             .unwrap(),
         "[true,true,0]"
     );
+}
+
+#[test]
+fn a_prevented_press_after_a_text_drag_keeps_the_selection() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner
+        .eval(
+            r#"
+        document.body.innerHTML = '<p id="p" style="font:20px/26px monospace">one two three</p>';
+        const p = document.getElementById("p"), text = p.firstChild, s = getSelection();
+        s.setBaseAndExtent(text, 0, text, 9);
+        const at = offset => {
+            const r = document.createRange(); r.setStart(text, offset); r.setEnd(text, offset + 1);
+            const bounds = r.getBoundingClientRect();
+            return [bounds.left + 0.1, bounds.top + bounds.height / 2];
+        };
+        const drags = [];
+        p.addEventListener("dragstart", () => drags.push(s.toString()));"#,
+        )
+        .unwrap();
+    runner.frame(tick(origin, 1, 0)).unwrap();
+    let paragraph = get_node(&mut runner, &pack, "p");
+    let mut request = 0;
+    let mut press = |runner: &mut DocumentRunner<'_>, kind, offset| {
+        let [x, y]: [f32; 2] =
+            serde_json::from_str(&runner.eval(&format!("at({offset})")).unwrap()).unwrap();
+        request += 1;
+        let pointer = Input::Pointer {
+            kind,
+            boundary_update: false,
+            scrollbar: false,
+            click_count: Some(1),
+            id: 1,
+            device: PointerType::Mouse,
+            primary: true,
+            css: Point { x, y },
+            pressure: 0.,
+            button: if kind == PointerKind::Move { -1 } else { 0 },
+            buttons: u16::from(kind != PointerKind::Up),
+            samples: Box::new([]),
+        };
+        runner
+            .input(&input(paragraph, origin, request, pointer))
+            .unwrap();
+    };
+    press(&mut runner, PointerKind::Down, 1);
+    press(&mut runner, PointerKind::Move, 8);
+    press(&mut runner, PointerKind::Up, 8);
+    assert_eq!(runner.eval("drags").unwrap(), r#"["one two t"]"#);
+    runner
+        .eval("p.onmousedown = e => e.preventDefault()")
+        .unwrap();
+    press(&mut runner, PointerKind::Down, 1);
+    press(&mut runner, PointerKind::Up, 1);
+    assert_eq!(runner.eval("s.toString()").unwrap(), r#""one two t""#);
 }
 
 #[test]
