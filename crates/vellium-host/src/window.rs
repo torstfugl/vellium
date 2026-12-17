@@ -2434,7 +2434,8 @@ fn run_render(
         }
         let Some(tick) = pending else { continue };
         let ready = if presented {
-            Instant::now() >= tick.commit_deadline
+            // Waiting longer for a document that has finished only adds latency.
+            committed && !channel.busy() || Instant::now() >= tick.commit_deadline
         } else {
             committed || retry_start.is_some_and(|at| Instant::now() >= at)
         };

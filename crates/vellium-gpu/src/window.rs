@@ -785,6 +785,10 @@ impl SurfacePresenter {
             );
         }
         config.present_mode = wgpu::PresentMode::Fifo;
+        if cfg!(windows) {
+            // A second queued frame adds a refresh to every key press.
+            config.desired_maximum_frame_latency = 1;
+        }
         let blitter = wgpu::util::TextureBlitterBuilder::new(device, config.format)
             .sample_type(wgpu::FilterMode::Linear)
             .build();
