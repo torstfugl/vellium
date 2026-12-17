@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use vellium_types::{DocumentId, DocumentNode, NodeId, Point, Rect};
 
@@ -200,7 +200,7 @@ pub(crate) struct PropertyBuilder {
     effects: Vec<EffectNode>,
     scrolls: Vec<ScrollNode>,
     animations: Vec<AnimationTarget>,
-    descendants: BTreeMap<(DocumentId, FragmentId), PropertyRefs>,
+    descendants: HashMap<(DocumentId, FragmentId), PropertyRefs>,
 }
 
 impl PropertyBuilder {
@@ -248,7 +248,7 @@ impl PropertyBuilder {
                 scrollbar_interaction: Default::default(),
                 overscroll: [OverscrollBehavior::Auto; 2],
             }],
-            descendants: BTreeMap::new(),
+            descendants: HashMap::new(),
             animations: Vec::new(),
         }
     }

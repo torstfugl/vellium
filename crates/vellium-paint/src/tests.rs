@@ -57,8 +57,9 @@ fn tree(fragments: impl IntoIterator<Item = Fragment>) -> FragmentTree {
         root: FragmentId(1),
         nodes: fragments
             .into_iter()
-            .map(|fragment| (fragment.id, fragment))
-            .collect(),
+            .map(|fragment| (fragment.id, fragment.into()))
+            .collect::<BTreeMap<_, _>>()
+            .into(),
     }
 }
 
@@ -533,7 +534,7 @@ fn outlines_and_text_decorations_keep_their_paint_order() {
     let mut text = fragment(3, Some(2), &[], PaintValues::default());
     text.kind = FragmentKind::Text;
     text.content = FragmentContent::Text(Box::new([PositionedRun {
-        glyphs: Box::new([(key, point(3.0, 10.0))]),
+        glyphs: [(key, point(3.0, 10.0))].into(),
         under_and_overlines: Box::new([(Rect::new(3.0, 12.0, 10.0, 1.0), color)]),
         line_through: Box::new([(Rect::new(3.0, 8.0, 10.0, 1.0), color)]),
     }]));
@@ -1186,7 +1187,8 @@ fn layout_overlay_clamps_negative_margins_and_collapsed_boxes() {
     use vellium_types::render::DebugOverlays;
     let mut tree = box_model_tree(ink());
     {
-        let boxed = tree.nodes.get_mut(&FragmentId(2)).unwrap();
+        let nodes = Arc::get_mut(&mut tree.nodes).unwrap();
+        let boxed = Arc::get_mut(nodes.get_mut(&FragmentId(2)).unwrap()).unwrap();
         boxed.margin = [-4.0, 5.0, 5.0, 5.0];
         boxed.border_box = Rect::new(20.0, 20.0, 4.0, 4.0); // smaller than its padding
     }
@@ -1266,7 +1268,7 @@ fn hover_comes_from_the_mirrors_element_state() {
             None
         }
     }
-    let mirror = crate::shared::Mirror(&Tree);
+    let mirror = crate::shared::Mirror::new(&Tree);
     let hovered: Vec<u64> = (1..=7)
         .filter(|&slot| mirror.is_hovered(node(slot)))
         .collect();
@@ -1335,7 +1337,7 @@ fn the_layout_overlay_highlights_a_shadow_child_not_its_host() {
     let tree = tree([fragment(1, None, &[4], PaintValues::default()), host, child]);
     let frame = crate::build_resolved_documents(
         &tree,
-        &crate::shared::Mirror(&Shadowed),
+        &crate::shared::Mirror::new(&Shadowed),
         ResourceSeq(0),
         BTreeMap::<vellium_types::DocumentNode, (FragmentTree, crate::shared::Mirror)>::new(),
         None,

@@ -65,6 +65,16 @@ pub struct Painter {
     overlays: Arc<DebugOverlayState>,
     /// The overlay mask `previous` was built with.
     previous_overlays: DebugOverlays,
+    projections: vellium_paint::ProjectionCache,
+    /// The hit regions built for a fragment tree generation and scale.
+    hits: std::sync::Mutex<
+        Option<(
+            u64,
+            f64,
+            vellium_paint::HitTestTree,
+            vellium_paint::PropertyTrees,
+        )>,
+    >,
 }
 
 impl Painter {
@@ -86,8 +96,20 @@ impl Painter {
             .map(|frame| frame.viewport.scale)
             .or_else(|| self.previous.as_ref().map(|frame| frame.viewport.scale))
             .unwrap_or(1.0);
-        let (hit, mut properties) =
-            build_hit_test_for_document(self.document_id(), fragments, mirror, dpr).ok()?;
+        let mut hits = self.hits.lock().unwrap_or_else(|error| error.into_inner());
+        let known = hits.as_ref().filter(|(generation, scale, ..)| {
+            fragments.generation != 0 && *generation == fragments.generation && *scale == dpr
+        });
+        let (hit, mut properties) = match known {
+            Some((_, _, hit, properties)) => (hit.clone(), properties.clone()),
+            None => {
+                let (hit, properties) =
+                    build_hit_test_for_document(self.document_id(), fragments, mirror, dpr).ok()?;
+                *hits = Some((fragments.generation, dpr, hit.clone(), properties.clone()));
+                (hit, properties)
+            }
+        };
+        drop(hits);
         self.scroll.apply_presented(&mut properties);
         if let Some(presented) = presented {
             if let Some(at) = presented.sampled_at {
@@ -127,6 +149,8 @@ impl Painter {
             drag_overlay: Arc::default(),
             overlays: Arc::default(),
             previous_overlays: DebugOverlays::NONE,
+            projections: Default::default(),
+            hits: Default::default(),
         }
     }
 
@@ -307,6 +331,7 @@ impl FramePainter for Painter {
                         caret_visible,
                     },
                     overlays,
+                    &mut self.projections,
                 )?;
                 if let Some(previous) = previous {
                     frame.damage = frame_damage(previous, viewport, &frame);

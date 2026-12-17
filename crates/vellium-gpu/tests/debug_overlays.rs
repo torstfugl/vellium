@@ -209,6 +209,7 @@ impl Scene {
                     caret_visible: true,
                 },
                 overlays,
+                &mut Default::default(),
             )
             .unwrap()
         };

@@ -324,7 +324,7 @@ pub struct ImageQuad {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GlyphRun {
     pub color: PaintColor,
-    pub glyphs: Box<[(GlyphKey, Point)]>,
+    pub glyphs: Arc<[(GlyphKey, Point)]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -579,7 +579,7 @@ fn prepare<'a>(
     properties: &mut PropertyBuilder,
 ) -> Result<Vec<PaintFragment<'a>>, PaintError> {
     let mut fragments = Vec::new();
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::with_capacity(tree.nodes.len());
     let mut pending = vec![(tree.root, None)];
     while let Some((id, parent)) = pending.pop() {
         let fragment = tree
@@ -637,7 +637,7 @@ fn append_hit_regions(
                 shape: RoundedRect::new(bounds, Default::default()),
                 pointer_events: fragment.style.pointer_events,
                 cursor: Default::default(),
-                listeners: crate::hit::listeners(mirror, target),
+                listeners: mirror.path_listeners(target),
                 scroll_chain: properties.scroll_chain(scroll),
                 scrollbar: Some(crate::ScrollbarRegion {
                     scroll,
@@ -689,7 +689,7 @@ fn build_hit_region(
         shape: RoundedRect::new(fragment.border_box, fragment.style.radii),
         cursor: fragment.style.cursor,
         pointer_events: fragment.style.pointer_events,
-        listeners: crate::hit::listeners(mirror, target),
+        listeners: mirror.path_listeners(target),
         scroll_chain: properties.scroll_chain(paint.content.scroll),
         scrollbar: None,
     })

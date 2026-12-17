@@ -213,6 +213,22 @@ enum NodeKind {
     Text(Box<[u16]>),
 }
 
+impl NodeKind {
+    fn read(&self) -> vellium_types::fragment::NodeKind {
+        use vellium_types::fragment::NodeKind as ReadKind;
+        match self {
+            NodeKind::Document => ReadKind::Document,
+            NodeKind::Doctype(_) => ReadKind::Doctype,
+            NodeKind::Fragment { .. } | NodeKind::ShadowRoot { .. } | NodeKind::Sheet { .. } => {
+                ReadKind::Fragment
+            }
+            NodeKind::Comment(_) => ReadKind::Comment,
+            NodeKind::Element(_) => ReadKind::Element,
+            NodeKind::Text(_) => ReadKind::Text,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Element {
     name: LocalName,
@@ -811,22 +827,11 @@ impl vellium_types::fragment::MirrorRead for Document {
     }
 
     fn node(&self, id: NodeId) -> Option<vellium_types::fragment::NodeRead<'_>> {
-        use vellium_types::fragment::{
-            AtomId, AttrRef, Dirty, Links, Name, NodeKind as ReadKind, NodeRead,
-        };
+        use vellium_types::fragment::{AtomId, AttrRef, Dirty, Links, Name, NodeRead};
         use vellium_types::journal::{ElementState, ListenerFlags};
 
         let node = self.node(id)?;
-        let kind = match node.kind {
-            NodeKind::Document => ReadKind::Document,
-            NodeKind::Doctype(_) => ReadKind::Doctype,
-            NodeKind::Fragment { .. } | NodeKind::ShadowRoot { .. } | NodeKind::Sheet { .. } => {
-                ReadKind::Fragment
-            }
-            NodeKind::Comment(_) => ReadKind::Comment,
-            NodeKind::Element(_) => ReadKind::Element,
-            NodeKind::Text(_) => ReadKind::Text,
-        };
+        let kind = node.kind.read();
         let links = Links {
             parent: self.event_parent(id),
             first: node.children.first().copied(),
@@ -868,6 +873,22 @@ impl vellium_types::fragment::MirrorRead for Document {
             listeners: ListenerFlags::from_bits(u32::from(node.listeners))
                 .expect("validated listeners"),
         })
+    }
+
+    fn kind(&self, id: NodeId) -> Option<vellium_types::fragment::NodeKind> {
+        Some(self.node(id)?.kind.read())
+    }
+
+    fn event_parent(&self, id: NodeId) -> Option<NodeId> {
+        self.event_parent(id)
+    }
+
+    fn node_listeners(&self, id: NodeId) -> vellium_types::journal::ListenerFlags {
+        self.node(id)
+            .and_then(|node| {
+                vellium_types::journal::ListenerFlags::from_bits(u32::from(node.listeners))
+            })
+            .unwrap_or_default()
     }
 
     fn atom(&self, id: vellium_types::fragment::AtomId) -> Option<&[u16]> {

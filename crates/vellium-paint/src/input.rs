@@ -20,7 +20,7 @@ pub use vellium_types::fragment::{
 pub struct FragmentTree {
     pub document: vellium_types::DocumentId,
     pub root: FragmentId,
-    pub nodes: BTreeMap<FragmentId, Fragment>,
+    pub nodes: Arc<BTreeMap<FragmentId, Arc<Fragment>>>,
 }
 
 #[derive(Debug)]
@@ -88,7 +88,7 @@ pub struct SvgPath {
 
 #[derive(Debug)]
 pub struct PositionedRun {
-    pub glyphs: Box<[(GlyphKey, Point)]>,
+    pub glyphs: Arc<[(GlyphKey, Point)]>,
     pub under_and_overlines: Box<[(Rect, PaintColor)]>,
     pub line_through: Box<[(Rect, PaintColor)]>,
 }
@@ -246,6 +246,15 @@ pub trait MirrorRead {
     fn parent(&self, id: NodeId) -> Option<NodeId>;
     fn is_element(&self, id: NodeId) -> bool;
     fn listeners(&self, id: NodeId) -> ListenerFlags;
+    /// The flags of the window, the node and everything above it.
+    fn path_listeners(&self, mut id: NodeId) -> ListenerFlags {
+        let mut flags = self.listeners(NodeId::NONE);
+        while !id.is_none() {
+            flags = crate::hit::union(flags, self.listeners(id));
+            id = self.parent(id).unwrap_or(NodeId::NONE);
+        }
+        flags
+    }
     /// Whether the element has the `:hover` state, for the layout overlay.
     /// The engine sets it on the element under the pointer and on each
     /// ancestor in its event path.

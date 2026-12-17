@@ -381,6 +381,57 @@ fn retained_animations_publish_the_sampled_transform_and_restore_unfilled_values
 }
 
 #[test]
+fn a_painter_that_keeps_its_inputs_draws_what_a_new_one_does() {
+    let painted =
+        |painter: &mut Painter, mailbox: &Arc<FrameMailbox>, tree: &FragmentTree, sequence| {
+            let tick = tick(sequence, 1);
+            painter.commit(&tick, tree, &Mirror).unwrap();
+            let mut compositor = Compositor::new(mailbox.clone(), Arc::default());
+            compositor
+                .adopt_latest(tick.viewport, ResourceSeq(0))
+                .unwrap();
+            compositor.current().unwrap().frame.clone()
+        };
+    let painter = || {
+        let mailbox = Arc::new(FrameMailbox::default());
+        let (sender, _resources) = resource_channel();
+        (Painter::new(mailbox.clone(), sender), mailbox)
+    };
+    let (mut kept, kept_mailbox) = painter();
+    let mut tree = tree(10.0);
+    const ADDED: FragmentId = FragmentId(3);
+    let edits: [&dyn Fn(&mut FragmentTree); 5] = [
+        &|_| {},
+        &|tree| tree.nodes.get_mut(&BOX).unwrap().border_box.origin.y = 60.0,
+        &|tree| {
+            let mut added = tree.nodes[&BOX].clone();
+            added.id = ADDED;
+            added.border_box.origin.x = 90.0;
+            tree.nodes.insert(ADDED, added);
+            tree.nodes.get_mut(&ROOT).unwrap().children = Box::new([BOX, ADDED]);
+        },
+        &|tree| {
+            let style = &mut tree.nodes.get_mut(&ADDED).unwrap().style;
+            Arc::make_mut(style).art.background_color = PaintColor::BLACK;
+        },
+        &|tree| {
+            tree.nodes.remove(&BOX);
+            tree.nodes.get_mut(&ROOT).unwrap().children = Box::new([ADDED]);
+        },
+    ];
+    for (index, edit) in edits.into_iter().enumerate() {
+        edit(&mut tree);
+        let (mut new, new_mailbox) = painter();
+        let sequence = index as u64 + 1;
+        let a = painted(&mut kept, &kept_mailbox, &tree, sequence);
+        let b = painted(&mut new, &new_mailbox, &tree, sequence);
+        assert!(!a.display_list.is_empty());
+        assert_eq!(a.display_list, b.display_list, "edit {index}");
+        assert_eq!(a.property_trees, b.property_trees, "edit {index}");
+    }
+}
+
+#[test]
 fn wheel_presents_new_geometry_without_a_document_commit() {
     let mailbox = Arc::new(FrameMailbox::default());
     let snapshots = Arc::new(HitSnapshots::default());

@@ -504,7 +504,7 @@ impl Prepared {
                 Primitive::GlyphRun(run) => {
                     let world = scene.matrices[props.transform.0 as usize];
                     let [nudge_x, nudge_y] = pixel_nudge(world, scale);
-                    for &(key, position) in &run.glyphs {
+                    for &(key, position) in run.glyphs.iter() {
                         let resource =
                             resources.get(item.document, ResourceKey::Glyph(key), prefix)?;
                         let Some(placed) = resource.levels.first() else {

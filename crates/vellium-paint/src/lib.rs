@@ -34,7 +34,7 @@ pub use scrollbar::{
     Scrollbar, ScrollbarArrow, ScrollbarGeometry, ScrollbarInteraction, ScrollbarMark,
 };
 pub use shared::{
-    SelectionPaint, build_frame, build_frame_for_document, build_hit_test,
+    ProjectionCache, SelectionPaint, build_frame, build_frame_for_document, build_hit_test,
     build_hit_test_for_document, build_window_frame, build_window_frame_with_overlays,
     resolve_length, resolve_position,
 };

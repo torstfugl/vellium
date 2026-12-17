@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: MIT
 //! Resolve the engine snapshot into the inputs used by display-list construction.
 
-use std::sync::Arc;
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use kurbo::Shape;
 use vellium_types::{
-    DocumentId, NodeId, Point, Rect, Size, fragment as css,
+    DocumentId, NodeId, Point, Rect, Size,
+    fragment::{self as css, FragmentId},
     host::ListenerFlags,
     render::{GlyphKey, PaintError, ResourceSeq},
 };
@@ -73,11 +78,13 @@ pub fn build_window_frame(
         documents,
         selection,
         vellium_types::render::DebugOverlays::NONE,
+        &mut ProjectionCache::default(),
     )
 }
 
 /// [`build_window_frame`] that also builds the `layout` and `layout-all`
-/// developer overlays named by `overlays` into [`Frame::overlay_items`].
+/// developer overlays named by `overlays` into [`Frame::overlay_items`], and
+/// takes what did not change since the last frame from `cache`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_window_frame_with_overlays(
     document: DocumentId,
@@ -88,6 +95,7 @@ pub fn build_window_frame_with_overlays(
     documents: vellium_types::render::WindowDocuments<'_>,
     selection: SelectionPaint,
     overlays: vellium_types::render::DebugOverlays,
+    cache: &mut ProjectionCache,
 ) -> Result<Frame, PaintError> {
     let focus = selection.focus;
     let active = |id| focus.window_active && id == focus.active_document;
@@ -98,7 +106,7 @@ pub fn build_window_frame_with_overlays(
             (
                 child.owner,
                 (
-                    project(
+                    cache.project(
                         child.id,
                         child.fragments,
                         child.mirror,
@@ -106,13 +114,13 @@ pub fn build_window_frame_with_overlays(
                         active(child.id),
                         selection.caret_visible,
                     ),
-                    Mirror(child.mirror),
+                    Mirror::new(child.mirror),
                 ),
             )
         })
         .collect();
     let mut frame = crate::build_resolved_documents(
-        &project(
+        &cache.project(
             document,
             fragments,
             mirror,
@@ -120,12 +128,12 @@ pub fn build_window_frame_with_overlays(
             active(document),
             selection.caret_visible,
         ),
-        &Mirror(mirror),
+        &Mirror::new(mirror),
         resource_updates,
         projected,
         documents.menu.map(|menu| {
             (
-                project(
+                cache.project(
                     menu.id,
                     menu.fragments,
                     menu.mirror,
@@ -133,13 +141,14 @@ pub fn build_window_frame_with_overlays(
                     active(menu.id),
                     selection.caret_visible,
                 ),
-                Mirror(menu.mirror),
+                Mirror::new(menu.mirror),
                 menu.app_viewport,
             )
         }),
         focus,
         overlays,
     )?;
+    cache.finish_frame();
     frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
     frame.ime_area = if active(document) {
         fragments.ime_area.map(|area| (document, area))
@@ -169,18 +178,31 @@ pub fn build_hit_test_for_document(
     dpr: f64,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
     crate::build_resolved_hit_test(
-        &project(document, fragments, mirror, dpr, true, true),
-        &Mirror(mirror),
+        &ProjectionCache::default().project(document, fragments, mirror, dpr, true, true),
+        &Mirror::new(mirror),
     )
 }
 
-pub(crate) struct Mirror<'a>(pub(crate) &'a dyn css::MirrorRead);
+pub(crate) struct Mirror<'a> {
+    inner: &'a dyn css::MirrorRead,
+    /// The listeners on each event path looked up so far.
+    paths: RefCell<HashMap<NodeId, ListenerFlags>>,
+}
+
+impl<'a> Mirror<'a> {
+    pub(crate) fn new(inner: &'a dyn css::MirrorRead) -> Self {
+        Self {
+            inner,
+            paths: RefCell::default(),
+        }
+    }
+}
 
 impl input::MirrorRead for Mirror<'_> {
     fn document_element(&self) -> Option<NodeId> {
-        let mut child = self.0.node(self.0.document())?.links.first;
+        let mut child = self.inner.node(self.inner.document())?.links.first;
         while let Some(id) = child {
-            let node = self.0.node(id)?;
+            let node = self.inner.node(id)?;
             if node.kind == css::NodeKind::Element {
                 return Some(id);
             }
@@ -190,17 +212,35 @@ impl input::MirrorRead for Mirror<'_> {
     }
 
     fn parent(&self, id: NodeId) -> Option<NodeId> {
-        self.0.node(id)?.links.parent
+        self.inner.event_parent(id)
     }
 
     fn is_element(&self, id: NodeId) -> bool {
-        self.0
-            .node(id)
-            .is_some_and(|node| node.kind == css::NodeKind::Element)
+        self.inner.kind(id) == Some(css::NodeKind::Element)
+    }
+
+    fn path_listeners(&self, id: NodeId) -> ListenerFlags {
+        let mut path = Vec::new();
+        let mut next = Some(id);
+        let mut flags = self.listeners(NodeId::NONE);
+        while let Some(id) = next.filter(|id| !id.is_none()) {
+            if let Some(known) = self.paths.borrow().get(&id) {
+                flags = *known;
+                break;
+            }
+            path.push(id);
+            next = self.parent(id);
+        }
+        let mut paths = self.paths.borrow_mut();
+        for id in path.into_iter().rev() {
+            flags = crate::hit::union(flags, self.listeners(id));
+            paths.insert(id, flags);
+        }
+        flags
     }
 
     fn is_hovered(&self, id: NodeId) -> bool {
-        self.0.node(id).is_some_and(|node| {
+        self.inner.node(id).is_some_and(|node| {
             node.kind == css::NodeKind::Element
                 && node.state.bits() & vellium_types::journal::ElementState::HOVER.bits() != 0
         })
@@ -208,77 +248,143 @@ impl input::MirrorRead for Mirror<'_> {
 
     fn listeners(&self, id: NodeId) -> ListenerFlags {
         if id.is_none() {
-            self.0.window_listeners()
+            self.inner.window_listeners()
         } else {
-            self.0.node(id).map_or_default(|node| node.listeners)
+            self.inner.node_listeners(id)
         }
     }
 }
 
+/// The paint inputs of the last frame, by document. A fragment that layout
+/// left alone keeps its input, so a frame resolves only what changed.
+#[derive(Debug, Default)]
+pub struct ProjectionCache(HashMap<DocumentId, Projected>);
+
+#[derive(Debug)]
+struct Projected {
+    dpr: f64,
+    active: bool,
+    sources: css::Fragments,
+    nodes: Arc<BTreeMap<FragmentId, Arc<input::Fragment>>>,
+    /// The caret that the last frame left out.
+    hidden_caret: Option<FragmentId>,
+    used: bool,
+}
+
+impl ProjectionCache {
+    fn project(
+        &mut self,
+        document: DocumentId,
+        tree: &css::FragmentTree,
+        mirror: &dyn css::MirrorRead,
+        dpr: f64,
+        active: bool,
+        caret_visible: bool,
+    ) -> input::FragmentTree {
+        let cached = self.0.remove(&document);
+        let mut cached = cached
+            .filter(|cached| cached.dpr == dpr && cached.active == active)
+            .unwrap_or_else(|| Projected {
+                dpr,
+                active,
+                sources: css::Fragments::default(),
+                nodes: Arc::default(),
+                hidden_caret: None,
+                used: true,
+            });
+        let nodes = Arc::make_mut(&mut cached.nodes);
+        let mut changed = false;
+        let mut old = cached.sources.iter_shared().peekable();
+        for (id, fragment) in tree.nodes.iter_shared() {
+            while let Some((gone, _)) = old.next_if(|(old, _)| *old < id) {
+                nodes.remove(&gone);
+                changed = true;
+            }
+            let same = old
+                .next_if(|(old, _)| *old == id)
+                .is_some_and(|(_, old)| Arc::ptr_eq(old, fragment));
+            if !same || cached.hidden_caret == Some(id) {
+                nodes.insert(id, Arc::new(project(fragment, mirror, dpr, active)));
+                changed = true;
+            }
+        }
+        for (gone, _) in old {
+            nodes.remove(&gone);
+            changed = true;
+        }
+        if changed {
+            cached.sources = tree.nodes.clone();
+        }
+        cached.hidden_caret = tree
+            .caret
+            .filter(|_| !(active && caret_visible))
+            .map(|caret| caret.fragment);
+        if let Some(caret) = cached.hidden_caret.and_then(|id| nodes.get_mut(&id))
+            && let Some(source) = tree.nodes.get(&caret.id)
+        {
+            *caret = Arc::new(input::Fragment {
+                content: input::FragmentContent::None,
+                ..project(source, mirror, dpr, active)
+            });
+        }
+        cached.used = true;
+        let tree = input::FragmentTree {
+            document,
+            root: tree.root,
+            nodes: Arc::clone(&cached.nodes),
+        };
+        self.0.insert(document, cached);
+        tree
+    }
+
+    /// Drops documents that the frame did not show.
+    fn finish_frame(&mut self) {
+        self.0.retain(|_, cached| std::mem::take(&mut cached.used));
+    }
+}
+
 fn project(
-    document: DocumentId,
-    tree: &css::FragmentTree,
+    fragment: &css::Fragment,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
     active: bool,
-    caret_visible: bool,
-) -> input::FragmentTree {
-    let nodes = tree
-        .nodes
-        .iter_shared()
-        .map(|(id, fragment)| {
-            (
-                id,
-                input::Fragment {
-                    id: fragment.id,
-                    owner: fragment.owner,
-                    kind: fragment.kind,
-                    parent: fragment.parent,
-                    containing_block: fragment.containing_block,
-                    children: fragment.children.clone(),
-                    border_box: fragment.border_box,
-                    padding: edges(fragment.padding),
-                    border: edges(fragment.border),
-                    margin: edges(fragment.margin),
-                    scroll: fragment.scroll.map(|frame| input::ScrollFrame {
-                        owner: frame.owner,
-                        scrollport: frame.scrollport,
-                        content: frame.content,
-                        offset: frame.offset,
-                        generation: frame.generation,
-                        scroll_x: frame.scroll_x,
-                        scroll_y: frame.scroll_y,
-                        clip_x: frame.clip_x,
-                        clip_y: frame.clip_y,
-                        wheel_axes: fragment.style.box_paint.overflow.map(|overflow| {
-                            if fragment.kind == css::FragmentKind::Viewport {
-                                !matches!(overflow, css::Overflow::Hidden | css::Overflow::Clip)
-                            } else {
-                                matches!(overflow, css::Overflow::Auto | css::Overflow::Scroll)
-                            }
-                        }),
-                    }),
-                    sticky: fragment.sticky.map(|constraints| input::StickyConstraints {
-                        scroll_owner: constraints.scroll_owner,
-                        containing_rect: constraints.containing_rect,
-                        insets: edges(constraints.insets),
-                    }),
-                    content: if !(active && caret_visible)
-                        && tree.caret.is_some_and(|caret| caret.fragment == id)
-                    {
-                        input::FragmentContent::None
-                    } else {
-                        content(fragment, mirror, dpr, active)
-                    },
-                    style: Arc::new(style(fragment, active)),
-                },
-            )
-        })
-        .collect();
-    input::FragmentTree {
-        document,
-        root: tree.root,
-        nodes,
+) -> input::Fragment {
+    input::Fragment {
+        id: fragment.id,
+        owner: fragment.owner,
+        kind: fragment.kind,
+        parent: fragment.parent,
+        containing_block: fragment.containing_block,
+        children: fragment.children.clone(),
+        border_box: fragment.border_box,
+        padding: edges(fragment.padding),
+        border: edges(fragment.border),
+        margin: edges(fragment.margin),
+        scroll: fragment.scroll.map(|frame| input::ScrollFrame {
+            owner: frame.owner,
+            scrollport: frame.scrollport,
+            content: frame.content,
+            offset: frame.offset,
+            generation: frame.generation,
+            scroll_x: frame.scroll_x,
+            scroll_y: frame.scroll_y,
+            clip_x: frame.clip_x,
+            clip_y: frame.clip_y,
+            wheel_axes: fragment.style.box_paint.overflow.map(|overflow| {
+                if fragment.kind == css::FragmentKind::Viewport {
+                    !matches!(overflow, css::Overflow::Hidden | css::Overflow::Clip)
+                } else {
+                    matches!(overflow, css::Overflow::Auto | css::Overflow::Scroll)
+                }
+            }),
+        }),
+        sticky: fragment.sticky.map(|constraints| input::StickyConstraints {
+            scroll_owner: constraints.scroll_owner,
+            containing_rect: constraints.containing_rect,
+            insets: edges(constraints.insets),
+        }),
+        content: content(fragment, mirror, dpr, active),
+        style: Arc::new(style(fragment, active)),
     }
 }
 

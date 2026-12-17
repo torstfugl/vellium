@@ -558,11 +558,6 @@ pub(crate) fn element_target(mirror: &dyn MirrorRead, mut id: NodeId) -> Option<
     None
 }
 
-pub(crate) fn listeners(mirror: &dyn MirrorRead, mut id: NodeId) -> ListenerFlags {
-    let mut bits = mirror.listeners(NodeId::NONE).bits();
-    while !id.is_none() {
-        bits |= mirror.listeners(id).bits();
-        id = mirror.parent(id).unwrap_or(NodeId::NONE);
-    }
-    ListenerFlags::from_bits(bits).expect("union of validated listener flags")
+pub(crate) fn union(a: ListenerFlags, b: ListenerFlags) -> ListenerFlags {
+    ListenerFlags::from_bits(a.bits() | b.bits()).expect("union of validated listener flags")
 }

@@ -83,6 +83,20 @@ pub trait MirrorRead {
         ListenerFlags::default()
     }
 
+    fn kind(&self, id: NodeId) -> Option<NodeKind> {
+        self.node(id).map(|node| node.kind)
+    }
+
+    /// `Links::parent` without reading the rest of the node.
+    fn event_parent(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id)?.links.parent
+    }
+
+    /// The listeners on the node itself.
+    fn node_listeners(&self, id: NodeId) -> ListenerFlags {
+        self.node(id).map(|node| node.listeners).unwrap_or_default()
+    }
+
     /// A hit region includes blocking listeners up through Document and Window.
     fn effective_listeners(&self, target: NodeId) -> ListenerFlags {
         let mut flags = self.window_listeners().bits();
