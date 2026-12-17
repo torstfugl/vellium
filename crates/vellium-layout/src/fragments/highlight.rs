@@ -9,8 +9,8 @@ use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Rect,
     fragment::{
-        Clip, ClipShape, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, GeometryBox,
-        LengthPercentage, PaintColor,
+        Clip, ClipShape, DecorationKind, DecorationSpan, DecorationStyle, Edges, Fragment,
+        FragmentContent, FragmentId, FragmentKind, GeometryBox, LengthPercentage, PaintColor,
     },
 };
 use style::{
@@ -112,6 +112,50 @@ struct Piece {
 }
 
 impl Emitter<'_, '_> {
+    /// Underline the text an IME is composing, as fields underline theirs.
+    pub(super) fn underline_composition(&mut self) {
+        let Some(sel) = self.document.document_selection() else {
+            return;
+        };
+        let Some([start, end]) = sel.composition else {
+            return;
+        };
+        let node = sel.focus.0;
+        let mut pieces = Vec::new();
+        for span in self
+            .flows
+            .selection_spans(self.document, (node, start), (node, end))
+        {
+            span.pieces(&mut |line, rect| pieces.push((line, rect)));
+        }
+        for (line, rect) in pieces {
+            for id in self.nodes[&line].children.clone() {
+                let text = self.nodes.get_mut(&id).unwrap();
+                let x = [
+                    text.border_box.origin.x.max(rect.origin.x),
+                    text.border_box.max_x().min(rect.max_x()),
+                ];
+                let color = text.style.art.color;
+                let FragmentContent::Text(runs) = &mut text.content else {
+                    continue;
+                };
+                let Some(run) = runs.first_mut().filter(|_| x[0] < x[1]) else {
+                    continue;
+                };
+                let mut spans = std::mem::take(&mut run.decoration_spans).into_vec();
+                spans.push(DecorationSpan {
+                    x,
+                    y: run.baseline + 1.0,
+                    thickness: 1.0,
+                    style: DecorationStyle::Solid,
+                    color,
+                    kind: DecorationKind::Underline,
+                });
+                run.decoration_spans = spans.into_boxed_slice();
+            }
+        }
+    }
+
     pub(super) fn paint_document_selection(&mut self) {
         let Some(sel) = self.document.document_selection() else {
             return;

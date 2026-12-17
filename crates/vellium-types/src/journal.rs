@@ -296,7 +296,9 @@ pub struct Record {
 }
 
 /// Light-DOM boundary offsets count children or UTF-16 units. Anchor and focus
-/// preserve selection direction. Upstream affinity applies to the focus.
+/// preserve selection direction. Upstream affinity applies to the focus. While
+/// an IME composes in an editing host, `composition` is the UTF-16 range of its
+/// text in the focus node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DocumentSelection {
     pub anchor: (NodeId, u32),
@@ -304,13 +306,15 @@ pub struct DocumentSelection {
     pub host: Option<NodeId>,
     pub caret: bool,
     pub upstream: bool,
+    pub composition: Option<[u32; 2]>,
 }
 
 impl DocumentSelection {
     pub const CARET: u8 = 1;
     pub const UPSTREAM: u8 = 2;
 
-    /// Unpack the three raw little-endian words carried as six UTF-16 units.
+    /// Unpack the raw little-endian words carried as pairs of UTF-16 units:
+    /// three, and two more for a composition.
     /// Callers validate node generations and the mirror validates boundaries.
     pub fn decode(
         record: Record,
@@ -329,13 +333,18 @@ impl DocumentSelection {
             };
         }
         let mut units = units
-            .filter(|u| u.len() == 6)
+            .filter(|u| matches!(u.len(), 6 | 10))
             .ok_or("selection payload length")?;
+        let composing = units.len() == 10;
         let mut word =
             || u32::from(units.next().unwrap()) | (u32::from(units.next().unwrap()) << 16);
         let anchor = (NodeId::from_raw(record.a), word());
         let focus = (NodeId::from_raw(record.b), word());
         let host = NodeId::from_raw(word());
+        let composition = composing.then(|| [word(), word()]);
+        if composition.is_some_and(|[start, end]| start >= end) {
+            return Err("invalid composition range");
+        }
         let caret = record.flags & Self::CARET != 0;
         if anchor.0.slot() == 0
             || focus.0.slot() == 0
@@ -350,6 +359,7 @@ impl DocumentSelection {
             host: (!host.is_none()).then_some(host),
             caret,
             upstream: record.flags & Self::UPSTREAM != 0,
+            composition,
         }))
     }
 }

@@ -568,11 +568,16 @@ fn document_selection_matches_node_vector_and_rejects_invalid_projections() {
         (0, 1, 2, "short".into()),
         (0, 1, 2, "toolong".into()),
         (0, 1, 2, [0, 0, 0, 0, 7, 0][..].as_ref().into()),
+        (0, 1, 2, [0, 0, 0, 0, 0, 0, 3, 0, 3, 0][..].as_ref().into()),
     ] {
         let mut writer = BatchWriter::new();
         writer.record(DocumentSelection, flags, a, b, c).unwrap();
         assert!(decoder.validate(&writer.finish()[0]).is_err());
     }
+    let mut writer = BatchWriter::new();
+    let composing: &[u16] = &[0, 0, 0, 0, 0, 0, 1, 0, 3, 0];
+    writer.record(DocumentSelection, 0, 1, 2, composing).unwrap();
+    decoder.validate(&writer.finish()[0]).unwrap().commit();
 }
 
 #[test]

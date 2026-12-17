@@ -131,6 +131,7 @@ pub(crate) fn emit(
     }
     let root_id = emit.ids_by_box[&root];
     emit.emit_box(root, None, None, document.root(), Some(canvas));
+    emit.underline_composition();
     emit.paint_document_selection();
     let document_caret = emit.paint_document_caret();
     emit.ids.previous = emit.keys;

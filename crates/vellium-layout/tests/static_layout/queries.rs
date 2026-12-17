@@ -3147,6 +3147,53 @@ fn reveal_committed_host_caret_walks_scrollports_once() {
 }
 
 #[test]
+fn composed_text_in_an_editing_host_is_underlined_until_it_is_committed() {
+    use vellium_types::{fragment::FragmentContent, journal::DocumentSelection};
+    let mut f = Fixture::new(TEXT_CSS);
+    let host = f.element(BODY, "div", &[("contenteditable", "")]);
+    f.text(host, "one two");
+    let text = f.next;
+    let pack = f.pack();
+    let (mut engine, _updates) = text_engine(&pack);
+    let frame = input();
+    let underlines = |engine: &mut StaticDocument<'_>, composition: &[u16]| {
+        let mut set = record(Opcode::DocumentSelection, text, text, 0);
+        set.flags = DocumentSelection::CARET;
+        let payload = [&[7, 0, 7, 0, host as u16, 0], composition].concat();
+        engine
+            .flush(DecodedBatch {
+                records: &[record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0), set],
+                strings: &[&payload],
+                staged_bytes: &[],
+            })
+            .unwrap();
+        engine.update_layout(&frame).unwrap();
+        let mut spans = Vec::new();
+        for fragment in engine.snapshot().0.nodes.values() {
+            if let FragmentContent::Text(runs) = &fragment.content {
+                for run in runs {
+                    spans.extend(
+                        run.decoration_spans
+                            .iter()
+                            .map(|span| (span.x, span.y - run.baseline)),
+                    );
+                }
+            }
+        }
+        spans
+    };
+    let [(x, below)] = underlines(&mut engine, &[4, 0, 7, 0])[..] else {
+        panic!("one underline")
+    };
+    assert_eq!(below, 1.0);
+    let [word] = text_rects(&mut engine, &frame, text, [4, 7])[..] else {
+        panic!("one line")
+    };
+    assert!((x[0] - word.origin.x).abs() < 0.01 && (x[1] - word.max_x()).abs() < 0.01);
+    assert!(underlines(&mut engine, &[]).is_empty());
+}
+
+#[test]
 fn caret_move_uses_platform_word_breaks_and_graphemes_across_marks() {
     use vellium_layout::EditingPlatform;
     use vellium_types::engine::{

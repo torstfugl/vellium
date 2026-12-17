@@ -900,6 +900,12 @@ impl Changes<'_> {
                 return Err(invalid);
             }
         }
+        if let Some([_, end]) = selection.composition {
+            match &self.node(selection.focus.0)?.kind {
+                NodeKind::Text(text) if end as usize <= text.len() => {}
+                _ => return Err(invalid),
+            }
+        }
         Ok(())
     }
 
