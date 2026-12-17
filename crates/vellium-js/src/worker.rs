@@ -546,7 +546,7 @@ impl Realm {
         let tasks = TaskLoop::new(scope, timing).map_err(|error| error.to_string())?;
         clone_value::prepare(scope).ok_or("clone prototypes")?;
         let fetch_module = function(scope, callbacks, "fetchModule")?;
-        loader::install_dev_fetch(scope, fetch_module);
+        loader::install_module_fetch(scope, fetch_module);
         let report = function(scope, callbacks, "report")?;
         state(scope).report = Some(Global::new(scope, report));
         let network_queued = Arc::new(AtomicBool::new(false));
@@ -698,7 +698,7 @@ impl Realm {
             }
             crate::rejections::checkpoint(scope);
         }
-        if loader::advance_dev(scope) {
+        if loader::advance_served(scope) {
             crate::rejections::checkpoint(scope);
         }
         self.advance_entry(scope);

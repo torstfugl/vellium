@@ -37,7 +37,7 @@ struct NetworkConfig {
 
 struct Network {
     document: Url,
-    dev: bool,
+    served: bool,
     entry_html: Option<String>,
     policy: Allowlist,
     transport: Transport,
@@ -98,7 +98,7 @@ pub(crate) fn install(
         .unwrap_or_default();
     let policy = Allowlist::new(
         &manifest.network.allow,
-        sources.dev.then(|| document.clone()),
+        sources.served.then(|| document.clone()),
     );
     let (sender, incoming) = mpsc::channel();
     let storage = manifest
@@ -126,7 +126,7 @@ pub(crate) fn install(
         origin: document.origin().ascii_serialization(),
         storage_listeners: [None; 2],
         document,
-        dev: sources.dev,
+        served: sources.served,
         entry_html: manifest.entry_html,
         policy: policy.clone(),
         transport: Transport::new(policy, sender),
@@ -178,7 +178,7 @@ fn network<'a>(scope: &'a mut PinScope<'_, '_>) -> &'a mut Network {
 /// Whether a script at `url` comes from the pack rather than the network.
 pub(crate) fn is_packed(scope: &mut PinScope<'_, '_>, url: &Url) -> bool {
     let net = network(scope);
-    !net.dev && url.origin() == net.document.origin()
+    !net.served && url.origin() == net.document.origin()
 }
 
 /// GETs a whole response on the calling thread, which a worker's
@@ -188,39 +188,7 @@ pub(crate) fn fetch_blocking(
     url: Url,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<(Response, Vec<u8>)> {
-    const CREDIT: usize = 1024 * 1024;
-    const TIMEOUT: Duration = Duration::from_secs(60);
-    let (sender, receiver) = mpsc::channel();
-    let mut transport = Transport::new(network(scope).policy.clone(), sender);
-    transport.fetch(
-        0,
-        Request {
-            url,
-            method: "GET".into(),
-            headers: Vec::new(),
-            body: None,
-            redirect: Redirect::Follow,
-        },
-    );
-    let deadline = Instant::now() + TIMEOUT;
-    let mut response = None;
-    let mut body = Vec::new();
-    while Instant::now() < deadline && !cancelled() {
-        match receiver.recv_timeout(Duration::from_millis(20)) {
-            Ok((_, Event::Headers(head))) => {
-                response = Some(head);
-                transport.credit(0, CREDIT);
-            }
-            Ok((_, Event::Chunk(bytes))) => {
-                body.extend_from_slice(&bytes);
-                transport.credit(0, CREDIT);
-            }
-            Ok((_, Event::End)) => return response.map(|response| (response, body)),
-            Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => return None,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-    }
-    None
+    vellium_net::fetch_blocking(network(scope).policy.clone(), url, cancelled)
 }
 
 pub(crate) fn set_waker(scope: &mut PinScope<'_, '_>, wake: impl Fn() + Send + Sync + 'static) {
@@ -361,6 +329,7 @@ fn request(scope: &mut PinScope<'_, '_>, args: &FunctionCallbackArguments<'_>) -
         headers,
         body: bytes(args.get(4)),
         redirect,
+        credentials: args.get(6).is_true(),
     })
 }
 
@@ -399,7 +368,7 @@ fn fetch_start(
         Some((blob.mime, blob.bytes.to_vec()))
     } else {
         let net = network(scope);
-        if net.dev || request.url.origin() != net.document.origin() {
+        if net.served || request.url.origin() != net.document.origin() {
             net.transport.fetch(id, request);
             return;
         }

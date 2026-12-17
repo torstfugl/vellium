@@ -123,7 +123,7 @@ export type FetchHost = {
   utf8Decode(input: Uint8Array): string;
   markBlob?(object: object, bytes: Uint8Array, mime: string, name?: string, modified?: number): void;
   blobMetadata?(object: object): BlobMetadata | undefined;
-  fetchStart(id: number, url: string, method: string, headers: HeaderPairs, body: Uint8Array | undefined, redirect: RedirectMode | "same-origin"): void;
+  fetchStart(id: number, url: string, method: string, headers: HeaderPairs, body: Uint8Array | undefined, redirect: RedirectMode | "same-origin", credentials: boolean): void;
   fetchCredit(id: number, bytes: number): void;
   fetchCancel(id: number): void;
 };
@@ -670,7 +670,8 @@ export function createFetch(
         }
       });
       signal.addEventListener("abort", abort, { once: true });
-      host.fetchStart(id, request.url, request.method, [...request.headers], requests.get(request) ?? undefined, frame ? "same-origin" : request.redirect);
+      host.fetchStart(id, request.url, request.method, [...request.headers], requests.get(request) ?? undefined, frame ? "same-origin" : request.redirect,
+        request.credentials !== "omit");
     });
   }
 

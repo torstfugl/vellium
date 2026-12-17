@@ -90,7 +90,7 @@ impl Resources {
         let Some(url) =
             url.filter(|u| matches!(u.scheme(), "http" | "https") && self.allow.permits(u))
         else {
-            failed(link, id, "resource outside the development origin", None);
+            failed(link, id, "resource outside the document origin", None);
             return;
         };
         let mut streams = self.streams.borrow_mut();
@@ -171,6 +171,7 @@ async fn serve(
             headers: vec![],
             body: None,
             redirect: Redirect::SameOrigin,
+            credentials: true,
         },
     );
     let Some(Event::Headers(response)) = next(&mut events, &ready).await else {

@@ -600,6 +600,7 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<(), DocumentError> {
         let mut idle_pumps = memory::IdlePumps::after(Instant::now());
         let mut last_sequence = None;
+        let mut startup_cached = false;
         let mut pending: Option<QueuedInput> = None;
         loop {
             self.shutdown.check()?;
@@ -790,7 +791,9 @@ impl<'engine> DocumentRunner<'engine> {
                     self.deliver_input(previous);
                 }
                 committed(self.commit_frame(tick)?);
-                if last_sequence.is_none() && !self.shutdown.is_closed() {
+                // Scripts from a served origin can finish after the first frame.
+                if !startup_cached && self.realm.started && !self.shutdown.is_closed() {
+                    startup_cached = true;
                     self.with_realm(|scope, _| loader::persist_startup_cache(scope));
                 }
                 last_sequence = Some(tick.sequence);
@@ -1590,7 +1593,7 @@ impl Realm {
         script: StartupScript,
     ) -> Result<Option<Global<v8::Promise>>, DocumentError> {
         if script.kind == ScriptKind::ExternalModule
-            && loader::can_fetch_dev_script(scope, &script.source)
+            && loader::can_fetch_script(scope, &script.source)
         {
             return Ok(execute_script(scope, script));
         }
@@ -1680,7 +1683,7 @@ impl Realm {
         if let Err(error) = self.tasks.run_ready(scope, deadline, limit) {
             report_message(scope, &error.to_string());
         }
-        if loader::advance_dev(scope) {
+        if loader::advance_served(scope) {
             self.tasks.checkpoint_after_startup(scope);
         }
         self.advance_startup(scope)

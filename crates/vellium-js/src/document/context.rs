@@ -324,7 +324,6 @@ impl<'engine> RealmInit<'_, 'engine> {
         fonts::install(scope, host).ok_or_else(|| setup("failed to install font bindings"))?;
         platform::install(scope, host, sources.host_requests.take(), sources.updater)
             .ok_or_else(|| setup("failed to install host services"))?;
-        let dev = sources.dev;
         // Each native window owns its app bindings. A child may reuse its
         // initial about:blank global on navigation.
         if !child {
@@ -338,7 +337,13 @@ impl<'engine> RealmInit<'_, 'engine> {
         }
         // Detection reports through the page's console, so it turns that on.
         let forced_layout = sources.forced_layout && !child;
-        let console = bindings::console_enabled(dev || forced_layout, options.test_control);
+        if sources.served {
+            let served = v8::Boolean::new(scope, true);
+            set(scope, host, "servedOrigin", served.into())
+                .ok_or_else(|| setup("served origin"))?;
+        }
+        let console =
+            bindings::console_enabled(sources.console || forced_layout, options.test_control);
         worker::install(scope, host, &sources, console)
             .ok_or_else(|| setup("failed to install worker bindings"))?;
         if !child && let Some(context) = sources.window_context.take() {
@@ -515,7 +520,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         let flush_local_storage = function(scope, network, "flushLocalStorage")?;
         let load_script = function(scope, network, "loadScript")?;
         let fetch_module = function(scope, network, "fetchModule")?;
-        loader::install_dev_fetch(scope, fetch_module);
+        loader::install_module_fetch(scope, fetch_module);
         let network = function(scope, network, "dispatch")?;
         for name in [
             "installConsole",

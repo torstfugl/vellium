@@ -3612,14 +3612,29 @@ function syncLinkSheet(link: HTMLLinkElement): void {
   const record = documents.get(document)!;
   const host = record.bindings;
   const generation = state.loads = (state.loads ?? 0) + 1;
+  const current = () => state.loads === generation && link.isConnected && link.getAttribute("href") === href;
+  const applied = () => {
+    if (host === undefined) return false;
+    flushDocument(document);
+    return host.query(13, nodeId(link)) === true;
+  };
+  const settle = (loaded: boolean) => dispatchTrustedEvent(link, new Event(loaded ? "load" : "error"));
   const finish = () => {
-    if (state.loads !== generation || !link.isConnected || link.getAttribute("href") !== href) return;
-    let loaded = false;
-    if (host !== undefined) {
-      flushDocument(document);
-      loaded = host.query(13, nodeId(link)) === true;
-    }
-    dispatchTrustedEvent(link, new Event(loaded ? "load" : "error"));
+    if (!current()) return;
+    if (applied()) return settle(true);
+    const network = host?.servedOrigin ? record.frameNetwork : undefined;
+    if (network === undefined) return settle(false);
+    void (async () => {
+      let css: string | undefined;
+      try {
+        const response = await network.fetch(link.href);
+        const type = response.headers.get("content-type") ?? "";
+        if (response.ok && /^text\/css(?:;|$)/i.test(type.trim())) css = await response.text();
+      } catch { /* The error event below reports a failed request. */ }
+      if (!current()) return;
+      if (css !== undefined) replaceSheetRecords(link, state, [css === "" ? " " : css]);
+      settle(css !== undefined && applied());
+    })();
   };
   if (host !== undefined) host.postTask(finish);
   else Promise.resolve().then(finish);
@@ -5853,6 +5868,8 @@ type DocumentBindings = {
     selector: string,
     mode: string,
   ): unknown;
+  /** Set when the document's HTTP origin provides what the pack does not. */
+  servedOrigin?: boolean;
   query(kind: number, id: number, arg?: unknown): unknown;
   scrollOffset(id: number): { left: number; top: number };
   queryNumber(kind: number, id: number, field: number): number;

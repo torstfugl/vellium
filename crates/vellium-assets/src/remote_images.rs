@@ -47,14 +47,12 @@ impl<T: Send + 'static> RemoteResources<T> {
             .and_then(|m| m.pointer("/network/allow"))
             .and_then(|entries| serde_json::from_value::<Vec<String>>(entries.clone()).ok())
             .unwrap_or_default();
-        let dev = manifest
+        let served = manifest
             .as_ref()
-            .and_then(|m| m.pointer("/dev/origin"))
-            .and_then(serde_json::Value::as_str)
-            .and_then(|origin| Url::parse(origin).ok())
-            .filter(|dev| dev.origin() == document_url.origin());
+            .and_then(crate::served_url)
+            .filter(|url| url.origin() == document_url.origin());
         Self {
-            policy: Allowlist::new(&allowed, dev),
+            policy: Allowlist::new(&allowed, served),
             demand: FrameDemand::default(),
             client: None,
             decode,
@@ -95,6 +93,7 @@ impl<T: Send + 'static> RemoteResources<T> {
                 headers: vec![("accept".into(), self.accept.into())],
                 body: None,
                 redirect: Redirect::Follow,
+                credentials: true,
             },
         );
         true

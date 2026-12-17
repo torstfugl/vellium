@@ -3,12 +3,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createDocument, installDocumentBindings, installDOM } from "@vellium/dom";
+import { installFrameNetwork } from "../dist/document.js";
 import { Journal, RECORD_BYTES } from "@vellium/dom/journal";
 
 // Bundlers such as Vite preload a lazy chunk's CSS with a <link rel=stylesheet>
 // and wait for its load or error event before importing the chunk. The engine
 // double answers SheetLoaded (query kind 13) from a queue, in query order.
-function setup(answers) {
+function setup(answers, bindings = {}) {
   const global = {};
   const journal = new Journal(buffer => new DataView(buffer).getUint32(0, true) / RECORD_BYTES);
   const doc = createDocument(journal);
@@ -27,6 +28,7 @@ function setup(answers) {
     postTask(callback) {
       tasks.push(callback);
     },
+    ...bindings,
   });
   const run = () => {
     while (tasks.length) tasks.shift()();
@@ -70,4 +72,32 @@ test("only the latest href reports, and a removed link reports nothing", () => {
   run();
   assert.deepEqual(seen, [["/b.css", "load"]]);
   assert.deepEqual(queries, [13]);
+});
+
+test("a served document fetches a sheet the pack lacks, and checks its type", async () => {
+  const seen = [], requests = [];
+  const { doc, run, queries } = setup([false, false, false, true], { servedOrigin: true });
+  const files = {
+    "https://app.test/assets/lazy.css": { ok: true, type: "text/css; charset=utf-8" },
+    "https://app.test/page": { ok: true, type: "text/html" },
+    "https://app.test/gone.css": { ok: false, type: "text/css" },
+  };
+  installFrameNetwork(doc, {
+    async fetch(url) {
+      requests.push(url);
+      const { ok, type } = files[url];
+      return { ok, headers: new Headers({ "content-type": type }), text: async () => "a { color: red }" };
+    },
+  });
+  doc.head.append(
+    link(doc, "stylesheet", "/assets/lazy.css", seen),
+    link(doc, "stylesheet", "/page", seen),
+    link(doc, "stylesheet", "/gone.css", seen),
+  );
+  run();
+  assert.deepEqual(seen, [], "events wait for the responses");
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(requests, Object.keys(files));
+  assert.deepEqual(seen.sort(), [["/assets/lazy.css", "load"], ["/gone.css", "error"], ["/page", "error"]]);
+  assert.equal(queries.length, 4, "only a fetched sheet asks the engine again");
 });

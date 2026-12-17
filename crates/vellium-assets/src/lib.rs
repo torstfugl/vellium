@@ -4,11 +4,13 @@
 mod avif;
 mod document;
 mod pack;
+mod served;
 
 pub use bytes::Bytes as AssetBytes;
 pub use document::{InitialDocument, Script};
 pub use vellium_types::pack::{QuirksMode, ScriptKind};
 pub use pack::{Asset, Pack};
+pub use served::served_url;
 
 use std::{fmt, io, ops::Range};
 

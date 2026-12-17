@@ -838,11 +838,7 @@ impl<'a> Cascade<'a> {
                         continue;
                     }
                     let css = if let Some(rules) = document.sheet_rules(id.raw()) {
-                        rules
-                            .iter()
-                            .map(|rule| String::from_utf16_lossy(rule))
-                            .collect::<Vec<_>>()
-                            .join("\n")
+                        rules_text(rules)
                     } else {
                         let units: Vec<u16> = children
                             .iter()
@@ -865,39 +861,52 @@ impl<'a> Cascade<'a> {
                     {
                         continue;
                     }
-                    let (asset, url) = if let Some(entry) = self.packed_links.get(&id) {
-                        let path = entry.payload.to_string_lossy();
-                        let Some(asset) = self.pack.entry(&path) else {
-                            continue;
-                        };
-                        let base = entry.base_url.to_string_lossy();
-                        let url = self
-                            .document_url
-                            .join(&base)
-                            .and_then(|base| base.join(&path))
-                            .unwrap_or_else(|_| self.document_url.clone());
-                        (asset, url)
+                    // A sheet fetched from the document's server, or rules the
+                    // page edited, stand in for the packed file.
+                    let edited = document
+                        .sheet_rules(id.raw())
+                        .filter(|rules| !rules.is_empty());
+                    if let Some(rules) = edited {
+                        let url = attr("href").and_then(|href| self.document_url.join(&href).ok());
+                        (
+                            rules_text(rules),
+                            url.unwrap_or_else(|| self.document_url.clone()),
+                        )
                     } else {
-                        // A link inserted after load: same-origin hrefs read the pack,
-                        // as same-origin fetches do. Anything else does not load.
-                        let Some((asset, url)) = attr("href")
-                            .and_then(|href| self.document_url.join(&href).ok())
-                            .filter(|url| url.origin() == self.document_url.origin())
-                            .and_then(|url| {
-                                let path = percent_decode_path(url.path())?;
-                                Some((self.pack.entry(&path)?, url))
-                            })
-                        else {
-                            continue;
+                        let (asset, url) = if let Some(entry) = self.packed_links.get(&id) {
+                            let path = entry.payload.to_string_lossy();
+                            let Some(asset) = self.pack.entry(&path) else {
+                                continue;
+                            };
+                            let base = entry.base_url.to_string_lossy();
+                            let url = self
+                                .document_url
+                                .join(&base)
+                                .and_then(|base| base.join(&path))
+                                .unwrap_or_else(|_| self.document_url.clone());
+                            (asset, url)
+                        } else {
+                            // A link inserted after load: same-origin hrefs read the pack,
+                            // as same-origin fetches do. Anything else does not load.
+                            let Some((asset, url)) = attr("href")
+                                .and_then(|href| self.document_url.join(&href).ok())
+                                .filter(|url| url.origin() == self.document_url.origin())
+                                .and_then(|url| {
+                                    let path = percent_decode_path(url.path())?;
+                                    Some((self.pack.entry(&path)?, url))
+                                })
+                            else {
+                                continue;
+                            };
+                            (asset, url)
                         };
-                        (asset, url)
-                    };
-                    (
-                        String::from_utf8_lossy(&asset.bytes)
-                            .trim_start_matches('\u{feff}')
-                            .to_owned(),
-                        url,
-                    )
+                        (
+                            String::from_utf8_lossy(&asset.bytes)
+                                .trim_start_matches('\u{feff}')
+                                .to_owned(),
+                            url,
+                        )
+                    }
                 }
                 _ => continue,
             };
@@ -941,15 +950,17 @@ impl<'a> Cascade<'a> {
 /// A constructed stylesheet's rule text.
 fn sheet_text(document: &Document, sheet: NodeId) -> Option<String> {
     document.sheet_media(sheet)?;
-    Some(
-        document
-            .sheet_rules(sheet.raw())
-            .unwrap_or_default()
-            .iter()
-            .map(|rule| String::from_utf16_lossy(rule))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    Some(rules_text(
+        document.sheet_rules(sheet.raw()).unwrap_or_default(),
+    ))
+}
+
+fn rules_text(rules: &[Box<[u16]>]) -> String {
+    rules
+        .iter()
+        .map(|rule| String::from_utf16_lossy(rule))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Turns on the Stylo preferences for the features layout and paint honour.

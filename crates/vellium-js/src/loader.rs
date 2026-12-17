@@ -57,7 +57,10 @@ pub struct ScriptSources {
     pub window_context: Option<Arc<dyn vellium_types::host::WindowContext>>,
     pack: Arc<PackLookup>,
     runtime: Arc<RuntimeLookup>,
-    pub(crate) dev: bool,
+    /// The document's HTTP origin provides what the pack does not.
+    pub(crate) served: bool,
+    /// Write the page's console to stderr.
+    pub(crate) console: bool,
     module_cache: bool,
     pub(crate) blobs: crate::BlobRegistry,
     pub(crate) canvas: Option<Box<dyn crate::CanvasBackend>>,
@@ -101,7 +104,8 @@ impl ScriptSources {
             inspector_registry: None,
             pack: Arc::new(pack),
             runtime: Arc::new(runtime),
-            dev: false,
+            served: false,
+            console: false,
             module_cache: true,
             blobs: Default::default(),
             canvas: None,
@@ -146,7 +150,7 @@ impl ScriptSources {
     }
 
     pub(crate) fn inspector_maps(&self, url: &Url) -> Option<crate::inspector::maps::PackedMaps> {
-        (!self.dev).then(|| crate::inspector::maps::PackedMaps::new(url, self.pack.clone()))
+        (!self.served).then(|| crate::inspector::maps::PackedMaps::new(url, self.pack.clone()))
     }
 
     /// Expose the app runtime's native modules to the document's JavaScript.
@@ -159,10 +163,17 @@ impl ScriptSources {
         self.native = Some(dispatcher);
         self
     }
-    /// Allow connections to the document's exact HTTP/WS development origin.
-    pub fn with_dev_server(mut self) -> Self {
-        self.dev = true;
+    /// Load what the pack does not hold from the document's own HTTP origin.
+    pub fn with_served_origin(mut self) -> Self {
+        self.served = true;
         self
+    }
+
+    /// A development server is a served origin whose page logs to stderr.
+    pub fn with_dev_server(mut self) -> Self {
+        self.console = true;
+        self.module_cache = false;
+        self.with_served_origin()
     }
 
     /// Route clipboard and dialog requests to the host. Return results as
@@ -211,14 +222,14 @@ impl ScriptSources {
     }
 
     /// The sources a worker thread loads its scripts from: the pack, the
-    /// runtime modules, the dev server and the document's object URLs.
+    /// runtime modules, the served origin and the document's object URLs.
     pub(crate) fn share(&self) -> SharedSources {
         SharedSources {
             inspector_registry: self.inspector_registry.clone(),
             origins: self.origins.clone(),
             pack: Arc::clone(&self.pack),
             runtime: Arc::clone(&self.runtime),
-            dev: self.dev,
+            served: self.served,
             blobs: self.blobs.clone(),
             error_observers: self.error_observers.clone(),
         }
@@ -232,7 +243,7 @@ pub(crate) struct SharedSources {
     origins: crate::AppOrigins,
     pack: Arc<PackLookup>,
     runtime: Arc<RuntimeLookup>,
-    dev: bool,
+    served: bool,
     blobs: crate::BlobRegistry,
     error_observers: crate::ScriptErrorObservers,
 }
@@ -248,7 +259,8 @@ impl From<SharedSources> for ScriptSources {
             inspector: None,
             inspector_registry: shared.inspector_registry,
             runtime: shared.runtime,
-            dev: shared.dev,
+            served: shared.served,
+            console: false,
             module_cache: false,
             blobs: shared.blobs,
             canvas: None,
@@ -276,17 +288,17 @@ struct Entry {
     evaluation: Option<v8::Global<v8::Promise>>,
 }
 
-struct DevImport {
+struct ServedImport {
     root: Url,
     frontier: VecDeque<Url>,
     seen: HashSet<Url>,
     resolver: v8::Global<v8::PromiseResolver>,
 }
 
-struct DevModules {
+struct ServedModules {
     fetch: v8::Global<v8::Function>,
     sources: HashMap<Url, v8::Global<v8::Promise>>,
-    pending: Vec<DevImport>,
+    pending: Vec<ServedImport>,
 }
 
 pub(crate) struct Loader {
@@ -295,7 +307,7 @@ pub(crate) struct Loader {
     modules: HashMap<String, Entry>,
     scripts: HashMap<i32, String>,
     imports: VecDeque<(Url, v8::Global<v8::PromiseResolver>)>,
-    dev: Option<DevModules>,
+    served: Option<ServedModules>,
     cache_root: Option<PathBuf>,
     cache_misses: Option<Vec<(PathBuf, v8::Global<v8::Module>)>>,
 }
@@ -314,7 +326,7 @@ pub(crate) fn take_runtime(scope: &mut PinScope) -> Option<RuntimeModules> {
 }
 
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: ScriptSources) {
-    let cache_root = if sources.dev || !sources.module_cache {
+    let cache_root = if !sources.module_cache {
         None
     } else {
         module_cache::root(sources.storage_root.as_deref())
@@ -328,7 +340,7 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: Scri
         modules: HashMap::new(),
         scripts: HashMap::new(),
         imports: VecDeque::new(),
-        dev: None,
+        served: None,
         cache_root,
         cache_misses: Some(Vec::new()),
     });
@@ -347,10 +359,10 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: Scri
     scope.set_host_initialize_import_meta_object_callback(import_meta);
 }
 
-pub(crate) fn install_dev_fetch(scope: &mut PinScope<'_, '_>, fetch: Local<'_, v8::Function>) {
-    if registry(scope).sources.dev {
+pub(crate) fn install_module_fetch(scope: &mut PinScope<'_, '_>, fetch: Local<'_, v8::Function>) {
+    if registry(scope).sources.served {
         let fetch = v8::Global::new(scope, fetch);
-        scope.context_slot_mut::<Loader>().unwrap().dev = Some(DevModules {
+        scope.context_slot_mut::<Loader>().unwrap().served = Some(ServedModules {
             fetch,
             sources: HashMap::new(),
             pending: Vec::new(),
@@ -584,6 +596,12 @@ pub(crate) fn persist_startup_cache(scope: &mut PinScope<'_, '_>) {
     module_cache::write_entries(entries);
 }
 
+fn cache_path(loader: &Loader, url: &Url, text: &str) -> Option<PathBuf> {
+    matches!(url.scheme(), "http" | "https")
+        .then_some(loader.cache_root.as_deref()?)
+        .and_then(|root| module_cache::entry(root, url.as_str(), text))
+}
+
 pub(crate) fn load<'s>(scope: &mut PinScope<'s, '_>, url: Url) -> Option<Local<'s, v8::Module>> {
     let key = url.as_str().to_owned();
     if let Some(entry) = registry(scope).modules.get(&key) {
@@ -595,13 +613,7 @@ pub(crate) fn load<'s>(scope: &mut PinScope<'s, '_>, url: Url) -> Option<Local<'
         Ok(None) => return throw(scope, &format!("missing packed script {url}")),
         Err(error) => return throw(scope, &error),
     };
-    let cache_path = match url.scheme() {
-        "http" | "https" => registry(scope)
-            .cache_root
-            .as_deref()
-            .and_then(|root| module_cache::entry(root, &key, &text)),
-        _ => None,
-    };
+    let cache_path = cache_path(registry(scope), &url, &text);
     let code = v8::String::new(scope, &text)?;
     compile(scope, &key, url, code, cache_path)
 }
@@ -734,8 +746,8 @@ fn run_import(scope: &mut PinScope<'_, '_>, _: v8::FunctionCallbackArguments, _:
         .pop_front()
         .unwrap();
     let resolver = Local::new(scope, resolver);
-    if registry(scope).dev.is_some() && url.scheme() != "vellium-runtime" {
-        queue_dev_import(scope, url, resolver);
+    if registry(scope).served.is_some() && url.scheme() != "vellium-runtime" {
+        queue_served_import(scope, url, resolver);
         return;
     }
     let result = import_evaluation(scope, url);
@@ -774,42 +786,46 @@ fn evaluate_namespace<'s>(
     promise.then(scope, callback)
 }
 
-fn queue_dev_import(scope: &mut PinScope<'_, '_>, root: Url, resolver: Local<v8::PromiseResolver>) {
+fn queue_served_import(
+    scope: &mut PinScope<'_, '_>,
+    root: Url,
+    resolver: Local<v8::PromiseResolver>,
+) {
     let resolver = v8::Global::new(scope, resolver);
     scope
         .context_slot_mut::<Loader>()
         .unwrap()
-        .dev
+        .served
         .as_mut()
         .unwrap()
         .pending
-        .push(DevImport {
+        .push(ServedImport {
             frontier: VecDeque::from([root.clone()]),
             seen: HashSet::from([root.clone()]),
             root,
             resolver,
         });
-    advance_dev(scope);
+    advance_served(scope);
 }
 
 /// Drive module graphs after the network and its promise reactions have run.
 /// V8's synchronous linker only sees the graph after it has been compiled.
-pub(crate) fn advance_dev(scope: &mut PinScope<'_, '_>) -> bool {
-    let Some(dev) = scope
+pub(crate) fn advance_served(scope: &mut PinScope<'_, '_>) -> bool {
+    let Some(served) = scope
         .context_slot_mut::<Loader>()
-        .and_then(|loader| loader.dev.as_mut())
+        .and_then(|loader| loader.served.as_mut())
     else {
         return false;
     };
     let mut completed = false;
-    for mut job in std::mem::take(&mut dev.pending) {
+    for mut job in std::mem::take(&mut served.pending) {
         v8::tc_scope!(let scope, scope);
         let result = match prefetch(scope, &mut job) {
             Some(false) => {
                 scope
                     .context_slot_mut::<Loader>()
                     .unwrap()
-                    .dev
+                    .served
                     .as_mut()
                     .unwrap()
                     .pending
@@ -825,7 +841,7 @@ pub(crate) fn advance_dev(scope: &mut PinScope<'_, '_>) -> bool {
         if let Some(promise) = result {
             resolver.resolve(scope, promise.into());
         } else if let Some(error) = scope.exception().or_else(|| {
-            let message = v8::String::new(scope, "could not prepare development module")?;
+            let message = v8::String::new(scope, "could not prepare module")?;
             Some(v8::Exception::type_error(scope, message))
         }) {
             resolver.reject(scope, error);
@@ -835,10 +851,10 @@ pub(crate) fn advance_dev(scope: &mut PinScope<'_, '_>) -> bool {
     completed
 }
 
-fn prefetch(scope: &mut PinScope<'_, '_>, job: &mut DevImport) -> Option<bool> {
+fn prefetch(scope: &mut PinScope<'_, '_>, job: &mut ServedImport) -> Option<bool> {
     let mut waiting = VecDeque::new();
     while let Some(url) = job.frontier.pop_front() {
-        let Some(module) = dev_module(scope, &url)? else {
+        let Some(module) = served_module(scope, &url)? else {
             waiting.push_back(url);
             continue;
         };
@@ -863,7 +879,7 @@ fn prefetch(scope: &mut PinScope<'_, '_>, job: &mut DevImport) -> Option<bool> {
     Some(job.frontier.is_empty())
 }
 
-fn dev_module<'s>(
+fn served_module<'s>(
     scope: &mut PinScope<'s, '_>,
     url: &Url,
 ) -> Option<Option<Local<'s, v8::Module>>> {
@@ -884,7 +900,7 @@ fn dev_module<'s>(
             if url.origin() != loader.document.origin() {
                 return throw(
                     scope,
-                    &format!("module URL is outside the development origin: {url}"),
+                    &format!("module URL is outside the document origin: {url}"),
                 );
             }
             let Some(code) = fetched_code(scope, url)? else {
@@ -894,11 +910,18 @@ fn dev_module<'s>(
         }
         Err(error) => return throw(scope, &error),
     };
-    let module = compile(scope, key, url.clone(), code, None)?;
+    let cache_path = match registry(scope).cache_root {
+        Some(_) => {
+            let text = code.to_rust_string_lossy(scope);
+            cache_path(registry(scope), url, &text)
+        }
+        None => None,
+    };
+    let module = compile(scope, key, url.clone(), code, cache_path)?;
     scope
         .context_slot_mut::<Loader>()
         .unwrap()
-        .dev
+        .served
         .as_mut()
         .unwrap()
         .sources
@@ -910,11 +933,11 @@ fn fetched_code<'s>(
     scope: &mut PinScope<'s, '_>,
     url: &Url,
 ) -> Option<Option<Local<'s, v8::String>>> {
-    let dev = registry(scope).dev.as_ref().unwrap();
-    let promise = if let Some(source) = dev.sources.get(url) {
+    let served = registry(scope).served.as_ref().unwrap();
+    let promise = if let Some(source) = served.sources.get(url) {
         Local::new(scope, source)
     } else {
-        let fetch = Local::new(scope, &dev.fetch);
+        let fetch = Local::new(scope, &served.fetch);
         let address = v8::String::new(scope, url.as_str())?;
         let receiver = v8::undefined(scope);
         let value = fetch.call(scope, receiver.into(), &[address.into()])?;
@@ -924,7 +947,7 @@ fn fetched_code<'s>(
         scope
             .context_slot_mut::<Loader>()
             .unwrap()
-            .dev
+            .served
             .as_mut()
             .unwrap()
             .sources
@@ -942,7 +965,7 @@ fn fetched_code<'s>(
             let response = Local::<v8::Array>::try_from(promise.result(scope)).ok()?;
             let mime = response.get_index(scope, 0)?.to_rust_string_lossy(scope);
             if !is_javascript(&mime) {
-                return throw(scope, &format!("development module {url} has MIME {mime}"));
+                return throw(scope, &format!("module {url} has MIME {mime}"));
             }
             Some(Some(
                 Local::<v8::String>::try_from(response.get_index(scope, 1)?).ok()?,
@@ -967,9 +990,9 @@ pub(crate) fn has_packed_script(scope: &PinScope<'_, '_>, payload: &[u16]) -> bo
         .is_some_and(|path| loader.sources.pack.mime(&path).is_some())
 }
 
-pub(crate) fn can_fetch_dev_script(scope: &PinScope<'_, '_>, payload: &[u16]) -> bool {
+pub(crate) fn can_fetch_script(scope: &PinScope<'_, '_>, payload: &[u16]) -> bool {
     let loader = registry(scope);
-    loader.dev.is_some()
+    loader.served.is_some()
         && resolve_url(&loader.document, &String::from_utf16_lossy(payload)).is_ok()
 }
 
@@ -986,10 +1009,10 @@ pub(crate) fn evaluate_entry<'s>(
     scope: &mut PinScope<'s, '_>,
     url: Url,
 ) -> Option<Local<'s, v8::Promise>> {
-    if registry(scope).dev.is_some() {
+    if registry(scope).served.is_some() {
         let resolver = v8::PromiseResolver::new(scope)?;
         let promise = resolver.get_promise(scope);
-        queue_dev_import(scope, url, resolver);
+        queue_served_import(scope, url, resolver);
         Some(promise)
     } else {
         let module = load(scope, url)?;

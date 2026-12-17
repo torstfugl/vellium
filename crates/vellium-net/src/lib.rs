@@ -3,6 +3,7 @@
 //! Asynchronous HTTP and WebSocket transport for a document. IO workers only
 //! send owned messages and never access a V8 isolate.
 
+mod blocking;
 mod socket;
 pub mod updater;
 
@@ -12,7 +13,13 @@ use std::{
     time::Duration,
 };
 
-use reqwest::{Client, Method, header};
+pub use blocking::fetch_blocking;
+
+use reqwest::{
+    Client, Method,
+    cookie::{CookieStore, Jar},
+    header,
+};
 use tokio::{sync::mpsc, task::JoinHandle};
 use url::Url;
 
@@ -23,13 +30,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Allowlist {
     hosts: Vec<(Url, Option<u16>)>,
     origins: Vec<Url>,
-    dev: Option<Url>,
+    served: Option<Url>,
 }
 
 impl Allowlist {
-    pub fn new(entries: &[String], dev: Option<Url>) -> Self {
+    /// `served` is the document's URL when a live HTTP server provides its
+    /// resources. Its origin is always allowed and has a cookie jar.
+    pub fn new(entries: &[String], served: Option<Url>) -> Self {
         let mut policy = Self {
-            dev,
+            served,
             ..Self::default()
         };
         for entry in entries {
@@ -69,16 +78,22 @@ impl Allowlist {
                 .origins
                 .iter()
                 .any(|origin| origin.origin() == url.origin())
-                || self.dev.as_ref().is_some_and(|dev| {
+                || self.served.as_ref().is_some_and(|served| {
                     let scheme = match url.scheme() {
                         "ws" => "http",
                         "wss" => "https",
                         scheme => scheme,
                     };
-                    dev.scheme() == scheme
-                        && dev.host() == url.host()
-                        && dev.port_or_known_default() == url.port_or_known_default()
+                    served.scheme() == scheme
+                        && served.host() == url.host()
+                        && served.port_or_known_default() == url.port_or_known_default()
                 }))
+    }
+
+    /// The cookies of the app's own server. Other origins get none.
+    fn cookies(&self, url: &Url) -> Option<&'static Jar> {
+        static COOKIES: OnceLock<Jar> = OnceLock::new();
+        (self.served.as_ref()?.origin() == url.origin()).then(|| COOKIES.get_or_init(Jar::default))
     }
 }
 
@@ -98,6 +113,8 @@ pub struct Request {
     pub headers: Headers,
     pub body: Option<Vec<u8>>,
     pub redirect: Redirect,
+    /// Whether the served origin's cookies are sent and stored.
+    pub credentials: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -347,7 +364,15 @@ async fn fetch(
         if let Some(body) = &request.body {
             outgoing = outgoing.body(body.clone());
         }
+        let jar = policy.cookies(&request.url).filter(|_| request.credentials);
+        if let Some(cookies) = jar.and_then(|jar| jar.cookies(&request.url)) {
+            outgoing = outgoing.header(header::COOKIE, cookies);
+        }
         let mut response = outgoing.send().await.map_err(|_| ())?;
+        if let Some(jar) = jar {
+            let mut received = response.headers().get_all(header::SET_COOKIE).iter();
+            jar.set_cookies(&mut received, &request.url);
+        }
         let status = response.status();
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
             && let Some(location) = response.headers().get(header::LOCATION)
@@ -504,5 +529,54 @@ mod tests {
         ] {
             assert!(!policy.permits(&Url::parse(denied).unwrap()), "{denied}");
         }
+    }
+
+    /// Answers each request with a cookie and the cookies it carried.
+    fn cookie_server() -> Url {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let cookie = BufReader::new(&stream)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .find_map(|line| {
+                        line.to_lowercase()
+                            .strip_prefix("cookie: ")
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_default();
+                let head = "HTTP/1.1 200 OK\r\nset-cookie: token=42; HttpOnly; Path=/\r\nconnection: close";
+                write!(
+                    stream,
+                    "{head}\r\ncontent-length: {}\r\n\r\n{cookie}",
+                    cookie.len()
+                )
+                .unwrap();
+            }
+        });
+        Url::parse(&format!("http://{address}/")).unwrap()
+    }
+
+    #[test]
+    fn only_the_served_origin_keeps_cookies() {
+        let get = |policy: &Allowlist, url: &Url| {
+            let (head, body) = fetch_blocking(policy.clone(), url.clone(), &|| false).unwrap();
+            assert!(head.headers.iter().all(|(name, _)| name != "set-cookie"));
+            String::from_utf8(body).unwrap()
+        };
+        let page = cookie_server();
+        let served = Allowlist::new(&[], Some(page.clone()));
+        assert_eq!(get(&served, &page), "");
+        assert_eq!(get(&served, &page.join("/image.png").unwrap()), "token=42");
+
+        // An allowlisted host shares neither the page's cookies nor its own.
+        let other = cookie_server();
+        let allowed = Allowlist::new(&[other.origin().ascii_serialization()], Some(page));
+        assert_eq!(get(&allowed, &other), "");
+        assert_eq!(get(&allowed, &other), "");
     }
 }

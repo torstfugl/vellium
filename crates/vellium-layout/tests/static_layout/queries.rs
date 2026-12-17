@@ -1806,6 +1806,50 @@ fn links_inserted_after_load_read_same_origin_sheets_from_the_pack() {
     assert_eq!(rect.size.width, 42.0);
 }
 
+#[test]
+fn rules_recorded_for_a_link_style_the_page_and_resolve_against_its_href() {
+    let mut f = Fixture::new("body { margin: 0 }");
+    let link = f.element(
+        BODY,
+        "link",
+        &[("rel", "stylesheet"), ("href", "/assets/fetched.css")],
+    );
+    f.journal
+        .record(
+            Opcode::SheetInsert,
+            0,
+            link,
+            0,
+            "#target { width: 42px; height: 1px; background-image: url(dot.svg) }",
+        )
+        .unwrap();
+    let target = f.element(BODY, "div", &[("id", "target")]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let frame = input();
+    assert_eq!(
+        engine.query(&frame, Query::SheetLoaded(id(link))).unwrap(),
+        QueryValue::Bool(true)
+    );
+    let QueryValue::String(image) = engine
+        .query(
+            &frame,
+            Query::ComputedStyle {
+                node: id(target),
+                pseudo: None,
+                property: "background-image",
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected a computed value");
+    };
+    assert_eq!(image, "url(\"https://app.test/assets/dot.svg\")".into());
+}
+
 const TEXT_CSS: &str = "body { margin: 0; font: 16px/20px 'Liberation Mono', monospace }";
 
 type Updates = std::sync::mpsc::Receiver<vellium_types::render::ResourceMessage>;
