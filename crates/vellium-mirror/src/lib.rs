@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use arena::Arena;
 use markup5ever::{LocalName, Namespace, ns};
 use style::context::QuirksMode;
 use style::data::ElementDataWrapper;
@@ -15,6 +16,7 @@ use style::stylist::CascadeData;
 use vellium_types::NodeId;
 use vellium_types::journal::DocumentSelection;
 
+mod arena;
 mod forms;
 mod replay;
 pub use forms::{InputKind, TextEdit};
@@ -32,7 +34,7 @@ pub struct Document {
     root: NodeId,
     quirks: QuirksMode,
     is_html: bool,
-    slots: BTreeMap<u32, Slot<Box<Node>>>,
+    slots: Arena<Slot<Box<Node>>>,
     atoms: BTreeMap<u32, Atom>,
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     window_listeners: u8,
@@ -404,14 +406,16 @@ impl Document {
         if root.slot() == 0 {
             return Err(ReplayError::InvalidNode(root));
         }
+        let mut slots = Arena::default();
+        slots.insert(
+            root.slot(),
+            Slot::Live(Node::new(DomNode::new(root, NodeKind::Document))),
+        );
         Ok(Self {
             root,
             quirks,
             is_html,
-            slots: BTreeMap::from([(
-                root.slot(),
-                Slot::Live(Node::new(DomNode::new(root, NodeKind::Document))),
-            )]),
+            slots,
             atoms: BTreeMap::new(),
             sheets: BTreeMap::new(),
             window_listeners: 0,
