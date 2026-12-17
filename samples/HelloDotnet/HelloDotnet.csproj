@@ -1,0 +1,17 @@
+<!-- SPDX-License-Identifier: MIT -->
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableDefaultContentItems>false</EnableDefaultContentItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../dotnet/Vellium/Vellium.csproj" />
+    <Content Include="web/dist/**" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CheckWeb" BeforeTargets="Build" Condition="!Exists('web/dist/index.html')">
+    <Error Text="Build the page first: npm install at the repository root, then npm run build -w hello-dotnet-web." />
+  </Target>
+</Project>

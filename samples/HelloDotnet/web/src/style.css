@@ -1,0 +1,19 @@
+/* SPDX-License-Identifier: MIT */
+* { box-sizing: border-box; }
+body { margin: 0; font: 15px/1.5 system-ui, sans-serif; color: #1d1b18; background: #faf8f4; }
+header { display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 0 8px 0 16px; background: #ece7dd; user-select: none; }
+nav { display: flex; gap: 4px; }
+button { padding: 5px 12px; border: 0; border-radius: 6px; font: inherit; background: #ddd5c7; }
+button:hover { background: #cfc5b3; }
+main { padding: 32px; }
+input { width: 260px; padding: 5px 10px; border: 1px solid #c9c0b1; border-radius: 6px; font: inherit; background: #fff; }
+form { display: flex; gap: 8px; }
+.edge { position: fixed; }
+.Top, .Bottom { left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
+.Left, .Right { top: 8px; bottom: 8px; width: 5px; cursor: ew-resize; }
+.Top, .TopLeft, .TopRight { top: 0; }
+.Bottom, .BottomLeft, .BottomRight { bottom: 0; }
+.Left, .TopLeft, .BottomLeft { left: 0; }
+.Right, .TopRight, .BottomRight { right: 0; }
+.TopLeft, .BottomRight { width: 8px; height: 8px; cursor: nwse-resize; }
+.TopRight, .BottomLeft { width: 8px; height: 8px; cursor: nesw-resize; }

@@ -2,6 +2,12 @@
 /build/
 /dist/
 node_modules/
+/dotnet/**/bin/
+/dotnet/**/obj/
+/dotnet/Vellium/runtimes/
+/samples/**/bin/
+/samples/**/obj/
+/samples/**/dist/
 *.velpak
 tests/results/**/actual/
 tests/results/**/diff/
