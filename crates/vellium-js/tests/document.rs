@@ -17,6 +17,8 @@ mod domparser_tests;
 mod dompurify_tests;
 #[path = "document/editing.rs"]
 mod editing_tests;
+#[path = "document/element_geometry.rs"]
+mod element_geometry_tests;
 #[path = "document/errors.rs"]
 mod errors_tests;
 #[path = "document/fonts.rs"]

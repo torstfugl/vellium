@@ -3,6 +3,7 @@
 import { indexed } from "./collections.js";
 import type { Element } from "./document.js";
 import { DOMException } from "./events.js";
+import { CSSStyleDeclaration } from "./style.js";
 
 const internal = Symbol("CSSOM constructor");
 const sheets = new WeakMap<CSSStyleSheet, SheetState>();
@@ -48,6 +49,8 @@ export function isConstructed(sheet: CSSStyleSheet): boolean {
 
 type SheetInit = { baseURL?: unknown; media?: unknown; disabled?: unknown };
 
+let setText: (rule: CSSRule, text: string) => void;
+
 export class CSSRule {
   static readonly STYLE_RULE = 1;
   static readonly CHARSET_RULE = 2;
@@ -64,6 +67,7 @@ export class CSSRule {
   static readonly FONT_FEATURE_VALUES_RULE = 14;
 
   #text: string;
+  static { setText = (rule, text) => { rule.#text = text; }; }
 
   constructor(token?: symbol, sheet?: CSSStyleSheet, text = "") {
     if (token !== internal || sheet === undefined) throw new TypeError("Illegal CSSRule constructor");
@@ -81,6 +85,41 @@ export class CSSRule {
     const atRule = /^@([\w-]+)/.exec(this.#text)?.[1];
     return atRule === undefined ? CSSRule.STYLE_RULE : legacyRuleTypes.get(atRule) ?? 0;
   }
+}
+
+/** Where a style rule's block starts: the first brace outside strings, brackets and escapes. */
+function blockStart(text: string): number {
+  return /^(?:\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|[^{"'\\])*/.exec(text)![0].length;
+}
+
+export class CSSStyleRule extends CSSRule {
+  #style: CSSStyleDeclaration | undefined;
+
+  get selectorText(): string { return this.cssText.slice(0, blockStart(this.cssText)).trim(); }
+  set selectorText(value: string) { replaceRule(this, `${String(value)} ${this.cssText.slice(blockStart(this.cssText))}`); }
+  get style(): CSSStyleDeclaration {
+    return this.#style ??= new CSSStyleDeclaration({
+      read: () => this.cssText.slice(blockStart(this.cssText) + 1, this.cssText.lastIndexOf("}")),
+      commit: text => replaceRule(this, `${this.selectorText} { ${text} }`),
+    });
+  }
+  set style(value: string) { this.style.cssText = String(value); }
+}
+
+function createRule(sheet: CSSStyleSheet, text: string): CSSRule {
+  return new (text.startsWith("@") ? CSSRule : CSSStyleRule)(internal, sheet, text);
+}
+
+/** Gives a rule new text in its place, unless the text is not one valid style rule. */
+function replaceRule(rule: CSSStyleRule, text: string): void {
+  const sheet = rule.parentStyleSheet;
+  const source = sheet === null ? null : sheets.get(sheet)!.source;
+  const index = sheet === null ? -1 : rules(sheet).indexOf(rule);
+  const serialized = source?.parse(text) ?? null;
+  if (source === null || index === -1 || serialized === null || serialized.startsWith("@")) return;
+  source.remove(index);
+  source.insert(index, serialized);
+  setText(rule, serialized);
 }
 
 const legacyRuleTypes = new Map([
@@ -120,7 +159,7 @@ export class StyleSheetList implements Iterable<CSSStyleSheet> {
 
 function rules(sheet: CSSStyleSheet): CSSRule[] {
   const state = sheets.get(sheet)!;
-  return state.rules ??= (state.source?.read() ?? []).map(text => new CSSRule(internal, sheet, text));
+  return state.rules ??= (state.source?.read() ?? []).map(text => createRule(sheet, text));
 }
 
 function ruleOrder(rule: CSSRule): number {
@@ -205,6 +244,9 @@ export class CSSStyleSheet {
     return state.list ??= new CSSRuleList(internal, () => rules(this));
   }
 
+  /** The legacy name of cssRules. */
+  get rules(): CSSRuleList { return this.cssRules; }
+
   insertRule(rule: string, index = 0): number {
     if (arguments.length === 0) throw new TypeError("insertRule requires a rule");
     const text = String(rule);
@@ -216,7 +258,7 @@ export class CSSStyleSheet {
     if (constructed?.replacing) throw new DOMException("The stylesheet is being replaced", "NotAllowedError");
     const serialized = source.parse(text);
     if (serialized === null) throw new DOMException("Expected one CSS rule", "SyntaxError");
-    const entry = new CSSRule(internal, this, serialized);
+    const entry = createRule(this, serialized);
     const order = ruleOrder(entry);
     if (order !== 0 && current.some((rule, position) => {
       const other = ruleOrder(rule);

@@ -131,7 +131,7 @@ then judged by the property tables above.
 
 ## Web APIs
 
-vellium-dom defines 231 of the 1,015 interfaces, functions and
+vellium-dom defines 236 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -148,17 +148,17 @@ and the full list follows it.
 
 | Area | In Chromium | Defined | Not defined |
 | --- | ---: | ---: | ---: |
-| [DOM](#dom) | 100 | 71 | 29 |
+| [DOM](#dom) | 100 | 72 | 28 |
 | [Events](#events) | 38 | 26 | 12 |
-| [CSSOM](#cssom) | 79 | 13 | 66 |
-| [Geometry](#geometry) | 22 | 10 | 12 |
+| [CSSOM](#cssom) | 79 | 14 | 65 |
+| [Geometry](#geometry) | 22 | 12 | 10 |
 | [Timing](#timing) | 71 | 21 | 50 |
 | [Network, storage](#network-storage) | 107 | 47 | 60 |
 | [Graphics, media](#graphics-media) | 325 | 12 | 313 |
 | [Forms, editing](#forms-editing) | 30 | 16 | 14 |
-| [Window and navigation](#window-and-navigation) | 51 | 10 | 41 |
+| [Window and navigation](#window-and-navigation) | 51 | 11 | 40 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
-| **All** | **1,015** | **231** | **784** |
+| **All** | **1,015** | **236** | **779** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -169,13 +169,13 @@ with the GlobalShortcuts portal.
 
 ### DOM
 
-**Defined (71):** `AbortController`, `AbortSignal`, `AbstractRange`, `Attr`, `CharacterData`, `Comment`, `CustomElementRegistry`, `customElements`, `Document`, `document`, `DocumentFragment`, `DocumentType`, `DOMException`, `DOMImplementation`, `DOMParser`, `DOMTokenList`, `Element`, `HTMLAnchorElement`, `HTMLBaseElement`, `HTMLBodyElement`, `HTMLBRElement`, `HTMLCollection`, `HTMLDataElement`, `HTMLDialogElement`, `HTMLDivElement`, `HTMLDListElement`, `HTMLElement`, `HTMLHeadElement`, `HTMLHeadingElement`, `HTMLHRElement`, `HTMLHtmlElement`, `HTMLIFrameElement`, `HTMLLIElement`, `HTMLLinkElement`, `HTMLMenuElement`, `HTMLMetaElement`, `HTMLModElement`, `HTMLOListElement`, `HTMLParagraphElement`, `HTMLPreElement`, `HTMLQuoteElement`, `HTMLScriptElement`, `HTMLSlotElement`, `HTMLSpanElement`, `HTMLStyleElement`, `HTMLTableCaptionElement`, `HTMLTableCellElement`, `HTMLTableColElement`, `HTMLTableElement`, `HTMLTableRowElement`, `HTMLTableSectionElement`, `HTMLTemplateElement`, `HTMLTimeElement`, `HTMLTitleElement`, `HTMLUListElement`, `HTMLUnknownElement`, `MutationObserver`, `MutationRecord`, `NamedNodeMap`, `Node`, `NodeFilter()`, `NodeIterator`, `NodeList`, `NodeRange`, `Range`, `ShadowRoot`, `StaticRange`, `Text`, `TreeWalker`, `Window`, `XMLDocument`.
+**Defined (72):** `AbortController`, `AbortSignal`, `AbstractRange`, `Attr`, `CharacterData`, `Comment`, `CustomElementRegistry`, `customElements`, `Document`, `document`, `DocumentFragment`, `DocumentType`, `DOMException`, `DOMImplementation`, `DOMParser`, `DOMTokenList`, `Element`, `HTMLAnchorElement`, `HTMLBaseElement`, `HTMLBodyElement`, `HTMLBRElement`, `HTMLCollection`, `HTMLDataElement`, `HTMLDialogElement`, `HTMLDivElement`, `HTMLDListElement`, `HTMLElement`, `HTMLHeadElement`, `HTMLHeadingElement`, `HTMLHRElement`, `HTMLHtmlElement`, `HTMLIFrameElement`, `HTMLLIElement`, `HTMLLinkElement`, `HTMLMenuElement`, `HTMLMetaElement`, `HTMLModElement`, `HTMLOListElement`, `HTMLParagraphElement`, `HTMLPreElement`, `HTMLQuoteElement`, `HTMLScriptElement`, `HTMLSlotElement`, `HTMLSpanElement`, `HTMLStyleElement`, `HTMLTableCaptionElement`, `HTMLTableCellElement`, `HTMLTableColElement`, `HTMLTableElement`, `HTMLTableRowElement`, `HTMLTableSectionElement`, `HTMLTemplateElement`, `HTMLTimeElement`, `HTMLTitleElement`, `HTMLUListElement`, `HTMLUnknownElement`, `MutationObserver`, `MutationRecord`, `NamedNodeMap`, `Node`, `NodeFilter()`, `NodeIterator`, `NodeList`, `NodeRange`, `Range`, `ShadowRoot`, `StaticRange`, `Text`, `TreeWalker`, `Window`, `XMLDocument`, `XMLSerializer`.
 
-**Not defined (29):** `CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `Trusted…` (6), `trustedTypes`, `WebKitMutationObserver`, `XMLSerializer`, `XPathEvaluator`, `XPathExpression`, `XPathResult`.
+**Not defined (28):** `CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `Trusted…` (6), `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`.
 
 <details><summary>Every name not defined in DOM</summary>
 
-`CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `TrustedHTML`, `TrustedHTMLParserOptions`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory`, `trustedTypes`, `WebKitMutationObserver`, `XMLSerializer`, `XPathEvaluator`, `XPathExpression`, `XPathResult`
+`CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `TrustedHTML`, `TrustedHTMLParserOptions`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory`, `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`
 
 </details>
 
@@ -187,21 +187,21 @@ with the GlobalShortcuts portal.
 
 ### CSSOM
 
-**Defined (13):** `CSS`, `CSSRule`, `CSSRuleList`, `CSSStyleDeclaration`, `CSSStyleSheet`, `FontFace`, `FontFaceSet`, `FontFaceSetLoadEvent`, `getComputedStyle()`, `matchMedia()`, `MediaQueryList`, `MediaQueryListEvent`, `StyleSheetList`.
+**Defined (14):** `CSS`, `CSSRule`, `CSSRuleList`, `CSSStyleDeclaration`, `CSSStyleRule`, `CSSStyleSheet`, `FontFace`, `FontFaceSet`, `FontFaceSetLoadEvent`, `getComputedStyle()`, `matchMedia()`, `MediaQueryList`, `MediaQueryListEvent`, `StyleSheetList`.
 
-**Not defined (66):** `CSS…` (58), `Highlight`, `HighlightRegistry`, `MediaList`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`, `StyleSheet`, `WebKitCSSMatrix`.
+**Not defined (65):** `CSS…` (57), `Highlight`, `HighlightRegistry`, `MediaList`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`, `StyleSheet`, `WebKitCSSMatrix`.
 
 <details><summary>Every name not defined in CSSOM</summary>
 
-`CSSAnimation`, `CSSConditionRule`, `CSSContainerRule`, `CSSCounterStyleRule`, `CSSFontFaceRule`, `CSSFontFeatureValuesRule`, `CSSFontPaletteValuesRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors`, `CSSFunctionRule`, `CSSGroupingRule`, `CSSImageValue`, `CSSImportRule`, `CSSKeyframeRule`, `CSSKeyframesRule`, `CSSKeywordValue`, `CSSLayerBlockRule`, `CSSLayerStatementRule`, `CSSMarginRule`, `CSSMathClamp`, `CSSMathInvert`, `CSSMathMax`, `CSSMathMin`, `CSSMathNegate`, `CSSMathProduct`, `CSSMathSum`, `CSSMathValue`, `CSSMatrixComponent`, `CSSMediaRule`, `CSSNamespaceRule`, `CSSNestedDeclarations`, `CSSNumericArray`, `CSSNumericValue`, `CSSPageRule`, `CSSPerspective`, `CSSPositionTryDescriptors`, `CSSPositionTryRule`, `CSSPositionValue`, `CSSPropertyRule`, `CSSPseudoElement`, `CSSRotate`, `CSSScale`, `CSSScopeRule`, `CSSSkew`, `CSSSkewX`, `CSSSkewY`, `CSSStartingStyleRule`, `CSSStyleRule`, `CSSStyleValue`, `CSSSupportsRule`, `CSSTransformComponent`, `CSSTransformValue`, `CSSTransition`, `CSSTranslate`, `CSSUnitValue`, `CSSUnparsedValue`, `CSSVariableReferenceValue`, `CSSViewTransitionRule`, `Highlight`, `HighlightRegistry`, `MediaList`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`, `StyleSheet`, `WebKitCSSMatrix`
+`CSSAnimation`, `CSSConditionRule`, `CSSContainerRule`, `CSSCounterStyleRule`, `CSSFontFaceRule`, `CSSFontFeatureValuesRule`, `CSSFontPaletteValuesRule`, `CSSFunctionDeclarations`, `CSSFunctionDescriptors`, `CSSFunctionRule`, `CSSGroupingRule`, `CSSImageValue`, `CSSImportRule`, `CSSKeyframeRule`, `CSSKeyframesRule`, `CSSKeywordValue`, `CSSLayerBlockRule`, `CSSLayerStatementRule`, `CSSMarginRule`, `CSSMathClamp`, `CSSMathInvert`, `CSSMathMax`, `CSSMathMin`, `CSSMathNegate`, `CSSMathProduct`, `CSSMathSum`, `CSSMathValue`, `CSSMatrixComponent`, `CSSMediaRule`, `CSSNamespaceRule`, `CSSNestedDeclarations`, `CSSNumericArray`, `CSSNumericValue`, `CSSPageRule`, `CSSPerspective`, `CSSPositionTryDescriptors`, `CSSPositionTryRule`, `CSSPositionValue`, `CSSPropertyRule`, `CSSPseudoElement`, `CSSRotate`, `CSSScale`, `CSSScopeRule`, `CSSSkew`, `CSSSkewX`, `CSSSkewY`, `CSSStartingStyleRule`, `CSSStyleValue`, `CSSSupportsRule`, `CSSTransformComponent`, `CSSTransformValue`, `CSSTransition`, `CSSTranslate`, `CSSUnitValue`, `CSSUnparsedValue`, `CSSVariableReferenceValue`, `CSSViewTransitionRule`, `Highlight`, `HighlightRegistry`, `MediaList`, `styleMedia`, `StylePropertyMap`, `StylePropertyMapReadOnly`, `StyleSheet`, `WebKitCSSMatrix`
 
 </details>
 
 ### Geometry
 
-**Defined (10):** `CaretPosition`, `DOMMatrix`, `DOMRect`, `DOMRectReadOnly`, `IntersectionObserver`, `IntersectionObserverEntry`, `ResizeObserver`, `ResizeObserverEntry`, `ResizeObserverSize`, `scrollTo()`.
+**Defined (12):** `CaretPosition`, `DOMMatrix`, `DOMRect`, `DOMRectReadOnly`, `IntersectionObserver`, `IntersectionObserverEntry`, `ResizeObserver`, `ResizeObserverEntry`, `ResizeObserverSize`, `scroll()`, `scrollBy()`, `scrollTo()`.
 
-**Not defined (12):** `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMQuad`, `DOMRectList`, `Screen`, `screen`, `ScreenOrientation`, `scroll()`, `scrollBy()`, `VisualViewport`, `visualViewport`.
+**Not defined (10):** `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMQuad`, `DOMRectList`, `Screen`, `screen`, `ScreenOrientation`, `VisualViewport`, `visualViewport`.
 
 ### Timing
 
@@ -247,13 +247,13 @@ with the GlobalShortcuts portal.
 
 ### Window and navigation
 
-**Defined (10):** `blur()`, `console`, `focus()`, `HashChangeEvent`, `History`, `history`, `Location`, `location`, `open()`, `PopStateEvent`.
+**Defined (11):** `blur()`, `console`, `external`, `focus()`, `HashChangeEvent`, `History`, `history`, `Location`, `location`, `open()`, `PopStateEvent`.
 
-**Not defined (41):** `alert()`, `BarProp`, `BeforeUnloadEvent`, `captureEvents()`, `close()`, `CloseWatcher`, `confirm()`, `External`, `external`, `find()`, `locationbar`, `menubar`, `moveBy()`, `moveTo()`, `NavigateEvent`, `Navigation…` (7), `navigation`, `NotRestoredReasonDetails`, `NotRestoredReasons`, `Origin`, `PageRevealEvent`, `PageSwapEvent`, `PageTransitionEvent`, `personalbar`, `postMessage()`, `print()`, `prompt()`, `releaseEvents()`, `requestResize()`, `resizeBy()`, `resizeTo()`, `scrollbars`, `statusbar`, `stop()`, `toolbar`.
+**Not defined (40):** `alert()`, `BarProp`, `BeforeUnloadEvent`, `captureEvents()`, `close()`, `CloseWatcher`, `confirm()`, `External`, `find()`, `locationbar`, `menubar`, `moveBy()`, `moveTo()`, `NavigateEvent`, `Navigation…` (7), `navigation`, `NotRestoredReasonDetails`, `NotRestoredReasons`, `Origin`, `PageRevealEvent`, `PageSwapEvent`, `PageTransitionEvent`, `personalbar`, `postMessage()`, `print()`, `prompt()`, `releaseEvents()`, `requestResize()`, `resizeBy()`, `resizeTo()`, `scrollbars`, `statusbar`, `stop()`, `toolbar`.
 
 <details><summary>Every name not defined in Window and navigation</summary>
 
-`alert()`, `BarProp`, `BeforeUnloadEvent`, `captureEvents()`, `close()`, `CloseWatcher`, `confirm()`, `External`, `external`, `find()`, `locationbar`, `menubar`, `moveBy()`, `moveTo()`, `NavigateEvent`, `Navigation`, `navigation`, `NavigationActivation`, `NavigationCurrentEntryChangeEvent`, `NavigationDestination`, `NavigationHistoryEntry`, `NavigationPrecommitController`, `NavigationTransition`, `NotRestoredReasonDetails`, `NotRestoredReasons`, `Origin`, `PageRevealEvent`, `PageSwapEvent`, `PageTransitionEvent`, `personalbar`, `postMessage()`, `print()`, `prompt()`, `releaseEvents()`, `requestResize()`, `resizeBy()`, `resizeTo()`, `scrollbars`, `statusbar`, `stop()`, `toolbar`
+`alert()`, `BarProp`, `BeforeUnloadEvent`, `captureEvents()`, `close()`, `CloseWatcher`, `confirm()`, `External`, `find()`, `locationbar`, `menubar`, `moveBy()`, `moveTo()`, `NavigateEvent`, `Navigation`, `navigation`, `NavigationActivation`, `NavigationCurrentEntryChangeEvent`, `NavigationDestination`, `NavigationHistoryEntry`, `NavigationPrecommitController`, `NavigationTransition`, `NotRestoredReasonDetails`, `NotRestoredReasons`, `Origin`, `PageRevealEvent`, `PageSwapEvent`, `PageTransitionEvent`, `personalbar`, `postMessage()`, `print()`, `prompt()`, `releaseEvents()`, `requestResize()`, `resizeBy()`, `resizeTo()`, `scrollbars`, `statusbar`, `stop()`, `toolbar`
 
 </details>
 

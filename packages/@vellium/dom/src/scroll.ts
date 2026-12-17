@@ -91,17 +91,30 @@ function write(owner: Owner, options: Position): void {
   state.requested.set(owner, { left, top });
 }
 
-function scrollTo(owner: Owner, first: Position | number | null | undefined, y: number | undefined, count: number): void {
-  if (count === 1 && first != null && typeof first !== "object" && typeof first !== "function") {
-    throw new TypeError("scrollTo requires both coordinates or an options object");
+type ScrollArguments = [first?: Position | number | null, y?: number];
+
+/** The position that scrollTo's or scrollBy's arguments name, if any. */
+function position(name: string, args: ScrollArguments): Position | null | undefined {
+  const [first, y] = args;
+  if (args.length >= 2) return { left: Number(first), top: Number(y) };
+  if (first != null && typeof first !== "object" && typeof first !== "function") {
+    throw new TypeError(`${name} requires both coordinates or an options object`);
   }
-  if (count >= 2) {
-    write(owner, { left: Number(first), top: Number(y) });
-    return;
-  }
-  const options = first as Position | null | undefined;
-  validateBehavior(options?.behavior);
-  if (options != null) write(owner, { left: options.left, top: options.top });
+  validateBehavior(first?.behavior);
+  return first;
+}
+
+function scrollTo(owner: Owner, args: ScrollArguments): void {
+  const target = position("scrollTo", args);
+  if (target != null) write(owner, { left: target.left, top: target.top });
+}
+
+function scrollBy(owner: Owner, args: ScrollArguments): void {
+  const by = position("scrollBy", args);
+  if (by == null) return;
+  // Through the engine, because a delta needs the clamped offset.
+  const { left, top } = offset(owner);
+  write(owner, { left: left + coordinate(by.left ?? 0), top: top + coordinate(by.top ?? 0) });
 }
 
 function alignment(value: unknown, fallback: Alignment): Alignment {
@@ -217,6 +230,7 @@ export function scrollAccessibility(target: Element | Document, action: string, 
 export function installScroll(global: Record<PropertyKey, unknown>, document: Document) {
   const state: ScrollState = { reveal: scrollIntoView, offsets: new WeakMap(), requested: new WeakMap(), events: new Set() };
   states.set(document, state);
+  const elementScroll = function(this: Element, ...args: ScrollArguments) { scrollTo(scrollOwner(this), args); };
   Object.defineProperties(Element.prototype, {
     scrollLeft: {
       get(this: Element) { return offset(scrollOwner(this)).left; },
@@ -228,10 +242,11 @@ export function installScroll(global: Record<PropertyKey, unknown>, document: Do
       set(this: Element, value: number) { write(scrollOwner(this), { top: value }); },
       configurable: true,
     },
-    scrollTo: {
-      value: function(this: Element, first?: Position | number, y?: number) {
-        scrollTo(scrollOwner(this), first, y, arguments.length);
-      }, configurable: true, writable: true,
+    scrollTo: { value: elementScroll, configurable: true, writable: true },
+    scroll: { value: elementScroll, configurable: true, writable: true },
+    scrollBy: {
+      value: function(this: Element, ...args: ScrollArguments) { scrollBy(scrollOwner(this), args); },
+      configurable: true, writable: true,
     },
     scrollIntoView: {
       value: function(this: Element, options?: boolean | IntoView) {
@@ -239,11 +254,11 @@ export function installScroll(global: Record<PropertyKey, unknown>, document: Do
       }, configurable: true, writable: true,
     },
   });
-  const scrollWindow = function(first?: Position | number, y?: number) {
-    scrollTo(document, first, y, arguments.length);
-  };
+  const scrollWindow = (...args: ScrollArguments) => scrollTo(document, args);
   Object.defineProperties(global, {
     scrollTo: { value: scrollWindow, configurable: true, writable: true },
+    scroll: { value: scrollWindow, configurable: true, writable: true },
+    scrollBy: { value: (...args: ScrollArguments) => scrollBy(document, args), configurable: true, writable: true },
     scrollX: { get: () => offset(document).left, configurable: true },
     scrollY: { get: () => offset(document).top, configurable: true },
     pageXOffset: { get: () => offset(document).left, configurable: true },

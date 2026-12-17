@@ -40,11 +40,12 @@ import {
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
   lookupDefinition, markCustom, markFailed, reportException,
 } from "./custom-elements.js";
+import { serializeXML, serializeXMLChildren } from "./xml-serializer.js";
 import { createRenderProbe, installRenderSignal } from "./render-hook.js";
 import type { CustomElementDefinition } from "./custom-elements.js";
 
 import {
-  createSheet, CSSRule, CSSRuleList, CSSStyleSheet, detachSheet, installConstructedSheets, isConstructed, styleSheetList,
+  createSheet, CSSRule, CSSRuleList, CSSStyleRule, CSSStyleSheet, detachSheet, installConstructedSheets, isConstructed, styleSheetList,
   StyleSheetList,
 } from "./stylesheet.js";
 import type { Constructed } from "./stylesheet.js";
@@ -850,8 +851,7 @@ export class ShadowRoot extends DocumentFragment {
   }
 
   get innerHTML(): string {
-    const html = documents.get(ownerOf(this))!.html;
-    return [...this.childNodes].map(html ? serializeHTML : serializeXML).join("");
+    return documents.get(ownerOf(this))!.html ? [...this.childNodes].map(serializeHTML).join("") : serializeXMLChildren(this);
   }
   set innerHTML(value: string) {
     const html = value == null ? "" : String(value);
@@ -1008,7 +1008,7 @@ export class Element extends ParentNode {
   getElementsByTagNameNS(namespace: string | null, name: string): HTMLCollection<Element> { return byTagNS(this, namespace, String(name)); }
   getElementsByClassName(names: string): HTMLCollection<Element> { return byClass(this, String(names)); }
 
-  get innerHTML(): string { return documents.get(this.ownerDocument)!.html ? htmlChildren(this) : xmlChildren(this); }
+  get innerHTML(): string { return documents.get(this.ownerDocument)!.html ? htmlChildren(this) : serializeXMLChildren(implementsNode(this, TemplateElement) ? this.content ?? this : this); }
   set innerHTML(value: string) {
     const target = implementsNode(this, TemplateElement) ? this.content ?? this : this;
     const html = value == null ? "" : String(value);
@@ -1534,14 +1534,16 @@ function flatParentElement(node: Node): Element | null {
   return null;
 }
 
+/** A host renders its shadow tree, and only its assigned children. */
+function unslotted(element: Element): boolean {
+  return element.parentNode !== null && nodeState(element.parentNode).shadow !== undefined && !nodeState(element).assignedSlot;
+}
+
 function displayed(element: Element, known: Map<Element, boolean>): boolean {
   const cached = known.get(element);
   if (cached !== undefined) return cached;
   const parent = flatParentElement(element);
-  // A host renders its shadow tree, and only its assigned children.
-  const unslotted = element.parentNode !== null && nodeState(element.parentNode).shadow !== undefined &&
-    !nodeState(element).assignedSlot;
-  const visible = !unslotted && !element.hasAttribute("hidden") && !element.hasAttribute("inert") &&
+  const visible = !unslotted(element) && !element.hasAttribute("hidden") && !element.hasAttribute("inert") &&
     renderedStyle(element, "display") !== "none" && (parent === null || displayed(parent, known));
   known.set(element, visible);
   return visible;
@@ -4890,28 +4892,12 @@ function serializeHTML(node: Node): string {
     html : html + htmlChildren(node) + "</" + name + ">";
 }
 
-function xmlEscape(value: string, attribute: boolean): string {
-  value = value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-  return attribute ? value.replaceAll('"', "&quot;") : value;
-}
-
-function xmlChildren(node: Element): string {
-  const parent = implementsNode(node, TemplateElement) ? node.content ?? node : node;
-  return [...parent.childNodes].map(serializeXML).join("");
-}
-
-function serializeXML(node: Node): string {
-  if (implementsNode(node, Text)) return xmlEscape(node.data, false);
-  if (implementsNode(node, Comment)) return "<!--" + node.data + "-->";
-  if (implementsNode(node, DocumentType)) return "<!DOCTYPE " + node.name + ">";
-  if (!implementsNode(node, Element)) return "";
-  const name = node.prefix === null ? node.localName : node.prefix + ":" + node.localName;
-  let xml = "<" + name;
-  for (const attribute of attributeRecords(node)) {
-    xml += " " + attribute.name + '="' + xmlEscape(attribute.value, true) + '"';
+export class XMLSerializer {
+  serializeToString(root: Node): string {
+    if (!(root instanceof Node)) throw new TypeError("XMLSerializer.serializeToString requires a Node");
+    return serializeXML(root);
   }
-  const children = xmlChildren(node);
-  return children === "" ? xml + "/>" : xml + ">" + children + "</" + name + ">";
+  get [Symbol.toStringTag](): string { return "XMLSerializer"; }
 }
 
 for (const name of [...globalEventHandlers, "visibilitychange", "slotchange"]) {
@@ -5732,9 +5718,9 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   installCustomElements(global, document);
   const interfaces = {
     Window: windowType, Node, Element, CharacterData, Text, Comment, DocumentFragment,
-    Document, XMLDocument, DOMParser, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
+    Document, XMLDocument, DOMParser, XMLSerializer, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
     PointerEvent, WheelEvent, InputEvent, SubmitEvent, ToggleEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent,
-    CSSStyleSheet, CSSRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
+    CSSStyleSheet, CSSRule, CSSStyleRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
     SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,
     AbortController, AbortSignal, DOMException, NodeList, HTMLCollection, DOMTokenList, MutationObserver, MutationRecord, CSSStyleDeclaration,
@@ -6168,6 +6154,10 @@ function method(prototype: object, name: string, value: Function): void {
   Object.defineProperty(prototype, name, { value, configurable: true, writable: true });
 }
 
+type VisibilityOptions = {
+  checkOpacity?: boolean; opacityProperty?: boolean; checkVisibilityCSS?: boolean; visibilityProperty?: boolean;
+};
+
 /** Adds APIs that have a synchronous engine backing in the V8 realm. */
 export function installDocumentBindings(global: Record<PropertyKey, unknown>, document: Document, bindings: DocumentBindings): void {
   documents.get(document)!.bindings = bindings;
@@ -6212,6 +6202,16 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
       return lookupElement(this, result as number | null, nodes);
     }
     return lookupElement(this, select(this, selector, "closest") as number | null);
+  });
+  method(Element.prototype, "checkVisibility", function checkVisibility(this: Element, options: VisibilityOptions = {}) {
+    const read = (element: Element, property: string) => nativeRead(element, 4, { property, pseudo: null }) as string;
+    if (!this.isConnected || read(this, "display") === "contents") return false;
+    if ((options.checkVisibilityCSS || options.visibilityProperty) && read(this, "visibility") !== "visible") return false;
+    const opacity = Boolean(options.checkOpacity || options.opacityProperty);
+    for (let element: Element | null = this; element !== null; element = flatParentElement(element)) {
+      if (unslotted(element) || read(element, "display") === "none" || opacity && Number(read(element, "opacity")) === 0) return false;
+    }
+    return true;
   });
   method(Element.prototype, "getBoundingClientRect", function getBoundingClientRect(this: Element) {
     return wrapRect(nativeRead(this, 1) as Rect);
