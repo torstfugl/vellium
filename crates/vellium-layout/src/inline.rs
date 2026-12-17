@@ -900,7 +900,18 @@ impl BoxTree<'_> {
                     parley::IndentOptions { hanging, each_line },
                 );
                 let limit = match available.width {
-                    AvailableSpace::Definite(value) => Some(value.max(0.0)),
+                    AvailableSpace::Definite(value) => {
+                        // A box made to fit this content gets its width back
+                        // through sums that each round. Chromium keeps
+                        // widths in 64ths of a pixel, where they are equal.
+                        let content = layout.calculate_content_widths().max;
+                        let short = content - value;
+                        Some(if short > 0.0 && short < 1.0 / 64.0 {
+                            content
+                        } else {
+                            value.max(0.0)
+                        })
+                    }
                     AvailableSpace::MinContent => Some(layout.calculate_content_widths().min),
                     AvailableSpace::MaxContent => None,
                 };

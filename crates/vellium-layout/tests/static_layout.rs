@@ -584,6 +584,33 @@ fn a_list_marker_gives_the_inline_around_its_list_no_box() {
 }
 
 #[test]
+fn a_box_as_wide_as_its_content_keeps_it_on_one_line() {
+    // The sums of these widths and the padding round to less than the content.
+    for widths in [
+        &[42.583, 20.869][..],
+        &[22.721, 39.882],
+        &[14.588, 31.656, 13.859],
+        &[30.696, 32.133],
+    ] {
+        let mut fixture = Fixture::new(
+            "body { margin: 0 } span { display: inline-block } #outer { padding: 0 2px }
+             #outer span { height: 10px; vertical-align: top }",
+        );
+        let outer = fixture.element(BODY, "span", &[("id", "outer")]);
+        let boxes: Vec<_> = widths
+            .iter()
+            .map(|width| fixture.element(outer, "span", &[("style", &format!("width: {width}px"))]))
+            .collect();
+        let tree = layout(&fixture.pack());
+        let tops: Vec<_> = boxes
+            .iter()
+            .map(|&id| find(&tree, id).border_box.origin.y)
+            .collect();
+        assert!(tops.iter().all(|&y| y == tops[0]), "{widths:?}: {tops:?}");
+    }
+}
+
+#[test]
 fn reserves_an_ellipsis_for_the_clipped_end_of_a_line() {
     let mut fixture = Fixture::new(
         "
