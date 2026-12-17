@@ -20,6 +20,9 @@ wgpu = { version = "=30.0.2", default-features = false, features = ["std", "wgsl
 
 vello = { version = "=0.12.0", default-features = false, features = ["wgpu"] }
 
+# Draws small paths without Vello, whose renderer holds about 165 MiB.
+vello_cpu = { version = "=0.2.0", default-features = false, features = ["std", "u8_pipeline"] }
+
 # Platform graphics backends; fallback order is defined in src/.
 [target.'cfg(target_os = "macos")'.dependencies]
 wgpu = { version = "=30.0.2", default-features = false, features = ["metal"] }

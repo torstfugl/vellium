@@ -10,6 +10,7 @@ mod instances;
 mod overdraw;
 mod paths;
 mod resources;
+mod small_paths;
 mod tiles;
 
 use std::{collections::HashSet, fmt, sync::mpsc, time::Duration};
@@ -48,6 +49,7 @@ pub struct StaticRenderer {
     resources: Resources,
     placeholder: wgpu::TextureView,
     canvas: vellium_canvas::Renderer,
+    small_paths: small_paths::SmallPaths,
     warned_3d: HashSet<FragmentId>,
     tiles: Option<TileCache>,
     tile_stats: TileStats,
@@ -181,6 +183,7 @@ impl StaticRenderer {
             supports_view_formats,
             placeholder,
             canvas,
+            small_paths: Default::default(),
             warned_3d: HashSet::new(),
             tiles: None,
             tile_stats: TileStats::default(),
@@ -201,6 +204,7 @@ impl StaticRenderer {
         self.tile_stats = TileStats::default();
         self.drag_cache = None;
         if level == Trim::All {
+            self.small_paths = Default::default();
             self.release_vello();
         }
         // wgpu keeps a dropped resource until it sees the submissions that
@@ -832,6 +836,7 @@ impl StaticRenderer {
             &self.device,
             &self.queue,
             &mut self.canvas,
+            &mut self.small_paths,
             &self.placeholder,
             &frame.frame,
             scale,

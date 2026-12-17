@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use std::sync::Arc;
+
 use guillotiere::{SimpleAtlasAllocator, size2};
 use vellium_paint::{ClipShape, FillRule, Frame, GradientGeometry, Matrix, PathBrush, Primitive};
 use vellium_types::Rect;
@@ -8,7 +10,10 @@ use vello::{
     peniko::{Brush, Color, ColorStop, Extend, Fill, Gradient},
 };
 
-use super::color::{dynamic, hue, srgb, tag};
+use super::{
+    color::{dynamic, hue, srgb, tag},
+    small_paths::SmallPaths,
+};
 use crate::{Error, SCENE_FORMAT, extent};
 
 #[derive(Clone, Copy, Debug)]
@@ -26,8 +31,8 @@ pub(super) struct Paths {
 }
 
 #[derive(Clone, Copy)]
-enum Source<'a> {
-    Clip(&'a BezPath, FillRule),
+pub(super) enum Source<'a> {
+    Clip(&'a Arc<BezPath>, FillRule),
     Item(&'a vellium_paint::PathPaint),
 }
 
@@ -47,7 +52,9 @@ impl Source<'_> {
 
     fn draw(self, scene: &mut vello::Scene, matrix: Affine) {
         match self {
-            Self::Clip(path, rule) => scene.fill(fill(rule), matrix, Color::WHITE, None, path),
+            Self::Clip(path, rule) => {
+                scene.fill(fill(rule), matrix, Color::WHITE, None, path.as_ref())
+            }
             Self::Item(item) => {
                 if let Some((value, rule)) = &item.fill {
                     let (brush, transform) = brush(value);
@@ -62,7 +69,7 @@ impl Source<'_> {
     }
 }
 
-fn brush(value: &PathBrush) -> (Brush, Option<Affine>) {
+pub(super) fn brush(value: &PathBrush) -> (Brush, Option<Affine>) {
     let PathBrush::Gradient(value) = value else {
         let PathBrush::Color(color) = value else {
             unreachable!()
@@ -135,7 +142,7 @@ fn brush(value: &PathBrush) -> (Brush, Option<Affine>) {
     (gradient.into(), transform)
 }
 
-fn fill(rule: FillRule) -> Fill {
+pub(super) fn fill(rule: FillRule) -> Fill {
     match rule {
         FillRule::NonZero => Fill::NonZero,
         FillRule::EvenOdd => Fill::EvenOdd,
@@ -157,6 +164,7 @@ impl Paths {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         renderer: &mut vellium_canvas::Renderer,
+        small: &mut SmallPaths,
         placeholder: &wgpu::TextureView,
         frame: &Frame,
         scale: f64,
@@ -234,6 +242,7 @@ impl Paths {
             })
             .collect();
         if jobs.is_empty() {
+            *small = SmallPaths::default();
             return Ok(paths);
         }
         jobs.sort_by_key(|job| std::cmp::Reverse(job.size[0].max(job.size[1])));
@@ -274,19 +283,25 @@ impl Paths {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SCENE_FORMAT,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
         paths.view = atlas.create_view(&Default::default());
         let mut scene = vello::Scene::new();
+        let mut vello_draws = false;
+        small.begin(jobs.iter().map(|job| job.size));
         for (job, placement) in jobs.into_iter().zip(placements) {
             let origin = placement.min;
             let bounds = job.bounds;
-            let matrix = Affine::translate((
-                f64::from(origin.x) - job.origin.x,
-                f64::from(origin.y) - job.origin.y,
-            )) * job.pixel_grid;
-            job.source.draw(&mut scene, matrix);
+            let at = [origin.x as u32, origin.y as u32];
+            let local = Affine::translate(-job.origin) * job.pixel_grid;
+            if !small.draw(job.source, local, job.size, at) {
+                let atlas = Affine::translate((f64::from(at[0]), f64::from(at[1])));
+                job.source.draw(&mut scene, atlas * local);
+                vello_draws = true;
+            }
             let sprite = Some(Sprite {
                 bounds: Rect::new(
                     bounds.x0 as f32,
@@ -294,7 +309,7 @@ impl Paths {
                     bounds.width() as f32,
                     bounds.height() as f32,
                 ),
-                texels: [origin.x as u32, origin.y as u32, job.size[0], job.size[1]],
+                texels: [at[0], at[1], job.size[0], job.size[1]],
                 aligned: job.aligned,
             });
             match job.source {
@@ -302,22 +317,26 @@ impl Paths {
                 Source::Item(..) => paths.items[job.index] = sprite,
             }
         }
-        if !renderer.has_vello() {
-            let _pipelines = crate::StartupSpan::new("vello-paths-pipelines");
-            renderer.vello_mut()?;
+        if vello_draws {
+            if !renderer.has_vello() {
+                let _pipelines = crate::StartupSpan::new("vello-paths-pipelines");
+                renderer.vello_mut()?;
+            }
+            renderer.vello_mut()?.render_to_texture(
+                device,
+                queue,
+                &scene,
+                &paths.view,
+                &vello::RenderParams {
+                    base_color: Color::TRANSPARENT,
+                    width,
+                    height,
+                    antialiasing_method: vello::AaConfig::Area,
+                },
+            )?;
         }
-        renderer.vello_mut()?.render_to_texture(
-            device,
-            queue,
-            &scene,
-            &paths.view,
-            &vello::RenderParams {
-                base_color: Color::TRANSPARENT,
-                width,
-                height,
-                antialiasing_method: vello::AaConfig::Area,
-            },
-        )?;
+        // Vello clears the whole atlas, so these come after it.
+        small.upload(queue, &atlas);
         Ok(paths)
     }
 }
