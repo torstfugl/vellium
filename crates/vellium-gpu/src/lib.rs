@@ -266,14 +266,25 @@ impl Renderer {
     }
 }
 
-/// The device every renderer asks for. The memory hint makes wgpu reserve
-/// device memory in blocks of 8 to 64 MiB and host memory in blocks of 4 to
-/// 32 MiB instead of 128 to 256 MiB and 64 to 128 MiB, so a renderer that
-/// holds a few tens of MiB does not pin several hundred. Metal and OpenGL ES
-/// ignore the hint.
+const MIB: u64 = 1024 * 1024;
+
+/// Views that live bind groups may hold at once. wgpu's Direct3D 12 heap for
+/// them takes 32 bytes of committed memory each, and its default is a million.
+const MAX_BOUND_VIEWS: u32 = 1 << 17;
+
+/// The device every renderer asks for. wgpu reserves device memory in blocks
+/// that start at 4 MiB and double to 16 MiB, so a renderer that holds a few
+/// tens of MiB does not pin several hundred. Larger resources get a block of
+/// their own. Metal and OpenGL ES ignore the hint.
 fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
     wgpu::DeviceDescriptor {
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        required_limits: wgpu::Limits {
+            max_non_sampler_bindings: MAX_BOUND_VIEWS,
+            ..Default::default()
+        },
+        memory_hints: wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: 4 * MIB..16 * MIB,
+        },
         ..Default::default()
     }
 }
@@ -390,10 +401,15 @@ fn extent(width: u32, height: u32) -> wgpu::Extent3d {
 mod tests {
     #[test]
     fn devices_ask_for_small_memory_blocks() {
-        assert!(matches!(
-            super::device_descriptor().memory_hints,
-            wgpu::MemoryHints::MemoryUsage
-        ));
+        let descriptor = super::device_descriptor();
+        let wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: blocks,
+        } = descriptor.memory_hints
+        else {
+            panic!("{:?}", descriptor.memory_hints);
+        };
+        assert!(blocks.end <= 16 << 20, "{blocks:?}");
+        assert!(descriptor.required_limits.max_non_sampler_bindings <= 1 << 17);
     }
 
     #[test]
