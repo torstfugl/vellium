@@ -143,3 +143,13 @@ test("caretPositionFromPoint and caretRangeFromPoint resolve the engine's hit", 
   assert.equal(document.caretRangeFromPoint().startOffset, 0);
   assert.deepEqual(queries.filter(([kind]) => kind === 15).at(-1)[2], [0, 0]);
 });
+
+test("DOMRect.fromRect fills the members an init leaves out", () => {
+  const { global } = setup();
+  const rect = global.DOMRect.fromRect({ x: 4, width: -3 });
+  assert.ok(rect instanceof global.DOMRect);
+  assert.deepEqual([...plain(rect), rect.left, rect.right], [4, 0, -3, 0, 1, 4]);
+  rect.y = 7;
+  assert.equal(rect.top, 7);
+  assert.deepEqual(plain(global.DOMRect.fromRect()), [0, 0, 0, 0]);
+});

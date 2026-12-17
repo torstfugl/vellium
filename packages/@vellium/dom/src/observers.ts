@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { Document, Element, ancestorsOfDocument, implementsNode, nodeId } from "./document.js";
+import { Document, Element, ancestorsOfDocument, implementsNode, nodeId, rectValues } from "./document.js";
 import { shared } from "./related-realms.js";
 import { DOMException } from "./events.js";
 
@@ -37,6 +37,7 @@ const intersectionDocuments = shared("observers.intersectionDocuments", () => ne
 
 export class DOMRectReadOnly {
   constructor(readonly x = 0, readonly y = 0, readonly width = 0, readonly height = 0) { Object.freeze(this); }
+  static fromRect(other?: Partial<Rect> | null): DOMRectReadOnly { return new DOMRectReadOnly(...rectValues(other)); }
   get top(): number { return Math.min(this.y, this.y + this.height); }
   get right(): number { return Math.max(this.x, this.x + this.width); }
   get bottom(): number { return Math.max(this.y, this.y + this.height); }

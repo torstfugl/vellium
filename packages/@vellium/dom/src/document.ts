@@ -6150,8 +6150,15 @@ function lookupElement(scope: Node, id: number | null, detachedNodes?: Map<numbe
   return implementsNode(node, Element) ? node : null;
 }
 
+/** The constructor arguments of a DOMRectInit. */
+export function rectValues(init: Partial<Rect> | null = {}): [number, number, number, number] {
+  const { x = 0, y = 0, width = 0, height = 0 } = init ?? {};
+  return [Number(x), Number(y), Number(width), Number(height)];
+}
+
 export class DOMRect {
   constructor(public x = 0, public y = 0, public width = 0, public height = 0) {}
+  static fromRect(other?: Partial<Rect> | null): DOMRect { return new DOMRect(...rectValues(other)); }
   get top(): number { return Math.min(this.y, this.y + this.height); }
   get left(): number { return Math.min(this.x, this.x + this.width); }
   get bottom(): number { return Math.max(this.y, this.y + this.height); }
