@@ -34,7 +34,7 @@ export function acceptsDrop(target: Element, types: readonly string[]): boolean 
   return editingHostFor(target) !== null && (types.includes("text/plain") || types.includes("text/html"));
 }
 
-function caretAt(document: Document, x: number, y: number): Range | null {
+export function caretAt(document: Document, x: number, y: number): Range | null {
   const at = (document as Document & {
     caretPositionFromPoint?(x: number, y: number): { offsetNode: Parameters<typeof newRange>[1]; offset: number } | null;
   }).caretPositionFromPoint?.(x, y) ?? null;

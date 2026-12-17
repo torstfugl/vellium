@@ -8,6 +8,7 @@ import { editingHostFor } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
 import { editingKey } from "./editing/typing.js";
+import { scrollByKey } from "./keyboard-scroll.js";
 import { moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
@@ -85,6 +86,7 @@ class InputController {
   readonly pointers = new Map<number, Pointer>();
   #spaceChain: Element[] = [];
   #lastClick: ClickPress | null = null;
+  #pressed: Element | null = null;
   #altGraph = false;
 
   readonly drag: DragController;
@@ -101,6 +103,7 @@ class InputController {
       const contains = (node: Element) => shadowIncludingContains(child, node);
       if (this.#spaceChain[0] !== undefined && contains(this.#spaceChain[0])) this.#spaceChain = [];
       if (this.#lastClick !== null && contains(this.#lastClick.target)) this.#lastClick = null;
+      if (this.#pressed !== null && contains(this.#pressed)) this.#pressed = null;
       for (const pointer of this.pointers.values()) {
         if (pointer.hover[0] !== undefined && contains(pointer.hover[0])) pointer.hover = [];
         if (pointer.down !== null && contains(pointer.down)) {
@@ -268,6 +271,7 @@ class InputController {
     const controlClick = this.os === "macos" && fields.pointerType === "mouse" &&
       fields.button === 0 && fields.ctrlKey && !fields.altKey && !fields.metaKey;
     if (pressed) pointer.scrollbar = fields.scrollbar === true;
+    if (pressed) this.#pressed = hit;
     pointer.buttons = fields.buttons;
     this.capture(pointer, fields, time);
     const captured = pointer.capture;
@@ -511,7 +515,9 @@ class InputController {
       const edited = editingKey(target, os, event, text, time);
       if (edited !== null) return edited;
     }
-    return target !== null && keyboardDefault(this.document, target, event, time, text);
+    if (target === null) return false;
+    const changed = keyboardDefault(this.document, target, event, time, text);
+    return changed || target.isConnected && scrollByKey(target, this.#pressed, event);
   }
 
   setSpaceTarget(target: Element | null): void {
