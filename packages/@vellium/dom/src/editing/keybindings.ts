@@ -51,3 +51,22 @@ export function movementKeybinding(os: HostOS, target: "host" | "control" | "non
   const [direction, granularity] = binding;
   return { alter: shiftKey ? "extend" : "move", direction, granularity };
 }
+
+export type EditingCommand = "deleteContentBackward" | "deleteContentForward" | "deleteWordBackward" | "deleteWordForward" |
+  "deleteSoftLineBackward" | "deleteSoftLineForward" | "insertParagraph" | "insertLineBreak";
+
+/** Resolve a key that edits the host without typing a character. */
+export function editingKeybinding(os: HostOS, event: Key): EditingCommand | null {
+  if (event.type !== "keydown" || event.defaultPrevented || event.isComposing) return null;
+  const { key, ctrlKey, altKey, metaKey, shiftKey } = event;
+  const mac = os === "macos";
+  const modifiers = Number(ctrlKey) + Number(altKey) + Number(metaKey);
+  if (key === "Enter") return modifiers !== 0 ? null : shiftKey ? "insertLineBreak" : "insertParagraph";
+  if (key !== "Backspace" && key !== "Delete") return null;
+  const direction = key === "Backspace" ? "Backward" : "Forward";
+  // Shift+Delete cuts outside macOS.
+  if (modifiers === 0) return shiftKey && key === "Delete" && !mac ? null : `deleteContent${direction}`;
+  if (modifiers > 1) return null;
+  if (mac ? altKey : ctrlKey) return shiftKey && !mac ? null : `deleteWord${direction}`;
+  return mac && metaKey ? `deleteSoftLine${direction}` : null;
+}

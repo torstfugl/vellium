@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT
+// Keys that edit an editing host, with the events Chromium sends around each edit.
+
+import { focusedElement } from "../document.js";
+import type { Element } from "../document.js";
+import { dispatchTrustedEvent, InputEvent } from "../events.js";
+import type { KeyboardEvent } from "../events.js";
+import type { HostOS } from "../navigator-identity.js";
+import { StaticRange } from "../range.js";
+import type { Range } from "../range.js";
+import { documentSelection } from "../selection.js";
+import { blockOf, documentClip } from "./copy.js";
+import { deleteSelection, deletionRange } from "./delete.js";
+import type { DeletionUnit } from "./delete.js";
+import { editingState } from "./host.js";
+import { insertLineBreak, insertText, typingRange } from "./insert.js";
+import { editingKeybinding } from "./keybindings.js";
+import type { EditingCommand } from "./keybindings.js";
+import { revealMove } from "./movement.js";
+import { insertParagraph } from "./paragraph.js";
+import { insertAtSelection } from "./paste.js";
+import { hasContent, isLineBreak, preservesSpaces } from "./text.js";
+
+type Edit = {
+  inputType: string;
+  data: string | null;
+  /** What the edit replaces, given the selection. */
+  range(selection: Range): Range;
+  /** Change the document. False when there was nothing to change. */
+  apply(range: Range): boolean;
+};
+
+/** The selection's range while the host still has the focus and holds all of it. */
+export function selectedRange(host: Element): Range | null {
+  const clip = documentClip(host.ownerDocument);
+  return host.isConnected && clip?.host === host && focusedElement(host.ownerDocument, false) === host ? clip.range : null;
+}
+
+export const isPlaintext = (host: Element): boolean => editingState(host) === "plaintext-only";
+
+/** Scroll the host and the page so that the caret shows. */
+export function revealCaret(host: Element): void {
+  const { focusNode: node, focusOffset: offset } = documentSelection(host.ownerDocument);
+  if (node === null || !host.contains(node)) return;
+  try {
+    revealMove(host, { node, offset, upstream: false });
+  } catch {
+    // A document without layout has nothing to scroll.
+  }
+}
+
+/** Run one edit between its events. Returns whether a listener canceled it. */
+function run(host: Element, { inputType, data, range, apply }: Edit, time: number, scripted = false): boolean {
+  const selected = selectedRange(host);
+  if (selected === null) return false;
+  const init = { inputType, data, bubbles: true, composed: true };
+  // Chromium sends no beforeinput for an edit that the page itself commands.
+  if (!scripted && !dispatchTrustedEvent(host, new InputEvent("beforeinput", {
+    ...init, cancelable: true, targetRanges: isPlaintext(host) ? [] : [new StaticRange(range(selected))],
+  }), time)) return true;
+  // A listener may have moved the selection or ended editing.
+  const live = selectedRange(host);
+  if (live === null || !apply(range(live))) return false;
+  dispatchTrustedEvent(host, new InputEvent("input", init), time);
+  revealCaret(host);
+  return false;
+}
+
+/** Type text over the selection. */
+export function typeText(host: Element, text: string, time: number, scripted = false, allowed = () => true): boolean {
+  const normalized = text.replace(/\r\n?/g, "\n");
+  return run(host, {
+    inputType: "insertText", data: text, range: selection => typingRange(selection, host),
+    apply(range) {
+      if (!allowed() || normalized === "" && range.collapsed) return false;
+      if (normalized === "") deleteSelection(range, host);
+      else if (normalized.includes("\n")) return insertAtSelection(host, range, normalized, null, isPlaintext(host));
+      else insertText(range, host, normalized);
+      return true;
+    },
+  }, time, scripted);
+}
+
+/** An empty block that has nowhere to join goes. */
+function removeEmptyBlock(host: Element, range: Range): boolean {
+  const block = blockOf(range.startContainer, host);
+  if (block === host || hasContent(block) && !(block.childNodes.length === 1 && isLineBreak(block.firstChild)) ||
+      /^(li|t[dh])$/.test(block.localName)) return false;
+  block.remove();
+  return true;
+}
+
+const units: Record<string, DeletionUnit> = { Content: "character", Word: "word", SoftLine: "lineboundary" };
+
+/** Run the edit a key or a command names. */
+export function runCommand(host: Element, command: EditingCommand, time: number, scripted = false): boolean {
+  const deletion = /^delete(Content|Word|SoftLine)(Backward|Forward)$/.exec(command);
+  if (deletion !== null) {
+    const forward = deletion[2] === "Forward";
+    return run(host, {
+      inputType: command, data: null,
+      range: selection => selection.collapsed ?
+        deletionRange(host, [selection.startContainer, selection.startOffset], units[deletion[1]], forward) : selection,
+      apply(range) {
+        if (range.collapsed) return !forward && removeEmptyBlock(host, range);
+        deleteSelection(range, host);
+        return true;
+      },
+    }, time, scripted);
+  }
+  const plaintext = isPlaintext(host);
+  const lineBreak = plaintext || command === "insertLineBreak";
+  return run(host, {
+    inputType: lineBreak ? "insertLineBreak" : command, data: null, range: selection => typingRange(selection, host),
+    apply(range) {
+      if (!range.collapsed) deleteSelection(range, host);
+      if (lineBreak) insertLineBreak(host, plaintext || preservesSpaces(documentSelection(host.ownerDocument).anchorNode!));
+      else insertParagraph(host);
+      return true;
+    },
+  }, time, scripted);
+}
+
+/**
+ * The editing default of a keydown in a focused host, whose printable text is
+ * `text`: whether it was canceled, or null when the key does not edit.
+ */
+export function editingKey(host: Element, os: HostOS, event: KeyboardEvent, text: string | null, time: number): boolean | null {
+  if (event.type !== "keydown" || event.isComposing) return null;
+  const command = editingKeybinding(os, event);
+  if (command !== null) return runCommand(host, command, time);
+  return text === null ? null : typeText(host, text, time);
+}

@@ -6,6 +6,7 @@ import type { DocumentPress } from "./editing/pointer.js";
 import { editingHostFor } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
+import { editingKey } from "./editing/typing.js";
 import { moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
@@ -495,6 +496,8 @@ class InputController {
       const os = this.os === "macos" || this.os === "windows" ? this.os : "linux";
       const move = movementKeybinding(os, "host", event);
       if (move && moveDocumentSelection(this.document, move.alter, move.direction, move.granularity, true)) return true;
+      const edited = editingKey(target, os, event, text, time);
+      if (edited !== null) return edited;
     }
     return target !== null && keyboardDefault(this.document, target, event, time, text);
   }

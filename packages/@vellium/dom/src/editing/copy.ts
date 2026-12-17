@@ -4,9 +4,10 @@
 import { childrenOf, Element, nativeRead, Text } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, InputEvent } from "../events.js";
-import { nodeIndex, StaticRange } from "../range.js";
+import { StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
+import { deleteSelection } from "./delete.js";
 import { editingHostFor } from "./host.js";
 
 export type DocumentClip = {
@@ -132,101 +133,6 @@ export function blockOf(node: Node, host: Element): Element {
   let element = node instanceof Element ? node : node.parentElement!;
   while (element !== host && !isBlock(element)) element = element.parentElement!;
   return element;
-}
-
-function hasContent(node: Node): boolean {
-  if (node instanceof Text) return node.length !== 0;
-  if (!(node instanceof Element)) return false;
-  return atoms.has(node.localName) || childrenOf(node).some(hasContent);
-}
-
-/** The character beside a caret within its block, skipping empty nodes. */
-function neighbour(node: Node, offset: number, block: Element, forward: boolean): { node: Text; offset: number } | null {
-  if (node instanceof Text && (forward ? offset < node.length : offset > 0)) return { node, offset: forward ? offset : offset - 1 };
-  let current: Node = node;
-  let next: Node | null = node instanceof Text ? null : childrenOf(node)[forward ? offset : offset - 1] ?? null;
-  for (;;) {
-    while (next === null) {
-      if (current === block) return null;
-      next = forward ? current.nextSibling : current.previousSibling;
-      if (next === null) current = current.parentNode!;
-    }
-    if (next instanceof Text) {
-      if (next.length !== 0) return { node: next, offset: forward ? 0 : next.length - 1 };
-    } else if (next instanceof Element && (atoms.has(next.localName) || isBlock(next))) return null;
-    current = next;
-    next = childrenOf(current)[forward ? 0 : childrenOf(current).length - 1] ?? null;
-  }
-}
-
-/** Spaces that the deletion brought together or to a line's edge stay visible. */
-function keepSpaces(node: Node, offset: number, block: Element): void {
-  const element = node instanceof Element ? node : node.parentElement!;
-  if (/^(pre|break-spaces|preserve)/.test(computed(element, "white-space"))) return;
-  const before = neighbour(node, offset, block, false);
-  const after = neighbour(node, offset, block, true);
-  const space = (at: typeof before) => at !== null && at.node.data[at.offset] === " ";
-  const keep = (at: NonNullable<typeof before>) => at.node.replaceData(at.offset, 1, " ");
-  if (space(before) && space(after)) keep(before!.node === after!.node ? before! : after!);
-  else if (space(before) && after === null) keep(before!);
-  else if (space(after) && before === null) keep(after!);
-}
-
-/**
- * Remove the selected content as a cut does in an editing host. An insertion
- * to follow settles the spaces at the gap itself.
- */
-export function deleteSelection(range: Range, host: Element, settleSpaces = true): void {
-  const { startContainer, startOffset } = range;
-  const startBlock = blockOf(startContainer, host);
-  const endBlock = blockOf(range.endContainer, host);
-  const deletion = range.cloneRange();
-  deletion.deleteContents();
-  let node: Node = deletion.startContainer;
-  let offset = deletion.startOffset;
-  if (startContainer instanceof Text && host.contains(startContainer)) [node, offset] = [startContainer, startOffset];
-
-  // The rest of the last block joins the first one.
-  const joins = startBlock !== endBlock && host.contains(endBlock) && host.contains(startBlock) && !endBlock.contains(startBlock);
-  if (joins) {
-    let parent = endBlock.parentElement!;
-    if (startBlock.contains(endBlock)) {
-      while (endBlock.firstChild) parent.insertBefore(endBlock.firstChild, endBlock);
-    } else {
-      while (endBlock.firstChild) startBlock.append(endBlock.firstChild);
-    }
-    endBlock.remove();
-    while (parent !== host && !parent.contains(startBlock) && !hasContent(parent)) {
-      const above: Element = parent.parentElement!;
-      parent.remove();
-      parent = above;
-    }
-  }
-
-  // Drop the text and inline formatting the deletion emptied.
-  while (node !== host && !hasContent(node) && !(node instanceof Element && isBlock(node))) {
-    const parent: Node = node.parentNode!;
-    const index = nodeIndex(node);
-    parent.removeChild(node);
-    [node, offset] = [parent, index];
-  }
-  if (!(node instanceof Text)) {
-    const previous = childrenOf(node)[offset - 1];
-    if (previous instanceof Text) [node, offset] = [previous, previous.length];
-  }
-
-  // Text that a join brought together becomes one node.
-  if (joins && node instanceof Text && node.nextSibling instanceof Text) {
-    node.appendData(node.nextSibling.data);
-    node.nextSibling.remove();
-  }
-
-  const block = blockOf(node, host);
-  if (!hasContent(block)) {
-    block.append(block.ownerDocument.createElement("br"));
-    [node, offset] = [block, 0];
-  } else if (settleSpaces) keepSpaces(node, offset, block);
-  documentSelection(host.ownerDocument).collapse(node, offset);
 }
 
 /** The editing part of a cut, once the clipboard holds the selection. */

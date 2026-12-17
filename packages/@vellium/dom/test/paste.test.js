@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { replaceHostText } from "../dist/editing/paste.js";
+import { typeText } from "../dist/editing/typing.js";
 import { parse } from "parse5";
 import { installDocumentBindings, installDOM, installPlatform } from "@vellium/dom";
 import { keyboardDefault, menuEdit } from "../dist/document.js";
@@ -309,9 +309,9 @@ test("on macOS Control+A and Control+E go to the ends of a field's line", () => 
 test("native selection replacement edits the focused host once and honors beforeinput cancellation", () => {
   const { root, selection, events } = marked(host("one [two]"));
   root.addEventListener("beforeinput", e => e.preventDefault(), { once: true });
-  replaceHostText(root, "three", 1);
+  typeText(root, "three", 1);
   assert.equal(root.textContent, "one two");
-  replaceHostText(root, "three", 2);
+  typeText(root, "three", 2);
   assert.equal(root.textContent, "one three");
   assert.equal(selection.isCollapsed, true);
   assert.deepEqual(events.map(e => [e.type, e.inputType, e.isTrusted]),

@@ -7,42 +7,18 @@ import { dispatchTrustedEvent, InputEvent } from "../events.js";
 import type { DataTransfer } from "../clipboard.js";
 import { nodeIndex, StaticRange, type Range } from "../range.js";
 import { documentSelection } from "../selection.js";
-import { atoms, blockOf, blockTags, computed, deleteSelection, documentClip, isBlock } from "./copy.js";
+import { atoms, blockOf, blockTags, computed, documentClip, isBlock } from "./copy.js";
+import { deleteSelection } from "./delete.js";
 import { editingState } from "./host.js";
+import { splitText } from "./insert.js";
+import { adjacent, isElement, isLineBreak, isText, preservesSpaces, visibleSpaces } from "./text.js";
+import type { CaretPoint as Point } from "./text.js";
 
-type Point = [Node, number];
 /** The pasted content: what joins the caret's line, and what stands between. */
 type Pasted = { nodes: Node[]; html: boolean };
 
-const NBSP = " ";
 const urlAttributes = new Set(["action", "formaction", "href", "src", "xlink:href"]);
 const dropped = new Set(["applet", "base", "embed", "link", "meta", "object", "script", "style", "template", "title"]);
-
-const isText = (node: Node | null | undefined): node is Text => node instanceof Text;
-const isElement = (node: Node | null | undefined): node is Element => node instanceof Element;
-const isLineBreak = (node: Node): boolean => isElement(node) && node.localName === "br";
-
-/** The character beside a caret on its line, or null at the line's edge. */
-function adjacent([node, offset]: Point, container: Node, forward: boolean): string | null {
-  if (isText(node) && (forward ? offset < node.length : offset > 0)) return node.data[forward ? offset : offset - 1];
-  let current: Node = node;
-  let next: Node | null = isText(node) ? null : childrenOf(node)[forward ? offset : offset - 1] ?? null;
-  for (;;) {
-    while (next === null) {
-      if (current === container) return null;
-      next = forward ? current.nextSibling : current.previousSibling;
-      if (next === null) current = current.parentNode!;
-    }
-    if (isText(next)) {
-      if (next.length !== 0) return next.data[forward ? 0 : next.length - 1];
-    } else if (isElement(next)) {
-      if (isLineBreak(next) || isBlock(next)) return null;
-      if (atoms.has(next.localName)) return "x";
-    }
-    current = next;
-    next = childrenOf(current)[forward ? 0 : childrenOf(current).length - 1] ?? null;
-  }
-}
 
 /** Nothing but the placeholder that keeps an empty block open. */
 function isEmpty(element: Element): boolean {
@@ -55,15 +31,8 @@ function isEmpty(element: Element): boolean {
  * would lose become non-breaking and tabs go in a span that keeps them.
  */
 function lineNodes(host: Element, line: string, before: string | null, after: string | null): Node[] {
-  const spaced = line.replace(/ +/g, (run: string, start: number) => {
-    const chars = Array.from(run, (_, index) => run.length > 1 && index % 2 === 0 ? NBSP : " ");
-    const end = start + run.length === line.length;
-    if (start === 0 && (before === null || before === " ")) chars[0] = NBSP;
-    if (end && (after === null || after === " ")) chars[chars.length - 1] = NBSP;
-    return chars.join("");
-  });
   const document = host.ownerDocument;
-  return spaced.split(/(\t+)/).filter(part => part !== "").map(part => {
+  return visibleSpaces(line, before, after).split(/(\t+)/).filter(part => part !== "").map(part => {
     if (part[0] !== "\t") return document.createTextNode(part);
     const span = document.createElement("span");
     span.setAttribute("style", "white-space:pre");
@@ -192,20 +161,19 @@ function endOf(node: Node): Point {
   return node.lastChild === null ? [node, 0] : endOf(node.lastChild);
 }
 
-/** The insertion point as a parent and the child that follows, splitting text. */
-function splitText([node, offset]: Point, texts: Set<Text>): [Node, Node | null] {
-  if (!isText(node)) return [node, childrenOf(node)[offset] ?? null];
-  texts.add(node);
-  if (offset === 0) return [node.parentNode!, node];
-  if (offset === node.length) return [node.parentNode!, node.nextSibling];
-  const rest = node.splitText(offset);
-  texts.add(rest);
-  return [node.parentNode!, rest];
+/** Split as splitText does, noting the parts to join again. */
+function splitNoting(point: Point, texts: Set<Text>): [Node, Node | null] {
+  const [parent, next] = splitText(point);
+  if (isText(point[0])) {
+    texts.add(point[0]);
+    if (isText(next)) texts.add(next);
+  }
+  return [parent, next];
 }
 
 /** Split the inline elements around a point, up to `container`. */
 function splitUpTo(point: Point, container: Node, texts: Set<Text>): Node | null {
-  let [parent, next] = splitText(point, texts);
+  let [parent, next] = splitNoting(point, texts);
   while (parent !== container) {
     const above: Node = parent.parentNode!;
     if (next === null) next = parent.nextSibling;
@@ -228,7 +196,7 @@ function splitUpTo(point: Point, container: Node, texts: Set<Text>): Node | null
 
 function insertInline(point: Point, nodes: readonly Node[], texts: Set<Text>): Point {
   if (nodes.length === 0) return point;
-  const [parent, next] = splitText(point, texts);
+  const [parent, next] = splitNoting(point, texts);
   for (const node of nodes) {
     parent.insertBefore(node, next);
     if (isText(node)) texts.add(node);
@@ -387,11 +355,6 @@ function insertRaw(host: Element, caret: Point, text: string): Point {
   return [inserted, text.length];
 }
 
-const preservesLines = (node: Node): boolean => {
-  const element = isElement(node) ? node : node.parentElement!;
-  return /^(pre|break-spaces|preserve)/.test(computed(element, "white-space"));
-};
-
 /**
  * The default action of a paste whose selection is in an editing host:
  * beforeinput, the insertion in place of the selection, then input.
@@ -418,29 +381,14 @@ export function pasteIntoHost(target: Element, text: string | null, html: string
   }
 }
 
-/** A native replacement uses the current selection and the normal typing events. */
-export function replaceHostText(host: Element, text: string, time: number): void {
-  const document = host.ownerDocument;
-  const clip = documentClip(document);
-  if (clip?.host !== host || (clip.range.collapsed && text === "")) return;
-  const init = { inputType: "insertText", data: text, bubbles: true, composed: true };
-  if (!dispatchTrustedEvent(host, new InputEvent("beforeinput", {
-    ...init, cancelable: true, targetRanges: [new StaticRange(clip.range)],
-  }), time)) return;
-  const live = documentClip(document);
-  if (!host.isConnected || live?.host !== host || document.activeElement !== host || host.getAttribute("aria-readonly") === "true") return;
-  if (insertAtSelection(host, live.range, text.replace(/\r\n?/g, "\n"), null, editingState(host) === "plaintext-only")) {
-    dispatchTrustedEvent(host, new InputEvent("input", init), time);
-  }
-}
-
-function insertAtSelection(host: Element, range: Range,
+/** Put pasted or dropped content in place of a range. */
+export function insertAtSelection(host: Element, range: Range,
                            normalized: string, html: string | null, plaintext: boolean): boolean {
   const selection = documentSelection(host.ownerDocument);
   if (!range.collapsed) deleteSelection(range, host, false);
   if (selection.anchorNode === null || !host.contains(selection.anchorNode)) return false;
   const at: Point = [selection.anchorNode, selection.anchorOffset];
-  if (plaintext || html === null && preservesLines(at[0])) {
+  if (plaintext || html === null && preservesSpaces(at[0])) {
     selection.collapse(...insertRaw(host, at, normalized));
   } else {
     const container = blockOf(at[0], host);

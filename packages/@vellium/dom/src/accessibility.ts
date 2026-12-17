@@ -8,7 +8,7 @@ import { dispatchTrustedEvent, runNativeTask, KeyboardEvent, MouseEvent, Pointer
 import { canSetPopoverExpanded } from "./popover.js";
 import { scrollAccessibility } from "./scroll.js";
 import { isEditingHost } from "./editing/host.js";
-import { replaceHostText } from "./editing/paste.js";
+import { typeText } from "./editing/typing.js";
 
 const pointerEvents = { bubbles: true, cancelable: true, composed: true };
 const arrowCodes = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 };
@@ -98,7 +98,9 @@ function applyAction(document: Document, id: number, action: string, time: numbe
   if (action === "replaceSelectedText" && typeof data === "string") {
     if (target instanceof HTMLElement && isEditingHost(target) && target.getAttribute("aria-readonly") !== "true") {
       HTMLElement.prototype.focus.call(target);
-      if (target.isConnected && target.ownerDocument === document && !accessibilityDisabled(target)) replaceHostText(target, data, time);
+      if (target.isConnected && target.ownerDocument === document && !accessibilityDisabled(target)) {
+        typeText(target, data, time, false, () => target.getAttribute("aria-readonly") !== "true");
+      }
     } else replaceAccessibleText(target, data, time);
     return;
   }
