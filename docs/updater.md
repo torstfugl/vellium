@@ -1,6 +1,6 @@
 # Application updates
 
-An Vellium app can update itself. The app's `vellium.config` names a URL
+A Vellium app can update itself. The app's `vellium.config` names a URL
 that serves a small JSON manifest and holds the public half of a signing key.
 The manifest lists, for each platform, where to download the new release and
 a signature. The app downloads a release only to verify it, and replaces
@@ -16,7 +16,7 @@ scheme. Keys and signatures are written `ml-dsa-65:<base64>`, so another
 scheme can be added later without changing the format.
 
 This guide covers [setting it up](#setting-it-up), the
-[JavaScript](#javascript), [Tauri](#tauri-apps) and [Rust](#rust-native-modules)
+[JavaScript](#javascript) and [Rust](#rust-native-modules)
 APIs, [how each platform applies an update](#how-an-update-is-applied), and
 the [security model](#security-model).
 
@@ -77,7 +77,7 @@ list is kept short. Pages cannot change the endpoint or the keys. The private
 keys are never accepted in the config and never enter the pack.
 
 An app without an `updater` section has no updater: `updater` is `undefined`
-in the page, and the Tauri commands reject.
+in the page.
 
 ### 3. Build, sign and publish a release
 
@@ -187,22 +187,6 @@ Failures reject with an error whose `name` says what went wrong:
 `ManifestError`, `SignatureError`, `HashMismatch`, `SizeMismatch`,
 `SizeExceeded`, `DowngradeError`, `UnsupportedTarget`, `NotSupported`,
 `PermissionDenied`, `ArchiveError`, `NetworkError`, `IoError` or `StateError`.
-
-## Tauri apps
-
-An app that uses `@tauri-apps/plugin-updater` works unchanged. The shim maps
-`check`, `download`, `install` and `downloadAndInstall` onto the same updater,
-with Tauri's `Started`, `Progress` and `Finished` events. As in Tauri, `install`
-does not restart the app; call `relaunch()` from `@tauri-apps/plugin-process`
-afterwards.
-
-The key is not part of the plugin's JavaScript API. Tauri's own `pubkey` in
-`tauri.conf.json` is a different signature scheme and is not read: set
-`updater.publicKeys` in `vellium.config` instead.
-
-The shim rejects what would let a page override the signed manifest:
-`allowDowngrades`, `target` and `proxy` in `check`, and custom `headers` in
-`download`.
 
 ## Rust native modules
 

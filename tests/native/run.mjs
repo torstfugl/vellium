@@ -38,14 +38,13 @@ try {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
   const results = await driver.eval("results");
-  assert.deepEqual(results.modules, ["fixture", "tauri-fixture"], "only enabled modules are callable");
+  assert.deepEqual(results.modules, ["fixture"], "only enabled modules are callable");
   assert.deepEqual(results.echo, { ok: { label: "x", value: [1, "two", { three: 3 }] } });
   assert.deepEqual(results.fail, { err: "No such file" });
   assert.deepEqual(results.count, [1, 2]);
   assert.match(results.unlisted.err, /not available/);
   assert.match(results.badArgs.err, /missing field `value`/);
   assert.deepEqual(results.delayed, { ok: 5 });
-  assert.equal(results.tauri, "Tauri says hello");
   assert.equal(results.burst.count, 10000);
   assert.equal(results.burst.ticks, 10000, "every event arrives");
   assert.equal(results.burst.ordered, true, "events arrive in emission order");

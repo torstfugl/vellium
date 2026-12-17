@@ -38,7 +38,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `name` | string | `package.json` `name` without its scope, else the directory name | The app's name: the binary's file name (`dist/<name>`, `dist/<name>.app`, `dist\<name>.exe`) and the default window title. Characters other than letters, digits, `.`, `_` and `-` become `-` |
 | `icon` | string | | App icon relative to the config file. Use a PNG (at least 512×512 recommended) for all three platforms, or a pre-authored `.icns` (macOS) or `.ico` (Windows) that passes through verbatim. SVG is not supported |
 | `crashReports` | boolean | `true` | Save local crash reports for this app. Set to `false` to disable capture |
-| `primaryWindowLabel` | string | `"main"` | Label of the initial native window. The Tauri config helper sets this from its `label` option |
+| `primaryWindowLabel` | string | `"main"` | Label of the initial native window. |
 | `window` | object | | [The window](#window) |
 | `build` | object | | [How the app is built and packed](#build) |
 | `distribution` | object | | [App identity and release metadata](#distribution) |
@@ -69,7 +69,7 @@ so the file may use type annotations but not TypeScript-only syntax such as
 | `entryHtml` | string | `index.html` | The entry page, relative to `distDir` |
 | `includeSourcemaps` | boolean | `false` | Include external `.map` files in a developer-hooks build |
 | `developerHooks` | boolean | `false` | Allow test control, debugger attachment, a runtime pack argument, and the `VELLIUM_OPEN_EXTERNAL_COMMAND` override in this build |
-| `runtime` | string | The runtime from the `@vellium/cli-<os>-<cpu>` package | An `vellium-runtime` binary to pack onto instead |
+| `runtime` | string | The `vellium-runtime` beside the `vellium` binary (a stripped `target/dist` build is preferred for `vellium build`) | A `vellium-runtime` binary to pack onto instead |
 | `out` | string | `dist/<name>` | Where to write the app, relative to the app's directory |
 
 The output on each platform:
@@ -188,9 +188,8 @@ Links the app's own Rust into its runtime. See
 
 ### `preludes`
 
-Classic scripts that run, in order, before the app's own scripts. Optional
-packages such as `@vellium/tauri` use them to provide globals an app
-expects.
+Classic scripts that run, in order, before the app's own scripts. A package
+can use them to provide globals an app expects.
 
 | Field | What it is |
 | --- | --- |
@@ -317,12 +316,12 @@ Lists and validates what is in an `.velpak`, a packed app or a `document.bin`.
 | Variable | Read by | What it does |
 | --- | --- | --- |
 | `VELLIUM_UPDATER_PRIVATE_KEY` | `vellium update sign` | The ML-DSA-65 private seed (`ml-dsa-65-seed:<base64>`), for CI, instead of `--key` |
-| `VELLIUM_BIN` | the `@vellium/cli` package | An `vellium` binary to run instead of the installed one |
-| `VELLIUM_RUNTIME_BIN` | `vellium` | An `vellium-runtime` to pack onto or run, like `--runtime` |
+| `VELLIUM_BIN` | the `@vellium/cli` package | The `vellium` binary the package runs. Without it the package runs `vellium` from `PATH` |
+| `VELLIUM_RUNTIME_BIN` | `vellium` | A `vellium-runtime` to pack onto or run, like `--runtime` |
 | `VELLIUM_SOURCE_DIR` | `vellium` | Use a source checkout when `native.velliumSource` is unset |
 | `VELLIUM_SOURCE_ARCHIVE` | `vellium` | Local release tarball to verify against the installed CLI pin and extract into the source cache |
 | `VELLIUM_RUNTIME_SOURCE_MANIFEST` | `vellium` | Select the trusted runtime-source descriptor for a standalone CLI. The packaged CLI reads `runtime-source.json` beside its executable |
-| `CARGO_NET_OFFLINE=true` | `vellium`, Cargo | Use a verified cached source or local source input and resolve Cargo dependencies offline. See [offline builds](native-modules.md#source-cache-and-offline-builds) |
+| `CARGO_NET_OFFLINE=true` | `vellium`, Cargo | Use a verified cached source or local source input and resolve Cargo dependencies offline. |
 | `VELLIUM_VITE_PLUGIN` | `vellium dev` | An `@vellium/vite-plugin` directory (or its `dev-main.js`) to use instead of the one in `node_modules` |
 | `VELLIUM_CONSOLE=1` | the runtime | Print `console` output to stderr in a built app (it is always on in `vellium dev`) |
 | `VELLIUM_GPU_ADAPTER` | the runtime | Adapter preference: `auto` (default), `hardware`, or `software`. Overridden by `--gpu-adapter` |

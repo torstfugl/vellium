@@ -568,9 +568,9 @@ Native modules are built (`vellium-native`, below). `<GpuView>` and `@vellium/na
 
 **Native modules** are Rust functions marked `#[vellium_native::export]`, grouped in `vellium_native::Module`s, and linked into the app's own runtime, so they cost no extra process or IPC. JavaScript calls them by name through the private `Symbol.for("vellium.native")` API (`invoke(module, command, args)`, `listen(event, callback)`), and module code pushes events with `app.emit(event, payload)`. Values cross as JSON. A module runs only if `vellium.config.ts` lists it under `native.modules`. Sync commands run on a blocking thread and async ones on the runtime vellium-net already owns. A host-side helper used by `vellium types` reads the enabled registrations and generates command and event declarations for `vellium/native`. The helper shares the app’s Cargo features, lockfile and selected source.
 
-Vellium's own API knows no other shell. Compatibility with one is an optional module an app opts into. For Tauri 2 there are two halves: the `vellium-tauri` crate gives a Tauri backend's commands the API they were written against (an app builds its backend with `vellium_tauri` named `tauri`), and the `@vellium/tauri` package supplies `window.__TAURI_INTERNALS__` over native modules through vellium.config's generic `preludes`, so the frontend runs without source changes. Apps that do not use them never install or link them.
+Vellium's own API knows no other shell.
 
-**Window menus.** A module (`app.window().set_menu(menu)`) or the page (`window.setMenu(template)` on the native API, in Electron's template shape) sets the window's menu: commands with ids, labels with `&` mnemonics, accelerators in Electron's and Tauri's syntax, check items, submenus, separators and standard roles. Activating a command sends its id to `Module::on_menu` handlers and to the page's `onMenu` listeners. A key goes to the page first, and a matching accelerator runs only if the page did not cancel the keydown (§17). Editing roles register no accelerators, since their keys are the page's own default actions. Windows attaches the OS menu to each window. On macOS the application menu stays available after the last window closes, and the rest of the menu bar follows the key window. Quit checks every window’s close handler before closing any window. On Linux, the host draws each window’s menu in a private document.
+**Window menus.** A module (`app.window().set_menu(menu)`) or the page (`window.setMenu(template)` on the native API, in Electron's template shape) sets the window's menu: commands with ids, labels with `&` mnemonics, accelerators in Electron's syntax, check items, submenus, separators and standard roles. Activating a command sends its id to `Module::on_menu` handlers and to the page's `onMenu` listeners. A key goes to the page first, and a matching accelerator runs only if the page did not cancel the keydown (§17). Editing roles register no accelerators, since their keys are the page's own default actions. Windows attaches the OS menu to each window. On macOS the application menu stays available after the last window closes, and the rest of the menu bar follows the key window. Quit checks every window’s close handler before closing any window. On Linux, the host draws each window’s menu in a private document.
 
 The Linux bar’s measured height reduces the app viewport. Popups overlay the content and stay inside the window. The compositor presents and hit-tests the menu with the app, while the app keeps its focused document and field. Replacing or clearing the menu invalidates selections from its old generation. Headless test control exercises the menu model and accelerators.
 
@@ -646,15 +646,12 @@ vellium/
 │  ├─ vellium-net/          fetch, WebSocket, EventSource, host allowlist (tokio)
 │  ├─ vellium-native/       native modules: commands, events, managed state, menus
 │  ├─ vellium-native-macros/ the export and handlers! macros
-│  ├─ vellium-tauri/        optional Tauri 2 compatibility module (with vellium-tauri-macros)
 │  ├─ vellium-types/        types shared across crates, one module per seam
 │  └─ vellium-cli/          vellium pack | inspect | dev | build | screenshot
 ├─ packages/
 │  ├─ vellium/               npm entry: vellium CLI shim, config types
 │  ├─ @vellium/dom/          JS DOM, CSSOM, events, Web API facades, journal encoder
-│  ├─ @vellium/tauri/        optional Tauri 2 frontend shim over native modules
 │  └─ @vellium/vite-plugin/  Vite dev-server plugin and launcher for vellium dev
-├─ npm/            per-platform runtime packages (cli-<os>-<cpu>)
 ├─ apps/           test apps: counter, todomvc, shadcn, virtual-list, workbench, one lib-* app per library, excalidraw
 ├─ vendor/         Excalidraw (submodule) and patched Stylo
 ├─ scripts/        check.sh, check.mjs and other tooling
@@ -666,7 +663,7 @@ vellium/
    └─ excalidraw/  Excalidraw end-to-end flow and scenes
 ```
 
-Direct mode and the devtools client (§5, §16) have no crate or package yet. Native modules (§13) live in `vellium-native` and `vellium-native-macros`; Tauri compatibility is the optional `vellium-tauri` crate and `@vellium/tauri` package, which core crates never reference.
+Direct mode and the devtools client (§5, §16) have no crate or package yet. Native modules (§13) live in `vellium-native` and `vellium-native-macros`.
 
 ## §16 Testing and observability
 
@@ -714,7 +711,6 @@ The runtime captures Rust panics and fatal V8 failures in the app data directory
 | Accessibility | AccessKit | Per-platform bridges | One tree format with desktop adapters for UI Automation, NSAccessibility and AT-SPI. |
 | Native app code | Rust native modules linked into an app runtime that `vellium build` compiles (§13) | A sidecar process; a JavaScript backend on host APIs; Wasm modules; dynamically loaded libraries | Smallest binary and memory growth: no duplicated runtime libraries, second process or extra isolate. Dynamic loading needs `unsafe` and duplicates std per library. |
 | Menu accelerators | Run after the page lets the key through | Matched before the page sees the key | Chromium handles non-reserved shortcuts this way, and Electron does on Linux and Windows. A terminal keeps Ctrl+C, and a shortcut the page already handles runs once. |
-| Shell compatibility (Tauri) | Optional crate and package an app opts into (§13) | Tauri's API in Vellium's own crates | Vellium's API stays its own; apps that do not need the shim never link it. |
 
 ## §18 Risks and open questions
 
@@ -744,7 +740,7 @@ Libraries branch on `navigator.userAgent`, `CSS.supports` and `'ontouchstart' in
 
 **Security model** (low)
 
-App code is trusted and bundled, as in Electron without remote content, so no site isolation is needed. Network hosts are allowlisted in config (`network.allow`), and native modules in `native.modules` (§13); a native module is trusted app code with the user's full permissions, like a Tauri command.
+App code is trusted and bundled, as in Electron without remote content, so no site isolation is needed. Network hosts are allowlisted in config (`network.allow`), and native modules in `native.modules` (§13); a native module is trusted app code with the user's full permissions.
 
 ### Open questions
 

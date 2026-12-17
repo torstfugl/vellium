@@ -6709,28 +6709,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vellium-tauri"
-version = "0.6.1"
-dependencies = [
- "http",
- "serde",
- "serde_json",
- "tokio",
- "vellium-native",
- "vellium-tauri-macros",
- "vellium-types",
-]
-
-[[package]]
-name = "vellium-tauri-macros"
-version = "0.6.1"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "vellium-text"
 version = "0.6.1"
 dependencies = [

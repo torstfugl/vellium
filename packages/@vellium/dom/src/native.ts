@@ -2,8 +2,8 @@
 
 // Native modules (architecture §13): app Rust code linked into an app runtime,
 // called by name. This is not a web API, so it is not a global name: it sits
-// under `Symbol.for("vellium.native")`, where `@vellium/native` and
-// `@vellium/tauri` find it. It exists only in the native runtime.
+// under `Symbol.for("vellium.native")`, where `@vellium/cli/native` finds it.
+// It exists only in the native runtime.
 
 import { installExternal } from "./external.js";
 import { installGlobalShortcut } from "./global-shortcut.js";
