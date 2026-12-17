@@ -225,6 +225,12 @@ impl StaticRenderer {
             .map(|report| (report.total_allocated_bytes, report.total_reserved_bytes))
     }
 
+    /// Build the Vello renderer now rather than at the first path or canvas.
+    pub fn build_vello(&mut self) -> Result<(), Error> {
+        self.canvas.vello_mut()?;
+        Ok(())
+    }
+
     /// Whether the window's Vello renderer, with the working buffers it pools,
     /// currently exists.
     pub fn has_vello(&self) -> bool {

@@ -25,12 +25,14 @@ vello = { version = "=0.12.0", default-features = false, features = ["wgpu"] }
 wgpu = { version = "=30.0.2", default-features = false, features = ["metal"] }
 
 [target.'cfg(windows)'.dependencies]
+ring = "0.17"
 wgpu = { version = "=30.0.2", default-features = false, features = ["dx12", "vulkan"] }
 
 [target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
 wgpu = { version = "=30.0.2", default-features = false, features = ["vulkan", "gles"] }
 
 [dev-dependencies]
+ring = "0.17"
 png = "=0.18.1"
 
 [lints]

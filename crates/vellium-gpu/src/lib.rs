@@ -2,6 +2,8 @@
 //! GPU rendering, presentation and readback through one native wgpu backend
 //! per platform: Vulkan on Linux, Metal on macOS, Direct3D 12 on Windows.
 
+#[cfg(windows)]
+mod dx12_bytecode;
 mod primitives;
 mod selection;
 mod startup;
@@ -10,6 +12,9 @@ mod window;
 
 use std::{sync::mpsc, time::Duration};
 
+#[cfg(windows)]
+#[doc(hidden)]
+pub use dx12_bytecode::record_compiled;
 use primitives::Primitives;
 pub use selection::{
     AdapterCapabilities, AdapterSource, AdapterSummary, AdapterTier, BackendAttempt, BackendKind,
@@ -58,6 +63,8 @@ pub(crate) fn instance_for_backend(
     backend: BackendKind,
     display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
 ) -> wgpu::Instance {
+    #[cfg(windows)]
+    dx12_bytecode::install();
     let mut descriptor = match display {
         Some(handle) => wgpu::InstanceDescriptor::new_with_display_handle(handle),
         None => wgpu::InstanceDescriptor::new_without_display_handle(),
@@ -67,6 +74,8 @@ pub(crate) fn instance_for_backend(
 }
 
 fn native_instance() -> wgpu::Instance {
+    #[cfg(windows)]
+    dx12_bytecode::install();
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     descriptor.backends = native_backend();
     wgpu::Instance::new(descriptor)
