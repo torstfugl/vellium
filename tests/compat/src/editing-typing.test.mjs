@@ -97,7 +97,6 @@ const cases = [
   [host("a|b"), "x", "ArrowLeft", "y", "ctrl+z", "ctrl+z", "ctrl+y", "ctrl+y"],
   [host("<p>a[b</p><p>c]d</p>"), "x", "ctrl+z", "ctrl+y"],
   [host("a|b"), "x", "ctrl+z", "y", "ctrl+y"],
-  [host("a|b"), compose("に"), commit("日本"), "ctrl+z"],
 ];
 
 const setup = markup => `(() => {

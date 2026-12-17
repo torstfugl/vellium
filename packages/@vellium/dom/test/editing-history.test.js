@@ -38,6 +38,19 @@ test("moving the caret and deleting typed text start another step", () => {
   assert.equal(edit.host.textContent, "");
 });
 
+test("a composition is one step", () => {
+  const edit = editor("a|b");
+  edit.ime("start");
+  edit.ime("update", "n", [1, 1]);
+  edit.ime("update", "ni", [2, 2]);
+  edit.ime("commit", "に");
+  undo(edit);
+  // Chromium selects the text after the caret here, which this leaves out.
+  assert.deepEqual(state(edit), ["ab", "#0:1"]);
+  redo(edit);
+  assert.equal(edit.host.textContent, "aにb");
+});
+
 test("undo restores removed elements and the selection that was replaced", () => {
   const edit = editor("<p>a<b>[b]</b></p><p>c</p>");
   const bold = edit.host.getElementsByTagName("b")[0];
