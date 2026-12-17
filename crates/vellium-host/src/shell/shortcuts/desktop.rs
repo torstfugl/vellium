@@ -353,7 +353,7 @@ mod tests {
                     id: chord(key).unwrap().id(),
                     state,
                 }),
-                &emit,
+                emit,
             );
         }
         ctrl.request(
