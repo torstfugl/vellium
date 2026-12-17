@@ -4433,7 +4433,16 @@ Object.defineProperty(HTMLTemplateElement.prototype, Symbol.toStringTag, { value
 type TemplateElement = HTMLTemplateElement;
 const TemplateElement = HTMLTemplateElement;
 
-export class SVGElement extends Element {}
+export class SVGElement extends Element {
+  /** The nearest `<svg>` above this element. Chromium also looks past HTML in a foreignObject. */
+  get ownerSVGElement(): SVGSVGElement | null {
+    for (let node = this.parentElement; node !== null; node = node.parentElement) {
+      if (implementsNode(node, SVGSVGElement)) return node;
+    }
+    return null;
+  }
+  get viewportElement(): SVGElement | null { return this.ownerSVGElement; }
+}
 
 export class SVGGraphicsElement extends SVGElement {
   getBBox(): DOMRect {

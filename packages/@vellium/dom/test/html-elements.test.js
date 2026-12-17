@@ -165,3 +165,12 @@ test("draggable reads and writes its keywords", () => {
   link.href = "/x";
   assert.deepEqual([link.draggable, document.createElement("img").draggable], [true, true]);
 });
+
+test("SVG elements find the svg they belong to", () => {
+  const document = installDOM({});
+  const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+  const root = svg("svg"), group = root.appendChild(svg("g")), path = group.appendChild(svg("path"));
+  assert.equal(root.ownerSVGElement, null);
+  assert.equal(path.ownerSVGElement, root);
+  assert.equal(path.viewportElement, root);
+});
