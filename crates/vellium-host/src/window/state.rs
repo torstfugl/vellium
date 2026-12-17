@@ -263,7 +263,7 @@ impl WindowState {
         );
     }
 
-    fn set_minimized(&mut self, minimized: bool) {
+    pub(super) fn set_minimized(&mut self, minimized: bool) {
         self.window.set_minimized(minimized);
         if minimized {
             self.visibility.minimize_requested = true;
@@ -463,7 +463,6 @@ impl WindowState {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn address(&self) -> super::WindowAddress {
         self.proxy.address
     }
@@ -762,6 +761,16 @@ impl WindowState {
                 self.refresh_cursor();
             }
         }
+    }
+
+    /// The pointer in CSS pixels, while it is over the window.
+    pub(super) fn cursor(&self) -> Option<Point> {
+        let scale = self.viewport.active?.scale;
+        let position = self.input.mouse_position()?;
+        Some(Point {
+            x: (position.x / scale) as f32,
+            y: (position.y / scale) as f32,
+        })
     }
 
     fn refresh_cursor(&mut self) {

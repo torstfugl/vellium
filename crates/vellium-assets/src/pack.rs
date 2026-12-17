@@ -161,7 +161,13 @@ impl Pack {
     }
 
     pub fn embedded(bytes: &'static [u8]) -> Result<Self, PackError> {
-        Self::validate(Bytes::from_static(bytes), bytes.len(), None)
+        Self::from_bytes(Bytes::from_static(bytes))
+    }
+
+    /// Take a whole archive built in memory.
+    pub fn from_bytes(bytes: Bytes) -> Result<Self, PackError> {
+        let len = bytes.len();
+        Self::validate(bytes, len, None)
     }
 
     fn validate(bytes: Bytes, len: usize, lazy: Option<LazyFile>) -> Result<Self, PackError> {

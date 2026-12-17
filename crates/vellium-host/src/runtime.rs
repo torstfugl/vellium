@@ -17,7 +17,7 @@ use vellium_types::native::NativeDispatcher;
 use vellium_types::pack::runtime_hooks::RuntimeHooks;
 
 use crate::{
-    GpuAdapter, ScreenshotRequest, WindowRequest, error_dialog,
+    DocumentSource, GpuAdapter, ScreenshotRequest, WindowRequest, error_dialog,
     headless::run_headless_with_inspector,
     render_headless,
     window::{WindowRunError, run_window_detailed},
@@ -207,7 +207,9 @@ impl<E: std::error::Error + 'static> From<E> for RunError {
     }
 }
 
-fn resolve_gpu_config(cli: Option<GpuAdapter>) -> Result<GpuSelectionConfig, GraphicsError> {
+pub(crate) fn resolve_gpu_config(
+    cli: Option<GpuAdapter>,
+) -> Result<GpuSelectionConfig, GraphicsError> {
     GpuSelectionConfig::from_env(cli).map_err(|reason| GraphicsError {
         platform: TargetPlatform::current(),
         config: GpuSelectionConfig::new(cli.unwrap_or(GpuAdapter::Auto)),
@@ -358,7 +360,7 @@ fn run(
     } else {
         run_window_detailed(
             WindowRequest {
-                input,
+                input: DocumentSource::Pack(input),
                 width: args.width,
                 height: args.height,
                 title: args.title,
@@ -375,6 +377,7 @@ fn run(
             Some(gpu_config),
             !automated,
             inspector,
+            None,
         )
         .map_err(|error| match error {
             WindowRunError::Host(host) => RunError::Other(Box::new(host)),

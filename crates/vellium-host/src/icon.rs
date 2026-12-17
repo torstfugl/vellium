@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Runtime window and taskbar icon loading from `/__vellium/icon.png` in `.velpak`.
 
-use image::ImageFormat;
+use std::path::Path;
+
+use image::{DynamicImage, ImageFormat};
 use vellium_assets::Pack;
 use vellium_types::pack::ICON_PATH;
 use winit::window::{Icon, WindowAttributes};
@@ -25,7 +27,18 @@ pub(crate) fn load_pack_icon(pack: &Pack) -> Option<Icon> {
 pub(crate) fn decode_png_icon(bytes: &[u8]) -> Result<Icon, String> {
     let img = image::load_from_memory_with_format(bytes, ImageFormat::Png)
         .map_err(|error| error.to_string())?;
-    let rgba = img.to_rgba8();
+    decoded_icon(img)
+}
+
+/// Decodes a PNG or ICO file into a winit [`Icon`], using an ICO's largest image.
+pub(crate) fn load_icon_file(path: &Path) -> Result<Icon, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+    let image = image::load_from_memory(&bytes).map_err(|error| error.to_string())?;
+    decoded_icon(image)
+}
+
+fn decoded_icon(image: DynamicImage) -> Result<Icon, String> {
+    let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
     Icon::from_rgba(rgba.into_raw(), width, height).map_err(|error| error.to_string())
 }
@@ -51,7 +64,7 @@ pub(crate) fn apply_window_icon(
 pub(crate) mod tests {
     use std::io::Cursor;
 
-    use image::{DynamicImage, Rgba, RgbaImage};
+    use image::{Rgba, RgbaImage};
     use winit::window::Window;
 
     use super::*;

@@ -34,6 +34,7 @@ mod services;
 mod shell;
 mod timeline;
 mod updater;
+mod url_document;
 mod wheel;
 mod window;
 mod window_state;
@@ -43,7 +44,8 @@ pub use replay::{
     ReplayFrameLine, ReplayFrames, ReplayOutput, ReplayRequest, ReplaySummary, replay_journal,
 };
 pub use runtime::runtime_main;
-pub use window::{WindowRequest, run_window};
+pub use url_document::UrlDocument;
+pub use window::{DocumentSource, WindowRequest, embedded, run_window};
 
 use std::{
     path::PathBuf,

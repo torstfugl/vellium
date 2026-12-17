@@ -12,7 +12,7 @@ use std::{
 use vellium_assets::Pack;
 use vellium_journal::{Asset, TapHeader, TapRecorder, tap_flags};
 
-use crate::{HostError, failure};
+use crate::{HostError, document::DocumentOrigin, failure};
 
 /// Whether replay needs this entry. Script modules and source maps are never
 /// read by a replay, which runs no JavaScript, and are the bulk of a pack.
@@ -50,7 +50,7 @@ fn create(path: &Path) -> Result<File, HostError> {
 /// the writer thread. Prints one stderr line, because the file holds the
 /// app's text and assets.
 pub(crate) fn start(path: &Path, pack: &Pack) -> Result<Arc<TapRecorder>, HostError> {
-    let dev = crate::document::document_location(pack)?.1;
+    let origin = crate::document::document_location(pack)?.1;
     let file = create(path)?;
     let created = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -59,7 +59,11 @@ pub(crate) fn start(path: &Path, pack: &Pack) -> Result<Arc<TapRecorder>, HostEr
         env!("CARGO_PKG_VERSION"),
         &format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
         created,
-        if dev { tap_flags::REMOTE_ASSETS } else { 0 },
+        if origin != DocumentOrigin::Pack {
+            tap_flags::REMOTE_ASSETS
+        } else {
+            0
+        },
     );
     let mut assets = Vec::new();
     for entry in pack.paths() {

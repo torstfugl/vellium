@@ -168,6 +168,7 @@ pub(super) struct Context {
     pub(super) notifications: Option<Arc<dyn vellium_types::host::DesktopNotifications>>,
     pub(super) window_state: bool,
     pub(super) initial_activation: Option<Arc<vellium_types::native::Activation>>,
+    pub(super) embedder: Option<Arc<dyn vellium_types::host::Embedder>>,
     label: String,
     ids: Ids,
     current: Arc<Handle>,
@@ -186,6 +187,7 @@ impl Context {
             window_state: false,
             shortcuts: None,
             tray: None,
+            embedder: None,
             current: lease.handle.clone(),
             opener: lease.opener.clone(),
             entry,
@@ -195,6 +197,10 @@ impl Context {
 }
 
 impl WindowContext for Context {
+    fn embedder(&self) -> Option<Arc<dyn vellium_types::host::Embedder>> {
+        self.embedder.clone()
+    }
+
     fn connect_accessibility(
         &self,
         receive: vellium_types::host::AccessibilityReceiver,
@@ -401,6 +407,7 @@ mod tests {
             Painter::new(mailbox.clone(), resources.clone()),
             DocumentChannels {
                 document: Some(WindowDocument {
+                    storage_root: None,
                     origins: origins.clone(),
                     location: context.entry.clone(),
                     context: Arc::new(context),

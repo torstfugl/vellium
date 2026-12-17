@@ -106,6 +106,8 @@ impl<T> DocumentJoin<T> for ScopedJoinHandle<'_, T> {
 /// The location and host endpoint belong to the same top-level document.
 #[derive(Clone)]
 pub(crate) struct WindowDocument {
+    /// Where an embedding app keeps the page's storage and script cache.
+    pub(crate) storage_root: Option<std::path::PathBuf>,
     pub(crate) origins: vellium_js::AppOrigins,
     pub(crate) location: Url,
     pub(crate) context: Arc<dyn vellium_types::host::WindowContext>,
@@ -196,7 +198,16 @@ pub(crate) fn initialize_v8() {
     });
 }
 
-pub(crate) fn document_location(pack: &Pack) -> Result<(Url, bool), HostError> {
+/// What provides the document's scripts, styles and data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DocumentOrigin {
+    Pack,
+    DevServer,
+    /// The HTTP server of the app that embeds the runtime.
+    App,
+}
+
+pub(crate) fn document_location(pack: &Pack) -> Result<(Url, DocumentOrigin), HostError> {
     manifest_location(manifest(pack)?.as_ref())
 }
 
@@ -208,7 +219,14 @@ pub(crate) fn manifest(pack: &Pack) -> Result<Option<serde_json::Value>, HostErr
         .map_err(|error| failure("PackError", error))
 }
 
-fn manifest_location(manifest: Option<&serde_json::Value>) -> Result<(Url, bool), HostError> {
+fn manifest_location(
+    manifest: Option<&serde_json::Value>,
+) -> Result<(Url, DocumentOrigin), HostError> {
+    if let Some(manifest) = manifest.filter(|manifest| manifest.get("served").is_some()) {
+        let url = vellium_assets::served_url(manifest)
+            .ok_or_else(|| failure("PackError", "invalid manifest served.url"))?;
+        return Ok((url, DocumentOrigin::App));
+    }
     let path = match manifest {
         None => "/index.html",
         Some(manifest) => manifest
@@ -217,23 +235,17 @@ fn manifest_location(manifest: Option<&serde_json::Value>) -> Result<(Url, bool)
             .filter(|path| is_valid_pack_path(path))
             .ok_or_else(|| failure("PackError", "invalid manifest entry_html"))?,
     };
-    let origin = manifest.and_then(|manifest| manifest.pointer("/dev/origin"));
-    let mut url = if let Some(origin) = origin {
-        origin
-            .as_str()
-            .and_then(|origin| Url::parse(origin).ok())
-            .filter(|url| {
-                matches!(url.scheme(), "http" | "https")
-                    && url.has_host()
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.path() == "/"
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-            })
-            .ok_or_else(|| failure("PackError", "invalid manifest dev.origin"))?
+    let dev = manifest.filter(|manifest| manifest.pointer("/dev/origin").is_some());
+    let (mut url, origin) = if let Some(manifest) = dev {
+        let url = vellium_assets::served_url(manifest)
+            .filter(|url| url.path() == "/" && url.query().is_none() && url.fragment().is_none())
+            .ok_or_else(|| failure("PackError", "invalid manifest dev.origin"))?;
+        (url, DocumentOrigin::DevServer)
     } else {
-        Url::parse("http://vellium.invalid/").unwrap()
+        (
+            Url::parse("http://vellium.invalid/").unwrap(),
+            DocumentOrigin::Pack,
+        )
     };
     if path != "/index.html" {
         url.path_segments_mut()
@@ -241,7 +253,7 @@ fn manifest_location(manifest: Option<&serde_json::Value>) -> Result<(Url, bool)
             .clear()
             .extend(path[1..].split('/'));
     }
-    Ok((url, origin.is_some()))
+    Ok((url, origin))
 }
 
 pub(crate) fn runner<'pack>(
@@ -275,10 +287,15 @@ pub(crate) fn runner<'pack>(
     let packed = pack
         .document_bytes()
         .map_err(|error| failure("PackError", error))?;
-    let (entry, dev) = document_location(pack)?;
-    let (url, context, origins) = match document {
-        Some(window) => (window.location, Some(window.context), window.origins),
-        None => (entry, None, Default::default()),
+    let (entry, origin) = document_location(pack)?;
+    let (url, context, origins, storage_root) = match document {
+        Some(window) => (
+            window.location,
+            Some(window.context),
+            window.origins,
+            window.storage_root,
+        ),
+        None => (entry, None, Default::default(), None),
     };
     vellium_native::crash::set_window(
         context
@@ -324,10 +341,14 @@ pub(crate) fn runner<'pack>(
     } else {
         sources
     };
-    let sources = if dev {
-        sources.with_dev_server()
-    } else {
-        sources
+    let sources = match origin {
+        DocumentOrigin::Pack => sources,
+        DocumentOrigin::DevServer => sources.with_dev_server(),
+        DocumentOrigin::App => sources.with_served_origin(),
+    };
+    let sources = match storage_root {
+        Some(root) => sources.with_storage_root(root),
+        None => sources,
     };
     let sources = if let Some(native) = native {
         sources.with_native(native)
@@ -576,11 +597,11 @@ mod tests {
             "dev": { "origin": "http://127.0.0.1:5173", "entry": "/src/main.tsx" },
         });
         let (url, dev) = super::manifest_location(Some(&manifest)).unwrap();
-        assert!(dev);
+        assert_eq!(dev, DocumentOrigin::DevServer);
         assert_eq!(url.as_str(), "http://127.0.0.1:5173/nested/index.html");
         let (url, dev) =
             super::manifest_location(Some(&json!({ "entry_html": "/check.html" }))).unwrap();
-        assert!(!dev);
+        assert_eq!(dev, DocumentOrigin::Pack);
         assert_eq!(url.as_str(), "http://vellium.invalid/check.html");
         let invalid = json!({
             "entry_html": "/index.html",
@@ -590,6 +611,18 @@ mod tests {
             super::manifest_location(Some(&invalid)).unwrap_err().name,
             "PackError"
         );
+    }
+
+    #[test]
+    fn an_app_served_document_keeps_its_whole_url() {
+        use serde_json::json;
+
+        let manifest = |url: &str| json!({"entry_html": "/index.html", "served": {"url": url}});
+        let url = "http://127.0.0.1:5000/app/?theme=dark#top";
+        let (location, origin) = manifest_location(Some(&manifest(url))).unwrap();
+        assert_eq!(origin, DocumentOrigin::App);
+        assert_eq!(location.as_str(), url);
+        assert!(manifest_location(Some(&manifest("ftp://127.0.0.1/"))).is_err());
     }
 
     #[test]

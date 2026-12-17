@@ -21,7 +21,7 @@ vellium-native = { version = "=0.6.1", path = "../vellium-native", default-featu
 arboard.workspace = true
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+image = { version = "=0.25.10", default-features = false, features = ["ico", "png", "jpeg", "webp"] }
 vellium-assets = { version = "=0.6.1", path = "../vellium-assets" }
 vellium-compositor = { version = "=0.6.1", path = "../vellium-compositor" }
 vellium-journal.workspace = true
@@ -37,6 +37,7 @@ tempfile = "3"
 ring = "0.17"
 url = "2.5"
 vellium-gpu = { version = "=0.6.1", path = "../vellium-gpu" }
+vellium-packer = { version = "=0.6.1", path = "../vellium-packer" }
 vellium-paint = { version = "=0.6.1", path = "../vellium-paint" }
 png = "0.18.1"
 percent-encoding = "2"

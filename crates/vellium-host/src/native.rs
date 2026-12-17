@@ -16,6 +16,8 @@ use vellium_types::native::{
     WindowOptions,
 };
 
+use winit::window::Window;
+
 use crate::services::{FileDialogKind, FileDialogQueue, open_external_url};
 
 /// Applies a window operation. Returns false when the window has gone.
@@ -231,14 +233,8 @@ impl NativeHost for HostBridge {
 
     fn dialog(&self, request: DialogRequest) -> Option<Vec<PathBuf>> {
         match &self.dialogs {
-            ModuleDialogs::Queued(queue) => {
-                let kind = match request {
-                    DialogRequest::SaveFile { .. } => FileDialogKind::Save,
-                    _ => FileDialogKind::Open,
-                };
-                queue.pop(kind).map(|path| vec![path])
-            }
-            ModuleDialogs::System => system_dialog(request),
+            ModuleDialogs::Queued(queue) => queued_dialog(&request, queue),
+            ModuleDialogs::System => system_dialog(request, None)(),
         }
     }
 
@@ -255,8 +251,12 @@ fn dialog(
     title: Option<String>,
     directory: Option<PathBuf>,
     filters: &[(String, Vec<String>)],
+    parent: Option<&Window>,
 ) -> rfd::FileDialog {
     let mut dialog = rfd::FileDialog::new();
+    if let Some(parent) = parent {
+        dialog = dialog.set_parent(parent);
+    }
     if let Some(title) = title {
         dialog = dialog.set_title(title);
     }
@@ -269,22 +269,40 @@ fn dialog(
     dialog
 }
 
-fn system_dialog(request: DialogRequest) -> Option<Vec<PathBuf>> {
+/// Answers with the next path a test queued.
+pub(crate) fn queued_dialog(
+    request: &DialogRequest,
+    queue: &FileDialogQueue,
+) -> Option<Vec<PathBuf>> {
+    let kind = match request {
+        DialogRequest::SaveFile { .. } => FileDialogKind::Save,
+        _ => FileDialogKind::Open,
+    };
+    queue.pop(kind).map(|path| vec![path])
+}
+
+/// Prepares a dialog. The returned function shows it and blocks, so it runs off
+/// the event loop. A parent window's handle is only readable on the event loop.
+pub(crate) fn system_dialog(
+    request: DialogRequest,
+    parent: Option<&Window>,
+) -> Box<dyn FnOnce() -> Option<Vec<PathBuf>> + Send> {
     match request {
-        DialogRequest::PickFolder { title, directory } => dialog(title, directory, &[])
-            .pick_folder()
-            .map(|path| vec![path]),
+        DialogRequest::PickFolder { title, directory } => {
+            let dialog = dialog(title, directory, &[], parent);
+            Box::new(move || dialog.pick_folder().map(|path| vec![path]))
+        }
         DialogRequest::PickFiles {
             title,
             directory,
             filters,
             multiple,
         } => {
-            let dialog = dialog(title, directory, &filters);
+            let dialog = dialog(title, directory, &filters, parent);
             if multiple {
-                dialog.pick_files()
+                Box::new(move || dialog.pick_files())
             } else {
-                dialog.pick_file().map(|path| vec![path])
+                Box::new(move || dialog.pick_file().map(|path| vec![path]))
             }
         }
         DialogRequest::SaveFile {
@@ -293,11 +311,11 @@ fn system_dialog(request: DialogRequest) -> Option<Vec<PathBuf>> {
             file_name,
             filters,
         } => {
-            let mut dialog = dialog(title, directory, &filters);
+            let mut dialog = dialog(title, directory, &filters, parent);
             if let Some(name) = file_name {
                 dialog = dialog.set_file_name(name);
             }
-            dialog.save_file().map(|path| vec![path])
+            Box::new(move || dialog.save_file().map(|path| vec![path]))
         }
     }
 }

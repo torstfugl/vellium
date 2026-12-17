@@ -11,6 +11,7 @@ use html5ever::interface::tree_builder::{
 };
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName, parse_document};
+use url::Url;
 use vellium_journal::BatchWriter;
 use vellium_types::NodeId;
 use vellium_types::journal::{AtomKind, NO_STRING, NodeType, Opcode};
@@ -18,7 +19,6 @@ use vellium_types::pack::{
     BATCH_DIR_ENTRY_SIZE, BatchDirEntry, DOCUMENT_HEADER_SIZE, DocumentHeader, QuirksMode,
     SCRIPT_ENTRY_SIZE, ScriptEntry, ScriptFlags, ScriptKind, encode_utf16_string_table,
 };
-use url::Url;
 
 use crate::PackerError;
 
@@ -34,6 +34,9 @@ pub struct CompiledDocument {
     pub node_count: u32,
     pub batch_count: u32,
     pub script_count: u32,
+    /// Stylesheets and preloaded fonts the first paint needs, as their links
+    /// resolve: a path for the document's own origin, else a full URL.
+    pub blocking: Vec<String>,
 }
 
 /// Compiles `html` (located at `entry_pack_path`, e.g. `"/index.html"`) into a
@@ -362,6 +365,7 @@ struct Serializer<'a> {
     script_strings: Vec<Vec<u16>>,
     script_string_map: HashMap<Vec<u16>, u32>,
     scripts: Vec<ScriptEntry>,
+    blocking: Vec<String>,
     doc_base_url: Url,
     found_base_element: bool,
 }
@@ -382,6 +386,7 @@ impl<'a> Serializer<'a> {
             script_strings: Vec::new(),
             script_string_map: HashMap::new(),
             scripts: Vec::new(),
+            blocking: Vec::new(),
             doc_base_url,
             found_base_element: false,
         })
@@ -406,9 +411,10 @@ impl<'a> Serializer<'a> {
         if let Some(&idx) = self.script_string_map.get(&units) {
             return Ok(idx);
         }
-        let idx = u32::try_from(self.script_strings.len()).map_err(|_| PackerError::SizeOverflow {
-            reason: "script string table exceeds u32::MAX entries",
-        })?;
+        let idx =
+            u32::try_from(self.script_strings.len()).map_err(|_| PackerError::SizeOverflow {
+                reason: "script string table exceeds u32::MAX entries",
+            })?;
         self.script_string_map.insert(units.clone(), idx);
         self.script_strings.push(units);
         Ok(idx)
@@ -596,6 +602,7 @@ impl<'a> Serializer<'a> {
                 && !href.trim().is_empty()
             {
                 let (payload, base_url) = self.resolve_resource_ref(href);
+                self.blocking.push(payload.clone());
                 let payload_str = self.intern_script_str(&payload)?;
                 let base_url_str = self.intern_script_str(&base_url)?;
                 self.scripts.push(ScriptEntry {
@@ -605,6 +612,12 @@ impl<'a> Serializer<'a> {
                     payload_str,
                     base_url_str,
                 });
+            } else if find_attr(attrs, "rel").is_some_and(|rel| rel.eq_ignore_ascii_case("preload"))
+                && find_attr(attrs, "as").is_some_and(|kind| kind.eq_ignore_ascii_case("font"))
+                && let Some(href) = find_attr(attrs, "href")
+            {
+                let (path, _) = self.resolve_resource_ref(href);
+                self.blocking.push(path);
             }
         } else if local_name == "script" {
             let script_type = find_attr(attrs, "type").map(str::trim);
@@ -677,7 +690,10 @@ fn collect_text_children(tree: &DomTree, node_idx: usize) -> String {
     out
 }
 
-fn serialize_dom_tree(tree: &DomTree, entry_pack_path: &str) -> Result<CompiledDocument, PackerError> {
+fn serialize_dom_tree(
+    tree: &DomTree,
+    entry_pack_path: &str,
+) -> Result<CompiledDocument, PackerError> {
     let document_node_id = NodeId::new(1, 0).expect("slot 1 is always valid");
     let mut ser = Serializer::new(tree, entry_pack_path)?;
     ser.walk_children(0, document_node_id)?;
@@ -698,11 +714,12 @@ fn serialize_dom_tree(tree: &DomTree, entry_pack_path: &str) -> Result<CompiledD
         .ok_or(PackerError::SizeOverflow {
             reason: "batch directory overflow",
         })?;
-    let mut cursor = batch_dir_offset
-        .checked_add(batch_dir_len)
-        .ok_or(PackerError::SizeOverflow {
-            reason: "document.bin offset overflow",
-        })?;
+    let mut cursor =
+        batch_dir_offset
+            .checked_add(batch_dir_len)
+            .ok_or(PackerError::SizeOverflow {
+                reason: "document.bin offset overflow",
+            })?;
 
     let mut dir_entries = Vec::with_capacity(batches.len());
     for batch in &batches {
@@ -774,6 +791,7 @@ fn serialize_dom_tree(tree: &DomTree, entry_pack_path: &str) -> Result<CompiledD
         node_count,
         batch_count,
         script_count,
+        blocking: ser.blocking,
     })
 }
 
@@ -816,4 +834,29 @@ fn is_js_mime_type(mime: &str) -> bool {
 
 fn align_up_8(value: u64) -> Option<u64> {
     value.checked_add(7).map(|v| v & !7)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_what_the_first_paint_needs_in_document_order() {
+        let html = r#"<!doctype html><head><base href="/app/">
+            <link rel="preload" as="font" href="inter.woff2">
+            <link rel="preload" as="image" href="hero.png">
+            <link rel="stylesheet" href="/assets/index.css?v=2">
+            <link rel="alternate stylesheet" href="/other.css">
+            <link rel="stylesheet" href="https://cdn.example/x.css"></head>"#;
+        assert_eq!(
+            compile_html_to_document_bin(html, "/index.html")
+                .unwrap()
+                .blocking,
+            [
+                "/app/inter.woff2",
+                "/assets/index.css",
+                "https://cdn.example/x.css"
+            ]
+        );
+    }
 }

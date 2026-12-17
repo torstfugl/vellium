@@ -5,6 +5,7 @@ mod activation;
 #[cfg(target_os = "macos")]
 mod apple_events;
 mod context;
+pub mod embedded;
 mod labeled;
 #[cfg(target_os = "macos")]
 mod macos_menu;
@@ -53,12 +54,12 @@ use winit::{
 pub(crate) use self::registry::WindowAddress;
 use self::{registry::WindowRegistry, state::WindowState};
 use crate::{
-    GpuAdapter, HostError,
+    GpuAdapter, HostError, UrlDocument,
     canvas::PendingCanvasRequests,
     clock::{DEFAULT_REFRESH, FrameClock, FrameWake, TickChannel},
     control::{self, Call, Reply, Request, Server},
     document::{
-        DocumentControl, DocumentThread, HostRuntime, desktop_media, initialize_v8,
+        DocumentControl, DocumentOrigin, DocumentThread, HostRuntime, desktop_media, initialize_v8,
         join_document_thread, manifest, open_pack, request_document_stop, run_packed,
     },
     failure,
@@ -75,8 +76,24 @@ use crate::{
 };
 
 #[derive(Clone, Debug)]
+pub enum DocumentSource {
+    /// A standalone .velpak or an executable with a pack trailer.
+    Pack(PathBuf),
+    Url(UrlDocument),
+}
+
+impl DocumentSource {
+    fn load(&self) -> Result<Pack, HostError> {
+        match self {
+            Self::Pack(path) => open_pack(path),
+            Self::Url(document) => document.load(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct WindowRequest {
-    pub input: PathBuf,
+    pub input: DocumentSource,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub title: Option<String>,
@@ -106,6 +123,15 @@ pub(crate) enum WindowRunError {
     },
 }
 
+impl WindowRunError {
+    fn into_host(self) -> HostError {
+        match self {
+            Self::Host(host) => host,
+            Self::Graphics { error, .. } => failure("GpuError", error),
+        }
+    }
+}
+
 impl From<HostError> for WindowRunError {
     fn from(error: HostError) -> Self {
         Self::Host(error)
@@ -113,10 +139,8 @@ impl From<HostError> for WindowRunError {
 }
 
 pub fn run_window(request: WindowRequest) -> Result<(), HostError> {
-    run_window_detailed(request, Vec::new(), None, false, None).map_err(|error| match error {
-        WindowRunError::Host(host) => host,
-        WindowRunError::Graphics { error, .. } => failure("GpuError", error),
-    })
+    run_window_detailed(request, Vec::new(), None, false, None, None)
+        .map_err(WindowRunError::into_host)
 }
 
 pub(crate) fn run_window_detailed(
@@ -125,10 +149,11 @@ pub(crate) fn run_window_detailed(
     gpu_config: Option<GpuSelectionConfig>,
     show_error_dialog: bool,
     inspector: Option<crate::inspector::Inspector>,
+    embedded: Option<embedded::Embedded>,
 ) -> Result<(), WindowRunError> {
     crate::process_start();
     let setup_start = vellium_gpu::StartupSpan::new("pack-v8-and-event-loop");
-    let pack = Arc::new(open_pack(&request.input)?);
+    let pack = Arc::new(request.input.load()?);
     let manifest = manifest(&pack)?;
     let updater = crate::updater::UpdaterService::from_manifest(manifest.as_ref());
     let Some(mut desktop) = activation::DesktopLaunches::start(
@@ -153,7 +178,7 @@ pub(crate) fn run_window_detailed(
         .then(|| vellium_js::app_data_directory(&settings.app_id))
         .flatten()
         .map(window_state::Store::new);
-    let (entry, _dev) = crate::document::document_location(&pack)?;
+    let (entry, origin) = crate::document::document_location(&pack)?;
     initialize_v8();
     let mut builder = EventLoop::<Event>::with_user_event();
     #[cfg(target_os = "macos")]
@@ -162,6 +187,16 @@ pub(crate) fn run_window_detailed(
         // AppKit key equivalents otherwise run before the document gets
         // its keydown and can bypass native close-request handlers.
         builder.with_default_menu(false);
+    }
+    // .NET and other hosts own the process's first thread, and may load this
+    // library from another one.
+    #[cfg(any(windows, target_os = "linux"))]
+    if embedded.is_some() {
+        #[cfg(windows)]
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        #[cfg(target_os = "linux")]
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_any_thread(true);
     }
     let events = builder
         .build()
@@ -182,22 +217,27 @@ pub(crate) fn run_window_detailed(
     .with_display_handle(move || Box::new(display_handle.clone()));
     drop(setup_start);
     let native = request.native.clone().map(NativeRuntime::primary);
-    let icon = crate::icon::load_pack_icon(&pack);
-    let notifications = (request.test_control.is_none() && !(cfg!(target_os = "macos") && _dev))
-        .then(|| {
-            let proxy = events.create_proxy();
-            crate::shell::notifications::Service::new(
-                settings.app_name.clone(),
-                settings.desktop_entry.clone().filter(|_| !_dev),
-                pack.clone(),
-                entry.clone(),
-                move |event| {
-                    let _ = proxy.send_event(Event::NotificationEvent(event));
-                },
-            )
-        });
+    let icon = match &embedded {
+        Some(embedded) => embedded.icon(),
+        None => crate::icon::load_pack_icon(&pack),
+    };
+    // An embedding app has its own tray, shortcuts and notifications.
+    let shell = request.test_control.is_none() && embedded.is_none();
+    let dev = origin != DocumentOrigin::Pack;
+    let notifications = (shell && !(cfg!(target_os = "macos") && dev)).then(|| {
+        let proxy = events.create_proxy();
+        crate::shell::notifications::Service::new(
+            settings.app_name.clone(),
+            settings.desktop_entry.clone().filter(|_| !dev),
+            pack.clone(),
+            entry.clone(),
+            move |event| {
+                let _ = proxy.send_event(Event::NotificationEvent(event));
+            },
+        )
+    });
     #[cfg(target_os = "linux")]
-    let shortcuts = if request.test_control.is_none() {
+    let shortcuts = if shell {
         use crate::shell::shortcuts::{Backend, Service};
         use winit::platform::x11::EventLoopExtX11;
         let proxy = events.create_proxy();
@@ -218,7 +258,7 @@ pub(crate) fn run_window_detailed(
         None
     };
     #[cfg(any(target_os = "macos", windows))]
-    let shortcuts = if request.test_control.is_none() {
+    let shortcuts = if shell {
         let proxy = events.create_proxy();
         crate::shell::shortcuts::Controller::new(move |message| {
             proxy
@@ -234,7 +274,7 @@ pub(crate) fn run_window_detailed(
         None
     };
     #[cfg(target_os = "linux")]
-    let tray = if request.test_control.is_none() {
+    let tray = if shell {
         let proxy = events.create_proxy();
         crate::shell::tray::Service::new(
             pack.clone(),
@@ -247,7 +287,7 @@ pub(crate) fn run_window_detailed(
         None
     };
     #[cfg(any(target_os = "macos", windows))]
-    let tray = request.test_control.is_none().then(|| {
+    let tray = shell.then(|| {
         let proxy = events.create_proxy();
         crate::shell::tray::Service::new(move |command| {
             if let Err(winit::event_loop::EventLoopClosed(Event::DesktopTray(command))) =
@@ -257,7 +297,11 @@ pub(crate) fn run_window_detailed(
             }
         })
     });
+    if let Some(embedded) = &embedded {
+        embedded.listen(events.create_proxy());
+    }
     let mut app = App {
+        embedded,
         shortcuts,
         tray,
         #[cfg(any(target_os = "macos", windows))]
@@ -513,6 +557,7 @@ enum Event {
     FocusWindow(AppWindowId),
     CloseAuxiliary(AppWindowId),
     OpenWindow(WindowOptions, OpenWindowReply),
+    Embedded(embedded::Command),
     LabeledWindow(
         AppWindowId,
         labeled::Command,
@@ -705,6 +750,7 @@ fn is_user_input(event: &WindowEvent) -> bool {
 }
 
 struct App {
+    embedded: Option<embedded::Embedded>,
     #[cfg(target_os = "linux")]
     shortcuts: Option<Arc<crate::shell::shortcuts::Service>>,
     #[cfg(any(target_os = "macos", windows))]
@@ -820,6 +866,9 @@ impl App {
                 }
             }
             Action::Quit => {
+                if self.embedded_quit() {
+                    return;
+                }
                 if self.windows.allows_quit(WindowState::allows_close) {
                     events.exit();
                 }
@@ -901,6 +950,9 @@ impl App {
             .with_title(&title)
             .with_resizable(options.resizable.unwrap_or(self.settings.resizable))
             .with_visible(false);
+        if primary && let Some(embedded) = &self.embedded {
+            attrs = embedded.attributes(attrs);
+        }
         attrs = if let Some([width, height]) = initial_size {
             attrs.with_inner_size(PhysicalSize::new(width, height))
         } else {
@@ -957,6 +1009,9 @@ impl App {
                 .as_ref()
                 .map(|ctrl| Arc::downgrade(&ctrl.service));
         }
+        if primary {
+            context.embedder = self.embedded.as_ref().map(|embedded| embedded.page());
+        }
         context.initial_activation = self.desktop.launches.as_ref().map(|l| l.initial());
         let context = Arc::new(context);
         let tap = self.recorder_for_window();
@@ -968,6 +1023,10 @@ impl App {
                         context,
                         location,
                         origins: self.origins.clone(),
+                        storage_root: self
+                            .embedded
+                            .as_ref()
+                            .and_then(|embedded| embedded.data_directory()),
                     },
                     updater: self.updater.clone(),
                     events: self.proxy.clone(),
@@ -1060,6 +1119,12 @@ impl App {
                     window_state,
                 ))
             })?;
+        if primary
+            && let Some(embedded) = &mut self.embedded
+            && let Some(window) = self.windows.get_mut(address)
+        {
+            embedded.created(address, &window.window);
+        }
         // App actions must work while the first Metal drawable is occluded.
         #[cfg(target_os = "macos")]
         if self.menu.owner.is_none() {
@@ -1108,6 +1173,7 @@ impl App {
             window.save_state_now();
             window.retire();
             self.retiring.insert(address, window);
+            self.close_embedded(address);
             #[cfg(target_os = "macos")]
             if self.menu.owner == Some(address) || self.windows.is_empty() {
                 let owner = self.windows.ordered().last().map(|(address, _)| *address);
@@ -1117,10 +1183,13 @@ impl App {
     }
 
     fn request_close(&mut self, address: WindowAddress) -> bool {
-        let allowed = self
-            .windows
-            .get_mut(address)
-            .is_some_and(|window| window.allows_close());
+        let allowed =
+            self.windows
+                .get_mut(address)
+                .is_some_and(|window| window.allows_close())
+                && self.embedded.as_ref().is_none_or(|embedded| {
+                    !embedded.is_primary(address) || embedded.allows_close()
+                });
         if allowed {
             self.close(address);
         }
@@ -1319,6 +1388,9 @@ impl ApplicationHandler<Event> for App {
         } else {
             self.memory.activity();
         }
+        if self.embedded_press(id, &event) {
+            return;
+        }
         if let Some(window) = self.windows.by_native_id(id) {
             #[cfg(target_os = "macos")]
             let focused = matches!(event, WindowEvent::Focused(true)).then(|| window.address());
@@ -1330,6 +1402,7 @@ impl ApplicationHandler<Event> for App {
                 self.install_menu(Some(owner));
             }
         }
+        self.report_embedded();
     }
 
     fn user_event(&mut self, events: &ActiveEventLoop, event: Event) {
@@ -1472,6 +1545,7 @@ impl ApplicationHandler<Event> for App {
                     self.request_close(address);
                 }
             }
+            Event::Embedded(command) => self.embedded_command(events, command),
             Event::LabeledWindow(source, command, reply) => {
                 self.labeled_window(events, source, command, reply);
             }
@@ -1517,6 +1591,13 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
                 window.show();
+                if let Some(embedded) = self
+                    .embedded
+                    .as_ref()
+                    .filter(|embedded| embedded.is_primary(address))
+                {
+                    embedded.shown();
+                }
                 crate::crash_monitor::after_first_frame();
                 if let Some(reply) = self.opening.remove(&address) {
                     reply.finish(Ok(address.id()));
@@ -1555,6 +1636,9 @@ impl ApplicationHandler<Event> for App {
                 self.request_close(address);
             }
             Event::RequestQuit(address) => {
+                if self.embedded_quit() {
+                    return;
+                }
                 if self.windows.get_mut(address).is_some()
                     && self.windows.allows_quit(WindowState::allows_close)
                 {
@@ -1639,7 +1723,7 @@ impl ApplicationHandler<Event> for App {
                 if self.windows.is_empty()
                     && self.retiring.is_empty()
                     && !error_dialog_open
-                    && !cfg!(target_os = "macos")
+                    && (!cfg!(target_os = "macos") || self.embedded.is_some())
                 {
                     events.exit();
                 }
@@ -2772,7 +2856,7 @@ mod tests {
         let sentinel = directory.path().join("never-recorded.oxjtap");
         let result = run_window_detailed(
             WindowRequest {
-                input: pack,
+                input: DocumentSource::Pack(pack),
                 width: None,
                 height: None,
                 title: None,
@@ -2788,6 +2872,7 @@ mod tests {
             Vec::new(),
             None,
             false,
+            None,
             None,
         );
         drop(server);

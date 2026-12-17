@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: MIT
+//! Opens a page from an HTTP server. The HTML compiles into an in-memory pack
+//! with the stylesheets and fonts its first paint needs. The page loads
+//! everything else from the server itself.
+
+use serde_json::json;
+use url::Url;
+use vellium_assets::Pack;
+use vellium_net::Allowlist;
+use vellium_packer::{MimeSpec, PackBuilder, PackerError, compile_html_to_document_bin};
+use vellium_types::pack::{DOCUMENT_PATH, MANIFEST_PATH, is_valid_pack_path};
+
+use crate::{HostError, failure};
+
+#[derive(Clone, Debug)]
+pub struct UrlDocument {
+    pub url: Url,
+    /// Names the app's storage and its window's class.
+    pub app_name: String,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub resizable: bool,
+}
+
+impl UrlDocument {
+    pub(crate) fn load(&self) -> Result<Pack, HostError> {
+        let (url, html) = self.fetch_page()?;
+        build(self, &url, &html, |path| {
+            let (head, body) = get(&url, url.join(path).ok()?)?;
+            (200..300).contains(&head.status).then(|| {
+                let mime = header(&head, "content-type").unwrap_or_default();
+                (mime.to_owned(), body)
+            })
+        })
+        .map_err(|error| failure("DocumentError", error))
+    }
+
+    fn fetch_page(&self) -> Result<(Url, String), HostError> {
+        let page = &self.url;
+        let fail = |detail: String| failure("DocumentError", format!("{page}: {detail}"));
+        let (head, body) =
+            get(page, page.clone()).ok_or_else(|| fail("the server did not answer".into()))?;
+        if !(200..300).contains(&head.status) {
+            return Err(fail(format!("HTTP status {}", head.status)));
+        }
+        let mime = header(&head, "content-type").unwrap_or_default();
+        if !mime.to_ascii_lowercase().starts_with("text/html") {
+            return Err(fail(format!("expected text/html, got {mime:?}")));
+        }
+        let mut url = Url::parse(&head.url).map_err(|error| fail(error.to_string()))?;
+        url.set_fragment(page.fragment());
+        let html = String::from_utf8_lossy(&body);
+        Ok((url, html.trim_start_matches('\u{feff}').to_owned()))
+    }
+}
+
+fn get(page: &Url, url: Url) -> Option<(vellium_net::Response, Vec<u8>)> {
+    vellium_net::fetch_blocking(Allowlist::new(&[], Some(page.clone())), url, &|| false)
+}
+
+fn header<'a>(head: &'a vellium_net::Response, name: &str) -> Option<&'a str> {
+    head.headers
+        .iter()
+        .find_map(|(key, value)| (key == name).then_some(value.as_str()))
+}
+
+fn build(
+    document: &UrlDocument,
+    url: &Url,
+    html: &str,
+    mut fetch: impl FnMut(&str) -> Option<(String, Vec<u8>)>,
+) -> Result<Pack, Box<dyn std::error::Error>> {
+    let compiled = compile_html_to_document_bin(html, url.path())?;
+    let mut pack = PackBuilder::new();
+    let mut seen = std::collections::HashSet::new();
+    for path in compiled.blocking {
+        if !is_valid_pack_path(&path) || !seen.insert(path.clone()) {
+            continue;
+        }
+        match fetch(&path) {
+            Some((mime, bytes)) => pack.add_entry(path, MimeSpec::from_mime(&mime), bytes)?,
+            None => eprintln!("vellium: could not load {path}"),
+        }
+    }
+    let manifest = json!({
+        "version": 1,
+        "app_name": document.app_name,
+        "entry_html": "/index.html",
+        "served": { "url": url.as_str() },
+        "window": {
+            "title": document.title,
+            "width": document.width,
+            "height": document.height,
+            "resizable": document.resizable,
+        },
+    });
+    pack.add_entry(DOCUMENT_PATH, MimeSpec::Builtin(0), compiled.bytes)?;
+    pack.add_entry(
+        MANIFEST_PATH,
+        MimeSpec::from_mime("application/json"),
+        serde_json::to_vec(&manifest)?,
+    )?;
+    let bytes = pack.build().map_err(|error: PackerError| error)?;
+    Ok(Pack::from_bytes(bytes.into())?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::{DocumentOrigin, document_location};
+
+    #[test]
+    fn a_fetched_page_becomes_a_pack_served_by_its_origin() {
+        let document = UrlDocument {
+            url: Url::parse("http://127.0.0.1:5000/").unwrap(),
+            app_name: "Notes".into(),
+            title: "Notes".into(),
+            width: 640,
+            height: 480,
+            resizable: true,
+        };
+        let html = r#"<!doctype html><link rel="stylesheet" href="/a.css">
+            <link rel="stylesheet" href="/missing.css"><script type="module" src="/a.js"></script>"#;
+        let mut requested = Vec::new();
+        let pack = build(&document, &document.url, html, |path| {
+            requested.push(path.to_owned());
+            (path == "/a.css").then(|| ("text/css; charset=utf-8".into(), b"a{}".to_vec()))
+        })
+        .unwrap();
+        assert_eq!(requested, ["/a.css", "/missing.css"]);
+        assert_eq!(pack.entry("/a.css").unwrap().bytes.as_ref(), b"a{}");
+        assert!(pack.entry("/missing.css").is_none());
+        assert!(
+            pack.entry("/a.js").is_none(),
+            "scripts come from the server"
+        );
+        assert_eq!(pack.document().unwrap().scripts().len(), 3);
+        let (url, origin) = document_location(&pack).unwrap();
+        assert_eq!(
+            (url.as_str(), origin),
+            ("http://127.0.0.1:5000/", DocumentOrigin::App)
+        );
+    }
+}

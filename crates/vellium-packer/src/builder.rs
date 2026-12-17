@@ -123,13 +123,15 @@ impl PackBuilder {
             let (mime_id, mime_off, mime_len) = match mime {
                 MimeSpec::Builtin(id) => (*id, 0u32, 0u16),
                 MimeSpec::Custom(custom) => {
-                    let off =
-                        u32::try_from(string_pool.len()).map_err(|_| PackerError::SizeOverflow {
+                    let off = u32::try_from(string_pool.len()).map_err(|_| {
+                        PackerError::SizeOverflow {
                             reason: "string pool exceeds u32::MAX",
-                        })?;
-                    let len = u16::try_from(custom.len()).map_err(|_| PackerError::SizeOverflow {
-                        reason: "custom MIME exceeds u16::MAX bytes",
+                        }
                     })?;
+                    let len =
+                        u16::try_from(custom.len()).map_err(|_| PackerError::SizeOverflow {
+                            reason: "custom MIME exceeds u16::MAX bytes",
+                        })?;
                     string_pool.extend_from_slice(custom.as_bytes());
                     (MIME_CUSTOM, off, len)
                 }
@@ -163,12 +165,11 @@ impl PackBuilder {
             });
         }
 
-        let strings_end =
-            strings_offset_usize
-                .checked_add(string_pool.len())
-                .ok_or(PackerError::SizeOverflow {
-                    reason: "string pool end overflow",
-                })?;
+        let strings_end = strings_offset_usize.checked_add(string_pool.len()).ok_or(
+            PackerError::SizeOverflow {
+                reason: "string pool end overflow",
+            },
+        )?;
         let data_offset_usize =
             align_up(strings_end, PACK_DATA_ALIGN).ok_or(PackerError::SizeOverflow {
                 reason: "data_offset alignment overflow",
@@ -201,11 +202,15 @@ impl PackBuilder {
                     reason: "strings_offset exceeds u32::MAX",
                 }
             })?,
-            strings_len: u32::try_from(string_pool.len()).map_err(|_| PackerError::SizeOverflow {
-                reason: "strings_len exceeds u32::MAX",
+            strings_len: u32::try_from(string_pool.len()).map_err(|_| {
+                PackerError::SizeOverflow {
+                    reason: "strings_len exceeds u32::MAX",
+                }
             })?,
-            data_offset: u32::try_from(data_offset_usize).map_err(|_| PackerError::SizeOverflow {
-                reason: "data_offset exceeds u32::MAX",
+            data_offset: u32::try_from(data_offset_usize).map_err(|_| {
+                PackerError::SizeOverflow {
+                    reason: "data_offset exceeds u32::MAX",
+                }
             })?,
         };
 
