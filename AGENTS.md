@@ -30,8 +30,8 @@ you can.
 | --- | --- |
 | dom | `packages/@vellium/dom` (the JavaScript DOM, events, CSSOM, observers, timers, History and every Web API facade, including Canvas 2D's recorder, FontFace, storage, crypto, clipboard and files, and the journal encoder); `crates/vellium-js` (the V8 embedding, module loader, event loop, `__vellium` bindings, structuredClone); `crates/vellium-journal`; `crates/vellium-net`; `crates/vellium-native` and `crates/vellium-native-macros` (native modules for apps) |
 | engine | `crates/vellium-mirror`, `crates/vellium-style`, `crates/vellium-layout`, `crates/vellium-text`, `crates/vellium-assets`, `crates/vellium-a11y`, and code forked from Blitz |
-| gpu | `crates/vellium-paint`, `crates/vellium-compositor`, `crates/vellium-gpu` (with `shaders/*.wgsl`), `crates/vellium-canvas`, `crates/vellium-updater`, `crates/vellium-host` (with the `vellium-runtime` binary that wires the areas together) |
-| tools | `crates/vellium-cli`, `packages/vellium`, `packages/@vellium/vite-plugin`, the optional compatibility modules (`packages/@vellium/tauri`, `crates/vellium-tauri`, `crates/vellium-tauri-macros`), `npm/` (the per-platform binary packages), `tests/`, `apps/`, `vendor/`, `.github/`, `scripts/`, `deny.toml`, the root `Cargo.toml` and `package.json`, `rust-toolchain.toml` |
+| gpu | `crates/vellium-paint`, `crates/vellium-compositor`, `crates/vellium-gpu` (with `shaders/*.wgsl`), `crates/vellium-canvas`, `crates/vellium-updater`, `crates/vellium-host` (with the `vellium-runtime` binary that wires the areas together), `crates/vellium-ffi` and `dotnet/` (the C ABI and the .NET library over it) |
+| tools | `crates/vellium-cli`, `crates/vellium-packer`, `packages/vellium`, `packages/@vellium/vite-plugin`, the optional compatibility modules (`packages/@vellium/tauri`, `crates/vellium-tauri`, `crates/vellium-tauri-macros`), `npm/` (the per-platform binary packages), `tests/`, `apps/`, `samples/`, `vendor/`, `.github/`, `scripts/`, `deny.toml`, the root `Cargo.toml` and `package.json`, `rust-toolchain.toml` |
 | docs | `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `LICENSE`, `NOTICE`, `AGENTS.md`, `docs/`, `skills/`, `site/` (the documentation site) |
 
 **Shared types.** `crates/vellium-types` holds one module per seam between
@@ -77,7 +77,8 @@ issue that says exactly what you need.
   uses safe `x11rb`); Linux glibc `memory.rs` to call `mallopt` and
   `malloc_trim`, which std does not wrap; and `crash_signal.rs`, whose one
   `unsafe impl crash_handler::CrashEvent` hands the crashing thread's context
-  to the already connected crash monitor without allocating or taking locks. In `vellium-assets`, the only opt-in is the `ffi` module
+  to the already connected crash monitor without allocating or taking locks. `vellium-ffi` opts in only
+  in `src/abi.rs`, which exports the C ABI and reads its callers' pointers. In `vellium-assets`, the only opt-in is the `ffi` module
   in `src/avif.rs`, which calls rav1d's C ABI (`dav1d_*`); the crate root stays
   denied. Every `unsafe` block or `unsafe fn` impl carries a `// SAFETY:`
   comment. Prefer a maintained safe crate, `bytemuck` and safe wgpu APIs; a

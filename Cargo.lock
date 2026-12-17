@@ -6454,6 +6454,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vellium-ffi"
+version = "0.6.1"
+dependencies = [
+ "url",
+ "vellium-host",
+]
+
+[[package]]
 name = "vellium-gpu"
 version = "0.6.1"
 dependencies = [

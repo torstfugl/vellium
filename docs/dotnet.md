@@ -1,0 +1,78 @@
+# .NET apps
+
+`dotnet/Vellium` opens a Vellium window inside a .NET process. The app keeps
+its own server, updater and crash handling, and the page runs unmodified.
+
+```csharp
+[STAThread]
+static void Main()
+{
+    using var window = new VelliumWindow(new WindowOptions { Title = "Notes", Size = new(1200, 800) });
+    window.MessageReceived += (_, e) => window.SendMessage($"You said {e.Message}");
+    window.Load(new Uri("http://127.0.0.1:5000/"));
+    window.Run(); // returns when the window has closed
+}
+```
+
+[`samples/HelloDotnet`](../samples/HelloDotnet/Program.cs) is a complete app with a Kestrel server, a React page and its own title
+bar.
+
+## The page
+
+`Load` takes an `http` or `https` URL, normally the app's own loopback server.
+Vellium fetches the HTML with its stylesheets and preloaded fonts before it
+opens the window. The page then loads modules, images, workers and data from
+the same server, with relative URLs, streaming responses and cookies. Cookies
+belong to that server only and last until the process ends.
+
+Two things differ from a WebView. `document.cookie` is empty, and the page's
+`Content-Security-Policy` is not enforced. Vellium only connects to the page's
+own origin.
+
+`WindowOptions.DataDirectory` holds localStorage, IndexedDB and compiled
+scripts. Storage belongs to the origin, port included, so keep the port the
+same between launches.
+
+## Messages
+
+The page gets `window.external` before any of its scripts run:
+
+```js
+window.external.receiveMessage(text => console.log(text));
+window.external.sendMessage("hello");
+```
+
+`SendMessage` does not wait for a page that has not registered a callback, so
+let the page speak first.
+
+## Threads
+
+`Run` blocks the main thread and raises every event on it. Any other thread can
+use the window while it is open, and calls take effect after they return. Use
+`Invoke` or `InvokeAsync` to run code on the window's thread. File dialogs and
+messages are asynchronous, so the page keeps running behind them.
+
+A process can run one window, once. Windows needs `[STAThread]` on `Main`, and
+macOS needs the main thread.
+
+## The native library
+
+`cargo build --release -p vellium-ffi` builds `vellium_ffi.dll`,
+`libvellium_ffi.so` or `libvellium_ffi.dylib`. The project copies it from `target/release`, or from the
+path in the `VelliumNativePath` property. A package takes one library for each
+platform from `dotnet/Vellium/runtimes/<rid>/native`.
+
+The library installs no crash handler, updater or single-instance check, and no
+signal handler of its own. `crates/vellium-ffi/src/abi.rs` documents its C ABI
+for other languages.
+
+## Tests
+
+```
+cargo test -p vellium-ffi
+dotnet test dotnet/Vellium.Tests
+```
+
+Set `VELLIUM_WINDOW_TESTS=1` to include the tests that open windows. A test can
+also drive the page through Vellium's test-control protocol with
+`WindowOptions.TestControlPath`.

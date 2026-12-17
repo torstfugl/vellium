@@ -1,0 +1,36 @@
+<!-- SPDX-License-Identifier: MIT -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <Version>0.6.1</Version>
+    <Description>Opens a Vellium window in a .NET app's own process. Vellium runs React apps natively, without a WebView.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    The native library. A package carries one for each platform from
+    runtimes/<rid>/native. A project reference copies one file next to the app:
+    VelliumNativePath, or what cargo built in this repository.
+  -->
+  <PropertyGroup>
+    <VelliumNativeName Condition="$([MSBuild]::IsOSPlatform('Windows'))">vellium_ffi.dll</VelliumNativeName>
+    <VelliumNativeName Condition="$([MSBuild]::IsOSPlatform('Linux'))">libvellium_ffi.so</VelliumNativeName>
+    <VelliumNativeName Condition="$([MSBuild]::IsOSPlatform('OSX'))">libvellium_ffi.dylib</VelliumNativeName>
+    <VelliumNativePath Condition="'$(VelliumNativePath)' == ''">$(MSBuildThisFileDirectory)../../target/release/$(VelliumNativeName)</VelliumNativePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(VelliumNativePath)" Condition="Exists('$(VelliumNativePath)')" Link="$(VelliumNativeName)" CopyToOutputDirectory="PreserveNewest" Pack="false" />
+    <None Include="runtimes/**" Pack="true" PackagePath="runtimes" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Vellium.Tests" />
+  </ItemGroup>
+</Project>
