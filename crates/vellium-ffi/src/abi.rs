@@ -547,3 +547,79 @@ pub unsafe extern "C" fn vellium_window_message_box(
         Ok(window.message_box(message, done)?)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicI32, Ordering},
+    };
+
+    use super::*;
+
+    #[test]
+    fn a_missing_window_is_an_argument_error_with_a_message() {
+        let mut buffer = [0; 8];
+        // SAFETY: null is allowed for the window, and the buffer has that room.
+        let (status, length) = unsafe {
+            (
+                vellium_window_close(std::ptr::null()),
+                vellium_last_error(buffer.as_mut_ptr(), buffer.len()),
+            )
+        };
+        assert_eq!(status, Status::InvalidArgument);
+        assert_eq!(&buffer, b"the wind");
+        assert_eq!(length, "the window is null".len());
+    }
+
+    #[test]
+    fn a_callback_runs_once_even_when_its_call_fails() {
+        unsafe extern "C" fn posted(context: *mut c_void, ran: i32) {
+            // SAFETY: the test passes its counter, which outlives the call.
+            unsafe { &*context.cast::<AtomicI32>() }.fetch_add(1 + ran * 100, Ordering::SeqCst);
+        }
+        let calls = AtomicI32::new(0);
+        let mut window = std::ptr::null_mut();
+        // SAFETY: the pointers are valid, and the window is freed once, last.
+        unsafe {
+            assert_eq!(vellium_window_new(&mut window), Status::Ok);
+            let context = (&raw const calls).cast_mut().cast();
+            assert_eq!(
+                vellium_window_post(window, posted, context),
+                Status::NotOpen
+            );
+            assert_eq!(
+                vellium_window_post(std::ptr::null(), posted, context),
+                Status::InvalidArgument
+            );
+            assert_eq!(vellium_window_free(window), Status::Ok);
+        }
+        assert_eq!(calls.into_inner(), 2);
+    }
+
+    #[test]
+    fn a_dismissed_dialog_answers_with_no_paths() {
+        unsafe extern "C" fn chosen(context: *mut c_void, paths: *const Text, count: usize) {
+            // SAFETY: the test passes its list, and the paths are valid here.
+            unsafe {
+                let texts = slice(paths, count).iter().map(|text| text.copy().unwrap());
+                (*context.cast::<Mutex<Vec<Vec<_>>>>())
+                    .lock()
+                    .unwrap()
+                    .push(texts.collect());
+            }
+        }
+        let answers: Mutex<Vec<Vec<Option<String>>>> = Mutex::default();
+        // SAFETY: null is allowed for the window and the request.
+        let status = unsafe {
+            vellium_window_file_dialog(
+                std::ptr::null(),
+                std::ptr::null(),
+                chosen,
+                (&raw const answers).cast_mut().cast(),
+            )
+        };
+        assert_eq!(status, Status::InvalidArgument);
+        assert_eq!(answers.into_inner().unwrap(), [Vec::new()]);
+    }
+}
