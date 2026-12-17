@@ -29,7 +29,7 @@ import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
 import { hasTransientActivation } from "./activation.js";
 import { sliderKey, syncSlider } from "./range-input.js";
-import { computedStyle, CSSStyleDeclaration } from "./style.js";
+import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
 import { NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
 import { MutationObserver, MutationRecord, observeDetachedSubtree, queueMutation, signalSlotChange } from "./mutation.js";
 import {
@@ -316,7 +316,10 @@ export class Node extends EventTarget {
       },
     });
     if (node !== this) aliasEventTarget(this, node);
-    const state = { id, type, owner, parent: null, value, interfaces: nodeInterfaces };
+    // V8 keeps the properties an object starts with inside it, and puts later ones in a second one.
+    const state: NodeState = {
+      id, type, owner, parent: null, value, interfaces: nodeInterfaces, tracked: undefined, attributes: undefined,
+    };
     nodes.set(node, state);
     if (owner !== null) rememberNode(documents.get(owner)!.journal, state, node, true);
     return node;
@@ -992,6 +995,36 @@ const styles = new WeakMap<Element, CSSStyleDeclaration>();
 const datasets = new WeakMap<Element, Record<string, string>>();
 const attributeLists = new WeakMap<Element, NamedNodeMap>();
 
+/** The style attribute as the CSSOM reads and writes it, without synchronizing it. */
+class ElementStyle implements InlineStyle {
+  readonly #element: Element;
+
+  constructor(element: Element) { this.#element = element; }
+
+  read(): string | null { return nodeState(this.#element).attributes?.get(STYLE_KEY)?.value ?? null; }
+
+  specified(name: string, value: string): string | null {
+    const host = documents.get(this.#element.ownerDocument)?.cssom;
+    return host?.cssSpecifiedValue ? host.cssSpecifiedValue(name, value) : value;
+  }
+
+  commit(text: string, changes: StyleChanges): void {
+    const element = this.#element;
+    const oldValue = this.read();
+    storeAttribute(element, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text });
+    if (oldValue === null) unsyncedStyles.add(element);
+    const journal = journalFor(element);
+    if (journal !== null) {
+      for (const [name, declaration] of changes) {
+        const property = journal.intern(AtomKind.CssProperty, name);
+        journal.record(Opcode.SetStyle, nodeId(element), property, declaration.value, declaration.important ? STYLE_IMPORTANT : 0);
+      }
+    }
+    queueMutation(element, { type: "attributes", name: "style", namespace: null, oldValue });
+    customElementAttributeChanged(element, "style", oldValue, text, null);
+  }
+}
+
 export class Element extends ParentNode {
   readonly localName: string;
   readonly namespaceURI: string | null;
@@ -1099,29 +1132,7 @@ export class Element extends ParentNode {
   get style(): CSSStyleDeclaration {
     let style = styles.get(this);
     if (style === undefined) {
-      // The CSSOM reads and writes the attribute without synchronizing it.
-      const current = () => nodeState(this).attributes?.get(STYLE_KEY)?.value ?? null;
-      style = new CSSStyleDeclaration({
-        read: current,
-        specified: (name, value) => {
-          const host = documents.get(this.ownerDocument)?.cssom;
-          return host?.cssSpecifiedValue ? host.cssSpecifiedValue(name, value) : value;
-        },
-        commit: (text, changes) => {
-          const oldValue = current();
-          storeAttribute(this, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text });
-          if (oldValue === null) unsyncedStyles.add(this);
-          const journal = journalFor(this);
-          if (journal !== null) {
-            for (const [name, declaration] of changes) {
-              const property = journal.intern(AtomKind.CssProperty, name);
-              journal.record(Opcode.SetStyle, nodeId(this), property, declaration.value, declaration.important ? STYLE_IMPORTANT : 0);
-            }
-          }
-          queueMutation(this, { type: "attributes", name: "style", namespace: null, oldValue });
-          customElementAttributeChanged(this, "style", oldValue, text, null);
-        },
-      });
+      style = new CSSStyleDeclaration(new ElementStyle(this));
       styles.set(this, style);
     }
     return style;
@@ -1160,8 +1171,8 @@ export class Element extends ParentNode {
   setAttribute(name: string, value: string): void {
     if (arguments.length < 2) throw new TypeError("setAttribute requires name and value");
     name = validateLocalName(this.#normalName(name), false);
-    const attribute = this.#namedAttribute(name) ?? { name, localName: name, namespaceURI: null, prefix: null };
-    writeAttribute(this, { ...attribute, value: String(value) });
+    const { localName, prefix, namespaceURI } = this.#namedAttribute(name) ?? { localName: name, prefix: null, namespaceURI: null };
+    writeAttribute(this, { name, localName, prefix, namespaceURI, value: String(value) });
   }
 
   setAttributeNS(namespace: string | null, name: string, value: string): void {

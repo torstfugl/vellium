@@ -3,9 +3,10 @@
 import { DOMException } from "./events.js";
 
 type Declaration = { value: string; important: boolean };
-type InlineStyle = {
+export type StyleChanges = ReadonlyMap<string, Declaration>;
+export type InlineStyle = {
   read(): string | null;
-  commit(text: string, changes: ReadonlyMap<string, Declaration>): void;
+  commit(text: string, changes: StyleChanges): void;
   computed?(property: string): string;
   specified?(name: string, value: string): string | null;
   /** The names an at-rule's block takes, in place of the properties. */
@@ -155,27 +156,32 @@ export function computedStyle(read: (name: string) => string): CSSStyleDeclarati
 
 export class CSSStyleDeclaration {
   readonly [index: number]: string;
+  readonly #owner: InlineStyle;
+
+  // One handler serves every declaration. A page can hold thousands.
+  static readonly #handler: ProxyHandler<CSSStyleDeclaration> = {
+    get(target, key, receiver) {
+      if (typeof key !== "string" || Reflect.has(target, key)) return Reflect.get(target, key, receiver);
+      if (/^(0|[1-9]\d*)$/.test(key)) return receiver.item(Number(key)) || undefined;
+      const name = namedProperty(key);
+      return supported(name, target.#owner) ? receiver.getPropertyValue(name) : undefined;
+    },
+    set(target, key, value, receiver) {
+      if (typeof key !== "string" || Reflect.has(target, key)) return Reflect.set(target, key, value, receiver);
+      const name = namedProperty(key);
+      if (!supported(name, target.#owner)) return Reflect.set(target, key, value, receiver);
+      receiver.setProperty(name, value === null ? "" : String(value));
+      return true;
+    },
+    has(target, key) {
+      return Reflect.has(target, key) || typeof key === "string" && supported(namedProperty(key), target.#owner);
+    },
+  };
 
   constructor(owner: InlineStyle) {
     if (owner === undefined) throw new TypeError("Illegal CSSStyleDeclaration constructor");
-    const proxy = new Proxy(this, {
-      get(target, key, receiver) {
-        if (typeof key !== "string" || Reflect.has(target, key)) return Reflect.get(target, key, receiver);
-        if (/^(0|[1-9]\d*)$/.test(key)) return receiver.item(Number(key)) || undefined;
-        const name = namedProperty(key);
-        return supported(name, owner) ? receiver.getPropertyValue(name) : undefined;
-      },
-      set(target, key, value, receiver) {
-        if (typeof key !== "string" || Reflect.has(target, key)) return Reflect.set(target, key, value, receiver);
-        const name = namedProperty(key);
-        if (!supported(name, owner)) return Reflect.set(target, key, value, receiver);
-        receiver.setProperty(name, value === null ? "" : String(value));
-        return true;
-      },
-      has(target, key) {
-        return Reflect.has(target, key) || typeof key === "string" && supported(namedProperty(key), owner);
-      },
-    });
+    this.#owner = owner;
+    const proxy = new Proxy(this, CSSStyleDeclaration.#handler);
     owners.set(proxy, owner);
     return proxy;
   }
