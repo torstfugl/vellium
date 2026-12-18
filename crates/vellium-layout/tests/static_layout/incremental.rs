@@ -73,10 +73,10 @@ const CLASSES: [&str; 33] = [
     "active red",
 ];
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn below(&mut self, limit: usize) -> usize {
+    pub(super) fn below(&mut self, limit: usize) -> usize {
         self.0 = self
             .0
             .wrapping_mul(6_364_136_223_846_793_005)
@@ -84,7 +84,7 @@ impl Random {
         (self.0 >> 33) as usize % limit
     }
 
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+    pub(super) fn pick<T: Copy>(&mut self, from: &[T]) -> T {
         from[self.below(from.len())]
     }
 }
@@ -399,7 +399,7 @@ fn excerpt(line: &str, other: &str) -> String {
 
 /// Every fragment in tree order with ids replaced by their position, and
 /// without font instances, which two engines number differently.
-fn dump(tree: &FragmentTree) -> String {
+pub(super) fn dump(tree: &FragmentTree) -> String {
     let mut order = HashMap::new();
     let mut pending = vec![tree.root];
     let mut list = Vec::new();

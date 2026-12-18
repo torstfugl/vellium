@@ -44,6 +44,8 @@ mod query_tests;
 mod scrollbar_tests;
 #[path = "static_layout/shadow.rs"]
 mod shadow_tests;
+#[path = "static_layout/stacks.rs"]
+mod stack_tests;
 #[path = "static_layout/tables.rs"]
 mod table_tests;
 #[path = "static_layout/web_animations.rs"]
