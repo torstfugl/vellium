@@ -887,11 +887,12 @@ impl DocumentEngine for StaticDocument<'_> {
         // Typing in a textarea changes neither styles nor the area's size.
         let only_fields = !animated && !self.changed && self.layout_input == Some(layout_input);
         if only_fields && self.edited_textareas.is_empty() {
-            let scrolled = self.apply_scroll_commands(input, false);
-            if scrolled {
+            // A scroll alone keeps the generation, so a painter moves the
+            // scroll nodes of what it built instead of building again.
+            if self.apply_scroll_commands(input, false) {
                 self.snapshot.scroll_revision = self.snapshot.scroll_revision.wrapping_add(1);
             }
-            if scrolled | std::mem::take(&mut self.repaint) {
+            if std::mem::take(&mut self.repaint) {
                 self.snapshot.generation = next_generation();
             }
             return Ok(());

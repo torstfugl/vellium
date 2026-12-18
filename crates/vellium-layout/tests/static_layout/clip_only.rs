@@ -112,7 +112,7 @@ fn boxes_that_only_clip_stay_out_of_the_scroll_index() {
             offsets: &offsets,
         };
         page.update(frame);
-        assert_eq!(generation(&page) != before, scrolls, "box {index}");
+        assert_eq!(generation(&page), before, "box {index}");
         assert_eq!(
             page.engine.snapshot().0.scroll_revision != revision,
             scrolls,
@@ -138,6 +138,7 @@ fn a_scroll_moves_the_scroll_revision_and_a_scroll_with_a_change_moves_the_gener
 
     page.scroll_to(0, DOWN);
     let (scrolled_generation, scrolled) = tree(&page);
+    assert_eq!(scrolled_generation, generation);
     assert_ne!(scrolled, revision);
 
     // A change in the same frame as a scroll is a change of the tree.

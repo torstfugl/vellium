@@ -161,8 +161,10 @@ pub struct FragmentTree {
     pub caret: Option<InsertionCaret>,
     pub nodes: Fragments,
     /// A process-wide value that changes whenever the engine changes the
-    /// tree, so a painter can reuse what it built from a tree of the same
-    /// generation. Zero means unknown, and a painter builds again.
+    /// tree in any way other than `scroll_revision` describes, so a painter
+    /// can reuse what it built from a tree of the same generation once it has
+    /// applied the scroll offsets. Zero means unknown, and a painter builds
+    /// again.
     pub generation: u64,
     /// Changes when only scroll offsets, and the IME area they move, change
     /// within one `generation`, so a painter can move the scroll nodes of what
