@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!doctype html><meta charset="utf-8">
+<title>Sticky and fixed boxes and nested scrollers, scrolled by script after the page was painted</title>
+<style>
+  html { scrollbar-width: none }
+  body { margin: 0; height: 900px }
+  #page { position: absolute; left: 0; top: 0; width: 100%; height: 900px; background: repeating-linear-gradient(#eef 0 30px, #cde 30px 60px) }
+  #bar { position: sticky; top: 6px; margin-left: 10px; width: 90px; height: 20px; background: #f90 }
+  #badge { position: fixed; right: 10px; bottom: 10px; width: 40px; height: 40px; background: #e35 }
+  #pane { position: absolute; left: 120px; top: 230px; width: 110px; height: 100px; overflow: auto; scrollbar-width: none; background: #fff }
+  #pane-bar { position: sticky; top: 4px; margin-left: 10px; width: 50px; height: 14px; background: #3a5 }
+  #outer { position: absolute; left: 250px; top: 320px; width: 90px; height: 90px; overflow: auto; scrollbar-width: none; background: #fff }
+  #nested { width: 70px; height: 40px; overflow: auto; scrollbar-width: none; margin: 10px; background: #ddd }
+</style>
+<div id="page"></div>
+<div id="bar"></div>
+<div id="badge"></div>
+<div id="pane"><div id="pane-bar"></div><div style="height:400px;background:repeating-linear-gradient(#27a 0 20px, #8cf 20px 40px)"></div></div>
+<div id="outer">
+  <div id="nested"><div style="height:200px;background:repeating-linear-gradient(#a3a 0 10px, #fdf 10px 20px)"></div></div>
+  <div style="height:300px;background:repeating-linear-gradient(#27a 0 20px, #8cf 20px 40px)"></div>
+</div>
