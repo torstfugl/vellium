@@ -49,6 +49,8 @@ mod platform_tests;
 mod react_dom_lane_tests;
 #[path = "document/reopen.rs"]
 mod reopen_tests;
+#[path = "document/selectors.rs"]
+mod selectors_tests;
 #[path = "document/shadow_dom.rs"]
 mod shadow_dom_tests;
 #[path = "document/shutdown.rs"]

@@ -2,8 +2,8 @@
 //! Journal-fed document arena. The document thread is its only writer.
 
 use std::borrow::Cow;
-use std::cell::Cell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arena::Arena;
 use markup5ever::{LocalName, Namespace, ns};
@@ -69,6 +69,10 @@ pub struct Document {
     /// The cascade data of each shadow root's stylesheets, which vellium-style
     /// builds and Stylo reads for the elements of that shadow tree.
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
+    /// The connected elements that have an attribute, by its lowercase name
+    /// and in tree order. A selector query fills a name when it first needs
+    /// it, and a commit drops the names whose holders it may have changed.
+    attribute_holders: RefCell<HashMap<LocalName, Vec<NodeId>>>,
 }
 
 /// A range that `::highlight(name)` styles.
@@ -466,6 +470,7 @@ impl Document {
             sheet_owners: BTreeSet::new(),
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
+            attribute_holders: RefCell::default(),
         })
     }
 

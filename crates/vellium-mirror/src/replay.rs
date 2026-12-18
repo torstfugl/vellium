@@ -248,6 +248,9 @@ impl Document {
         self.document_selection = selection;
         self.scroll_commands.extend(scroll_commands);
         self.image_sources.extend(image_sources);
+        if !child_lists.is_empty() {
+            self.attribute_holders.get_mut().clear();
+        }
         for (parent, change) in child_lists {
             // Capture the old edge elements and emptiness once, even when several
             // batches change the child list before the next style read.
@@ -308,6 +311,10 @@ impl Document {
                         {
                             self.selector_dirty.insert(node.id);
                             self.selector_pending.insert(node.id);
+                            let holders = self.attribute_holders.get_mut();
+                            for attr in old.attrs.iter().chain(&new.attrs) {
+                                holders.remove(&attr.name.to_ascii_lowercase());
+                            }
                         }
                         if dom.affects_boxes(&node.dom) {
                             self.layout_changes.content.insert(node.id);
