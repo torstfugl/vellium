@@ -100,6 +100,7 @@ fn tree(x: f32) -> FragmentTree {
         ime_area: None,
         nodes: [(ROOT, viewport), (BOX, child)].into(),
         generation: 0,
+        scroll_revision: 0,
     }
 }
 

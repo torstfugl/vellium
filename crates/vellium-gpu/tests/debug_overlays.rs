@@ -179,6 +179,7 @@ impl Scene {
                 ime_area: None,
                 nodes: [(ROOT, root), (BOX, red)].into(),
                 generation: 0,
+                scroll_revision: 0,
             },
             viewport: Viewport {
                 css,

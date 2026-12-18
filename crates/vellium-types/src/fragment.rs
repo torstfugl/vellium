@@ -164,6 +164,10 @@ pub struct FragmentTree {
     /// tree, so a painter can reuse what it built from a tree of the same
     /// generation. Zero means unknown, and a painter builds again.
     pub generation: u64,
+    /// Changes when only scroll offsets, and the IME area they move, change
+    /// within one `generation`, so a painter can move the scroll nodes of what
+    /// it built instead of building again.
+    pub scroll_revision: u64,
 }
 
 /// Fragments in the order of their ids. A clone shares the fragments, and a

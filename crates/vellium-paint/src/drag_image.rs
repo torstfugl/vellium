@@ -387,6 +387,7 @@ fn build_from_fragments(
         caret: None,
         ime_area: None,
         generation: 0,
+        scroll_revision: 0,
     };
     let mut frame =
         crate::build_frame_for_document(target.document, &sub_tree, mirror, resource_updates, dpr)
@@ -621,6 +622,7 @@ mod tests {
             ime_area: None,
             nodes,
             generation: 1,
+            scroll_revision: 0,
         };
 
         let image = build_drag_image(
@@ -681,6 +683,7 @@ mod tests {
                 ),
             )]),
             generation: 1,
+            scroll_revision: 0,
         };
 
         assert!(
@@ -815,6 +818,7 @@ mod tests {
             ime_area: None,
             nodes: css::Fragments::from([(FragmentId(1), viewport), (FragmentId(2), card)]),
             generation: 1,
+            scroll_revision: 0,
         };
 
         let (image, shift) = build_drag_image_clipped(

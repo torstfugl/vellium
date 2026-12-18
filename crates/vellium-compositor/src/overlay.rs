@@ -142,6 +142,7 @@ mod tests {
                 },
             )]),
             generation: 1,
+            scroll_revision: 0,
         }
     }
 
@@ -374,6 +375,7 @@ mod tests {
                 ),
             ]),
             generation: 1,
+            scroll_revision: 0,
         };
 
         // Child document is scrolled by y=30; card spans layout y=20..70 (viewport y=-10..40).
@@ -480,6 +482,7 @@ mod tests {
                 ),
             ]),
             generation: 1,
+            scroll_revision: 0,
         };
 
         let viewport = Viewport {

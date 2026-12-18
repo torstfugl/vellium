@@ -104,6 +104,7 @@ fn boxes_that_only_clip_stay_out_of_the_scroll_index() {
             generation: 1,
         }];
         let before = generation(&page);
+        let revision = page.engine.snapshot().0.scroll_revision;
         let mut frame = input();
         frame.scroll = ScrollSync {
             frame: 1,
@@ -113,10 +114,44 @@ fn boxes_that_only_clip_stay_out_of_the_scroll_index() {
         page.update(frame);
         assert_eq!(generation(&page) != before, scrolls, "box {index}");
         assert_eq!(
+            page.engine.snapshot().0.scroll_revision != revision,
+            scrolls,
+            "box {index}"
+        );
+        assert_eq!(
             page.frame(index).offset,
             if scrolls { DOWN } else { Point::default() }
         );
     }
+}
+
+#[test]
+fn a_scroll_moves_the_scroll_revision_and_a_scroll_with_a_change_moves_the_generation() {
+    let mut page = Page::new(&["auto", "auto"]);
+    let tree = |page: &Page| {
+        let tree = page.engine.snapshot().0;
+        (tree.generation, tree.scroll_revision)
+    };
+    let (generation, revision) = tree(&page);
+    page.update(input());
+    assert_eq!(tree(&page), (generation, revision), "an idle frame");
+
+    page.scroll_to(0, DOWN);
+    let (scrolled_generation, scrolled) = tree(&page);
+    assert_ne!(scrolled, revision);
+
+    // A change in the same frame as a scroll is a change of the tree.
+    page.edits.attribute(page.boxes[1], "class", "scroll");
+    page.edits.record(
+        Opcode::ScrollTo,
+        page.boxes[0],
+        0.0f32.to_bits(),
+        0.0f32.to_bits(),
+    );
+    page.update(input());
+    let (changed_generation, _) = tree(&page);
+    assert_ne!(changed_generation, scrolled_generation);
+    assert_eq!(page.frame(0).offset, Point::default());
 }
 
 #[test]

@@ -1267,6 +1267,7 @@ mod tests {
                 ),
             ]),
             generation: 1,
+            scroll_revision: 0,
         };
         let child_tree = FragmentTree {
             root: FragmentId(1),
@@ -1297,6 +1298,7 @@ mod tests {
                 ),
             ]),
             generation: 1,
+            scroll_revision: 0,
         };
         let root_mirror = MiniMirror {
             doc: root_doc,

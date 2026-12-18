@@ -418,6 +418,7 @@ impl Engine {
                 ime_area: None,
                 nodes: Default::default(),
                 generation: 0,
+                scroll_revision: 0,
             },
         }
     }

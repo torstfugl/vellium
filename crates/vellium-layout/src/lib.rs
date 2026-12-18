@@ -145,6 +145,7 @@ pub(crate) fn empty_fragments() -> FragmentTree {
         ime_area: None,
         nodes: Fragments::default(),
         generation: 0,
+        scroll_revision: 0,
     }
 }
 

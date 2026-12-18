@@ -108,6 +108,7 @@ fn tree(x: f32, opacity: f32, generation: u64) -> FragmentTree {
         ]
         .into(),
         generation,
+        scroll_revision: 0,
     }
 }
 
