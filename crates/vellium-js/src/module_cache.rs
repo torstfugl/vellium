@@ -14,7 +14,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 use ring::digest::{Context, SHA256, digest};
 
-const MIN_SOURCE_BYTES: usize = 64 * 1024;
+pub(crate) const MIN_SOURCE_BYTES: usize = 64 * 1024;
 const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
 const CHECKSUM_BYTES: usize = 32;
 
@@ -52,10 +52,7 @@ fn absolute_env(
         .filter(|path| path.is_absolute())
 }
 
-pub(crate) fn entry(root: &Path, url: &str, source: &str) -> Option<PathBuf> {
-    if source.len() < MIN_SOURCE_BYTES {
-        return None;
-    }
+pub(crate) fn entry(root: &Path, url: &str, source: &str) -> PathBuf {
     let mut hash = Context::new(&SHA256);
     hash.update(url.as_bytes());
     hash.update(b"\0");
@@ -64,7 +61,7 @@ pub(crate) fn entry(root: &Path, url: &str, source: &str) -> Option<PathBuf> {
     for byte in hash.finish().as_ref() {
         write!(name, "{byte:02x}").unwrap();
     }
-    Some(root.join(name))
+    root.join(name)
 }
 
 pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {

@@ -601,9 +601,19 @@ pub(crate) fn persist_startup_cache(scope: &mut PinScope<'_, '_>) {
 }
 
 fn cache_path(loader: &Loader, url: &Url, text: &str) -> Option<PathBuf> {
-    matches!(url.scheme(), "http" | "https")
+    cacheable(url, text)
         .then_some(loader.cache_root.as_deref()?)
-        .and_then(|root| module_cache::entry(root, url.as_str(), text))
+        .map(|root| module_cache::entry(root, url.as_str(), text))
+}
+
+/// Every runtime module runs while the document starts, so even a small one
+/// saves more than its cache entry costs to read.
+fn cacheable(url: &Url, text: &str) -> bool {
+    match url.scheme() {
+        "vellium-runtime" => true,
+        "http" | "https" => text.len() >= module_cache::MIN_SOURCE_BYTES,
+        _ => false,
+    }
 }
 
 pub(crate) fn load<'s>(scope: &mut PinScope<'s, '_>, url: Url) -> Option<Local<'s, v8::Module>> {
@@ -1092,6 +1102,18 @@ fn throw<T>(scope: &mut PinScope<'_, '_>, error: &str) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_modules_are_cached_at_any_size_and_app_modules_only_when_large() {
+        let small = "export {};";
+        let large = "x".repeat(module_cache::MIN_SOURCE_BYTES);
+        let url = |text: &str| Url::parse(text).unwrap();
+        assert!(cacheable(&url("vellium-runtime:///runtime.js"), small));
+        assert!(!cacheable(&url("http://vellium.invalid/entry.js"), small));
+        assert!(cacheable(&url("http://vellium.invalid/entry.js"), &large));
+        assert!(cacheable(&url("https://app.example/entry.js"), &large));
+        assert!(!cacheable(&url("blob:http://vellium.invalid/id"), &large));
+    }
 
     #[test]
     fn worker_lookup_shares_a_verified_entry_owner() {

@@ -764,11 +764,14 @@ fn packed_module_cache_reopens_and_recovers_from_changed_or_corrupt_data() {
     support::initialize_v8();
     let root = key(&format!("target/module-cache-{}", std::process::id()));
     let packed = fixture(&[(ScriptKind::ExternalModule, "/entry.js", "/entry.js")]);
-    let run = |value: u8| {
-        let source = format!(
+    let source = |value: u8| {
+        format!(
             "/*{}*/\n globalThis.loaded = [{value}, import.meta.url];",
             "x".repeat(65536)
-        );
+        )
+    };
+    let run = |value: u8| {
+        let source = source(value);
         let trace = Trace::default();
         let origin = Instant::now();
         let mut runner = DocumentRunner::new(
@@ -793,21 +796,37 @@ fn packed_module_cache_reopens_and_recovers_from_changed_or_corrupt_data() {
         drop(send);
         runner.run(receive, |_| {}).unwrap();
     };
-    let wait_for_cache = |count: usize| {
+    let files = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(&root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .flat_map(|version| std::fs::read_dir(version.path()).into_iter().flatten())
+            .flatten()
+            .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+            .map(|entry| entry.path())
+            .collect()
+    };
+    // An entry's name is the SHA-256 of its URL and source.
+    let name = |url: &str, text: &str| {
+        let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+        hash.update(url.as_bytes());
+        hash.update(b"\0");
+        hash.update(text.as_bytes());
+        hash.finish()
+            .as_ref()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+    };
+    let app = |value: u8| name("http://vellium.invalid/entry.js", &source(value));
+    let wait_for = |name: &str| {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
-            let files: Vec<_> = std::fs::read_dir(&root)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .flat_map(|version| std::fs::read_dir(version.path()).into_iter().flatten())
-                .flatten()
-                .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
-                .map(|entry| entry.path())
-                .collect();
-            if files.len() == count && files.iter().all(|path| path.metadata().unwrap().len() > 40)
+            if let Some(path) = files().into_iter().find(|path| path.ends_with(name))
+                && path.metadata().unwrap().len() > 40
             {
-                return files;
+                return path;
             }
             assert!(
                 Instant::now() < deadline,
@@ -818,13 +837,20 @@ fn packed_module_cache_reopens_and_recovers_from_changed_or_corrupt_data() {
     };
 
     run(1);
-    let file = wait_for_cache(1).pop().unwrap();
+    // Entries are written in load order, so the runtime's come before the app's.
+    let file = wait_for(&app(1));
+    let runtime = std::fs::read_to_string(key("packages/@vellium/dom/dist/runtime.js")).unwrap();
+    wait_for(&name("vellium-runtime:///runtime.js", &runtime));
+    let count = files().len();
     run(1);
+    assert_eq!(files().len(), count);
     std::fs::write(&file, b"corrupt cache entry").unwrap();
     run(1);
-    wait_for_cache(1);
+    wait_for(&app(1));
+    assert_eq!(files().len(), count);
     run(2);
-    wait_for_cache(2);
+    wait_for(&app(2));
+    assert_eq!(files().len(), count + 1);
     std::fs::remove_dir_all(root).unwrap();
 }
 
