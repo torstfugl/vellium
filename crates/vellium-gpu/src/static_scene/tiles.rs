@@ -238,12 +238,7 @@ impl Motion {
 fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option<Vec<PixelRect>> {
     let a = &old.frame.property_trees;
     let b = &next.frame.property_trees;
-    if !same_items(old, next)
-        || a.transforms != b.transforms
-        || a.clips != b.clips
-        || a.effects != b.effects
-        || a.scrolls.len() != b.scrolls.len()
-    {
+    if !same_items(old, next) || !a.same_structure(b) || a.scrolls.len() != b.scrolls.len() {
         return None;
     }
     let mut slots = Vec::new();
@@ -294,9 +289,7 @@ fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> 
     }
     let a = &old.frame.property_trees;
     let b = &next.frame.property_trees;
-    if a.transforms != b.transforms
-        || a.clips != b.clips
-        || a.effects != b.effects
+    if !a.same_structure(b)
         || a.scrolls.len() != b.scrolls.len()
         || a.transforms.iter().any(|node| node.sticky.is_some())
     {

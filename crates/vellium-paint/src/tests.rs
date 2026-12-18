@@ -1357,3 +1357,22 @@ fn the_layout_overlay_highlights_a_shadow_child_not_its_host() {
         "the overlay is the 60x50 shadow child, not the 180x120 host: {items:#?}"
     );
 }
+
+#[test]
+fn property_trees_that_share_their_nodes_are_equal_without_comparing_them() {
+    let frame = build_resolved_frame(
+        &tree([fragment(1, None, &[], ink())]),
+        &Mirror::default(),
+        ResourceSeq(0),
+    )
+    .unwrap();
+    // A NaN matrix is unequal to itself, so only the pointer can say these are equal.
+    let mut node = frame.property_trees.transforms[0].clone();
+    node.local[0][0] = f32::NAN;
+    let mut shared = frame.property_trees.clone();
+    shared.transforms = Arc::from(vec![node.clone()]);
+    assert_eq!(shared, shared.clone());
+    let mut separate = shared.clone();
+    separate.transforms = Arc::from(vec![node]);
+    assert_ne!(shared, separate);
+}

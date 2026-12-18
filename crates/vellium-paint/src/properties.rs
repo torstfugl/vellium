@@ -183,13 +183,36 @@ impl ScrollNode {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PropertyTrees {
     pub transforms: Arc<[TransformNode]>,
     pub clips: Arc<[ClipNode]>,
     pub effects: Arc<[EffectNode]>,
     pub scrolls: Box<[ScrollNode]>,
     pub animations: Arc<[AnimationTarget]>,
+}
+
+/// Equal if they are the same allocation, which spares a walk over the nodes
+/// of a frame that reused the previous one.
+fn same_nodes<T: PartialEq>(a: &Arc<[T]>, b: &Arc<[T]>) -> bool {
+    Arc::ptr_eq(a, b) || a == b
+}
+
+impl PartialEq for PropertyTrees {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_structure(other)
+            && same_nodes(&self.animations, &other.animations)
+            && self.scrolls == other.scrolls
+    }
+}
+
+impl PropertyTrees {
+    /// Whether the transforms, clips and effects are equal.
+    pub fn same_structure(&self, other: &Self) -> bool {
+        same_nodes(&self.transforms, &other.transforms)
+            && same_nodes(&self.clips, &other.clips)
+            && same_nodes(&self.effects, &other.effects)
+    }
 }
 
 #[derive(Debug)]
