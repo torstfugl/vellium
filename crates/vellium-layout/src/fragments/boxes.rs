@@ -143,7 +143,13 @@ impl Emitter<'_, '_> {
         };
         let old = self.fragments.nodes.get(&id);
         let is_viewport = kind == FragmentKind::Viewport;
-        let position = old.and_then(|old| old.scroll.as_deref());
+        let scroll_x = is_viewport || scrolling(overflow_x);
+        let scroll_y = is_viewport || scrolling(overflow_y);
+        // A box that only clips keeps no offset, so a switch from scrolling
+        // to clipping does not leave a stale one behind.
+        let position = old
+            .and_then(|old| old.scroll.as_deref())
+            .filter(|_| scroll_x || scroll_y);
         let scroll =
             (is_viewport || overflow_x != Overflow::Visible || overflow_y != Overflow::Visible)
                 .then(|| {
@@ -156,8 +162,8 @@ impl Emitter<'_, '_> {
                         scrollport,
                         content: overflow,
                         gutter,
-                        scroll_x: is_viewport || scrolling(overflow_x),
-                        scroll_y: is_viewport || scrolling(overflow_y),
+                        scroll_x,
+                        scroll_y,
                         clip_x: is_viewport || overflow_x != Overflow::Visible,
                         clip_y: is_viewport || overflow_y != Overflow::Visible,
                     })

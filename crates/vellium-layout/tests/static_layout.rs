@@ -22,6 +22,8 @@ use vellium_types::{
 
 #[path = "static_layout/canvas_fonts.rs"]
 mod canvas_font_tests;
+#[path = "static_layout/clip_only.rs"]
+mod clip_only;
 #[path = "static_layout/controls.rs"]
 mod control_tests;
 #[path = "static_layout/edit_cost.rs"]

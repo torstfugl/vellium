@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT
+//! Boxes that only clip (`overflow: clip`, paint containment) are not scroll
+//! containers: they keep no offset and stay out of the scroll index.
+use vellium_layout::StaticDocument;
+use vellium_types::{
+    DocumentId, NodeId, Point, ScrollOffset,
+    engine::{DocumentEngine, FrameInput, ScrollSync},
+    fragment::ScrollFrame,
+    journal::Opcode,
+    render::resource_channel,
+};
+
+use super::{BODY, Fixture, editor::Edits, find, query_tests::input};
+
+const CSS: &str = "body { margin: 0 }
+    div { width: 80px; height: 50px }
+    .auto { overflow: auto } .scroll { overflow: scroll } .hidden { overflow: hidden }
+    .clip { overflow: clip } .paint { contain: paint }
+    .tall { width: 300px; height: 300px }";
+
+struct Page {
+    engine: StaticDocument<'static>,
+    edits: Edits,
+    boxes: Vec<u32>,
+}
+
+impl Page {
+    /// One box per class, each with a tall child.
+    fn new(classes: &[&str]) -> Self {
+        let mut fixture = Fixture::new(CSS);
+        let boxes: Vec<u32> = classes
+            .iter()
+            .map(|class| {
+                let element = fixture.element(BODY, "div", &[("class", class)]);
+                fixture.element(element, "div", &[("class", "tall")]);
+                element
+            })
+            .collect();
+        let (send, updates) = resource_channel();
+        std::mem::forget(updates);
+        let pack = Box::leak(Box::new(fixture.pack()));
+        let engine =
+            StaticDocument::from_pack(pack, "https://app.test/index.html".parse().unwrap(), send)
+                .unwrap();
+        let mut page = Self {
+            engine,
+            edits: Edits::new(),
+            boxes,
+        };
+        page.update(input());
+        page
+    }
+
+    fn update(&mut self, frame: FrameInput<'_>) {
+        self.edits.flush(&mut [&mut self.engine]);
+        self.engine.update_layout(&frame).unwrap();
+    }
+
+    fn frame(&self, index: usize) -> ScrollFrame {
+        let tree = self.engine.snapshot().0;
+        *find(tree, self.boxes[index]).scroll.as_deref().unwrap()
+    }
+
+    fn scroll_to(&mut self, index: usize, offset: Point) {
+        let owner = self.boxes[index];
+        self.edits.record(
+            Opcode::ScrollTo,
+            owner,
+            offset.x.to_bits(),
+            offset.y.to_bits(),
+        );
+        self.update(input());
+    }
+
+    fn set_class(&mut self, index: usize, class: &str) {
+        self.edits.attribute(self.boxes[index], "class", class);
+        self.update(input());
+    }
+}
+
+const DOWN: Point = Point { x: 0.0, y: 40.0 };
+
+#[test]
+fn boxes_that_only_clip_stay_out_of_the_scroll_index() {
+    let mut page = Page::new(&["clip", "paint", "auto"]);
+    let generation = |page: &Page| page.engine.snapshot().0.generation;
+    for (index, scrolls) in [(0, false), (1, false), (2, true)] {
+        let owner = DocumentId::ROOT.node(NodeId::from_raw(page.boxes[index]));
+        let offsets = [ScrollOffset {
+            owner,
+            offset: DOWN,
+            generation: 1,
+        }];
+        let before = generation(&page);
+        let mut frame = input();
+        frame.scroll = ScrollSync {
+            frame: 1,
+            tick: 1,
+            offsets: &offsets,
+        };
+        page.update(frame);
+        assert_eq!(generation(&page) != before, scrolls, "box {index}");
+        assert_eq!(
+            page.frame(index).offset,
+            if scrolls { DOWN } else { Point::default() }
+        );
+    }
+}
+
+#[test]
+fn a_box_switching_from_scrolling_to_clip_keeps_no_offset() {
+    for scrolling in ["auto", "scroll", "hidden"] {
+        let mut page = Page::new(&[scrolling]);
+        page.scroll_to(0, DOWN);
+        let scrolled = page.frame(0);
+        assert_eq!((scrolled.offset, scrolled.generation > 0), (DOWN, true));
+
+        page.set_class(0, "clip");
+        let frame = page.frame(0);
+        assert_eq!(
+            (frame.offset, frame.generation, frame.moved),
+            (Point::default(), 0, Point::default()),
+            "{scrolling} to clip"
+        );
+
+        // A scroll request on a box that only clips changes nothing.
+        page.scroll_to(0, Point { x: 0.0, y: 20.0 });
+        assert_eq!(page.frame(0).offset, Point::default());
+
+        // As in Chromium, the offset comes back with the scrolling.
+        page.set_class(0, scrolling);
+        assert_eq!(page.frame(0).offset, DOWN, "clip to {scrolling}");
+    }
+}
+
+#[test]
+fn a_box_switching_from_clip_to_scrolling_scrolls() {
+    let mut page = Page::new(&["clip"]);
+    page.set_class(0, "auto");
+    page.scroll_to(0, DOWN);
+    assert_eq!(page.frame(0).offset, DOWN);
+}

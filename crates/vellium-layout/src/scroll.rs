@@ -34,7 +34,11 @@ impl ScrollState {
             let Some(fragment) = tree.nodes.get(id) else {
                 continue;
             };
-            if let Some(scroll) = &fragment.scroll {
+            // A box that only clips is not a scroll container: it stays out of
+            // the index, and so out of the offsets the document syncs.
+            if let Some(scroll) = &fragment.scroll
+                && (scroll.scroll_x || scroll.scroll_y)
+            {
                 self.fragments.insert(scroll.owner, fragment.id);
             } else if self.fragments.get(&fragment.owner) == Some(id) {
                 self.fragments.remove(&fragment.owner);
