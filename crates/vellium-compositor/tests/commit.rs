@@ -1040,3 +1040,138 @@ fn a_publish_during_drain_cannot_displace_the_frame_whose_prefix_was_drained() {
         FrameId(2)
     );
 }
+
+/// The box under a scrolling root. `offset` is the root's scroll, and it
+/// carries `generation` and `revision` as the engine numbers them.
+fn scrolled(offset: f32, generation: u64, revision: u64) -> FragmentTree {
+    let mut tree = tree(10.0);
+    let root = tree.nodes.get_mut(&ROOT).unwrap();
+    root.scroll = Some(Box::new(ScrollFrame {
+        owner: root.owner,
+        offset: Point { x: 0.0, y: offset },
+        generation: u64::from(offset != 0.0),
+        moved: Point { x: 0.0, y: offset },
+        scrollport: root.border_box,
+        content: Rect::new(0.0, 0.0, 200.0, 400.0),
+        gutter: Default::default(),
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    }));
+    tree.generation = generation;
+    tree.scroll_revision = revision;
+    tree.ime_area = Some(Rect::new(10.0, 10.0 - offset, 2.0, 12.0));
+    tree
+}
+
+#[test]
+fn a_scroll_only_change_reuses_the_display_list_and_paints_what_a_rebuild_paints() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox.clone(), sender);
+    let tick = tick(1, 1);
+    let mut commit = |tree: &FragmentTree| {
+        painter.commit(&tick, tree, &Mirror).unwrap();
+        mailbox.take_latest().unwrap()
+    };
+
+    let first = commit(&scrolled(0.0, 7, 0));
+    let scrolled_by_30 = commit(&scrolled(30.0, 7, 1));
+    assert!(Arc::ptr_eq(
+        &first.frame.display_list,
+        &scrolled_by_30.frame.display_list
+    ));
+    assert_eq!(scrolled_by_30.frame.damage, Damage::Full);
+    assert_eq!(
+        scrolled_by_30.frame.property_trees.scrolls[1].initial_offset,
+        Point { x: 0.0, y: 30.0 }
+    );
+
+    // The same tree under a new generation is built from nothing.
+    let rebuilt = commit(&scrolled(30.0, 8, 1));
+    assert!(!Arc::ptr_eq(
+        &first.frame.display_list,
+        &rebuilt.frame.display_list
+    ));
+    let (reused, built) = (&scrolled_by_30.frame, &rebuilt.frame);
+    assert_eq!(reused.property_trees, built.property_trees);
+    assert_eq!(reused.display_list, built.display_list);
+    assert_eq!(reused.ime_area, built.ime_area);
+    assert_eq!(
+        format!("{:?}", reused.hit_test),
+        format!("{:?}", built.hit_test)
+    );
+
+    // The next scroll of the new generation is a scroll again.
+    let again = commit(&scrolled(60.0, 8, 2));
+    assert!(Arc::ptr_eq(
+        &rebuilt.frame.display_list,
+        &again.frame.display_list
+    ));
+    assert_eq!(again.frame.property_trees.scrolls[1].initial_offset.y, 60.0);
+}
+
+#[test]
+fn a_scroll_with_a_change_of_the_tree_builds_a_new_display_list() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox.clone(), sender);
+    let tick = tick(1, 1);
+    let mut commit = |tree: &FragmentTree| {
+        painter.commit(&tick, tree, &Mirror).unwrap();
+        mailbox.take_latest().unwrap()
+    };
+    let first = commit(&scrolled(0.0, 7, 0));
+    let mut moved = scrolled(30.0, 8, 1);
+    moved.nodes.get_mut(&BOX).unwrap().border_box.origin.x = 50.0;
+    let second = commit(&moved);
+    assert!(!Arc::ptr_eq(
+        &first.frame.display_list,
+        &second.frame.display_list
+    ));
+    assert_ne!(first.frame.display_list, second.frame.display_list);
+
+    // A scroll that changes what the scroll nodes were built from is built again.
+    let mut longer = scrolled(60.0, 8, 2);
+    longer
+        .nodes
+        .get_mut(&ROOT)
+        .unwrap()
+        .scroll
+        .as_mut()
+        .unwrap()
+        .content
+        .size
+        .height = 800.0;
+    let third = commit(&longer);
+    assert!(!Arc::ptr_eq(
+        &second.frame.display_list,
+        &third.frame.display_list
+    ));
+    assert_eq!(
+        third.frame.property_trees.scrolls[1].overflow.size.height,
+        800.0
+    );
+}
+
+#[test]
+fn hit_tests_follow_a_scroll_of_the_same_generation() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox, sender);
+    let tick = tick(1, 1);
+    let point = Point { x: 15.0, y: 15.0 };
+    let at = |painter: &Painter, tree: &FragmentTree| painter.hit_test(tree, &Mirror, point);
+
+    let top = scrolled(0.0, 7, 0);
+    assert_eq!(at(&painter, &top), Some(TARGET));
+    painter.commit(&tick, &top, &Mirror).unwrap();
+    // The box is 10..30 high, so 30 pixels of scroll moves it past the point.
+    let down = scrolled(30.0, 7, 1);
+    assert_eq!(at(&painter, &down), None);
+    let fresh = Painter::new(Arc::default(), resource_channel().0);
+    assert_eq!(at(&fresh, &down), None);
+    assert_eq!(at(&painter, &top), Some(TARGET), "and back");
+    assert_eq!(at(&painter, &scrolled(0.0, 7, 2)), Some(TARGET));
+}

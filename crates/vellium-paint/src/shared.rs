@@ -148,17 +148,28 @@ pub fn build_window_frame_with_overlays(
     )?;
     cache.finish_frame();
     frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
-    frame.ime_area = if active(document) {
+    frame.ime_area = window_ime_area(document, fragments, documents, focus, &frame.hit_test);
+    Ok(frame)
+}
+
+/// The editing geometry of the focused document, with the document it is in.
+pub fn window_ime_area(
+    document: DocumentId,
+    fragments: &css::FragmentTree,
+    documents: vellium_types::render::WindowDocuments<'_>,
+    focus: vellium_types::render::FrameFocus,
+    hit_test: &HitTestTree,
+) -> Option<(DocumentId, Rect)> {
+    let active = |id| focus.window_active && id == focus.active_document;
+    if active(document) {
         fragments.ime_area.map(|area| (document, area))
     } else {
-        children
+        documents
+            .children
             .iter()
-            .find(|child| {
-                active(child.id) && frame.hit_test.document_spaces.contains_key(&child.id)
-            })
+            .find(|child| active(child.id) && hit_test.document_spaces.contains_key(&child.id))
             .and_then(|child| Some((child.id, child.fragments.ime_area?)))
-    };
-    Ok(frame)
+    }
 }
 
 pub fn build_hit_test(

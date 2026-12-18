@@ -18,6 +18,7 @@ use vellium_paint::{
     AnimationSample, CommittedFrame, Damage, DebugView, DragOverlay, Frame, FramePublication,
     HitSnapshot, build_drag_image_clipped, build_hit_test_for_document,
     build_window_frame_with_overlays, frame_damage, hit_test_tree, hit_test_tree_all,
+    window_ime_area,
 };
 use vellium_types::{
     DocumentId, NodeId, Point, ScrollOffset,
@@ -55,6 +56,9 @@ pub struct Painter {
     previous: Option<Arc<CommittedFrame>>,
     /// The fragment tree generation `previous` was built from.
     previous_generation: u64,
+    /// The scroll revisions of the trees `previous` shows: the window's
+    /// document, its children and its menu, in that order.
+    previous_revisions: Vec<u64>,
     caret: caret::BlinkClock,
     caret_visible: bool,
     window_visible: bool,
@@ -67,15 +71,18 @@ pub struct Painter {
     /// The overlay mask `previous` was built with.
     previous_overlays: DebugOverlays,
     projections: vellium_paint::ProjectionCache,
-    /// The hit regions built for a fragment tree generation and scale.
-    hits: std::sync::Mutex<
-        Option<(
-            u64,
-            f64,
-            vellium_paint::HitTestTree,
-            vellium_paint::PropertyTrees,
-        )>,
-    >,
+    hits: std::sync::Mutex<Option<BuiltHits>>,
+}
+
+/// The hit regions and property trees built for a fragment tree generation,
+/// scroll revision and scale.
+#[derive(Debug)]
+struct BuiltHits {
+    generation: u64,
+    revision: u64,
+    scale: f64,
+    hit: vellium_paint::HitTestTree,
+    properties: vellium_paint::PropertyTrees,
 }
 
 impl Painter {
@@ -98,15 +105,40 @@ impl Painter {
             .or_else(|| self.previous.as_ref().map(|frame| frame.viewport.scale))
             .unwrap_or(1.0);
         let mut hits = self.hits.lock().unwrap_or_else(|error| error.into_inner());
-        let known = hits.as_ref().filter(|(generation, scale, ..)| {
-            fragments.generation != 0 && *generation == fragments.generation && *scale == dpr
-        });
+        let known = hits
+            .as_ref()
+            .filter(|built| {
+                fragments.generation != 0
+                    && built.generation == fragments.generation
+                    && built.scale == dpr
+            })
+            .and_then(|built| {
+                let mut properties = built.properties.clone();
+                let current = built.revision == fragments.scroll_revision;
+                // Only scroll offsets moved since these were built.
+                let document = self.document_id();
+                (current
+                    || properties.sync_scrolls(|id, fragment| {
+                        let frame = fragments.nodes.get(&fragment)?.scroll.as_deref()?;
+                        (id == document).then_some(*frame)
+                    }))
+                .then(|| (built.hit.clone(), properties, current))
+            });
         let (hit, mut properties) = match known {
-            Some((_, _, hit, properties)) => (hit.clone(), properties.clone()),
-            None => {
-                let (hit, properties) =
-                    build_hit_test_for_document(self.document_id(), fragments, mirror, dpr).ok()?;
-                *hits = Some((fragments.generation, dpr, hit.clone(), properties.clone()));
+            Some((hit, properties, true)) => (hit, properties),
+            known => {
+                let (hit, properties) = match known {
+                    Some((hit, properties, _)) => (hit, properties),
+                    None => build_hit_test_for_document(self.document_id(), fragments, mirror, dpr)
+                        .ok()?,
+                };
+                *hits = Some(BuiltHits {
+                    generation: fragments.generation,
+                    revision: fragments.scroll_revision,
+                    scale: dpr,
+                    hit: hit.clone(),
+                    properties: properties.clone(),
+                });
                 (hit, properties)
             }
         };
@@ -140,6 +172,7 @@ impl Painter {
             resources,
             previous: None,
             previous_generation: 0,
+            previous_revisions: Vec::new(),
             caret: Default::default(),
             caret_visible: false,
             window_visible: true,
@@ -282,26 +315,31 @@ impl FramePainter for Painter {
             .intersection(DebugOverlays::LAYOUT.union(DebugOverlays::LAYOUT_ALL));
         let mut clock = self.caret;
         let caret_visible = clock.sample(insertion, tick.vsync);
-        let frame = match &self.previous {
-            // The engine has not changed the tree since the previous commit,
-            // so its paint would be the same. Only the resource prefix moves,
-            // as when a canvas draws.
-            Some(previous)
-                if fragments.generation != 0
-                    && fragments.generation == self.previous_generation
-                    && child_generations == self.previous_children
-                    && children.iter().all(|c| c.fragments.generation != 0)
-                    && caret_visible == self.caret_visible
-                    && menu == self.previous_menu
-                    && menu.is_none_or(|(_, generation, _, _)| generation != 0)
-                    && previous.frame.focus == focus
-                    // The hovered element moves without the tree changing.
-                    && !overlays.contains(DebugOverlays::LAYOUT)
-                    && overlays == self.previous_overlays
-                    && previous.viewport == viewport =>
-            {
-                let built = &previous.frame;
-                Frame {
+        let revisions: Vec<u64> = std::iter::once(fragments.scroll_revision)
+            .chain(children.iter().map(|c| c.fragments.scroll_revision))
+            .chain(documents.menu.map(|m| m.fragments.scroll_revision))
+            .collect();
+        // The engine has not changed the tree since the previous commit apart
+        // from scrolling, so its paint would be the same. Only the resource
+        // prefix moves, as when a canvas draws.
+        let unchanged = self.previous.as_ref().filter(|previous| {
+            fragments.generation != 0
+                && fragments.generation == self.previous_generation
+                && child_generations == self.previous_children
+                && children.iter().all(|c| c.fragments.generation != 0)
+                && caret_visible == self.caret_visible
+                && menu == self.previous_menu
+                && menu.is_none_or(|(_, generation, _, _)| generation != 0)
+                && previous.frame.focus == focus
+                // The hovered element moves without the tree changing.
+                && !overlays.contains(DebugOverlays::LAYOUT)
+                && overlays == self.previous_overlays
+                && previous.viewport == viewport
+        });
+        let reused = unchanged.and_then(|previous| {
+            let built = &previous.frame;
+            if revisions == self.previous_revisions {
+                return Some(Frame {
                     focus,
                     display_list: Arc::clone(&built.display_list),
                     property_trees: built.property_trees.clone(),
@@ -317,9 +355,43 @@ impl FramePainter for Painter {
                     },
                     ime_area: built.ime_area,
                     overlay_items: built.overlay_items.clone(),
-                }
+                });
             }
-            previous => {
+            // Only scroll offsets moved. The display list does not depend on
+            // them, and the scroll nodes take them from the trees.
+            if !overlays.is_empty() {
+                return None;
+            }
+            let mut property_trees = built.property_trees.clone();
+            let document = self.document_id();
+            if !property_trees.sync_scrolls(|id, fragment| {
+                let tree = if id == document {
+                    fragments
+                } else {
+                    children
+                        .iter()
+                        .find(|child| child.id == id)
+                        .map(|child| child.fragments)
+                        .or_else(|| documents.menu.filter(|m| m.id == id).map(|m| m.fragments))?
+                };
+                tree.nodes.get(&fragment)?.scroll.as_deref().copied()
+            }) {
+                return None;
+            }
+            Some(Frame {
+                focus,
+                display_list: Arc::clone(&built.display_list),
+                ime_area: window_ime_area(document, fragments, documents, focus, &built.hit_test),
+                property_trees,
+                hit_test: built.hit_test.clone(),
+                resource_updates: watermark,
+                damage: Damage::Full,
+                overlay_items: built.overlay_items.clone(),
+            })
+        });
+        let frame = match reused {
+            Some(frame) => frame,
+            None => {
                 let mut frame = build_window_frame_with_overlays(
                     self.document_id(),
                     fragments,
@@ -334,7 +406,7 @@ impl FramePainter for Painter {
                     overlays,
                     &mut self.projections,
                 )?;
-                if let Some(previous) = previous {
+                if let Some(previous) = &self.previous {
                     frame.damage =
                         frame_damage(previous, viewport, &frame, self.resources.changed());
                 }
@@ -351,6 +423,7 @@ impl FramePainter for Painter {
         self.previous_menu = menu;
         self.previous_overlays = overlays;
         self.previous_generation = fragments.generation;
+        self.previous_revisions = revisions;
         self.previous_children = child_generations;
         let frame = Arc::new(CommittedFrame {
             id,

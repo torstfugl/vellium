@@ -37,6 +37,6 @@ pub use scrollbar::{
 pub use shared::{
     ProjectionCache, SelectionPaint, build_frame, build_frame_for_document, build_hit_test,
     build_hit_test_for_document, build_window_frame, build_window_frame_with_overlays,
-    resolve_length, resolve_position,
+    resolve_length, resolve_position, window_ime_area,
 };
 pub use visible::{reaches, shows_effects, visible_items};
