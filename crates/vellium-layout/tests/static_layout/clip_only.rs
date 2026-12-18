@@ -4,7 +4,7 @@
 use vellium_layout::StaticDocument;
 use vellium_types::{
     DocumentId, NodeId, Point, ScrollOffset,
-    engine::{DocumentEngine, FrameInput, ScrollSync},
+    engine::{DocumentEngine, FrameInput, ScrollSync, ScrollerOffset},
     fragment::ScrollFrame,
     journal::Opcode,
     render::resource_channel,
@@ -59,6 +59,18 @@ impl Page {
     fn frame(&self, index: usize) -> ScrollFrame {
         let tree = self.engine.snapshot().0;
         *find(tree, self.boxes[index]).scroll.as_deref().unwrap()
+    }
+
+    fn reported(&self, index: usize) -> Option<ScrollerOffset> {
+        let owner = NodeId::from_raw(self.boxes[index]);
+        let reported: Vec<_> = self
+            .engine
+            .scroll_offsets()
+            .into_iter()
+            .filter(|scroller| scroller.owner == owner)
+            .collect();
+        assert!(reported.len() <= 1);
+        reported.first().copied()
     }
 
     fn scroll_to(&mut self, index: usize, offset: Point) {
@@ -139,4 +151,35 @@ fn a_box_switching_from_clip_to_scrolling_scrolls() {
     page.set_class(0, "auto");
     page.scroll_to(0, DOWN);
     assert_eq!(page.frame(0).offset, DOWN);
+}
+
+#[test]
+fn the_engine_reports_the_boxes_that_scroll_and_those_that_stopped() {
+    let mut page = Page::new(&["clip", "auto"]);
+    // A box that only clips and never scrolled is not reported.
+    assert_eq!(page.reported(0), None);
+    assert_eq!(
+        page.reported(1).map(|scroller| scroller.offset),
+        Some(Point::default())
+    );
+    assert!(!page.engine.take_scroll_changes());
+
+    page.scroll_to(1, DOWN);
+    let scrolled = page.reported(1).unwrap();
+    assert_eq!(scrolled.offset, DOWN);
+
+    // Once it clips it reports zero with a newer generation, which the
+    // document delivers, and the offset comes back with a newer one again.
+    page.set_class(1, "clip");
+    let stopped = page.reported(1).unwrap();
+    assert_eq!(stopped.offset, Point::default());
+    assert!(stopped.generation > scrolled.generation);
+    assert!(page.engine.take_scroll_changes());
+    assert!(!page.engine.take_scroll_changes());
+
+    page.set_class(1, "auto");
+    let resumed = page.reported(1).unwrap();
+    assert_eq!(resumed.offset, DOWN);
+    assert!(resumed.generation > stopped.generation);
+    assert!(page.engine.take_scroll_changes());
 }

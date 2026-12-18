@@ -35,6 +35,17 @@ pub struct IntersectionClip {
     pub to_parent: [[f32; 4]; 4],
 }
 
+/// Where a box that scrolls is scrolled to, and the generation of that offset.
+/// A box that stopped scrolling, as when its overflow became `clip`, reports a
+/// zero offset and a newer generation, and the remembered offset returns with
+/// a newer one when it scrolls again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollerOffset {
+    pub owner: NodeId,
+    pub offset: Point,
+    pub generation: u64,
+}
+
 pub trait DocumentEngine {
     fn flush(&mut self, batch: DecodedBatch<'_>) -> Result<FlushReport, EngineError>;
     fn update_layout(&mut self, input: &FrameInput<'_>) -> Result<(), EngineError>;
@@ -57,6 +68,27 @@ pub trait DocumentEngine {
         self.intersection_entries(now)
     }
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead);
+    /// The offsets of the boxes that scroll in the last layout, and of those
+    /// that scrolled before and no longer do.
+    fn scroll_offsets(&self) -> Vec<ScrollerOffset> {
+        self.snapshot()
+            .0
+            .nodes
+            .values()
+            .filter_map(|fragment| fragment.scroll.as_deref())
+            .filter(|frame| frame.scroll_x || frame.scroll_y)
+            .map(|frame| ScrollerOffset {
+                owner: frame.owner,
+                offset: frame.offset,
+                generation: frame.generation,
+            })
+            .collect()
+    }
+    /// Tells whether a box started or stopped scrolling since the last call,
+    /// which changes its offset without a scroll request.
+    fn take_scroll_changes(&mut self) -> bool {
+        false
+    }
     /// HTML fallback base for this realm, including inherited frame bases and History.
     /// Return whether an active accessibility projection needs a frame.
     fn set_document_fallback_base(&mut self, _url: &str) -> bool {

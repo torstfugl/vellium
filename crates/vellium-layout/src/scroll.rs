@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use crate::fragments::Changes;
 use vellium_types::{
     NodeId, Point, ScrollOffset,
+    engine::ScrollerOffset,
     fragment::{FragmentId, FragmentTree, ScrollFrame},
 };
 
@@ -19,6 +20,7 @@ struct Position {
 pub(crate) struct ScrollState {
     positions: BTreeMap<NodeId, Position>,
     fragments: BTreeMap<NodeId, FragmentId>,
+    changed: bool,
 }
 
 impl ScrollState {
@@ -39,11 +41,50 @@ impl ScrollState {
             if let Some(scroll) = &fragment.scroll
                 && (scroll.scroll_x || scroll.scroll_y)
             {
-                self.fragments.insert(scroll.owner, fragment.id);
+                if self.fragments.insert(scroll.owner, fragment.id).is_none() {
+                    self.renumber(scroll.owner);
+                }
             } else if self.fragments.get(&fragment.owner) == Some(id) {
                 self.fragments.remove(&fragment.owner);
+                self.renumber(fragment.owner);
             }
         }
+    }
+
+    /// A box that starts or stops scrolling reads a different offset, as zero
+    /// while it does not scroll, and the newer generation delivers it.
+    fn renumber(&mut self, owner: NodeId) {
+        if let Some(position) = self.positions.get_mut(&owner) {
+            position.generation = position.generation.saturating_add(1);
+            self.changed = true;
+        }
+    }
+
+    pub fn take_changes(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    /// The offsets of the boxes in the index, and of the boxes that scrolled
+    /// before and are not in it.
+    pub fn offsets(&self, tree: &FragmentTree) -> Vec<ScrollerOffset> {
+        let scrolling = self.fragments.iter().filter_map(|(&owner, id)| {
+            let frame = tree.nodes.get(id)?.scroll.as_deref()?;
+            Some(ScrollerOffset {
+                owner,
+                offset: frame.offset,
+                generation: frame.generation,
+            })
+        });
+        let stopped = self
+            .positions
+            .iter()
+            .filter(|(owner, _)| !self.fragments.contains_key(owner))
+            .map(|(&owner, position)| ScrollerOffset {
+                owner,
+                offset: Point::default(),
+                generation: position.generation,
+            });
+        scrolling.chain(stopped).collect()
     }
 
     pub fn forget(&mut self, owner: NodeId) {

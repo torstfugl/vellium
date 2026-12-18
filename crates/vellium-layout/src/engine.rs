@@ -21,7 +21,7 @@ use vellium_types::{
         AnimationEvent, ColorScheme, DecodedBatch, DocumentEngine, EngineError, FaceId,
         FlushReport, FrameInput, IntersectionEmbedding, IntersectionEntry, IntersectionOptions,
         MeasureText, MediaState, ParsedDocument, ParsedNode, PointerMedia, Query, QueryValue,
-        ResizeBox, ResizeDelivery, SelectMode, TextMetrics,
+        ResizeBox, ResizeDelivery, ScrollerOffset, SelectMode, TextMetrics,
     },
     fragment::{FragmentId, FragmentTree, MirrorRead},
     journal::Opcode,
@@ -951,6 +951,14 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead) {
         (&self.snapshot, &self.document)
+    }
+
+    fn scroll_offsets(&self) -> Vec<ScrollerOffset> {
+        self.scroll.offsets(&self.snapshot)
+    }
+
+    fn take_scroll_changes(&mut self) -> bool {
+        self.scroll.take_changes()
     }
 
     fn set_document_fallback_base(&mut self, url: &str) -> bool {
