@@ -1137,6 +1137,88 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
     }
 }
 
+/// A cheap test every match must pass, taken from the rightmost compound of
+/// each selector, so a query skips full matching for most elements.
+/// It errs toward admitting: names are compared in both cases, and ids and
+/// classes are left out in quirks mode, where they match case-insensitively.
+struct QueryFilter(Option<Vec<Need>>);
+
+enum Need {
+    Id(style::Atom),
+    Attribute(LocalName, LocalName),
+    Class(style::Atom),
+    Name(LocalName, LocalName),
+}
+
+impl QueryFilter {
+    fn new(selectors: &selectors::SelectorList<SelectorImpl>, quirks: QuirksMode) -> Self {
+        use selectors::parser::Component;
+        let exact = quirks == QuirksMode::NoQuirks;
+        let need = |selector: &selectors::parser::Selector<SelectorImpl>| {
+            let mut best = None;
+            for component in selector.iter() {
+                let need = match component {
+                    Component::ID(id) if exact => Need::Id(id.0.clone()),
+                    Component::AttributeInNoNamespaceExists {
+                        local_name,
+                        local_name_lower,
+                    } => Need::Attribute(local_name.0.clone(), local_name_lower.0.clone()),
+                    Component::AttributeInNoNamespace { local_name, .. } => {
+                        Need::Attribute(local_name.0.clone(), local_name.0.to_ascii_lowercase())
+                    }
+                    Component::AttributeOther(attribute) => Need::Attribute(
+                        attribute.local_name.0.clone(),
+                        attribute.local_name_lower.0.clone(),
+                    ),
+                    Component::Class(class) if exact => Need::Class(class.0.clone()),
+                    Component::LocalName(name) => {
+                        Need::Name(name.name.0.clone(), name.lower_name.0.clone())
+                    }
+                    _ => continue,
+                };
+                if best
+                    .as_ref()
+                    .is_none_or(|best| need.rank() < Need::rank(best))
+                {
+                    best = Some(need);
+                }
+            }
+            best
+        };
+        Self(selectors.slice().iter().map(need).collect())
+    }
+
+    fn admits(&self, node: &Node) -> bool {
+        let Some(needs) = &self.0 else {
+            return true;
+        };
+        let Some(element) = node.element() else {
+            return false;
+        };
+        needs.iter().any(|need| match need {
+            Need::Id(id) => node.selector_id.as_ref() == Some(id),
+            Need::Attribute(name, lower) => element
+                .attrs
+                .iter()
+                .any(|attr| attr.name == *name || attr.name == *lower),
+            Need::Class(class) => node.selector_classes.contains(class),
+            Need::Name(name, lower) => element.name == *name || element.name == *lower,
+        })
+    }
+}
+
+impl Need {
+    /// Rarer facts reject more elements.
+    fn rank(&self) -> u8 {
+        match self {
+            Need::Id(_) => 0,
+            Need::Attribute(..) => 1,
+            Need::Class(_) => 2,
+            Need::Name(..) => 3,
+        }
+    }
+}
+
 impl Document {
     pub fn keyframes(
         &self,
@@ -1529,8 +1611,11 @@ impl Document {
         context.scope_element = node
             .as_element()
             .map(|element| SelectorElement::opaque(&element));
-        let mut matches =
-            |element| selectors::matching::matches_selector_list(&selectors, element, &mut context);
+        let filter = QueryFilter::new(&selectors, self.quirks);
+        let mut matches = |element: NodeRef<'_>| {
+            filter.admits(element.0)
+                && selectors::matching::matches_selector_list(&selectors, element, &mut context)
+        };
         match mode {
             SelectMode::Match => Ok(QueryValue::Bool(node.as_element().is_some_and(matches))),
             SelectMode::Closest => {
@@ -1540,21 +1625,40 @@ impl Document {
                 Ok(QueryValue::Node(found))
             }
             SelectMode::First => {
-                let found = node
-                    .dom_descendants()
-                    .filter_map(|child| child.as_element())
-                    .find(|&element| matches(element))
-                    .map(|found| found.0.id);
+                let found = self
+                    .descendants(scope)
+                    .find(|&found| matches(NodeRef(found)))
+                    .map(|found| found.id);
                 Ok(QueryValue::Node(found))
             }
             SelectMode::All => Ok(QueryValue::Nodes(
-                node.dom_descendants()
-                    .filter_map(|child| child.as_element())
-                    .filter(|&element| matches(element))
-                    .map(|element| element.0.id)
+                self.descendants(scope)
+                    .filter(|&found| matches(NodeRef(found)))
+                    .map(|found| found.id)
                     .collect(),
             )),
         }
+    }
+
+    /// The elements below `scope` in tree order, read straight from the
+    /// slots rather than through the traversal's thread-local document.
+    fn descendants(&self, scope: NodeId) -> impl Iterator<Item = &Node> {
+        let mut pending: Vec<NodeId> = self
+            .node(scope)
+            .map(|node| node.children.iter().rev().copied().collect())
+            .unwrap_or_default();
+        std::iter::from_fn(move || {
+            while let Some(id) = pending.pop() {
+                let Some(node) = self.node(id) else {
+                    continue;
+                };
+                pending.extend(node.children.iter().rev());
+                if node.element().is_some() {
+                    return Some(node);
+                }
+            }
+            None
+        })
     }
 
     pub fn compute_declarations(

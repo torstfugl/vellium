@@ -742,6 +742,57 @@ fn matches_selectors_uses_tree_order_and_reads_inline_fragments() {
 }
 
 #[test]
+fn selector_queries_find_every_match_by_id_class_name_and_attribute() {
+    let mut f = Fixture::new("");
+    let list = f.element(BODY, "section", &[("id", "list")]);
+    let dialog = f.element(
+        list,
+        "div",
+        &[("class", "a"), ("role", "dialog"), ("data-state", "open")],
+    );
+    let titled = f.element(list, "span", &[("class", "b"), ("title", "t")]);
+    let target = f.element(list, "p", &[("id", "target"), ("class", "c")]);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let frame = input();
+    let mut all = |selector| match engine
+        .query(
+            &frame,
+            Query::Selector {
+                scope: id(list),
+                selector,
+                mode: SelectMode::All,
+            },
+        )
+        .unwrap()
+    {
+        QueryValue::Nodes(nodes) => nodes,
+        other => panic!("{other:?}"),
+    };
+    for (selector, expected) in [
+        ("[DATA-STATE=\"open\"]", vec![dialog]),
+        ("[role=\"dialog\"][data-state=\"open\"]", vec![dialog]),
+        ("DIV", vec![dialog]),
+        ("#target", vec![target]),
+        (".c", vec![target]),
+        ("[title], #nope", vec![titled]),
+        ("[*|title]", vec![titled]),
+        ("section > .b", vec![titled]),
+        (":first-child, .c", vec![dialog, target]),
+        ("[data-missing]", vec![]),
+    ] {
+        assert_eq!(
+            all(selector),
+            expected.into_iter().map(id).collect::<Vec<_>>(),
+            "{selector}"
+        );
+    }
+}
+
+#[test]
 fn matches_ids_and_classes_given_to_detached_elements_since_the_last_restyle() {
     let mut f = Fixture::new("div { display: block }");
     let host = f.element(BODY, "div", &[]);
