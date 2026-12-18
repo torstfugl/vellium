@@ -1,0 +1,41 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":360,"height":240,"waitMs":100} -->
+<!doctype html><meta charset="utf-8">
+<title>Boxes that only clip, with scrollers and sticky boxes inside</title>
+<style>
+  html { scrollbar-width: none }
+  body { margin: 0; height: 600px; background: #eef }
+  .box { position: absolute; background: #fff }
+  .fill { position: absolute; background: #e35 }
+  .stripes { height: 200px; background: repeating-linear-gradient(#27a 0 20px, #8cf 20px 40px) }
+  #radius { left: 10px; top: 10px; width: 80px; height: 80px; border-radius: 30px; overflow: clip }
+  #radius .fill { left: -20px; top: -20px; width: 140px; height: 60px }
+  #paint { left: 100px; top: 10px; width: 70px; height: 70px; contain: paint }
+  #paint .fill { left: 40px; top: 40px; width: 100px; height: 100px; background: #3a5 }
+  #nest { left: 180px; top: 10px; width: 80px; height: 80px; overflow: clip }
+  #inner { position: absolute; left: 10px; top: 10px; width: 90px; height: 50px; overflow: auto; scrollbar-width: none; background: #ddd }
+  #sticky-box { left: 270px; top: 10px; width: 80px; height: 200px; overflow: clip }
+  #sticky { position: sticky; top: 8px; margin-left: 10px; width: 40px; height: 20px; background: #f90 }
+  #switch, #again { top: 110px; width: 80px; height: 60px; overflow: auto; scrollbar-width: none }
+  #switch { left: 10px }
+  #again { left: 100px }
+</style>
+<div class="box" id="radius"><div class="fill"></div></div>
+<div class="box" id="paint"><div class="fill"></div></div>
+<div class="box" id="nest"><div id="inner"><div class="stripes"></div></div></div>
+<div class="box" id="sticky-box"><div style="height:400px"><div id="sticky"></div></div></div>
+<div class="box" id="switch"><div class="stripes"></div></div>
+<div class="box" id="again"><div class="stripes"></div></div>
+<script>
+  document.getElementById("inner").scrollTop = 30;
+  const toClip = document.getElementById("switch");
+  const toClipAndBack = document.getElementById("again");
+  toClip.scrollTop = 50;
+  toClipAndBack.scrollTop = 50;
+  toClip.getBoundingClientRect();
+  toClip.style.overflow = "clip";
+  toClipAndBack.style.overflow = "clip";
+  toClipAndBack.getBoundingClientRect();
+  toClipAndBack.style.overflow = "auto";
+  window.scrollTo(0, 30);
+</script>
