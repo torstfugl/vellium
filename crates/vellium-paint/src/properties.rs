@@ -213,6 +213,41 @@ impl PropertyTrees {
             && same_nodes(&self.clips, &other.clips)
             && same_nodes(&self.effects, &other.effects)
     }
+
+    /// Moves each scroll node to the offset of the scroll frame `frame_of`
+    /// finds for the fragment that introduced it, which is what a build from
+    /// those frames gives. Returns false if a frame is missing or differs in
+    /// more than its offset, and then the scroll nodes are unspecified and the
+    /// caller builds again.
+    pub fn sync_scrolls(
+        &mut self,
+        frame_of: impl Fn(DocumentId, FragmentId) -> Option<vellium_types::fragment::ScrollFrame>,
+    ) -> bool {
+        let mut synced = 1;
+        for transform in self.transforms.iter().filter(|t| t.scroll != ScrollId(0)) {
+            let (Some(fragment), Some(node)) = (
+                transform.fragment,
+                self.scrolls.get_mut(transform.scroll.0 as usize),
+            ) else {
+                return false;
+            };
+            let Some(frame) = frame_of(node.owner.document, fragment) else {
+                return false;
+            };
+            if node.owner.node != frame.owner
+                || node.scrollport != frame.scrollport
+                || node.overflow != frame.content
+                || node.axes != [frame.scroll_x, frame.scroll_y]
+            {
+                return false;
+            }
+            node.initial_offset = frame.offset;
+            node.generation = frame.generation;
+            node.moved = frame.moved;
+            synced += 1;
+        }
+        synced == self.scrolls.len()
+    }
 }
 
 #[derive(Debug)]

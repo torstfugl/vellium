@@ -1376,3 +1376,100 @@ fn property_trees_that_share_their_nodes_are_equal_without_comparing_them() {
     separate.transforms = Arc::from(vec![node]);
     assert_ne!(shared, separate);
 }
+
+fn scrolled_tree(offset: Point, generation: u64, content_height: f32) -> FragmentTree {
+    let mut scroller = fragment(2, Some(1), &[3], ink());
+    scroller.border_box = Rect::new(0.0, 0.0, 50.0, 50.0);
+    scroller.scroll = Some(Box::new(ScrollFrame {
+        owner: node(2),
+        scrollport: scroller.border_box,
+        content: Rect::new(0.0, 0.0, 50.0, content_height),
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+        wheel_axes: [false, true],
+        offset,
+        generation,
+        moved: offset,
+    }));
+    tree([
+        fragment(1, None, &[2], PaintValues::default()),
+        scroller,
+        fragment(3, Some(2), &[], ink()),
+    ])
+}
+
+fn frames_of(
+    tree: &FragmentTree,
+) -> impl Fn(vellium_types::DocumentId, FragmentId) -> Option<vellium_types::fragment::ScrollFrame>
+{
+    let frames: Vec<_> = tree
+        .nodes
+        .iter()
+        .filter_map(|(id, fragment)| Some((*id, fragment.scroll.as_deref().copied()?)))
+        .collect();
+    move |document, id| {
+        let (_, frame) = frames.iter().find(|(found, _)| *found == id)?;
+        (document == vellium_types::DocumentId::ROOT).then_some(
+            vellium_types::fragment::ScrollFrame {
+                owner: frame.owner,
+                offset: frame.offset,
+                generation: frame.generation,
+                moved: frame.moved,
+                scrollport: frame.scrollport,
+                content: frame.content,
+                gutter: Default::default(),
+                scroll_x: frame.scroll_x,
+                scroll_y: frame.scroll_y,
+                clip_x: frame.clip_x,
+                clip_y: frame.clip_y,
+            },
+        )
+    }
+}
+
+#[test]
+fn syncing_scroll_nodes_gives_what_a_build_from_the_scrolled_frames_gives() {
+    let build = |tree: &FragmentTree| {
+        build_resolved_frame(tree, &Mirror::default(), ResourceSeq(0)).unwrap()
+    };
+    let before = build(&scrolled_tree(point(0.0, 0.0), 0, 200.0));
+    let scrolled = scrolled_tree(point(0.0, 40.0), 3, 200.0);
+    let after = build(&scrolled);
+    assert_ne!(before.property_trees, after.property_trees);
+
+    let mut synced = before.property_trees.clone();
+    assert!(synced.sync_scrolls(frames_of(&scrolled)));
+    assert_eq!(synced, after.property_trees);
+    assert!(Arc::ptr_eq(
+        &synced.transforms,
+        &before.property_trees.transforms
+    ));
+    assert_eq!(synced.scrolls[1].initial_offset, point(0.0, 40.0));
+}
+
+#[test]
+fn syncing_scroll_nodes_refuses_a_change_of_more_than_the_offset() {
+    let before = build_resolved_frame(
+        &scrolled_tree(point(0.0, 0.0), 0, 200.0),
+        &Mirror::default(),
+        ResourceSeq(0),
+    )
+    .unwrap();
+    let longer = scrolled_tree(point(0.0, 10.0), 1, 300.0);
+    assert!(
+        !before
+            .property_trees
+            .clone()
+            .sync_scrolls(frames_of(&longer))
+    );
+    assert!(!before.property_trees.clone().sync_scrolls(|_, _| None));
+    let other_document = frames_of(&longer);
+    assert!(
+        !before
+            .property_trees
+            .clone()
+            .sync_scrolls(|_, id| other_document(vellium_types::DocumentId(7), id))
+    );
+}
