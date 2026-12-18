@@ -7,6 +7,8 @@ mod timeout;
 
 #[path = "document/canvas.rs"]
 mod canvas_tests;
+#[path = "document/clip_only.rs"]
+mod clip_only_tests;
 #[path = "document/css.rs"]
 mod css_tests;
 #[path = "document/data.rs"]

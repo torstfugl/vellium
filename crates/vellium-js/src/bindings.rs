@@ -159,6 +159,7 @@ impl Bridge<'_> {
                 .nodes
                 .values()
                 .filter_map(|fragment| fragment.scroll.as_deref())
+                .filter(|frame| frame.scroll_x || frame.scroll_y)
                 .map(|frame| ScrollOffset {
                     owner: self.painter.document_id().node(frame.owner),
                     offset: frame.offset,
