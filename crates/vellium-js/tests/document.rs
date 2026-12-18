@@ -51,6 +51,8 @@ mod platform_tests;
 mod react_dom_lane_tests;
 #[path = "document/reopen.rs"]
 mod reopen_tests;
+#[path = "document/scroll_reuse.rs"]
+mod scroll_reuse_tests;
 #[path = "document/selectors.rs"]
 mod selectors_tests;
 #[path = "document/shadow_dom.rs"]
