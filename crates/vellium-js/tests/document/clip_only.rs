@@ -97,32 +97,17 @@ fn only_boxes_that_scroll_sync_their_offsets() {
     assert_eq!(synced_offsets(100), without);
 }
 
-/// The last two numbers of every step: where the child is.
-fn positions(report: &serde_json::Value) -> serde_json::Value {
-    let mut report = report.clone();
-    for steps in report.as_object_mut().unwrap().values_mut() {
-        for step in steps.as_array_mut().unwrap() {
-            let numbers = step.as_array_mut().unwrap();
-            numbers.drain(..numbers.len() - 2);
-        }
-    }
-    report
-}
-
-// A box that switched to clip still reads the scrollTop it had, where Chromium
-// reads 0, so only the positions of the children are compared here.
 #[test]
-fn switching_overflow_leaves_the_children_where_chromium_puts_them() {
+fn switching_overflow_leaves_the_offsets_and_positions_chromium_reports() {
     let pack = open_basic_pack();
     let (mut runner, origin) = runner(&pack, Arc::default());
     runner.frame(tick(origin, 1, 16)).unwrap();
     let result = runner
         .eval(include_str!("../fixtures/clip-transitions.js"))
         .unwrap();
-    let expected = positions(
-        &serde_json::from_str(include_str!("../fixtures/clip-transitions.json")).unwrap(),
-    );
-    let actual = positions(&serde_json::from_str(&result).unwrap());
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/clip-transitions.json")).unwrap();
+    let actual: serde_json::Value = serde_json::from_str(&result).unwrap();
     let mut differing = Vec::new();
     for (name, expected) in expected.as_object().unwrap() {
         if actual[name] != *expected {

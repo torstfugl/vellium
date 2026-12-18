@@ -39,10 +39,8 @@ function scrollOwner(element: Element): Owner {
 function offset(owner: Owner): Offset {
   const state = states.get(documentOf(owner));
   if (state === undefined) return zero;
-  if (state.requested.has(owner)) {
-    const next = readScrollOffset(owner);
-    cache(state, owner, next);
-  }
+  // A box can stop scrolling, and read 0, through a style change.
+  cache(state, owner, readScrollOffset(owner));
   return state.offsets.get(owner) ?? zero;
 }
 

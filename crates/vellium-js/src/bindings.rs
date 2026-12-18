@@ -152,18 +152,18 @@ impl Bridge<'_> {
         self.shutdown.check()?;
         self.shutdown
             .engine(self.engine.update_layout(&self.input.as_input()))?;
-        if self.scroll_dirty {
-            self.scroll_dirty = false;
-            let (tree, _) = self.engine.snapshot();
-            let samples = tree
-                .nodes
-                .values()
-                .filter_map(|fragment| fragment.scroll.as_deref())
-                .filter(|frame| frame.scroll_x || frame.scroll_y)
-                .map(|frame| ScrollOffset {
-                    owner: self.painter.document_id().node(frame.owner),
-                    offset: frame.offset,
-                    generation: frame.generation,
+        // A box that starts or stops scrolling changes its offset without a
+        // scroll request, so the engine tells when to sync.
+        if self.engine.take_scroll_changes() | std::mem::take(&mut self.scroll_dirty) {
+            let document = self.painter.document_id();
+            let samples = self
+                .engine
+                .scroll_offsets()
+                .into_iter()
+                .map(|scroller| ScrollOffset {
+                    owner: document.node(scroller.owner),
+                    offset: scroller.offset,
+                    generation: scroller.generation,
                 })
                 .collect::<Vec<_>>();
             self.scroll_delivery
@@ -482,7 +482,7 @@ fn scroll_offset(
         return;
     };
     let offset = with_bridge(scope, |bridge| {
-        bridge.update_scroll()?;
+        bridge.layout()?;
         Ok::<_, DocumentError>(
             bridge
                 .input
