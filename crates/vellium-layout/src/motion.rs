@@ -58,6 +58,7 @@ impl Published {
         origin: Instant,
     ) {
         let mut animated = BTreeSet::new();
+        let mut changed = Vec::new();
         if document.has_running_animations() {
             for id in tree
                 .nodes
@@ -71,6 +72,9 @@ impl Published {
                 };
                 animated.insert(id);
                 if *fragment.style.properties.animations != *animations {
+                    if fragment.style.properties.animations.is_empty() {
+                        changed.push(id);
+                    }
                     set(tree, id, animations);
                 }
             }
@@ -84,6 +88,11 @@ impl Published {
                 set(tree, id, Box::default());
             }
         }
+        // A compositor animation can take what it moves anywhere. Layout can
+        // also have given a fragment its style again without animations, so
+        // one that stops may have none to clear.
+        changed.extend(self.0.symmetric_difference(&animated));
+        crate::fragments::ink::refresh(&mut tree.nodes, &changed);
         self.0 = animated;
     }
 }

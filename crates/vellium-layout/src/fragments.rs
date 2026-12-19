@@ -30,6 +30,7 @@ use crate::{
 mod boxes;
 mod caret;
 mod highlight;
+pub(crate) mod ink;
 mod lines;
 mod text_line;
 pub(crate) use lines::Placed;
@@ -465,7 +466,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
                 let group = self.fragments.nodes.get_mut(&fragment).expect("a group");
                 group.border_box = rect;
-                group.scrollable_overflow = rect;
                 group.parent = Some(parent);
                 group.containing_block = Some(block);
             }
@@ -524,6 +524,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     .get_mut(&fragment)
                     .expect("a group")
                     .children = children.into_boxed_slice();
+            }
+            // The ink is in the group's own space, so a group that only
+            // moves keeps it.
+            let ink = ink::group_ink(&self.fragments.nodes, fragment);
+            if self.fragments.nodes[&fragment].ink_overflow() != ink {
+                self.fragments
+                    .nodes
+                    .get_mut(&fragment)
+                    .expect("a group")
+                    .set_ink_overflow(ink);
             }
         }
         self.tree[id].emission = crate::tree::Emission {

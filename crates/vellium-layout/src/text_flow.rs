@@ -532,7 +532,7 @@ fn is_control(document: &Document, node: NodeId) -> bool {
     )
 }
 
-fn union(a: Rect, b: Rect) -> Rect {
+pub(crate) fn union(a: Rect, b: Rect) -> Rect {
     let x = a.origin.x.min(b.origin.x);
     let y = a.origin.y.min(b.origin.y);
     Rect::new(

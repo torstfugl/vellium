@@ -1210,3 +1210,99 @@ fn segments_round_within_2_ulp_at_fractional_scales() {
         "scale 1.5"
     );
 }
+
+/// A group's ink overflow covers the shadows, outlines and glyphs of the
+/// blocks below it, and has no bounds while one of them is transformed. An
+/// update gives the ink a fresh layout gives.
+#[test]
+fn group_ink_covers_what_the_blocks_below_paint() {
+    use vellium_types::{Rect, fragment::FragmentKind};
+    let css = format!(
+        "{PARAGRAPHS} @keyframes slide {{ from {{ transform: none }} to {{ transform: translateY(9000px) }} }}"
+    );
+    let pack = Fixture::new(&css).pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    // Enough paragraphs for two levels of groups.
+    let (_, nodes, _) = paragraphs(&mut edits, 1200);
+    let target = nodes[600];
+    // The paragraph's box in the document, and the ink of each group above
+    // it there, innermost first.
+    let inks = |engines: &Engines<'_>, target: u32| {
+        let tree = engines.updated.snapshot().0;
+        let fragment = tree
+            .nodes
+            .values()
+            .find(|f| f.owner == NodeId::from_raw(target) && f.kind == FragmentKind::Box)
+            .expect("the paragraph's box");
+        let mut groups = Vec::new();
+        let mut parent = fragment.parent;
+        while let Some(group) = parent.map(|id| &tree.nodes[&id])
+            && group.kind == FragmentKind::Group
+        {
+            let at = tree.resolve(group.id, group.border_box).origin;
+            groups.push(group.ink_overflow().map(|ink| Rect {
+                origin: at.offset(ink.origin),
+                size: ink.size,
+            }));
+            parent = group.parent;
+        }
+        assert!(groups.len() >= 2, "{groups:?}");
+        (tree.resolve(fragment.id, fragment.border_box), groups)
+    };
+    let covers = |ink: Option<Rect>, rect: Rect| {
+        ink.is_some_and(|ink| {
+            ink.origin.x <= rect.origin.x
+                && ink.origin.y <= rect.origin.y
+                && ink.max_x() >= rect.max_x()
+                && ink.max_y() >= rect.max_y()
+        })
+    };
+    engines.check(&mut edits, &[], &[], &String::new);
+    let (block, groups) = inks(&engines, target);
+    assert!(groups.iter().all(|&ink| covers(ink, block)), "{groups:?}");
+    // Each style, with what it paints given the paragraph's box.
+    type Ink = fn(Rect) -> Option<Rect>;
+    let steps: [(&str, Ink); 5] = [
+        ("box-shadow: 0 40px 10px 5px red", |b| {
+            Some(Rect::new(
+                b.origin.x - 25.0,
+                b.origin.y + 15.0,
+                b.size.width + 50.0,
+                b.size.height + 50.0,
+            ))
+        }),
+        ("outline: 30px solid red; outline-offset: 10px", |b| {
+            Some(Rect::new(
+                b.origin.x - 40.0,
+                b.origin.y - 40.0,
+                b.size.width + 80.0,
+                b.size.height + 80.0,
+            ))
+        }),
+        ("transform: translateX(5px)", |_| None),
+        ("", |b| Some(b)),
+        // A compositor animation moves the block once its delay ends.
+        ("animation: slide 1s linear 5s infinite", |_| None),
+    ];
+    for (style, expected) in steps {
+        edits.attribute(target, "style", style);
+        engines.check(&mut edits, &[], &[], &|| style.to_string());
+        let (block, groups) = inks(&engines, target);
+        for ink in groups {
+            match expected(block) {
+                Some(paint) => assert!(covers(ink, paint), "{style}: {ink:?} {paint:?}"),
+                None => assert_eq!(ink, None, "{style}"),
+            }
+        }
+    }
+    // An embedded document keeps its place in the frame.
+    let other = nodes[200];
+    let frame = edits.element(other, "iframe", &[]);
+    engines.check(&mut edits, &[], &[], &|| "iframe".to_string());
+    assert!(inks(&engines, other).1.iter().all(Option::is_none));
+    edits.remove(other, frame);
+    engines.check(&mut edits, &[], &[], &|| "no iframe".to_string());
+    let (block, groups) = inks(&engines, other);
+    assert!(groups.iter().all(|&ink| covers(ink, block)), "{groups:?}");
+}

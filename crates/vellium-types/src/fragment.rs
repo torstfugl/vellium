@@ -140,7 +140,8 @@ pub enum FragmentKind {
     /// element. Its border box is in its parent's space and the fragments
     /// below it are in its own, so a group that moves leaves them as they
     /// are. It paints nothing, is never hit, and is no stacking context,
-    /// containing block or clip.
+    /// containing block or clip. Its ink overflow bounds what the fragments
+    /// below it paint (see [`Fragment::ink_overflow`]).
     Group,
 }
 
@@ -380,6 +381,8 @@ pub struct Fragment {
     pub margin: Edges<f32>,
     pub first_baseline: Option<f32>,
     pub last_baseline: Option<f32>,
+    /// A group holds its ink overflow here instead, in its own space, so
+    /// that no fragment grows for it. Read it with [`Fragment::ink_overflow`].
     pub scrollable_overflow: Rect,
     pub scroll: Option<Box<ScrollFrame>>,
     pub sticky: Option<StickyConstraints>,
@@ -393,8 +396,11 @@ impl Fragment {
     pub fn moved(&self, by: Point) -> Fragment {
         let mut fragment = self.clone();
         let at = |rect: &mut Rect| rect.origin = by.offset(rect.origin);
+        // A group's ink stays in its own space.
+        if self.kind != FragmentKind::Group {
+            at(&mut fragment.scrollable_overflow);
+        }
         at(&mut fragment.border_box);
-        at(&mut fragment.scrollable_overflow);
         for baseline in [&mut fragment.first_baseline, &mut fragment.last_baseline]
             .into_iter()
             .flatten()
@@ -421,6 +427,35 @@ impl Fragment {
             }
         }
         fragment
+    }
+
+    /// A group's ink overflow: a rectangle around everything the fragments
+    /// below it paint, their shadows, outlines and glyphs included, in the
+    /// group's own space, which starts at its border box. `None` for other
+    /// fragments, and for a group with a transform, filter, backdrop filter
+    /// or fixed box below it, whose ink has no bounds, so that a reader never
+    /// culls it.
+    pub fn ink_overflow(&self) -> Option<Rect> {
+        let ink = self.scrollable_overflow;
+        (self.kind == FragmentKind::Group
+            && ink.size.width.is_finite()
+            && ink.size.height.is_finite())
+        .then_some(ink)
+    }
+
+    /// Sets a group's ink overflow, with `None` for ink without bounds.
+    pub fn set_ink_overflow(&mut self, ink: Option<Rect>) {
+        const UNBOUNDED: Rect = Rect {
+            origin: Point {
+                x: f32::NEG_INFINITY,
+                y: f32::NEG_INFINITY,
+            },
+            size: Size {
+                width: f32::INFINITY,
+                height: f32::INFINITY,
+            },
+        };
+        self.scrollable_overflow = ink.unwrap_or(UNBOUNDED);
     }
 
     /// The iframe viewport before ancestor transforms and scrolling. Consumers
@@ -1408,6 +1443,14 @@ mod tests {
         let moved = item.moved(tree.origin(item.id));
         assert_eq!(moved.border_box, tree.resolve(item.id, item.border_box));
         assert_eq!(moved.scrollable_overflow, moved.border_box);
+        // A group's ink is in its own space, which stays as the group moves.
+        let mut group = tree.nodes[&FragmentId(4)].clone();
+        let ink = Rect::new(-2.0, 1.0, 20.0, 30.0);
+        group.set_ink_overflow(Some(ink));
+        assert_eq!(group.moved(tree.origin(group.id)).ink_overflow(), Some(ink));
+        group.set_ink_overflow(None);
+        assert_eq!(group.moved(tree.origin(group.id)).ink_overflow(), None);
+        assert_eq!(item.ink_overflow(), None);
         let walked = [3, 4].into_iter().fold(Point::default(), |outer, id| {
             FragmentTree::inside(outer, &tree.nodes[&FragmentId(id)])
         });
