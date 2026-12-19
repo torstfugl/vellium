@@ -227,9 +227,8 @@ fn clip_bounds_to_ancestors(
             scroll_acc.x += off.x;
             scroll_acc.y += off.y;
             if scroll.clip_x || scroll.clip_y {
-                let Some(next) =
-                    clip_axes(visible, scroll.scrollport, [scroll.clip_x, scroll.clip_y])
-                else {
+                let port = fragments.resolve(anc_id, scroll.scrollport);
+                let Some(next) = clip_axes(visible, port, [scroll.clip_x, scroll.clip_y]) else {
                     return (bounds, Point::default());
                 };
                 visible = next;
@@ -310,14 +309,17 @@ fn build_from_fragments(
     let mut all_bounds: Option<Rect> = None;
     let mut max_id = 0u64;
 
+    // The copies leave out the groups above the roots, so they take their
+    // place in the document. Groups among the copies place what is below them.
     let mut collect = Vec::new();
     for &root in &roots {
         if let Some(fragment) = fragments.nodes.get(&root) {
-            root_bounds = union_rect(root_bounds, fragment.border_box);
-            collect.push(root);
+            let origin = fragments.origin(root);
+            root_bounds = union_rect(root_bounds, fragments.resolve(root, fragment.border_box));
+            collect.push((root, origin));
         }
     }
-    while let Some(id) = collect.pop() {
+    while let Some((id, origin)) = collect.pop() {
         if nodes.contains_key(&id) {
             continue;
         }
@@ -325,11 +327,21 @@ fn build_from_fragments(
             continue;
         };
         max_id = max_id.max(id.0);
-        all_bounds = union_rect(all_bounds, fragment.border_box);
-        nodes.insert(id, fragment.clone());
+        let copy = if origin == Point::default() {
+            fragment.clone()
+        } else {
+            fragment.moved(origin)
+        };
+        all_bounds = union_rect(all_bounds, copy.border_box);
+        let inner = if fragment.kind == FragmentKind::Group {
+            Point::default()
+        } else {
+            origin
+        };
         for &child in &fragment.children {
-            collect.push(child);
+            collect.push((child, inner));
         }
+        nodes.insert(id, copy);
     }
 
     let unclipped_bounds = root_bounds.or(all_bounds)?;

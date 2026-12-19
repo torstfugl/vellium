@@ -680,7 +680,10 @@ fn build_hit_region(
     properties: &PropertyBuilder,
 ) -> Option<HitRegion> {
     let fragment = paint.fragment;
-    if matches!(fragment.kind, FragmentKind::Viewport | FragmentKind::Line) {
+    if matches!(
+        fragment.kind,
+        FragmentKind::Viewport | FragmentKind::Line | FragmentKind::Group
+    ) {
         return None;
     }
     let target = element_target(mirror, fragment.owner)?;

@@ -1473,3 +1473,253 @@ fn syncing_scroll_nodes_refuses_a_change_of_more_than_the_offset() {
             .sync_scrolls(|_, id| other_document(vellium_types::DocumentId(7), id))
     );
 }
+
+mod groups {
+    use super::*;
+    use crate::{
+        ProjectionCache, SelectionPaint, build_hit_test, build_window_frame_with_overlays,
+    };
+    use vellium_types::{
+        DocumentId,
+        fragment::{self as css, AtomId, NodeKind, NodeRead},
+        render::{DebugOverlays, FontInstanceId},
+    };
+
+    struct Elements;
+
+    impl css::MirrorRead for Elements {
+        fn document(&self) -> NodeId {
+            NodeId::NONE
+        }
+        fn node(&self, id: NodeId) -> Option<NodeRead<'_>> {
+            (!id.is_none()).then(|| NodeRead {
+                kind: NodeKind::Element,
+                links: Default::default(),
+                name: None,
+                attrs: Vec::new(),
+                text: None,
+                state: Default::default(),
+                own: Default::default(),
+                descendants: Default::default(),
+                listeners: Default::default(),
+            })
+        }
+        fn atom(&self, _: AtomId) -> Option<&[u16]> {
+            None
+        }
+    }
+
+    fn fragment(
+        id: u64,
+        kind: css::FragmentKind,
+        parent: Option<u64>,
+        children: &[u64],
+        rect: Rect,
+    ) -> css::Fragment {
+        css::Fragment {
+            id: FragmentId(id),
+            owner: if kind == css::FragmentKind::Group {
+                node(2)
+            } else {
+                node(id)
+            },
+            kind,
+            parent: parent.map(FragmentId),
+            containing_block: parent.map(FragmentId),
+            children: children.iter().copied().map(FragmentId).collect(),
+            border_box: rect,
+            padding: Default::default(),
+            border: Default::default(),
+            margin: Default::default(),
+            first_baseline: None,
+            last_baseline: None,
+            scrollable_overflow: rect,
+            scroll: None,
+            sticky: None,
+            content: css::FragmentContent::None,
+            style: Arc::default(),
+        }
+    }
+
+    /// A box with a background and a line of text in it, `at` the box's
+    /// origin and with the group's origin `group`, if any.
+    fn page(group: Option<Point>, at: Point) -> css::FragmentTree {
+        use css::FragmentKind::{Box, Group, Text, Viewport};
+        let mut boxed = fragment(
+            5,
+            Box,
+            Some(if group.is_some() { 3 } else { 2 }),
+            &[6],
+            Rect::new(at.x, at.y, 50.0, 20.0),
+        );
+        boxed.style = Arc::new(css::PaintValues {
+            art: css::ArtValues {
+                background_color: css::PaintColor::srgb(0.0, 0.0, 1.0, 1.0),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        let mut text = fragment(
+            6,
+            Text,
+            Some(5),
+            &[],
+            Rect::new(at.x + 2.3125, at.y, 30.0, 20.0),
+        );
+        text.content = css::FragmentContent::Text(std::boxed::Box::new([css::PositionedRun {
+            font: FontInstanceId(7),
+            baseline: at.y + 12.890625,
+            bidi_level: 0,
+            glyphs: std::boxed::Box::new([css::PositionedGlyph {
+                glyph_id: 3,
+                position: point(at.x + 2.3125, at.y + 12.890625),
+                cluster: 0,
+            }]),
+            source_ranges: std::boxed::Box::default(),
+            decoration_spans: std::boxed::Box::default(),
+        }]));
+        let mut nodes = vec![
+            fragment(1, Viewport, None, &[2], Rect::new(0.0, 0.0, 400.0, 3000.0)),
+            boxed,
+            text,
+        ];
+        match group {
+            Some(origin) => {
+                nodes.push(fragment(
+                    2,
+                    Box,
+                    Some(1),
+                    &[3],
+                    Rect::new(0.0, 0.0, 200.0, 3000.0),
+                ));
+                nodes.push(fragment(
+                    3,
+                    Group,
+                    Some(2),
+                    &[5],
+                    Rect::new(origin.x, origin.y, 180.0, 100.0),
+                ));
+            }
+            None => nodes.push(fragment(
+                2,
+                Box,
+                Some(1),
+                &[5],
+                Rect::new(0.0, 0.0, 200.0, 3000.0),
+            )),
+        }
+        css::FragmentTree {
+            root: FragmentId(1),
+            ime_area: None,
+            caret: None,
+            nodes: nodes.into_iter().map(|f| (f.id, f)).collect(),
+            generation: 0,
+            scroll_revision: 0,
+        }
+    }
+
+    fn items(tree: &css::FragmentTree, dpr: f64, cache: &mut ProjectionCache) -> String {
+        let frame = build_window_frame_with_overlays(
+            DocumentId::ROOT,
+            tree,
+            &Elements,
+            ResourceSeq(0),
+            dpr,
+            Default::default(),
+            SelectionPaint {
+                focus: Default::default(),
+                caret_visible: true,
+            },
+            DebugOverlays::NONE,
+            cache,
+        )
+        .unwrap();
+        format!("{:?}", frame.display_list)
+    }
+
+    #[test]
+    fn a_group_paints_and_hits_what_is_below_it_where_the_flat_tree_has_it() {
+        // Values that add up exactly, so both trees hold the same document positions.
+        let flat = page(None, point(10.0, 1000.25));
+        let grouped = page(Some(point(8.0, 990.5)), point(2.0, 9.75));
+        for dpr in [1.0, 1.25, 1.5] {
+            let fresh = items(&flat, dpr, &mut ProjectionCache::default());
+            assert!(fresh.contains("GlyphRun"));
+            assert_eq!(items(&grouped, dpr, &mut ProjectionCache::default()), fresh);
+            for (point, target) in [
+                (point(11.0, 1005.0), node(5)),
+                (point(20.0, 1005.0), node(6)),
+                (point(150.0, 1050.0), node(2)),
+            ] {
+                let hit = |tree| {
+                    let (hits, properties) = build_hit_test(tree, &Elements, dpr).unwrap();
+                    hit_test_tree(&hits, &properties, point)
+                };
+                assert_eq!(hit(&flat), Some(target));
+                assert_eq!(hit(&grouped), Some(target));
+            }
+        }
+    }
+
+    #[test]
+    fn a_moved_group_moves_what_is_below_it_from_the_projection_cache() {
+        let dpr = 1.25;
+        let mut cache = ProjectionCache::default();
+        let mut grouped = page(Some(point(8.0, 990.5)), point(2.0, 9.75));
+        items(&grouped, dpr, &mut cache);
+        let group = grouped.nodes.get_mut(&FragmentId(3)).unwrap();
+        group.border_box.origin.y += 10.375;
+        group.scrollable_overflow = group.border_box;
+        let moved = items(&grouped, dpr, &mut cache);
+        let flat = page(None, point(10.0, 1010.625));
+        assert_eq!(moved, items(&flat, dpr, &mut ProjectionCache::default()));
+    }
+
+    #[test]
+    fn a_moved_group_moves_a_group_inside_it_from_the_projection_cache() {
+        let dpr = 1.25;
+        let mut cache = ProjectionCache::default();
+        let mut grouped = page(Some(point(8.0, 990.5)), point(1.5, 5.5));
+        grouped.nodes.insert(
+            FragmentId(4),
+            fragment(
+                4,
+                css::FragmentKind::Group,
+                Some(3),
+                &[5],
+                Rect::new(0.5, 4.25, 170.0, 90.0),
+            ),
+        );
+        grouped.nodes.get_mut(&FragmentId(3)).unwrap().children = [FragmentId(4)].into();
+        grouped.nodes.get_mut(&FragmentId(5)).unwrap().parent = Some(FragmentId(4));
+        let flat = page(None, point(10.0, 1000.25));
+        let fresh = ProjectionCache::default;
+        assert_eq!(
+            items(&grouped, dpr, &mut cache),
+            items(&flat, dpr, &mut fresh())
+        );
+        let outer = grouped.nodes.get_mut(&FragmentId(3)).unwrap();
+        outer.border_box.origin.y += 10.375;
+        outer.scrollable_overflow = outer.border_box;
+        let moved = items(&grouped, dpr, &mut cache);
+        let flat = page(None, point(10.0, 1010.625));
+        assert_eq!(moved, items(&flat, dpr, &mut fresh()));
+    }
+
+    #[test]
+    fn a_drag_image_inside_a_group_is_the_flat_trees() {
+        let image = |tree: &css::FragmentTree| {
+            let target = vellium_types::DocumentNode {
+                document: DocumentId::ROOT,
+                node: node(5),
+            };
+            let image =
+                crate::build_drag_image(tree, &Elements, target, None, ResourceSeq(0), 1.25)
+                    .unwrap();
+            (image.size, format!("{:?}", image.frame.display_list))
+        };
+        let flat = page(None, point(10.0, 1000.25));
+        let grouped = page(Some(point(8.0, 990.5)), point(2.0, 9.75));
+        assert_eq!(image(&grouped), image(&flat));
+    }
+}

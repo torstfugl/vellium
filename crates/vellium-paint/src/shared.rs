@@ -275,7 +275,8 @@ struct Projected {
     active: bool,
     /// The change of the tree that `sources` and `nodes` are up to date with.
     seen: css::FragmentsSeen,
-    sources: FxHashMap<FragmentId, Arc<css::Fragment>>,
+    /// Each fragment as projected, with the origin of its space then.
+    sources: FxHashMap<FragmentId, (Arc<css::Fragment>, Point)>,
     nodes: Arc<FxHashMap<FragmentId, Arc<input::Fragment>>>,
     /// The caret that the last frame left out.
     hidden_caret: Option<FragmentId>,
@@ -310,24 +311,72 @@ impl ProjectionCache {
         if let Some(id) = shown_caret {
             cached.sources.remove(&id);
         }
-        let mut update = |id, fragment: Option<&Arc<css::Fragment>>| {
+        // Whether the space inside the fragment moved.
+        let mut update = |id, fragment: Option<&Arc<css::Fragment>>, origin: Point| {
             let Some(fragment) = fragment else {
                 cached.sources.remove(&id);
                 nodes.remove(&id);
-                return;
+                return false;
             };
-            let old = cached.sources.insert(id, Arc::clone(fragment));
-            if old.is_none_or(|old| !Arc::ptr_eq(&old, fragment)) {
-                nodes.insert(id, Arc::new(project(fragment, mirror, dpr, active)));
+            let old = cached.sources.insert(id, (Arc::clone(fragment), origin));
+            if old
+                .as_ref()
+                .is_none_or(|(old, at)| !Arc::ptr_eq(old, fragment) || *at != origin)
+            {
+                nodes.insert(id, Arc::new(project(fragment, origin, mirror, dpr, active)));
             }
+            old.is_none_or(|(old, at)| {
+                at != origin || old.border_box.origin != fragment.border_box.origin
+            })
         };
         if let Some(changes) = tree.nodes.changes_since(cached.seen) {
+            let mut groups = Vec::new();
             for id in changes.iter().copied().chain(shown_caret) {
-                update(id, tree.nodes.get_shared(&id));
+                let fragment = tree.nodes.get_shared(&id);
+                // A group whose space stayed put, as when only its children
+                // changed, leaves what is below it where it was.
+                let moved = update(id, fragment, tree.origin(id));
+                if moved && fragment.is_some_and(|f| f.kind == css::FragmentKind::Group) {
+                    groups.push(id);
+                }
+            }
+            // What is below a group that moved moves with it.
+            let mut pending: Vec<_> = groups.into_iter().map(|id| (id, tree.origin(id))).collect();
+            while let Some((id, origin)) = pending.pop() {
+                let Some(fragment) = tree.nodes.get(&id) else {
+                    continue;
+                };
+                let inner = if fragment.kind == css::FragmentKind::Group {
+                    css::FragmentTree::inside(origin, fragment)
+                } else {
+                    origin
+                };
+                for &child in &fragment.children {
+                    update(child, tree.nodes.get_shared(&child), inner);
+                    pending.push((child, inner));
+                }
             }
         } else {
-            for (id, fragment) in tree.nodes.iter_shared() {
-                update(id, Some(fragment));
+            // Origins come down from the root, one walk for the whole tree.
+            let mut walked = 0;
+            let mut pending = vec![(tree.root, Point::default())];
+            while let Some((id, origin)) = pending.pop() {
+                let Some(fragment) = tree.nodes.get_shared(&id) else {
+                    continue;
+                };
+                walked += 1;
+                update(id, Some(fragment), origin);
+                let inner = if fragment.kind == css::FragmentKind::Group {
+                    css::FragmentTree::inside(origin, fragment)
+                } else {
+                    origin
+                };
+                pending.extend(fragment.children.iter().map(|&child| (child, inner)));
+            }
+            if walked < tree.nodes.len() {
+                for (id, fragment) in tree.nodes.iter_shared() {
+                    update(id, Some(fragment), tree.origin(id));
+                }
             }
             if cached.sources.len() > tree.nodes.len() {
                 cached.sources.retain(|id, _| tree.nodes.contains_key(id));
@@ -344,7 +393,7 @@ impl ProjectionCache {
         {
             *caret = Arc::new(input::Fragment {
                 content: input::FragmentContent::None,
-                ..project(source, mirror, dpr, active)
+                ..project(source, tree.origin(source.id), mirror, dpr, active)
             });
         }
         cached.used = true;
@@ -363,12 +412,20 @@ impl ProjectionCache {
     }
 }
 
+/// Projects a fragment in the space that starts at `origin`, in the
+/// document's.
 fn project(
     fragment: &css::Fragment,
+    origin: Point,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
     active: bool,
 ) -> input::Fragment {
+    let at = |rect: Rect| Rect {
+        origin: origin.offset(rect.origin),
+        size: rect.size,
+    };
+    let border_box = at(fragment.border_box);
     input::Fragment {
         id: fragment.id,
         owner: fragment.owner,
@@ -376,15 +433,15 @@ fn project(
         parent: fragment.parent,
         containing_block: fragment.containing_block,
         children: fragment.children.clone(),
-        border_box: fragment.border_box,
+        border_box,
         padding: edges(fragment.padding),
         border: edges(fragment.border),
         margin: edges(fragment.margin),
         scroll: fragment.scroll.as_deref().map(|frame| {
             Box::new(input::ScrollFrame {
                 owner: frame.owner,
-                scrollport: frame.scrollport,
-                content: frame.content,
+                scrollport: at(frame.scrollport),
+                content: at(frame.content),
                 offset: frame.offset,
                 generation: frame.generation,
                 moved: frame.moved,
@@ -403,11 +460,11 @@ fn project(
         }),
         sticky: fragment.sticky.map(|constraints| input::StickyConstraints {
             scroll_owner: constraints.scroll_owner,
-            containing_rect: constraints.containing_rect,
+            containing_rect: at(constraints.containing_rect),
             insets: edges(constraints.insets),
         }),
-        content: content(fragment, mirror, dpr, active),
-        style: Arc::new(style(fragment, active)),
+        content: content(fragment, origin, border_box, mirror, dpr, active),
+        style: Arc::new(style(fragment, border_box, active)),
     }
 }
 
@@ -436,7 +493,8 @@ fn radii(corners: [css::Position2D; 4], size: Size) -> [Size; 4] {
     })
 }
 
-fn style(fragment: &css::Fragment, active: bool) -> input::PaintValues {
+/// `border` is the fragment's border box in the document's space.
+fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintValues {
     use css::DisplayKind as D;
     let style = &fragment.style;
     let stacking = &style.stacking;
@@ -449,8 +507,7 @@ fn style(fragment: &css::Fragment, active: bool) -> input::PaintValues {
         D::InlineBlock | D::InlineFlex | D::InlineGrid => input::Display::InlineBlock,
         _ => input::Display::Block,
     };
-    let border = fragment.border_box;
-    let reference = reference_box(fragment, props.transform_box);
+    let reference = reference_box(fragment, border, props.transform_box);
     let origin = resolve_position(props.transform_origin, reference.size);
     let perspective = props.perspective.map(|distance| {
         let origin = resolve_position(props.perspective_origin, border.size);
@@ -482,7 +539,7 @@ fn style(fragment: &css::Fragment, active: bool) -> input::PaintValues {
             .iter()
             .map(|layer| input::BackgroundLayer {
                 area: area(layer.clip),
-                origin: reference_box(fragment, layer.origin),
+                origin: reference_box(fragment, border, layer.origin),
                 layer: layer.clone(),
             })
             .collect(),
@@ -529,7 +586,7 @@ fn style(fragment: &css::Fragment, active: bool) -> input::PaintValues {
         clip: props
             .clip
             .as_ref()
-            .map(|clip| clip_shape(clip, reference_box(fragment, clip.reference_box))),
+            .map(|clip| clip_shape(clip, reference_box(fragment, border, clip.reference_box))),
         opacity: props.opacity,
         filters: props.filters.iter().copied().map(filter).collect(),
         backdrop: props.backdrop_filters.iter().copied().map(filter).collect(),
@@ -548,8 +605,12 @@ fn selection_color(art: &css::ArtValues, normal: css::PaintColor, active: bool) 
     }
 }
 
+/// `origin` is that of the fragment's space and `border` its border box, in
+/// the document's.
 fn content(
     fragment: &css::Fragment,
+    origin: Point,
+    border: Rect,
     mirror: &dyn css::MirrorRead,
     dpr: f64,
     active: bool,
@@ -574,8 +635,9 @@ fn content(
             runs.iter()
                 .map(|run| {
                     let decoration = |span: &css::DecorationSpan| {
+                        let x = span.x.map(|x| origin.x + x);
                         (
-                            Rect::new(span.x[0], span.y, span.x[1] - span.x[0], span.thickness),
+                            Rect::new(x[0], span.y + origin.y, x[1] - x[0], span.thickness),
                             color(span.color),
                         )
                     };
@@ -584,14 +646,10 @@ fn content(
                             .glyphs
                             .iter()
                             .map(|glyph| {
+                                let position = GlyphKey::snap(origin.offset(glyph.position), dpr);
                                 (
-                                    GlyphKey::for_position(
-                                        run.font,
-                                        glyph.glyph_id,
-                                        glyph.position,
-                                        dpr,
-                                    ),
-                                    glyph.position,
+                                    GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr),
+                                    position,
                                 )
                             })
                             .collect(),
@@ -612,8 +670,8 @@ fn content(
                 .collect(),
         ),
         css::FragmentContent::Svg(svg) => {
-            let reference = reference_box(fragment, css::GeometryBox::Content);
-            let origin = svg_paint_origin(fragment, mirror, reference.origin);
+            let reference = reference_box(fragment, border, css::GeometryBox::Content);
+            let origin = svg_paint_origin(fragment, border, mirror, reference.origin);
             input::FragmentContent::Svg(
                 svg.paths
                     .iter()
@@ -659,6 +717,7 @@ fn content(
 
 fn svg_paint_origin(
     fragment: &css::Fragment,
+    border: Rect,
     mirror: &dyn css::MirrorRead,
     mut origin: Point,
 ) -> Point {
@@ -677,7 +736,7 @@ fn svg_paint_origin(
     if is_svg_root {
         // Blink chooses the SVG viewport's origin in CSS pixels before applying
         // CSS transforms. Keep the content inset from that border-box origin.
-        let border = fragment.border_box.origin;
+        let border = border.origin;
         let inset = |edge: f32| (f64::from(edge) + 0.5).floor() as f32 - edge;
         origin.x += inset(border.x);
         origin.y += inset(border.y);
@@ -715,8 +774,8 @@ fn svg_stroke(style: &css::SvgStroke) -> kurbo::Stroke {
         )
 }
 
-fn reference_box(fragment: &css::Fragment, area: css::GeometryBox) -> Rect {
-    let shape = RoundedRect::new(fragment.border_box, [Size::default(); 4]);
+fn reference_box(fragment: &css::Fragment, border: Rect, area: css::GeometryBox) -> Rect {
+    let shape = RoundedRect::new(border, [Size::default(); 4]);
     match area {
         css::GeometryBox::Padding => shape.inset(edges(fragment.border)).rect,
         css::GeometryBox::Content | css::GeometryBox::Fill | css::GeometryBox::View => {
