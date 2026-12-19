@@ -24,6 +24,7 @@ const CSS: &str = "
     .pad { padding: 3px 2px; border: 1px solid #888 }
     .rtl { direction: rtl } .scroller { height: 300px; overflow: auto }
     .nested > div > div { margin: 4px 0 }
+    .aligned { text-align: -webkit-center; justify-items: end }
 ";
 
 const HEIGHTS: [&str; 6] = ["19.2px", "13.333px", "0", "40px", "25.5px", "7.75px"];
@@ -36,38 +37,51 @@ struct Variant {
     nested: bool,
     scroller: bool,
     rtl: bool,
+    aligned: bool,
 }
 
-const VARIANTS: [Variant; 5] = [
+const VARIANTS: [Variant; 6] = [
     Variant {
         margins: false,
         nested: false,
         scroller: false,
         rtl: false,
+        aligned: false,
     },
     Variant {
         margins: true,
         nested: false,
         scroller: false,
         rtl: false,
+        aligned: false,
     },
     Variant {
         margins: true,
         nested: true,
         scroller: false,
         rtl: false,
+        aligned: false,
     },
     Variant {
         margins: true,
         nested: false,
         scroller: true,
         rtl: false,
+        aligned: false,
     },
     Variant {
         margins: true,
         nested: true,
         scroller: true,
         rtl: true,
+        aligned: false,
+    },
+    Variant {
+        margins: true,
+        nested: true,
+        scroller: false,
+        rtl: false,
+        aligned: true,
     },
 ];
 
@@ -77,7 +91,7 @@ fn style(random: &mut Random, variant: Variant) -> String {
         let (top, bottom) = (random.pick(&MARGINS), random.pick(&MARGINS));
         style += &format!("; margin: {top} 8px {bottom}");
     }
-    if variant.rtl {
+    if variant.rtl || variant.aligned {
         style += &format!("; width: {}px", 100 + random.below(200));
     }
     style
@@ -107,25 +121,71 @@ fn block(edits: &mut Edits, random: &mut Random, variant: Variant) -> (u32, Opti
     (node, text)
 }
 
+/// An engine that updates its layout and one that lays it out from scratch.
+struct Engines<'pack> {
+    updated: StaticDocument<'pack>,
+    reference: StaticDocument<'pack>,
+}
+
+impl<'pack> Engines<'pack> {
+    fn new(pack: &'pack vellium_assets::Pack) -> Self {
+        let engine = |full| {
+            let (send, updates) = resource_channel();
+            std::mem::forget(updates);
+            StaticDocument::from_pack(pack, "https://app.test/index.html".parse().unwrap(), send)
+                .unwrap()
+                .with_visible_scrollbars(true)
+                .with_full_layout(full)
+        };
+        Self {
+            updated: engine(false),
+            reference: engine(true),
+        }
+    }
+
+    /// Applies the edits and checks that the update gives the fragments and
+    /// box metrics of `nodes` that a fresh layout gives.
+    fn check(&mut self, edits: &mut Edits, nodes: &[u32], log: &dyn Fn() -> String) {
+        let frame = input();
+        let Self { updated, reference } = self;
+        let mut engines = [updated, reference];
+        edits.flush(&mut engines);
+        let mut dumps = Vec::new();
+        for engine in &mut engines {
+            engine.update_layout(&frame).unwrap();
+            let mut text = dump(engine.snapshot().0);
+            for &node in nodes {
+                text += &format!(
+                    "{:?}\n",
+                    engine.query(&frame, Query::BoxMetrics(NodeId::from_raw(node)))
+                );
+            }
+            dumps.push(text);
+        }
+        let line_counts = dumps[0].lines().count() != dumps[1].lines().count();
+        let differ = dumps[0]
+            .lines()
+            .zip(dumps[1].lines())
+            .find(|(a, b)| a != b)
+            .map(|(a, b)| format!("{a}\n{b}"))
+            .or(line_counts.then(|| "line counts differ".into()));
+        if let Some(lines) = differ {
+            panic!("an update differs from a full layout:\n{lines}\n{}", log());
+        }
+    }
+}
+
 fn run(seed: u64, variant: Variant) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let pack = Fixture::new(CSS).pack();
-    let engine = |full| {
-        let (send, updates) = resource_channel();
-        std::mem::forget(updates);
-        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
-            .unwrap()
-            .with_visible_scrollbars(true)
-            .with_full_layout(full)
-    };
-    let (mut updated, mut reference) = (engine(false), engine(true));
-    let frame = input();
+    let mut engines = Engines::new(&pack);
     let mut edits = Edits::new();
     let scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
     let classes = [
         variant.nested.then_some("nested"),
         variant.scroller.then_some("scroller"),
         variant.rtl.then_some("rtl"),
+        variant.aligned.then_some("aligned"),
     ];
     let class = classes
         .iter()
@@ -175,27 +235,9 @@ fn run(seed: u64, variant: Variant) {
                 }
             }
         }
-        edits.flush(&mut [&mut updated, &mut reference]);
-        updated.update_layout(&frame).unwrap();
-        reference.update_layout(&frame).unwrap();
-        let (a, b) = (dump(updated.snapshot().0), dump(reference.snapshot().0));
-        let metrics = |engine: &mut StaticDocument<'_>| {
-            [scroll, stack].map(|node| {
-                format!(
-                    "{:?}",
-                    engine.query(&frame, Query::BoxMetrics(NodeId::from_raw(node)))
-                )
-            })
-        };
-        if a != b || metrics(&mut updated) != metrics(&mut reference) {
-            let line = a.lines().zip(b.lines()).position(|(a, b)| a != b);
-            panic!(
-                "seed {seed}, step {step}, first differing fragment {line:?}\n{}\n{:?}\n{:?}",
-                log.join("\n"),
-                metrics(&mut updated),
-                metrics(&mut reference)
-            );
-        }
+        engines.check(&mut edits, &[scroll, stack], &|| {
+            format!("seed {seed}, step {step}\n{}", log.join("\n"))
+        });
     }
 }
 
@@ -206,6 +248,114 @@ fn random_edits_to_block_stacks_match_a_full_layout() {
     for seed in from.parse().unwrap()..to.parse().unwrap() {
         for variant in VARIANTS {
             run(seed, variant);
+        }
+    }
+}
+
+/// Blocks inserted and removed again and again across a long stack.
+#[test]
+fn edits_across_long_stacks_match_a_full_layout() {
+    let pack = Fixture::new(CSS).pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
+    let stack = edits.element(scroll, "div", &[("id", "stack"), ("class", "nested")]);
+    let mut random = Random(7);
+    let variant = VARIANTS[2];
+    let mut blocks: Vec<u32> = (0..300)
+        .map(|_| {
+            let (node, _) = block(&mut edits, &mut random, variant);
+            edits.insert(stack, node, 0);
+            node
+        })
+        .collect();
+    let mut log = Vec::new();
+    for step in 0..400 {
+        let index = random.below(blocks.len());
+        if step % 2 == 0 {
+            let (node, _) = block(&mut edits, &mut random, variant);
+            log.push(format!("insert {node} at {index}"));
+            edits.insert(stack, node, blocks[index]);
+            blocks.insert(index, node);
+        } else {
+            log.push(format!("remove {} at {index}", blocks[index]));
+            edits.remove(stack, blocks.remove(index));
+        }
+        engines.check(&mut edits, &[scroll, stack], &|| {
+            format!("step {step}\n{}", log.join("\n"))
+        });
+    }
+}
+
+/// Blocks that margins collapse through, alone and in runs, with negative
+/// and mixed margins, among others and at the ends of a long stack.
+#[test]
+fn collapsed_through_blocks_in_long_stacks_match_a_full_layout() {
+    const CSS: &str = "
+        body { margin: 0; font: 15px/20px sans-serif }
+        .border { border: 1px solid; padding: 2px 0 }
+        .scroller { height: 300px; overflow: auto; padding: 5px 0 7px }
+    ";
+    const EMPTY: [&str; 5] = [
+        "margin: 3px 0 -5px",
+        "margin: -4px 0 6px",
+        "margin: 0",
+        "margin: 12px 0 2px",
+        "margin: -8px 0 -2px",
+    ];
+    let pack = Fixture::new(CSS).pack();
+    for (class, first_empty) in [
+        ("", true),
+        ("", false),
+        ("scroller", false),
+        ("border", true),
+    ] {
+        let mut engines = Engines::new(&pack);
+        let mut edits = Edits::new();
+        let stack = edits.element(super::BODY, "div", &[("class", class)]);
+        let mut random = Random(11);
+        let empty = |index: usize| {
+            matches!(index % 29, 0 | 1 | 27 | 28) && (index > 0 || first_empty) || index == 249
+        };
+        let mut blocks = Vec::new();
+        for index in 0..250 {
+            let style = if empty(index) {
+                random.pick(&EMPTY).to_owned()
+            } else {
+                format!("height: {}; margin: 5px 0 7px", random.pick(&HEIGHTS))
+            };
+            blocks.push(edits.element(stack, "div", &[("style", &style)]));
+        }
+        let mut log = vec![format!("{class:?} first empty {first_empty}")];
+        engines.check(&mut edits, &[stack], &|| log.join("\n"));
+        for step in 0..60 {
+            let index = random.below(blocks.len());
+            match random.below(3) {
+                0 => {
+                    let style = if random.below(2) == 0 {
+                        "height: 10px".to_owned()
+                    } else {
+                        random.pick(&EMPTY).to_owned()
+                    };
+                    log.push(format!("style {} = {style}", blocks[index]));
+                    edits.attribute(blocks[index], "style", &style);
+                }
+                1 => {
+                    let near = random.below(blocks.len());
+                    let node = edits.create("div");
+                    edits.attribute(node, "style", random.pick(&EMPTY));
+                    log.push(format!("insert {node} at {near}"));
+                    edits.insert(stack, node, blocks[near]);
+                    blocks.insert(near, node);
+                }
+                _ => {
+                    log.push(format!("remove {} at {index}", blocks[index]));
+                    edits.remove(stack, blocks.remove(index));
+                }
+            }
+            engines.check(&mut edits, &[stack], &|| {
+                format!("step {step}\n{}", log.join("\n"))
+            });
         }
     }
 }
