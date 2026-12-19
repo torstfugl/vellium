@@ -17,12 +17,14 @@ mod results;
 mod script_animations;
 mod scroll;
 mod scrollbars;
+mod stacks;
 mod svg;
 mod svg_text;
 mod worker_pool;
 pub use counts::LayoutCounts;
 pub use engine::StaticDocument;
 pub use font_loads::FontCompletion;
+pub use stacks::StackFallback;
 pub use vellium_types::engine::ImageEvent;
 pub use worker_pool::configure_worker_pool;
 mod css;
@@ -78,6 +80,8 @@ pub struct LayoutEngine {
     scrollbar_theme: vellium_types::engine::ScrollbarTheme,
     hide_scrollbars: bool,
     measure_timings: bool,
+    /// Lays long block stacks out without segments.
+    flat_stacks: bool,
     counts: LayoutCounts,
 }
 

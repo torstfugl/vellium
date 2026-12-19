@@ -514,6 +514,12 @@ impl<'pack> StaticDocument<'pack> {
         self
     }
 
+    /// Lays long block stacks out in segments, or flat to compare with.
+    pub fn with_stack_segments(mut self, segments: bool) -> Self {
+        self.layout.flat_stacks = !segments;
+        self
+    }
+
     /// What the last layout pass did. Updates and queries that change
     /// nothing run none.
     pub fn layout_counts(&self) -> crate::LayoutCounts {

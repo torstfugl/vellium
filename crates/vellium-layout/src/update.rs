@@ -126,6 +126,7 @@ impl LayoutEngine {
             rebuilt,
             ..
         } = update;
+        tree.update_stacks(&fresh, &rebuilt, !self.flat_stacks);
         let boxes_done = timer();
         if full || !fresh.is_empty() {
             scrollbars::layout(
@@ -414,6 +415,8 @@ impl Update<'_> {
                 ..std::mem::take(&mut old.emission)
             };
             let (gutter, used_overflow) = (old.gutter, old.used_overflow);
+            let (segment, stack, escapes) = (old.segment, old.stack.take(), old.escapes);
+            let held = old.held.take();
             // Until it is laid out, the box stands for the old one.
             let cache = std::mem::take(&mut old.cache);
             let (layout, baselines, containing) = (old.layout, old.baselines, old.containing);
@@ -429,6 +432,10 @@ impl Update<'_> {
             node.layout = layout;
             node.baselines = baselines;
             node.containing = containing;
+            node.segment = segment;
+            node.stack = stack;
+            node.held = held;
+            node.escapes = escapes;
             if viewport_source && used_overflow.is_some() {
                 node.used_overflow = used_overflow;
                 node.style.overflow = overflow;
@@ -454,6 +461,7 @@ impl Update<'_> {
             for index in 0..tree[id].children.len() {
                 let child = tree[id].children[index];
                 tree[child].parent = Some(id);
+                tree[child].segment = None;
                 if tree[child].fresh {
                     pending.push(child);
                 }
@@ -468,6 +476,9 @@ impl Update<'_> {
         while let Some(id) = pending.pop() {
             let node = tree.boxes.remove(id);
             self.out.retire(&node, self.fragments);
+            if let Some(stack) = node.stack {
+                tree.remove_segments(id, stack.top);
+            }
             self.bars.remove(id);
             self.sticky.remove(&id);
             if self.principals.get(&node.owner) == Some(&id) {

@@ -356,7 +356,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let mut children = Vec::new();
         let partial = below.is_some();
         let visits = below.unwrap_or_else(|| self.tree[id].children.clone());
+        let stacked = self.tree[id].stack.is_some();
         for &child in &visits {
+            let mut around = around;
+            if stacked {
+                let offset = self.tree.boxes.segment_offset(child);
+                around.origin.x += offset.x;
+                around.origin.y += offset.y;
+            }
             if matches!(self.tree[child].content, Content::Inline(_)) {
                 self.visit_lines(child, around, &mut children);
             } else {

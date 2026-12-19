@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Random edits to long stacks of blocks give an engine that updates its
-//! layout the same fragments as one that lays out from scratch.
+//! layout the same fragments as one that lays out from scratch, and one
+//! that lays the stacks out in segments the fragments of a flat layout.
 //!
 //! `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
-use vellium_layout::StaticDocument;
+use vellium_layout::{LayoutCounts, StackFallback, StaticDocument};
 use vellium_types::{
     NodeId,
     engine::{DocumentEngine, Query},
@@ -121,34 +122,46 @@ fn block(edits: &mut Edits, random: &mut Random, variant: Variant) -> (u32, Opti
     (node, text)
 }
 
-/// An engine that updates its layout and one that lays it out from scratch.
+/// Engines that update their layout and lay it out from scratch, with
+/// segments and with flat stacks.
 struct Engines<'pack> {
     updated: StaticDocument<'pack>,
     reference: StaticDocument<'pack>,
+    flat: StaticDocument<'pack>,
+    flat_reference: StaticDocument<'pack>,
 }
 
 impl<'pack> Engines<'pack> {
     fn new(pack: &'pack vellium_assets::Pack) -> Self {
-        let engine = |full| {
+        let engine = |full, segments| {
             let (send, updates) = resource_channel();
             std::mem::forget(updates);
             StaticDocument::from_pack(pack, "https://app.test/index.html".parse().unwrap(), send)
                 .unwrap()
                 .with_visible_scrollbars(true)
                 .with_full_layout(full)
+                .with_stack_segments(segments)
         };
         Self {
-            updated: engine(false),
-            reference: engine(true),
+            updated: engine(false, true),
+            reference: engine(true, true),
+            flat: engine(false, false),
+            flat_reference: engine(true, false),
         }
     }
 
-    /// Applies the edits and checks that the update gives the fragments and
-    /// box metrics of `nodes` that a fresh layout gives.
+    /// Applies the edits and checks the layouts against each other, with the
+    /// box metrics of `nodes`: an update gives what a fresh layout gives, and
+    /// segments give a flat layout's numbers but for float rounding.
     fn check(&mut self, edits: &mut Edits, nodes: &[u32], log: &dyn Fn() -> String) {
         let frame = input();
-        let Self { updated, reference } = self;
-        let mut engines = [updated, reference];
+        let Self {
+            updated,
+            reference,
+            flat,
+            flat_reference,
+        } = self;
+        let mut engines = [updated, reference, flat, flat_reference];
         edits.flush(&mut engines);
         let mut dumps = Vec::new();
         for engine in &mut engines {
@@ -162,17 +175,72 @@ impl<'pack> Engines<'pack> {
             }
             dumps.push(text);
         }
-        let line_counts = dumps[0].lines().count() != dumps[1].lines().count();
-        let differ = dumps[0]
-            .lines()
-            .zip(dumps[1].lines())
-            .find(|(a, b)| a != b)
-            .map(|(a, b)| format!("{a}\n{b}"))
-            .or(line_counts.then(|| "line counts differ".into()));
-        if let Some(lines) = differ {
-            panic!("an update differs from a full layout:\n{lines}\n{}", log());
+        let differ = |a: &str, b: &str, same: fn(&str, &str) -> bool| {
+            let line = a.lines().count() != b.lines().count();
+            a.lines()
+                .zip(b.lines())
+                .find(|(a, b)| !same(a, b))
+                .map(|(a, b)| format!("{a}\n{b}"))
+                .or(line.then(|| "line counts differ".into()))
+        };
+        for (a, b, what) in [(0, 1, "segments"), (2, 3, "flat stacks")] {
+            if let Some(lines) = differ(&dumps[a], &dumps[b], |a, b| a == b) {
+                panic!(
+                    "an update differs from a full layout with {what}:\n{lines}\n{}",
+                    log()
+                );
+            }
+        }
+        if let Some(lines) = differ(&dumps[0], &dumps[2], close) {
+            panic!("segments differ from a flat layout:\n{lines}\n{}", log());
         }
     }
+}
+
+/// Whether two dumps agree, with numbers within 1/64 px.
+fn close(a: &str, b: &str) -> bool {
+    fn tokens(text: &str) -> Vec<(bool, &str)> {
+        let bytes = text.as_bytes();
+        let mut tokens = Vec::new();
+        let mut start = 0;
+        let mut index = 0;
+        while index < bytes.len() {
+            let digit = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_digit);
+            let number = digit(index) || bytes[index] == b'-' && digit(index + 1);
+            let after_word =
+                index > 0 && (bytes[index - 1].is_ascii_alphanumeric() || bytes[index - 1] == b'_');
+            if number && !after_word {
+                tokens.push((false, &text[start..index]));
+                let begin = index;
+                index += 1;
+                while index < bytes.len()
+                    && (bytes[index].is_ascii_digit()
+                        || bytes[index] == b'.'
+                        || bytes[index] == b'e'
+                        || bytes[index] == b'-' && bytes[index - 1] == b'e')
+                {
+                    index += 1;
+                }
+                tokens.push((true, &text[begin..index]));
+                start = index;
+            } else {
+                index += 1;
+            }
+        }
+        tokens.push((false, &text[start..]));
+        tokens
+    }
+    let (a, b) = (tokens(a), tokens(b));
+    a.len() == b.len()
+        && a.iter().zip(&b).all(|(&(number, a), &(_, b))| {
+            if !number || a == b {
+                return a == b;
+            }
+            match (a.parse::<f64>(), b.parse::<f64>()) {
+                (Ok(a), Ok(b)) => (a - b).abs() <= 1.0 / 64.0,
+                _ => false,
+            }
+        })
 }
 
 fn run(seed: u64, variant: Variant) {
@@ -252,7 +320,8 @@ fn random_edits_to_block_stacks_match_a_full_layout() {
     }
 }
 
-/// Blocks inserted and removed again and again across a long stack.
+/// Blocks inserted and removed again and again across a long stack, at the
+/// first and last places of segments among others.
 #[test]
 fn edits_across_long_stacks_match_a_full_layout() {
     let pack = Fixture::new(CSS).pack();
@@ -271,6 +340,7 @@ fn edits_across_long_stacks_match_a_full_layout() {
         .collect();
     let mut log = Vec::new();
     for step in 0..400 {
+        // Segments end at about one place in 20, so these reach many ends.
         let index = random.below(blocks.len());
         if step % 2 == 0 {
             let (node, _) = block(&mut edits, &mut random, variant);
@@ -328,6 +398,13 @@ fn collapsed_through_blocks_in_long_stacks_match_a_full_layout() {
         }
         let mut log = vec![format!("{class:?} first empty {first_empty}")];
         engines.check(&mut edits, &[stack], &|| log.join("\n"));
+        if !first_empty {
+            let counts = engines.updated.layout_counts();
+            assert!(
+                counts.stacks_segmented == 1 && counts.rejected(StackFallback::CollapseCase) == 0,
+                "{class:?}: {counts}"
+            );
+        }
         for step in 0..60 {
             let index = random.below(blocks.len());
             match random.below(3) {
@@ -402,4 +479,261 @@ fn counts_the_layout_work_of_an_edit() {
     assert!(counts.taffy_cache_hits >= 99, "{counts}");
     assert!((1..20).contains(&counts.layouts_recomputed), "{counts}");
     assert!(counts.boxes_visited >= 50, "{counts}");
+}
+
+/// An edit inside one paragraph of a long stack lays out one path of
+/// segments, and so does an insert near the start of the stack.
+#[test]
+fn an_edit_lays_out_one_path_of_segments() {
+    const BLOCKS: usize = 5000;
+    // Leaves of about 32 paragraphs, and one level above them.
+    const DEPTH: u64 = 2;
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let engine = |segments| {
+        let (send, updates) = resource_channel();
+        std::mem::forget(updates);
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap()
+            .with_visible_scrollbars(true)
+            .with_stack_segments(segments)
+    };
+    let (mut segmented, mut flat) = (engine(true), engine(false));
+    let frame = input();
+    let mut edits = Edits::new();
+    let (scroll, nodes, texts) = paragraphs(&mut edits, BLOCKS);
+    let mut update = |edits: &mut Edits| {
+        edits.flush(&mut [&mut segmented, &mut flat]);
+        segmented.update_layout(&frame).unwrap();
+        flat.update_layout(&frame).unwrap();
+        let last = [&mut segmented, &mut flat].map(|engine| {
+            let value = engine
+                .query(
+                    &frame,
+                    Query::BoundingRect(NodeId::from_raw(nodes[BLOCKS - 1])),
+                )
+                .unwrap();
+            format!("{value:?}")
+        });
+        assert!(close(&last[0], &last[1]), "{last:?}");
+        (segmented.layout_counts(), flat.layout_counts())
+    };
+    let (opened, _) = update(&mut edits);
+    assert_eq!(opened.stacks_segmented, 1, "{opened}");
+    // The update after an engine's first lays everything out again.
+    edits.set_text(texts[0], &sentence(1, 4));
+    update(&mut edits);
+    for run in 0..4 {
+        edits.set_text(texts[BLOCKS / 2], &sentence(run, [120, 4][run % 2]));
+        let (counts, flat) = update(&mut edits);
+        // Two questions to each of up to 32 boxes at each level, and the
+        // paragraph's own boxes.
+        assert!(counts.taffy_calls <= 2 * 32 * (DEPTH + 1) + 8, "{counts}");
+        assert!(counts.segments_recomputed <= 2 * DEPTH, "{counts}");
+        assert!(counts.layouts_recomputed <= 8, "{counts}");
+        assert!(flat.taffy_calls >= BLOCKS as u64, "{flat}");
+    }
+    let p = edits.create("p");
+    let text = edits.create_text(&sentence(1, 4));
+    edits.insert(p, text, 0);
+    edits.insert(scroll, p, nodes[5]);
+    let (counts, _) = update(&mut edits);
+    // The paragraph's leaf splits in two, and each level above gets a new
+    // segment. The leaves after it keep their layouts.
+    assert!(counts.segments_recomputed <= 4 * (DEPTH + 1), "{counts}");
+    assert!(counts.taffy_calls <= 4 * 32 * (DEPTH + 1) + 8, "{counts}");
+    edits.remove(scroll, p);
+    let (counts, _) = update(&mut edits);
+    assert!(counts.segments_recomputed <= 4 * (DEPTH + 1), "{counts}");
+}
+
+/// A stack is laid out flat, for a counted reason, once its children or what
+/// is inside them could be placed differently in segments.
+#[test]
+fn stacks_fall_back_for_what_segments_cannot_hold() {
+    fn expect(
+        engines: &mut Engines<'_>,
+        edits: &mut Edits,
+        scroll: u32,
+        step: &str,
+        reason: Option<StackFallback>,
+    ) -> LayoutCounts {
+        engines.check(edits, &[scroll], &|| step.into());
+        let counts = engines.updated.layout_counts();
+        let rejected: u64 = counts.stacks_rejected.iter().sum();
+        match reason {
+            Some(reason) => {
+                assert!(
+                    counts.rejected(reason) == 1 && rejected == 1,
+                    "{step}: {counts}"
+                );
+            }
+            None => assert_eq!(rejected, 0, "{step}: {counts}"),
+        }
+        counts
+    }
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let (scroll, mut nodes, _) = paragraphs(&mut edits, 130);
+    let opened = expect(&mut engines, &mut edits, scroll, "open", None);
+    assert_eq!(opened.stacks_segmented, 1);
+    // Segments stay down to 128 children, and come back from there.
+    while nodes.len() > 128 {
+        edits.remove(scroll, nodes.pop().unwrap());
+    }
+    let counts = expect(&mut engines, &mut edits, scroll, "128", None);
+    assert_eq!(counts.stacks_segmented, 1);
+    edits.remove(scroll, nodes.pop().unwrap());
+    expect(
+        &mut engines,
+        &mut edits,
+        scroll,
+        "127",
+        Some(StackFallback::FewChildren),
+    );
+    while nodes.len() < 128 {
+        nodes.push(edits.element(scroll, "p", &[]));
+    }
+    let counts = expect(&mut engines, &mut edits, scroll, "128", None);
+    assert_eq!(counts.stacks_segmented, 1);
+    let own = [
+        ("position: absolute", StackFallback::ChildPosition),
+        ("height: 50%", StackFallback::PercentUnderDefinite),
+    ];
+    for (style, reason) in own {
+        edits.attribute(nodes[60], "style", style);
+        expect(&mut engines, &mut edits, scroll, style, Some(reason));
+        // The stack gets segments again with the child's style.
+        edits.attribute(nodes[60], "style", "");
+        let counts = expect(&mut engines, &mut edits, scroll, style, None);
+        assert_eq!(counts.stacks_segmented, 1, "{style}");
+    }
+    let inside = [
+        ("position: sticky; top: 0", StackFallback::SubtreeSticky),
+        ("position: absolute", StackFallback::SubtreeStaticPosition),
+    ];
+    for (style, reason) in inside {
+        let style = format!("display: block; {style}");
+        let span = edits.element(nodes[40], "span", &[("style", &style)]);
+        expect(&mut engines, &mut edits, scroll, &style, Some(reason));
+        edits.remove(nodes[40], span);
+        let counts = expect(&mut engines, &mut edits, scroll, &style, None);
+        assert_eq!(counts.stacks_segmented, 1, "{style}");
+    }
+    edits.attribute(scroll, "style", "display: flex; flex-direction: column");
+    expect(
+        &mut engines,
+        &mut edits,
+        scroll,
+        "flex",
+        Some(StackFallback::NotBlock),
+    );
+    // A stack that becomes a table drops its segments, and with them the
+    // edges its scroll overflow was read from.
+    edits.attribute(scroll, "style", "");
+    expect(&mut engines, &mut edits, scroll, "block", None);
+    edits.attribute(scroll, "style", "display: table; padding-bottom: 30px");
+    expect(
+        &mut engines,
+        &mut edits,
+        scroll,
+        "table",
+        Some(StackFallback::ExcludedKind),
+    );
+}
+
+/// A stack that falls back keeps its flat layout through edits that leave its
+/// children as they are, without being grouped again each time.
+#[test]
+fn stacks_stay_flat_while_their_children_stay() {
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let cases = [
+        ("", StackFallback::CollapseCase),
+        (
+            "margin-top: -2000px; height: 10px; width: 3000px",
+            StackFallback::UnreachableChild,
+        ),
+        (
+            "margin: -2000px 0 2000px; height: 10px; width: 3000px",
+            StackFallback::UnreachableChild,
+        ),
+    ];
+    for (style, reason) in cases {
+        let mut engines = Engines::new(&pack);
+        let mut edits = Edits::new();
+        let (scroll, nodes, texts) = paragraphs(&mut edits, 130);
+        let first = edits.create("div");
+        edits.attribute(first, "style", style);
+        edits.insert(scroll, first, nodes[0]);
+        engines.check(&mut edits, &[scroll], &|| style.into());
+        for run in 0..4 {
+            edits.set_text(texts[60], &sentence(run, [40, 4][run % 2]));
+            engines.check(&mut edits, &[scroll], &|| format!("{style} {run}"));
+            let counts = engines.updated.layout_counts();
+            // The update after an engine's first lays everything out again.
+            if run == 0 {
+                continue;
+            }
+            assert!(
+                counts.rejected(reason) == 1 && counts.segments_built == 0,
+                "{style} {run}: {counts}"
+            );
+        }
+    }
+}
+
+/// Cards moved between two long columns, as on a kanban board, while one
+/// column now and then falls back to a flat layout and back.
+#[test]
+fn moves_between_two_stacks_match_a_full_layout() {
+    const CSS: &str = "
+        body { margin: 0; display: flex; gap: 10px; font: 15px/20px sans-serif }
+        .column { width: 200px } .column > div { margin: 4px 0 }
+    ";
+    let pack = Fixture::new(CSS).pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let columns = [0, 1].map(|_| edits.element(super::BODY, "div", &[("class", "column")]));
+    let mut random = Random(5);
+    let mut cards: [Vec<u32>; 2] = columns.map(|column| {
+        (0..150)
+            .map(|index| {
+                let height = format!("height: {}", HEIGHTS[index % 2 * 3]);
+                edits.element(column, "div", &[("style", &height)])
+            })
+            .collect()
+    });
+    let mut log = Vec::new();
+    for step in 0..120 {
+        for _ in 0..=random.below(3) {
+            let from = random.below(2);
+            let index = random.below(cards[from].len());
+            let mut card = cards[from].remove(index);
+            edits.remove(columns[from], card);
+            let to = random.below(2);
+            let at = random.below(cards[to].len() + 1);
+            // A card deleted from one column and another added to the other
+            // free and take boxes in the same update.
+            if random.below(2) == 0 {
+                card = edits.create("div");
+                edits.attribute(card, "style", "height: 13.333px");
+                log.push(format!("delete from {from}, add {card} to {to} at {at}"));
+            } else {
+                log.push(format!("move {card} from {from} to {to} at {at}"));
+            }
+            let before = cards[to].get(at).copied().unwrap_or(0);
+            edits.insert(columns[to], card, before);
+            cards[to].insert(at, card);
+        }
+        if random.below(4) == 0 {
+            let column = random.below(2);
+            let card = cards[column][random.below(cards[column].len())];
+            let style = ["position: absolute", "height: 7.75px"][random.below(2)];
+            log.push(format!("style {card} = {style}"));
+            edits.attribute(card, "style", style);
+        }
+        engines.check(&mut edits, &columns, &|| {
+            format!("step {step}\n{}", log.join("\n"))
+        });
+    }
 }

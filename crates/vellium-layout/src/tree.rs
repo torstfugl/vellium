@@ -18,6 +18,7 @@ use crate::{
     css::Calcs,
     inline::{Inline, LineCache},
     results::{Question, Results},
+    stacks::{self, Escapes, Held, Stack},
     table,
 };
 
@@ -54,6 +55,13 @@ pub(crate) struct BoxNode {
     pub children: Vec<Id>,
     pub hoisted: Vec<Id>,
     pub parent: Option<Id>,
+    /// The segment box that lays this one out, when that is not its parent.
+    pub segment: Option<Id>,
+    /// The segments of a long stack, which Taffy lays out in place of its
+    /// children.
+    pub stack: Option<Box<Stack>>,
+    pub held: Option<Box<Held>>,
+    pub escapes: Escapes,
     /// The box that placed this one, when that is not its parent.
     pub containing: Option<Id>,
     pub layout: Layout,
@@ -119,6 +127,7 @@ pub(crate) struct Context {
 #[derive(Debug)]
 pub(crate) enum Content {
     Container,
+    Segment(stacks::Segment),
     Table(table::Table),
     InlineEdge(bool),
     Inline(Box<Inline>),
@@ -163,18 +172,36 @@ impl Boxes {
         self.slots.swap(usize::from(old), usize::from(new));
     }
 
+    /// The box that lays `id` out: its segment or else its parent.
+    pub fn layout_parent(&self, id: Id) -> Option<Id> {
+        let node = &self[id];
+        node.segment.or(node.parent)
+    }
+
     pub fn depth(&self, id: Id) -> usize {
-        std::iter::successors(self[id].parent, |&id| self[id].parent).count()
+        std::iter::successors(self.layout_parent(id), |&id| self.layout_parent(id)).count()
     }
 
     /// Drops the cached layouts that a change inside `id` makes wrong.
     pub fn invalidate(&mut self, id: Id) {
         let mut next = Some(id);
         while let Some(id) = next {
-            let node = &mut self[id];
-            node.cache.clear();
-            next = node.parent;
+            self[id].cache.clear();
+            next = self.layout_parent(id);
         }
+    }
+
+    /// Where the segments around a stack's child put it in the stack.
+    pub fn segment_offset(&self, id: Id) -> Point {
+        let mut offset = Point::default();
+        let mut next = self[id].segment;
+        while let Some(segment) = next {
+            let location = self[segment].layout.location;
+            offset.x += location.x;
+            offset.y += location.y;
+            next = self[segment].segment;
+        }
+        offset
     }
 
     /// Has the next emission visit `id`.
@@ -218,7 +245,7 @@ impl BoxNode {
     /// box's for a block container, which tables do not give it, and the
     /// first baseline for other boxes that have no last one.
     pub fn inline_block_baseline(&self, baselines: Baselines) -> Option<f32> {
-        let block_container = matches!(self.content, Content::Container)
+        let block_container = matches!(self.content, Content::Container | Content::Segment(_))
             && matches!(
                 self.style.display,
                 taffy::Display::Block | taffy::Display::FlowRoot
@@ -240,6 +267,14 @@ impl<'a> BoxTree<'a> {
             speculative: Vec::new(),
             counts: LayoutCounts::default(),
         }
+    }
+
+    /// The boxes Taffy lays out in `id`: its segments, or else its children.
+    pub fn layout_children(&self, id: Id) -> &[Id] {
+        let node = &self[id];
+        node.stack
+            .as_ref()
+            .map_or(&node.children, |stack| &stack.top)
     }
 
     /// Lays out again what a size-only computation left in another state
@@ -274,9 +309,9 @@ impl<'a> BoxTree<'a> {
         let mut placed_by = Vec::from_iter(self[id].containing);
         let mut next = Some(id);
         while let Some(id) = next {
+            let parent = self.boxes.layout_parent(id);
             let node = &mut self[id];
             let old = std::mem::take(&mut node.cache);
-            let parent = node.parent;
             // A table moves the contents of its cells after laying them out.
             let mut same = !std::mem::take(&mut node.restyled)
                 && old.full.is_some()
@@ -319,19 +354,20 @@ impl<'a> BoxTree<'a> {
         {
             // Include end padding beyond in-flow margin boxes when Taffy's
             // overflow result ends at the child.
-            for child in node.children.iter().map(|&id| &self[id]) {
-                if !child.style.position.is_out_of_flow()
-                    && child.style.display != taffy::Display::None
-                {
-                    let child = &child.layout;
-                    rect.bottom = rect.bottom.max(
-                        child.location.y
-                            + child.size.height
-                            + child.margin.bottom
-                            + layout.padding.bottom
-                            - layout.border.top,
-                    );
-                }
+            for child in self.layout_children(id).iter().map(|&id| &self[id]) {
+                let end = match &child.content {
+                    Content::Segment(segment) => child.layout.location.y + segment.bottom,
+                    _ if !child.style.position.is_out_of_flow()
+                        && child.style.display != taffy::Display::None =>
+                    {
+                        let child = &child.layout;
+                        child.location.y + child.size.height + child.margin.bottom
+                    }
+                    _ => continue,
+                };
+                rect.bottom = rect
+                    .bottom
+                    .max(end + layout.padding.bottom - layout.border.top);
             }
         }
         rect
@@ -362,6 +398,10 @@ impl<'a> BoxTree<'a> {
             children: Vec::new(),
             hoisted: Vec::new(),
             parent: None,
+            segment: None,
+            stack: None,
+            held: None,
+            escapes: Escapes::default(),
             containing: None,
             layout: Layout::new(),
             used_overflow: None,

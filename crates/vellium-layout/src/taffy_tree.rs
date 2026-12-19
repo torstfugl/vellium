@@ -128,13 +128,13 @@ impl TraversePartialTree for BoxTree<'_> {
         Self: 'a;
 
     fn child_ids(&self, id: Id) -> Self::ChildIter<'_> {
-        self[id].children.iter().copied()
+        self.layout_children(id).iter().copied()
     }
     fn child_count(&self, id: Id) -> usize {
-        self[id].children.len()
+        self.layout_children(id).len()
     }
     fn get_child_id(&self, id: Id, child: usize) -> Id {
-        self[id].children[child]
+        self.layout_children(id)[child]
     }
 }
 
@@ -183,8 +183,15 @@ impl BoxTree<'_> {
             return output;
         }
         if full {
-            self.counts.layouts_recomputed += 1;
-            self.boxes.mark_stale(id);
+            if self.is_segment(id) {
+                self.counts.segments_recomputed += 1;
+                // Its items can have moved, which only its stack emits.
+                let stack = self[id].parent.expect("a segment in a stack");
+                self.boxes.mark_stale(stack);
+            } else {
+                self.counts.layouts_recomputed += 1;
+                self.boxes.mark_stale(id);
+            }
             if !self.placing {
                 self.speculative.push(id);
             }
@@ -269,8 +276,9 @@ impl BoxTree<'_> {
             Content::Container => match display {
                 Display::Flex => tree.compute_flex(id, input),
                 Display::Grid => taffy::compute_grid_layout(tree, id, input),
-                _ => taffy::compute_block_layout(tree, id, input, block),
+                _ => tree.compute_stack(id, input, block),
             },
+            Content::Segment(_) => tree.compute_segment(id, input, block),
         };
         if input.run_mode == taffy::RunMode::PerformLayout {
             if tree[id].kind == FragmentKind::Viewport {
@@ -279,10 +287,11 @@ impl BoxTree<'_> {
                 taffy::compute_oof_layout(tree, id, &mut output);
             }
             if matches!(display, Display::Block | Display::FlowRoot)
-                && matches!(tree[id].content, Content::Container)
+                && matches!(tree[id].content, Content::Container | Content::Segment(_))
                 && !tree[id].style.contain.suppresses_baseline()
             {
-                output.baselines.last = tree[id].children.iter().rev().find_map(|&child| {
+                let children = tree.layout_children(id);
+                output.baselines.last = children.iter().rev().find_map(|&child| {
                     let child = &tree[child];
                     // Like Chromium, a table gives no baseline to the
                     // block around it, so an inline-block keeps the

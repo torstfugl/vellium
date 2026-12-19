@@ -1,0 +1,735 @@
+// SPDX-License-Identifier: MIT
+//! Long block stacks lay their children out in segment boxes: anonymous
+//! blocks of 8 to 32 boxes, about 20 on average, grouped again until one
+//! level fits in the stack. A change inside one child then lays out one path
+//! of segments and not every sibling.
+//!
+//! A segment has no margin, padding or border, so margins collapse through
+//! it as they do between the children. A stack where that could place a
+//! box differently stays flat, and the reason is counted. Layout places no
+//! floats, which the style leaves out, so none can reach into a segment.
+use std::collections::{HashMap, HashSet};
+
+use taffy::{BlockContext, LayoutInput, LayoutOutput, Rect, ResolveOrZero};
+use vellium_types::fragment::FragmentKind;
+
+use crate::{
+    Id,
+    tree::{BoxTree, Content},
+};
+
+/// A segment ends after at least `MIN` items where the next item's key
+/// picks it, one time in `SPREAD`, and after `MAX` items otherwise.
+const MIN: usize = 8;
+const SPREAD: u64 = 16;
+const MAX: usize = 32;
+/// A stack gets segments from this many children. One count for both ways
+/// keeps an update's segments those of a fresh layout.
+const ENTER: usize = 128;
+
+/// The segments that Taffy lays out in place of a stack's children.
+#[derive(Debug)]
+pub(crate) struct Stack {
+    pub top: Vec<Id>,
+}
+
+/// Why a stack fell back to a flat layout while being laid out, kept while
+/// it has the same children so that edits do not group it again each time.
+#[derive(Debug)]
+pub(crate) struct Held {
+    pub reason: StackFallback,
+    pub children: Vec<Id>,
+}
+
+/// What a segment knows of its items after its last layout, in its own space.
+/// A scroll container adds each child to its overflow apart: these are the
+/// edges it would add for the items, as Taffy has them.
+#[derive(Debug)]
+pub(crate) struct Segment {
+    /// The furthest left, right and bottom edges of the items' overflow.
+    far: Rect<f32>,
+    /// The nearest of the same edges. An item wholly before the start of a
+    /// scroll container adds nothing.
+    near: Rect<f32>,
+    /// The furthest border edges, moved by negative margins, that a scroll
+    /// container pads past.
+    padded: Rect<f32>,
+    /// The furthest bottom margin edge of any item.
+    pub bottom: f32,
+    /// The first item's margins collapse through it.
+    leading: bool,
+    /// A segment inside starts with such an item.
+    inner: bool,
+}
+
+impl Default for Segment {
+    fn default() -> Self {
+        let far = Rect {
+            left: f32::INFINITY,
+            right: f32::NEG_INFINITY,
+            top: 0.0,
+            bottom: f32::NEG_INFINITY,
+        };
+        Self {
+            far,
+            near: Rect {
+                left: f32::NEG_INFINITY,
+                right: f32::INFINITY,
+                top: 0.0,
+                bottom: f32::INFINITY,
+            },
+            padded: far,
+            bottom: f32::NEG_INFINITY,
+            leading: false,
+            inner: false,
+        }
+    }
+}
+
+impl Segment {
+    /// Adds an item's edges, `at` an offset.
+    fn add(&mut self, at: taffy::Point<f32>, far: Rect<f32>, near: Rect<f32>, padded: Rect<f32>) {
+        let (x, y) = (at.x, at.y);
+        self.far.left = self.far.left.min(x + far.left);
+        self.far.right = self.far.right.max(x + far.right);
+        self.far.bottom = self.far.bottom.max(y + far.bottom);
+        self.near.left = self.near.left.max(x + near.left);
+        self.near.right = self.near.right.min(x + near.right);
+        self.near.bottom = self.near.bottom.min(y + near.bottom);
+        self.padded.left = self.padded.left.min(x + padded.left);
+        self.padded.right = self.padded.right.max(x + padded.right);
+        self.padded.bottom = self.padded.bottom.max(y + padded.bottom);
+    }
+}
+
+/// What of a box's subtree reaches the formatting context around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Escapes {
+    sticky: bool,
+    /// An absolute box placed at its static block position.
+    absolute: bool,
+    /// A fixed box placed at its static block position.
+    fixed: bool,
+    /// Margins surely do not collapse through the box, as far as its style
+    /// and boxes tell. A segment never starts with a box that is not.
+    solid: bool,
+}
+
+/// Why a stack is laid out without segments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackFallback {
+    FewChildren,
+    NotBlock,
+    WritingMode,
+    PercentUnderDefinite,
+    ChildPosition,
+    SubtreeSticky,
+    SubtreeStaticPosition,
+    ExcludedKind,
+    CollapseCase,
+    UnreachableChild,
+}
+
+impl StackFallback {
+    pub const ALL: [Self; 10] = [
+        Self::FewChildren,
+        Self::NotBlock,
+        Self::WritingMode,
+        Self::PercentUnderDefinite,
+        Self::ChildPosition,
+        Self::SubtreeSticky,
+        Self::SubtreeStaticPosition,
+        Self::ExcludedKind,
+        Self::CollapseCase,
+        Self::UnreachableChild,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FewChildren => "few_children",
+            Self::NotBlock => "not_block",
+            Self::WritingMode => "writing_mode",
+            Self::PercentUnderDefinite => "percent_under_definite",
+            Self::ChildPosition => "child_position",
+            Self::SubtreeSticky => "subtree_sticky",
+            Self::SubtreeStaticPosition => "subtree_static_position",
+            Self::ExcludedKind => "excluded_kind",
+            Self::CollapseCase => "collapse_case",
+            Self::UnreachableChild => "unreachable_child",
+        }
+    }
+}
+
+impl BoxTree<'_> {
+    /// Whether `id` is a segment, which has no fragment of its own.
+    pub fn is_segment(&self, id: Id) -> bool {
+        matches!(self[id].content, Content::Segment(_))
+    }
+
+    /// Lays out a stack's segments, or its children when the context could
+    /// place them differently.
+    pub fn compute_stack(
+        &mut self,
+        id: Id,
+        input: LayoutInput,
+        mut block: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
+        let Some(stack) = &self[id].stack else {
+            return taffy::compute_block_layout(self, id, input, block);
+        };
+        let full = input.run_mode == taffy::RunMode::PerformLayout;
+        let top = stack.top.clone();
+        let mut output = taffy::compute_block_layout(self, id, input, block.as_deref_mut());
+        if !full {
+            return output;
+        }
+        // A collapsed-through box at a segment's start sits where the margins
+        // after it end, not where the flat stack puts it.
+        let collapsed = top.iter().any(|&segment| {
+            let Content::Segment(data) = &self[segment].content else {
+                unreachable!("a stack holds segments")
+            };
+            data.leading || data.inner
+        });
+        let reason = if collapsed {
+            Some(StackFallback::CollapseCase)
+        } else {
+            self.scroll_overflow(id, input, &top, &mut output)
+                .err()
+                .map(|()| StackFallback::UnreachableChild)
+        };
+        if let Some(reason) = reason {
+            self.flatten(id, reason);
+            let children = self[id].children.clone();
+            self[id].held = Some(Box::new(Held { reason, children }));
+            self[id].cache.clear();
+            return taffy::compute_block_layout(self, id, input, block);
+        }
+        output
+    }
+
+    /// Lays out a segment, then notes the edges its stack needs.
+    pub fn compute_segment(
+        &mut self,
+        id: Id,
+        input: LayoutInput,
+        block: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
+        let output = taffy::compute_block_layout(self, id, input, block);
+        if input.run_mode != taffy::RunMode::PerformLayout {
+            return output;
+        }
+        let mut data = Segment::default();
+        for (index, &item) in self[id].children.iter().enumerate() {
+            let node = &self[item];
+            let location = node.layout.location;
+            if let Content::Segment(inner) = &node.content {
+                data.add(location, inner.far, inner.near, inner.padded);
+                data.bottom = data.bottom.max(location.y + inner.bottom);
+                data.inner |= inner.inner || index > 0 && inner.leading;
+                if index == 0 {
+                    data.leading = inner.leading;
+                }
+                continue;
+            }
+            let layout = &node.layout;
+            data.bottom = data
+                .bottom
+                .max(location.y + layout.size.height + layout.margin.bottom);
+            if index == 0 {
+                data.leading = collapses_through(node);
+            }
+            if let Some(far) = overflow_contribution(node) {
+                let margin = layout.margin.map(|value| value.min(0.0));
+                let padded = Rect {
+                    left: -margin.left,
+                    right: layout.size.width + margin.right,
+                    top: 0.0,
+                    bottom: layout.size.height + margin.bottom,
+                };
+                data.add(location, far, far, padded);
+            }
+        }
+        self[id].content = Content::Segment(data);
+        output
+    }
+
+    /// Sets a scroll container's overflow to what its children would give
+    /// it flat. Taffy adds each child's overflow apart and pads past it, and
+    /// would pad past the segments' own boxes. Fails where a child is wholly
+    /// out of reach, which Taffy would leave out.
+    fn scroll_overflow(
+        &self,
+        id: Id,
+        input: LayoutInput,
+        top: &[Id],
+        output: &mut LayoutOutput,
+    ) -> Result<(), ()> {
+        let style = &self[id].style;
+        if !(style.overflow.x.is_scroll_container() || style.overflow.y.is_scroll_container()) {
+            return Ok(());
+        }
+        let basis = input.parent_size.width;
+        let calc = |handle, basis| self.calcs.resolve(handle, basis);
+        let padding = style.padding.resolve_or_zero(basis, calc);
+        let border = style.border.resolve_or_zero(basis, calc);
+        let reversed = output.scrollable_overflow_rect.is_reversed();
+        let mut data = Segment::default();
+        for &segment in top {
+            let Content::Segment(inner) = &self[segment].content else {
+                continue;
+            };
+            // Segments sit at the content edge, where Taffy measures from the
+            // padding edge.
+            let at = taffy::Point {
+                x: padding.left,
+                y: self[segment].layout.location.y - border.top,
+            };
+            data.add(at, inner.far, inner.near, inner.padded);
+        }
+        // The width Taffy checks a child's start against.
+        let width = self[top[0]].layout.size.width + padding.left + padding.right;
+        let out_of_reach = if reversed.x {
+            data.near.left >= width
+        } else {
+            data.near.right <= 0.0
+        };
+        if out_of_reach || data.near.bottom <= 0.0 {
+            return Err(());
+        }
+        let mut rect = output.scrollable_overflow_rect.rect();
+        if reversed.x {
+            rect.left = rect
+                .left
+                .min(data.far.left)
+                .min(data.padded.left - padding.left);
+        } else {
+            rect.right = padding
+                .right
+                .max(data.far.right)
+                .max(data.padded.right + padding.right)
+                .max(0.0);
+        }
+        rect.bottom = padding
+            .bottom
+            .max(data.far.bottom)
+            .max(data.padded.bottom + padding.bottom)
+            .max(0.0);
+        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
+        Ok(())
+    }
+
+    /// Lays a stack's children out flat again.
+    fn flatten(&mut self, id: Id, reason: StackFallback) {
+        let Some(stack) = self[id].stack.take() else {
+            return;
+        };
+        self.counts.stacks_rejected[reason as usize] += 1;
+        self.remove_segments(id, stack.top);
+        for index in 0..self[id].children.len() {
+            let child = self[id].children[index];
+            self[child].segment = None;
+        }
+    }
+
+    /// Removes the segments of `stack` and those inside them.
+    pub fn remove_segments(&mut self, stack: Id, mut pending: Vec<Id>) {
+        while let Some(segment) = pending.pop() {
+            let node = self.boxes.remove(segment);
+            pending.extend(
+                node.children
+                    .into_iter()
+                    .filter(|&item| self.is_own_segment(stack, item)),
+            );
+        }
+    }
+
+    /// Whether `item` is one of `stack`'s segments. A removed item's slot may
+    /// hold a box of another stack by now.
+    fn is_own_segment(&self, stack: Id, item: Id) -> bool {
+        self.boxes.get(item).is_some_and(|node| {
+            node.parent == Some(stack) && matches!(node.content, Content::Segment(_))
+        })
+    }
+
+    /// Gives the boxes built in this update, and the stacks around them, the
+    /// segments they should have. `rebuilt` are those that replaced a box,
+    /// whose escapes still are the old box's.
+    pub fn update_stacks(&mut self, fresh: &[Id], rebuilt: &[Id], enabled: bool) {
+        let before: Vec<_> = rebuilt
+            .iter()
+            .filter(|&&id| self.boxes.get(id).is_some())
+            .map(|&id| (id, self[id].escapes))
+            .collect();
+        // Children come after their parents in `fresh`.
+        for &id in fresh.iter().rev() {
+            self[id].escapes = escapes(self, id);
+        }
+        let new: HashSet<Id> = fresh.iter().copied().collect();
+        for (id, old) in before {
+            self.recheck(id, old, &new, enabled);
+        }
+        for &id in fresh {
+            self.update_stack(id, &new, enabled);
+        }
+    }
+
+    /// Updates the stacks around a box restyled in place, as far up as what
+    /// escapes the boxes changed.
+    fn recheck(&mut self, mut id: Id, mut old: Escapes, fresh: &HashSet<Id>, enabled: bool) {
+        while let Some(parent) = self[id].parent {
+            let new = self[id].escapes;
+            if !fresh.contains(&parent) {
+                if self[parent].stack.is_some() {
+                    if let Some(reason) = child_fallback(self, id) {
+                        self.flatten(parent, reason);
+                        self.boxes.invalidate(parent);
+                        self.boxes.mark_stale(parent);
+                    } else if new.solid != old.solid {
+                        self.update_stack(parent, fresh, enabled);
+                        self.boxes.invalidate(parent);
+                        self.boxes.mark_stale(parent);
+                    }
+                } else if self[parent].children.len() >= ENTER {
+                    // A fresh layout would look at the stack again.
+                    self.update_stack(parent, fresh, enabled);
+                    if self[parent].stack.is_some() {
+                        self.boxes.invalidate(parent);
+                        self.boxes.mark_stale(parent);
+                    }
+                }
+            }
+            if new == old {
+                return;
+            }
+            old = self[parent].escapes;
+            self[parent].escapes = escapes(self, parent);
+            id = parent;
+        }
+    }
+
+    fn update_stack(&mut self, id: Id, fresh: &HashSet<Id>, enabled: bool) {
+        let node = &self[id];
+        let stacked = node.stack.is_some();
+        if !matches!(node.content, Content::Container) {
+            if stacked {
+                self.flatten(id, StackFallback::NotBlock);
+            }
+            return;
+        }
+        if node.children.len() < ENTER || !enabled {
+            if stacked {
+                self.flatten(id, StackFallback::FewChildren);
+            }
+            return;
+        }
+        if let Some(held) = &node.held {
+            if held.children == node.children {
+                self.counts.stacks_rejected[held.reason as usize] += 1;
+                return;
+            }
+            self[id].held = None;
+        }
+        let reason = stack_fallback(self, id)
+            .or_else(|| {
+                // Every segment but the stack's first starts with a solid box.
+                let first = self[id].children[0];
+                (!self[first].escapes.solid).then_some(StackFallback::CollapseCase)
+            })
+            .or_else(|| {
+                self[id]
+                    .children
+                    .iter()
+                    .find_map(|&child| child_fallback(self, child))
+            });
+        if let Some(reason) = reason {
+            if stacked {
+                self.flatten(id, reason);
+            } else {
+                self.counts.stacks_rejected[reason as usize] += 1;
+            }
+            return;
+        }
+        self.counts.stacks_segmented += 1;
+        self.group(id, fresh);
+    }
+
+    /// Groups a stack's children into segments. Where a segment ends depends
+    /// only on the items, so that an update gives the segments a fresh
+    /// layout would, and an old segment with the same items keeps its layout.
+    fn group(&mut self, id: Id, fresh: &HashSet<Id>) {
+        let style = segment_style(&self[id].style);
+        // The old segments at every level, by their first item.
+        let mut old = HashMap::new();
+        let mut pending = self[id]
+            .stack
+            .take()
+            .map_or_else(Vec::new, |stack| stack.top);
+        while let Some(segment) = pending.pop() {
+            let children = &self[segment].children;
+            old.insert(children[0], segment);
+            pending.extend(
+                children
+                    .iter()
+                    .copied()
+                    .filter(|&item| self.is_own_segment(id, item)),
+            );
+        }
+        // Segments built here may take the slots of removed items.
+        let mut built = HashSet::new();
+        let mut items = self[id].children.clone();
+        let mut level = 0;
+        while level == 0 || items.len() > MAX {
+            let mut segments = Vec::with_capacity(items.len() / MIN + 1);
+            let mut start = 0;
+            for end in 1..=items.len() {
+                if end < items.len() && !self.ends_before(items[end], end - start, level) {
+                    continue;
+                }
+                let run = &items[start..end];
+                let kept = old.get(&run[0]).copied().filter(|&segment| {
+                    let node = &self[segment];
+                    node.children == run
+                        && node.style == style
+                        && !run
+                            .iter()
+                            .any(|item| fresh.contains(item) || built.contains(item))
+                });
+                let segment = match kept {
+                    Some(segment) => {
+                        old.remove(&run[0]);
+                        segment
+                    }
+                    None => {
+                        self.counts.segments_built += 1;
+                        let segment = self.add(
+                            self[id].owner,
+                            FragmentKind::Box,
+                            None,
+                            style.clone(),
+                            Content::Segment(Segment::default()),
+                        );
+                        let node = &mut self[segment];
+                        node.fresh = false;
+                        node.parent = Some(id);
+                        node.children = run.to_vec();
+                        built.insert(segment);
+                        segment
+                    }
+                };
+                for &item in run {
+                    self[item].segment = Some(segment);
+                }
+                segments.push(segment);
+                start = end;
+            }
+            items = segments;
+            level += 1;
+        }
+        for &segment in &items {
+            self[segment].segment = None;
+        }
+        for segment in old.into_values() {
+            self.boxes.remove(segment);
+        }
+        self[id].stack = Some(Box::new(Stack { top: items }));
+    }
+
+    /// Whether a segment at `level` that has `run` items ends before `item`.
+    fn ends_before(&self, item: Id, run: usize, level: u64) -> bool {
+        let mut first = item;
+        while self.is_segment(first) {
+            first = self[first].children[0];
+        }
+        let node = &self[first];
+        let picked = || {
+            // SplitMix64, so that nearby node ids spread.
+            let mut key = u64::from(node.owner.raw()) ^ level.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            key = (key ^ (key >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            key = (key ^ (key >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            (key ^ (key >> 31)).is_multiple_of(SPREAD)
+        };
+        node.escapes.solid && (run >= MAX || run >= MIN && picked())
+    }
+}
+
+/// A segment lays its items out as the stack would: in its direction, and
+/// with its legacy and `justify-items` alignment. It stretches across the
+/// stack whatever `justify-items` says.
+fn segment_style(stack: &taffy::Style<style::Atom>) -> taffy::Style<style::Atom> {
+    taffy::Style {
+        display: taffy::Display::Block,
+        direction: stack.direction,
+        text_align: stack.text_align,
+        justify_items: stack.justify_items,
+        justify_self: Some(taffy::AlignSelf::STRETCH),
+        ..Default::default()
+    }
+}
+
+fn collapses_through(node: &crate::tree::BoxNode) -> bool {
+    node.cache
+        .full
+        .as_ref()
+        .is_some_and(|full| full.output.margins_can_collapse_through)
+}
+
+/// The edges a box adds to its scroll container's overflow, from its
+/// border box origin, as Taffy has them. A box with no extent adds none.
+fn overflow_contribution(node: &crate::tree::BoxNode) -> Option<Rect<f32>> {
+    let layout = &node.layout;
+    let style = &node.style;
+    let overflow = style.overflow;
+    let scroll = overflow.x.is_scroll_container() || overflow.y.is_scroll_container();
+    let propagates = |axis: taffy::Overflow| {
+        !scroll && !style.contain.contains_scrollable_overflow() && axis == taffy::Overflow::Visible
+    };
+    let inner = layout.scrollable_overflow_rect.rect();
+    let (x, y) = (propagates(overflow.x), propagates(overflow.y));
+    let width = if x {
+        layout.size.width.max(inner.right + layout.border.left)
+    } else {
+        layout.size.width
+    };
+    let height = if y {
+        layout.size.height.max(inner.bottom + layout.border.top)
+    } else {
+        layout.size.height
+    };
+    (width > 0.0 && height > 0.0).then(|| Rect {
+        left: if x {
+            (inner.left + layout.border.left).min(0.0)
+        } else {
+            0.0
+        },
+        right: width,
+        top: 0.0,
+        bottom: height,
+    })
+}
+
+/// Why a box cannot have segments, whatever its children.
+fn stack_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
+    let node = &tree[id];
+    let Some(css) = &node.css else {
+        return Some(StackFallback::ExcludedKind);
+    };
+    let in_table_or_root = node.parent.is_none_or(|parent| {
+        matches!(tree[parent].content, Content::Table(_))
+            || tree[parent].kind == FragmentKind::Viewport
+    });
+    if node.kind != FragmentKind::Box || node.anonymous || in_table_or_root {
+        return Some(StackFallback::ExcludedKind);
+    }
+    if !matches!(
+        node.style.display,
+        taffy::Display::Block | taffy::Display::FlowRoot
+    ) {
+        return Some(StackFallback::NotBlock);
+    }
+    if css.writing_mode.is_vertical() {
+        return Some(StackFallback::WritingMode);
+    }
+    None
+}
+
+/// Why a child cannot sit in a segment.
+fn child_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
+    let node = &tree[id];
+    let style = &node.style;
+    if !matches!(
+        style.position,
+        taffy::Position::Static | taffy::Position::Relative
+    ) {
+        return Some(StackFallback::ChildPosition);
+    }
+    // A segment's height is not definite, so these would resolve against
+    // nothing where the stack's height can be definite.
+    let percent = |value: taffy::style::ExpandedLengthPercentageAuto| {
+        !matches!(
+            value,
+            taffy::style::ExpandedLengthPercentageAuto::Length(_)
+                | taffy::style::ExpandedLengthPercentageAuto::Auto
+        )
+    };
+    let size = |value: taffy::Dimension| {
+        !matches!(
+            value.expand(),
+            taffy::style::ExpandedDimension::Length(_) | taffy::style::ExpandedDimension::Auto
+        )
+    };
+    if size(style.size.height)
+        || percent(style.min_size.height.expand())
+        || percent(style.max_size.height.expand())
+        || percent(style.inset.top.expand())
+        || percent(style.inset.bottom.expand())
+    {
+        return Some(StackFallback::PercentUnderDefinite);
+    }
+    let escapes = node.escapes;
+    if escapes.sticky {
+        return Some(StackFallback::SubtreeSticky);
+    }
+    if escapes.absolute || escapes.fixed {
+        return Some(StackFallback::SubtreeStaticPosition);
+    }
+    None
+}
+
+/// What of a box's subtree reaches the box around it, from its own style and
+/// its children's escapes.
+fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
+    let node = &tree[id];
+    let style = &node.style;
+    let mut inner = Escapes::default();
+    for &child in &node.children {
+        let child = tree[child].escapes;
+        inner.sticky |= child.sticky;
+        inner.absolute |= child.absolute;
+        inner.fixed |= child.fixed;
+    }
+    let out_of_flow = style.position.is_out_of_flow();
+    inner.absolute &= !node.claims.absolute;
+    inner.fixed &= !node.claims.fixed;
+    let at_static_position =
+        out_of_flow && style.inset.top.is_auto() && style.inset.bottom.is_auto();
+    let fixed = style.position == taffy::Position::Fixed;
+    Escapes {
+        sticky: inner.sticky || style.position == taffy::Position::Sticky,
+        absolute: inner.absolute || at_static_position && !fixed,
+        fixed: inner.fixed || at_static_position && fixed,
+        solid: solid(tree, id),
+    }
+}
+
+/// Whether margins surely do not collapse through a box, as Taffy decides
+/// it after layout: a block container with no height, padding, border or
+/// such children lets them through.
+fn solid(tree: &BoxTree<'_>, id: Id) -> bool {
+    let node = &tree[id];
+    let style = &node.style;
+    if !matches!(node.content, Content::Container) || style.position.is_out_of_flow() {
+        return true;
+    }
+    let positive = |value: taffy::LengthPercentage| matches!(value.expand(), taffy::style::ExpandedLengthPercentage::Length(px) if px > 0.0);
+    let limit = |value: taffy::style::ExpandedLengthPercentageAuto| match value {
+        taffy::style::ExpandedLengthPercentageAuto::Length(px) => Some(px),
+        _ => None,
+    };
+    let height = matches!(style.size.height.expand(), taffy::style::ExpandedDimension::Length(px) if px > 0.0)
+        && (style.max_size.height.is_auto()
+            || limit(style.max_size.height.expand()).is_some_and(|px| px > 0.0));
+    style.display != taffy::Display::Block
+        || style.overflow.x != taffy::Overflow::Visible
+        || style.overflow.y != taffy::Overflow::Visible
+        || positive(style.padding.top)
+        || positive(style.padding.bottom)
+        || positive(style.border.top)
+        || positive(style.border.bottom)
+        || height
+        || limit(style.min_size.height.expand()).is_some_and(|px| px > 0.0)
+        || node.children.iter().any(|&child| {
+            let child = &tree[child];
+            child.escapes.solid && !child.style.position.is_out_of_flow()
+        })
+}

@@ -639,7 +639,9 @@ pub(crate) fn layout(
                 continue;
             }
             bar.apply(tree, edges);
-            dirty.extend(std::iter::successors(Some(id), |&id| tree[id].parent));
+            dirty.extend(std::iter::successors(Some(id), |&id| {
+                tree.boxes.layout_parent(id)
+            }));
         }
         if dirty.is_empty() {
             break;
