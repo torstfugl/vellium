@@ -387,7 +387,7 @@ pub(crate) fn build_resolved_frame(
     mirror: &dyn MirrorRead,
     resource_updates: ResourceSeq,
 ) -> Result<Frame, PaintError> {
-    build_resolved_documents::<crate::shared::Mirror<'_>>(
+    build_resolved_documents::<crate::shared::Mirror<'_>, _>(
         tree,
         mirror,
         resource_updates,
@@ -396,6 +396,28 @@ pub(crate) fn build_resolved_frame(
         Default::default(),
     )
     .map(|(frame, _)| frame)
+}
+
+/// Where the walks read a document's fragments, in the document's space.
+pub(crate) trait Source {
+    fn document(&self) -> vellium_types::DocumentId;
+    fn root(&self) -> FragmentId;
+    /// Fragment `id`, given where the space of its geometry starts.
+    fn fragment(&mut self, id: FragmentId, origin: Point) -> Option<Arc<Fragment>>;
+}
+
+impl Source for &FragmentTree {
+    fn document(&self) -> vellium_types::DocumentId {
+        self.document
+    }
+
+    fn root(&self) -> FragmentId {
+        self.root
+    }
+
+    fn fragment(&mut self, id: FragmentId, _: Point) -> Option<Arc<Fragment>> {
+        self.nodes.get(&id).cloned()
+    }
 }
 
 /// How a frame is painted, apart from its documents.
@@ -407,12 +429,12 @@ pub(crate) struct FrameSettings {
     pub ahead: BTreeMap<vellium_types::DocumentNode, crate::ScrollAhead>,
 }
 
-pub(crate) fn build_resolved_documents<M: MirrorRead>(
-    tree: &FragmentTree,
+pub(crate) fn build_resolved_documents<M: MirrorRead, S: Source>(
+    mut tree: S,
     mirror: &dyn MirrorRead,
     resource_updates: ResourceSeq,
-    children: BTreeMap<vellium_types::DocumentNode, (FragmentTree, M)>,
-    menu: Option<(FragmentTree, M, Rect)>,
+    children: BTreeMap<vellium_types::DocumentNode, (S, M)>,
+    menu: Option<(S, M, Rect)>,
     settings: FrameSettings,
 ) -> Result<(Frame, crate::PaintCounts), PaintError> {
     let FrameSettings {
@@ -435,17 +457,17 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
         children,
     };
     let window = PropertyRefs::default();
-    if let Some((menu, menu_mirror, app)) = menu {
+    if let Some((mut menu, menu_mirror, app)) = menu {
         let clip = paint.properties.add_clip(window, ClipShape::Rect(app));
         let space = paint.properties.add_transform(
             clip,
             NodeId::NONE,
             crate::properties::translation(app.origin.x, app.origin.y, 0.),
         );
-        paint.document(tree, mirror, space, true)?;
-        paint.document(&menu, &menu_mirror, window, true)?;
+        paint.document(&mut tree, mirror, space, true)?;
+        paint.document(&mut menu, &menu_mirror, window, true)?;
     } else {
-        paint.document(tree, mirror, window, true)?;
+        paint.document(&mut tree, mirror, window, true)?;
     }
     let counts = crate::PaintCounts {
         paint_groups_rebuilt: paint.groups,
@@ -476,7 +498,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     Ok((frame, counts))
 }
 
-struct WindowPaint<M> {
+struct WindowPaint<M, S> {
     /// The group fragments painted so far.
     groups: u64,
     overlays: vellium_types::render::DebugOverlays,
@@ -487,21 +509,21 @@ struct WindowPaint<M> {
     document_spaces: BTreeMap<vellium_types::DocumentId, crate::TransformId>,
     document_clips: BTreeMap<vellium_types::DocumentId, crate::ClipId>,
     resource_updates: ResourceSeq,
-    children: BTreeMap<vellium_types::DocumentNode, (FragmentTree, M)>,
+    children: BTreeMap<vellium_types::DocumentNode, (S, M)>,
 }
 
-impl<M: MirrorRead> WindowPaint<M> {
+impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
     fn document(
         &mut self,
-        tree: &FragmentTree,
+        tree: &mut S,
         mirror: &dyn MirrorRead,
         viewport: PropertyRefs,
         pickable: bool,
     ) -> Result<(), PaintError> {
-        self.document_spaces
-            .insert(tree.document, viewport.transform);
-        self.document_clips.insert(tree.document, viewport.clip);
-        self.properties.document = tree.document;
+        let document = tree.document();
+        self.document_spaces.insert(document, viewport.transform);
+        self.document_clips.insert(document, viewport.clip);
+        self.properties.document = document;
         self.properties.viewport = viewport;
         let fragments = prepare(tree, &mut self.properties, true)?;
         self.groups += fragments
@@ -511,15 +533,15 @@ impl<M: MirrorRead> WindowPaint<M> {
         let hidden = self.properties.hidden_effects();
         crate::debug_overlay::build(
             self.overlays,
-            tree.document,
+            document,
             &fragments,
             mirror,
             &mut self.overlay_items,
         );
         let mut result = Ok(());
-        paint_order(&fragments, tree, |index, phase| {
+        paint_order(&fragments, tree.root(), |index, phase| {
             let paint = &fragments[index];
-            let fragment = paint.fragment;
+            let fragment = &*paint.fragment;
             if !fragment.style.visible || result.is_err() {
                 return;
             }
@@ -548,8 +570,8 @@ impl<M: MirrorRead> WindowPaint<M> {
             }
             if matches!(phase, Phase::Content)
                 && fragment.kind == FragmentKind::EmbeddedDocument
-                && let Some((child, child_mirror)) =
-                    self.children.remove(&tree.document.node(fragment.owner))
+                && let Some((mut child, child_mirror)) =
+                    self.children.remove(&document.node(fragment.owner))
             {
                 let content = RoundedRect::new(fragment.border_box, fragment.style.radii)
                     .inset(fragment.border)
@@ -565,12 +587,12 @@ impl<M: MirrorRead> WindowPaint<M> {
                         crate::properties::translation(origin.x, origin.y, 0.0),
                     );
                     result = self.document(
-                        &child,
+                        &mut child,
                         &child_mirror,
                         space,
                         pickable && fragment.style.pointer_events,
                     );
-                    self.properties.document = tree.document;
+                    self.properties.document = document;
                     self.properties.viewport = viewport;
                 }
             }
@@ -581,14 +603,15 @@ impl<M: MirrorRead> WindowPaint<M> {
 
 /// Rebuild the synchronous hit-test view from the current layout snapshot.
 pub(crate) fn build_resolved_hit_test(
-    tree: &FragmentTree,
+    mut tree: impl Source,
     mirror: &dyn MirrorRead,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
     let mut properties = PropertyBuilder::new();
-    properties.document = tree.document;
-    let fragments = prepare(tree, &mut properties, false)?;
+    let document = tree.document();
+    properties.document = document;
+    let fragments = prepare(&mut tree, &mut properties, false)?;
     let mut regions = Vec::new();
-    paint_order(&fragments, tree, |index, phase| {
+    paint_order(&fragments, tree.root(), |index, phase| {
         let fragment = &fragments[index];
         if fragment.fragment.style.visible {
             append_hit_regions(&mut regions, phase, fragment, mirror, &properties);
@@ -598,11 +621,8 @@ pub(crate) fn build_resolved_hit_test(
         HitTestTree {
             active_menu: None,
             regions: regions.into(),
-            document_spaces: Arc::new(BTreeMap::from([(
-                tree.document,
-                properties.viewport.transform,
-            )])),
-            document_clips: Arc::new(BTreeMap::from([(tree.document, properties.viewport.clip)])),
+            document_spaces: Arc::new(BTreeMap::from([(document, properties.viewport.transform)])),
+            document_clips: Arc::new(BTreeMap::from([(document, properties.viewport.clip)])),
         },
         properties.finish(),
     ))
@@ -610,24 +630,24 @@ pub(crate) fn build_resolved_hit_test(
 
 /// The fragments to paint in tree order, with their properties. With `cull`,
 /// groups whose ink is out of reach of the screen are left out with what is
-/// below them.
-fn prepare<'a>(
-    tree: &'a FragmentTree,
+/// below them, and so are never read from `tree`.
+fn prepare(
+    tree: &mut impl Source,
     properties: &mut PropertyBuilder,
     cull: bool,
-) -> Result<Vec<PaintFragment<'a>>, PaintError> {
+) -> Result<Vec<PaintFragment>, PaintError> {
     let mut fragments = Vec::new();
     properties.start_document();
-    let screen = tree
-        .nodes
-        .get(&tree.root)
-        .map_or_else(Rect::default, |root| root.border_box);
-    let mut pending = vec![(tree.root, None, properties.viewport)];
-    while let Some((id, parent, inherited)) = pending.pop() {
+    let root = tree.root();
+    let mut screen = Rect::default();
+    let mut pending = vec![(root, None, properties.viewport, Point::default())];
+    while let Some((id, parent, inherited, origin)) = pending.pop() {
         let fragment = tree
-            .nodes
-            .get(&id)
+            .fragment(id, origin)
             .ok_or(PaintError::MissingFragment(id.0))?;
+        if id == root {
+            screen = fragment.border_box;
+        }
         if fragment.id != id || fragment.parent != parent {
             return Err(PaintError::InvalidFragment(id.0));
         }
@@ -640,20 +660,26 @@ fn prepare<'a>(
             continue;
         }
         let (decoration, content, descendants) = properties
-            .add(fragment, inherited, tree.root)
+            .add(&fragment, inherited, root)
             .ok_or(PaintError::InvalidFragment(id.0))?;
-        fragments.push(PaintFragment {
-            fragment,
-            decoration,
-            content,
-        });
+        // The fragments below a group start their space at its border box.
+        let inner = if fragment.kind == FragmentKind::Group {
+            fragment.border_box.origin
+        } else {
+            origin
+        };
         pending.extend(
             fragment
                 .children
                 .iter()
                 .rev()
-                .map(|child| (*child, Some(id), descendants)),
+                .map(|child| (*child, Some(id), descendants, inner)),
         );
+        fragments.push(PaintFragment {
+            fragment,
+            decoration,
+            content,
+        });
     }
     Ok(fragments)
 }
@@ -661,14 +687,14 @@ fn prepare<'a>(
 fn append_hit_regions(
     regions: &mut Vec<HitRegion>,
     phase: Phase,
-    paint: &PaintFragment<'_>,
+    paint: &PaintFragment,
     mirror: &dyn MirrorRead,
     properties: &PropertyBuilder,
 ) {
     if matches!(phase, Phase::Decoration) {
         regions.extend(build_hit_region(paint, mirror, properties));
     } else if matches!(phase, Phase::Chrome) {
-        let fragment = paint.fragment;
+        let fragment = &*paint.fragment;
         let viewport = fragment.kind == FragmentKind::Viewport;
         let scroll = paint.content.scroll;
         for (bounds, bar) in scrollbar_items(fragment) {
@@ -717,11 +743,11 @@ fn scrollbar_items(fragment: &Fragment) -> impl Iterator<Item = (Rect, crate::Sc
 }
 
 fn build_hit_region(
-    paint: &PaintFragment<'_>,
+    paint: &PaintFragment,
     mirror: &dyn MirrorRead,
     properties: &PropertyBuilder,
 ) -> Option<HitRegion> {
-    let fragment = paint.fragment;
+    let fragment = &*paint.fragment;
     if matches!(
         fragment.kind,
         FragmentKind::Viewport | FragmentKind::Line | FragmentKind::Group
@@ -754,12 +780,12 @@ struct ItemBuilder<'a, 'tree> {
 
 impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn new(
-        paint: &PaintFragment<'tree>,
+        paint: &'tree PaintFragment,
         phase: Phase,
         properties: &'a mut PropertyBuilder,
         list: &'a mut Vec<DisplayItem>,
     ) -> Self {
-        let fragment = paint.fragment;
+        let fragment = &*paint.fragment;
         let (slot, refs) = match phase {
             Phase::Decoration => (0, paint.decoration),
             Phase::Content => (1, paint.content),

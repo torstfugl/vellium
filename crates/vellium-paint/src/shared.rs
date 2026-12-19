@@ -96,59 +96,47 @@ pub fn build_window_frame_with_overlays(
 ) -> Result<Frame, PaintError> {
     let focus = selection.focus;
     let active = |id| focus.window_active && id == focus.active_document;
+    let caret = selection.caret_visible;
     let children = documents.children;
-    let projected = children
-        .iter()
-        .map(|child| {
-            (
-                child.owner,
+    for child in children {
+        cache.open(child.id, child.fragments, dpr, active(child.id), caret);
+    }
+    cache.open(document, fragments, dpr, active(document), caret);
+    if let Some(menu) = documents.menu {
+        cache.open(menu.id, menu.fragments, dpr, active(menu.id), caret);
+    }
+    let (mut frame, counts) = {
+        let cache = &*cache;
+        crate::build_resolved_documents(
+            cache.source(document, fragments, mirror),
+            &Mirror::new(mirror),
+            resource_updates,
+            children
+                .iter()
+                .map(|child| {
+                    (
+                        child.owner,
+                        (
+                            cache.source(child.id, child.fragments, child.mirror),
+                            Mirror::new(child.mirror),
+                        ),
+                    )
+                })
+                .collect(),
+            documents.menu.map(|menu| {
                 (
-                    cache.project(
-                        child.id,
-                        child.fragments,
-                        child.mirror,
-                        dpr,
-                        active(child.id),
-                        selection.caret_visible,
-                    ),
-                    Mirror::new(child.mirror),
-                ),
-            )
-        })
-        .collect();
-    let main = cache.project(
-        document,
-        fragments,
-        mirror,
-        dpr,
-        active(document),
-        selection.caret_visible,
-    );
-    let (mut frame, counts) = crate::build_resolved_documents(
-        &main,
-        &Mirror::new(mirror),
-        resource_updates,
-        projected,
-        documents.menu.map(|menu| {
-            (
-                cache.project(
-                    menu.id,
-                    menu.fragments,
-                    menu.mirror,
-                    dpr,
-                    active(menu.id),
-                    selection.caret_visible,
-                ),
-                Mirror::new(menu.mirror),
-                menu.app_viewport,
-            )
-        }),
-        crate::frame::FrameSettings {
-            focus,
-            overlays,
-            ahead: cache.ahead.clone(),
-        },
-    )?;
+                    cache.source(menu.id, menu.fragments, menu.mirror),
+                    Mirror::new(menu.mirror),
+                    menu.app_viewport,
+                )
+            }),
+            crate::frame::FrameSettings {
+                focus,
+                overlays,
+                ahead: cache.ahead.clone(),
+            },
+        )?
+    };
     cache.finish_frame(counts);
     frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
     frame.ime_area = window_ime_area(document, fragments, documents, focus, &frame.hit_test);
@@ -189,8 +177,10 @@ pub fn build_hit_test_for_document(
     mirror: &dyn css::MirrorRead,
     dpr: f64,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
+    let mut cache = ProjectionCache::default();
+    cache.open(document, fragments, dpr, true, true);
     crate::build_resolved_hit_test(
-        &ProjectionCache::default().project(document, fragments, mirror, dpr, true, true),
+        cache.source(document, fragments, mirror),
         &Mirror::new(mirror),
     )
 }
@@ -268,10 +258,11 @@ impl input::MirrorRead for Mirror<'_> {
 }
 
 /// The paint inputs of the last frame, by document. A fragment that layout
-/// left alone keeps its input, so a frame resolves only what changed.
+/// left alone keeps its input, so a frame resolves only what changed, and only
+/// once paint reads it.
 #[derive(Debug, Default)]
 pub struct ProjectionCache {
-    documents: FxHashMap<DocumentId, Projected>,
+    documents: FxHashMap<DocumentId, RefCell<Projected>>,
     /// The groups the frame being built found changed below them.
     invalidated: u64,
     counts: crate::PaintCounts,
@@ -289,10 +280,12 @@ struct Projected {
     seen: css::FragmentsSeen,
     /// Each fragment as projected, with the origin of its space then.
     sources: FxHashMap<FragmentId, (Arc<css::Fragment>, Point)>,
-    nodes: Arc<FxHashMap<FragmentId, Arc<input::Fragment>>>,
-    /// The caret that the last frame left out.
+    nodes: FxHashMap<FragmentId, Arc<input::Fragment>>,
+    /// The caret that the frame leaves out.
     hidden_caret: Option<FragmentId>,
     used: bool,
+    /// Fragments projected since the last frame finished.
+    projected: u64,
 }
 
 impl ProjectionCache {
@@ -316,16 +309,17 @@ impl ProjectionCache {
         self.ahead = ahead;
     }
 
-    fn project(
+    /// Readies `document` for a frame, dropping the inputs of fragments that
+    /// layout removed or that the caret draws anew.
+    fn open(
         &mut self,
         document: DocumentId,
         tree: &css::FragmentTree,
-        mirror: &dyn css::MirrorRead,
         dpr: f64,
         active: bool,
         caret_visible: bool,
-    ) -> input::FragmentTree {
-        let cached = self.documents.remove(&document);
+    ) {
+        let cached = self.documents.remove(&document).map(RefCell::into_inner);
         let mut cached = cached
             .filter(|cached| cached.dpr == dpr && cached.active == active)
             .unwrap_or_else(|| Projected {
@@ -333,123 +327,76 @@ impl ProjectionCache {
                 active,
                 seen: css::FragmentsSeen::default(),
                 sources: FxHashMap::default(),
-                nodes: Arc::default(),
+                nodes: FxHashMap::default(),
                 hidden_caret: None,
                 used: true,
+                projected: 0,
             });
-        let nodes = Arc::make_mut(&mut cached.nodes);
-        // The fragment that was drawn without its caret is drawn anew.
-        let shown_caret = cached.hidden_caret.take();
-        if let Some(id) = shown_caret {
-            cached.sources.remove(&id);
-        }
-        let counting = self.counting;
-        if counting && let Some(changes) = tree.nodes.changes_since(cached.seen) {
-            self.invalidated += invalid_groups(tree, &cached.sources, changes);
-        }
-        // Whether the space inside the fragment moved.
-        let mut update = |id, fragment: Option<&Arc<css::Fragment>>, origin: Point| {
-            let Some(fragment) = fragment else {
-                cached.sources.remove(&id);
-                nodes.remove(&id);
-                return false;
-            };
-            let old = cached.sources.insert(id, (Arc::clone(fragment), origin));
-            if old
-                .as_ref()
-                .is_none_or(|(old, at)| !Arc::ptr_eq(old, fragment) || *at != origin)
-            {
-                nodes.insert(id, Arc::new(project(fragment, origin, mirror, dpr, active)));
-            }
-            old.is_none_or(|(old, at)| {
-                at != origin || old.border_box.origin != fragment.border_box.origin
-            })
-        };
         if let Some(changes) = tree.nodes.changes_since(cached.seen) {
-            let mut groups = Vec::new();
-            for id in changes.iter().copied().chain(shown_caret) {
-                let fragment = tree.nodes.get_shared(&id);
-                // A group whose space stayed put, as when only its children
-                // changed, leaves what is below it where it was.
-                let moved = update(id, fragment, tree.origin(id));
-                if moved && fragment.is_some_and(|f| f.kind == css::FragmentKind::Group) {
-                    groups.push(id);
-                }
+            if self.counting {
+                self.invalidated += invalid_groups(tree, &cached.sources, changes);
             }
-            // What is below a group that moved moves with it.
-            let mut pending: Vec<_> = groups.into_iter().map(|id| (id, tree.origin(id))).collect();
-            while let Some((id, origin)) = pending.pop() {
-                let Some(fragment) = tree.nodes.get(&id) else {
-                    continue;
-                };
-                let inner = if fragment.kind == css::FragmentKind::Group {
-                    css::FragmentTree::inside(origin, fragment)
-                } else {
-                    origin
-                };
-                for &child in &fragment.children {
-                    update(child, tree.nodes.get_shared(&child), inner);
-                    pending.push((child, inner));
+            for id in changes {
+                if !tree.nodes.contains_key(id) {
+                    cached.sources.remove(id);
+                    cached.nodes.remove(id);
                 }
             }
         } else {
-            // Origins come down from the root, one walk for the whole tree.
-            let mut walked = 0;
-            let mut pending = vec![(tree.root, Point::default())];
-            while let Some((id, origin)) = pending.pop() {
-                let Some(fragment) = tree.nodes.get_shared(&id) else {
-                    continue;
-                };
-                walked += 1;
-                self.invalidated +=
-                    u64::from(counting && fragment.kind == css::FragmentKind::Group);
-                update(id, Some(fragment), origin);
-                let inner = if fragment.kind == css::FragmentKind::Group {
-                    css::FragmentTree::inside(origin, fragment)
-                } else {
-                    origin
-                };
-                pending.extend(fragment.children.iter().map(|&child| (child, inner)));
-            }
-            if walked < tree.nodes.len() {
-                for (id, fragment) in tree.nodes.iter_shared() {
-                    update(id, Some(fragment), tree.origin(id));
-                }
+            if self.counting {
+                self.invalidated += tree
+                    .nodes
+                    .iter_shared()
+                    .filter(|(_, fragment)| fragment.kind == css::FragmentKind::Group)
+                    .count() as u64;
             }
             if cached.sources.len() > tree.nodes.len() {
                 cached.sources.retain(|id, _| tree.nodes.contains_key(id));
-                nodes.retain(|id, _| tree.nodes.contains_key(id));
+                cached.nodes.retain(|id, _| tree.nodes.contains_key(id));
             }
         }
         cached.seen = tree.nodes.seen();
-        cached.hidden_caret = tree
+        // The fragment drawn without its caret last frame, and the one drawn
+        // without it now, are drawn anew.
+        let hidden = tree
             .caret
             .filter(|_| !(active && caret_visible))
             .map(|caret| caret.fragment);
-        if let Some(caret) = cached.hidden_caret.and_then(|id| nodes.get_mut(&id))
-            && let Some(source) = tree.nodes.get(&caret.id)
-        {
-            *caret = Arc::new(input::Fragment {
-                content: input::FragmentContent::None,
-                ..project(source, tree.origin(source.id), mirror, dpr, active)
-            });
+        for id in cached.hidden_caret.into_iter().chain(hidden) {
+            cached.sources.remove(&id);
         }
+        cached.hidden_caret = hidden;
         cached.used = true;
-        let tree = input::FragmentTree {
+        self.documents.insert(document, RefCell::new(cached));
+    }
+
+    /// Where paint reads `document`, which [`Self::open`] readied.
+    fn source<'a>(
+        &'a self,
+        document: DocumentId,
+        tree: &'a css::FragmentTree,
+        mirror: &'a dyn css::MirrorRead,
+    ) -> Lazy<'a> {
+        Lazy {
             document,
-            root: tree.root,
-            nodes: Arc::clone(&cached.nodes),
-        };
-        self.documents.insert(document, cached);
-        tree
+            cached: self.documents[&document].borrow_mut(),
+            tree,
+            mirror,
+        }
     }
 
     /// Drops documents that the frame did not show, and keeps its counts.
     fn finish_frame(&mut self, counts: crate::PaintCounts) {
+        let projected = self
+            .documents
+            .values_mut()
+            .map(|cached| std::mem::take(&mut cached.get_mut().projected))
+            .sum();
         self.documents
-            .retain(|_, cached| std::mem::take(&mut cached.used));
+            .retain(|_, cached| std::mem::take(&mut cached.get_mut().used));
         self.counts = crate::PaintCounts {
             paint_groups_invalidated: std::mem::take(&mut self.invalidated),
+            fragments_projected: projected,
             ..counts
         };
     }
@@ -477,6 +424,46 @@ fn invalid_groups(
         }
     }
     invalid.len() as u64
+}
+
+/// A document whose fragments are projected as paint reads them, so that
+/// what paint culls is never projected.
+struct Lazy<'a> {
+    document: DocumentId,
+    cached: std::cell::RefMut<'a, Projected>,
+    tree: &'a css::FragmentTree,
+    mirror: &'a dyn css::MirrorRead,
+}
+
+impl crate::frame::Source for Lazy<'_> {
+    fn document(&self) -> DocumentId {
+        self.document
+    }
+
+    fn root(&self) -> FragmentId {
+        self.tree.root
+    }
+
+    fn fragment(&mut self, id: FragmentId, origin: Point) -> Option<Arc<input::Fragment>> {
+        let source = self.tree.nodes.get_shared(&id)?;
+        let cached = &mut *self.cached;
+        if let Some((old, at)) = cached.sources.get(&id)
+            && Arc::ptr_eq(old, source)
+            && *at == origin
+            && let Some(fragment) = cached.nodes.get(&id)
+        {
+            return Some(Arc::clone(fragment));
+        }
+        let mut fragment = project(source, origin, self.mirror, cached.dpr, cached.active);
+        if cached.hidden_caret == Some(id) {
+            fragment.content = input::FragmentContent::None;
+        }
+        let fragment = Arc::new(fragment);
+        cached.projected += 1;
+        cached.sources.insert(id, (Arc::clone(source), origin));
+        cached.nodes.insert(id, Arc::clone(&fragment));
+        Some(fragment)
+    }
 }
 
 /// Projects a fragment in the space that starts at `origin`, in the

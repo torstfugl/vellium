@@ -85,7 +85,7 @@ fn shrink(rect: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
 /// the way. Searching the fragments instead of child links is what lets it
 /// find an element inside a shadow tree that its host's child links do not
 /// reach.
-fn deepest_hovered(fragments: &[PaintFragment<'_>], mirror: &dyn MirrorRead) -> Option<NodeId> {
+fn deepest_hovered(fragments: &[PaintFragment], mirror: &dyn MirrorRead) -> Option<NodeId> {
     let hovered: Vec<NodeId> = fragments
         .iter()
         .map(|paint| paint.fragment.owner)
@@ -112,7 +112,7 @@ fn deepest_hovered(fragments: &[PaintFragment<'_>], mirror: &dyn MirrorRead) -> 
 pub(crate) fn build(
     mask: DebugOverlays,
     document: vellium_types::DocumentId,
-    fragments: &[PaintFragment<'_>],
+    fragments: &[PaintFragment],
     mirror: &dyn MirrorRead,
     out: &mut Vec<DisplayItem>,
 ) {
@@ -126,7 +126,7 @@ pub(crate) fn build(
         .then(|| deepest_hovered(fragments, mirror))
         .flatten();
     let mut slot = SLOT;
-    let mut push = |paint: &PaintFragment<'_>, bounds: Rect, primitive: Primitive| {
+    let mut push = |paint: &PaintFragment, bounds: Rect, primitive: Primitive| {
         if bounds.size.width > 0.0 && bounds.size.height > 0.0 {
             out.push(DisplayItem {
                 document,
@@ -141,7 +141,7 @@ pub(crate) fn build(
     for paint in fragments {
         #[cfg(test)]
         VISITED.with(|visited| visited.set(visited.get() + 1));
-        let fragment = paint.fragment;
+        let fragment = &*paint.fragment;
         if !boxes(fragment.kind) {
             continue;
         }

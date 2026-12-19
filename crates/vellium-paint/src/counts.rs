@@ -12,6 +12,9 @@ pub struct PaintCounts {
     pub paint_groups_rebuilt: u64,
     pub display_items_rebuilt: u64,
     pub hit_regions_rebuilt: u64,
+    /// Fragments projected into paint's input because they were new or
+    /// changed when paint read them.
+    pub fragments_projected: u64,
 }
 
 impl std::fmt::Display for PaintCounts {
@@ -19,11 +22,12 @@ impl std::fmt::Display for PaintCounts {
         write!(
             f,
             "vellium-paint counts paint_groups_invalidated={} paint_groups_rebuilt={} \
-             display_items_rebuilt={} hit_regions_rebuilt={}",
+             display_items_rebuilt={} hit_regions_rebuilt={} fragments_projected={}",
             self.paint_groups_invalidated,
             self.paint_groups_rebuilt,
             self.display_items_rebuilt,
             self.hit_regions_rebuilt,
+            self.fragments_projected,
         )
     }
 }

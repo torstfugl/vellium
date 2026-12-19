@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! CSS 2.2 Appendix E and CSS Positioned Layout §2.2.
 
+use std::sync::Arc;
+
 use crate::{PropertyRefs, input::*};
 
 /// An element can contribute at several points in its context. In particular,
@@ -14,8 +16,8 @@ pub(crate) enum Phase {
 }
 
 #[derive(Debug)]
-pub(crate) struct PaintFragment<'a> {
-    pub fragment: &'a Fragment,
+pub(crate) struct PaintFragment {
+    pub fragment: Arc<Fragment>,
     pub decoration: PropertyRefs,
     pub content: PropertyRefs,
 }
@@ -71,8 +73,8 @@ impl Context {
 /// The actual stacking context owns positioned and stacking descendants of
 /// atomic in-flow groups such as floats and inline-blocks.
 pub(crate) fn paint_order(
-    fragments: &[PaintFragment<'_>],
-    tree: &FragmentTree,
+    fragments: &[PaintFragment],
+    root: FragmentId,
     mut emit: impl FnMut(usize, Phase),
 ) {
     if fragments.is_empty() {
@@ -81,7 +83,7 @@ pub(crate) fn paint_order(
 
     let mut contexts = Vec::new();
     let mut top_layer = Vec::new();
-    let mut pending = vec![(tree.root, 0, 0, None)];
+    let mut pending = vec![(root, 0, 0, None)];
     let mut index = 0;
     while let Some((id, stack, group, finish)) = pending.pop() {
         if let Some(index) = finish {
@@ -92,7 +94,7 @@ pub(crate) fn paint_order(
         // `fragments` has this order too, without the fragments that have no box.
         let Some(fragment) = fragments
             .get(index)
-            .map(|paint| paint.fragment)
+            .map(|paint| &*paint.fragment)
             .filter(|fragment| fragment.id == id)
         else {
             continue;
@@ -104,13 +106,13 @@ pub(crate) fn paint_order(
         } else {
             None
         };
-        let (stack, group) = if id == tree.root || style.creates_context() || level.is_some() {
+        let (stack, group) = if id == root || style.creates_context() || level.is_some() {
             let inner = contexts.len();
             contexts.push(Context {
                 root: index,
                 ..Context::default()
             });
-            if id != tree.root {
+            if id != root {
                 if let Some(order) = style.top_layer {
                     top_layer.push((order, inner));
                 } else {

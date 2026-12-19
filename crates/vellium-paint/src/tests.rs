@@ -864,7 +864,7 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
         &parent,
         &Mirror::default(),
         ResourceSeq(0),
-        BTreeMap::from([(root.node(node(2)), (contents, Mirror::default()))]),
+        BTreeMap::from([(root.node(node(2)), (&contents, Mirror::default()))]),
         None,
         Default::default(),
     )
@@ -988,7 +988,7 @@ fn build_with(
         tree,
         mirror,
         ResourceSeq(0),
-        BTreeMap::<vellium_types::DocumentNode, (FragmentTree, Mirror)>::new(),
+        BTreeMap::<vellium_types::DocumentNode, (&FragmentTree, Mirror)>::new(),
         None,
         crate::frame::FrameSettings {
             overlays,
@@ -1348,7 +1348,7 @@ fn the_layout_overlay_highlights_a_shadow_child_not_its_host() {
         &tree,
         &crate::shared::Mirror::new(&Shadowed),
         ResourceSeq(0),
-        BTreeMap::<vellium_types::DocumentNode, (FragmentTree, crate::shared::Mirror)>::new(),
+        BTreeMap::<vellium_types::DocumentNode, (&FragmentTree, crate::shared::Mirror)>::new(),
         None,
         crate::frame::FrameSettings {
             overlays: DebugOverlays::LAYOUT,
@@ -1927,6 +1927,7 @@ mod groups {
             paint_groups_rebuilt: 10,
             display_items_rebuilt: 64,
             hit_regions_rebuilt: 65,
+            fragments_projected: 76,
         };
         assert_eq!(cache.counts(), all);
         // A block in the second leaf changes: its leaf and the leaf's group.
@@ -1941,9 +1942,27 @@ mod groups {
             cache.counts(),
             crate::PaintCounts {
                 paint_groups_invalidated: 2,
+                fragments_projected: 1,
                 ..all
             }
         );
+    }
+
+    /// Paint projects a fragment only when it reads it, so the blocks of a
+    /// culled group are never projected.
+    #[test]
+    fn culled_groups_are_never_projected() {
+        let mut tree = stack(500);
+        scroll_to(&mut tree, 5000.0);
+        let mut all = ProjectionCache::default();
+        frame(&unbounded(&tree), &mut all);
+        assert_eq!(all.counts().fragments_projected, 2 + 500 + 63 + 16);
+        let mut culled = ProjectionCache::default();
+        frame(&tree, &mut culled);
+        // The root, the stack and its 16 groups, the 8 leaves of the 2 that
+        // reach the view a scrollport each way, and the blocks of the 7
+        // leaves that do.
+        assert_eq!(culled.counts().fragments_projected, 2 + 16 + 8 + 7 * 8);
     }
 
     #[test]
