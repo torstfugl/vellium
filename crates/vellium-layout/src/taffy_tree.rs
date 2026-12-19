@@ -177,10 +177,13 @@ impl BoxTree<'_> {
         if full && self.placing {
             self[id].asked = Some(question);
         }
+        self.counts.taffy_calls += 1;
         if let Some(output) = self[id].cache.get(&input) {
+            self.counts.taffy_cache_hits += 1;
             return output;
         }
         if full {
+            self.counts.layouts_recomputed += 1;
             self.boxes.mark_stale(id);
             if !self.placing {
                 self.speculative.push(id);

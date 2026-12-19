@@ -5,6 +5,7 @@ mod accessibility;
 mod boxes;
 mod canvas;
 mod controls;
+mod counts;
 mod engine;
 mod font_loads;
 mod highlights;
@@ -19,6 +20,7 @@ mod scrollbars;
 mod svg;
 mod svg_text;
 mod worker_pool;
+pub use counts::LayoutCounts;
 pub use engine::StaticDocument;
 pub use font_loads::FontCompletion;
 pub use vellium_types::engine::ImageEvent;
@@ -76,6 +78,7 @@ pub struct LayoutEngine {
     scrollbar_theme: vellium_types::engine::ScrollbarTheme,
     hide_scrollbars: bool,
     measure_timings: bool,
+    counts: LayoutCounts,
 }
 
 impl LayoutEngine {

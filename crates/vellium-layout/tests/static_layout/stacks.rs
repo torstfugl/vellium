@@ -359,3 +359,47 @@ fn collapsed_through_blocks_in_long_stacks_match_a_full_layout() {
         }
     }
 }
+
+/// A stack of paragraphs in a scroll container, and the Text node in each.
+fn paragraphs(edits: &mut Edits, count: usize) -> (u32, Vec<u32>, Vec<u32>) {
+    let scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
+    let mut nodes = Vec::new();
+    let mut texts = Vec::new();
+    for index in 0..count {
+        let p = edits.element(scroll, "p", &[]);
+        texts.push(edits.text(p, &sentence(index, 4)));
+        nodes.push(p);
+    }
+    (scroll, nodes, texts)
+}
+
+const PARAGRAPHS: &str = "
+    body { margin: 0; font: 15px/20px sans-serif }
+    #scroll { height: 480px; overflow: auto }
+    p { margin: 0 0 8px }
+";
+
+/// The counts of an edit in a flat stack: every sibling is asked again and
+/// answers from its cache.
+#[test]
+fn counts_the_layout_work_of_an_edit() {
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let (send, updates) = resource_channel();
+    std::mem::forget(updates);
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let frame = input();
+    let mut edits = Edits::new();
+    let (_, _, texts) = paragraphs(&mut edits, 100);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&frame).unwrap();
+    edits.set_text(texts[50], &sentence(1, 120));
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&frame).unwrap();
+    let counts = engine.layout_counts();
+    assert!(counts.taffy_calls >= 100, "{counts}");
+    assert!(counts.taffy_cache_hits >= 99, "{counts}");
+    assert!((1..20).contains(&counts.layouts_recomputed), "{counts}");
+    assert!(counts.boxes_visited >= 50, "{counts}");
+}

@@ -514,6 +514,12 @@ impl<'pack> StaticDocument<'pack> {
         self
     }
 
+    /// What the last layout pass did. Updates and queries that change
+    /// nothing run none.
+    pub fn layout_counts(&self) -> crate::LayoutCounts {
+        self.layout.counts
+    }
+
     fn resolve_viewport_units(&mut self) {
         let gutter = if self.layout.hide_scrollbars {
             vellium_types::Size::default()

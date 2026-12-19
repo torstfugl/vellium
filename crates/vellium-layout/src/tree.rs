@@ -14,7 +14,7 @@ use vellium_types::{
 };
 
 use crate::{
-    Css, Id, controls, css,
+    Css, Id, LayoutCounts, controls, css,
     css::Calcs,
     inline::{Inline, LineCache},
     results::{Question, Results},
@@ -32,6 +32,7 @@ pub(crate) struct BoxTree<'a> {
     /// Boxes that a size-only computation laid out in full, such as for a
     /// baseline. Their layout may not be the one their parent placed.
     pub speculative: Vec<Id>,
+    pub counts: LayoutCounts,
 }
 
 /// Boxes by id. The slots of removed boxes are used again.
@@ -237,6 +238,7 @@ impl<'a> BoxTree<'a> {
             lines,
             placing: true,
             speculative: Vec::new(),
+            counts: LayoutCounts::default(),
         }
     }
 

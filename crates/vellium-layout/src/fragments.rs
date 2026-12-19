@@ -262,6 +262,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     /// Visits a box and whatever below it needs new fragments, and returns
     /// the box's fragment.
     fn visit(&mut self, id: Id, around: Around) -> FragmentId {
+        self.tree.counts.boxes_visited += 1;
         let node = &self.tree[id];
         let containing = node.containing;
         let from = containing.map_or(around.origin, |block| self.tree[block].emission.origin);

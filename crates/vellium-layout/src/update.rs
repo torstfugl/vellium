@@ -142,6 +142,7 @@ impl LayoutEngine {
         if full || changed {
             self.out.flows.document_changed();
         }
+        let seen = fragments.nodes.seen();
         Emitter::new(
             &mut tree,
             document,
@@ -153,15 +154,29 @@ impl LayoutEngine {
         )
         .emit(root);
         if let (Some(start), Some(boxes_done), Some(taffy_done)) = (start, boxes_done, taffy_done) {
+            let emitted = taffy_done.elapsed();
+            tree.counts.fragments_changed = fragments
+                .nodes
+                .changes_since(seen)
+                .map_or(fragments.nodes.len() as u64, |changes| {
+                    changes.iter().collect::<HashSet<_>>().len() as u64
+                });
             eprintln!(
-                "vellium-layout boxes_us={} taffy_us={} emit_us={} full={full} built={}",
+                "vellium-layout boxes_us={} taffy_us={} emit_us={} full={full} built={}\n{}",
                 (boxes_done - start).as_micros(),
                 (taffy_done - boxes_done).as_micros(),
-                taffy_done.elapsed().as_micros(),
+                emitted.as_micros(),
                 fresh.len(),
+                tree.counts,
             );
         }
-        let BoxTree { boxes, calcs, .. } = tree;
+        let BoxTree {
+            boxes,
+            calcs,
+            counts,
+            ..
+        } = tree;
+        self.counts = counts;
         self.retained = Some(Retained {
             boxes,
             calcs,
