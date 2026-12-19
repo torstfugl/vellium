@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 // apps/lib-prosemirror: a stock ProseMirror editor with lists, marks and an
 // inline atom. The script types, splits, joins and marks text, undoes and
-// redoes, selects by key and mouse, drags, pastes markup, composes IME text
-// and edits emoji, marks and text in both directions. Every checkpoint carries
-// the editor's document and selection next to the DOM it rendered.
+// redoes, selects by key and mouse, drags, pastes markup, composes IME text,
+// edits emoji, marks and text in both directions, and edits a long note.
+// Every checkpoint carries the editor's document and selection next to the
+// DOM it rendered.
 
 import assert from "node:assert/strict";
 import { createRecorder, waitFor } from "../scripts/library-helpers.mjs";
@@ -218,6 +219,58 @@ async function runProseMirrorScript(driver, { screenshotDir = null } = {}) {
   checkpoints.push({ name: "bidi-steps", state: steps });
   await driver.type("x");
   await record("typed-in-bidi");
+
+  // A long note, whose paragraphs Vellium lays out in groups of about 32.
+  // Type, split, join and select across many lines, and find positions on
+  // lines spread across the note again from their coordinates.
+  const lines = Array.from({ length: 300 }, (_, i) => p(text(`Line ${String(i).padStart(3, "0")} of the note.`)));
+  const at = (line, offset = 0) => 1 + 23 * line + offset;
+  const reveal = async (pos) => {
+    await driver.eval(`(() => {
+      const { view } = editor;
+      const { node } = view.domAtPos(${pos});
+      (node.nodeType === 1 ? node : node.parentElement).scrollIntoView({ block: "center" });
+    })()`);
+    await driver.waitForIdle();
+  };
+  await load(doc(...lines), at(150, 4));
+  await reveal(at(150));
+  await driver.type("s");
+  const typedLines = [...lines];
+  typedLines[150] = p(text("Lines 150 of the note."));
+  await check("long-typed", doc(...typedLines), [at(150, 5), at(150, 5)]);
+  await keys("Enter");
+  const splitLines = [...lines];
+  splitLines.splice(150, 1, p(text("Lines")), p(text(" 150 of the note.")));
+  await check("long-split", doc(...splitLines), [at(150, 7), at(150, 7)]);
+  await keys("Backspace");
+  await check("long-joined", doc(...typedLines), [at(150, 5), at(150, 5)]);
+  await keys(...Array(40).fill("Shift+ArrowDown"));
+  await record("long-selected-by-key");
+  await load(doc(...lines), at(155, 2));
+  await reveal(at(160));
+  const [start, end] = await driver.eval(`[editor.view.coordsAtPos(${at(155, 2)}), editor.view.coordsAtPos(${at(165, 6)})].map(({ left, top, bottom }) => ({ x: left, y: (top + bottom) / 2 }))`);
+  await driver.drag(start, end);
+  await check("long-mouse-selection", doc(...lines), [at(155, 2), at(165, 6)]);
+  await driver.type("z");
+  const draggedLines = [...lines];
+  draggedLines.splice(155, 11, p(text("Liz65 of the note.")));
+  await check("long-typed-over-selection", doc(...draggedLines), [at(155, 3), at(155, 3)]);
+  await load(doc(...lines), 1);
+  const edges = [];
+  for (const line of [0, 31, 32, 127, 128, 159, 160, 161, 298, 299]) {
+    await reveal(at(line));
+    edges.push(await driver.eval(`(() => {
+      const { view } = editor;
+      const pos = ${at(line, 3)};
+      const here = view.coordsAtPos(pos);
+      const next = ${line} < 299 ? view.coordsAtPos(pos + 23) : null;
+      const found = view.posAtCoords({ left: here.left + 1, top: (here.top + here.bottom) / 2 });
+      return { line: ${line}, found: found?.pos === pos, step: next && next.top - here.top };
+    })()`));
+  }
+  checkpoints.push({ name: "long-positions", state: edges });
+  assert.ok(edges.every((edge) => edge.found && (edge.step === null || edge.step === 32)), JSON.stringify(edges));
 
   await load(doc({ type: "heading", content: [text("Title")] }, p(text("Some "), text("strong", "strong"), text(" and "), text("slanted", "em"), text(" text for "), mention), list(item(p(text("one")))), p()), 1);
   await snap("prosemirror-document");
