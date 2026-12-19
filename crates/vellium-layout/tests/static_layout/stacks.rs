@@ -1306,3 +1306,175 @@ fn group_ink_covers_what_the_blocks_below_paint() {
     let (block, groups) = inks(&engines, other);
     assert!(groups.iter().all(|&ink| covers(ink, block)), "{groups:?}");
 }
+
+/// Each way a block paints past its box keeps its group in the frame when the
+/// block sits just past the reach of the scroller's view and paints into it.
+/// The same group with only its blocks' boxes for ink is left out, which
+/// shows that the case decides.
+#[test]
+fn culled_paint_keeps_groups_whose_ink_reaches_the_view() {
+    use vellium_paint::{ProjectionCache, SelectionPaint, build_window_frame_with_overlays};
+    use vellium_types::{
+        DocumentId, Rect,
+        fragment::{FragmentKind, FragmentTree, MirrorRead},
+        journal::Opcode,
+        render::{DebugOverlays, FrameFocus, ResourceSeq},
+    };
+    type Style = fn(&mut Edits, u32);
+    // How far above its box each case paints, and how it does.
+    let cases: [(&str, f32, Style); 6] = [
+        ("filter", 200.0, |edits, p| {
+            edits.attribute(p, "style", "filter: drop-shadow(0 -200px 0 red)")
+        }),
+        ("backdrop-filter", 200.0, |edits, p| {
+            edits.attribute(p, "style", "backdrop-filter: blur(2px)")
+        }),
+        // A fixed box out of the stack keeps it from being grouped, so the
+        // block holds it.
+        ("fixed", 200.0, |edits, p| {
+            edits.attribute(p, "style", "contain: layout");
+            let fixed = edits.element(p, "span", &[("style", "position: fixed; top: -200px")]);
+            edits.text(fixed, "fixed");
+        }),
+        ("svg", 200.0, |edits, p| {
+            const SVG: &str = "http://www.w3.org/2000/svg";
+            let svg = edits.element_in(
+                SVG,
+                p,
+                "svg",
+                &[
+                    ("width", "40"),
+                    ("height", "20"),
+                    ("style", "overflow: visible"),
+                ],
+            );
+            edits.element_in(
+                SVG,
+                svg,
+                "path",
+                &[
+                    ("d", "M0 0 L40 20"),
+                    ("stroke", "red"),
+                    ("stroke-width", "8"),
+                    ("transform", "translate(0 -200)"),
+                ],
+            );
+        }),
+        ("glyphs", 40.0, |edits, p| {
+            edits.attribute(p, "style", "font: 60px/1px sans-serif")
+        }),
+        ("text-shadow", 200.0, |edits, p| {
+            edits.attribute(p, "style", "text-shadow: 0 -200px red")
+        }),
+    ];
+    let paint = |tree: &FragmentTree, mirror: &dyn MirrorRead| {
+        build_window_frame_with_overlays(
+            DocumentId::ROOT,
+            tree,
+            mirror,
+            ResourceSeq(0),
+            1.0,
+            Default::default(),
+            SelectionPaint {
+                focus: FrameFocus::default(),
+                caret_visible: true,
+            },
+            DebugOverlays::NONE,
+            &mut ProjectionCache::default(),
+        )
+        .unwrap()
+        .display_list
+    };
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    for (case, reach, style) in cases {
+        let (send, updates) = resource_channel();
+        std::mem::forget(updates);
+        let mut engine =
+            StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+                .unwrap();
+        let mut edits = Edits::new();
+        let (scroll, nodes, _) = paragraphs(&mut edits, 400);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        // The first block of the group that holds block 64.
+        let target = {
+            let tree = engine.snapshot().0;
+            let block = tree
+                .nodes
+                .values()
+                .find(|f| f.owner == NodeId::from_raw(nodes[64]) && f.kind == FragmentKind::Box)
+                .expect("block 64");
+            let group = &tree.nodes[&block.parent.unwrap()];
+            tree.nodes[&group.children[0]].owner.raw()
+        };
+        style(&mut edits, target);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let group = |tree: &FragmentTree| {
+            let block = tree
+                .nodes
+                .values()
+                .find(|f| f.owner == NodeId::from_raw(target) && f.kind == FragmentKind::Box)
+                .expect("the paragraph's box");
+            let group = &tree.nodes[&block.parent.unwrap()];
+            assert_eq!(group.kind, FragmentKind::Group, "{case}");
+            assert_eq!(group.children[0], block.id, "{case}: first in its group");
+            group.id
+        };
+        // The view's reach ends half the case's ink above the group.
+        let (tree, _) = engine.snapshot();
+        let top = tree
+            .resolve(group(tree), tree.nodes[&group(tree)].border_box)
+            .origin
+            .y;
+        let offset = top - reach / 2.0 - 2.0 * 480.0;
+        edits.record(Opcode::ScrollTo, scroll, 0, offset.to_bits());
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let (tree, mirror) = engine.snapshot();
+        let id = group(tree);
+        let mut below = vec![id];
+        let mut pending = vec![id];
+        while let Some(id) = pending.pop() {
+            below.extend(&tree.nodes[&id].children);
+            pending.extend(&tree.nodes[&id].children);
+        }
+        let painted = |list: &[vellium_paint::DisplayItem]| {
+            list.iter()
+                .filter(|item| below.contains(&item.id.0))
+                .map(|item| format!("{item:?}"))
+                .collect::<Vec<_>>()
+        };
+        let mut unbounded = tree.clone();
+        let mut boxes = tree.clone();
+        for fragment in tree
+            .nodes
+            .values()
+            .filter(|f| f.kind == FragmentKind::Group)
+        {
+            unbounded
+                .nodes
+                .get_mut(&fragment.id)
+                .unwrap()
+                .set_ink_overflow(None);
+        }
+        let size = tree.nodes[&id].border_box.size;
+        boxes
+            .nodes
+            .get_mut(&id)
+            .unwrap()
+            .set_ink_overflow(Some(Rect {
+                origin: Point::default(),
+                size,
+            }));
+        let full = paint(&unbounded, mirror);
+        let culled = paint(tree, mirror);
+        assert!(culled.len() < full.len(), "{case}: paint culls");
+        assert!(!painted(&full).is_empty(), "{case}");
+        assert_eq!(painted(&culled), painted(&full), "{case}");
+        assert!(
+            painted(&paint(&boxes, mirror)).is_empty(),
+            "{case}: the case decides"
+        );
+    }
+}

@@ -33,6 +33,8 @@ pub struct Fragment {
     pub containing_block: Option<FragmentId>,
     pub children: Box<[FragmentId]>,
     pub border_box: Rect,
+    /// A group's ink overflow in the document's space, if it has bounds.
+    pub ink_overflow: Option<Rect>,
     pub padding: [f32; 4],
     pub border: [f32; 4],
     pub margin: [f32; 4],

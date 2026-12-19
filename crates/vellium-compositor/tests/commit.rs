@@ -32,7 +32,7 @@ impl MirrorRead for Mirror {
         NodeId::NONE
     }
     fn node(&self, id: NodeId) -> Option<NodeRead<'_>> {
-        (id == TARGET).then(|| NodeRead {
+        (id == TARGET || id.raw() >= block(0).raw()).then(|| NodeRead {
             kind: NodeKind::Element,
             links: Default::default(),
             name: None,
@@ -1174,4 +1174,465 @@ fn hit_tests_follow_a_scroll_of_the_same_generation() {
     assert_eq!(at(&fresh, &down), None);
     assert_eq!(at(&painter, &top), Some(TARGET), "and back");
     assert_eq!(at(&painter, &scrolled(0.0, 7, 2)), Some(TARGET));
+}
+
+/// The box in a group far below the screen of a scrolling root.
+fn grouped(offset: f32, revision: u64) -> FragmentTree {
+    const GROUP: FragmentId = FragmentId(3);
+    let mut tree = scrolled(offset, 7, revision);
+    let mut group = tree.nodes[&BOX].clone();
+    group.id = GROUP;
+    group.kind = FragmentKind::Group;
+    group.children = Box::new([BOX]);
+    group.border_box = Rect::new(0.0, 1000.0, 200.0, 40.0);
+    group.style = Arc::default();
+    group.set_ink_overflow(Some(Rect::new(0.0, 0.0, 200.0, 40.0)));
+    tree.nodes.insert(GROUP, group);
+    tree.nodes.get_mut(&BOX).unwrap().parent = Some(GROUP);
+    let root = tree.nodes.get_mut(&ROOT).unwrap();
+    root.children = Box::new([GROUP]);
+    root.scroll.as_mut().unwrap().content = Rect::new(0.0, 0.0, 200.0, 2000.0);
+    tree
+}
+
+#[test]
+fn a_scroll_reuses_a_culled_display_list_within_half_a_viewport() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox.clone(), sender);
+    let tick = tick(1, 1);
+    let mut commit = |tree: &FragmentTree| {
+        painter.commit(&tick, tree, &Mirror).unwrap();
+        mailbox.take_latest().unwrap()
+    };
+    let first = commit(&grouped(0.0, 0));
+    assert!(first.frame.display_list.is_empty());
+    let near = commit(&grouped(90.0, 1));
+    assert!(Arc::ptr_eq(
+        &first.frame.display_list,
+        &near.frame.display_list
+    ));
+    // Past half the 200px viewport, the list is built again.
+    let far = commit(&grouped(150.0, 2));
+    assert!(!Arc::ptr_eq(
+        &first.frame.display_list,
+        &far.frame.display_list
+    ));
+    let there = commit(&grouped(900.0, 3));
+    assert_eq!(there.frame.display_list.len(), 1);
+    let (sender, _resources) = resource_channel();
+    let mailbox = Arc::new(FrameMailbox::default());
+    let mut fresh = Painter::new(mailbox.clone(), sender);
+    fresh.commit(&tick, &grouped(900.0, 3), &Mirror).unwrap();
+    let fresh = mailbox.take_latest().unwrap();
+    assert_eq!(there.frame.display_list, fresh.frame.display_list);
+    assert_eq!(there.frame.property_trees, fresh.frame.property_trees);
+}
+
+/// The element of box `index` of `long`.
+fn block(index: u64) -> NodeId {
+    NodeId::from_raw(0x3_000000 + index as u32)
+}
+
+/// A 20000px column of 100px boxes, four to a group, under a scrolling root
+/// of 200px.
+fn long(offset: f32, scroll_generation: u64, generation: u64, revision: u64) -> FragmentTree {
+    let mut tree = scrolled(offset, generation, revision);
+    let template = tree.nodes[&BOX].clone();
+    tree.nodes.remove(&BOX);
+    let mut groups = Vec::new();
+    for group in 0..50u64 {
+        let id = FragmentId(100 + group);
+        let boxes: Vec<_> = (0..4).map(|i| FragmentId(1000 + group * 4 + i)).collect();
+        for (i, &child) in boxes.iter().enumerate() {
+            let mut fragment = template.clone();
+            fragment.id = child;
+            fragment.owner = block(group * 4 + i as u64);
+            fragment.parent = Some(id);
+            fragment.containing_block = Some(ROOT);
+            fragment.border_box = Rect::new(0.0, i as f32 * 100.0, 200.0, 100.0);
+            tree.nodes.insert(child, fragment);
+        }
+        let mut fragment = template.clone();
+        fragment.id = id;
+        fragment.kind = FragmentKind::Group;
+        fragment.parent = Some(ROOT);
+        fragment.children = boxes.into();
+        fragment.border_box = Rect::new(0.0, group as f32 * 400.0, 200.0, 400.0);
+        fragment.style = Arc::default();
+        fragment.set_ink_overflow(Some(Rect::new(0.0, 0.0, 200.0, 400.0)));
+        tree.nodes.insert(id, fragment);
+        groups.push(id);
+    }
+    let root = tree.nodes.get_mut(&ROOT).unwrap();
+    root.children = groups.into();
+    let frame = root.scroll.as_mut().unwrap();
+    frame.content = Rect::new(0.0, 0.0, 200.0, 20000.0);
+    frame.generation = scroll_generation;
+    // The document only takes the compositor's offsets.
+    frame.moved = Point::default();
+    tree
+}
+
+/// The offset the compositor shows, and how many of the view's twenty rows
+/// its display list leaves blank there.
+fn shown(compositor: &Compositor) -> (f32, usize) {
+    let frame = &compositor.current().unwrap().frame;
+    let y = frame.property_trees.scrolls[1].initial_offset.y;
+    let blank = (0..200)
+        .step_by(10)
+        .filter(|row| {
+            let at = y + *row as f32;
+            !frame
+                .display_list
+                .iter()
+                .any(|item| item.bounds.origin.y <= at && at < item.bounds.max_y())
+        })
+        .count();
+    (y, blank)
+}
+
+/// The offsets whose view the shown display list covers.
+fn covers(compositor: &Compositor) -> Option<Rect> {
+    compositor.current().unwrap().frame.property_trees.scrolls[1].covers
+}
+
+/// The element under the pointer in the presented frame.
+fn hit_at(snapshots: &HitSnapshots) -> NodeId {
+    hit_test(&snapshots.latest().unwrap(), Point { x: 15.0, y: 50.0 })
+        .unwrap()
+        .target
+}
+
+/// Runs two jumps past what the culled list covers, and a return into it.
+/// The compositor shows each offset at once, blank where the list has
+/// nothing, and asks the document for a build there, which covers the view
+/// before the document catches up.
+fn scroll_far(
+    scroll: impl Fn(&ScrollOffsets, &[vellium_paint::ScrollNode], f32),
+    covered: impl Fn(f32) -> Rect,
+) {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let snapshots = Arc::new(HitSnapshots::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter =
+        Painter::new(mailbox.clone(), sender).with_scroll_offsets(Arc::clone(&offsets));
+    let mut compositor =
+        Compositor::new(mailbox, Arc::clone(&snapshots)).with_scroll_offsets(Arc::clone(&offsets));
+    let tick = tick(1, 1);
+    let owner = vellium_types::DocumentId::ROOT.node(NodeId::NONE);
+    // Frames 16ms apart, in the host's order: advance, adopt, latch, present.
+    let clock = std::cell::Cell::new(tick.vsync);
+    let next = || {
+        clock.set(clock.get() + Duration::from_millis(16));
+        clock.get()
+    };
+    let mut commit = |tree: FragmentTree, compositor: &mut Compositor| {
+        let mut at = tick;
+        at.vsync = next();
+        painter.commit(&at, &tree, &Mirror).unwrap();
+        compositor.advance_scroll(at.vsync, 2.0);
+        compositor
+            .adopt_latest(tick.viewport, ResourceSeq(0))
+            .unwrap();
+        compositor.latch_scroll();
+        assert!(compositor.mark_presented());
+        Arc::clone(&compositor.current().unwrap().frame.display_list)
+    };
+    let scroll_to = |compositor: &mut Compositor, y: f32| {
+        scroll(
+            &offsets,
+            &compositor.current().unwrap().frame.property_trees.scrolls,
+            y,
+        );
+        compositor.advance_scroll(next(), 2.0);
+        assert!(compositor.latch_scroll());
+        compositor.mark_presented();
+    };
+    commit(long(0.0, 0, 1, 0), &mut compositor);
+    assert_eq!(shown(&compositor), (0.0, 0));
+    assert_eq!(hit_at(&snapshots), block(0));
+
+    for (jump, y, generation) in [(1, 9000.0, 2), (2, 15000.0, 3)] {
+        scroll_to(&mut compositor, y);
+        assert_eq!(shown(&compositor), (y, 20));
+        assert_eq!(
+            compositor.take_scroll_echo(),
+            [ScrollOffset {
+                owner,
+                offset: Point { x: 0.0, y },
+                generation: jump,
+            }]
+        );
+        // The document has not taken the offset yet, and the build that
+        // follows covers the view around where the jump went.
+        let before = long(y - 6000.0 * (jump - 1) as f32, jump - 1, generation, 0);
+        commit(before, &mut compositor);
+        assert_eq!(shown(&compositor), (y, 0));
+        assert_eq!(covers(&compositor), Some(covered(y)));
+        assert_eq!(hit_at(&snapshots), block((y as u64 + 50) / 100));
+        assert!(compositor.take_scroll_echo().is_empty());
+        // The document catches up, and the list stays.
+        let list = Arc::clone(&compositor.current().unwrap().frame.display_list);
+        let caught_up = commit(long(y, jump, generation, 1), &mut compositor);
+        assert!(Arc::ptr_eq(&list, &caught_up));
+        assert_eq!(shown(&compositor), (y, 0));
+        assert!(compositor.take_scroll_echo().is_empty());
+    }
+    // Back into what the list covers, with no build.
+    scroll_to(&mut compositor, 14900.0);
+    assert_eq!(shown(&compositor), (14900.0, 0));
+    assert_eq!(hit_at(&snapshots), block(149));
+}
+
+#[test]
+fn a_scrollbar_drag_past_a_culled_list_shows_the_offset_and_asks_for_a_build() {
+    scroll_far(
+        |offsets, scrolls, y| {
+            assert!(offsets.scrollbar(&scrolls[1], vellium_paint::ScrollAxis::Vertical, y, false));
+        },
+        |y| Rect::new(-200.0, y - 200.0, 400.0, 400.0),
+    );
+}
+
+#[test]
+fn a_large_wheel_delta_past_a_culled_list_shows_the_offset_and_asks_for_a_build() {
+    scroll_far(
+        |offsets, scrolls, y| {
+            let delta = y - scrolls[1].initial_offset.y;
+            assert!(offsets.wheel(
+                scrolls,
+                &[vellium_types::DocumentId::ROOT.node(NodeId::NONE)],
+                [0.0, f64::from(delta)],
+                DeltaMode::Pixel,
+                None
+            ));
+        },
+        |y| Rect::new(-200.0, y - 200.0, 400.0, 400.0),
+    );
+}
+
+/// A thumb jump far past the list, presented frame after frame at rest
+/// once the document has built: the view is covered and stays covered.
+#[test]
+fn a_thumb_jump_that_stops_is_covered_at_rest() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter =
+        Painter::new(mailbox.clone(), sender).with_scroll_offsets(Arc::clone(&offsets));
+    let mut compositor =
+        Compositor::new(mailbox, Arc::default()).with_scroll_offsets(Arc::clone(&offsets));
+    let first = tick(1, 1);
+    let start = first.vsync;
+    let frame = Duration::from_millis(16);
+    painter
+        .commit(&first, &long(0.0, 0, 1, 0), &Mirror)
+        .unwrap();
+    compositor
+        .adopt_latest(first.viewport, ResourceSeq(0))
+        .unwrap();
+    // A small scroll first, so that the compositor has seen the node move.
+    let scrolls = compositor
+        .current()
+        .unwrap()
+        .frame
+        .property_trees
+        .scrolls
+        .clone();
+    assert!(offsets.scrollbar(
+        &scrolls[1],
+        vellium_paint::ScrollAxis::Vertical,
+        10.0,
+        false
+    ));
+    for at in [start - frame, start] {
+        compositor.advance_scroll(at, 2.0);
+        compositor.latch_scroll();
+        compositor.mark_presented();
+    }
+    compositor.take_scroll_echo();
+    let scrolls = compositor
+        .current()
+        .unwrap()
+        .frame
+        .property_trees
+        .scrolls
+        .clone();
+    assert!(offsets.scrollbar(
+        &scrolls[1],
+        vellium_paint::ScrollAxis::Vertical,
+        9000.0,
+        false
+    ));
+    compositor.advance_scroll(start + frame, 2.0);
+    compositor.latch_scroll();
+    compositor.mark_presented();
+    let echo = compositor.take_scroll_echo();
+    // The document takes the echo and builds on its next frame.
+    let mut second = tick(2, 1);
+    second.vsync = start + frame * 2;
+    second.viewport = first.viewport;
+    painter
+        .commit(&second, &long(9000.0, echo[0].generation, 1, 1), &Mirror)
+        .unwrap();
+    for index in 2..10u32 {
+        compositor.adopt_latest(first.viewport, ResourceSeq(0));
+        compositor.advance_scroll(start + frame * index, 2.0);
+        compositor.latch_scroll();
+        compositor.mark_presented();
+        assert_eq!(shown(&compositor), (9000.0, 0), "frame {index}");
+    }
+}
+
+/// A presented view at rest that its list does not cover asks the document
+/// again, under a newer generation, so that a build follows.
+#[test]
+fn a_view_at_rest_outside_its_list_asks_for_a_build_again() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter =
+        Painter::new(mailbox.clone(), sender).with_scroll_offsets(Arc::clone(&offsets));
+    let mut compositor = Compositor::new(Arc::clone(&mailbox), Arc::default())
+        .with_scroll_offsets(Arc::clone(&offsets));
+    let tick = tick(1, 1);
+    painter.commit(&tick, &long(0.0, 0, 1, 0), &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let scrolls = compositor
+        .current()
+        .unwrap()
+        .frame
+        .property_trees
+        .scrolls
+        .clone();
+    assert!(offsets.scrollbar(
+        &scrolls[1],
+        vellium_paint::ScrollAxis::Vertical,
+        9000.0,
+        false
+    ));
+    compositor.latch_scroll();
+    compositor.mark_presented();
+    assert_eq!(compositor.take_scroll_echo().len(), 1);
+    // A list built without the compositor's offsets arrives and does not
+    // cover the view.
+    let (sender, _resources) = resource_channel();
+    let mut unaware = Painter::new(Arc::clone(&mailbox), sender);
+    unaware.commit(&tick, &long(0.0, 0, 2, 0), &Mirror).unwrap();
+    compositor.adopt_latest(tick.viewport, ResourceSeq(0));
+    assert_eq!(shown(&compositor), (9000.0, 20));
+    compositor.mark_presented();
+    assert_eq!(
+        compositor.take_scroll_echo(),
+        [ScrollOffset {
+            owner: vellium_types::DocumentId::ROOT.node(NodeId::NONE),
+            offset: Point { x: 0.0, y: 9000.0 },
+            generation: 2,
+        }]
+    );
+    // Nothing more until something changes.
+    compositor.latch_scroll();
+    compositor.mark_presented();
+    assert!(compositor.take_scroll_echo().is_empty());
+}
+
+/// The compositor is ahead of a document whose offset the list still
+/// covers, so the list is built again around the compositor.
+#[test]
+fn a_commit_builds_again_when_the_compositor_is_past_what_the_list_covers() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter =
+        Painter::new(mailbox.clone(), sender).with_scroll_offsets(Arc::clone(&offsets));
+    let mut compositor =
+        Compositor::new(mailbox, Arc::default()).with_scroll_offsets(Arc::clone(&offsets));
+    let tick = tick(1, 1);
+    painter.commit(&tick, &long(0.0, 0, 1, 0), &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    let first = Arc::clone(&compositor.current().unwrap().frame.display_list);
+    assert!(offsets.wheel(
+        &compositor.current().unwrap().frame.property_trees.scrolls,
+        &[vellium_types::DocumentId::ROOT.node(NodeId::NONE)],
+        [0.0, 300.0],
+        DeltaMode::Pixel,
+        None
+    ));
+    assert!(compositor.latch_scroll());
+    painter
+        .commit(&tick, &long(50.0, 1, 1, 1), &Mirror)
+        .unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    assert!(!Arc::ptr_eq(
+        &first,
+        &compositor.current().unwrap().frame.display_list
+    ));
+    let covers = covers(&compositor).unwrap();
+    assert!(
+        covers.origin.y <= 300.0 && 300.0 <= covers.max_y(),
+        "{covers:?}"
+    );
+}
+
+/// A wheel glide of 4000px with the document building after each frame the
+/// compositor presents, one frame behind. Rows are blank only while the
+/// glide outruns the builds, and the glide ends covered.
+#[test]
+fn builds_follow_a_glide_that_leaves_what_the_list_covers() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter =
+        Painter::new(mailbox.clone(), sender).with_scroll_offsets(Arc::clone(&offsets));
+    let mut compositor =
+        Compositor::new(mailbox, Arc::default()).with_scroll_offsets(Arc::clone(&offsets));
+    let tick = tick(1, 1);
+    painter.commit(&tick, &long(0.0, 0, 1, 0), &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let start = tick.vsync;
+    assert!(offsets.wheel(
+        &compositor.current().unwrap().frame.property_trees.scrolls,
+        &[vellium_types::DocumentId::ROOT.node(NodeId::NONE)],
+        [0.0, 100.0],
+        DeltaMode::Line,
+        Some(start)
+    ));
+    let mut blank = Vec::new();
+    let mut arrived = None;
+    let mut revision = 0;
+    for ms in (0..2000).step_by(16) {
+        compositor.adopt_latest(tick.viewport, ResourceSeq(0));
+        compositor.advance_scroll(start + Duration::from_millis(ms), 2.0);
+        compositor.latch_scroll();
+        compositor.mark_presented();
+        let (y, rows) = shown(&compositor);
+        if rows > 0 {
+            blank.push(ms);
+        }
+        if y == 4000.0 {
+            arrived.get_or_insert(ms);
+        }
+        if let Some(echo) = compositor.take_scroll_echo().last() {
+            revision += 1;
+            let tree = long(echo.offset.y, echo.generation, 1, revision);
+            painter.commit(&tick, &tree, &Mirror).unwrap();
+        }
+    }
+    assert_eq!(shown(&compositor), (4000.0, 0));
+    assert!(
+        blank.iter().all(|&ms| Some(ms) < arrived),
+        "{blank:?} {arrived:?}"
+    );
 }

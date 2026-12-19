@@ -35,6 +35,7 @@ fn fragment(id: u64, parent: Option<u64>, children: &[u64], style: PaintValues) 
         containing_block: parent.map(FragmentId),
         children: children.iter().copied().map(FragmentId).collect(),
         border_box: Rect::new(0.0, 0.0, 100.0, 100.0),
+        ink_overflow: None,
         padding: [0.0; 4],
         border: [0.0; 4],
         margin: [0.0; 4],
@@ -866,7 +867,6 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
         BTreeMap::from([(root.node(node(2)), (contents, Mirror::default()))]),
         None,
         Default::default(),
-        Default::default(),
     )
     .unwrap()
     .0;
@@ -990,8 +990,10 @@ fn build_with(
         ResourceSeq(0),
         BTreeMap::<vellium_types::DocumentNode, (FragmentTree, Mirror)>::new(),
         None,
-        Default::default(),
-        overlays,
+        crate::frame::FrameSettings {
+            overlays,
+            ..Default::default()
+        },
     )
     .unwrap()
     .0
@@ -1348,8 +1350,10 @@ fn the_layout_overlay_highlights_a_shadow_child_not_its_host() {
         ResourceSeq(0),
         BTreeMap::<vellium_types::DocumentNode, (FragmentTree, crate::shared::Mirror)>::new(),
         None,
-        Default::default(),
-        DebugOverlays::LAYOUT,
+        crate::frame::FrameSettings {
+            overlays: DebugOverlays::LAYOUT,
+            ..Default::default()
+        },
     )
     .unwrap()
     .0;
@@ -1623,7 +1627,8 @@ mod groups {
 
     /// A viewport of 400 by 300 over a stack of 20px blocks with a background
     /// each, in groups of 8 and those in groups of 4. Blocks are 100 + i and
-    /// groups 10_000 + i.
+    /// groups 10_000 + i. The viewport scrolls, and each group's ink is its
+    /// border box.
     fn stack(blocks: u64) -> css::FragmentTree {
         use css::FragmentKind::{Box, Group, Viewport};
         let mut nodes = vec![
@@ -1701,7 +1706,109 @@ mod groups {
         }
         tree.nodes.get_mut(&FragmentId(2)).unwrap().children =
             outer.into_iter().map(FragmentId).collect();
+        let ids: Vec<_> = tree.nodes.values().map(|f| f.id).collect();
+        for id in ids {
+            let fragment = tree.nodes.get_mut(&id).unwrap();
+            if fragment.kind == css::FragmentKind::Group {
+                let size = fragment.border_box.size;
+                fragment.set_ink_overflow(Some(Rect::new(0.0, 0.0, size.width, size.height)));
+            }
+        }
+        let height = blocks as f32 * 20.0;
+        tree.nodes.get_mut(&FragmentId(1)).unwrap().scroll =
+            Some(std::boxed::Box::new(css::ScrollFrame {
+                owner: node(1),
+                offset: Point::default(),
+                generation: 1,
+                moved: Point::default(),
+                scrollport: Rect::new(0.0, 0.0, 400.0, 300.0),
+                content: Rect::new(0.0, 0.0, 400.0, height),
+                gutter: Default::default(),
+                scroll_x: false,
+                scroll_y: true,
+                clip_x: true,
+                clip_y: true,
+            }));
         tree
+    }
+
+    fn scroll_to(tree: &mut css::FragmentTree, y: f32) {
+        let root = tree.nodes.get_mut(&FragmentId(1)).unwrap();
+        root.scroll.as_mut().unwrap().offset.y = y;
+    }
+
+    fn frame(tree: &css::FragmentTree, cache: &mut ProjectionCache) -> crate::Frame {
+        build_window_frame_with_overlays(
+            DocumentId::ROOT,
+            tree,
+            &Elements,
+            ResourceSeq(0),
+            1.0,
+            Default::default(),
+            SelectionPaint {
+                focus: Default::default(),
+                caret_visible: true,
+            },
+            DebugOverlays::NONE,
+            cache,
+        )
+        .unwrap()
+    }
+
+    /// The tree with no group ink, which paint never culls.
+    fn unbounded(tree: &css::FragmentTree) -> css::FragmentTree {
+        let mut tree = tree.clone();
+        let ids: Vec<_> = tree.nodes.values().map(|f| f.id).collect();
+        for id in ids {
+            let fragment = tree.nodes.get_mut(&id).unwrap();
+            if fragment.kind == css::FragmentKind::Group {
+                fragment.set_ink_overflow(None);
+            }
+        }
+        tree
+    }
+
+    /// A culled frame, from `cache` and from scratch, against a full paint:
+    /// the same items in the same order, but those left out are out of view,
+    /// and so are the hit regions left out.
+    fn check_culled(tree: &css::FragmentTree, cache: &mut ProjectionCache) -> usize {
+        let full = frame(&unbounded(tree), &mut ProjectionCache::default());
+        let culled = frame(tree, cache);
+        assert_eq!(
+            format!(
+                "{:?}",
+                frame(tree, &mut ProjectionCache::default()).display_list
+            ),
+            format!("{:?}", culled.display_list)
+        );
+        assert_eq!(
+            culled.property_trees.transforms,
+            full.property_trees.transforms
+        );
+        let offset = tree.nodes[&FragmentId(1)].scroll.as_ref().unwrap().offset.y;
+        let view = Rect::new(0.0, offset, 400.0, 300.0);
+        let mut kept = culled.display_list.iter().peekable();
+        for item in full.display_list.iter() {
+            if kept.peek().is_some_and(|kept| **kept == *item) {
+                kept.next();
+            } else {
+                assert!(item.bounds.intersection(&view).is_none(), "{item:?}");
+            }
+        }
+        assert!(kept.next().is_none(), "an item a full paint lacks");
+        let mut regions = culled.hit_test.regions.iter().peekable();
+        for region in full.hit_test.regions.iter() {
+            if regions.peek().is_some_and(|kept| **kept == *region) {
+                regions.next();
+            } else {
+                assert!(
+                    region.shape.rect.intersection(&view).is_none(),
+                    "{region:?}"
+                );
+            }
+        }
+        assert!(regions.next().is_none());
+        culled.display_list.len()
     }
 
     fn items(tree: &css::FragmentTree, dpr: f64, cache: &mut ProjectionCache) -> String {
@@ -1811,7 +1918,7 @@ mod groups {
 
     #[test]
     fn counts_the_groups_a_frame_invalidates_and_builds() {
-        let mut tree = stack(64);
+        let mut tree = unbounded(&stack(64));
         let mut cache = ProjectionCache::default();
         cache.count_groups();
         items(&tree, 1.0, &mut cache);
@@ -1836,6 +1943,289 @@ mod groups {
                 paint_groups_invalidated: 2,
                 ..all
             }
+        );
+    }
+
+    #[test]
+    fn groups_out_of_reach_are_left_out_after_edits_and_scrolls() {
+        let mut tree = stack(500);
+        let mut cache = ProjectionCache::default();
+        // Blocks from a viewport above to a viewport below the screen, and
+        // the rest of the groups that reach into that.
+        assert_eq!(check_culled(&tree, &mut cache), 32);
+        assert_eq!(cache.counts().paint_groups_rebuilt, 1 + 4);
+        for (step, y) in [1000.0, 5000.0, 9700.0, 4990.0].into_iter().enumerate() {
+            scroll_to(&mut tree, y);
+            // An edit in view, and one far from it.
+            for block in [100 + (y / 20.0) as u64, 100 + step as u64 * 7] {
+                let fragment = tree.nodes.get_mut(&FragmentId(block)).unwrap();
+                fragment.border_box.size.width -= 10.0;
+            }
+            let count = check_culled(&tree, &mut cache);
+            assert!((32..=96).contains(&count), "{count}");
+            // A block inserted into the leaf in view, then removed.
+            let leaf = tree.nodes[&FragmentId(100 + (y / 20.0) as u64)]
+                .parent
+                .unwrap();
+            let mut block = tree.nodes[&FragmentId(100 + (y / 20.0) as u64)].clone();
+            block.id = FragmentId(900);
+            tree.nodes.insert(block.id, block);
+            let group = tree.nodes.get_mut(&leaf).unwrap();
+            group.children = group
+                .children
+                .iter()
+                .copied()
+                .chain([FragmentId(900)])
+                .collect();
+            check_culled(&tree, &mut cache);
+            let group = tree.nodes.get_mut(&leaf).unwrap();
+            group.children = group
+                .children
+                .iter()
+                .copied()
+                .filter(|&id| id != FragmentId(900))
+                .collect();
+            tree.nodes.remove(&FragmentId(900));
+            check_culled(&tree, &mut cache);
+        }
+    }
+
+    #[test]
+    fn a_scroll_keeps_a_culled_frame_until_half_a_viewport() {
+        let mut tree = stack(500);
+        scroll_to(&mut tree, 2000.0);
+        let built = frame(&tree, &mut ProjectionCache::default());
+        let frames = |tree: &css::FragmentTree| {
+            let tree = tree.clone();
+            move |_: DocumentId, id: FragmentId| tree.nodes.get(&id)?.scroll.as_deref().copied()
+        };
+        for (y, kept) in [
+            (2100.0, true),
+            (1850.0, true),
+            (2151.0, false),
+            (1849.0, false),
+        ] {
+            scroll_to(&mut tree, y);
+            let mut trees = built.property_trees.clone();
+            assert!(trees.sync_scrolls(frames(&tree)), "{y}");
+            assert_eq!(trees.covers_travel(&Default::default()), kept, "{y}");
+        }
+        // Nothing culled, nothing to keep within.
+        let short = stack(20);
+        let built = frame(&short, &mut ProjectionCache::default());
+        let mut far = short.clone();
+        scroll_to(&mut far, 5000.0);
+        let mut trees = built.property_trees.clone();
+        assert!(trees.sync_scrolls(frames(&far)));
+        assert!(trees.covers_travel(&Default::default()));
+    }
+
+    /// A build culls around where the compositor shows the scroller next,
+    /// with the document's own scrolling since then added, and never further
+    /// than a few scrollports from where it shows now.
+    #[test]
+    fn a_build_culls_around_where_the_compositor_shows_next() {
+        let owner = DocumentId::ROOT.node(node(1));
+        let covers = |tree: &css::FragmentTree, ahead: crate::ScrollAhead| {
+            let mut cache = ProjectionCache::default();
+            cache.scroll_ahead(std::collections::BTreeMap::from([(owner, ahead)]));
+            frame(tree, &mut cache).property_trees.scrolls[1]
+                .covers
+                .unwrap()
+        };
+        let ahead = |generation, now: f32, to: f32| crate::ScrollAhead {
+            generation,
+            now: Point { x: 0.0, y: now },
+            to: Point { x: 0.0, y: to },
+            moved: Some(Point::default()),
+        };
+        let mut tree = stack(500);
+        // A scrollport of 400 by 300 each way.
+        assert_eq!(
+            covers(&tree, ahead(1, 4000.0, 4000.0)),
+            Rect::new(-400.0, 3700.0, 800.0, 600.0)
+        );
+        assert_eq!(
+            covers(&tree, ahead(1, 4000.0, 4200.0)),
+            Rect::new(-400.0, 3700.0, 800.0, 800.0)
+        );
+        // The document scrolled itself by 100 since the compositor looked.
+        let frame = tree
+            .nodes
+            .get_mut(&FragmentId(1))
+            .unwrap()
+            .scroll
+            .as_mut()
+            .unwrap();
+        frame.offset.y = 100.0;
+        frame.moved.y = 100.0;
+        assert_eq!(covers(&tree, ahead(1, 4000.0, 4000.0)).origin.y, 3800.0);
+        // An older offset of the compositor's counts for nothing.
+        assert_eq!(covers(&tree, ahead(0, 4000.0, 4000.0)).origin.y, -200.0);
+        // A glide across the document is covered from where it is now.
+        assert_eq!(
+            covers(&tree, ahead(1, 4000.0, 9700.0)),
+            Rect::new(-400.0, 3800.0, 800.0, 600.0)
+        );
+    }
+
+    /// A box with hidden overflow and an auto height scrolls nothing, and a
+    /// box that clips has no scroll node at all, so the groups inside either
+    /// cull against the scroller around them.
+    #[test]
+    fn groups_in_a_wrapper_that_shows_all_its_content_cull_against_the_scroller() {
+        for hidden in [true, false] {
+            let mut tree = stack(500);
+            let all = Rect::new(0.0, 0.0, 400.0, 500.0 * 20.0);
+            tree.nodes.get_mut(&FragmentId(2)).unwrap().scroll =
+                Some(std::boxed::Box::new(css::ScrollFrame {
+                    owner: node(2),
+                    offset: Point::default(),
+                    generation: 0,
+                    moved: Point::default(),
+                    scrollport: all,
+                    content: all,
+                    gutter: Default::default(),
+                    scroll_x: hidden,
+                    scroll_y: hidden,
+                    clip_x: true,
+                    clip_y: true,
+                }));
+            scroll_to(&mut tree, 5000.0);
+            let kept = check_culled(&tree, &mut ProjectionCache::default());
+            assert!((32..=96).contains(&kept), "hidden {hidden}: {kept}");
+        }
+    }
+
+    /// Groups move with the nearest scroller, and only a scroller's view
+    /// leaves them out. A 2D scale and translation above them maps that
+    /// view. Any other transform or a sticky box can bring them anywhere.
+    #[test]
+    fn groups_cull_only_against_the_scroller_they_move_with() {
+        let paint = |tree: &css::FragmentTree| {
+            let culled = frame(tree, &mut ProjectionCache::default()).display_list;
+            let full = frame(&unbounded(tree), &mut ProjectionCache::default()).display_list;
+            (culled, full)
+        };
+        let transformed = |matrix| {
+            let mut tree = stack(500);
+            scroll_to(&mut tree, 5000.0);
+            Arc::make_mut(&mut tree.nodes.get_mut(&FragmentId(2)).unwrap().style)
+                .properties
+                .transform = std::boxed::Box::new([css::Transform::Matrix(matrix)]);
+            tree
+        };
+        let (sin, cos) = 0.1f32.sin_cos();
+        let mut rotated = crate::properties::IDENTITY;
+        rotated[0][..2].copy_from_slice(&[cos, sin]);
+        rotated[1][..2].copy_from_slice(&[-sin, cos]);
+        let (culled, full) = paint(&transformed(rotated));
+        assert_eq!(culled, full);
+        // A transform that stays flat culls against what it shows on screen,
+        // as a 2D scale or a rotation about the y axis with no perspective.
+        let mut scaled = crate::properties::translation(5.0, -2000.0, 0.0);
+        scaled[1][1] = 2.0;
+        let (sin, cos) = 0.5f32.sin_cos();
+        let mut turned = crate::properties::translation(5.0, -2000.0, 0.0);
+        turned[0][0] = cos;
+        turned[0][2] = -sin;
+        turned[2][0] = sin;
+        turned[2][2] = cos;
+        for matrix in [scaled, turned] {
+            let tree = transformed(matrix);
+            let built = frame(&tree, &mut ProjectionCache::default());
+            let full = frame(&unbounded(&tree), &mut ProjectionCache::default()).display_list;
+            assert!(built.display_list.len() < full.len() / 4);
+            let world = crate::world_transforms(&built.property_trees);
+            let screen = Rect::new(0.0, 0.0, 400.0, 300.0);
+            let mut kept = built.display_list.iter().peekable();
+            let mut shown = 0;
+            for item in full.iter() {
+                let on_screen =
+                    crate::project_bounds(item.bounds, world[item.properties.transform.0 as usize])
+                        .is_some_and(|bounds| bounds.intersection(&screen).is_some());
+                if kept.peek().is_some_and(|kept| **kept == *item) {
+                    kept.next();
+                    shown += usize::from(on_screen);
+                } else {
+                    assert!(!on_screen, "{item:?}");
+                }
+            }
+            assert!(kept.next().is_none(), "an item a full paint lacks");
+            assert!(shown > 1, "{shown}");
+        }
+        let mut sticky = stack(500);
+        sticky.nodes.get_mut(&FragmentId(2)).unwrap().sticky = Some(css::StickyConstraints {
+            scroll_owner: node(1),
+            containing_rect: Rect::new(0.0, 0.0, 400.0, 10_000.0),
+            insets: css::Edges {
+                top: Some(0.0),
+                ..Default::default()
+            },
+        });
+        let (culled, full) = paint(&sticky);
+        assert_eq!(culled, full);
+
+        // The stack scrolls in a box of its own, under a root that does not
+        // move.
+        let mut nested = stack(500);
+        let root = nested.nodes.get_mut(&FragmentId(1)).unwrap();
+        root.scroll.as_mut().unwrap().content = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let inner = nested.nodes.get_mut(&FragmentId(2)).unwrap();
+        inner.border_box = Rect::new(0.0, 0.0, 400.0, 300.0);
+        inner.scroll = Some(std::boxed::Box::new(css::ScrollFrame {
+            owner: node(2),
+            offset: Point { x: 0.0, y: 5000.0 },
+            generation: 1,
+            moved: Point::default(),
+            scrollport: Rect::new(0.0, 0.0, 400.0, 300.0),
+            content: Rect::new(0.0, 0.0, 400.0, 10_000.0),
+            gutter: Default::default(),
+            scroll_x: false,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        }));
+        let (culled, full) = paint(&nested);
+        assert!(culled.len() < full.len() / 4, "{}", culled.len());
+        let view = Rect::new(0.0, 5000.0, 400.0, 300.0);
+        let mut kept = culled.iter().peekable();
+        let mut shown = 0;
+        for item in full.iter() {
+            if kept.peek().is_some_and(|kept| **kept == *item) {
+                kept.next();
+                shown += usize::from(item.bounds.intersection(&view).is_some());
+            } else {
+                assert!(item.bounds.intersection(&view).is_none(), "{item:?}");
+            }
+        }
+        assert!(kept.next().is_none(), "an item a full paint lacks");
+        assert_eq!(shown, 15);
+    }
+
+    #[test]
+    fn hit_tests_never_miss_a_culled_group_in_view() {
+        let mut tree = stack(500);
+        let target = Some(node(100 + 9005 / 20));
+        let frames = |tree: &css::FragmentTree| {
+            let tree = tree.clone();
+            move |_: DocumentId, id: FragmentId| tree.nodes.get(&id)?.scroll.as_deref().copied()
+        };
+        // The tree that queries hit is not culled, so it follows a scroll to
+        // a block that the painted frame left out.
+        let (hits, mut properties) = build_hit_test(&tree, &Elements, 1.0).unwrap();
+        let painted = frame(&tree, &mut ProjectionCache::default());
+        scroll_to(&mut tree, 9000.0);
+        assert!(properties.sync_scrolls(frames(&tree)));
+        assert_eq!(hit_test_tree(&hits, &properties, point(10.0, 5.0)), target);
+        // The painted frame cannot follow it, so it is built again and hits.
+        let mut trees = painted.property_trees.clone();
+        assert!(trees.sync_scrolls(frames(&tree)));
+        assert!(!trees.covers_travel(&Default::default()));
+        let painted = frame(&tree, &mut ProjectionCache::default());
+        assert_eq!(
+            hit_test_tree(&painted.hit_test, &painted.property_trees, point(10.0, 5.0)),
+            target
         );
     }
 }

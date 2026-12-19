@@ -344,9 +344,10 @@ impl FramePainter for Painter {
                 && overlays == self.previous_overlays
                 && previous.viewport == viewport
         });
+        let ahead = self.scroll.ahead();
         let reused = unchanged.and_then(|previous| {
             let built = &previous.frame;
-            if revisions == self.previous_revisions {
+            if revisions == self.previous_revisions && built.property_trees.covers_travel(&ahead) {
                 return Some(Frame {
                     focus,
                     display_list: Arc::clone(&built.display_list),
@@ -383,7 +384,8 @@ impl FramePainter for Painter {
                         .or_else(|| documents.menu.filter(|m| m.id == id).map(|m| m.fragments))?
                 };
                 tree.nodes.get(&fragment)?.scroll.as_deref().copied()
-            }) {
+            }) || !property_trees.covers_travel(&ahead)
+            {
                 return None;
             }
             Some(Frame {
@@ -401,6 +403,7 @@ impl FramePainter for Painter {
         let frame = match reused {
             Some(frame) => frame,
             None => {
+                self.projections.scroll_ahead(ahead);
                 let mut frame = build_window_frame_with_overlays(
                     self.document_id(),
                     fragments,

@@ -667,6 +667,7 @@ mod tests {
             scrollbar_interaction: Default::default(),
             wheel_axes: [true; 2],
             overscroll: [OverscrollBehavior::Auto; 2],
+            covers: None,
         };
         let appearance = Arc::new(ScrollbarAppearance {
             theme: ScrollbarTheme::Fluent,

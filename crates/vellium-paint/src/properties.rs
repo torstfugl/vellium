@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
+use std::collections::BTreeMap;
+
 use rustc_hash::FxHashMap;
-use vellium_types::{DocumentId, DocumentNode, NodeId, Point, Rect};
+use vellium_types::{DocumentId, DocumentNode, NodeId, Point, Rect, Size};
 
 use crate::{AnimationTarget, RoundedRect, animation::affects_transform, input::*};
 
@@ -160,7 +162,30 @@ pub struct ScrollNode {
     pub overlay_scrollbars: bool,
     pub scrollbar_interaction: [crate::ScrollbarInteraction; 3],
     pub overscroll: [OverscrollBehavior; 2],
+    /// The offsets whose view the display list covers, when paint left out
+    /// groups below this node. `None` when it covers every offset.
+    pub covers: Option<Rect>,
 }
+
+/// Where the compositor has scrolled a node ahead of the document, as of
+/// `generation`: its offset now, where a running glide ends, and the
+/// document's own scrolling it has applied, see [`ScrollNode::moved`], once
+/// it has seen the node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScrollAhead {
+    pub generation: u64,
+    pub now: Point,
+    pub to: Point,
+    pub moved: Option<Point>,
+}
+
+/// Scrollports a build paints past the view, behind and ahead of the way
+/// it travels.
+const OVERSCAN: [f32; 2] = [1.0, 1.0];
+
+/// Scrollports of a glide a build covers. Paint stays independent of the
+/// document's size even when a glide crosses all of it.
+const MAX_TRAVEL: f32 = 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScrollAxis {
@@ -169,6 +194,91 @@ pub enum ScrollAxis {
 }
 
 impl ScrollNode {
+    /// `offset` within the limits, on the axes that scroll.
+    pub fn clamp(&self, offset: Point) -> Point {
+        let [[min_x, max_x], [min_y, max_y]] = self.offset_limits();
+        Point {
+            x: if self.axes[0] {
+                offset.x.clamp(min_x, max_x)
+            } else {
+                0.0
+            },
+            y: if self.axes[1] {
+                offset.y.clamp(min_y, max_y)
+            } else {
+                0.0
+            },
+        }
+    }
+
+    /// The offsets the compositor shows next, from `ahead` or else the
+    /// document's offset. The document's own scrolling since the compositor
+    /// last looked shifts them as the compositor will. A glide too long to
+    /// cover counts from where it is now.
+    pub fn travel(&self, ahead: Option<&ScrollAhead>) -> [Point; 2] {
+        let Some(ahead) = ahead.filter(|ahead| ahead.generation >= self.generation) else {
+            return [self.initial_offset; 2];
+        };
+        let applied = ahead.moved.unwrap_or(self.moved);
+        let shift = |at: Point| {
+            self.clamp(Point {
+                x: at.x + self.moved.x - applied.x,
+                y: at.y + self.moved.y - applied.y,
+            })
+        };
+        let [now, to] = [shift(ahead.now), shift(ahead.to)];
+        let port = self.scrollport.size;
+        if (to.x - now.x).abs() > MAX_TRAVEL * port.width
+            || (to.y - now.y).abs() > MAX_TRAVEL * port.height
+        {
+            return [now; 2];
+        }
+        [now, to]
+    }
+
+    /// Whether the display list covers the view at `offset`.
+    pub fn covers_view(&self, offset: Point) -> bool {
+        self.covers.is_none_or(|covers| contains(covers, offset))
+    }
+
+    /// What a display list covering the offsets `covers` holds, in the space
+    /// of the content: the scrollport at each of them.
+    pub fn reach(&self, covers: Rect) -> Rect {
+        Rect {
+            origin: self.scrollport.origin.offset(covers.origin),
+            size: Size {
+                width: covers.size.width + self.scrollport.size.width,
+                height: covers.size.height + self.scrollport.size.height,
+            },
+        }
+    }
+
+    /// Whether the node shows all of its content, so that no offset of its
+    /// moves what is inside.
+    fn fixed(&self) -> bool {
+        self.offset_limits().iter().all(|[min, max]| min >= max)
+    }
+
+    /// The offsets whose view a build covers when the view goes through
+    /// `travel`, which [`Self::travel`] gives.
+    pub fn coverage(&self, [now, to]: [Point; 2]) -> Rect {
+        let port = self.scrollport.size;
+        let axis = |now: f32, to: f32, from: f32, port: f32| {
+            let [behind, ahead] = OVERSCAN.map(|screens| screens * port);
+            let (low, high) = (now.min(to), now.max(to));
+            if to < from {
+                (low - ahead, high + behind)
+            } else if to > from {
+                (low - behind, high + ahead)
+            } else {
+                (low - ahead.max(behind), high + ahead.max(behind))
+            }
+        };
+        let (left, right) = axis(now.x, to.x, self.initial_offset.x, port.width);
+        let (top, bottom) = axis(now.y, to.y, self.initial_offset.y, port.height);
+        Rect::new(left, top, right - left, bottom - top)
+    }
+
     pub fn offset_limits(&self) -> [[f32; 2]; 2] {
         [
             [
@@ -218,7 +328,8 @@ impl PropertyTrees {
     /// finds for the fragment that introduced it, which is what a build from
     /// those frames gives. Returns false if a frame is missing or differs in
     /// more than its offset, and then the scroll nodes are unspecified and the
-    /// caller builds again.
+    /// caller builds again. See [`Self::covers_travel`] for whether the display
+    /// list still covers the new offsets.
     pub fn sync_scrolls(
         &mut self,
         frame_of: impl Fn(DocumentId, FragmentId) -> Option<vellium_types::fragment::ScrollFrame>,
@@ -248,6 +359,44 @@ impl PropertyTrees {
         }
         synced == self.scrolls.len()
     }
+
+    /// Whether the display list still covers where the compositor shows each
+    /// scroll node next, half a scrollport short of the edge so that it can
+    /// scroll on from there before a new build arrives.
+    pub fn covers_travel(&self, ahead: &BTreeMap<DocumentNode, ScrollAhead>) -> bool {
+        self.scrolls.iter().all(|node| {
+            node.covers.is_none_or(|covers| {
+                let inside = grown(
+                    covers,
+                    -node.scrollport.size.width / 2.0,
+                    -node.scrollport.size.height / 2.0,
+                );
+                node.travel(ahead.get(&node.owner))
+                    .iter()
+                    .all(|&at| contains(inside, at))
+            })
+        })
+    }
+}
+
+fn grown(rect: Rect, x: f32, y: f32) -> Rect {
+    Rect::new(
+        rect.origin.x - x,
+        rect.origin.y - y,
+        rect.size.width + 2.0 * x,
+        rect.size.height + 2.0 * y,
+    )
+}
+
+fn contains(rect: Rect, at: Point) -> bool {
+    rect.origin.x <= at.x && at.x <= rect.max_x() && rect.origin.y <= at.y && at.y <= rect.max_y()
+}
+
+fn misses(ink: Rect, area: Rect) -> bool {
+    ink.max_x() < area.origin.x
+        || ink.origin.x > area.max_x()
+        || ink.max_y() < area.origin.y
+        || ink.origin.y > area.max_y()
 }
 
 #[derive(Debug)]
@@ -264,6 +413,7 @@ pub(crate) struct PropertyBuilder {
     /// What content positioned by a fragment inherits, for the out-of-flow
     /// boxes it contains.
     descendants: FxHashMap<FragmentId, PropertyRefs>,
+    pub ahead: BTreeMap<DocumentNode, ScrollAhead>,
 }
 
 impl PropertyBuilder {
@@ -311,15 +461,68 @@ impl PropertyBuilder {
                 overlay_scrollbars: false,
                 scrollbar_interaction: Default::default(),
                 overscroll: [OverscrollBehavior::Auto; 2],
+                covers: None,
             }],
             descendants: FxHashMap::default(),
             animations: Vec::new(),
+            ahead: BTreeMap::new(),
         }
     }
 
-    pub fn start_document(&mut self, fragments: usize) {
+    pub fn start_document(&mut self) {
         self.descendants.clear();
-        self.descendants.reserve(fragments);
+    }
+
+    /// Whether ink in the space of `refs` is out of reach: outside the
+    /// scrollport of the nearest scroll node that can move it at every offset
+    /// of its [`ScrollNode::coverage`], or else `screen` grown by its size
+    /// each way. Scroll nodes that show all their content, such as a box
+    /// with hidden overflow and an auto height, pass the ink on to the one
+    /// around them, and so does a transform that keeps the ink flat and its
+    /// axes aligned, with no perspective or preserve-3d, as in Chromium's
+    /// cull rect. Never past another transform, an animated one or a sticky
+    /// box, which can bring it anywhere.
+    pub fn culls(&mut self, mut ink: Rect, refs: PropertyRefs, screen: Rect) -> bool {
+        let mut transform = refs.transform;
+        let scroll = loop {
+            if transform == self.viewport.transform {
+                return misses(ink, grown(screen, screen.size.width, screen.size.height));
+            }
+            let node = &self.transforms[transform.0 as usize];
+            if node.sticky.is_some() {
+                return false;
+            }
+            if node.scroll == ScrollId(0) {
+                let m = node.local;
+                let flat = [m[0][1], m[1][0], m[0][3], m[1][3], m[2][3]] == [0.0; 5]
+                    && m[3][3] == 1.0
+                    && !node.preserve_3d;
+                let animated = self
+                    .animations
+                    .iter()
+                    .any(|target| target.transform() == Some(transform));
+                match crate::damage::project_bounds(ink, m).filter(|_| flat && !animated) {
+                    Some(mapped) => ink = mapped,
+                    None => return false,
+                }
+                transform = node.parent;
+                continue;
+            }
+            let scroll = &self.scrolls[node.scroll.0 as usize];
+            if !scroll.fixed() {
+                break node.scroll;
+            }
+            ink.origin.x -= scroll.initial_offset.x;
+            ink.origin.y -= scroll.initial_offset.y;
+            transform = node.parent;
+        };
+        let scroll = &mut self.scrolls[scroll.0 as usize];
+        let covers = scroll.coverage(scroll.travel(self.ahead.get(&scroll.owner)));
+        let culls = misses(ink, scroll.reach(covers));
+        if culls {
+            scroll.covers = Some(covers);
+        }
+        culls
     }
 
     fn transform(&mut self, node: TransformNode) -> TransformId {
@@ -596,6 +799,7 @@ impl PropertyBuilder {
                     .is_some_and(|bar| bar.overlay),
                 scrollbar_interaction: Default::default(),
                 overscroll: fragment.style.overscroll,
+                covers: None,
             });
             refs.scroll = id;
             refs.transform = self.transform(TransformNode {

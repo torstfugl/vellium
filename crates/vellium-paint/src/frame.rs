@@ -394,9 +394,17 @@ pub(crate) fn build_resolved_frame(
         BTreeMap::new(),
         None,
         Default::default(),
-        Default::default(),
     )
     .map(|(frame, _)| frame)
+}
+
+/// How a frame is painted, apart from its documents.
+#[derive(Default)]
+pub(crate) struct FrameSettings {
+    pub focus: vellium_types::render::FrameFocus,
+    pub overlays: vellium_types::render::DebugOverlays,
+    /// Where the compositor has scrolled ahead of the documents.
+    pub ahead: BTreeMap<vellium_types::DocumentNode, crate::ScrollAhead>,
 }
 
 pub(crate) fn build_resolved_documents<M: MirrorRead>(
@@ -405,14 +413,20 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     resource_updates: ResourceSeq,
     children: BTreeMap<vellium_types::DocumentNode, (FragmentTree, M)>,
     menu: Option<(FragmentTree, M, Rect)>,
-    focus: vellium_types::render::FrameFocus,
-    overlays: vellium_types::render::DebugOverlays,
+    settings: FrameSettings,
 ) -> Result<(Frame, crate::PaintCounts), PaintError> {
+    let FrameSettings {
+        focus,
+        overlays,
+        ahead,
+    } = settings;
+    let mut properties = PropertyBuilder::new();
+    properties.ahead = ahead;
     let mut paint = WindowPaint {
         groups: 0,
         overlays,
         overlay_items: Vec::new(),
-        properties: PropertyBuilder::new(),
+        properties,
         display_list: Vec::new(),
         hit_regions: Vec::new(),
         document_spaces: BTreeMap::new(),
@@ -489,7 +503,7 @@ impl<M: MirrorRead> WindowPaint<M> {
         self.document_clips.insert(tree.document, viewport.clip);
         self.properties.document = tree.document;
         self.properties.viewport = viewport;
-        let fragments = prepare(tree, &mut self.properties)?;
+        let fragments = prepare(tree, &mut self.properties, true)?;
         self.groups += fragments
             .iter()
             .filter(|paint| paint.fragment.kind == FragmentKind::Group)
@@ -572,7 +586,7 @@ pub(crate) fn build_resolved_hit_test(
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
     let mut properties = PropertyBuilder::new();
     properties.document = tree.document;
-    let fragments = prepare(tree, &mut properties)?;
+    let fragments = prepare(tree, &mut properties, false)?;
     let mut regions = Vec::new();
     paint_order(&fragments, tree, |index, phase| {
         let fragment = &fragments[index];
@@ -594,12 +608,20 @@ pub(crate) fn build_resolved_hit_test(
     ))
 }
 
+/// The fragments to paint in tree order, with their properties. With `cull`,
+/// groups whose ink is out of reach of the screen are left out with what is
+/// below them.
 fn prepare<'a>(
     tree: &'a FragmentTree,
     properties: &mut PropertyBuilder,
+    cull: bool,
 ) -> Result<Vec<PaintFragment<'a>>, PaintError> {
-    let mut fragments = Vec::with_capacity(tree.nodes.len());
-    properties.start_document(tree.nodes.len());
+    let mut fragments = Vec::new();
+    properties.start_document();
+    let screen = tree
+        .nodes
+        .get(&tree.root)
+        .map_or_else(Rect::default, |root| root.border_box);
     let mut pending = vec![(tree.root, None, properties.viewport)];
     while let Some((id, parent, inherited)) = pending.pop() {
         let fragment = tree
@@ -609,7 +631,12 @@ fn prepare<'a>(
         if fragment.id != id || fragment.parent != parent {
             return Err(PaintError::InvalidFragment(id.0));
         }
-        if fragment.style.display == Display::None {
+        if fragment.style.display == Display::None
+            || cull
+                && fragment
+                    .ink_overflow
+                    .is_some_and(|ink| properties.culls(ink, inherited, screen))
+        {
             continue;
         }
         let (decoration, content, descendants) = properties

@@ -8,7 +8,7 @@ use vellium_types::Point;
 /// follow Chromium: a longer distance takes less time.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Glide {
-    from: Point,
+    pub from: Point,
     pub to: Point,
     /// CSS pixels per second at `start`.
     velocity: Point,

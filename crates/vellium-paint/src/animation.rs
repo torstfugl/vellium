@@ -51,6 +51,11 @@ impl AnimationTarget {
 }
 
 impl AnimationTarget {
+    /// The transform node this target can animate.
+    pub(crate) fn transform(&self) -> Option<TransformId> {
+        self.transform.map(|(id, _)| id)
+    }
+
     /// The effect node whose opacity and filters this target can animate.
     pub(crate) fn effect(&self) -> Option<EffectId> {
         self.effect.as_ref().map(|(id, _, _)| *id)

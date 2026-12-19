@@ -120,7 +120,11 @@ impl Edits {
     }
 
     pub fn create(&mut self, tag: &str) -> u32 {
-        let ns = self.atom(AtomKind::Namespace, "http://www.w3.org/1999/xhtml");
+        self.create_in("http://www.w3.org/1999/xhtml", tag)
+    }
+
+    pub fn create_in(&mut self, namespace: &str, tag: &str) -> u32 {
+        let ns = self.atom(AtomKind::Namespace, namespace);
         let name = self.atom(AtomKind::Tag, tag);
         self.next += 1;
         self.record(Opcode::CreateElement, self.next, name, ns);
@@ -202,7 +206,17 @@ impl Edits {
     }
 
     pub fn element(&mut self, parent: u32, tag: &str, attributes: &[(&str, &str)]) -> u32 {
-        let node = self.create(tag);
+        self.element_in("http://www.w3.org/1999/xhtml", parent, tag, attributes)
+    }
+
+    pub fn element_in(
+        &mut self,
+        namespace: &str,
+        parent: u32,
+        tag: &str,
+        attributes: &[(&str, &str)],
+    ) -> u32 {
+        let node = self.create_in(namespace, tag);
         for (name, value) in attributes {
             self.attribute(node, name, value);
         }

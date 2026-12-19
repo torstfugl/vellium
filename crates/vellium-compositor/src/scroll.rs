@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 
-use vellium_paint::{PropertyTrees, ScrollNode};
+use vellium_paint::{PropertyTrees, ScrollAhead, ScrollNode};
 use vellium_types::{
     DocumentNode, Point, ScrollOffset, fragment::OverscrollBehavior, host::DeltaMode,
 };
@@ -34,6 +34,9 @@ struct State {
     advanced: Option<Instant>,
     /// The document's own scrolling already applied, see `ScrollFrame::moved`.
     moved: BTreeMap<DocumentNode, Point>,
+    /// The offset sent again for a view at rest that its display list did
+    /// not cover, see `presented`.
+    asked: BTreeMap<DocumentNode, Offset>,
 }
 
 impl State {
@@ -103,10 +106,10 @@ impl ScrollOffsets {
                 continue;
             };
             let saved = state.offset(node);
-            let here = clamped(node, saved.point);
+            let here = node.clamp(saved.point);
             let running = state.glides.get(&owner).copied();
             let before = match running {
-                Some(running) if glide.is_some() => clamped(node, running.to),
+                Some(running) if glide.is_some() => node.clamp(running.to),
                 _ => here,
             };
             let after = wheel_node(node, before, &mut remainder, mode);
@@ -172,7 +175,7 @@ impl ScrollOffsets {
     ) -> bool {
         let mut state = self.0.lock().unwrap();
         let saved = state.offset(node);
-        let mut point = clamped(node, saved.point);
+        let mut point = node.clamp(saved.point);
         let position = match axis {
             vellium_paint::ScrollAxis::Horizontal => &mut point.x,
             vellium_paint::ScrollAxis::Vertical => &mut point.y,
@@ -198,6 +201,42 @@ impl ScrollOffsets {
         true
     }
 
+    /// Where the compositor has scrolled ahead of the document, for a build
+    /// to cull around.
+    pub(crate) fn ahead(&self) -> BTreeMap<DocumentNode, ScrollAhead> {
+        let state = self.0.lock().unwrap();
+        let mut ahead: BTreeMap<_, _> = state
+            .current
+            .iter()
+            .map(|(&owner, offset)| {
+                let to = state
+                    .glides
+                    .get(&owner)
+                    .map_or(offset.point, |glide| glide.to);
+                (
+                    owner,
+                    ScrollAhead {
+                        generation: offset.generation,
+                        now: offset.point,
+                        to,
+                        moved: state.moved.get(&owner).copied(),
+                    },
+                )
+            })
+            .collect();
+        // Only a node the document left at the origin with generation 0 has a
+        // glide but no offset yet, see `latch`.
+        for (&owner, glide) in &state.glides {
+            ahead.entry(owner).or_insert(ScrollAhead {
+                generation: 0,
+                now: glide.from,
+                to: glide.to,
+                moved: state.moved.get(&owner).copied(),
+            });
+        }
+        ahead
+    }
+
     pub(crate) fn latch(&self, scrolls: &mut [ScrollNode]) -> bool {
         let mut state = self.0.lock().unwrap();
         let mut changed = false;
@@ -207,7 +246,7 @@ impl ScrollOffsets {
             if let Some(&offset) = state.current.get(&scroll.owner)
                 && offset.generation >= document.generation
             {
-                let point = clamped(scroll, offset.point);
+                let point = scroll.clamp(offset.point);
                 let conflict =
                     offset.generation == document.generation && offset.point != document.point;
                 scroll.initial_offset = point;
@@ -241,7 +280,7 @@ impl ScrollOffsets {
             if let Some(offset) = state.presented.get(&scroll.owner)
                 && offset.generation >= scroll.generation
             {
-                scroll.initial_offset = clamped(scroll, offset.point);
+                scroll.initial_offset = scroll.clamp(offset.point);
                 scroll.generation = offset.generation;
             }
         }
@@ -268,26 +307,37 @@ impl ScrollOffsets {
             .collect();
         state.echo.extend(changes);
         state.presented = next;
+        // A view at rest that its display list does not cover asks the
+        // document again under a newer generation, so that a build follows.
+        for node in scrolls.iter().skip(1) {
+            let shown = Offset::from(node);
+            let at_rest = !state.glides.contains_key(&node.owner)
+                && state
+                    .current
+                    .get(&node.owner)
+                    .is_none_or(|offset| offset.point == shown.point);
+            let echoed = state.echo.iter().any(|echo| echo.owner == node.owner)
+                || state.asked.get(&node.owner) == Some(&shown);
+            if node.covers_view(node.initial_offset) || !at_rest || echoed {
+                continue;
+            }
+            let again = Offset {
+                point: shown.point,
+                generation: shown.generation.saturating_add(1),
+            };
+            state.current.insert(node.owner, again);
+            state.presented.insert(node.owner, again);
+            state.asked.insert(node.owner, again);
+            state.echo.push(ScrollOffset {
+                owner: node.owner,
+                offset: again.point,
+                generation: again.generation,
+            });
+        }
     }
 
     pub(crate) fn take_echo(&self) -> Vec<ScrollOffset> {
         std::mem::take(&mut self.0.lock().unwrap().echo)
-    }
-}
-
-fn clamped(node: &ScrollNode, offset: Point) -> Point {
-    let [[min_x, max_x], [min_y, max_y]] = node.offset_limits();
-    Point {
-        x: if node.axes[0] {
-            offset.x.clamp(min_x, max_x)
-        } else {
-            0.0
-        },
-        y: if node.axes[1] {
-            offset.y.clamp(min_y, max_y)
-        } else {
-            0.0
-        },
     }
 }
 
@@ -359,6 +409,7 @@ mod tests {
             scrollbar_interaction: Default::default(),
             wheel_axes: [false, true],
             overscroll: [OverscrollBehavior::Auto; 2],
+            covers: None,
         }
     }
 

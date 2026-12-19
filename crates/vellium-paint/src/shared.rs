@@ -143,8 +143,11 @@ pub fn build_window_frame_with_overlays(
                 menu.app_viewport,
             )
         }),
-        focus,
-        overlays,
+        crate::frame::FrameSettings {
+            focus,
+            overlays,
+            ahead: cache.ahead.clone(),
+        },
     )?;
     cache.finish_frame(counts);
     frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
@@ -275,6 +278,7 @@ pub struct ProjectionCache {
     /// Whether to count the groups each frame invalidates, which walks
     /// up from each change.
     counting: bool,
+    ahead: std::collections::BTreeMap<vellium_types::DocumentNode, crate::ScrollAhead>,
 }
 
 #[derive(Debug)]
@@ -301,6 +305,15 @@ impl ProjectionCache {
     /// leaves at zero otherwise.
     pub fn count_groups(&mut self) {
         self.counting = true;
+    }
+
+    /// Where the compositor has scrolled ahead of the documents, which the
+    /// next frame culls around.
+    pub fn scroll_ahead(
+        &mut self,
+        ahead: std::collections::BTreeMap<vellium_types::DocumentNode, crate::ScrollAhead>,
+    ) {
+        self.ahead = ahead;
     }
 
     fn project(
@@ -488,6 +501,10 @@ fn project(
         containing_block: fragment.containing_block,
         children: fragment.children.clone(),
         border_box,
+        ink_overflow: fragment.ink_overflow().map(|ink| Rect {
+            origin: border_box.origin.offset(ink.origin),
+            size: ink.size,
+        }),
         padding: edges(fragment.padding),
         border: edges(fragment.border),
         margin: edges(fragment.margin),
