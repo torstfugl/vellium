@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! The document-thread mirror and the geometry consumed by paint.
 //!
-//! Fragment geometry is in unscrolled document CSS pixels before CSS transforms.
+//! Fragment geometry is in unscrolled document CSS pixels before CSS transforms,
+//! relative to the nearest group fragment above it, or to the document where
+//! there is none. [`FragmentTree::origin`] gives the offset to add.
 
 use std::collections::BTreeMap;
 use std::sync::{
@@ -134,6 +136,12 @@ pub enum FragmentKind {
     Marker,
     Replaced,
     EmbeddedDocument,
+    /// A run of the children of a long block stack, owned by the stack's
+    /// element. Its border box is in its parent's space and the fragments
+    /// below it are in its own, so a group that moves leaves them as they
+    /// are. It paints nothing, is never hit, and is no stacking context,
+    /// containing block or clip.
+    Group,
 }
 
 impl FragmentKind {
@@ -170,6 +178,44 @@ pub struct FragmentTree {
     /// within one `generation`, so a painter can move the scroll nodes of what
     /// it built instead of building again.
     pub scroll_revision: u64,
+}
+
+impl FragmentTree {
+    /// Where the space of a fragment's own geometry starts in the document:
+    /// the origins of the groups above it, added from the root down. Every
+    /// reader resolves through this, so all of them get the same `f32`.
+    pub fn origin(&self, id: FragmentId) -> Point {
+        self.group_origin(id).unwrap_or_default()
+    }
+
+    /// A rectangle in the space of fragment `id`, in the document's.
+    pub fn resolve(&self, id: FragmentId, rect: Rect) -> Rect {
+        match self.group_origin(id) {
+            Some(origin) => Rect {
+                origin: origin.offset(rect.origin),
+                size: rect.size,
+            },
+            None => rect,
+        }
+    }
+
+    /// The origin of the space inside `group`, given the origin of the space
+    /// it is in. A walk from the root uses this to get what
+    /// [`Self::origin`] gives.
+    pub fn inside(outer: Point, group: &Fragment) -> Point {
+        outer.offset(group.border_box.origin)
+    }
+
+    fn group_origin(&self, id: FragmentId) -> Option<Point> {
+        let mut parent = self.nodes.get(&id)?.parent;
+        while let Some(fragment) = parent.and_then(|id| self.nodes.get(&id)) {
+            if fragment.kind == FragmentKind::Group {
+                return Some(Self::inside(self.origin(fragment.id), fragment));
+            }
+            parent = fragment.parent;
+        }
+        None
+    }
 }
 
 /// Fragments in the order of their ids. A clone shares the fragments, and a
@@ -342,6 +388,41 @@ pub struct Fragment {
 }
 
 impl Fragment {
+    /// This fragment with its geometry moved by `by`, the origin of its
+    /// space, as a reader that needs it in the document's sees it.
+    pub fn moved(&self, by: Point) -> Fragment {
+        let mut fragment = self.clone();
+        let at = |rect: &mut Rect| rect.origin = by.offset(rect.origin);
+        at(&mut fragment.border_box);
+        at(&mut fragment.scrollable_overflow);
+        for baseline in [&mut fragment.first_baseline, &mut fragment.last_baseline]
+            .into_iter()
+            .flatten()
+        {
+            *baseline += by.y;
+        }
+        if let Some(scroll) = &mut fragment.scroll {
+            at(&mut scroll.scrollport);
+            at(&mut scroll.content);
+        }
+        if let Some(sticky) = &mut fragment.sticky {
+            at(&mut sticky.containing_rect);
+        }
+        if let FragmentContent::Text(runs) = &mut fragment.content {
+            for run in runs {
+                run.baseline += by.y;
+                for glyph in &mut run.glyphs {
+                    glyph.position = by.offset(glyph.position);
+                }
+                for span in &mut run.decoration_spans {
+                    span.x = span.x.map(|x| by.x + x);
+                    span.y += by.y;
+                }
+            }
+        }
+        fragment
+    }
+
     /// The iframe viewport before ancestor transforms and scrolling. Consumers
     /// position child content at this origin and clip it to this content box.
     pub fn embedded_viewport(&self) -> Option<Rect> {
@@ -405,7 +486,7 @@ pub struct TextRange {
 #[derive(Clone, Debug)]
 pub struct PositionedRun {
     pub font: FontInstanceId,
-    /// Absolute CSS y.
+    /// CSS y in the fragment's space.
     pub baseline: f32,
     pub bidi_level: u8,
     pub glyphs: Box<[PositionedGlyph]>,
@@ -416,6 +497,8 @@ pub struct PositionedRun {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PositionedGlyph {
     pub glyph_id: u32,
+    /// Unsnapped, in the fragment's space. A reader snaps the position it
+    /// resolves with [`crate::render::GlyphKey::snap`].
     pub position: Point,
     /// Index into the run's source_ranges.
     pub cluster: u32,
@@ -1263,6 +1346,78 @@ mod tests {
         // A log longer than the document costs more than comparing all of it.
         fragments.remove(&id(2));
         assert_eq!(fragments.changes_since(later), None);
+    }
+
+    #[test]
+    fn groups_place_what_is_below_them_from_the_root_down() {
+        let fragment = |id: u64, kind, parent: Option<u64>, children: &[u64], at: (f32, f32)| {
+            let mut fragment = Fragment {
+                id: FragmentId(id),
+                owner: NodeId::from_raw(1),
+                kind,
+                parent: parent.map(FragmentId),
+                containing_block: parent.map(FragmentId),
+                children: children.iter().copied().map(FragmentId).collect(),
+                border_box: Rect::new(at.0, at.1, 10.0, 10.0),
+                padding: Edges::default(),
+                border: Edges::default(),
+                margin: Edges::default(),
+                first_baseline: None,
+                last_baseline: None,
+                scrollable_overflow: Rect::default(),
+                scroll: None,
+                sticky: None,
+                content: FragmentContent::None,
+                style: Arc::default(),
+            };
+            fragment.scrollable_overflow = fragment.border_box;
+            (FragmentId(id), fragment)
+        };
+        // Values whose sum depends on the order it is taken in.
+        let (outer, inner, item) = (1.0e8_f32, 3.0_f32, 2.0_f32);
+        let tree = FragmentTree {
+            root: FragmentId(1),
+            ime_area: None,
+            caret: None,
+            nodes: Fragments::from([
+                fragment(1, FragmentKind::Viewport, None, &[2], (0.0, 0.0)),
+                fragment(2, FragmentKind::Box, Some(1), &[3], (5.0, 7.0)),
+                fragment(3, FragmentKind::Group, Some(2), &[4], (5.0, outer)),
+                fragment(4, FragmentKind::Group, Some(3), &[5], (0.0, inner)),
+                fragment(5, FragmentKind::Box, Some(4), &[6], (0.0, item)),
+                fragment(6, FragmentKind::Text, Some(5), &[], (1.0, inner)),
+            ]),
+            generation: 0,
+            scroll_revision: 0,
+        };
+        assert_eq!(tree.origin(FragmentId(2)), Point::default());
+        assert_eq!(tree.origin(FragmentId(3)), Point::default());
+        assert_eq!(tree.origin(FragmentId(4)), Point { x: 5.0, y: outer });
+        let inside = Point {
+            x: 5.0,
+            y: outer + inner,
+        };
+        assert_eq!(tree.origin(FragmentId(5)), inside);
+        assert_eq!(tree.origin(FragmentId(6)), inside);
+        assert_ne!((outer + inner) + item, outer + (inner + item));
+        assert_eq!(
+            tree.resolve(FragmentId(5), tree.nodes[&FragmentId(5)].border_box),
+            Rect::new(5.0, (outer + inner) + item, 10.0, 10.0)
+        );
+        let item = &tree.nodes[&FragmentId(5)];
+        let moved = item.moved(tree.origin(item.id));
+        assert_eq!(moved.border_box, tree.resolve(item.id, item.border_box));
+        assert_eq!(moved.scrollable_overflow, moved.border_box);
+        let walked = [3, 4].into_iter().fold(Point::default(), |outer, id| {
+            FragmentTree::inside(outer, &tree.nodes[&FragmentId(id)])
+        });
+        assert_eq!(walked, inside);
+        // Outside groups a rectangle is already in the document's space.
+        let rect = Rect::new(-0.0, 1.0, 2.0, 3.0);
+        assert_eq!(
+            tree.resolve(FragmentId(2), rect).origin.x.to_bits(),
+            (-0.0_f32).to_bits()
+        );
     }
 
     /// Every fragment of a page is one of these, and the paint input holds

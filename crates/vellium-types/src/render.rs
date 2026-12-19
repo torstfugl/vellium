@@ -334,6 +334,28 @@ impl GlyphKey {
         }
     }
 
+    /// Where a glyph whose unsnapped document position is `point` is drawn:
+    /// at the nearest quarter device pixel along the baseline and the nearest
+    /// whole device pixel across it, in CSS pixels. Snapping an already
+    /// snapped point changes nothing.
+    pub fn snap(point: Point, dpr: f64) -> Point {
+        let scale = f64::from(((dpr * 1024.0).round() as u32).max(1)) / 1024.0;
+        // Bias a converted coordinate only when it falls just below the
+        // raster bin boundary after narrowing to f32.
+        let to_css = |device: f64| {
+            let css = (device / scale) as f32;
+            if f64::from(css) * scale < device {
+                css.next_up()
+            } else {
+                css
+            }
+        };
+        Point {
+            x: to_css((f64::from(point.x) * scale * 4.0 + 0.5).floor() / 4.0),
+            y: to_css((f64::from(point.y) * scale + 0.5).floor()),
+        }
+    }
+
     pub fn raster_scale(self) -> f32 {
         self.scale as f32 / 1024.0
     }
@@ -819,6 +841,31 @@ mod tests {
             .unwrap();
         assert_eq!(sender.watermark(), ResourceSeq(2));
         assert_eq!(sender.changed(), ResourceSeq(1));
+    }
+
+    #[test]
+    fn snaps_glyphs_to_device_samples_at_fractional_dpr_and_negative_positions() {
+        let dpr = 1.333;
+        let glyph = GlyphKey::snap(Point { x: -1.15, y: 12.4 }, dpr);
+        let key = GlyphKey::for_position(FontInstanceId(1), 0, glyph, dpr);
+        assert_eq!(key.phase, [2, 0]);
+        assert_eq!(key.device_origin(glyph), [-2.0, 17.0]);
+        assert_eq!(GlyphKey::snap(glyph, dpr), glyph);
+
+        let glyph = GlyphKey::snap(Point { x: 10.9, y: -0.55 }, 1.0);
+        let key = GlyphKey::for_position(FontInstanceId(1), 0, glyph, 1.0);
+        assert_eq!(key.phase, [0, 0]);
+        assert_eq!(key.device_origin(glyph), [11.0, -1.0]);
+        for dpr in [1.0, 1.25, 1.5, 2.0] {
+            for step in 0..400 {
+                let point = Point {
+                    x: step as f32 * 0.37 - 20.0,
+                    y: step as f32 * 0.61 - 30.0,
+                };
+                let once = GlyphKey::snap(point, dpr);
+                assert_eq!(GlyphKey::snap(once, dpr), once);
+            }
+        }
     }
 
     #[test]

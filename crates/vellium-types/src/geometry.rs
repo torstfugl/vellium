@@ -14,6 +14,16 @@ pub struct Size {
     pub height: f32,
 }
 
+impl Point {
+    /// This point moved by `by`.
+    pub fn offset(self, by: Point) -> Point {
+        Point {
+            x: self.x + by.x,
+            y: self.y + by.y,
+        }
+    }
+}
+
 /// An axis-aligned rectangle: origin at the top-left, y grows downward.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
