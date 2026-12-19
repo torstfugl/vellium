@@ -1043,12 +1043,17 @@ struct Rounding {
 #[test]
 fn segments_round_within_2_ulp_at_fractional_scales() {
     const HEIGHTS: [&str; 4] = ["23px", "19.5px", "13.25px", "25.5px"];
+    const SANS: &[u8] = include_bytes!(
+        "../../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2"
+    );
+    // A bundled font, so lines wrap the same on every platform.
     let pack = Fixture::new(
-        "body { margin: 0; font: 15px/20px sans-serif }
+        "@font-face { font-family: RoundingSans; src: url(/sans.woff2) }
+         body { margin: 0; font: 15px/20px RoundingSans }
          #list { position: relative; margin: 36px 0 0 424.5px; width: 408px }
          #list > div { margin: 0; border-bottom: 1px solid }",
     )
-    .pack();
+    .pack_with_assets(&[("/sans.woff2", 5, SANS)]);
     let mut edits = Edits::new();
     let list = edits.element(super::BODY, "div", &[("id", "list")]);
     let mut items = Vec::new();
