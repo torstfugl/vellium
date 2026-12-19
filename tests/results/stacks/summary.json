@@ -1,0 +1,52 @@
+{
+  "suite": "stacks",
+  "mode": "compare",
+  "gpuAdapter": "software",
+  "total": 4,
+  "passed": 4,
+  "failed": 0,
+  "renderErrors": 0,
+  "passRate": 1,
+  "cases": [
+    {
+      "id": "aligned-children",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "collapse-through-boundaries",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "first-and-last-margins",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "scroller-end-padding",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":420,"height":560} -->
+<!doctype html><meta charset="utf-8">
+<title>Legacy centring and justify-items across a long stack's segments</title>
+<style>
+body { margin: 0; background: #fff; display: flex; gap: 6px; padding: 6px; align-items: start }
+.stack { width: 130px; background: #eef }
+.stack > div { height: 3px; margin: 0 0 1px; background: hsl(calc(var(--i) * 29), 70%, 45%) }
+.center { text-align: -webkit-center }
+.end { justify-items: end }
+.rtl { direction: rtl; text-align: -webkit-center }
+</style>
+<div class="stack center"></div>
+<div class="stack end"></div>
+<div class="stack rtl"></div>
+<script>
+for (const stack of document.querySelectorAll(".stack")) {
+  for (let i = 0; i < 136; i++) {
+    const block = document.createElement("div");
+    block.style.setProperty("--i", i);
+    block.style.width = `${30 + (i * 17) % 90}px`;
+    stack.append(block);
+  }
+}
+</script>

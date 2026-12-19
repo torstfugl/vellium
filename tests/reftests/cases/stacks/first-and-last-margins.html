@@ -1,0 +1,26 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":300,"height":480} -->
+<!doctype html><meta charset="utf-8">
+<title>Margins of a long stack's first and last children, and relative blocks</title>
+<style>
+body { margin: 0; background: #fff; display: flex; gap: 12px; padding: 0 8px; align-items: start }
+.column { width: 130px }
+.marker { height: 5px; background: #222 }
+.stack { background: #eef }
+.stack > div { height: 2px; margin: 1px 4px; background: hsl(calc(var(--i) * 23), 70%, 45%) }
+.stack > div:first-child { margin-top: 18px }
+.stack > div:last-child { margin-bottom: 26px }
+.stack > div.moved { position: relative; top: 3px; left: 7px }
+</style>
+<div class="column"><div class="marker"></div><div class="stack"></div><div class="marker"></div></div>
+<div class="column"><div class="marker"></div><div class="stack" style="border-top: 1px solid #222"></div><div class="marker"></div></div>
+<script>
+for (const stack of document.querySelectorAll(".stack")) {
+  for (let i = 0; i < 130; i++) {
+    const block = document.createElement("div");
+    block.style.setProperty("--i", i);
+    if (i % 31 === 30 || i % 31 === 0) block.className = "moved";
+    stack.append(block);
+  }
+}
+</script>

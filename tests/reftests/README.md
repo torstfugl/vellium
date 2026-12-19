@@ -16,6 +16,7 @@ The suites, named by their directories under `cases/`:
 | `iframes` | 4 | Default and CSS sizing, inline baseline, transparency, resize, rounded clips, stacking, and nested scrolling with viewport-fixed content. |
 | `layout` | 2 | Layout regression cases, including boxes that only clip. |
 | `motion` | 1 | A CSS animation case. |
+| `stacks` | 4 | Long stacks of blocks: margins that collapse through empty blocks, the end padding of scrollers, aligned children and the first and last margins. |
 
 `node tests/reftests/src/cli.mjs --suite <suite> --mode compare` renders a
 suite with Vellium and compares it with the baselines; `--filter`,

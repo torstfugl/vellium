@@ -1,0 +1,32 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":320,"height":560} -->
+<!doctype html><meta charset="utf-8">
+<title>Empty blocks at the first and last places of a long stack's segments</title>
+<style>
+body { margin: 0; background: #fff; display: flex; align-items: start }
+.frame { border: 2px solid #222; margin: 4px; display: flow-root; width: 148px }
+.stack { background: #eef }
+.stack > div { background: hsl(calc(var(--i) * 37), 70%, 45%); height: 2px; margin: 1px 0 }
+.stack > div.empty { height: auto; background: none }
+.after { height: 6px; background: #222 }
+</style>
+<div class="frame"><div class="stack" id="a"></div><div class="after"></div></div>
+<div class="frame"><div class="stack" id="b" style="padding: 3px 0"></div><div class="after"></div></div>
+<script>
+// Empty blocks sit at the first and last two places of every run of 29, as
+// single blocks and in chains with negative and mixed margins, and at the end
+// of both stacks and the start of the first.
+const margins = ["3px 0 -5px", "-4px 0 6px", "0", "12px 0 2px", "-8px 0 -2px"];
+for (const [id, count] of [["a", 160], ["b", 140]]) {
+  const stack = document.getElementById(id);
+  for (let i = 0; i < count; i++) {
+    const block = document.createElement("div");
+    block.style.setProperty("--i", i);
+    if (([0, 1, 27, 28].includes(i % 29) && (id === "a" || i > 1)) || i === count - 1) {
+      block.className = "empty";
+      block.style.margin = margins[i % margins.length];
+    }
+    stack.append(block);
+  }
+}
+</script>

@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":400,"height":300} -->
+<!doctype html><meta charset="utf-8">
+<title>A long stack's scroll container scrolled to its end padding</title>
+<style>
+body { margin: 0; background: #fff; display: flex; gap: 8px; padding: 8px }
+.scroller { width: 180px; height: 236px; overflow: auto; scrollbar-width: none;
+  padding: 10px 14px 24px 6px; background: #eef; border: 2px solid #222 }
+.scroller > div { height: 4px; width: 150px; margin: 1px 0 3px; background: hsl(calc(var(--i) * 41), 70%, 45%) }
+.scroller > div.wide { width: 230px }
+.scroller > div.last { margin-bottom: 21px }
+</style>
+<div class="scroller" id="ltr"></div>
+<div class="scroller" id="rtl" dir="rtl"></div>
+<script>
+for (const id of ["ltr", "rtl"]) {
+  const scroller = document.getElementById(id);
+  for (let i = 0; i < 200; i++) {
+    const block = document.createElement("div");
+    block.style.setProperty("--i", i);
+    if (i % 37 === 5) block.className = "wide";
+    if (i === 199) block.className = "last";
+    scroller.append(block);
+  }
+  scroller.scrollTop = 100000;
+  scroller.scrollLeft = id === "rtl" ? -100000 : 100000;
+}
+</script>
