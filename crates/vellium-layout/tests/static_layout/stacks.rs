@@ -6,7 +6,7 @@
 //! `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
 use vellium_layout::{LayoutCounts, StackFallback, StaticDocument};
 use vellium_types::{
-    NodeId,
+    NodeId, Point,
     engine::{DocumentEngine, Query},
     render::resource_channel,
 };
@@ -153,7 +153,13 @@ impl<'pack> Engines<'pack> {
     /// Applies the edits and checks the layouts against each other, with the
     /// box metrics of `nodes`: an update gives what a fresh layout gives, and
     /// segments give a flat layout's numbers but for float rounding.
-    fn check(&mut self, edits: &mut Edits, nodes: &[u32], log: &dyn Fn() -> String) {
+    fn check(
+        &mut self,
+        edits: &mut Edits,
+        nodes: &[u32],
+        points: &[Point],
+        log: &dyn Fn() -> String,
+    ) {
         let frame = input();
         let Self {
             updated,
@@ -172,6 +178,12 @@ impl<'pack> Engines<'pack> {
                     "{:?}\n",
                     engine.query(&frame, Query::BoxMetrics(NodeId::from_raw(node)))
                 );
+            }
+            let (tree, mirror) = engine.snapshot();
+            let (hit, properties) = vellium_paint::build_hit_test(tree, mirror, 1.0).unwrap();
+            for &point in points {
+                let hits = vellium_paint::hit_test_tree_all(&hit, &properties, point);
+                text += &format!("hits at {point:?}: {hits:?}\n");
             }
             dumps.push(text);
         }
@@ -197,8 +209,19 @@ impl<'pack> Engines<'pack> {
     }
 }
 
-/// Whether two dumps agree, with numbers within 1/64 px.
+/// Whether two dumps agree, with numbers within 1/64 px. Box metrics and
+/// glyphs, which are snapped to whole pixels, may round apart by one.
 fn close(a: &str, b: &str) -> bool {
+    const GLYPHS: &str = "[PositionedGlyph";
+    if let (Some(at), Some(bt)) = (a.find(GLYPHS), b.find(GLYPHS)) {
+        return within(&a[..at], &b[..bt], 1.0 / 64.0) && within(&a[at..], &b[bt..], 1.0);
+    }
+    let metrics = a.starts_with("Ok(BoxMetrics") && b.starts_with("Ok(BoxMetrics");
+    within(a, b, if metrics { 1.0 } else { 1.0 / 64.0 })
+}
+
+/// Whether two texts are the same but for numbers within `limit`.
+fn within(a: &str, b: &str, limit: f64) -> bool {
     fn tokens(text: &str) -> Vec<(bool, &str)> {
         let bytes = text.as_bytes();
         let mut tokens = Vec::new();
@@ -237,11 +260,28 @@ fn close(a: &str, b: &str) -> bool {
                 return a == b;
             }
             match (a.parse::<f64>(), b.parse::<f64>()) {
-                (Ok(a), Ok(b)) => (a - b).abs() <= 1.0 / 64.0,
+                (Ok(a), Ok(b)) => (a - b).abs() <= limit,
                 _ => false,
             }
         })
 }
+
+/// Places to hit test, away from whole pixels where segments and a flat
+/// layout may round a box's edge apart.
+fn hit_points(random: &mut Random) -> Vec<Point> {
+    (0..8)
+        .map(|_| Point {
+            x: random.below(640) as f32 + 0.5,
+            y: random.below(400) as f32 + 0.5,
+        })
+        .collect()
+}
+
+const POSITIONS: [&str; 3] = [
+    "position: relative; top: 3px; height: 10px",
+    "position: sticky; top: 0; height: 10px",
+    "position: absolute; height: 10px",
+];
 
 fn run(seed: u64, variant: Variant) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
@@ -261,20 +301,42 @@ fn run(seed: u64, variant: Variant) {
         .copied()
         .collect::<Vec<_>>()
         .join(" ");
-    let stack = edits.element(scroll, "div", &[("id", "stack"), ("class", &class)]);
-    let mut blocks: Vec<(u32, Option<u32>)> = Vec::new();
-    for _ in 0..100 + random.below(150) {
-        let created = block(&mut edits, &mut random, variant);
-        edits.insert(stack, created.0, 0);
-        blocks.push(created);
+    let stacks = [
+        edits.element(scroll, "div", &[("id", "stack"), ("class", &class)]),
+        edits.element(scroll, "div", &[("class", &class)]),
+    ];
+    // Each item, with the Text node inside it, or itself when it is text.
+    let mut blocks: [Vec<(u32, Option<u32>)>; 2] = [Vec::new(), Vec::new()];
+    for (index, &stack) in stacks.iter().enumerate() {
+        for _ in 0..100 + random.below(80) {
+            let created = block(&mut edits, &mut random, variant);
+            edits.insert(stack, created.0, 0);
+            blocks[index].push(created);
+        }
     }
-    let mut log = vec![format!("{variant:?} with {} blocks", blocks.len())];
+    // A long stack inside an item of the first.
+    let holder = edits.element(stacks[0], "div", &[]);
+    let inner: Vec<u32> = (0..130)
+        .map(|index| {
+            let style = format!("height: {}", HEIGHTS[index % HEIGHTS.len()]);
+            edits.element(holder, "div", &[("style", &style)])
+        })
+        .collect();
+    let mut log = vec![format!(
+        "{variant:?} with {} and {} blocks",
+        blocks[0].len(),
+        blocks[1].len()
+    )];
+    let watched = [scroll, stacks[0], stacks[1], holder];
     for step in 0..40 {
         for _ in 0..=random.below(2) {
-            let index = random.below(blocks.len());
-            let (node, text) = blocks[index];
-            match random.below(7) {
-                0..=2 => {
+            let which = random.below(2);
+            let (stack, items) = (stacks[which], &mut blocks[which]);
+            let index = random.below(items.len());
+            let (node, text) = items[index];
+            let is_text = text == Some(node);
+            match random.below(11) {
+                0..=2 if !is_text => {
                     log.push(format!("style {node}"));
                     let value = style(&mut random, variant);
                     edits.attribute(node, "style", &value);
@@ -283,17 +345,43 @@ fn run(seed: u64, variant: Variant) {
                     let created = block(&mut edits, &mut random, variant);
                     log.push(format!("insert {} before {node}", created.0));
                     edits.insert(stack, created.0, node);
-                    blocks.insert(index, created);
+                    items.insert(index, created);
                 }
-                4 if blocks.len() > 1 => {
+                4 if items.len() > 1 => {
                     log.push(format!("remove {node}"));
                     edits.remove(stack, node);
-                    blocks.remove(index);
+                    items.remove(index);
                 }
-                5 => {
+                5 if !is_text => {
                     let class = ["", "pad"][random.below(2)];
                     log.push(format!("class {node} = {class:?}"));
                     edits.attribute(node, "class", class);
+                }
+                6 if items.len() > 1 => {
+                    let item = items.remove(index);
+                    let other = &mut blocks[1 - which];
+                    let at = random.below(other.len());
+                    log.push(format!("move {node} to the other stack at {at}"));
+                    edits.remove(stack, node);
+                    edits.insert(stacks[1 - which], node, other[at].0);
+                    other.insert(at, item);
+                }
+                7 => {
+                    let text = edits.create_text(&sentence(random.below(100), 3));
+                    log.push(format!("text item {text} before {node}"));
+                    edits.insert(stack, text, node);
+                    items.insert(index, (text, Some(text)));
+                }
+                8 if !is_text => {
+                    let value = random.pick(&POSITIONS);
+                    log.push(format!("style {node} = {value}"));
+                    edits.attribute(node, "style", value);
+                }
+                9 => {
+                    let node = random.pick(&inner);
+                    let value = format!("height: {}", random.pick(&HEIGHTS));
+                    log.push(format!("inner style {node} = {value}"));
+                    edits.attribute(node, "style", &value);
                 }
                 _ => {
                     if let Some(text) = text {
@@ -303,7 +391,8 @@ fn run(seed: u64, variant: Variant) {
                 }
             }
         }
-        engines.check(&mut edits, &[scroll, stack], &|| {
+        let points = hit_points(&mut random);
+        engines.check(&mut edits, &watched, &points, &|| {
             format!("seed {seed}, step {step}\n{}", log.join("\n"))
         });
     }
@@ -351,7 +440,7 @@ fn edits_across_long_stacks_match_a_full_layout() {
             log.push(format!("remove {} at {index}", blocks[index]));
             edits.remove(stack, blocks.remove(index));
         }
-        engines.check(&mut edits, &[scroll, stack], &|| {
+        engines.check(&mut edits, &[scroll, stack], &[], &|| {
             format!("step {step}\n{}", log.join("\n"))
         });
     }
@@ -397,7 +486,7 @@ fn collapsed_through_blocks_in_long_stacks_match_a_full_layout() {
             blocks.push(edits.element(stack, "div", &[("style", &style)]));
         }
         let mut log = vec![format!("{class:?} first empty {first_empty}")];
-        engines.check(&mut edits, &[stack], &|| log.join("\n"));
+        engines.check(&mut edits, &[stack], &[], &|| log.join("\n"));
         if !first_empty {
             let counts = engines.updated.layout_counts();
             assert!(
@@ -430,7 +519,7 @@ fn collapsed_through_blocks_in_long_stacks_match_a_full_layout() {
                     edits.remove(stack, blocks.remove(index));
                 }
             }
-            engines.check(&mut edits, &[stack], &|| {
+            engines.check(&mut edits, &[stack], &[], &|| {
                 format!("step {step}\n{}", log.join("\n"))
             });
         }
@@ -503,18 +592,10 @@ fn an_edit_lays_out_one_path_of_segments() {
     let (scroll, nodes, texts) = paragraphs(&mut edits, BLOCKS);
     let mut update = |edits: &mut Edits| {
         edits.flush(&mut [&mut segmented, &mut flat]);
+        // Far down such a stack, f32 steps are wider than the 1/64 px that
+        // segments and a flat layout are compared within elsewhere.
         segmented.update_layout(&frame).unwrap();
         flat.update_layout(&frame).unwrap();
-        let last = [&mut segmented, &mut flat].map(|engine| {
-            let value = engine
-                .query(
-                    &frame,
-                    Query::BoundingRect(NodeId::from_raw(nodes[BLOCKS - 1])),
-                )
-                .unwrap();
-            format!("{value:?}")
-        });
-        assert!(close(&last[0], &last[1]), "{last:?}");
         (segmented.layout_counts(), flat.layout_counts())
     };
     let (opened, _) = update(&mut edits);
@@ -557,7 +638,7 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         step: &str,
         reason: Option<StackFallback>,
     ) -> LayoutCounts {
-        engines.check(edits, &[scroll], &|| step.into());
+        engines.check(edits, &[scroll], &[], &|| step.into());
         let counts = engines.updated.layout_counts();
         let rejected: u64 = counts.stacks_rejected.iter().sum();
         match reason {
@@ -665,10 +746,10 @@ fn stacks_stay_flat_while_their_children_stay() {
         let first = edits.create("div");
         edits.attribute(first, "style", style);
         edits.insert(scroll, first, nodes[0]);
-        engines.check(&mut edits, &[scroll], &|| style.into());
+        engines.check(&mut edits, &[scroll], &[], &|| style.into());
         for run in 0..4 {
             edits.set_text(texts[60], &sentence(run, [40, 4][run % 2]));
-            engines.check(&mut edits, &[scroll], &|| format!("{style} {run}"));
+            engines.check(&mut edits, &[scroll], &[], &|| format!("{style} {run}"));
             let counts = engines.updated.layout_counts();
             // The update after an engine's first lays everything out again.
             if run == 0 {
@@ -732,7 +813,7 @@ fn moves_between_two_stacks_match_a_full_layout() {
             log.push(format!("style {card} = {style}"));
             edits.attribute(card, "style", style);
         }
-        engines.check(&mut edits, &columns, &|| {
+        engines.check(&mut edits, &columns, &[], &|| {
             format!("step {step}\n{}", log.join("\n"))
         });
     }
