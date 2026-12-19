@@ -4,7 +4,7 @@
 use std::{cell::RefCell, sync::Arc};
 
 use kurbo::Shape;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_types::{
     DocumentId, NodeId, Point, Rect, Size,
     fragment::{self as css, FragmentId},
@@ -124,7 +124,7 @@ pub fn build_window_frame_with_overlays(
         active(document),
         selection.caret_visible,
     );
-    let mut frame = crate::build_resolved_documents(
+    let (mut frame, counts) = crate::build_resolved_documents(
         &main,
         &Mirror::new(mirror),
         resource_updates,
@@ -146,7 +146,7 @@ pub fn build_window_frame_with_overlays(
         focus,
         overlays,
     )?;
-    cache.finish_frame();
+    cache.finish_frame(counts);
     frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
     frame.ime_area = window_ime_area(document, fragments, documents, focus, &frame.hit_test);
     Ok(frame)
@@ -267,7 +267,15 @@ impl input::MirrorRead for Mirror<'_> {
 /// The paint inputs of the last frame, by document. A fragment that layout
 /// left alone keeps its input, so a frame resolves only what changed.
 #[derive(Debug, Default)]
-pub struct ProjectionCache(FxHashMap<DocumentId, Projected>);
+pub struct ProjectionCache {
+    documents: FxHashMap<DocumentId, Projected>,
+    /// The groups the frame being built found changed below them.
+    invalidated: u64,
+    counts: crate::PaintCounts,
+    /// Whether to count the groups each frame invalidates, which walks
+    /// up from each change.
+    counting: bool,
+}
 
 #[derive(Debug)]
 struct Projected {
@@ -284,6 +292,17 @@ struct Projected {
 }
 
 impl ProjectionCache {
+    /// What the last frame built with this cache did.
+    pub fn counts(&self) -> crate::PaintCounts {
+        self.counts
+    }
+
+    /// Counts the groups each frame invalidates, which [`Self::counts`]
+    /// leaves at zero otherwise.
+    pub fn count_groups(&mut self) {
+        self.counting = true;
+    }
+
     fn project(
         &mut self,
         document: DocumentId,
@@ -293,7 +312,7 @@ impl ProjectionCache {
         active: bool,
         caret_visible: bool,
     ) -> input::FragmentTree {
-        let cached = self.0.remove(&document);
+        let cached = self.documents.remove(&document);
         let mut cached = cached
             .filter(|cached| cached.dpr == dpr && cached.active == active)
             .unwrap_or_else(|| Projected {
@@ -310,6 +329,10 @@ impl ProjectionCache {
         let shown_caret = cached.hidden_caret.take();
         if let Some(id) = shown_caret {
             cached.sources.remove(&id);
+        }
+        let counting = self.counting;
+        if counting && let Some(changes) = tree.nodes.changes_since(cached.seen) {
+            self.invalidated += invalid_groups(tree, &cached.sources, changes);
         }
         // Whether the space inside the fragment moved.
         let mut update = |id, fragment: Option<&Arc<css::Fragment>>, origin: Point| {
@@ -365,6 +388,8 @@ impl ProjectionCache {
                     continue;
                 };
                 walked += 1;
+                self.invalidated +=
+                    u64::from(counting && fragment.kind == css::FragmentKind::Group);
                 update(id, Some(fragment), origin);
                 let inner = if fragment.kind == css::FragmentKind::Group {
                     css::FragmentTree::inside(origin, fragment)
@@ -402,14 +427,43 @@ impl ProjectionCache {
             root: tree.root,
             nodes: Arc::clone(&cached.nodes),
         };
-        self.0.insert(document, cached);
+        self.documents.insert(document, cached);
         tree
     }
 
-    /// Drops documents that the frame did not show.
-    fn finish_frame(&mut self) {
-        self.0.retain(|_, cached| std::mem::take(&mut cached.used));
+    /// Drops documents that the frame did not show, and keeps its counts.
+    fn finish_frame(&mut self, counts: crate::PaintCounts) {
+        self.documents
+            .retain(|_, cached| std::mem::take(&mut cached.used));
+        self.counts = crate::PaintCounts {
+            paint_groups_invalidated: std::mem::take(&mut self.invalidated),
+            ..counts
+        };
     }
+}
+
+/// The groups with a fragment below them among `changes`, whether it is
+/// still there or was there before, in `sources`.
+fn invalid_groups(
+    tree: &css::FragmentTree,
+    sources: &FxHashMap<FragmentId, (Arc<css::Fragment>, Point)>,
+    changes: &[FragmentId],
+) -> u64 {
+    let mut invalid = FxHashSet::default();
+    for id in changes {
+        let mut parent = tree
+            .nodes
+            .get(id)
+            .or_else(|| sources.get(id).map(|(old, _)| &**old))
+            .and_then(|fragment| fragment.parent);
+        while let Some(fragment) = parent.and_then(|id| tree.nodes.get(&id)) {
+            if fragment.kind == css::FragmentKind::Group && !invalid.insert(fragment.id) {
+                break;
+            }
+            parent = fragment.parent;
+        }
+    }
+    invalid.len() as u64
 }
 
 /// Projects a fragment in the space that starts at `origin`, in the

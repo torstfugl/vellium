@@ -72,6 +72,8 @@ pub struct Painter {
     previous_overlays: DebugOverlays,
     projections: vellium_paint::ProjectionCache,
     hits: std::sync::Mutex<Option<BuiltHits>>,
+    /// Print each commit's paint time and counts (`VELLIUM_ENGINE_TIMINGS=1`).
+    timings: bool,
 }
 
 /// The hit regions and property trees built for a fragment tree generation,
@@ -167,6 +169,11 @@ impl Painter {
     }
 
     pub fn new(mailbox: Arc<FrameMailbox>, resources: ResourceSender) -> Self {
+        let timings = std::env::var_os("VELLIUM_ENGINE_TIMINGS").is_some_and(|value| value == "1");
+        let mut projections = vellium_paint::ProjectionCache::default();
+        if timings {
+            projections.count_groups();
+        }
         Self {
             mailbox,
             resources,
@@ -183,8 +190,9 @@ impl Painter {
             drag_overlay: Arc::default(),
             overlays: Arc::default(),
             previous_overlays: DebugOverlays::NONE,
-            projections: Default::default(),
+            projections,
             hits: Default::default(),
+            timings,
         }
     }
 
@@ -389,6 +397,7 @@ impl FramePainter for Painter {
                 overlay_items: built.overlay_items.clone(),
             })
         });
+        let built = reused.is_none();
         let frame = match reused {
             Some(frame) => frame,
             None => {
@@ -413,6 +422,17 @@ impl FramePainter for Painter {
                 frame
             }
         };
+        if self.timings {
+            eprintln!(
+                "vellium-paint build_us={} built={built}\n{}",
+                paint_started.elapsed().as_micros(),
+                if built {
+                    self.projections.counts()
+                } else {
+                    Default::default()
+                }
+            );
+        }
         if focus.active_document != self.document_id()
             && !frame.hit_test.contains_document(focus.active_document)
         {

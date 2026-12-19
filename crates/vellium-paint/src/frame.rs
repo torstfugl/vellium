@@ -396,6 +396,7 @@ pub(crate) fn build_resolved_frame(
         Default::default(),
         Default::default(),
     )
+    .map(|(frame, _)| frame)
 }
 
 pub(crate) fn build_resolved_documents<M: MirrorRead>(
@@ -406,8 +407,9 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     menu: Option<(FragmentTree, M, Rect)>,
     focus: vellium_types::render::FrameFocus,
     overlays: vellium_types::render::DebugOverlays,
-) -> Result<Frame, PaintError> {
+) -> Result<(Frame, crate::PaintCounts), PaintError> {
     let mut paint = WindowPaint {
+        groups: 0,
         overlays,
         overlay_items: Vec::new(),
         properties: PropertyBuilder::new(),
@@ -431,7 +433,13 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
     } else {
         paint.document(tree, mirror, window, true)?;
     }
-    Ok(Frame {
+    let counts = crate::PaintCounts {
+        paint_groups_rebuilt: paint.groups,
+        display_items_rebuilt: paint.display_list.len() as u64,
+        hit_regions_rebuilt: paint.hit_regions.len() as u64,
+        ..Default::default()
+    };
+    let frame = Frame {
         focus,
         display_list: Arc::new(paint.display_list),
         property_trees: paint.properties.finish(),
@@ -450,10 +458,13 @@ pub(crate) fn build_resolved_documents<M: MirrorRead>(
                     .union(vellium_types::render::DebugOverlays::LAYOUT_ALL),
             ))
         .then(|| Arc::new(paint.overlay_items)),
-    })
+    };
+    Ok((frame, counts))
 }
 
 struct WindowPaint<M> {
+    /// The group fragments painted so far.
+    groups: u64,
     overlays: vellium_types::render::DebugOverlays,
     overlay_items: Vec<DisplayItem>,
     properties: PropertyBuilder,
@@ -479,6 +490,10 @@ impl<M: MirrorRead> WindowPaint<M> {
         self.properties.document = tree.document;
         self.properties.viewport = viewport;
         let fragments = prepare(tree, &mut self.properties)?;
+        self.groups += fragments
+            .iter()
+            .filter(|paint| paint.fragment.kind == FragmentKind::Group)
+            .count() as u64;
         let hidden = self.properties.hidden_effects();
         crate::debug_overlay::build(
             self.overlays,

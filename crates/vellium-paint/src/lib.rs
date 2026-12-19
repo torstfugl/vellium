@@ -4,6 +4,7 @@
 pub mod display_items;
 
 mod animation;
+mod counts;
 mod damage;
 mod debug_overlay;
 mod drag_image;
@@ -22,6 +23,7 @@ mod input;
 mod tests;
 
 pub use animation::{AnimationSample, AnimationTarget};
+pub use counts::PaintCounts;
 pub use damage::{frame_damage, project_bounds};
 pub use debug_overlay::{DebugView, LayerKind, layers};
 pub use drag_image::{

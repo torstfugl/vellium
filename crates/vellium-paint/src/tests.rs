@@ -868,7 +868,8 @@ fn child_paint_and_hits_follow_the_rounded_transformed_iframe_below_an_overlay()
         Default::default(),
         Default::default(),
     )
-    .unwrap();
+    .unwrap()
+    .0;
     assert_eq!(
         frame
             .display_list
@@ -993,6 +994,7 @@ fn build_with(
         overlays,
     )
     .unwrap()
+    .0
 }
 
 fn ring_widths(item: &DisplayItem) -> [f32; 4] {
@@ -1349,7 +1351,8 @@ fn the_layout_overlay_highlights_a_shadow_child_not_its_host() {
         Default::default(),
         DebugOverlays::LAYOUT,
     )
-    .unwrap();
+    .unwrap()
+    .0;
     let items = frame.overlay_items.unwrap();
     assert!(!items.is_empty(), "the pointer's element has an overlay");
     assert!(
@@ -1618,6 +1621,89 @@ mod groups {
         }
     }
 
+    /// A viewport of 400 by 300 over a stack of 20px blocks with a background
+    /// each, in groups of 8 and those in groups of 4. Blocks are 100 + i and
+    /// groups 10_000 + i.
+    fn stack(blocks: u64) -> css::FragmentTree {
+        use css::FragmentKind::{Box, Group, Viewport};
+        let mut nodes = vec![
+            fragment(1, Viewport, None, &[2], Rect::new(0.0, 0.0, 400.0, 300.0)),
+            fragment(
+                2,
+                Box,
+                Some(1),
+                &[],
+                Rect::new(0.0, 0.0, 400.0, blocks as f32 * 20.0),
+            ),
+        ];
+        let mut outer: Vec<u64> = Vec::new();
+        for leaf in 0..blocks.div_ceil(8) {
+            let id = 10_000 + leaf;
+            let parent = 20_000 + leaf / 4;
+            let items: Vec<u64> = (leaf * 8..blocks.min(leaf * 8 + 8))
+                .map(|i| 100 + i)
+                .collect();
+            for (index, &item) in items.iter().enumerate() {
+                let mut block = fragment(
+                    item,
+                    Box,
+                    Some(id),
+                    &[],
+                    Rect::new(0.0, index as f32 * 20.0, 400.0, 20.0),
+                );
+                block.style = Arc::new(css::PaintValues {
+                    art: css::ArtValues {
+                        background_color: css::PaintColor::srgb(0.0, 0.0, 1.0, 1.0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                });
+                nodes.push(block);
+            }
+            let at = (leaf % 4) as f32 * 160.0;
+            let height = items.len() as f32 * 20.0;
+            nodes.push(fragment(
+                id,
+                Group,
+                Some(parent),
+                &items,
+                Rect::new(0.0, at, 400.0, height),
+            ));
+            if leaf % 4 == 0 {
+                outer.push(parent);
+                nodes.push(fragment(
+                    parent,
+                    Group,
+                    Some(2),
+                    &[],
+                    Rect::new(0.0, leaf as f32 * 160.0, 400.0, 0.0),
+                ));
+            }
+        }
+        let mut tree = css::FragmentTree {
+            root: FragmentId(1),
+            ime_area: None,
+            caret: None,
+            nodes: nodes.into_iter().map(|f| (f.id, f)).collect(),
+            generation: 0,
+            scroll_revision: 0,
+        };
+        for &id in &outer {
+            let leaves: std::boxed::Box<[FragmentId]> = tree
+                .nodes
+                .values()
+                .filter(|f| f.parent == Some(FragmentId(id)))
+                .map(|f| f.id)
+                .collect();
+            let group = tree.nodes.get_mut(&FragmentId(id)).unwrap();
+            group.border_box.size.height = leaves.len() as f32 * 160.0;
+            group.children = leaves;
+        }
+        tree.nodes.get_mut(&FragmentId(2)).unwrap().children =
+            outer.into_iter().map(FragmentId).collect();
+        tree
+    }
+
     fn items(tree: &css::FragmentTree, dpr: f64, cache: &mut ProjectionCache) -> String {
         let frame = build_window_frame_with_overlays(
             DocumentId::ROOT,
@@ -1721,5 +1807,35 @@ mod groups {
         let flat = page(None, point(10.0, 1000.25));
         let grouped = page(Some(point(8.0, 990.5)), point(2.0, 9.75));
         assert_eq!(image(&grouped), image(&flat));
+    }
+
+    #[test]
+    fn counts_the_groups_a_frame_invalidates_and_builds() {
+        let mut tree = stack(64);
+        let mut cache = ProjectionCache::default();
+        cache.count_groups();
+        items(&tree, 1.0, &mut cache);
+        let all = crate::PaintCounts {
+            paint_groups_invalidated: 10,
+            paint_groups_rebuilt: 10,
+            display_items_rebuilt: 64,
+            hit_regions_rebuilt: 65,
+        };
+        assert_eq!(cache.counts(), all);
+        // A block in the second leaf changes: its leaf and the leaf's group.
+        tree.nodes
+            .get_mut(&FragmentId(110))
+            .unwrap()
+            .border_box
+            .size
+            .width = 300.0;
+        items(&tree, 1.0, &mut cache);
+        assert_eq!(
+            cache.counts(),
+            crate::PaintCounts {
+                paint_groups_invalidated: 2,
+                ..all
+            }
+        );
     }
 }
