@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_text::{Fonts, GlyphRasterizer};
 use vellium_types::{
-    NodeId,
+    NodeId, Point,
     engine::EngineError,
     fragment::{BackgroundImage, Fragment, FragmentContent},
     render::{
@@ -123,9 +123,11 @@ impl Uploads {
         Ok(())
     }
 
+    /// Sends what the fragments draw with, each given with the origin of
+    /// its space.
     pub fn prepare<'a>(
         &mut self,
-        fragments: impl Iterator<Item = &'a Fragment>,
+        fragments: impl Iterator<Item = (&'a Fragment, Point)>,
         layout: &mut LayoutEngine,
         resources: Resources<'_>,
         dpr: f64,
@@ -140,7 +142,7 @@ impl Uploads {
                 images.push(key);
             }
         };
-        for fragment in fragments {
+        for (fragment, origin) in fragments {
             for layer in &fragment.style.box_paint.backgrounds {
                 if let BackgroundImage::Image(key) = layer.image {
                     add_image(key, &mut pending);
@@ -154,12 +156,9 @@ impl Uploads {
                             EngineError::Resource(format!("missing font {}", run.font.0))
                         })?;
                         for glyph in &run.glyphs {
-                            let key = GlyphKey::for_position(
-                                run.font,
-                                glyph.glyph_id,
-                                glyph.position,
-                                dpr,
-                            );
+                            let position = GlyphKey::snap(origin.offset(glyph.position), dpr);
+                            let key =
+                                GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr);
                             let resource = ResourceKey::Glyph(key);
                             if !self.sent.contains(&resource) && pending.insert(resource) {
                                 glyphs.push((key, font));

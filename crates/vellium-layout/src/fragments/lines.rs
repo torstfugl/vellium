@@ -10,7 +10,7 @@ use vellium_types::{
     },
 };
 
-use super::{Around, Emitter, caret, glyph_x, glyph_y, highlight, simple_fragment};
+use super::{Around, Emitter, caret, highlight, simple_fragment};
 use crate::{
     Id, decorations, editing,
     inline::Inline,
@@ -77,7 +77,7 @@ impl Emitter<'_, '_> {
             if moved {
                 for placed in &inline.placed {
                     if let Some(fragment) = self.fragments.nodes.get_mut(&placed.id) {
-                        placed.apply(fragment, self.raster_scale, origin.y);
+                        placed.apply(fragment, origin.y);
                     }
                 }
                 if let Some(flow) = inline.flow {
@@ -265,7 +265,7 @@ impl Emitter<'_, '_> {
                             target.push(PositionedGlyph {
                                 glyph_id: glyph.id,
                                 position: Point {
-                                    x: glyph_x(self.raster_scale, origin.x + glyph.x),
+                                    x: origin.x + glyph.x,
                                     y: origin.y + glyph.y,
                                 },
                                 cluster,
@@ -457,7 +457,7 @@ impl Emitter<'_, '_> {
                         .map(|glyph| PositionedGlyph {
                             glyph_id: glyph.id,
                             position: Point {
-                                x: glyph_x(self.raster_scale, x + glyph.x),
+                                x: x + glyph.x,
                                 y: baseline + glyph.y - part.baseline(),
                             },
                             cluster: 0,
@@ -600,7 +600,7 @@ impl Emitter<'_, '_> {
     /// Adds a fragment laid out from the paragraph's top to the tree.
     fn put(&mut self, mut fragment: Fragment, placed: &mut Vec<Placed>, top: f32) -> FragmentId {
         let place = Placed::of(&fragment);
-        place.apply(&mut fragment, self.raster_scale, top);
+        place.apply(&mut fragment, top);
         placed.push(place);
         let id = fragment.id;
         self.insert(fragment);
@@ -669,7 +669,7 @@ impl Placed {
         }
     }
 
-    fn apply(&self, fragment: &mut Fragment, scale: f64, top: f32) {
+    fn apply(&self, fragment: &mut Fragment, top: f32) {
         fragment.border_box.origin.y = top + self.top;
         fragment.scrollable_overflow = fragment.border_box;
         if let Some(baseline) = self.baseline {
@@ -682,7 +682,7 @@ impl Placed {
         let mut glyph = 0;
         let mut decoration = 0;
         let level = match self.ink {
-            Ink::Level(y) => glyph_y(scale, top + y),
+            Ink::Level(y) => top + y,
             Ink::Scattered(_) => 0.0,
         };
         for run in runs {
@@ -690,7 +690,7 @@ impl Placed {
             for positioned in &mut run.glyphs {
                 positioned.position.y = match &self.ink {
                     Ink::Level(_) => level,
-                    Ink::Scattered(rows) => glyph_y(scale, top + rows[glyph]),
+                    Ink::Scattered(rows) => top + rows[glyph],
                 };
                 glyph += 1;
             }

@@ -200,7 +200,6 @@ pub(crate) struct Emitter<'a, 'b> {
     principals: &'a Principals,
     fragments: &'a mut FragmentTree,
     out: &'a mut Output,
-    raster_scale: f64,
     empty_paint: Arc<PaintValues>,
 }
 
@@ -214,7 +213,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         fragments: &'a mut FragmentTree,
         out: &'a mut Output,
     ) -> Self {
-        let dpr = f64::from(cascade.device_pixel_ratio());
         Self {
             tree,
             document,
@@ -224,7 +222,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             principals,
             fragments,
             out,
-            raster_scale: (dpr * 1024.0).round().max(1.0) / 1024.0,
             empty_paint: Arc::default(),
         }
     }
@@ -573,50 +570,4 @@ pub(crate) fn inset(rect: Rect, edges: Edges<f32>) -> Rect {
         (rect.size.width - edges.left - edges.right).max(0.0),
         (rect.size.height - edges.top - edges.bottom).max(0.0),
     )
-}
-// Keep layout and range geometry fractional. Horizontal text masks use the
-// nearest quarter device pixel on the baseline and an integer cross-axis
-// pixel. Bias a converted CSS coordinate only when it falls just below the
-// raster bin boundary after narrowing to f32.
-fn glyph_x(scale: f64, x: f32) -> f32 {
-    to_css(scale, (f64::from(x) * scale * 4.0 + 0.5).floor() / 4.0)
-}
-
-fn glyph_y(scale: f64, y: f32) -> f32 {
-    to_css(scale, (f64::from(y) * scale + 0.5).floor())
-}
-
-fn to_css(scale: f64, device: f64) -> f32 {
-    let css = (device / scale) as f32;
-    if f64::from(css) * scale < device {
-        css.next_up()
-    } else {
-        css
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use vellium_types::render::{FontInstanceId, GlyphKey};
-
-    use super::*;
-
-    #[test]
-    fn snaps_glyphs_to_device_samples_at_fractional_dpr_and_negative_positions() {
-        let dpr = 1.333;
-        let scale = (dpr * 1024.0_f64).round() / 1024.0;
-        let glyph_origin = |scale, x, y| Point {
-            x: glyph_x(scale, x),
-            y: glyph_y(scale, y),
-        };
-        let glyph = glyph_origin(scale, -1.15, 12.4);
-        let key = GlyphKey::for_position(FontInstanceId(1), 0, glyph, dpr);
-        assert_eq!(key.phase, [2, 0]);
-        assert_eq!(key.device_origin(glyph), [-2.0, 17.0]);
-
-        let glyph = glyph_origin(1.0, 10.9, -0.55);
-        let key = GlyphKey::for_position(FontInstanceId(1), 0, glyph, 1.0);
-        assert_eq!(key.phase, [0, 0]);
-        assert_eq!(key.device_origin(glyph), [11.0, -1.0]);
-    }
 }

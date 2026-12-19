@@ -817,7 +817,9 @@ fn publishes_snapshot_and_exact_resource_keys_before_paint() {
             runs.iter()
                 .flat_map(|run| {
                     run.glyphs.iter().map(|glyph| {
-                        GlyphKey::for_position(run.font, glyph.glyph_id, glyph.position, 1.0)
+                        let origin = snapshot.origin(fragment.id);
+                        let position = GlyphKey::snap(origin.offset(glyph.position), 1.0);
+                        GlyphKey::for_position(run.font, glyph.glyph_id, position, 1.0)
                     })
                 })
                 .collect()

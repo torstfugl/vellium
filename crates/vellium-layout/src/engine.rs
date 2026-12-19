@@ -495,10 +495,11 @@ impl<'pack> StaticDocument<'pack> {
         let changes = self.layout.out.take_changes();
         self.motion
             .publish(&mut self.snapshot, &self.document, &self.cascade, origin);
+        let snapshot = &self.snapshot;
         let fragments = changes
             .made
             .iter()
-            .filter_map(|id| self.snapshot.nodes.get(id));
+            .filter_map(|id| Some((snapshot.nodes.get(id)?, snapshot.origin(*id))));
         self.uploads
             .prepare(fragments, &mut self.layout, self.cascade.resources(), dpr)?;
         self.boxes
