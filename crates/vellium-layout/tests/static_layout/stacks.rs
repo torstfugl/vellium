@@ -7,7 +7,7 @@
 use vellium_layout::{LayoutCounts, StackFallback, StaticDocument};
 use vellium_types::{
     NodeId, Point,
-    engine::{DocumentEngine, Query},
+    engine::{DocumentEngine, Query, QueryValue},
     render::resource_channel,
 };
 
@@ -1020,5 +1020,188 @@ fn editing_a_long_editable_stack_matches_a_flat_one() {
     assert!(
         ime.is_some_and(|area| area.origin.y > 0.0 && area.origin.y < 480.0),
         "{ime:?}"
+    );
+}
+
+/// How a segmented layout rounds at one display scale.
+#[derive(Debug, Default, PartialEq)]
+struct Rounding {
+    /// Resolved positions 1 and 2 ulp from the exact sum of their terms.
+    ulps: [u32; 2],
+    /// Items whose offsetTop and offsetLeft round one pixel away from the
+    /// exact offset rounded once.
+    offset: [u32; 2],
+}
+
+/// At a fractional display scale, where a 1px border is not a whole number
+/// of CSS pixels, a resolved position adds its group offsets and its own
+/// position in f32. It stays within 2 ulp of the exact sum of those terms,
+/// the lines and the sizes stay those of a flat layout, and offsetTop and
+/// offsetLeft round one pixel away from the exact offset only where it sits
+/// within a few ulp of a half pixel. At scale 1 every term is exact and
+/// nothing differs. The counts are exact, so a new difference fails.
+#[test]
+fn segments_round_within_2_ulp_at_fractional_scales() {
+    const HEIGHTS: [&str; 4] = ["23px", "19.5px", "13.25px", "25.5px"];
+    let pack = Fixture::new(
+        "body { margin: 0; font: 15px/20px sans-serif }
+         #list { position: relative; margin: 36px 0 0 424.5px; width: 408px }
+         #list > div { margin: 0; border-bottom: 1px solid }",
+    )
+    .pack();
+    let mut edits = Edits::new();
+    let list = edits.element(super::BODY, "div", &[("id", "list")]);
+    let mut items = Vec::new();
+    for index in 0..2000 {
+        let item = edits.element(list, "div", &[]);
+        if index % 5 == 0 {
+            edits.text(item, &sentence(index, 3 + index % 40));
+        } else {
+            edits.attribute(item, "style", &format!("height: {}", HEIGHTS[index % 4]));
+        }
+        items.push(item);
+    }
+    let engine = |segments| {
+        let (send, updates) = resource_channel();
+        std::mem::forget(updates);
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap()
+            .with_stack_segments(segments)
+    };
+    let mut engines = [true, false, true, false, true, false].map(engine);
+    edits.flush(&mut engines.each_mut().map(|engine| engine));
+    let measure = |scale: f64, engines: &mut [StaticDocument<'_>]| {
+        use vellium_types::fragment::{FragmentContent, FragmentKind};
+        let mut frame = input();
+        frame.tick.viewport.scale = scale;
+        frame.tick.viewport.device = [
+            (f64::from(super::VIEWPORT.width) * scale) as u32,
+            (f64::from(super::VIEWPORT.height) * scale) as u32,
+        ];
+        for engine in engines.iter_mut() {
+            engine.update_layout(&frame).unwrap();
+        }
+        let [segmented, flat] = engines else {
+            unreachable!()
+        };
+        assert!(segmented.layout_counts().stacks_segmented > 0);
+        let lines = |engine: &StaticDocument<'_>| {
+            let tree = engine.snapshot().0;
+            let lines: Vec<_> = tree
+                .nodes
+                .values()
+                .filter(|f| f.kind == FragmentKind::Line)
+                .map(|f| f.owner)
+                .collect();
+            lines
+        };
+        assert_eq!(lines(segmented), lines(flat), "lines at {scale}");
+        let ulp = |value: f64| {
+            let value = (value.abs() as f32).max(f32::MIN_POSITIVE);
+            f64::from(f32::from_bits(value.to_bits() + 1) - value)
+        };
+        let mut rounding = Rounding::default();
+        let mut exact_boxes = std::collections::HashMap::new();
+        let tree = segmented.snapshot().0;
+        for fragment in tree.nodes.values() {
+            if fragment.kind == FragmentKind::Group
+                || matches!(fragment.content, FragmentContent::Text(_))
+            {
+                continue;
+            }
+            let mut exact = [
+                f64::from(fragment.border_box.origin.x),
+                f64::from(fragment.border_box.origin.y),
+            ];
+            let mut parent = fragment.parent;
+            while let Some(above) = parent.and_then(|id| tree.nodes.get(&id)) {
+                if above.kind == FragmentKind::Group {
+                    exact[0] += f64::from(above.border_box.origin.x);
+                    exact[1] += f64::from(above.border_box.origin.y);
+                }
+                parent = above.parent;
+            }
+            let resolved = tree.resolve(fragment.id, fragment.border_box).origin;
+            for (exact, resolved) in exact.into_iter().zip([resolved.x, resolved.y]) {
+                let apart = (exact - f64::from(resolved)).abs() / ulp(exact);
+                assert!(
+                    apart <= 2.0,
+                    "{fragment:?} at {scale}: {exact} and {resolved}"
+                );
+                if apart > 0.0 {
+                    rounding.ulps[usize::from(apart > 1.0)] += 1;
+                }
+            }
+            if fragment.kind == FragmentKind::Box {
+                exact_boxes.entry(fragment.owner).or_insert(exact);
+            }
+        }
+        let origin = exact_boxes[&NodeId::from_raw(list)];
+        let ask = |engine: &mut StaticDocument<'_>, node| {
+            let QueryValue::BoxMetrics(metrics) =
+                engine.query(&frame, Query::BoxMetrics(node)).unwrap()
+            else {
+                panic!("box metrics")
+            };
+            metrics
+        };
+        for &item in &items {
+            let node = NodeId::from_raw(item);
+            let (a, b) = (ask(segmented, node), ask(flat, node));
+            assert_eq!(a.offset_parent, b.offset_parent);
+            assert_eq!(
+                [
+                    a.offset_width,
+                    a.offset_height,
+                    a.client_width,
+                    a.client_height
+                ],
+                [
+                    b.offset_width,
+                    b.offset_height,
+                    b.client_width,
+                    b.client_height
+                ],
+                "item {item} at {scale}"
+            );
+            let exact = exact_boxes[&node];
+            for (axis, got) in [a.offset_left, a.offset_top].into_iter().enumerate() {
+                let offset = exact[axis] - origin[axis];
+                if f64::from(got) != offset.round() {
+                    let half = (offset - offset.floor() - 0.5).abs();
+                    assert!(
+                        (f64::from(got) - offset.round()).abs() == 1.0
+                            && half <= 4.0 * ulp(exact[axis]),
+                        "item {item} at {scale}: {got} for {offset}"
+                    );
+                    rounding.offset[1 - axis] += 1;
+                }
+            }
+        }
+        rounding
+    };
+    let (one, rest) = engines.split_at_mut(2);
+    let (quarter, half) = rest.split_at_mut(2);
+    let at = [
+        measure(1.0, one),
+        measure(1.25, quarter),
+        measure(1.5, half),
+    ];
+    assert_eq!(at[0], Rounding::default(), "scale 1");
+    assert_eq!(
+        at[1],
+        Rounding {
+            ulps: [2711, 0],
+            offset: [1, 0]
+        },
+        "scale 1.25"
+    );
+    assert_eq!(
+        at[2],
+        Rounding {
+            ulps: [2619, 0],
+            offset: [5, 0]
+        },
+        "scale 1.5"
     );
 }
