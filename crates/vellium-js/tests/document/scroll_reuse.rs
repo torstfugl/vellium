@@ -125,6 +125,10 @@ impl<'a> Page<'a> {
         self.runner
             .frame(tick(self.origin, self.sequence, self.sequence * 16))
             .unwrap();
+        // The frame's task budget ends at its synthetic deadline, which a slow
+        // machine has already passed. Run the tasks that deliver observer
+        // entries here, as the event loop would between frames.
+        self.runner.run_ready().unwrap();
         self.mailbox.take_latest().unwrap()
     }
 
@@ -209,6 +213,11 @@ fn a_page_reads_the_same_after_a_scroll_that_reuses_the_paint_as_after_one_that_
             .iter()
             .all(|count| count.as_u64().unwrap() > 0),
         "every scroller reports its scroll: {}",
+        reusing.report
+    );
+    assert!(
+        !counts[3].as_array().unwrap().is_empty(),
+        "the observer reports the scrolls: {}",
         reusing.report
     );
 
