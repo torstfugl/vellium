@@ -119,7 +119,13 @@ impl<'a> Geometry<'a> {
         &self.tree.nodes[&self.tree.root]
     }
 
+    /// A rectangle in the space of `fragment`, in the client's.
     pub fn client_rect(&self, fragment: &Fragment, rect: Rect) -> Rect {
+        self.document_rect(fragment, self.tree.resolve(fragment.id, rect))
+    }
+
+    /// [`Self::client_rect`] for a rect already in the document's space.
+    pub(crate) fn document_rect(&self, fragment: &Fragment, rect: Rect) -> Rect {
         let rect = euclid::rect(
             rect.origin.x,
             rect.origin.y,
@@ -145,7 +151,18 @@ impl<'a> Geometry<'a> {
     }
 
     /// The projection on the fragment's own plane, including a 3D tilt.
+    /// It maps from the space of the fragment's own geometry.
     pub(crate) fn client_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
+        let origin = self.tree.origin(fragment.id);
+        let m = self.document_plane(fragment);
+        if origin == Point::default() {
+            return m;
+        }
+        euclid::default::Transform3D::translation(origin.x, origin.y, 0.0).then(&m)
+    }
+
+    /// [`Self::client_plane`] for points already in the document's space.
+    pub(crate) fn document_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
         let m = self.client_transform(fragment);
         euclid::default::Transform3D::new(
             m.m11, m.m12, 0.0, m.m14, m.m21, m.m22, 0.0, m.m24, 0.0, 0.0, 1.0, 0.0, m.m41, m.m42,
@@ -153,6 +170,7 @@ impl<'a> Geometry<'a> {
         )
     }
 
+    /// Maps from the document's space, so the boxes it reads are resolved.
     fn client_transform(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
         use euclid::default::Transform3D;
         let mut transform = Transform3D::<f32>::identity();
@@ -175,8 +193,10 @@ impl<'a> Geometry<'a> {
                     .perspective
                     .filter(|depth| *depth > 0.0)
                 {
-                    let origin =
-                        reference_point(item.border_box, item.style.properties.perspective_origin);
+                    let origin = reference_point(
+                        self.tree.resolve(item.id, item.border_box),
+                        item.style.properties.perspective_origin,
+                    );
                     transform = transform
                         .then_translate(euclid::vec3(-origin.x, -origin.y, 0.0))
                         .then(&Transform3D::perspective(depth.max(1.0)))
@@ -185,7 +205,7 @@ impl<'a> Geometry<'a> {
             }
             if item.style.stacking.display != DisplayKind::Inline || item.kind.is_replaced() {
                 let props = &item.style.properties;
-                let reference = transform_reference_box(item);
+                let reference = self.tree.resolve(item.id, transform_reference_box(item));
                 let origin = reference_point(reference, props.transform_origin);
                 let shift = euclid::vec3(origin.x, origin.y, props.transform_origin_z);
                 let mut local = Transform3D::identity();
@@ -229,17 +249,16 @@ impl<'a> Geometry<'a> {
         let Some(sticky) = item.sticky else {
             return Point::default();
         };
-        let Some(frame) = self
-            .ancestors(item)
-            .filter_map(|f| f.scroll.as_deref())
-            .find(|s| s.owner == sticky.scroll_owner)
-        else {
+        let Some((scroller, frame)) = self.ancestors(item).find_map(|f| {
+            let frame = f.scroll.as_deref()?;
+            (frame.owner == sticky.scroll_owner).then_some((f, frame))
+        }) else {
             return Point::default();
         };
         let offset = frame.offset;
-        let bounds = item.border_box;
-        let parent = sticky.containing_rect;
-        let port = frame.scrollport;
+        let bounds = self.tree.resolve(item.id, item.border_box);
+        let parent = self.tree.resolve(item.id, sticky.containing_rect);
+        let port = self.tree.resolve(scroller.id, frame.scrollport);
         Point {
             x: sticky_axis(
                 bounds.origin.x,
@@ -269,11 +288,17 @@ impl<'a> Geometry<'a> {
         let Some(first) = self.boxes(owner).next() else {
             return BoxMetrics::default();
         };
-        let bounds = bounding(boxes.map(|f| f.border_box));
+        let bounds = bounding(boxes.map(|f| self.tree.resolve(f.id, f.border_box)));
         let offset_parent = self.offset_parent(owner, first);
-        let origin = offset_parent
-            .and_then(|id| self.boxes(id).next())
-            .map_or(Point::default(), |f| inset(f.border_box, f.border).origin);
+        let origin =
+            offset_parent
+                .and_then(|id| self.boxes(id).next())
+                .map_or(Point::default(), |f| {
+                    self.tree
+                        .resolve(f.id, inset(f.border_box, f.border))
+                        .origin
+                });
+        let top_left = self.tree.resolve(first.id, first.border_box).origin;
         let inline =
             first.style.stacking.display == DisplayKind::Inline && !first.kind.is_replaced();
         let html_root = self.document.html_element(owner) == Some("html")
@@ -313,8 +338,8 @@ impl<'a> Geometry<'a> {
         let round = |value: f32| value.round() as i32;
         BoxMetrics {
             offset_parent,
-            offset_top: round(first.border_box.origin.y - origin.y),
-            offset_left: round(first.border_box.origin.x - origin.x),
+            offset_top: round(top_left.y - origin.y),
+            offset_left: round(top_left.x - origin.x),
             offset_width: round(bounds.size.width),
             offset_height: round(bounds.size.height),
             client_top: if inline { 0 } else { round(first.border.top) },
@@ -391,7 +416,7 @@ impl<'a> Geometry<'a> {
         let Some(first) = self.boxes(owner).next() else {
             return Vec::new();
         };
-        let mut target = bounding(boxes.map(|f| f.border_box));
+        let mut target = bounding(boxes.map(|f| self.tree.resolve(f.id, f.border_box)));
         let mut offsets = Vec::new();
         let mut child = first;
         for ancestor in self.ancestors(first) {
@@ -405,7 +430,7 @@ impl<'a> Geometry<'a> {
                 continue;
             };
             let old = frame.offset;
-            let port = frame.scrollport;
+            let port = self.tree.resolve(ancestor.id, frame.scrollport);
             // Keyboard focus keeps a partially visible inline target in place.
             // In the block direction Chromium reveals the clipped edge. A
             // completely offscreen target is centered along the affected axis.
@@ -746,7 +771,7 @@ fn used_value(
     use crate::css::stylo::{BoxSizing as CssBoxSizing, InsetVal, Position as CssPosition};
     use style::{properties::LonghandId::*, values::computed::CSSPixelLength};
     use style_traits::ToCss;
-    let box_rect = fragment.border_box;
+    let box_rect = geometry.tree.resolve(fragment.id, fragment.border_box);
     let containing = fragment
         .containing_block
         .and_then(|id| geometry.tree.nodes.get(&id))
@@ -755,7 +780,9 @@ fn used_value(
                 .ancestors(fragment)
                 .find(|f| matches!(f.kind, FragmentKind::Box | FragmentKind::Viewport))
         })?;
-    let padding_box = usable_padding_box(containing);
+    let padding_box = geometry
+        .tree
+        .resolve(containing.id, usable_padding_box(containing));
     let content_box = inset(padding_box, containing.padding);
     let content_width = CSSPixelLength::new(content_box.size.width);
     let value = match property {

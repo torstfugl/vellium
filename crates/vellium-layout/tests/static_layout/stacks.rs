@@ -14,7 +14,7 @@ use vellium_types::{
 use super::{
     Fixture,
     editor::{Edits, sentence},
-    incremental::{Random, dump},
+    incremental::{Random, dump, dump_resolved},
     query_tests::input,
 };
 
@@ -129,6 +129,10 @@ struct Engines<'pack> {
     reference: StaticDocument<'pack>,
     flat: StaticDocument<'pack>,
     flat_reference: StaticDocument<'pack>,
+    /// More queries whose answers each check compares.
+    queries: Vec<Query<'static>>,
+    /// The accessibility trees, once a check projects them.
+    accessibility: Option<[vellium_types::a11y::A11yNodeIds; 4]>,
 }
 
 impl<'pack> Engines<'pack> {
@@ -147,6 +151,8 @@ impl<'pack> Engines<'pack> {
             reference: engine(true, true),
             flat: engine(false, false),
             flat_reference: engine(true, false),
+            queries: Vec::new(),
+            accessibility: None,
         }
     }
 
@@ -166,18 +172,25 @@ impl<'pack> Engines<'pack> {
             reference,
             flat,
             flat_reference,
+            queries,
+            accessibility,
         } = self;
         let mut engines = [updated, reference, flat, flat_reference];
         edits.flush(&mut engines);
         let mut dumps = Vec::new();
+        let mut raw = Vec::new();
         for engine in &mut engines {
             engine.update_layout(&frame).unwrap();
-            let mut text = dump(engine.snapshot().0);
+            raw.push(dump(engine.snapshot().0));
+            let mut text = dump_resolved(engine.snapshot().0);
             for &node in nodes {
                 text += &format!(
                     "{:?}\n",
                     engine.query(&frame, Query::BoxMetrics(NodeId::from_raw(node)))
                 );
+            }
+            for query in queries.iter() {
+                text += &format!("{query:?}: {:?}\n", engine.query(&frame, *query));
             }
             let (tree, mirror) = engine.snapshot();
             let (hit, properties) = vellium_paint::build_hit_test(tree, mirror, 1.0).unwrap();
@@ -186,6 +199,16 @@ impl<'pack> Engines<'pack> {
                 text += &format!("hits at {point:?}: {hits:?}\n");
             }
             dumps.push(text);
+        }
+        if let Some(ids) = accessibility {
+            for ((engine, ids), text) in engines.iter_mut().zip(ids).zip(&mut dumps) {
+                let document = engine
+                    .project_accessibility(vellium_types::DocumentId::ROOT, ids)
+                    .unwrap();
+                for (id, node) in document.nodes {
+                    *text += &format!("{id:?} {node:?}\n");
+                }
+            }
         }
         let differ = |a: &str, b: &str, same: fn(&str, &str) -> bool| {
             let line = a.lines().count() != b.lines().count();
@@ -196,7 +219,9 @@ impl<'pack> Engines<'pack> {
                 .or(line.then(|| "line counts differ".into()))
         };
         for (a, b, what) in [(0, 1, "segments"), (2, 3, "flat stacks")] {
-            if let Some(lines) = differ(&dumps[a], &dumps[b], |a, b| a == b) {
+            if let Some(lines) = differ(&raw[a], &raw[b], |a, b| a == b)
+                .or_else(|| differ(&dumps[a], &dumps[b], |a, b| a == b))
+            {
                 panic!(
                     "an update differs from a full layout with {what}:\n{lines}\n{}",
                     log()
@@ -209,13 +234,9 @@ impl<'pack> Engines<'pack> {
     }
 }
 
-/// Whether two dumps agree, with numbers within 1/64 px. Box metrics and
-/// glyphs, which are snapped to whole pixels, may round apart by one.
+/// Whether two dumps agree, with numbers within 1/64 px. Box metrics, which
+/// are rounded to whole pixels, may round apart by one.
 fn close(a: &str, b: &str) -> bool {
-    const GLYPHS: &str = "[PositionedGlyph";
-    if let (Some(at), Some(bt)) = (a.find(GLYPHS), b.find(GLYPHS)) {
-        return within(&a[..at], &b[..bt], 1.0 / 64.0) && within(&a[at..], &b[bt..], 1.0);
-    }
     let metrics = a.starts_with("Ok(BoxMetrics") && b.starts_with("Ok(BoxMetrics");
     within(a, b, if metrics { 1.0 } else { 1.0 / 64.0 })
 }
@@ -587,25 +608,53 @@ fn an_edit_lays_out_one_path_of_segments() {
             .with_stack_segments(segments)
     };
     let (mut segmented, mut flat) = (engine(true), engine(false));
-    let frame = input();
     let mut edits = Edits::new();
     let (scroll, nodes, texts) = paragraphs(&mut edits, BLOCKS);
-    let mut update = |edits: &mut Edits| {
-        edits.flush(&mut [&mut segmented, &mut flat]);
+    fn update<'p>(
+        edits: &mut Edits,
+        segmented: &mut StaticDocument<'p>,
+        flat: &mut StaticDocument<'p>,
+    ) -> (LayoutCounts, LayoutCounts) {
+        let frame = input();
+        edits.flush(&mut [segmented, flat]);
         // Far down such a stack, f32 steps are wider than the 1/64 px that
         // segments and a flat layout are compared within elsewhere.
         segmented.update_layout(&frame).unwrap();
         flat.update_layout(&frame).unwrap();
         (segmented.layout_counts(), flat.layout_counts())
-    };
-    let (opened, _) = update(&mut edits);
+    }
+    let (opened, _) = update(&mut edits, &mut segmented, &mut flat);
     assert_eq!(opened.stacks_segmented, 1, "{opened}");
     // The update after an engine's first lays everything out again.
     edits.set_text(texts[0], &sentence(1, 4));
-    update(&mut edits);
+    update(&mut edits, &mut segmented, &mut flat);
+    // The paragraphs past the edited one's leaf segment, of at most 32,
+    // whose fragments stay as they are.
+    let later: std::collections::HashSet<_> = nodes[BLOCKS / 2 + 32..]
+        .iter()
+        .chain(&texts[BLOCKS / 2 + 32..])
+        .map(|&node| NodeId::from_raw(node))
+        .collect();
     for run in 0..4 {
         edits.set_text(texts[BLOCKS / 2], &sentence(run, [120, 4][run % 2]));
-        let (counts, flat) = update(&mut edits);
+        let seen = segmented.snapshot().0.nodes.seen();
+        let (counts, flat) = update(&mut edits, &mut segmented, &mut flat);
+        let tree = segmented.snapshot().0;
+        let changed = tree.nodes.changes_since(seen).expect("a short change log");
+        assert!(
+            changed
+                .iter()
+                .filter_map(|id| tree.nodes.get(id))
+                .all(|fragment| !later.contains(&fragment.owner)),
+            "{counts}"
+        );
+        // The groups after the paragraph's at each level, the path of groups,
+        // and the paragraph's own fragments.
+        assert!(
+            counts.fragments_changed <= 32 * DEPTH + DEPTH + 40,
+            "{counts}"
+        );
+        assert!(counts.boxes_visited <= 32 * (DEPTH + 1) + 8, "{counts}");
         // Two questions to each of up to 32 boxes at each level, and the
         // paragraph's own boxes.
         assert!(counts.taffy_calls <= 2 * 32 * (DEPTH + 1) + 8, "{counts}");
@@ -617,13 +666,13 @@ fn an_edit_lays_out_one_path_of_segments() {
     let text = edits.create_text(&sentence(1, 4));
     edits.insert(p, text, 0);
     edits.insert(scroll, p, nodes[5]);
-    let (counts, _) = update(&mut edits);
+    let (counts, _) = update(&mut edits, &mut segmented, &mut flat);
     // The paragraph's leaf splits in two, and each level above gets a new
     // segment. The leaves after it keep their layouts.
     assert!(counts.segments_recomputed <= 4 * (DEPTH + 1), "{counts}");
     assert!(counts.taffy_calls <= 4 * 32 * (DEPTH + 1) + 8, "{counts}");
     edits.remove(scroll, p);
-    let (counts, _) = update(&mut edits);
+    let (counts, _) = update(&mut edits, &mut segmented, &mut flat);
     assert!(counts.segments_recomputed <= 4 * (DEPTH + 1), "{counts}");
 }
 
@@ -692,6 +741,11 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
     let inside = [
         ("position: sticky; top: 0", StackFallback::SubtreeSticky),
         ("position: absolute", StackFallback::SubtreeStaticPosition),
+        (
+            "position: absolute; top: 4px",
+            StackFallback::SubtreeOutOfFlow,
+        ),
+        ("position: fixed; top: 4px", StackFallback::SubtreeOutOfFlow),
     ];
     for (style, reason) in inside {
         let style = format!("display: block; {style}");
@@ -701,6 +755,16 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         let counts = expect(&mut engines, &mut edits, scroll, &style, None);
         assert_eq!(counts.stacks_segmented, 1, "{style}");
     }
+    // A child that places such a box itself keeps it in its group's space.
+    edits.attribute(nodes[40], "style", "position: relative");
+    let span = edits.element(
+        nodes[40],
+        "span",
+        &[("style", "display: block; position: absolute; top: 4px")],
+    );
+    expect(&mut engines, &mut edits, scroll, "placed inside", None);
+    edits.remove(nodes[40], span);
+    edits.attribute(nodes[40], "style", "");
     edits.attribute(scroll, "style", "display: flex; flex-direction: column");
     expect(
         &mut engines,
@@ -817,4 +881,144 @@ fn moves_between_two_stacks_match_a_full_layout() {
             format!("step {step}\n{}", log.join("\n"))
         });
     }
+}
+
+/// The editing host's paragraphs stay in segments, with no fallback. An
+/// edit inside one of them visits a path of segments, while a selection
+/// visits the paragraphs it paints.
+fn stays_segmented(engines: &Engines<'_>, edit: bool) {
+    let counts = engines.updated.layout_counts();
+    assert_eq!(counts.stacks_rejected.iter().sum::<u64>(), 0, "{counts}");
+    assert!(!edit || counts.boxes_visited < 120, "{counts}");
+}
+
+/// Typing, Enter, Backspace, selections and a composition in a long
+/// editable stack give what a flat one gives: the fragments, the caret, the
+/// selection's rects, the IME area, hits and the accessibility tree.
+#[test]
+fn editing_a_long_editable_stack_matches_a_flat_one() {
+    use vellium_types::journal::{FOCUS_PREVENT_SCROLL, Opcode};
+    const BLOCKS: usize = 300;
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
+    let host = edits.element(scroll, "div", &[("contenteditable", "true")]);
+    let mut nodes = Vec::new();
+    let mut texts = Vec::new();
+    for index in 0..BLOCKS {
+        let p = edits.element(host, "p", &[]);
+        texts.push(edits.text(p, &sentence(index, 4 + index % 9)));
+        nodes.push(p);
+    }
+    engines.check(&mut edits, &[scroll, host], &[], &|| "open".into());
+    assert_eq!(engines.updated.layout_counts().stacks_segmented, 1);
+    edits.record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0);
+    let at = BLOCKS / 2;
+    let (p, text) = (nodes[at], texts[at]);
+    engines.queries = vec![
+        Query::CaretRect(NodeId::from_raw(text), 2),
+        Query::TextRects {
+            node: NodeId::from_raw(text),
+            start_utf16: 1,
+            end_utf16: 9,
+        },
+        Query::BoundingRect(NodeId::from_raw(p)),
+        Query::ClientRects(NodeId::from_raw(nodes[BLOCKS - 1])),
+        Query::FocusScroll(NodeId::from_raw(p)),
+    ];
+    engines.accessibility = Some(Default::default());
+    let select = |edits: &mut Edits,
+                  anchor: (u32, u32),
+                  focus: (u32, u32),
+                  composition: Option<[u32; 2]>| {
+        edits.select_in(host, anchor, focus, anchor == focus, composition);
+    };
+    select(&mut edits, (text, 3), (text, 3), None);
+    engines.check(&mut edits, &[scroll, host, p], &[], &|| "caret".into());
+    // The update after an engine's first lays everything out again.
+    let counts = engines.updated.layout_counts();
+    assert_eq!(counts.stacks_rejected.iter().sum::<u64>(), 0, "{counts}");
+    // The scroller brings the caret into view, so the points below fall on
+    // the paragraphs around it.
+    let reveal = Query::RevealCaret {
+        host: NodeId::from_raw(host),
+        focus: (NodeId::from_raw(text), 3),
+    };
+    let frame = input();
+    for engine in [
+        &mut engines.updated,
+        &mut engines.reference,
+        &mut engines.flat,
+        &mut engines.flat_reference,
+    ] {
+        engine.query(&frame, reveal).unwrap();
+    }
+    let points: Vec<_> = (0..12)
+        .map(|index| Point {
+            x: 20.5 + index as f32 * 40.0,
+            y: 10.5 + index as f32 * 37.0,
+        })
+        .collect();
+    engines
+        .queries
+        .extend(points.iter().map(|&point| Query::CaretAtHit {
+            hit: NodeId::from_raw(host),
+            point,
+        }));
+    engines
+        .queries
+        .extend(points.iter().map(|&point| Query::ElementFromPoint(point)));
+    engines.check(&mut edits, &[scroll, host, p], &points, &|| {
+        "revealed".into()
+    });
+    stays_segmented(&engines, false);
+    let typed = format!("{} typed", sentence(at, 4 + at % 9));
+    edits.set_text(text, &typed);
+    let end = typed.encode_utf16().count() as u32;
+    select(&mut edits, (text, end), (text, end), None);
+    engines.check(&mut edits, &[scroll, host, p], &points, &|| "type".into());
+    stays_segmented(&engines, true);
+    // Enter splits the paragraph, and Backspace joins it again.
+    let split = edits.create("p");
+    let rest = edits.create_text("typed");
+    edits.insert(split, rest, 0);
+    edits.insert(host, split, nodes[at + 1]);
+    edits.set_text(text, &sentence(at, 4 + at % 9));
+    select(&mut edits, (rest, 0), (rest, 0), None);
+    engines.check(&mut edits, &[scroll, host, p, split], &points, &|| {
+        "enter".into()
+    });
+    stays_segmented(&engines, true);
+    edits.remove(host, split);
+    edits.set_text(text, &typed);
+    select(&mut edits, (text, end - 5), (text, end - 5), None);
+    engines.check(&mut edits, &[scroll, host, p], &points, &|| {
+        "backspace".into()
+    });
+    stays_segmented(&engines, true);
+    select(&mut edits, (texts[at - 1], 2), (texts[at + 1], 4), None);
+    engines.check(&mut edits, &[scroll, host, p], &points, &|| {
+        "select three".into()
+    });
+    stays_segmented(&engines, false);
+    select(&mut edits, (texts[20], 1), (texts[260], 3), None);
+    engines.check(&mut edits, &[scroll, host, p], &points, &|| {
+        "select many".into()
+    });
+    stays_segmented(&engines, false);
+    select(&mut edits, (text, end), (text, end), Some([end - 5, end]));
+    engines.check(&mut edits, &[scroll, host, p], &points, &|| {
+        "compose".into()
+    });
+    stays_segmented(&engines, false);
+    edits.set_text(text, &format!("{typed} more"));
+    select(&mut edits, (text, end + 5), (text, end + 5), None);
+    engines.check(&mut edits, &[scroll, host, p], &points, &|| "commit".into());
+    stays_segmented(&engines, true);
+    let ime = engines.updated.snapshot().0.ime_area;
+    assert!(
+        ime.is_some_and(|area| area.origin.y > 0.0 && area.origin.y < 480.0),
+        "{ime:?}"
+    );
 }

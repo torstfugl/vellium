@@ -185,9 +185,8 @@ impl BoxTree<'_> {
         if full {
             if self.is_segment(id) {
                 self.counts.segments_recomputed += 1;
-                // Its items can have moved, which only its stack emits.
-                let stack = self[id].parent.expect("a segment in a stack");
-                self.boxes.mark_stale(stack);
+                // Its items can have moved.
+                self.boxes.mark_stale(id);
             } else {
                 self.counts.layouts_recomputed += 1;
                 self.boxes.mark_stale(id);

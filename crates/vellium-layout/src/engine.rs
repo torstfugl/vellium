@@ -496,9 +496,18 @@ impl<'pack> StaticDocument<'pack> {
         self.motion
             .publish(&mut self.snapshot, &self.document, &self.cascade, origin);
         let snapshot = &self.snapshot;
+        let mut below = Vec::new();
+        let mut pending = changes.shifted.clone();
+        while let Some(id) = pending.pop() {
+            if let Some(fragment) = snapshot.nodes.get(&id) {
+                below.extend(&fragment.children);
+                pending.extend(&fragment.children);
+            }
+        }
         let fragments = changes
             .made
             .iter()
+            .chain(&below)
             .filter_map(|id| Some((snapshot.nodes.get(id)?, snapshot.origin(*id))));
         self.uploads
             .prepare(fragments, &mut self.layout, self.cascade.resources(), dpr)?;

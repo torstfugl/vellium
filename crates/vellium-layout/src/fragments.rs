@@ -92,6 +92,8 @@ pub(crate) struct Output {
     /// moved.
     made: HashSet<FragmentId>,
     removed: Vec<Arc<Fragment>>,
+    /// Groups that moved across since the last `take_changes`.
+    shifted: Vec<FragmentId>,
 }
 
 /// What the document selection added to the fragments of the paragraphs.
@@ -108,6 +110,9 @@ struct Marks {
 pub(crate) struct Changes {
     pub made: HashSet<FragmentId>,
     pub removed: Vec<Arc<Fragment>>,
+    /// Groups that moved across, which moves the device phase of the
+    /// glyphs below them.
+    pub shifted: Vec<FragmentId>,
 }
 
 impl Output {
@@ -115,6 +120,7 @@ impl Output {
         Changes {
             made: std::mem::take(&mut self.made),
             removed: std::mem::take(&mut self.removed),
+            shifted: std::mem::take(&mut self.shifted),
         }
     }
 
@@ -229,6 +235,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
     /// Brings the fragments up to date with the boxes below `root`.
     pub fn emit(mut self, root: Id) {
         self.out.pass = self.out.pass.wrapping_add(1);
+        // A group's id is never given to another segment, whose items would
+        // otherwise keep their place in the old one's space.
+        for id in std::mem::take(&mut self.tree.boxes.dropped) {
+            self.out.made.remove(&id);
+            if let Some(fragment) = self.fragments.nodes.remove(&id) {
+                self.out.removed.push(fragment);
+            }
+        }
         self.fragments.root = self.visit(
             root,
             Around {
@@ -267,18 +281,21 @@ impl<'a, 'b> Emitter<'a, 'b> {
             x: from.x + node.layout.location.x,
             y: from.y + node.layout.location.y,
         };
+        // A line has no fragment yet while its boxes are visited.
+        let parent = around
+            .fragment
+            .and_then(|parent| self.fragments.nodes.get(&parent));
         let context = Context {
             parent: around.fragment,
             containing: containing
                 .and_then(|block| self.tree[block].emission.fragment)
-                .or(around.fragment),
+                .or(match parent {
+                    Some(group) if group.kind == FragmentKind::Group => group.containing_block,
+                    _ => around.fragment,
+                }),
             scroll_owner: around.scroll_owner,
             content: around.content,
-            flex_or_grid_item: around
-                .fragment
-                // A line has no fragment yet while its boxes are visited.
-                .and_then(|parent| self.fragments.nodes.get(&parent))
-                .is_some_and(lays_out_items),
+            flex_or_grid_item: parent.is_some_and(lays_out_items),
         };
         let emission = &node.emission;
         let moved = origin != emission.origin;
@@ -351,16 +368,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
             deep,
         };
         let mut children = Vec::new();
+        if let Some(stack) = &self.tree[id].stack {
+            // The segments' items keep their places in their groups, so only
+            // the segments that changed are gone into.
+            for segment in stack.top.clone() {
+                children.push(self.visit_group(segment, around, fragment));
+            }
+            if *self.fragments.nodes[&fragment].children != *children {
+                self.fragments
+                    .nodes
+                    .get_mut(&fragment)
+                    .expect("visited parent")
+                    .children = children.into_boxed_slice();
+            }
+            return;
+        }
         let partial = below.is_some();
         let visits = below.unwrap_or_else(|| self.tree[id].children.clone());
-        let stacked = self.tree[id].stack.is_some();
         for &child in &visits {
-            let mut around = around;
-            if stacked {
-                let offset = self.tree.boxes.segment_offset(child);
-                around.origin.x += offset.x;
-                around.origin.y += offset.y;
-            }
             if matches!(self.tree[child].content, Content::Inline(_)) {
                 self.visit_lines(child, around, &mut children);
             } else {
@@ -407,6 +432,114 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 );
             }
         }
+    }
+
+    /// Visits a segment, whose group fragment places its items, and returns
+    /// the group. `block` is the stack's fragment.
+    fn visit_group(&mut self, id: Id, around: Around, block: FragmentId) -> FragmentId {
+        self.tree.counts.boxes_visited += 1;
+        let parent = around.fragment.expect("a fragment around a segment");
+        let node = &self.tree[id];
+        let owner = node.owner;
+        let layout = node.layout;
+        let rect = Rect {
+            origin: Point {
+                x: around.origin.x + layout.location.x,
+                y: around.origin.y + layout.location.y,
+            },
+            size: Size {
+                width: layout.size.width,
+                height: layout.size.height,
+            },
+        };
+        let old = std::mem::take(&mut self.tree[id].emission);
+        let fragment = match old.fragment {
+            Some(fragment) => fragment,
+            None => self.out.ids.next(owner, FragmentKind::Group),
+        };
+        match self.fragments.nodes.get(&fragment) {
+            Some(group) if group.border_box == rect && group.parent == Some(parent) => {}
+            Some(group) => {
+                if group.border_box.origin.x != rect.origin.x {
+                    self.out.shifted.push(fragment);
+                }
+                let group = self.fragments.nodes.get_mut(&fragment).expect("a group");
+                group.border_box = rect;
+                group.scrollable_overflow = rect;
+                group.parent = Some(parent);
+                group.containing_block = Some(block);
+            }
+            None => {
+                let mut group = simple_fragment(
+                    fragment,
+                    owner,
+                    FragmentKind::Group,
+                    parent,
+                    rect,
+                    0.0,
+                    Arc::clone(&self.empty_paint),
+                );
+                group.containing_block = Some(block);
+                group.first_baseline = None;
+                group.last_baseline = None;
+                self.insert(group);
+            }
+        }
+        let every = around.deep || old.fragment.is_none() || old.stale;
+        let visits = if every {
+            self.tree[id].children.clone()
+        } else {
+            old.below
+        };
+        let inner = Around {
+            fragment: Some(fragment),
+            origin: Point::default(),
+            // Sticky boxes, which take this, never sit in a segment.
+            content: Rect::default(),
+            ..around
+        };
+        let mut lines = Vec::new();
+        for &child in &visits {
+            match self.tree[child].content {
+                Content::Segment(_) => {
+                    self.visit_group(child, inner, block);
+                }
+                Content::Inline(_) => self.visit_lines(child, inner, &mut lines),
+                _ => {
+                    self.visit(child, inner);
+                }
+            }
+        }
+        if !visits.is_empty() {
+            let mut children = Vec::new();
+            for &child in &self.tree[id].children {
+                match &self.tree[child].content {
+                    Content::Inline(inline) => children.extend(&inline.tops),
+                    _ => children.extend(self.tree[child].emission.fragment),
+                }
+            }
+            if *self.fragments.nodes[&fragment].children != *children {
+                self.fragments
+                    .nodes
+                    .get_mut(&fragment)
+                    .expect("a group")
+                    .children = children.into_boxed_slice();
+            }
+        }
+        self.tree[id].emission = crate::tree::Emission {
+            fragment: Some(fragment),
+            context: Some(Context {
+                parent: Some(parent),
+                containing: Some(block),
+                scroll_owner: around.scroll_owner,
+                content: Rect::default(),
+                flex_or_grid_item: false,
+            }),
+            origin: rect.origin,
+            pass: self.out.pass,
+            ..Default::default()
+        };
+        fragment
     }
 
     /// The root or body element that gives the viewport its background, and
@@ -512,6 +645,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Arc::new(values),
         );
         fragment.content = FragmentContent::EditingRect(color);
+        fragment.first_baseline = None;
+        fragment.last_baseline = None;
         fragment
     }
 }

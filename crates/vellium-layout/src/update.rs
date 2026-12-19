@@ -154,14 +154,19 @@ impl LayoutEngine {
             &mut self.out,
         )
         .emit(root);
-        if let (Some(start), Some(boxes_done), Some(taffy_done)) = (start, boxes_done, taffy_done) {
-            let emitted = taffy_done.elapsed();
-            tree.counts.fragments_changed = fragments
+        let emitted = taffy_done.map(|done| done.elapsed());
+        tree.counts.fragments_changed =
+            fragments
                 .nodes
                 .changes_since(seen)
                 .map_or(fragments.nodes.len() as u64, |changes| {
-                    changes.iter().collect::<HashSet<_>>().len() as u64
+                    self.changed.clear();
+                    self.changed.extend(changes);
+                    self.changed.len() as u64
                 });
+        if let (Some(start), Some(boxes_done), Some(taffy_done), Some(emitted)) =
+            (start, boxes_done, taffy_done, emitted)
+        {
             eprintln!(
                 "vellium-layout boxes_us={} taffy_us={} emit_us={} full={full} built={}\n{}",
                 (boxes_done - start).as_micros(),

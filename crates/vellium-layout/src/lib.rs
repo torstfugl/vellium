@@ -83,6 +83,9 @@ pub struct LayoutEngine {
     /// Lays long block stacks out without segments.
     flat_stacks: bool,
     counts: LayoutCounts,
+    /// Kept between updates so counting the changed fragments allocates
+    /// only when an update changes more than any before it.
+    changed: std::collections::HashSet<FragmentId>,
 }
 
 impl LayoutEngine {

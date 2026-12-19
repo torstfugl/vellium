@@ -160,6 +160,38 @@ impl Edits {
         self.record(Opcode::DocumentSelection, anchor.0, focus.0, payload);
     }
 
+    /// Selects in an editing host, as a caret or a range, with the UTF-16
+    /// range of an IME composition in the focus node.
+    pub fn select_in(
+        &mut self,
+        host: u32,
+        anchor: (u32, u32),
+        focus: (u32, u32),
+        caret: bool,
+        composition: Option<[u32; 2]>,
+    ) {
+        let words = [anchor.1, focus.1, host]
+            .into_iter()
+            .chain(composition.into_iter().flatten());
+        self.strings.push(
+            words
+                .flat_map(|word| [word as u16, (word >> 16) as u16])
+                .collect(),
+        );
+        let payload = self.strings.len() as u32 - 1;
+        self.records.push(Record {
+            op: Opcode::DocumentSelection,
+            flags: if caret {
+                vellium_types::journal::DocumentSelection::CARET
+            } else {
+                0
+            },
+            a: anchor.0,
+            b: focus.0,
+            c: payload,
+        });
+    }
+
     pub fn insert(&mut self, parent: u32, node: u32, before: u32) {
         self.record(Opcode::Insert, parent, node, before);
         self.inserted.push((parent, node));

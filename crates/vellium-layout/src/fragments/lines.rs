@@ -642,9 +642,7 @@ impl Placed {
         Self {
             id: fragment.id,
             top: fragment.border_box.origin.y,
-            baseline: (!matches!(fragment.content, FragmentContent::EditingRect(_)))
-                .then_some(fragment.first_baseline)
-                .flatten(),
+            baseline: fragment.first_baseline,
             ink: if rows.all(|y| y == first) {
                 Ink::Level(first)
             } else {

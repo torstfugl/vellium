@@ -183,13 +183,18 @@ impl Paragraph<'_> {
             });
             widths.push(u.width);
         }
-        let rect = Rect::new(
-            self.origin.x + left,
-            self.origin.y + metrics.content_block_min_coord,
-            right - left,
-            metrics.content_block_max_coord - metrics.content_block_min_coord,
+        // In the document's space, so a run in a group gets the same bounds
+        // and no transform, as it would in a flat stack.
+        let rect = self.geometry.tree.resolve(
+            self.fragment.id,
+            Rect::new(
+                self.origin.x + left,
+                self.origin.y + metrics.content_block_min_coord,
+                right - left,
+                metrics.content_block_max_coord - metrics.content_block_min_coord,
+            ),
         );
-        let m = self.geometry.client_plane(self.fragment);
+        let m = self.geometry.document_plane(self.fragment);
         if m.m14 == 0. && m.m24 == 0. && m.m44 > 0. {
             let transform = ax::Affine::new(
                 [m.m11, m.m12, m.m21, m.m22, m.m41, m.m42].map(|n| f64::from(n / m.m44)),
@@ -199,7 +204,7 @@ impl Paragraph<'_> {
                 node.set_transform(transform);
             }
         } else {
-            let bounds = self.geometry.client_rect(self.fragment, rect);
+            let bounds = self.geometry.document_rect(self.fragment, rect);
             let scale = if rect.size.width > 0. {
                 bounds.size.width / rect.size.width
             } else {

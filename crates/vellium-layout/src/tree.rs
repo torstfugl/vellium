@@ -43,6 +43,8 @@ pub(crate) struct Boxes {
     free: Vec<usize>,
     /// Counts updates, so that a box can tell whether this one built it.
     pub epoch: u32,
+    /// The group fragments of segments removed since the last emission.
+    pub dropped: Vec<FragmentId>,
 }
 
 #[derive(Debug)]
@@ -101,7 +103,8 @@ pub(crate) struct Emission {
     /// The box's own fragment. Lines have none.
     pub fragment: Option<FragmentId>,
     pub context: Option<Context>,
-    /// The box's origin in the unscrolled document.
+    /// The box's origin in the unscrolled document, in the space of the
+    /// segment around it, if any.
     pub origin: Point,
     /// The fragments have to be made again.
     pub stale: bool,
@@ -191,28 +194,14 @@ impl Boxes {
         }
     }
 
-    /// Where the segments around a stack's child put it in the stack.
-    pub fn segment_offset(&self, id: Id) -> Point {
-        let mut offset = Point::default();
-        let mut next = self[id].segment;
-        while let Some(segment) = next {
-            let location = self[segment].layout.location;
-            offset.x += location.x;
-            offset.y += location.y;
-            next = self[segment].segment;
-        }
-        offset
-    }
-
-    /// Has the next emission visit `id`.
+    /// Has the next emission visit `id`, through the segments around it.
     pub fn touch(&mut self, id: Id) {
         let mut next = Some(id);
         while let Some(id) = next {
-            let node = &mut self[id];
-            if std::mem::replace(&mut node.emission.touched, true) {
+            if std::mem::replace(&mut self[id].emission.touched, true) {
                 break;
             }
-            next = node.parent;
+            next = self.layout_parent(id);
             if let Some(parent) = next {
                 self[parent].emission.below.push(id);
             }

@@ -110,6 +110,10 @@ pub(crate) struct Escapes {
     absolute: bool,
     /// A fixed box placed at its static block position.
     fixed: bool,
+    /// An absolute or fixed box that a box around this one places. Its
+    /// position in a segment's space would move with the segment.
+    placed_absolute: bool,
+    placed_fixed: bool,
     /// Margins surely do not collapse through the box, as far as its style
     /// and boxes tell. A segment never starts with a box that is not.
     solid: bool,
@@ -125,13 +129,14 @@ pub enum StackFallback {
     ChildPosition,
     SubtreeSticky,
     SubtreeStaticPosition,
+    SubtreeOutOfFlow,
     ExcludedKind,
     CollapseCase,
     UnreachableChild,
 }
 
 impl StackFallback {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::FewChildren,
         Self::NotBlock,
         Self::WritingMode,
@@ -139,6 +144,7 @@ impl StackFallback {
         Self::ChildPosition,
         Self::SubtreeSticky,
         Self::SubtreeStaticPosition,
+        Self::SubtreeOutOfFlow,
         Self::ExcludedKind,
         Self::CollapseCase,
         Self::UnreachableChild,
@@ -153,6 +159,7 @@ impl StackFallback {
             Self::ChildPosition => "child_position",
             Self::SubtreeSticky => "subtree_sticky",
             Self::SubtreeStaticPosition => "subtree_static_position",
+            Self::SubtreeOutOfFlow => "subtree_out_of_flow",
             Self::ExcludedKind => "excluded_kind",
             Self::CollapseCase => "collapse_case",
             Self::UnreachableChild => "unreachable_child",
@@ -161,7 +168,7 @@ impl StackFallback {
 }
 
 impl BoxTree<'_> {
-    /// Whether `id` is a segment, which has no fragment of its own.
+    /// Whether `id` is a segment, whose fragment is a group.
     pub fn is_segment(&self, id: Id) -> bool {
         matches!(self[id].content, Content::Segment(_))
     }
@@ -335,13 +342,20 @@ impl BoxTree<'_> {
     /// Removes the segments of `stack` and those inside them.
     pub fn remove_segments(&mut self, stack: Id, mut pending: Vec<Id>) {
         while let Some(segment) = pending.pop() {
-            let node = self.boxes.remove(segment);
+            let node = self.drop_segment(segment);
             pending.extend(
                 node.children
                     .into_iter()
                     .filter(|&item| self.is_own_segment(stack, item)),
             );
         }
+    }
+
+    /// Removes a segment, whose group fragment the next emission retires.
+    fn drop_segment(&mut self, segment: Id) -> Box<crate::tree::BoxNode> {
+        let node = self.boxes.remove(segment);
+        self.boxes.dropped.extend(node.emission.fragment);
+        node
     }
 
     /// Whether `item` is one of `stack`'s segments. A removed item's slot may
@@ -530,7 +544,7 @@ impl BoxTree<'_> {
             self[segment].segment = None;
         }
         for segment in old.into_values() {
-            self.boxes.remove(segment);
+            self.drop_segment(segment);
         }
         self[id].stack = Some(Box::new(Stack { top: items }));
     }
@@ -673,6 +687,9 @@ fn child_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
     if escapes.absolute || escapes.fixed {
         return Some(StackFallback::SubtreeStaticPosition);
     }
+    if escapes.placed_absolute || escapes.placed_fixed {
+        return Some(StackFallback::SubtreeOutOfFlow);
+    }
     None
 }
 
@@ -687,10 +704,14 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
         inner.sticky |= child.sticky;
         inner.absolute |= child.absolute;
         inner.fixed |= child.fixed;
+        inner.placed_absolute |= child.placed_absolute;
+        inner.placed_fixed |= child.placed_fixed;
     }
     let out_of_flow = style.position.is_out_of_flow();
     inner.absolute &= !node.claims.absolute;
     inner.fixed &= !node.claims.fixed;
+    inner.placed_absolute &= !node.claims.absolute;
+    inner.placed_fixed &= !node.claims.fixed;
     let at_static_position =
         out_of_flow && style.inset.top.is_auto() && style.inset.bottom.is_auto();
     let fixed = style.position == taffy::Position::Fixed;
@@ -698,6 +719,8 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
         sticky: inner.sticky || style.position == taffy::Position::Sticky,
         absolute: inner.absolute || at_static_position && !fixed,
         fixed: inner.fixed || at_static_position && fixed,
+        placed_absolute: inner.placed_absolute || out_of_flow && !fixed,
+        placed_fixed: inner.placed_fixed || fixed,
         solid: solid(tree, id),
     }
 }

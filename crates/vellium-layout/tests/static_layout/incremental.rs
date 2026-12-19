@@ -400,19 +400,48 @@ fn excerpt(line: &str, other: &str) -> String {
 /// Every fragment in tree order with ids replaced by their position, and
 /// without font instances, which two engines number differently.
 pub(super) fn dump(tree: &FragmentTree) -> String {
+    dump_as(tree, false)
+}
+
+/// The fragments as a reader in the document's space sees them: moved to
+/// their places, with groups left out and their children in their place.
+pub(super) fn dump_resolved(tree: &FragmentTree) -> String {
+    dump_as(tree, true)
+}
+
+fn dump_as(tree: &FragmentTree, resolved: bool) -> String {
+    use vellium_types::fragment::FragmentKind;
     let mut order = HashMap::new();
     let mut pending = vec![tree.root];
     let mut list = Vec::new();
+    let mut groups = 0;
     while let Some(id) = pending.pop() {
-        order.insert(id, list.len());
-        list.push(id);
+        if resolved && tree.nodes[&id].kind == FragmentKind::Group {
+            groups += 1;
+        } else {
+            order.insert(id, list.len());
+            list.push(id);
+        }
         pending.extend(tree.nodes[&id].children.iter().rev());
     }
-    assert_eq!(list.len(), tree.nodes.len(), "fragments outside the tree");
-    let at = |id: Option<FragmentId>| id.map(|id| order[&id]);
+    assert_eq!(
+        list.len() + groups,
+        tree.nodes.len(),
+        "fragments outside the tree"
+    );
+    let at = |mut id: Option<FragmentId>| {
+        while let Some(group) = id.filter(|id| !order.contains_key(id)) {
+            id = tree.nodes[&group].parent;
+        }
+        id.map(|id| order[&id])
+    };
     let mut out = String::new();
     for id in list {
-        let mut fragment = tree.nodes[&id].clone();
+        let mut fragment = if resolved {
+            tree.nodes[&id].moved(tree.origin(id))
+        } else {
+            tree.nodes[&id].clone()
+        };
         assert_eq!(fragment.id, id);
         if let Some(scroll) = &mut fragment.scroll {
             scroll.generation = 0;

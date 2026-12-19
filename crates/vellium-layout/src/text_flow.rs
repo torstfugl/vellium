@@ -36,7 +36,8 @@ pub(crate) struct Flow {
     pub inline: crate::Id,
     /// The box whose content holds the line fragments.
     pub fragment: FragmentId,
-    /// The layout origin in unscrolled document coordinates.
+    /// The layout origin, unscrolled, in the space of the fragment that
+    /// holds the flow.
     pub origin: Point,
     /// The painted line fragments, in order.
     pub lines: Box<[FragmentId]>,
@@ -414,7 +415,8 @@ impl Flow {
         )
     }
 
-    /// The line boxes' union in unscrolled document coordinates.
+    /// The line boxes' union, unscrolled, in the space of the fragment that
+    /// holds the flow.
     fn bounds(&self) -> Rect {
         let mut bounds: Option<Rect> = None;
         for line in self.painted_lines() {
@@ -652,15 +654,27 @@ impl<'a> Finder<'a, '_> {
             return self.around(fragment);
         }
         let point = self.content_point(fragment)?;
-        let mut candidates = Vec::new();
-        for id in &fragment.children {
-            let child = &self.geometry.tree.nodes[id];
+        // The children of groups count as the fragment's own, placed by
+        // their groups' origins.
+        let mut candidates: Vec<(Candidate<'a>, Point)> = Vec::new();
+        let mut pending: Vec<_> = fragment
+            .children
+            .iter()
+            .rev()
+            .map(|&id| (id, Point::default()))
+            .collect();
+        while let Some((id, at)) = pending.pop() {
+            let child = &self.geometry.tree.nodes[&id];
             match child.kind {
+                FragmentKind::Group => {
+                    let inner = at.offset(child.border_box.origin);
+                    pending.extend(child.children.iter().rev().map(|&id| (id, inner)));
+                }
                 FragmentKind::Line => {
-                    if let Some(flow) = self.flows.line_flow(*id)
-                        && !matches!(candidates.last(), Some(Candidate::Flow(last)) if std::ptr::eq(*last, flow))
+                    if let Some(flow) = self.flows.line_flow(id)
+                        && !matches!(candidates.last(), Some((Candidate::Flow(last), _)) if std::ptr::eq(*last, flow))
                     {
-                        candidates.push(Candidate::Flow(flow));
+                        candidates.push((Candidate::Flow(flow), at));
                     }
                 }
                 FragmentKind::Box | FragmentKind::Replaced | FragmentKind::EmbeddedDocument
@@ -669,7 +683,7 @@ impl<'a> Finder<'a, '_> {
                         PositionKind::Absolute | PositionKind::Fixed
                     ) =>
                 {
-                    candidates.push(Candidate::Box(child));
+                    candidates.push((Candidate::Box(child), at));
                 }
                 _ => {}
             }
@@ -677,9 +691,15 @@ impl<'a> Finder<'a, '_> {
         let Some(&last) = candidates.last() else {
             return Some((fragment.owner, 0));
         };
-        let bounds = |candidate: &Candidate<'_>| match candidate {
-            Candidate::Flow(flow) => flow.bounds(),
-            Candidate::Box(child) => child.border_box,
+        let bounds = |&(candidate, at): &(Candidate<'_>, Point)| {
+            let rect = match candidate {
+                Candidate::Flow(flow) => flow.bounds(),
+                Candidate::Box(child) => child.border_box,
+            };
+            Rect {
+                origin: at.offset(rect.origin),
+                ..rect
+            }
         };
         let chosen = if matches!(
             fragment.style.stacking.display,
@@ -702,7 +722,7 @@ impl<'a> Finder<'a, '_> {
                 .find(|candidate| point.y < bounds(candidate).max_y())
                 .unwrap_or(last)
         };
-        match chosen {
+        match chosen.0 {
             Candidate::Flow(flow) => self.in_flow(flow),
             Candidate::Box(child) => self.in_box(child),
         }
