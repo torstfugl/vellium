@@ -59,11 +59,14 @@ impl InputQueue {
             },
             Some(snapshot),
         ) = (&task.input, snapshot.as_ref())
-            && let Some(hit) = hit_test(snapshot, *css)
-            && hit.document == task.document
-            && hit.target == task.target
+            && let Some((chain, listeners)) = hit_test(snapshot, *css)
+                .filter(|hit| hit.document == task.document && hit.target == task.target)
+                .map(|hit| (hit.scroll_chain, hit.listeners))
+                // Where the presented regions show nothing under the wheel, it
+                // scrolls the scroller they leave out there.
+                .or_else(|| snapshot.gap_scroller(*css).filter(|_| task.find_target))
         {
-            let decision = if hit.listeners.bits() & ListenerFlags::NON_PASSIVE_WHEEL.bits() != 0 {
+            let decision = if listeners.bits() & ListenerFlags::NON_PASSIVE_WHEEL.bits() != 0 {
                 let (sender, receiver) = mpsc::channel();
                 reply = Some(sender);
                 Some(receiver)
@@ -72,7 +75,7 @@ impl InputQueue {
             };
             wheel = Some(Wheel {
                 snapshot: Arc::clone(snapshot),
-                chain: hit.scroll_chain,
+                chain,
                 delta: [delta[0], delta[1]],
                 mode: *mode,
                 notch: *notch,

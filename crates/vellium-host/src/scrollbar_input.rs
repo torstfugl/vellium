@@ -186,6 +186,7 @@ impl ScrollbarInput {
                 }
                 task.document = hit.node.owner.document;
                 task.target = hit.target;
+                task.find_target = false;
                 *scrollbar = true;
                 if *kind == PointerKind::Move {
                     if matches!(cap.action, Action::Thumb { .. }) && inside {
@@ -230,6 +231,7 @@ impl ScrollbarInput {
             }
             task.document = hit.node.owner.document;
             task.target = hit.target;
+            task.find_target = false;
             *scrollbar = true;
         }
         true

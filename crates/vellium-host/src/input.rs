@@ -86,6 +86,21 @@ impl InputViewport<'_> {
             .and_then(|snapshot| hit_test(snapshot, css))
             .map_or(NO_TARGET, |hit| hit.document.node(hit.target))
     }
+
+    /// Whether the presented hit regions leave out what is under `input`,
+    /// so that the document finds its target itself.
+    fn leaves_out(&self, input: &Input) -> bool {
+        let css = match input {
+            Input::Pointer { css, .. }
+            | Input::Wheel { css, .. }
+            | Input::Drop(
+                vellium_types::host::DropInput::Hover { css, .. }
+                | vellium_types::host::DropInput::Drop { css, .. },
+            ) => *css,
+            _ => return false,
+        };
+        self.snapshot.is_some_and(|snapshot| !snapshot.covers(css))
+    }
 }
 
 impl InputRouter {
@@ -198,7 +213,16 @@ impl InputRouter {
             }
             _ => return None,
         };
-        Some(self.make_task(target, related, time, self.modifiers, input))
+        // Only input that the host targeted from its regions; a release
+        // outside the window has no target to find.
+        let find_target = match event {
+            WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => false,
+            WindowEvent::MouseInput { .. } => self.inside && view.leaves_out(&input),
+            _ => view.leaves_out(&input),
+        };
+        let mut task = self.make_task(target, related, time, self.modifiers, input);
+        task.find_target = find_target;
+        Some(task)
     }
 
     pub fn drop_task(
@@ -227,13 +251,11 @@ impl InputRouter {
                 .take()
                 .map_or(NO_TARGET, |document| document.node(NodeId::NONE)),
         };
-        self.make_task(
-            target,
-            NodeId::NONE,
-            time,
-            self.modifiers,
-            Input::Drop(drop),
-        )
+        let input = Input::Drop(drop);
+        let find_target = view.leaves_out(&input);
+        let mut task = self.make_task(target, NodeId::NONE, time, self.modifiers, input);
+        task.find_target = find_target;
+        task
     }
 
     pub fn synthetic(
@@ -332,7 +354,8 @@ impl InputRouter {
             }
             _ => unreachable!("expected an input request"),
         };
-        self.make_task(
+        let find_target = view.leaves_out(&input);
+        let mut task = self.make_task(
             target,
             related,
             time,
@@ -343,7 +366,9 @@ impl InputRouter {
                 meta: modifiers & 8 != 0,
             },
             input,
-        )
+        );
+        task.find_target = find_target;
+        task
     }
 
     fn make_task(
@@ -548,7 +573,10 @@ impl PresentedMouse {
         };
         let css = view.css(mouse.position);
         let target = view.target(css);
-        if target == mouse.target {
+        // Where the regions leave out what is under the pointer, what is
+        // there can change with every presented frame.
+        let find_target = !snapshot.covers(css);
+        if target == mouse.target && !find_target {
             return None;
         }
         let related = std::mem::replace(&mut mouse.target, target);
@@ -557,7 +585,7 @@ impl PresentedMouse {
             // This internal input has no waiting reply.
             request: 0,
             target: target.node,
-            find_target: false,
+            find_target,
             related: changed_target(related, target),
             time,
             modifiers: self.modifiers,
@@ -718,6 +746,10 @@ mod tests {
     use super::*;
 
     fn snapshot() -> Arc<HitSnapshot> {
+        Arc::new(HitSnapshot::new(&presented()))
+    }
+
+    fn presented() -> vellium_paint::CommittedFrame {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime.velpak");
         let pack = crate::document::open_pack(&fixture).unwrap();
         let (sender, _updates) = resource_channel();
@@ -749,8 +781,244 @@ mod tests {
         compositor
             .adopt_latest(viewport, sender.watermark())
             .unwrap();
-        compositor.mark_presented();
-        hits.latest().unwrap()
+        compositor.current().unwrap().clone()
+    }
+
+    /// The document finds the target of input at a point that the presented
+    /// regions leave out, shown 10px past what they cover.
+    #[test]
+    fn input_past_the_presented_regions_asks_the_document_for_its_target() {
+        let mut frame = presented();
+        let root = &mut frame.frame.property_trees.scrolls[1];
+        root.covers = Some(vellium_types::Rect::default());
+        root.initial_offset.y = 10.0;
+        let view = HitSnapshot::new(&frame);
+        let mut router = InputRouter::default();
+        let now = Instant::now();
+        let mut move_to = |y: f64| {
+            router
+                .event(
+                    &WindowEvent::CursorMoved {
+                        device_id: DeviceId::dummy(),
+                        position: PhysicalPosition::new(8.0, y * 2.0),
+                    },
+                    now,
+                    Some(view.viewport),
+                    Some(&view),
+                )
+                .unwrap()
+        };
+        assert!(!move_to(19.0).find_target);
+        let mut task = move_to(20.0);
+        assert!(task.find_target);
+        // What is under a pointer that stays there changes with each frame.
+        let mut mouse = PresentedMouse::default();
+        mouse.record(&mut task, Some(PhysicalPosition::new(8.0, 40.0)));
+        assert!(mouse.boundary_update(&view, now).unwrap().find_target);
+
+        let mut send = |event: WindowEvent| {
+            router
+                .event(&event, now, Some(view.viewport), Some(&view))
+                .unwrap()
+        };
+        let wheel = send(WindowEvent::MouseWheel {
+            device_id: DeviceId::dummy(),
+            delta: MouseScrollDelta::PixelDelta(PhysicalPosition::new(0.0, 20.0)),
+            phase: winit::event::TouchPhase::Moved,
+        });
+        assert!(wheel.find_target);
+        let press = WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: winit::event::ElementState::Pressed,
+            button: winit::event::MouseButton::Left,
+        };
+        assert!(send(press.clone()).find_target);
+        // A release outside the window has no target to find.
+        send(WindowEvent::CursorLeft {
+            device_id: DeviceId::dummy(),
+        });
+        let release = send(WindowEvent::MouseInput {
+            device_id: DeviceId::dummy(),
+            state: winit::event::ElementState::Released,
+            button: winit::event::MouseButton::Left,
+        });
+        assert!(!release.find_target);
+
+        // Test control and drops, past the regions and inside them.
+        for (y, past) in [(25.0, true), (5.0, false)] {
+            let pointer = router.synthetic(
+                crate::control::Request::Pointer(crate::control::Pointer {
+                    kind: crate::control::PointerKind::Move,
+                    x: 8.0,
+                    y,
+                    button: 0,
+                    buttons: 0,
+                    modifiers: 0,
+                    pointer_id: 1,
+                    click_count: None,
+                }),
+                now,
+                view.viewport,
+                Some(&view),
+            );
+            assert_eq!(pointer.find_target, past, "pointer at {y}");
+            let wheel = router.synthetic(
+                crate::control::Request::Wheel(crate::control::Wheel {
+                    x: 8.0,
+                    y,
+                    dx: 0.0,
+                    dy: 20.0,
+                    modifiers: 0,
+                }),
+                now,
+                view.viewport,
+                Some(&view),
+            );
+            assert_eq!(wheel.find_target, past, "wheel at {y}");
+            let hover = router.drop_task(
+                vellium_types::host::DropInput::Hover {
+                    css: Point { x: 8.0, y },
+                    mimes: Box::new([]),
+                },
+                now,
+                view.viewport,
+                Some(&view),
+            );
+            assert_eq!(hover.find_target, past, "drop at {y}");
+        }
+        let leave = router.drop_task(
+            vellium_types::host::DropInput::Leave {
+                css: Point { x: 8.0, y: 25.0 },
+            },
+            now,
+            view.viewport,
+            Some(&view),
+        );
+        assert!(!leave.find_target);
+    }
+
+    /// Where a wheel goes over a frame shown 10px past its list.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Under {
+        /// A region the frame presents.
+        Region,
+        /// A point past all its regions.
+        Past,
+        /// The same point with no region presented.
+        Nothing,
+        /// The same point, with only an empty region of the scroller that
+        /// leaves it out, put first, carrying the listeners.
+        Scroller,
+    }
+
+    /// Send a wheel over a frame shown 10px past its list with `listeners`
+    /// on its regions, and say whether it scrolled before the document
+    /// answered and whether it waits for that answer.
+    fn wheel_past_the_regions(
+        under: Under,
+        listeners: vellium_types::host::ListenerFlags,
+    ) -> (bool, bool) {
+        use std::sync::mpsc;
+        use vellium_compositor::ScrollOffsets;
+        use vellium_js::document::DocumentTask;
+
+        let mut frame = presented();
+        let root = &mut frame.frame.property_trees.scrolls[1];
+        root.covers = Some(vellium_types::Rect::default());
+        root.initial_offset.y = 10.0;
+        root.overflow.size.height = 1000.0;
+        root.axes = [true; 2];
+        root.wheel_axes = [true; 2];
+        let owner = root.owner;
+        let tree = &mut frame.frame.hit_test;
+        let mut regions = tree.regions.to_vec();
+        match under {
+            Under::Region | Under::Past => {
+                regions
+                    .iter_mut()
+                    .for_each(|region| region.listeners = listeners);
+            }
+            Under::Nothing => regions.clear(),
+            Under::Scroller => {
+                let mut own = regions[0].clone();
+                own.target = owner.node;
+                own.shape.rect.size = Default::default();
+                own.listeners = listeners;
+                regions.insert(0, own);
+            }
+        }
+        tree.regions = regions.into();
+        let view = Arc::new(HitSnapshot::new(&frame));
+        let css = if under == Under::Region {
+            Point { x: 4.0, y: 12.0 }
+        } else {
+            Point { x: 8.0, y: 25.0 }
+        };
+        // Only the first finds a target in the regions, the others take
+        // the scroller that the regions leave out under the wheel.
+        assert_eq!(hit_test(&view, css).is_some(), under == Under::Region);
+        assert_eq!(
+            view.gap_scroller(css).map(|(chain, _)| chain),
+            (under != Under::Region).then(|| Box::from([owner]))
+        );
+        let wheel = InputRouter::default().synthetic(
+            crate::control::Request::Wheel(crate::control::Wheel {
+                x: css.x,
+                y: css.y,
+                dx: 0.0,
+                dy: 20.0,
+                modifiers: 0,
+            }),
+            Instant::now(),
+            view.viewport,
+            Some(&view),
+        );
+        assert_eq!(wheel.find_target, under != Under::Region);
+        let scroll = Arc::new(ScrollOffsets::default());
+        let mut queue = crate::wheel::InputQueue::new(Arc::clone(&scroll));
+        let (tasks, received) = mpsc::channel();
+        queue
+            .dispatch(&tasks, wheel, Some(Arc::clone(&view)), None)
+            .unwrap();
+        let Ok(DocumentTask::Input { reply, .. }) = received.try_recv() else {
+            panic!("the wheel reaches the document");
+        };
+        assert_eq!(reply.is_some(), queue.pending());
+        // Whether the wheel left an offset of its own in the compositor.
+        let moved = format!("{scroll:?}") != format!("{:?}", ScrollOffsets::default());
+        (moved, queue.pending())
+    }
+
+    /// A wheel over a frame shown past its list scrolls at once, whether
+    /// the presented regions show a target under it or leave it to the
+    /// scroller they do not cover, and the document still finds the target.
+    #[test]
+    fn a_wheel_past_the_presented_regions_scrolls_before_the_document_answers() {
+        for under in [Under::Region, Under::Past, Under::Nothing, Under::Scroller] {
+            assert_eq!(
+                wheel_past_the_regions(under, Default::default()),
+                (true, false)
+            );
+        }
+    }
+
+    /// A non-passive wheel listener on the event path the presented regions
+    /// show, of the target under the wheel, of the whole document or of the
+    /// scroller they leave out there, holds the wheel for the document.
+    #[test]
+    fn a_wheel_past_the_presented_regions_waits_for_a_non_passive_listener() {
+        use vellium_types::host::ListenerFlags;
+        for under in [Under::Region, Under::Past, Under::Scroller] {
+            assert_eq!(
+                wheel_past_the_regions(under, ListenerFlags::NON_PASSIVE_WHEEL),
+                (false, true)
+            );
+        }
+        // With no region presented, no listener is known to hold it.
+        assert_eq!(
+            wheel_past_the_regions(Under::Nothing, ListenerFlags::NON_PASSIVE_WHEEL),
+            (true, false)
+        );
     }
 
     #[test]
