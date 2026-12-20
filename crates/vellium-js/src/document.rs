@@ -1119,6 +1119,7 @@ impl<'engine> DocumentRunner<'engine> {
                 let mut addressed = task.clone();
                 addressed.document = focused;
                 addressed.target = NodeId::NONE;
+                addressed.find_target = false;
                 addressed.related = NodeId::NONE;
                 return self.input_in_document(&addressed, cancelable, coordinates);
             }
@@ -1137,6 +1138,7 @@ impl<'engine> DocumentRunner<'engine> {
                     let mut leave = task.clone();
                     leave.document = target_doc;
                     leave.target = NodeId::NONE;
+                    leave.find_target = false;
                     leave.related = NodeId::NONE;
                     let leave_coords =
                         coordinates.filter(|view| view.document_point(target_doc, *css).is_some());
@@ -1169,6 +1171,7 @@ impl<'engine> DocumentRunner<'engine> {
                         let mut leave = task.clone();
                         leave.document = previous;
                         leave.target = NodeId::NONE;
+                        leave.find_target = false;
                         leave.related = NodeId::NONE;
                         leave.input = Input::Drop(DropInput::Leave { css: *css });
                         let leave_coords = coordinates
@@ -1212,6 +1215,7 @@ impl<'engine> DocumentRunner<'engine> {
                             let mut leave = task.clone();
                             leave.document = previous;
                             leave.target = NodeId::NONE;
+                            leave.find_target = false;
                             leave.related = NodeId::NONE;
                             leave.input = Input::Drop(DropInput::Leave { css: *css });
                             let leave_coords = coordinates
@@ -1274,6 +1278,7 @@ impl<'engine> DocumentRunner<'engine> {
             let mut old = task.clone();
             old.document = previous;
             old.target = NodeId::NONE;
+            old.find_target = false;
             old.related = NodeId::NONE;
             if captured {
                 if !matches!(kind, PointerKind::Cancel | PointerKind::Up) {
@@ -1360,6 +1365,25 @@ impl<'engine> DocumentRunner<'engine> {
             if !realm.is_active(scope) {
                 return Ok(stale);
             }
+            let found = match input::position(&task.input).filter(|_| task.find_target) {
+                Some(window) => {
+                    let point = coordinates
+                        .and_then(|view| view.document_point(task.document, window))
+                        .unwrap_or(window);
+                    let hit =
+                        with_bridge(scope, |bridge| bridge.query(Query::ElementFromPoint(point)))?;
+                    let QueryValue::Node(target) = hit else {
+                        return Err(setup("elementFromPoint answered with no node"));
+                    };
+                    Some(InputTask {
+                        target: target.unwrap_or(NodeId::NONE),
+                        find_target: false,
+                        ..task.clone()
+                    })
+                }
+                None => None,
+            };
+            let task = found.as_ref().unwrap_or(task);
             let dispatcher = Local::new(scope, &realm.input);
             let decision = input::dispatch(
                 scope,

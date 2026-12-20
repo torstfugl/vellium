@@ -419,6 +419,57 @@ fn pointer_boundaries_capture_focus_and_mask_updates() {
     assert_eq!(state(second, ElementState::HOVER), [true]);
 }
 
+/// Where the presented hit regions leave out what is under the pointer, the
+/// document hit tests the point against its own tree, as Chromium's main
+/// thread does, for hover and clicks alike.
+#[test]
+fn input_the_host_could_not_target_goes_to_what_the_document_hits() {
+    let mut fixture = Fixture::script(
+        r#"
+      globalThis.events = [];
+      const panel = document.body.appendChild(document.createElement("section"));
+      panel.id = "panel";
+      for (const type of ["pointerover", "pointerdown", "click", "wheel"]) {
+        document.addEventListener(type, e => events.push([e.type, e.target.id || e.target.localName]));
+      }
+    "#,
+    );
+    let panel = fixture.node("panel");
+    let at = |mut task: InputTask, find_target| {
+        task.find_target = find_target;
+        if let Input::Pointer { css, .. } = &mut task.input {
+            *css = Point { x: 50., y: 50. };
+        }
+        task
+    };
+    // The host sent the scroller, which is all its regions had there.
+    for (kind, request) in [
+        (PointerKind::Move, 3),
+        (PointerKind::Down, 4),
+        (PointerKind::Up, 5),
+    ] {
+        fixture.input(at(pointer(fixture.origin, panel, kind, request), true));
+    }
+    assert_eq!(
+        fixture.eval("events"),
+        r#"[["pointerover","body"],["pointerdown","body"],["click","body"]]"#
+    );
+    // A target the host found stands.
+    fixture.input(at(
+        pointer(fixture.origin, panel, PointerKind::Move, 6),
+        false,
+    ));
+    assert_eq!(fixture.eval("events.at(-1)"), r#"["pointerover","panel"]"#);
+    // A wheel the host could not target goes to what the document hits too.
+    let mut found = wheel(fixture.origin, panel, 9);
+    found.find_target = true;
+    if let Input::Wheel { css, .. } = &mut found.input {
+        *css = Point { x: 50., y: 50. };
+    }
+    fixture.input(found);
+    assert_eq!(fixture.eval("events.at(-1)"), r#"["wheel","body"]"#);
+}
+
 #[test]
 fn activation_cancellation_and_keyboard_defaults() {
     let mut fixture = Fixture::script(
