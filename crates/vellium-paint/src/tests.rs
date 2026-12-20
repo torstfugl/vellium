@@ -2116,6 +2116,60 @@ mod groups {
         }
     }
 
+    /// A frame shown at an offset its list does not cover tells which points
+    /// its hit regions leave out.
+    #[test]
+    fn a_snapshot_shown_past_its_list_tells_where_its_regions_end() {
+        let tree = stack(500);
+        let snapshot = |frame: crate::Frame| {
+            crate::HitSnapshot::new(&crate::CommittedFrame {
+                id: vellium_types::render::FrameId(1),
+                frame,
+                viewport: vellium_types::render::Viewport {
+                    css: Size {
+                        width: 400.,
+                        height: 300.,
+                    },
+                    device: [400, 300],
+                    scale: 1.,
+                    epoch: 0,
+                },
+                drag_overlay: None,
+                debug: None,
+                publication: None,
+            })
+        };
+        let built = frame(&tree, &mut ProjectionCache::default());
+        let at = snapshot(built.clone());
+        assert!((0..300).all(|y| at.covers(point(10.0, y as f32))));
+        // The regions reach 600px down, 150px into the view at 450.
+        let mut shown = built;
+        shown.property_trees.scrolls[1].initial_offset.y = 450.0;
+        let mut past = snapshot(shown);
+        assert!(past.covers(point(10.0, 149.0)));
+        assert!(!past.covers(point(10.0, 150.0)));
+        assert!(!past.covers(point(399.0, 299.0)));
+        // Input past them still lies inside the scroller.
+        let owner = past.scrolls[1].owner;
+        let (chain, listeners) = past.gap_scroller(point(10.0, 150.0)).unwrap();
+        assert_eq!((&*chain, listeners), (&[owner][..], Default::default()));
+        assert_eq!(past.gap_scroller(point(10.0, 149.0)), None);
+        // A listener on the path of the scroller's own region counts,
+        // though other regions of its document do not have it.
+        let wheel = vellium_types::journal::ListenerFlags::NON_PASSIVE_WHEEL;
+        let mut regions = past.regions.regions.to_vec();
+        let mut own = regions[0].clone();
+        own.target = owner.node;
+        own.listeners = wheel;
+        regions.insert(0, own);
+        past.regions.regions = regions.into();
+        assert_eq!(past.gap_scroller(point(10.0, 150.0)).unwrap().1, wheel);
+        assert_eq!(
+            crate::hit_test(&past, point(10.0, 100.0)).map(|hit| hit.target),
+            Some(node(100 + 550 / 20))
+        );
+    }
+
     /// Groups move with the nearest scroller, and only a scroller's view
     /// leaves them out. A 2D scale and translation above them maps that
     /// view. Any other transform or a sticky box can bring them anywhere.

@@ -80,6 +80,17 @@ pub struct HitSnapshot {
     pub resolved: Arc<ResolvedHitProperties>,
     pub scrolls: Box<[crate::ScrollNode]>,
     pub sampled_at: Option<Instant>,
+    gaps: Box<[Gap]>,
+}
+
+/// A scroller shown at an offset whose view the hit regions do not cover.
+#[derive(Debug)]
+struct Gap {
+    /// The transform that scrolls its content, the space of `view` and `reach`.
+    space: crate::TransformId,
+    scroll: crate::ScrollId,
+    view: Rect,
+    reach: Rect,
 }
 
 impl vellium_types::render::InputCoordinates for HitSnapshot {
@@ -98,7 +109,53 @@ impl HitSnapshot {
             resolved: Arc::new(ResolvedHitProperties::new(&committed.frame.property_trees)),
             scrolls: committed.frame.property_trees.scrolls.clone(),
             sampled_at: None,
+            gaps: gaps(&committed.frame.property_trees),
         }
+    }
+
+    /// Whether the hit regions are complete at `css`, which they are unless
+    /// a scroller is shown where the display list does not cover its view.
+    /// The document hit tests a point they leave out against its own tree.
+    pub fn covers(&self, css: Point) -> bool {
+        self.gap(css).is_none()
+    }
+
+    /// The innermost scroller whose view the hit regions leave out at `css`
+    /// with the scrollers around it, innermost first, and the listeners on
+    /// the event path of the scroller and of its whole document.
+    pub fn gap_scroller(&self, css: Point) -> Option<(Box<[DocumentNode]>, ListenerFlags)> {
+        let gap = self.gap(css)?;
+        let owner = self.scrolls[gap.scroll.0 as usize].owner;
+        let mut regions = self
+            .regions
+            .regions
+            .iter()
+            .filter(|region| region.document == owner.document);
+        let around = regions
+            .clone()
+            .map(|region| region.listeners)
+            .reduce(|all, next| {
+                ListenerFlags::from_bits(all.bits() & next.bits()).unwrap_or_default()
+            })
+            .unwrap_or_default();
+        // The scroller's box or scrollbar region carries its own path listeners.
+        let own = regions
+            .find(|region| region.target == owner.node)
+            .map_or(0, |region| region.listeners.bits());
+        let listeners = ListenerFlags::from_bits(around.bits() | own).unwrap_or_default();
+        Some((scroll_chain(&self.scrolls, gap.scroll), listeners))
+    }
+
+    fn gap(&self, css: Point) -> Option<&Gap> {
+        self.gaps
+            .iter()
+            .filter(|gap| {
+                self.resolved.inverse[gap.space.0 as usize]
+                    .and_then(|inverse| inverse.project(css))
+                    .is_some_and(|at| gap.view.contains(at) && !gap.reach.contains(at))
+            })
+            // Scroll nodes come in tree order, so a nested scroller comes last.
+            .max_by_key(|gap| gap.scroll.0)
     }
     /// Convert any window CSS point to a presented document's viewport, including
     /// coalesced samples and captured pointers outside the iframe's hit region.
@@ -386,6 +443,30 @@ impl ResolvedHitProperties {
         }
         true
     }
+}
+
+fn gaps(properties: &PropertyTrees) -> Box<[Gap]> {
+    properties
+        .transforms
+        .iter()
+        .enumerate()
+        .filter_map(|(index, transform)| {
+            let scroll = properties.scrolls.get(transform.scroll.0 as usize)?;
+            let covers = scroll
+                .covers
+                .filter(|_| transform.scroll != crate::ScrollId(0))?;
+            let at = scroll.initial_offset;
+            (!scroll.covers_view(at)).then(|| Gap {
+                space: crate::TransformId(index as u32),
+                scroll: transform.scroll,
+                view: Rect {
+                    origin: scroll.scrollport.origin.offset(at),
+                    size: scroll.scrollport.size,
+                },
+                reach: scroll.reach(covers),
+            })
+        })
+        .collect()
 }
 
 pub fn world_transforms(properties: &PropertyTrees) -> Vec<Matrix> {
