@@ -201,6 +201,12 @@ impl ScrollOffsets {
         true
     }
 
+    /// The offset the compositor shows `node` at next, which input that
+    /// steps from where the view is starts from.
+    pub fn offset(&self, node: &ScrollNode) -> Point {
+        node.clamp(self.0.lock().unwrap().offset(node).point)
+    }
+
     /// Where the compositor has scrolled ahead of the document, for a build
     /// to cull around.
     pub(crate) fn ahead(&self) -> BTreeMap<DocumentNode, ScrollAhead> {
