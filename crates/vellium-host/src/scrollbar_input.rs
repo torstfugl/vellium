@@ -82,18 +82,20 @@ impl Action {
         }
     }
 
-    fn can_step(self, hit: &ScrollbarHit<'_>) -> bool {
+    fn can_step(self, hit: &ScrollbarHit<'_>, scroll: &ScrollOffsets) -> bool {
         let (Self::Step { direction, page }, Some(axis), Some(g)) = (self, hit.axis, &hit.geometry)
         else {
             return false;
         };
         let [min, max] = hit.node.offset_limits()[axis as usize];
-        let offset = position(axis, hit.node.initial_offset);
+        // The thumb is drawn where the frame was presented, and the
+        // compositor can be ahead of that, so compare offsets instead.
+        let offset = position(axis, scroll.offset(hit.node));
         let pointer = position(axis, hit.local);
         if direction > 0. {
-            offset < max && (!page || pointer >= axis.start(g.thumb) + axis.length(g.thumb))
+            offset < max && (!page || offset <= g.drag_offset(pointer, axis.length(g.thumb)))
         } else {
-            offset > min && (!page || pointer < axis.start(g.thumb))
+            offset > min && (!page || offset > g.drag_offset(pointer, 0.))
         }
     }
 
@@ -108,7 +110,7 @@ impl Action {
                 scroll.scrollbar(hit.node, axis, offset.round(), false);
             }
             Self::Step { direction, page } => {
-                if self.can_step(hit) {
+                if self.can_step(hit, scroll) {
                     scroll.scrollbar(
                         hit.node,
                         axis,
@@ -275,7 +277,7 @@ impl ScrollbarInput {
         }) else {
             return false;
         };
-        if !cap.action.can_step(&hit) {
+        if !cap.action.can_step(&hit, &self.scroll) {
             return false;
         }
         if now > cap.repeat_at {
@@ -295,7 +297,7 @@ impl ScrollbarInput {
                     0.
                 };
                 let stop = g.drag_offset(position(axis, hit.local), edge);
-                let remaining = stop - position(axis, hit.node.initial_offset);
+                let remaining = stop - position(axis, self.scroll.offset(hit.node));
                 delta = direction * delta.abs().min(remaining.abs().ceil());
             }
             self.scroll.scrollbar(hit.node, axis, delta, true);

@@ -984,8 +984,7 @@ mod tests {
             panic!("the wheel reaches the document");
         };
         assert_eq!(reply.is_some(), queue.pending());
-        // Whether the wheel left an offset of its own in the compositor.
-        let moved = format!("{scroll:?}") != format!("{:?}", ScrollOffsets::default());
+        let moved = scroll.offset(&view.scrolls[1]) != view.scrolls[1].initial_offset;
         (moved, queue.pending())
     }
 

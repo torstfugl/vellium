@@ -635,6 +635,119 @@ mod tests {
         assert!(render.bars.targets().1.is_none());
     }
 
+    /// Paging repeats from the offset the compositor shows next, which can
+    /// be ahead of the presented one, and stops where the thumb meets the
+    /// pointer.
+    #[test]
+    fn track_paging_steps_from_the_compositors_offset() {
+        use std::time::Duration;
+        use vellium_types::{engine::ScrollbarTheme, fragment::FragmentKind};
+        let (mut document, mut render, hits) = connect(StartupReplay::Disabled);
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime-control.velpak");
+        let pack = crate::document::open_pack(&fixture).unwrap();
+        let mut engine = StaticDocument::from_pack(
+            &pack,
+            url::Url::parse("http://vellium.invalid/").unwrap(),
+            document.resources.clone(),
+        )
+        .unwrap()
+        .with_visible_scrollbars(true);
+        let viewport = vellium_types::render::Viewport {
+            css: Size {
+                width: 160.,
+                height: 120.,
+            },
+            device: [160, 120],
+            scale: 1.,
+            epoch: 1,
+        };
+        let tick = crate::static_tick(viewport);
+        let mut input = FrameInput {
+            tick,
+            media: Default::default(),
+            scroll: Default::default(),
+        };
+        input.media.scrollbars.theme = ScrollbarTheme::Fluent;
+        engine.update_layout(&input).unwrap();
+        let (tree, mirror) = engine.snapshot();
+        let mut tree = tree.clone();
+        let owner = tree
+            .nodes
+            .values()
+            .find(|n| n.kind != FragmentKind::Viewport && n.style.box_paint.scrollbars.is_some())
+            .unwrap()
+            .id;
+        let scroll = tree.nodes.get_mut(&owner).unwrap().scroll.as_mut().unwrap();
+        scroll.scrollport.size.height = 100.;
+        scroll.content.size.height = 2000.;
+        let port = scroll.scrollport;
+        document.painter.commit(&tick, &tree, mirror).unwrap();
+        render
+            .compositor
+            .adopt_latest(viewport, document.resources.watermark())
+            .unwrap();
+        let (tasks, _received) = mpsc::channel();
+        let now = tick.vsync;
+        render.mark_presented(1, now, &tasks).unwrap();
+        let snapshot = hits.latest().unwrap();
+        let point = Point {
+            x: port.max_x() + 5.,
+            y: port.origin.y + port.size.height * 0.6,
+        };
+        let hit = snapshot.scrollbar_at(point).unwrap();
+        assert_eq!(
+            hit.part,
+            Some(vellium_types::fragment::ScrollbarPart::Track)
+        );
+        let geometry = hit.geometry.unwrap();
+        let stop = geometry
+            .drag_offset(
+                point.y,
+                vellium_paint::ScrollAxis::Vertical.length(geometry.thumb),
+            )
+            .ceil();
+        let id = hit.node.owner;
+        let mut router = InputRouter::default();
+        let down = router.synthetic(
+            control::Request::Pointer(control::Pointer {
+                kind: control::PointerKind::Down,
+                x: point.x,
+                y: point.y,
+                button: 0,
+                buttons: 1,
+                modifiers: 0,
+                pointer_id: 1,
+                click_count: None,
+            }),
+            now,
+            viewport,
+            Some(&snapshot),
+        );
+        render
+            .dispatch_input(&tasks, down, router.mouse_position(), Some(snapshot), None)
+            .unwrap();
+        // Repeats with no frame presented in between.
+        for ms in [300, 600, 900, 1200, 1500] {
+            render
+                .bars
+                .repeat(&hits.latest().unwrap(), now + Duration::from_millis(ms));
+        }
+        render.compositor.latch_scroll();
+        render.mark_presented(2, now, &tasks).unwrap();
+        let shown = hits
+            .latest()
+            .unwrap()
+            .scrolls
+            .iter()
+            .find(|n| n.owner == id)
+            .unwrap()
+            .initial_offset
+            .y;
+        assert!(0. < stop && stop < 1900., "{stop}");
+        assert_eq!(shown, stop);
+    }
+
     #[test]
     fn scroll_presentation_reports_one_boundary_change_at_the_stationary_mouse() {
         let (mut document, mut render, hits) = connect(StartupReplay::Disabled);
