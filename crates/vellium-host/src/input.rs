@@ -359,6 +359,7 @@ impl InputRouter {
             document: target.document,
             request: self.request,
             target: target.node,
+            find_target: false,
             related,
             time,
             modifiers,
@@ -556,6 +557,7 @@ impl PresentedMouse {
             // This internal input has no waiting reply.
             request: 0,
             target: target.node,
+            find_target: false,
             related: changed_target(related, target),
             time,
             modifiers: self.modifiers,

@@ -270,6 +270,9 @@ pub struct InputTask {
     pub document: DocumentId,
     pub request: u32,
     pub target: NodeId,
+    /// The presented hit regions leave out what is at the input's position,
+    /// so the document finds the target there itself.
+    pub find_target: bool,
     pub related: NodeId,
     pub time: Instant,
     pub modifiers: Modifiers,

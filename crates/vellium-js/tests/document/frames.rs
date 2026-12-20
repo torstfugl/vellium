@@ -686,6 +686,7 @@ fn addressed_wheels_use_the_presented_document_generation() {
         InputTask {
             document: hit.document,
             target: hit.target,
+            find_target: false,
             request: 2,
             related: NodeId::NONE,
             time: now,
@@ -779,6 +780,7 @@ fn presented_pointer_capture_and_samples_follow_a_scaled_scrolled_nested_frame()
             task: InputTask {
                 document: address.document,
                 target: address.node,
+                find_target: false,
                 related: NodeId::NONE,
                 request: i as u32 + 1,
                 time: now + Duration::from_millis(i as u64),
@@ -906,6 +908,7 @@ fn tab_key_and_composition_follow_the_deepest_focused_document() {
         document: DocumentId::ROOT,
         request: 1,
         target: NodeId::NONE,
+        find_target: false,
         related: NodeId::NONE,
         time: now,
         modifiers,
@@ -1318,6 +1321,7 @@ fn iframe_drag_image_follows_offset_clip_and_scroll_and_external_drop_routes_to_
                 task: InputTask {
                     document: hit.document,
                     target: hit.target,
+                    find_target: false,
                     related: NodeId::NONE,
                     request: req,
                     time: now + Duration::from_millis(u64::from(req)),
@@ -1350,6 +1354,7 @@ fn iframe_drag_image_follows_offset_clip_and_scroll_and_external_drop_routes_to_
                 task: InputTask {
                     document: hit.document,
                     target: hit.target,
+                    find_target: false,
                     related: NodeId::NONE,
                     request: req,
                     time: now + Duration::from_millis(u64::from(req)),
@@ -1646,6 +1651,7 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
             task: InputTask {
                 document: hit.document,
                 target: hit.target,
+                find_target: false,
                 related: NodeId::NONE,
                 request: req,
                 time: now + Duration::from_millis(u64::from(req)),
@@ -1665,6 +1671,7 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
             task: InputTask {
                 document: hit.document,
                 target: hit.target,
+                find_target: false,
                 related: NodeId::NONE,
                 request: req,
                 time: now + Duration::from_millis(u64::from(req)),
@@ -1683,6 +1690,7 @@ fn external_drop_tracks_cross_frame_transitions_window_leave_and_mid_drag_remova
             task: InputTask {
                 document: doc,
                 target: NodeId::NONE,
+                find_target: false,
                 related: NodeId::NONE,
                 request: req,
                 time: now + Duration::from_millis(u64::from(req)),

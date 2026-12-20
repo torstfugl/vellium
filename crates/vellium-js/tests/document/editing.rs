@@ -11,6 +11,7 @@ fn input(target: NodeId, time: Instant, request: u32, input: Input) -> InputTask
         document: vellium_types::DocumentId::ROOT,
         request,
         target,
+        find_target: false,
         related: NodeId::from_raw(0),
         time: time + Duration::from_millis(u64::from(request)),
         modifiers: Modifiers::default(),

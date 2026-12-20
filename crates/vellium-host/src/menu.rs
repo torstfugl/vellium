@@ -581,6 +581,7 @@ mod tests {
             document: vellium_types::DocumentId::ROOT,
             request: 1,
             target: NodeId::NONE,
+            find_target: false,
             related: NodeId::NONE,
             time: Instant::now(),
             modifiers,

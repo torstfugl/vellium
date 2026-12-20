@@ -106,6 +106,7 @@ impl Host<'_> {
             document: vellium_types::DocumentId::ROOT,
             request: self.request,
             target,
+            find_target: false,
             related: NodeId::NONE,
             time: Instant::now(),
             modifiers: Modifiers::default(),

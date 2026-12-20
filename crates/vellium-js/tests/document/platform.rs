@@ -57,6 +57,7 @@ impl Harness {
                 document: vellium_types::DocumentId::ROOT,
                 request: 1,
                 target: BODY,
+                find_target: false,
                 related: NodeId::NONE,
                 time: self.now,
                 modifiers,

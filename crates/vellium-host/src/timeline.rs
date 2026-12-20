@@ -289,6 +289,7 @@ mod tests {
             document: vellium_types::DocumentId::ROOT,
             request,
             target: NodeId::NONE,
+            find_target: false,
             related: NodeId::NONE,
             time,
             modifiers: Modifiers::default(),
