@@ -67,6 +67,8 @@ struct Page<'a> {
     mailbox: Arc<FrameMailbox>,
     origin: Instant,
     sequence: u64,
+    /// How many frames the page has asked for.
+    requests: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl<'a> Page<'a> {
@@ -86,8 +88,16 @@ impl<'a> Page<'a> {
             }
         });
         let child_resources = resources.clone();
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::default());
+        let mut options = options(origin, true);
+        options.frame_demand = vellium_types::render::FrameDemand::new({
+            let requests = requests.clone();
+            move || {
+                requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+        });
         let mut runner = DocumentRunner::new_with_frame_factory(
-            options(origin, true),
+            options,
             pack.document_bytes().unwrap(),
             sources,
             Box::new(engine),
@@ -113,6 +123,7 @@ impl<'a> Page<'a> {
             mailbox,
             origin,
             sequence: 0,
+            requests,
         };
         page.frame();
         page.frame();
@@ -274,4 +285,41 @@ fn a_scroll_with_a_change_of_the_tree_takes_the_full_path() {
         scrolled.frame.property_trees.scrolls[1].initial_offset.y,
         37.0
     );
+}
+
+/// The compositor echoes a view again under a newer generation when the
+/// presented list does not cover it. The page asks for a frame for that echo
+/// alone, and the frame carries the new generation to paint.
+#[test]
+fn an_echo_of_the_same_offset_under_a_newer_generation_is_committed() {
+    use std::sync::atomic::Ordering;
+    let pack = open_basic_pack();
+    let mut page = Page::new(&pack);
+    page.scroll(STEPS[1], None);
+    let shown = page.frame().frame.property_trees.scrolls[1].clone();
+    let echo = |generation| ScrollOffset {
+        owner: shown.owner,
+        offset: shown.initial_offset,
+        generation,
+    };
+    for (generation, asks) in [
+        (shown.generation + 1, true),
+        (shown.generation + 1, false),
+        (shown.generation + 2, true),
+    ] {
+        let before = page.requests.load(Ordering::Relaxed);
+        page.runner
+            .scroll_sync(FrameId(page.sequence), page.sequence, &[echo(generation)])
+            .unwrap();
+        assert_eq!(
+            page.requests.load(Ordering::Relaxed) > before,
+            asks,
+            "{generation}"
+        );
+        let scroll = page.frame().frame.property_trees.scrolls[1].clone();
+        assert_eq!(
+            (scroll.initial_offset, scroll.generation),
+            (shown.initial_offset, generation)
+        );
+    }
 }
