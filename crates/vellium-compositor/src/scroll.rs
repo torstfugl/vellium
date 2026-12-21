@@ -335,6 +335,27 @@ impl ScrollOffsets {
             .map(|offset| offset.point)
     }
 
+    /// The presented offsets, for a build of what queries at them can hit.
+    pub(crate) fn presented_ahead(&self) -> BTreeMap<DocumentNode, ScrollAhead> {
+        let state = self.0.lock().unwrap();
+        state
+            .presented
+            .iter()
+            .map(|(&owner, offset)| {
+                (
+                    owner,
+                    ScrollAhead {
+                        generation: offset.generation,
+                        now: offset.point,
+                        to: offset.point,
+                        moved: state.moved.get(&owner).copied(),
+                        step: Point::default(),
+                    },
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn apply_presented(&self, properties: &mut PropertyTrees) {
         let state = self.0.lock().unwrap();
         for scroll in properties.scrolls.iter_mut().skip(1) {

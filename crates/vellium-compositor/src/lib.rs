@@ -16,9 +16,8 @@ use std::{sync::Arc, time::Instant};
 use arc_swap::ArcSwapOption;
 use vellium_paint::{
     AnimationSample, CommittedFrame, Damage, DebugView, DragOverlay, Frame, FramePublication,
-    HitSnapshot, build_drag_image_clipped, build_hit_test_for_document,
-    build_window_frame_with_overlays, frame_damage, hit_test_tree, hit_test_tree_all,
-    window_ime_area,
+    HitSnapshot, build_culled_hit_test, build_drag_image_clipped, build_window_frame_with_overlays,
+    frame_damage, hit_test_tree, hit_test_tree_all, window_ime_area,
 };
 use vellium_types::{
     DocumentId, NodeId, Point, ScrollOffset,
@@ -125,14 +124,26 @@ impl Painter {
                         (id == document).then_some(*frame)
                     }))
                 .then(|| (built.hit.clone(), properties, current))
+            })
+            // Built for the views at other offsets than those presented.
+            .filter(|(_, properties, _)| {
+                let mut presented = properties.clone();
+                self.scroll.apply_presented(&mut presented);
+                presented.covers_travel(&Default::default())
             });
         let (hit, mut properties) = match known {
             Some((hit, properties, true)) => (hit, properties),
             known => {
                 let (hit, properties) = match known {
                     Some((hit, properties, _)) => (hit, properties),
-                    None => build_hit_test_for_document(self.document_id(), fragments, mirror, dpr)
-                        .ok()?,
+                    None => build_culled_hit_test(
+                        self.document_id(),
+                        fragments,
+                        mirror,
+                        dpr,
+                        self.scroll.presented_ahead(),
+                    )
+                    .ok()?,
                 };
                 *hits = Some(BuiltHits {
                     generation: fragments.generation,

@@ -1640,6 +1640,73 @@ fn builds_follow_a_glide_that_leaves_what_the_list_covers() {
     );
 }
 
+/// Queries hit what the presented view shows, from a hit tree culled to it,
+/// which is built again when the view leaves what it covers.
+#[test]
+fn queries_hit_the_presented_view_from_a_tree_culled_to_it() {
+    let mirror = Looked::default();
+    let mailbox = Arc::new(FrameMailbox::default());
+    let snapshots = Arc::new(HitSnapshots::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter = Painter::new(mailbox.clone(), sender)
+        .with_scroll_offsets(Arc::clone(&offsets))
+        .with_hit_snapshots(Arc::clone(&snapshots));
+    let mut compositor =
+        Compositor::new(mailbox, Arc::clone(&snapshots)).with_scroll_offsets(Arc::clone(&offsets));
+    let tick = tick(1, 1);
+    let tree = long(0.0, 0, 1, 0);
+    painter.commit(&tick, &tree, &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let point = Point { x: 15.0, y: 50.0 };
+    assert_eq!(painter.hit_test(&tree, &mirror, point), Some(block(0)));
+    // The tree holds the groups of blocks that reach a scrollport each way,
+    // at most 12 of the 200 blocks.
+    let looked = mirror.0.take();
+    assert!(looked.len() <= 12, "{looked:?}");
+    for (y, index) in [(9000.0, 90), (9100.0, 91), (100.0, 1)] {
+        let scrolls = compositor
+            .current()
+            .unwrap()
+            .frame
+            .property_trees
+            .scrolls
+            .clone();
+        assert!(offsets.scrollbar(&scrolls[1], vellium_paint::ScrollAxis::Vertical, y, false));
+        compositor.latch_scroll();
+        compositor.mark_presented();
+        assert_eq!(
+            painter.hit_test(&tree, &mirror, point),
+            Some(block(index)),
+            "{y}"
+        );
+        let looked = mirror.0.take();
+        assert!(looked.len() <= 12, "{y}: {looked:?}");
+    }
+}
+
+/// The blocks paint looked up, which are those it built hit regions for.
+#[derive(Default)]
+struct Looked(std::cell::RefCell<std::collections::BTreeSet<NodeId>>);
+
+impl MirrorRead for Looked {
+    fn document(&self) -> NodeId {
+        Mirror.document()
+    }
+    fn node(&self, id: NodeId) -> Option<NodeRead<'_>> {
+        if id.raw() >= block(0).raw() {
+            self.0.borrow_mut().insert(id);
+        }
+        Mirror.node(id)
+    }
+    fn atom(&self, _: AtomId) -> Option<&[u16]> {
+        None
+    }
+}
+
 /// Drags the thumb through `moves`, one a frame in the host's order, with
 /// the document building after each echo, and then rests for 8 frames. The
 /// offset shown, its blank rows and what the list covers, frame by frame.

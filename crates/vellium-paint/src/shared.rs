@@ -182,6 +182,28 @@ pub fn build_hit_test_for_document(
     crate::build_resolved_hit_test(
         cache.source(document, fragments, mirror),
         &Mirror::new(mirror),
+        None,
+    )
+}
+
+/// The hit regions of a document that a view at the offsets of `ahead` can
+/// reach, as [`build_hit_test_for_document`] gives them where they are. Its
+/// property trees tell with [`PropertyTrees::covers_travel`] whether they
+/// still serve other offsets. It keeps no projections, so that a scroll
+/// through the document leaves nothing held.
+pub fn build_culled_hit_test(
+    document: DocumentId,
+    fragments: &css::FragmentTree,
+    mirror: &dyn css::MirrorRead,
+    dpr: f64,
+    ahead: std::collections::BTreeMap<vellium_types::DocumentNode, crate::ScrollAhead>,
+) -> Result<(HitTestTree, PropertyTrees), PaintError> {
+    let mut cache = ProjectionCache::default();
+    cache.open(document, fragments, dpr, true, true);
+    crate::build_resolved_hit_test(
+        cache.source(document, fragments, mirror),
+        &Mirror::new(mirror),
+        Some(ahead),
     )
 }
 

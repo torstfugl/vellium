@@ -602,14 +602,19 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
 }
 
 /// Rebuild the synchronous hit-test view from the current layout snapshot.
+/// The hit regions of a document, all of them, or with `ahead` only those
+/// that a view at those offsets can reach.
 pub(crate) fn build_resolved_hit_test(
     mut tree: impl Source,
     mirror: &dyn MirrorRead,
+    ahead: Option<BTreeMap<vellium_types::DocumentNode, crate::ScrollAhead>>,
 ) -> Result<(HitTestTree, PropertyTrees), PaintError> {
     let mut properties = PropertyBuilder::new();
     let document = tree.document();
     properties.document = document;
-    let fragments = prepare(&mut tree, &mut properties, false)?;
+    let cull = ahead.is_some();
+    properties.ahead = ahead.unwrap_or_default();
+    let fragments = prepare(&mut tree, &mut properties, cull)?;
     let mut regions = Vec::new();
     paint_order(&fragments, tree.root(), |index, phase| {
         let fragment = &fragments[index];
