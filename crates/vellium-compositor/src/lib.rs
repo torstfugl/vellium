@@ -344,7 +344,7 @@ impl FramePainter for Painter {
                 && overlays == self.previous_overlays
                 && previous.viewport == viewport
         });
-        let ahead = self.scroll.ahead();
+        let ahead = self.scroll.ahead(tick.vsync);
         let reused = unchanged.and_then(|previous| {
             let built = &previous.frame;
             if revisions == self.previous_revisions && built.property_trees.covers_travel(&ahead) {

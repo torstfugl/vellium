@@ -9,6 +9,13 @@ use vellium_types::{
 
 use crate::glide::Glide;
 
+/// How long after its last frame a node counts as moving.
+const MOTION: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Moves of a scrollbar's thumb this close together make one drag: a little
+/// over two frames at 60Hz.
+const DRAG: std::time::Duration = std::time::Duration::from_millis(34);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Offset {
     point: Point,
@@ -34,6 +41,13 @@ struct State {
     advanced: Option<Instant>,
     /// The document's own scrolling already applied, see `ScrollFrame::moved`.
     moved: BTreeMap<DocumentNode, Point>,
+    /// Each node's offset at the last frame time, how far it moved in that
+    /// frame, and the time.
+    motion: BTreeMap<DocumentNode, (Point, Point, Instant)>,
+    /// When each node last moved by a jump of its scrollbar's thumb, and the
+    /// nodes that jumped since the last frame time.
+    jumped: BTreeMap<DocumentNode, Instant>,
+    jumps: std::collections::BTreeSet<DocumentNode>,
     /// The offset sent again for a view at rest that its display list did
     /// not cover, see `presented`.
     asked: BTreeMap<DocumentNode, Offset>,
@@ -147,6 +161,10 @@ impl ScrollOffsets {
             current,
             glides,
             advanced,
+            motion,
+            presented,
+            jumped,
+            jumps,
             ..
         } = &mut *state;
         glides.retain(|owner, glide| {
@@ -160,6 +178,30 @@ impl ScrollOffsets {
             }
             !glide.finished(now)
         });
+        for (&owner, offset) in current.iter() {
+            // A node seen moving for the first time moved from where it was
+            // shown.
+            let from = presented
+                .get(&owner)
+                .map_or(offset.point, |shown| shown.point);
+            let (at, step, when) = motion.entry(owner).or_insert((from, Point::default(), now));
+            *step = Point {
+                x: offset.point.x - at.x,
+                y: offset.point.y - at.y,
+            };
+            // A lone jump of the thumb is not motion, but the moves of a drag
+            // that follow each other are.
+            if jumps.remove(&owner) {
+                let dragging = jumped
+                    .insert(owner, now)
+                    .is_some_and(|last| now.saturating_duration_since(last) <= DRAG);
+                if !dragging {
+                    *step = Point::default();
+                }
+            }
+            *at = offset.point;
+            *when = now;
+        }
         *advanced = (!glides.is_empty()).then_some(now);
         advanced.is_some()
     }
@@ -191,6 +233,9 @@ impl ScrollOffsets {
         }
         *position = next;
         state.glides.remove(&node.owner);
+        if !relative {
+            state.jumps.insert(node.owner);
+        }
         state.current.insert(
             node.owner,
             Offset {
@@ -208,9 +253,17 @@ impl ScrollOffsets {
     }
 
     /// Where the compositor has scrolled ahead of the document, for a build
-    /// to cull around.
-    pub(crate) fn ahead(&self) -> BTreeMap<DocumentNode, ScrollAhead> {
+    /// at `now` to cull around.
+    pub(crate) fn ahead(&self, now: Instant) -> BTreeMap<DocumentNode, ScrollAhead> {
         let state = self.0.lock().unwrap();
+        // A frame time that stopped coming means the node stopped.
+        let step = |owner: &DocumentNode| {
+            state
+                .motion
+                .get(owner)
+                .filter(|(_, _, when)| now.saturating_duration_since(*when) <= MOTION)
+                .map_or(Point::default(), |&(_, step, _)| step)
+        };
         let mut ahead: BTreeMap<_, _> = state
             .current
             .iter()
@@ -226,6 +279,7 @@ impl ScrollOffsets {
                         now: offset.point,
                         to,
                         moved: state.moved.get(&owner).copied(),
+                        step: step(&owner),
                     },
                 )
             })
@@ -238,6 +292,7 @@ impl ScrollOffsets {
                 now: glide.from,
                 to: glide.to,
                 moved: state.moved.get(&owner).copied(),
+                step: step(&owner),
             });
         }
         ahead
@@ -435,6 +490,52 @@ mod tests {
             offsets.insert(node.owner, Offset { point, generation });
         }
         point != saved.point
+    }
+
+    /// A build learns how far the compositor moved a node in its last
+    /// frame, until frames stop coming for it.
+    #[test]
+    fn ahead_carries_the_last_frames_step_while_frames_come() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(2, 500.0),
+        ];
+        let owner = nodes[1].owner;
+        let offsets = ScrollOffsets::default();
+        let start = Instant::now();
+        let frame = Duration::from_millis(16);
+        let step = |at| offsets.ahead(at)[&owner].step.y;
+        // The first frame that sees the node has nothing to compare with.
+        for (index, (delta, moved)) in [(10.0, 0.0), (30.0, 30.0), (0.0, 0.0)]
+            .into_iter()
+            .enumerate()
+        {
+            offsets.wheel(&nodes, &[owner], [0.0, delta], DeltaMode::Pixel, None);
+            let at = start + frame * index as u32;
+            offsets.advance(at, 1.0);
+            offsets.latch(&mut nodes);
+            assert_eq!(step(at), moved, "frame {index}");
+        }
+        offsets.wheel(&nodes, &[owner], [0.0, 30.0], DeltaMode::Pixel, None);
+        offsets.advance(start + frame * 3, 1.0);
+        assert_eq!(step(start + frame * 3), 30.0);
+        assert_eq!(step(start + frame * 3 + MOTION * 2), 0.0);
+        // A jump of the scrollbar's thumb is not motion.
+        offsets.latch(&mut nodes);
+        assert!(offsets.scrollbar(&nodes[1], vellium_paint::ScrollAxis::Vertical, 400.0, false));
+        offsets.advance(start + frame * 4, 1.0);
+        assert_eq!(step(start + frame * 4), 0.0);
+        // The moves of a drag that follow it are.
+        offsets.latch(&mut nodes);
+        assert!(offsets.scrollbar(&nodes[1], vellium_paint::ScrollAxis::Vertical, 440.0, false));
+        offsets.advance(start + frame * 5, 1.0);
+        assert_eq!(step(start + frame * 5), 40.0);
+        // A move after a pause starts again.
+        offsets.latch(&mut nodes);
+        let later = start + frame * 5 + DRAG * 2;
+        assert!(offsets.scrollbar(&nodes[1], vellium_paint::ScrollAxis::Vertical, 480.0, false));
+        offsets.advance(later, 1.0);
+        assert_eq!(step(later), 0.0);
     }
 
     #[test]

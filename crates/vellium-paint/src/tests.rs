@@ -2057,6 +2057,7 @@ mod groups {
             now: Point { x: 0.0, y: now },
             to: Point { x: 0.0, y: to },
             moved: Some(Point::default()),
+            step: Point::default(),
         };
         let mut tree = stack(500);
         // A scrollport of 400 by 300 each way.
@@ -2086,6 +2087,60 @@ mod groups {
             covers(&tree, ahead(1, 4000.0, 9700.0)),
             Rect::new(-400.0, 3800.0, 800.0, 600.0)
         );
+    }
+
+    /// A moving view is covered where it will be when the build is shown:
+    /// half a scrollport behind and the way there plus a scrollport ahead,
+    /// six scrollports in all at most, and always the view itself.
+    #[test]
+    fn a_build_covers_ahead_of_a_moving_view() {
+        let owner = DocumentId::ROOT.node(node(1));
+        let tree = stack(500);
+        let covers = |step: f32| {
+            let mut cache = ProjectionCache::default();
+            cache.scroll_ahead(std::collections::BTreeMap::from([(
+                owner,
+                crate::ScrollAhead {
+                    generation: 1,
+                    now: Point { x: 0.0, y: 4000.0 },
+                    to: Point { x: 0.0, y: 4000.0 },
+                    moved: Some(Point::default()),
+                    step: Point { x: 0.0, y: step },
+                },
+            )]));
+            let covers = frame(&tree, &mut cache).property_trees.scrolls[1]
+                .covers
+                .unwrap();
+            (covers.origin.y, covers.max_y())
+        };
+        // A scrollport 300 high, and builds shown two frames on.
+        assert_eq!(covers(0.0), (3700.0, 4300.0));
+        assert_eq!(covers(100.0), (3850.0, 4500.0));
+        assert_eq!(covers(-100.0), (3500.0, 4150.0));
+        assert_eq!(covers(1000.0), (3850.0, 5650.0));
+        // A list stays while where the view is and where it is a frame on are
+        // half a scrollport inside what it covers.
+        let mut cache = ProjectionCache::default();
+        let mut moving = tree.clone();
+        scroll_to(&mut moving, 4000.0);
+        let built = frame(&moving, &mut cache);
+        let stays = |now: f32, step: f32| {
+            built
+                .property_trees
+                .covers_travel(&std::collections::BTreeMap::from([(
+                    owner,
+                    crate::ScrollAhead {
+                        generation: 1,
+                        now: Point { x: 0.0, y: now },
+                        to: Point { x: 0.0, y: now },
+                        moved: Some(Point::default()),
+                        step: Point { x: 0.0, y: step },
+                    },
+                )]))
+        };
+        assert!(stays(4100.0, 0.0));
+        assert!(stays(4100.0, 50.0));
+        assert!(!stays(4100.0, 100.0));
     }
 
     /// A box with hidden overflow and an auto height scrolls nothing, and a

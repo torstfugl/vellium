@@ -1388,6 +1388,7 @@ fn scroll_far(
 
 #[test]
 fn a_scrollbar_drag_past_a_culled_list_shows_the_offset_and_asks_for_a_build() {
+    // A jump is not motion, so the build covers a scrollport each way.
     scroll_far(
         |offsets, scrolls, y| {
             assert!(offsets.scrollbar(&scrolls[1], vellium_paint::ScrollAxis::Vertical, y, false));
@@ -1398,6 +1399,8 @@ fn a_scrollbar_drag_past_a_culled_list_shows_the_offset_and_asks_for_a_build() {
 
 #[test]
 fn a_large_wheel_delta_past_a_culled_list_shows_the_offset_and_asks_for_a_build() {
+    // A wheel moves the view, so the build covers half a scrollport behind
+    // and as far ahead as six scrollports in all allow.
     scroll_far(
         |offsets, scrolls, y| {
             let delta = y - scrolls[1].initial_offset.y;
@@ -1409,7 +1412,7 @@ fn a_large_wheel_delta_past_a_culled_list_shows_the_offset_and_asks_for_a_build(
                 None
             ));
         },
-        |y| Rect::new(-200.0, y - 200.0, 400.0, 400.0),
+        |y| Rect::new(-200.0, y - 100.0, 400.0, 1200.0),
     );
 }
 
@@ -1635,4 +1638,90 @@ fn builds_follow_a_glide_that_leaves_what_the_list_covers() {
         blank.iter().all(|&ms| Some(ms) < arrived),
         "{blank:?} {arrived:?}"
     );
+}
+
+/// Drags the thumb through `moves`, one a frame in the host's order, with
+/// the document building after each echo, and then rests for 8 frames. The
+/// offset shown, its blank rows and what the list covers, frame by frame.
+fn drag(moves: &[f32]) -> Vec<(f32, usize, Option<Rect>)> {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter =
+        Painter::new(mailbox.clone(), sender).with_scroll_offsets(Arc::clone(&offsets));
+    let mut compositor =
+        Compositor::new(mailbox, Arc::default()).with_scroll_offsets(Arc::clone(&offsets));
+    let tick = tick(1, 1);
+    painter.commit(&tick, &long(0.0, 0, 1, 0), &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let mut frames = Vec::new();
+    let mut revision = 0;
+    for index in 0..moves.len() + 8 {
+        let at = tick.vsync + Duration::from_millis(16) * (index as u32 + 1);
+        if let Some(&y) = moves.get(index) {
+            let scrolls = compositor
+                .current()
+                .unwrap()
+                .frame
+                .property_trees
+                .scrolls
+                .clone();
+            offsets.scrollbar(&scrolls[1], vellium_paint::ScrollAxis::Vertical, y, false);
+        }
+        compositor.advance_scroll(at, 2.0);
+        compositor.adopt_latest(tick.viewport, ResourceSeq(0));
+        compositor.latch_scroll();
+        compositor.mark_presented();
+        let (y, blank) = shown(&compositor);
+        frames.push((y, blank, covers(&compositor)));
+        if let Some(echo) = compositor.take_scroll_echo().last() {
+            revision += 1;
+            let mut build = tick;
+            build.vsync = at;
+            let tree = long(echo.offset.y, echo.generation, 1, revision);
+            painter.commit(&build, &tree, &Mirror).unwrap();
+        }
+    }
+    frames
+}
+
+/// The moves of a steady drag count as motion, so each build covers ahead
+/// in the drag's direction and the view stays covered after the first.
+#[test]
+fn a_steady_thumb_drag_is_covered_ahead() {
+    let moves: Vec<f32> = (1..=20).map(|step| step as f32 * 300.0).collect();
+    let frames = drag(&moves);
+    for (index, &(y, blank, covers)) in frames.iter().enumerate().skip(2) {
+        assert_eq!(blank, 0, "frame {index} at {y}");
+        if index < moves.len() {
+            let covers = covers.unwrap();
+            assert!(covers.max_y() > y, "frame {index} at {y}: {covers:?}");
+        }
+    }
+}
+
+/// A drag that turns back and stops leaves the view covered at rest.
+#[test]
+fn a_thumb_drag_that_turns_back_is_covered_at_rest() {
+    let down = (1..=8).map(|step| step as f32 * 400.0);
+    let up = (1..=8).map(|step| 3200.0 - step as f32 * 350.0);
+    let moves: Vec<f32> = down.chain(up).collect();
+    let frames = drag(&moves);
+    for &(y, blank, _) in &frames[moves.len() + 1..] {
+        assert_eq!((y, blank), (400.0, 0));
+    }
+}
+
+/// A drag of 24 scrollports a frame outruns what any build covers, and the
+/// view is covered from the first frame after it stops.
+#[test]
+fn a_thumb_drag_past_any_coverage_is_covered_once_it_stops() {
+    let moves: Vec<f32> = (1..=3).map(|step| step as f32 * 4800.0).collect();
+    let frames = drag(&moves);
+    for &(y, blank, _) in &frames[moves.len()..] {
+        assert_eq!((y, blank), (14400.0, 0));
+    }
 }

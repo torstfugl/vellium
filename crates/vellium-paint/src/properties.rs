@@ -170,18 +170,44 @@ pub struct ScrollNode {
 /// Where the compositor has scrolled a node ahead of the document, as of
 /// `generation`: its offset now, where a running glide ends, and the
 /// document's own scrolling it has applied, see [`ScrollNode::moved`], once
-/// it has seen the node.
+/// it has seen the node. `step` is how far it moved the node in its last
+/// frame, and zero once the node stops.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollAhead {
     pub generation: u64,
     pub now: Point,
     pub to: Point,
     pub moved: Option<Point>,
+    pub step: Point,
 }
 
-/// Scrollports a build paints past the view, behind and ahead of the way
-/// it travels.
-const OVERSCAN: [f32; 2] = [1.0, 1.0];
+/// Frames a build takes to be shown after the compositor's offsets it
+/// starts from.
+const LATENCY: f32 = 2.0;
+
+/// Scrollports of offsets a build covers at most, which bounds paint
+/// whatever the speed.
+const MAX_REACH: f32 = 6.0;
+
+/// The offsets a build covers on one axis, from `low` to `high` where the
+/// view goes and `step` pixels a frame in a scrollport of `port`. A view at
+/// rest gets a scrollport each way. A moving one gets half a scrollport
+/// behind and the way to where it will be when the build is shown, plus a
+/// scrollport, as far as [`MAX_REACH`] allows. Either way the view itself
+/// is covered.
+fn overscan(low: f32, high: f32, step: f32, port: f32) -> (f32, f32) {
+    if step == 0.0 {
+        return (low - port, high + port);
+    }
+    let ahead = LATENCY * step.abs() + port;
+    if step > 0.0 {
+        let from = low - port / 2.0;
+        (from, (high + ahead).min(from + MAX_REACH * port))
+    } else {
+        let to = high + port / 2.0;
+        ((low - ahead).max(to - MAX_REACH * port), to)
+    }
+}
 
 /// Scrollports of a glide a build covers. Paint stays independent of the
 /// document's size even when a glide crosses all of it.
@@ -236,6 +262,14 @@ impl ScrollNode {
         [now, to]
     }
 
+    /// How far the compositor moved the node in its last frame, as of an
+    /// `ahead` no older than the document's offset.
+    fn step(&self, ahead: Option<&ScrollAhead>) -> Point {
+        ahead
+            .filter(|ahead| ahead.generation >= self.generation)
+            .map_or(Point::default(), |ahead| ahead.step)
+    }
+
     /// Whether the display list covers the view at `offset`.
     pub fn covers_view(&self, offset: Point) -> bool {
         self.covers.is_none_or(|covers| contains(covers, offset))
@@ -259,23 +293,14 @@ impl ScrollNode {
         self.offset_limits().iter().all(|[min, max]| min >= max)
     }
 
-    /// The offsets whose view a build covers when the view goes through
-    /// `travel`, which [`Self::travel`] gives.
-    pub fn coverage(&self, [now, to]: [Point; 2]) -> Rect {
+    /// The offsets whose view a build covers, across the [`Self::travel`]
+    /// of `ahead` and past it by [`overscan`].
+    pub fn coverage(&self, ahead: Option<&ScrollAhead>) -> Rect {
+        let [now, to] = self.travel(ahead);
+        let step = self.step(ahead);
         let port = self.scrollport.size;
-        let axis = |now: f32, to: f32, from: f32, port: f32| {
-            let [behind, ahead] = OVERSCAN.map(|screens| screens * port);
-            let (low, high) = (now.min(to), now.max(to));
-            if to < from {
-                (low - ahead, high + behind)
-            } else if to > from {
-                (low - behind, high + ahead)
-            } else {
-                (low - ahead.max(behind), high + ahead.max(behind))
-            }
-        };
-        let (left, right) = axis(now.x, to.x, self.initial_offset.x, port.width);
-        let (top, bottom) = axis(now.y, to.y, self.initial_offset.y, port.height);
+        let (left, right) = overscan(now.x.min(to.x), now.x.max(to.x), step.x, port.width);
+        let (top, bottom) = overscan(now.y.min(to.y), now.y.max(to.y), step.y, port.height);
         Rect::new(left, top, right - left, bottom - top)
     }
 
@@ -361,8 +386,9 @@ impl PropertyTrees {
     }
 
     /// Whether the display list still covers where the compositor shows each
-    /// scroll node next, half a scrollport short of the edge so that it can
-    /// scroll on from there before a new build arrives.
+    /// scroll node next, and a frame later at the speed it moves, half a
+    /// scrollport short of the edge so that it can scroll on from there
+    /// before a new build arrives.
     pub fn covers_travel(&self, ahead: &BTreeMap<DocumentNode, ScrollAhead>) -> bool {
         self.scrolls.iter().all(|node| {
             node.covers.is_none_or(|covers| {
@@ -371,9 +397,14 @@ impl PropertyTrees {
                     -node.scrollport.size.width / 2.0,
                     -node.scrollport.size.height / 2.0,
                 );
-                node.travel(ahead.get(&node.owner))
-                    .iter()
-                    .all(|&at| contains(inside, at))
+                let ahead = ahead.get(&node.owner);
+                let [now, to] = node.travel(ahead);
+                let step = node.step(ahead);
+                let next = node.clamp(Point {
+                    x: now.x + step.x,
+                    y: now.y + step.y,
+                });
+                [now, to, next].iter().all(|&at| contains(inside, at))
             })
         })
     }
@@ -517,7 +548,7 @@ impl PropertyBuilder {
             transform = node.parent;
         };
         let scroll = &mut self.scrolls[scroll.0 as usize];
-        let covers = scroll.coverage(scroll.travel(self.ahead.get(&scroll.owner)));
+        let covers = scroll.coverage(self.ahead.get(&scroll.owner));
         let culls = misses(ink, scroll.reach(covers));
         if culls {
             scroll.covers = Some(covers);
