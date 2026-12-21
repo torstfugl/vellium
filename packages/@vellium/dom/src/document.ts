@@ -258,6 +258,12 @@ function allocate(document: Document): number {
 
 export function journalFor(node: Node): Journal | null { return documents.get(ownerOf(node))!.journal; }
 
+/**
+ * Counts changes to anything a selector can match: children, attributes, text
+ * and element state. A cached detached document is valid while it is unchanged.
+ */
+let matchVersion = 0;
+
 export function nodeId(node: Node): number {
   const state = nodeState(node);
   if (state.id === 0) {
@@ -738,6 +744,7 @@ function replaceCharacterData(node: Node, offset: number, count: number, data: s
   const state = nodeState(node);
   const oldValue = state.value!;
   state.value = oldValue.slice(0, offset) + data + oldValue.slice(offset + count);
+  matchVersion++;
   journalFor(node)?.record(Opcode.SetText, nodeId(node), state.value, 0);
   if (implementsNode(node, Text) && implementsNode(node.parentNode, HTMLStyleElement)) syncStyleText(node.parentNode, true);
   queueMutation(node, { type: "characterData", oldValue });
@@ -847,6 +854,7 @@ export class ShadowRoot extends DocumentFragment {
     const state = nodeState(this);
     state.host = host;
     nodeState(host).shadow = this;
+    matchVersion++;
     // The engine creates the root and links it to its host in one record.
     journalFor(this)?.record(Opcode.AttachShadow, id, nodeId(host), 0);
     // A shadow root and its host are released together.
@@ -1486,10 +1494,12 @@ export function isModalDialog(element: Element): boolean {
 }
 
 export function stateOn(element: Element, mask: number, enabled: boolean): void {
+  matchVersion++;
   journalFor(element)?.record(Opcode.SetState, nodeId(element), enabled ? mask : 0, mask);
 }
 
 function writeValue(element: Element, value: string): void {
+  matchVersion++;
   journalFor(element)?.record(Opcode.SetValue, nodeId(element), value, 0);
 }
 
@@ -5197,6 +5207,7 @@ function attributesFor(element: Element, key: string): Map<string, Attribute> | 
 }
 
 function storeAttribute(element: Element, attribute: Attribute): void {
+  matchVersion++;
   if (namesElement(attribute)) elementNames.add(attribute.value);
   const attributes = nodeState(element).attributes ??= new Map();
   const key = attributeKey(attribute.namespaceURI, attribute.localName);
@@ -5237,6 +5248,7 @@ function eraseAttribute(element: Element, attribute: Attribute): void {
   const key = attributeKey(attribute.namespaceURI, attribute.localName);
   detachAttr(element, key, attribute);
   nodeState(element).attributes!.delete(key);
+  matchVersion++;
   invalidateWindowName(element, attribute);
   const journal = journalFor(element);
   if (journal !== null) {
@@ -5434,6 +5446,8 @@ function adoptSubtree(targetDoc: Document, root: Node): void {
       for (const slotted of assigned) targetJournal.record(Opcode.AssignSlot, nodeId(node), nodeId(slotted), 0);
     }
   } else if (sourceJournal === targetJournal) {
+    // Detached builds carry the quirks mode of the owner.
+    matchVersion++;
     setOwnerSubtree(targetDoc, root);
   }
   for (const node of [root, ...shadowIncludingDescendants(root)]) {
@@ -5528,6 +5542,7 @@ function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
 
 function linkFreshChild(parent: Node, parentState: NodeState, child: Node): number {
   const state = nodeState(child);
+  matchVersion++;
   (parentState.children ??= []).push(child);
   parentState.childElements = undefined;
   state.parent = parent;
@@ -5544,6 +5559,7 @@ function detach(parent: Node, child: Node): void {
   const siblings = parentState.children!;
   const index = siblings.indexOf(child);
   rangesBeforeRemove(child, parent, index);
+  matchVersion++;
   siblings.splice(index, 1);
   parentState.childElements = undefined;
   state.parent = null;
@@ -5578,6 +5594,7 @@ function insert(parent: Node, child: Node, before: Node | null): void {
   const index = before === null ? siblings.length : siblings.indexOf(before);
   if (before !== null) rangesAfterInsert(parent, index);
   siblings.splice(index, 0, child);
+  matchVersion++;
   parentState.childElements = undefined;
   childState.parent = parent;
   // A standalone document gets its journal ID on its first insertion.
@@ -5614,6 +5631,7 @@ function applyAttribute(node: Node, atom: JournalAtom, value: string | null): vo
   const key = attributeKey(namespace, localName);
   if (value === null) {
     nodeState(node).attributes?.delete(key);
+    matchVersion++;
   } else {
     const prefix = namespace !== "" && name.includes(":") ? name.slice(0, name.indexOf(":")) : null;
     storeAttribute(node, { name, localName, value, namespaceURI: namespace || null, prefix });
@@ -5933,15 +5951,10 @@ type DocumentBindings = {
   parseFragment(html: string, contextId: number): ParsedNode[];
   parseHtml?(html: string): ParsedHtmlDocument;
   parseXml?(xml: string): ParsedNode[] | XmlParseError;
-  selectDetached?(
-    batches: ArrayBuffer[],
-    rootId: number,
-    quirks: QuirksMode,
-    isHtml: boolean,
-    scopeId: number,
-    selector: string,
-    mode: string,
-  ): unknown;
+  /** Builds an engine document for a tree with no journal and returns its handle. */
+  buildDetached?(batches: ArrayBuffer[], rootId: number, quirks: QuirksMode, isHtml: boolean): number;
+  selectDetached?(handle: number, scopeId: number, selector: string, mode: string): unknown;
+  dropDetached?(handle: number): void;
   /** Set when the document's HTTP origin provides what the pack does not. */
   servedOrigin?: boolean;
   query(kind: number, id: number, arg?: unknown): unknown;
@@ -6155,13 +6168,28 @@ export function nativeRead(node: Node, kind: number, argument?: unknown): unknow
   return readFromEngine(node, (bindings, id) => bindings.query(kind, kind === 6 ? 0 : id, argument));
 }
 
-function selectDetached(node: Node, selector: string, mode: string): { result: unknown; nodes: Map<number, Node> } {
-  const document = ownerOf(node);
-  const state = documents.get(document)!;
-  const bindings = state.bindings ?? (realmDocument !== undefined ? documents.get(realmDocument)?.bindings : undefined);
-  if (bindings?.selectDetached === undefined) {
-    fail("NotSupportedError", "Synchronous DOM reads require the document engine");
-  }
+type DetachedBuild = {
+  bindings: DocumentBindings;
+  handle: number;
+  version: number;
+  quirks: QuirksMode;
+  html: boolean;
+  nodes: Map<number, Node>;
+  ids: Map<Node, number>;
+};
+
+/** The built engine documents of detached roots, least recently used first. */
+const detachedBuilds = new Map<Node, DetachedBuild>();
+const MAX_DETACHED_BUILDS = 4;
+
+function dropDetachedBuild(root: Node): void {
+  const build = detachedBuilds.get(root);
+  if (build === undefined) return;
+  detachedBuilds.delete(root);
+  build.bindings.dropDetached?.(build.handle);
+}
+
+function buildDetached(root: Node, state: DocumentState, bindings: DocumentBindings): DetachedBuild {
   const batches: ArrayBuffer[] = [];
   const tempJournal = new Journal((buffer, length) => {
     batches.push(buffer.slice(0, length));
@@ -6169,12 +6197,11 @@ function selectDetached(node: Node, selector: string, mode: string): { result: u
   });
   let nextSlot = 2;
   const allocateTemp = () => nextSlot++;
-  const idToNode = new Map<number, Node>();
-  let scopeId = 0;
-  const root = node.getRootNode();
+  const nodes = new Map<number, Node>();
+  const ids = new Map<Node, number>();
   const track = (item: Node, id: number) => {
-    idToNode.set(id, item);
-    if (item === node) scopeId = id;
+    nodes.set(id, item);
+    ids.set(item, id);
   };
   if (implementsNode(root, Document)) {
     track(root, 1);
@@ -6187,9 +6214,38 @@ function selectDetached(node: Node, selector: string, mode: string): { result: u
     tempJournal.record(Opcode.Insert, 1, childId, 0);
   }
   tempJournal.flush();
+  const handle = bindings.buildDetached!(batches, 1, state.quirks, state.html);
+  return { bindings, handle, version: matchVersion, quirks: state.quirks, html: state.html, nodes, ids };
+}
+
+function selectDetached(node: Node, selector: string, mode: string): { result: unknown; nodes: Map<number, Node> } {
+  const document = ownerOf(node);
+  const state = documents.get(document)!;
+  const bindings = state.bindings ?? (realmDocument !== undefined ? documents.get(realmDocument)?.bindings : undefined);
+  if (bindings?.selectDetached === undefined || bindings.buildDetached === undefined) {
+    fail("NotSupportedError", "Synchronous DOM reads require the document engine");
+  }
+  const root = node.getRootNode();
+  let build = detachedBuilds.get(root);
+  if (build !== undefined && (build.version !== matchVersion || build.bindings !== bindings || build.quirks !== state.quirks ||
+      build.html !== state.html)) {
+    dropDetachedBuild(root);
+    build = undefined;
+  }
+  if (build === undefined) {
+    // A stale build can never be used again, so free it now instead of waiting for eviction.
+    for (const [other, entry] of detachedBuilds) if (entry.version !== matchVersion) dropDetachedBuild(other);
+    build = buildDetached(root, state, bindings);
+    detachedBuilds.set(root, build);
+    if (detachedBuilds.size > MAX_DETACHED_BUILDS) dropDetachedBuild(detachedBuilds.keys().next().value!);
+  } else {
+    // Move to the most recently used end.
+    detachedBuilds.delete(root);
+    detachedBuilds.set(root, build);
+  }
   try {
-    const result = bindings.selectDetached(batches, 1, state.quirks, state.html, scopeId, String(selector), mode);
-    return { result, nodes: idToNode };
+    const result = bindings.selectDetached(build.handle, build.ids.get(node) ?? 0, String(selector), mode);
+    return { result, nodes: build.nodes };
   } catch (error) {
     if (error instanceof SyntaxError) fail("SyntaxError", error.message);
     throw error;

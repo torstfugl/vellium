@@ -149,21 +149,34 @@ pub trait DocumentEngine {
         Err(EngineError::Unsupported("HTML document parsing"))
     }
 
-    /// Run a CSS selector query against a detached inert document without touching
-    /// the live document mirror, for `DOMParser`.
-    #[allow(clippy::too_many_arguments)]
-    fn select_detached(
-        &self,
+    /// Build an inert document from a recorded tree that has no journal, for
+    /// selector queries on detached trees and `DOMParser` results. It stays
+    /// until `drop_detached`, so one build serves many queries.
+    fn build_detached(
+        &mut self,
         _root: NodeId,
         _quirks: crate::pack::QuirksMode,
         _is_html: bool,
         _batches: &[DecodedBatch<'_>],
+    ) -> Result<u32, EngineError> {
+        Err(EngineError::Unsupported("detached selector query"))
+    }
+
+    /// Run a CSS selector query against a document from `build_detached`
+    /// without touching the live document mirror.
+    fn select_detached(
+        &self,
+        _handle: u32,
         _scope: NodeId,
         _selector: &str,
         _mode: SelectMode,
     ) -> Result<QueryValue, EngineError> {
         Err(EngineError::Unsupported("detached selector query"))
     }
+
+    /// Free a document from `build_detached`. An unknown handle is ignored.
+    fn drop_detached(&mut self, _handle: u32) {}
+
     fn measure_text(&mut self, request: MeasureText<'_>) -> Result<TextMetrics, EngineError>;
 
     /// Parse a CSS color against the canvas's current style without flushing.

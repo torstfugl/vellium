@@ -2,7 +2,7 @@
 //! The packed document thread entry point used by the composition binary.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     sync::atomic::{AtomicU64, Ordering},
     time::Instant,
 };
@@ -65,6 +65,8 @@ pub struct StaticDocument<'pack> {
     measure_timings: bool,
     full_layout: bool,
     motion: crate::motion::Published,
+    detached: BTreeMap<u32, Document>,
+    next_detached: u32,
 }
 
 impl std::fmt::Debug for StaticDocument<'_> {
@@ -179,6 +181,8 @@ impl<'pack> StaticDocument<'pack> {
             measure_timings,
             full_layout: std::env::var_os("VELLIUM_FULL_LAYOUT").is_some_and(|value| value == "1"),
             motion: Default::default(),
+            detached: BTreeMap::new(),
+            next_detached: 1,
             snapshot: crate::empty_fragments(),
         }
     }
@@ -1496,16 +1500,13 @@ impl DocumentEngine for StaticDocument<'_> {
         crate::html_fragment::parse_document(html, self.measure_timings)
     }
 
-    fn select_detached(
-        &self,
+    fn build_detached(
+        &mut self,
         root: NodeId,
         quirks: vellium_types::pack::QuirksMode,
         is_html: bool,
         batches: &[DecodedBatch<'_>],
-        scope: NodeId,
-        selector: &str,
-        mode: SelectMode,
-    ) -> Result<QueryValue, EngineError> {
+    ) -> Result<u32, EngineError> {
         let quirks = match quirks {
             vellium_types::pack::QuirksMode::Standards => style::context::QuirksMode::NoQuirks,
             vellium_types::pack::QuirksMode::LimitedQuirks => {
@@ -1523,12 +1524,36 @@ impl DocumentEngine for StaticDocument<'_> {
             document.apply_decoded(batch).map_err(to_engine_error)?;
         }
         document.refresh_selectors();
+        while self.next_detached == 0 || self.detached.contains_key(&self.next_detached) {
+            self.next_detached = self.next_detached.wrapping_add(1);
+        }
+        let handle = self.next_detached;
+        self.next_detached = handle.wrapping_add(1);
+        self.detached.insert(handle, document);
+        Ok(handle)
+    }
+
+    fn select_detached(
+        &self,
+        handle: u32,
+        scope: NodeId,
+        selector: &str,
+        mode: SelectMode,
+    ) -> Result<QueryValue, EngineError> {
+        let document = self
+            .detached
+            .get(&handle)
+            .ok_or(EngineError::Unsupported("freed detached document"))?;
         document.select(
             scope,
             selector,
             mode,
             &self.cascade.resources().document_url.clone().into(),
         )
+    }
+
+    fn drop_detached(&mut self, handle: u32) {
+        self.detached.remove(&handle);
     }
 
     fn measure_text(&mut self, request: MeasureText<'_>) -> Result<TextMetrics, EngineError> {

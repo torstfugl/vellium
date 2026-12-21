@@ -346,7 +346,9 @@ pub(crate) fn install(
         ("parseFragment", v8::Function::new(scope, parse_fragment)),
         ("parseHtml", v8::Function::new(scope, parse_html)),
         ("parseXml", v8::Function::new(scope, parse_xml)),
+        ("buildDetached", v8::Function::new(scope, build_detached)),
         ("selectDetached", v8::Function::new(scope, select_detached)),
+        ("dropDetached", v8::Function::new(scope, drop_detached)),
         ("measureText", v8::Function::new(scope, measure_text)),
         ("logError", v8::Function::new(scope, log_error)),
         (
@@ -993,7 +995,7 @@ fn parse_xml(
     }
 }
 
-fn select_detached(
+fn build_detached(
     scope: &mut PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments,
     mut result: v8::ReturnValue,
@@ -1003,15 +1005,6 @@ fn select_detached(
         let root = NodeId::from_raw(unsigned(args.get(1))?);
         let quirks = vellium_types::pack::QuirksMode::from_flags(unsigned(args.get(2))?).ok()?;
         let is_html = args.get(3).boolean_value(scope);
-        let scope_id = NodeId::from_raw(unsigned(args.get(4))?);
-        let selector = string(scope, args.get(5))?;
-        let mode = match string(scope, args.get(6))?.as_str() {
-            "first" => SelectMode::First,
-            "all" => SelectMode::All,
-            "match" => SelectMode::Match,
-            "closest" => SelectMode::Closest,
-            _ => return None,
-        };
         let mut owned_batches = Vec::with_capacity(batches_array.length() as usize);
         for index in 0..batches_array.length() {
             let entry = batches_array.get_index(scope, index)?;
@@ -1030,18 +1023,10 @@ fn select_detached(
             };
             owned_batches.push(bytes);
         }
-        Some((
-            owned_batches,
-            root,
-            quirks,
-            is_html,
-            scope_id,
-            selector,
-            mode,
-        ))
+        Some((owned_batches, root, quirks, is_html))
     })();
-    let Some((owned_batches, root, quirks, is_html, scope_id, selector, mode)) = parsed else {
-        throw(scope, "invalid detached selector arguments", false);
+    let Some((owned_batches, root, quirks, is_html)) = parsed else {
+        throw(scope, "invalid detached document arguments", false);
         return;
     };
     let mut decoder = match vellium_journal::BatchDecoder::new(root) {
@@ -1086,15 +1071,42 @@ fn select_detached(
         })
         .collect();
     let response = with_bridge(scope, |bridge| {
-        bridge.engine.select_detached(
-            root,
-            quirks,
-            is_html,
-            &engine_batches,
-            scope_id,
-            &selector,
-            mode,
-        )
+        bridge
+            .engine
+            .build_detached(root, quirks, is_html, &engine_batches)
+    });
+    match response {
+        Ok(handle) => result.set(v8::Integer::new_from_unsigned(scope, handle).into()),
+        Err(error) => throw_engine(scope, error),
+    }
+}
+
+fn select_detached(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut result: v8::ReturnValue,
+) {
+    let parsed = (|| {
+        let handle = unsigned(args.get(0))?;
+        let scope_id = NodeId::from_raw(unsigned(args.get(1))?);
+        let selector = string(scope, args.get(2))?;
+        let mode = match string(scope, args.get(3))?.as_str() {
+            "first" => SelectMode::First,
+            "all" => SelectMode::All,
+            "match" => SelectMode::Match,
+            "closest" => SelectMode::Closest,
+            _ => return None,
+        };
+        Some((handle, scope_id, selector, mode))
+    })();
+    let Some((handle, scope_id, selector, mode)) = parsed else {
+        throw(scope, "invalid detached selector arguments", false);
+        return;
+    };
+    let response = with_bridge(scope, |bridge| {
+        bridge
+            .engine
+            .select_detached(handle, scope_id, &selector, mode)
     });
     match response {
         Ok(response) => match query_value(scope, response) {
@@ -1103,6 +1115,18 @@ fn select_detached(
         },
         Err(error) => throw_engine(scope, error),
     }
+}
+
+fn drop_detached(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _result: v8::ReturnValue,
+) {
+    let Some(handle) = unsigned(args.get(0)) else {
+        throw(scope, "invalid detached document handle", false);
+        return;
+    };
+    with_bridge(scope, |bridge| bridge.engine.drop_detached(handle));
 }
 
 fn parsed_node<'s>(scope: &mut PinScope<'s, '_>, node: ParsedNode) -> Option<Local<'s, Value>> {

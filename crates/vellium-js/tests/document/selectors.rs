@@ -62,3 +62,191 @@ fn attribute_queries_follow_attribute_and_tree_changes() {
         r#"["a c|a","a|a","a b|a","b c|b","d b c|d","d b c|d","d b|d","d b n|d","n|n","d b n|d","s|s","d b n c|d","d|d","n c|n","|","g|g","|","g|g","|"]"#
     );
 }
+
+/// Wraps the engine bindings so a script can count detached documents built and dropped.
+const COUNT_BUILDS: &str = r#"(() => {
+  globalThis.builds = 0;
+  globalThis.drops = 0;
+  const build = __vellium.buildDetached;
+  const drop = __vellium.dropDetached;
+  __vellium.buildDetached = (...args) => { globalThis.builds++; return build(...args); };
+  __vellium.dropDetached = (...args) => { globalThis.drops++; return drop(...args); };
+})()"#;
+
+#[test]
+fn selector_calls_on_a_detached_tree_reuse_one_engine_document() {
+    let pack = open_basic_pack();
+    let (mut runner, _mailbox, _updates, origin) = real_engine_runner(&pack, "");
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    runner.eval(COUNT_BUILDS).unwrap();
+    assert_eq!(
+        runner
+            .eval(
+                r#"(() => {
+                  const inert = document.implementation.createHTMLDocument("t");
+                  let html = "";
+                  for (let i = 0; i < 700; i++) html += "<p class=c" + (i % 3) + "><b>x</b><i>y</i></p>";
+                  inert.body.innerHTML = html;
+                  let matched = 0;
+                  for (const element of inert.body.querySelectorAll("*")) {
+                    if (element.matches("p.c1, b")) matched++;
+                  }
+                  return [inert.body.querySelectorAll("*").length, matched, globalThis.builds];
+                })()"#
+            )
+            .unwrap(),
+        "[2100,933,1]"
+    );
+}
+
+#[test]
+fn stale_detached_builds_are_dropped_when_the_next_one_is_built() {
+    let pack = open_basic_pack();
+    let (mut runner, _mailbox, _updates, origin) = real_engine_runner(&pack, "");
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    runner.eval(COUNT_BUILDS).unwrap();
+    assert_eq!(
+        runner
+            .eval(
+                r#"(() => {
+                  const log = [];
+                  const roots = [];
+                  for (let i = 0; i < 3; i++) {
+                    const root = document.implementation.createHTMLDocument("t").body;
+                    root.innerHTML = "<p></p>";
+                    root.querySelector("p");
+                    roots.push(root);
+                    log.push(globalThis.builds, globalThis.drops);
+                  }
+                  // Each root's build went stale when the next root changed.
+                  roots[2].querySelector("p");
+                  log.push(globalThis.builds, globalThis.drops);
+                  roots[2].append("x");
+                  roots[2].querySelector("p");
+                  log.push(globalThis.builds, globalThis.drops);
+                  return log;
+                })()"#
+            )
+            .unwrap(),
+        "[1,0,2,1,3,2,3,2,4,3]"
+    );
+}
+
+#[test]
+fn detached_selector_results_follow_mutations_between_calls() {
+    let pack = open_basic_pack();
+    let (mut runner, _mailbox, _updates, origin) = real_engine_runner(&pack, "");
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    runner.eval(COUNT_BUILDS).unwrap();
+    assert_eq!(
+        runner
+            .eval(
+                r##"(() => {
+                  const inert = document.implementation.createHTMLDocument("t");
+                  inert.body.innerHTML = "<div id=a class=x><p>1</p></div><p>2</p>";
+                  const a = inert.getElementById("a");
+                  const log = [];
+                  const count = selector => inert.body.querySelectorAll(selector).length;
+                  log.push(count("p"), count(".x"), a.matches(".y"), a.matches("#a:empty"));
+                  a.className = "y";
+                  log.push(count(".x"), a.matches(".y"));
+                  a.id = "b";
+                  log.push(a.matches("#a"), a.matches("#b"), inert.body.querySelector("#b") === a);
+                  const extra = inert.createElement("p");
+                  a.append(extra);
+                  log.push(count("p"), extra.closest("#b") === a, a.querySelector(":scope > p + p") === extra);
+                  extra.remove();
+                  log.push(count("p"));
+                  a.replaceChildren();
+                  log.push(a.matches(":empty"), count("p"));
+                  a.append("text");
+                  log.push(a.matches(":empty"));
+                  a.firstChild.data = "";
+                  log.push(a.matches(":empty"));
+                  a.setAttribute("data-k", "v");
+                  log.push(a.matches("[data-k=v]"));
+                  a.removeAttribute("data-k");
+                  log.push(a.matches("[data-k]"));
+                  return log;
+                })()"##
+            )
+            .unwrap(),
+        "[2,1,false,false,0,true,false,true,true,3,true,true,2,true,1,false,true,true,false]"
+    );
+}
+
+#[test]
+fn detached_selector_results_follow_every_kind_of_change() {
+    let pack = open_basic_pack();
+    let (mut runner, _mailbox, _updates, origin) = real_engine_runner(&pack, "");
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(
+        runner
+            .eval(
+                r##"(() => {
+                  const inert = document.implementation.createHTMLDocument("t");
+                  inert.body.innerHTML = "<input type=checkbox id=c><select id=s><option value=a>A<option value=b id=ob>B</select>" +
+                    "<span id=e></span><template id=t></template><div id=h></div>";
+                  const byId = id => inert.getElementById(id);
+                  const log = [];
+                  const input = byId("c");
+                  log.push(input.matches(":checked"));
+                  input.checked = true;
+                  log.push(input.matches(":checked"));
+                  input.checked = false;
+                  log.push(input.matches(":checked"));
+                  const select = byId("s");
+                  log.push(byId("ob").matches(":checked"));
+                  select.value = "b";
+                  log.push(byId("ob").matches(":checked"));
+                  byId("ob").selected = false;
+                  log.push(byId("ob").matches(":checked"));
+                  const e = byId("e");
+                  e.classList.add("k");
+                  log.push(e.matches(".k"));
+                  e.dataset.d = "1";
+                  log.push(e.matches("[data-d='1']"));
+                  e.style.color = "red";
+                  log.push(e.matches("[style*=red]"));
+                  e.setAttribute("title", "one");
+                  e.getAttributeNode("title").value = "two";
+                  log.push(e.matches("[title=one]"), e.matches("[title=two]"));
+                  // Shadow and template content are not matched from the host's tree, but the build must still take them.
+                  const host = byId("h");
+                  log.push(host.matches(":empty"));
+                  host.attachShadow({ mode: "open" }).innerHTML = "<u></u>";
+                  log.push(host.matches(":empty"), inert.body.querySelector("#h") === host);
+                  const template = byId("t");
+                  template.content.append(inert.createElement("b"));
+                  log.push(template.matches(":empty"), inert.body.querySelector("#t b"));
+                  return log;
+                })()"##
+            )
+            .unwrap(),
+        "[false,true,false,false,true,false,true,true,true,false,true,true,true,true,true,null]"
+    );
+}
+
+#[test]
+fn adopting_a_detached_tree_follows_the_new_documents_quirks_mode() {
+    let pack = open_basic_pack();
+    let (mut runner, _mailbox, _updates, origin) = real_engine_runner(&pack, "");
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(
+        runner
+            .eval(
+                r#"(() => {
+                  const quirks = new DOMParser().parseFromString("<div><span class=Foo></span></div>", "text/html");
+                  const div = quirks.querySelector("div");
+                  div.remove();
+                  const log = [quirks.compatMode, div.querySelector(".foo") !== null];
+                  const standards = document.implementation.createHTMLDocument("t");
+                  standards.adoptNode(div);
+                  log.push(standards.compatMode, div.querySelector(".foo") !== null, div.querySelector(".Foo") !== null);
+                  return log;
+                })()"#
+            )
+            .unwrap(),
+        r#"["BackCompat",true,"CSS1Compat",false,true]"#
+    );
+}
