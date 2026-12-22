@@ -28,7 +28,6 @@ struct Clip {
 struct RasterViewport {
     css_size: vec2f,
     scale: f32,
-    origin: vec2f,
 }
 
 struct PaintTransform {
@@ -55,8 +54,7 @@ fn vertex(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) index:
     let bounds = items[index].bounds;
     let point = bounds.xy + corners[vertex_id] * bounds.zw;
     let world = transforms[items[index].flags.x].forward * vec4f(point, 0.0, 1.0);
-    let local_world = world.xy - viewport.origin * (world.w / viewport.scale);
-    let ndc = local_world * (vec2f(2.0, -2.0) / viewport.css_size) + vec2f(-world.w, world.w);
+    let ndc = world.xy * (vec2f(2.0, -2.0) / viewport.css_size) + vec2f(-world.w, world.w);
     return Vertex(vec4f(ndc, 0.0, world.w), index);
 }
 
@@ -383,10 +381,9 @@ fn gradient(item: Instance, point: vec2f, pixel: f32) -> vec4f {
 
 fn shade(in: Vertex) -> vec4f {
     let item = items[in.index];
-    // The same device pixel must have the same coverage in the full scene
-    // and in every cropped viewport. Triangle varying interpolation can
-    // round differently when the viewport changes.
-    let root = vec3f((in.position.xy + viewport.origin) / viewport.scale, 1.0);
+    // From the pixel's own position, since triangle varying interpolation
+    // can round differently when a smaller area is drawn.
+    let root = vec3f(in.position.xy / viewport.scale, 1.0);
     let inverse = transforms[item.flags.x].inverse;
     let w = dot(inverse[2].xyz, root);
     if w <= 0.0 { return vec4f(0.0); }

@@ -3353,6 +3353,187 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
     assert_eq!(gpu.tile_stats().rasterized, 6);
 }
 
+/// Edits, hovers and scrolls of a page without a background, painted from the
+/// frame before and drawn over it, show what a whole draw shows.
+#[test]
+fn random_changes_draw_over_the_last_frame_what_a_whole_draw_shows() {
+    for scale in [1.0, 1.25, 1.5] {
+        let Some(mut gpu) = gpu() else { return };
+        random_changes(&mut gpu, scale);
+    }
+}
+
+fn random_changes(gpu: &mut StaticRenderer, scale: f64) {
+    let (sender, receiver) = resource_channel();
+    let font = FontInstanceId(4);
+    let mut state = 7_u64;
+    let mut below = |limit: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % limit
+    };
+    let mut scene = Scene::new(
+        [1100.0, 650.0].map(|side| (side * scale) as u32),
+        scale,
+        PaintValues::default(),
+    );
+    let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+    root.scroll = Some(Box::new(ScrollFrame {
+        owner: root.owner,
+        offset: Point::default(),
+        generation: 0,
+        moved: Default::default(),
+        scrollport: root.border_box,
+        content: Rect::new(0.0, 0.0, 1100.0, 1500.0),
+        gutter: Default::default(),
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    }));
+    let icons = [color(0.0, 0.0, 1.0), color(0.8, 0.4, 0.0)];
+    let mut round = solid(PaintColor::srgb(0.9, 0.7, 0.1, 0.4));
+    round.box_paint.radii = [Position2D {
+        x: length(14.0),
+        y: length(11.0),
+    }; 4];
+    let items: Vec<_> = (0..90)
+        .map(|i| {
+            let (x, y) = ((i * 37 % 100) as f32 * 10.5, i as f32 * 16.0);
+            let rect = Rect::new(x, y, 46.5, 16.0);
+            // Some are in a translucent box that cuts them off at its corners.
+            let parent = if i % 4 == 1 {
+                let around = Rect::new(x - 4.0, y - 3.0, 45.0, 24.0);
+                clip_box(&mut scene, ROOT, around, round.clone())
+            } else {
+                ROOT
+            };
+            let item = scene.add(parent, rect, PaintValues::default());
+            match i % 6 {
+                0 => {
+                    item.kind = FragmentKind::Replaced;
+                    item.content = svg_rect(Rect::new(0.0, 0.0, 14.0, 14.0), icons[0]);
+                }
+                1 => item.style = Arc::new(solid(color(0.2, 0.3, 0.8))),
+                2 => {
+                    let highlight = PaintColor::srgb(0.2, 0.4, 1.0, 0.5);
+                    item.content = FragmentContent::EditingRect(highlight);
+                }
+                _ => {
+                    item.kind = FragmentKind::Text;
+                    item.content = FragmentContent::Text(Box::new([]));
+                }
+            }
+            item.id
+        })
+        .collect();
+    let mut keys = std::collections::HashSet::new();
+    let mut prefix = ResourceSeq(0);
+    let mut cache = vellium_paint::ProjectionCache::default();
+    let mut previous: Option<CommittedFrame> = None;
+    let (mut kept, mut partial) = (0, 0);
+    let tiles = scene
+        .viewport
+        .device
+        .map(|side| side.div_ceil(512) as usize);
+    let tiles = tiles[0] * tiles[1];
+    for step in 1..=150 {
+        if below(12) == 0 {
+            let to = below(850) as f32;
+            let root = scene.tree.nodes.get_mut(&ROOT).unwrap();
+            root.scroll.as_mut().unwrap().offset.y = to;
+        }
+        for _ in 0..=below(2) {
+            let item = scene.tree.nodes.get_mut(&items[below(90)]).unwrap();
+            let at = item.border_box.origin;
+            match &mut item.content {
+                FragmentContent::None => {
+                    let mut hover = color(0.9, 0.1, 0.1 * below(5) as f32);
+                    hover.alpha = [0.3, 1.0][below(2)];
+                    Arc::make_mut(&mut item.style).art.background_color = hover;
+                }
+                FragmentContent::EditingRect(_) => {
+                    item.border_box.size.width = below(120) as f32 * 0.75;
+                }
+                FragmentContent::Text(runs) => {
+                    let glyphs: Box<[_]> = (0..below(9))
+                        .map(|i| PositionedGlyph {
+                            glyph_id: below(3) as u32,
+                            position: point(at.x + 8.0 * i as f32, at.y + 12.0),
+                            cluster: i as u32,
+                        })
+                        .collect();
+                    for glyph in &glyphs {
+                        let position = GlyphKey::snap(glyph.position, scale);
+                        let key = GlyphKey::for_position(font, glyph.glyph_id, position, scale);
+                        if keys.insert(key) {
+                            let shade = 60 * glyph.glyph_id as u8;
+                            prefix = sender
+                                .send(ResourceUpdate::PutGlyph {
+                                    key,
+                                    bitmap: solid_bitmap([6, 9], [shade, 80, 0, 255]),
+                                    bearing: [0, 9],
+                                })
+                                .unwrap();
+                        }
+                    }
+                    item.border_box.size.width = 8.0 * glyphs.len() as f32;
+                    *runs = Box::new([PositionedRun {
+                        font,
+                        baseline: at.y + 12.0,
+                        bidi_level: 0,
+                        source_ranges: Box::new([]),
+                        decoration_spans: Box::new([]),
+                        glyphs,
+                    }]);
+                }
+                content => {
+                    let side = 8.0 + below(3) as f32 * 3.0;
+                    *content = svg_rect(Rect::new(1.0, 1.0, side, side), icons[below(2)]);
+                }
+            }
+        }
+        let frame = vellium_paint::build_window_frame_with_overlays(
+            vellium_types::DocumentId::ROOT,
+            &scene.tree,
+            &scene.mirror,
+            prefix,
+            scale,
+            Default::default(),
+            vellium_paint::SelectionPaint {
+                focus: Default::default(),
+                caret_visible: true,
+            },
+            Default::default(),
+            &mut cache,
+        )
+        .unwrap();
+        kept += usize::from(cache.counts().display_items_rebuilt < 10);
+        let mut next = CommittedFrame {
+            frame,
+            ..scene.commit(prefix)
+        };
+        next.id = FrameId(step);
+        if let Some(previous) = &previous {
+            next.frame.damage =
+                frame_damage(previous, next.viewport, &next.frame, sender.changed());
+        }
+        gpu.drain_resources(&receiver).unwrap();
+        assert_tiles_equal(gpu, &next);
+        partial += usize::from((1..tiles).contains(&gpu.tile_stats().rasterized));
+        previous = Some(next);
+    }
+    assert!(
+        kept > 40,
+        "{scale}: {kept} frames painted from the last one"
+    );
+    assert!(
+        partial > 60,
+        "{scale}: {partial} frames drew part of the window"
+    );
+}
+
 /// A scroll moves pixels inside the scrollport only. What is beside it in the
 /// same tile has to stay, also after the window was drawn in one go.
 #[test]

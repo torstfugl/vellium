@@ -14,7 +14,7 @@ use vellium_paint::{
 use vellium_types::{
     Point, Rect, Size,
     fragment::{BackgroundImage, FragmentId},
-    render::ResourceKey,
+    render::{ResourceKey, Viewport},
 };
 
 use super::{
@@ -571,6 +571,29 @@ impl Prepared {
             });
         }
         Ok(scene)
+    }
+
+    /// Has every draw start from the white that a cleared scene has.
+    pub fn start_white(&mut self, viewport: Viewport) {
+        let [width, height] = viewport.device;
+        let scale = viewport.scale as f32;
+        // Past the window, so that the soft edge stays outside it.
+        let window = Rect::new(0.0, 0.0, width as f32 / scale, height as f32 / scale);
+        let white = self.push_mask(
+            RoundedRect::new(inflate(window, 4.0 / scale), Default::default()),
+            PropertyRefs::default(),
+            ClipId(0),
+            scale,
+        );
+        self.batches.insert(
+            0,
+            Batch {
+                indices: white..white + 1,
+                effect: EffectId(0),
+                texture: 0,
+                scissor: [0, 0, width, height],
+            },
+        );
     }
 
     fn push_mask(

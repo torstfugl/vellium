@@ -245,7 +245,7 @@ The budgets below are for 60 Hz. They are targets for a mid-range laptop, not me
 | 11 | Upload | Render | 1 ms | Glyphs, images and gradient ramps through the staging belt. |
 | 12 | Batch and encode | Render | 1.5 ms | Fill instance buffers and record the passes in §8. |
 | 13 | Submit | Render | 0.3 ms | `queue.submit()` |
-| 14 | Execute | GPU | ~2 ms | Vello compute, effect surfaces, tile passes, composite. |
+| 14 | Execute | GPU | ~2 ms | Vello compute, effect surfaces, scene pass, composite. |
 | 15 | Present | GPU | vsync | The frame reaches the screen. |
 
 Canvas drawing and batches that leave rendered state unchanged can skip style and layout. When the viewport, document fragment generations, focused document and native window activation are unchanged, the painter reuses the display list, property trees and hit-test tree. When only the text, caret or size of a few fragments changed and nothing else moved, as with most key presses, the painter copies the last frame and paints those fragments again. The render thread skips encoding and presenting a scene that can be reused and is already on screen. When a present is skipped, a timer keeps the next requested tick paced at the display's nominal refresh rate.
@@ -398,7 +398,7 @@ Paint records display items. Every item points at nodes in four property trees: 
 
 The window painter inserts each child display list at its iframe’s place in paint order and clips it to the content box, including rounded corners. Ancestor transforms, clips and opacity apply to the child. Later siblings can cover it, and the presented hit-test tree follows the same ordering.
 
-When a scene needs encoding, render thread work follows the order in §3, then one submission runs five GPU passes in dependency order. Vello runs before the tile passes because its coverage textures are inputs to them.
+When a scene needs encoding, render thread work follows the order in §3, then one submission runs the GPU passes in dependency order. Vello runs before the scene pass because its coverage textures are inputs to it.
 
 The shaders are in `crates/vellium-gpu/shaders/`. One shader, `static.wgsl`, draws every item kind in the table below except effect groups, and picks the kind per instance. `effects.wgsl` runs effect groups. Both include `text_coverage.wgsl`, which matches Chromium’s text antialiasing. `hello.wgsl` serves only the `vellium-hello` demo.
 
@@ -417,7 +417,7 @@ The shaders are in `crates/vellium-gpu/shaders/`. One shader, `static.wgsl`, dra
 
 **Batching.** Items are in stacking order. Adjacent items share a draw when they use the same pipeline and bind group. An item may join an earlier batch out of order if its bounds overlap nothing drawn in between, which keeps text and boxes from splitting into hundreds of draws. Opaque items skip that check: they draw front to back with a depth test, so hidden pixels cost a depth comparison instead of a fragment shader.
 
-**Tile caching.** Layers are cut into 512 × 512 device-pixel tiles kept as textures. A frame re-renders only the damaged part of each tile. The damage of text and icons is estimated from their glyph positions and path bounds, and anything in view that uses an effect redraws the whole window. Scrolling a static list moves tiles and renders only the strip entering the viewport.
+**Tile caching.** The last scene is kept as a texture, and damage is tracked in tiles of 512 × 512 device pixels. A frame draws only the damaged part of each tile, straight into that scene in one pass. The damage of text and icons is estimated from their glyph positions and path bounds, and anything in view that uses an effect redraws the whole window. Scrolling a static list copies what stays in view through a texture per tile and draws only the strip entering the viewport.
 
 **Color and antialiasing.** Blending happens in sRGB-encoded space, with `Rgba8Unorm` and `Bgra8Unorm` targets rather than the `*Srgb` formats, because browsers blend that way and designs are tuned against it. Edges get analytic coverage from SDFs, so no MSAA is needed.
 

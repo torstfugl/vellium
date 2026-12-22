@@ -35,7 +35,15 @@ pub(super) struct TileCache {
 
 pub(super) struct Tile {
     pub area: PixelRect,
+    /// Holds the pixels a scroll moves on their way back into the scene.
     pub target: Target,
+}
+
+impl Tile {
+    /// Where a part of the tile is in its own target.
+    pub fn within(&self, [x, y, width, height]: PixelRect) -> PixelRect {
+        [x - self.area[0], y - self.area[1], width, height]
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,6 +155,22 @@ pub(super) fn union(a: PixelRect, b: PixelRect) -> PixelRect {
     let right = (a[0] + a[2]).max(b[0] + b[2]);
     let bottom = (a[1] + a[3]).max(b[1] + b[3]);
     [x, y, right - x, bottom - y]
+}
+
+/// The same pixels in fewer areas, where damage crossed from tile to tile.
+pub(super) fn joined(areas: Vec<PixelRect>) -> Vec<PixelRect> {
+    let size = |[_, _, width, height]: PixelRect| u64::from(width) * u64::from(height);
+    let mut joined: Vec<PixelRect> = Vec::new();
+    for mut area in areas {
+        while let Some(at) = joined
+            .iter()
+            .position(|&other| size(union(area, other)) == size(area) + size(other))
+        {
+            area = union(area, joined.swap_remove(at));
+        }
+        joined.push(area);
+    }
+    joined
 }
 
 fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Option<PixelRect> {
