@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! What a layout update did, for `VELLIUM_ENGINE_TIMINGS` and tests.
-use crate::StackFallback;
+use crate::{SpliceFallback, StackFallback};
 
 /// The work one layout update did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,11 +21,19 @@ pub struct LayoutCounts {
     /// Stacks given segments, and those kept or made flat, by reason.
     pub stacks_segmented: u64,
     pub stacks_rejected: [u64; StackFallback::ALL.len()],
+    /// Child list changes that went into a stack's segments, and those that
+    /// built the stack again, by reason.
+    pub stacks_spliced: u64,
+    pub splices_rejected: [u64; SpliceFallback::ALL.len()],
 }
 
 impl LayoutCounts {
     pub fn rejected(&self, reason: StackFallback) -> u64 {
         self.stacks_rejected[reason as usize]
+    }
+
+    pub fn splice_rejected(&self, reason: SpliceFallback) -> u64 {
+        self.splices_rejected[reason as usize]
     }
 }
 
@@ -45,15 +53,33 @@ impl std::fmt::Display for LayoutCounts {
             self.segments_built,
             self.stacks_segmented,
         )?;
-        let mut first = true;
-        for reason in StackFallback::ALL {
-            let count = self.rejected(reason);
-            if count > 0 {
-                let comma = if first { "" } else { "," };
-                write!(f, "{comma}{}:{count}", reason.name())?;
-                first = false;
-            }
-        }
-        Ok(())
+        list(
+            f,
+            StackFallback::ALL.map(|reason| (reason.name(), self.rejected(reason))),
+        )?;
+        write!(
+            f,
+            "\nvellium-layout splices done={} rejected=",
+            self.stacks_spliced
+        )?;
+        list(
+            f,
+            SpliceFallback::ALL.map(|reason| (reason.name(), self.splice_rejected(reason))),
+        )
     }
+}
+
+/// Writes the reasons that have a count.
+fn list<const N: usize>(
+    f: &mut std::fmt::Formatter<'_>,
+    reasons: [(&str, u64); N],
+) -> std::fmt::Result {
+    let mut comma = "";
+    for (name, count) in reasons {
+        if count > 0 {
+            write!(f, "{comma}{name}:{count}")?;
+            comma = ",";
+        }
+    }
+    Ok(())
 }

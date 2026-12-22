@@ -49,13 +49,19 @@ impl Token {
     /// bordered inline.
     pub(crate) fn is_content(&self) -> bool {
         match self {
-            Self::Text { units, .. } => units.iter().any(|&unit| {
-                !matches!(char::from_u32(unit.into()), Some(' ' | '\t' | '\n' | '\r'))
-            }),
+            Self::Text { units, .. } => !collapses(units),
             Self::Box(..) | Self::Edge { .. } => true,
             _ => false,
         }
     }
+}
+
+/// Whether text is only white space that lines collapse, where they collapse
+/// any. Unlike what tables skip between their parts, this has no form feed.
+pub(crate) fn collapses(units: &[u16]) -> bool {
+    units
+        .iter()
+        .all(|&unit| matches!(unit, 0x20 | 0x09 | 0x0a | 0x0d))
 }
 
 #[derive(Clone, Debug)]

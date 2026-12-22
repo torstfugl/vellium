@@ -1143,6 +1143,19 @@ pub(crate) fn marker_label(css: &Css, ordinal: impl FnOnce() -> Option<i32>) -> 
     })
 }
 
+/// Whether a box with this style has a marker that changes with the items
+/// before it.
+pub(crate) fn counts_items(css: &Css) -> bool {
+    let mut counts = false;
+    if css.get_display().is_list_item() {
+        marker_label(css, || {
+            counts = true;
+            None
+        });
+    }
+    counts
+}
+
 /// The number of every item in a list, counted in one pass.
 pub(crate) fn ordinals(document: &Document, list: NodeId) -> HashMap<NodeId, i32> {
     let number = |node, name| {

@@ -5,10 +5,13 @@
 //! built again in its place, boxes inside it that nothing touched move over
 //! as they are, and the cached layouts above it are dropped. Layout and
 //! fragment emission then pass over everything that stayed the same.
-use std::{collections::HashSet, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use style::computed_value_flags::ComputedValueFlags;
-use vellium_mirror::{Document, LayoutChanges};
+use vellium_mirror::{ChildChanges, Document, LayoutChanges};
 use vellium_style::Cascade;
 use vellium_types::{NodeId, Size, fragment::FragmentTree};
 
@@ -18,6 +21,8 @@ use crate::{
     css::{Calcs, containing_block_claims},
     fragments::Emitter,
     scrollbars::{self, Bars},
+    splice::{self, Splice, SpliceFallback},
+    stacks::Spliced,
     tree::{BoxTree, Boxes, Content},
 };
 
@@ -75,12 +80,14 @@ impl LayoutEngine {
                     boxes: &tree.boxes,
                     principals: &principals,
                     units: HashSet::new(),
+                    splices: HashMap::new(),
+                    rejected: Default::default(),
                     seen: HashSet::new(),
                     redecorated: Vec::new(),
                 };
-                dirty
-                    .collect(changes)
-                    .then_some((dirty.units, dirty.redecorated))
+                let keeps = dirty.collect(changes);
+                tree.counts.splices_rejected = dirty.rejected;
+                keeps.then_some((dirty.units, dirty.splices, dirty.redecorated))
             }
             _ => None,
         };
@@ -95,11 +102,13 @@ impl LayoutEngine {
             fragments,
             fresh: Vec::new(),
             rebuilt: Vec::new(),
+            spliced: Vec::new(),
+            answering: Vec::new(),
         };
         let full = dirty.is_none();
         let root = match (dirty, kept_root) {
-            (Some((units, redecorated)), Some(root)) => {
-                update.rebuild(&mut tree, &units);
+            (Some((units, splices, redecorated)), Some(root)) => {
+                update.rebuild(&mut tree, &units, splices);
                 for node in redecorated {
                     if let Some(id) = box_around(document, &update.principals, node) {
                         mark_subtree_stale(&mut tree.boxes, id);
@@ -125,13 +134,15 @@ impl LayoutEngine {
             sticky,
             fresh,
             rebuilt,
+            spliced,
+            answering,
             ..
         } = update;
-        tree.update_stacks(&fresh, &rebuilt, !self.flat_stacks);
+        tree.update_stacks(&fresh, &rebuilt, spliced, !self.flat_stacks);
         let boxes_done = timer();
-        if full || !fresh.is_empty() {
+        if full || !answering.is_empty() {
             scrollbars::layout(
-                &mut tree, &mut bars, &fresh, &rebuilt, root, document, cascade, viewport, theme,
+                &mut tree, &mut bars, &fresh, &answering, root, document, cascade, viewport, theme,
                 full,
             );
         }
@@ -221,24 +232,56 @@ fn mark_subtree_stale(boxes: &mut Boxes, id: Id) {
 }
 
 /// Finds the boxes that a set of changes makes wrong.
-struct Dirty<'a> {
+struct Dirty<'a, 'c> {
     document: &'a Document,
     boxes: &'a Boxes,
     principals: &'a Principals,
     /// Elements whose own box has to be built again.
     units: HashSet<NodeId>,
+    /// Long stacks that only gained or lost children, by their element.
+    splices: HashMap<NodeId, (Splice, &'c ChildChanges)>,
+    /// Child list changes that build a long stack again, by reason.
+    rejected: [u64; SpliceFallback::ALL.len()],
     seen: HashSet<NodeId>,
     /// Elements that changed the decorations of all text inside them.
     redecorated: Vec<NodeId>,
 }
 
-impl Dirty<'_> {
+impl<'c> Dirty<'_, 'c> {
     /// Returns whether the update can keep the tree. The styles of the root
     /// and body elements reach the viewport, so they start it over.
-    fn collect(&mut self, changes: &LayoutChanges) -> bool {
+    fn collect(&mut self, changes: &'c LayoutChanges) -> bool {
         let root = self.document.root();
         if changes.content.contains(&root) || changes.children.contains_key(&root) {
             return false;
+        }
+        // Every splice is known before any mark, since the marks from the
+        // children themselves stop at one.
+        let mut built_again = Vec::new();
+        for (&node, children) in &changes.children {
+            if !self.document.contains(node) || !self.renders(node) {
+                continue;
+            }
+            let stack = self
+                .principals
+                .get(&node)
+                .copied()
+                .filter(|&id| self.boxes[id].stack.is_some());
+            let plan = stack.map(|stack| {
+                splice::plan(self.document, self.boxes, self.principals, stack, children)
+            });
+            match plan {
+                Some(Ok(splice)) => {
+                    self.splices.insert(node, (splice, children));
+                    continue;
+                }
+                Some(Err(reason)) => self.rejected[reason as usize] += 1,
+                None => {}
+            }
+            built_again.push(node);
+        }
+        for node in built_again {
+            self.mark(node);
         }
         for &node in &changes.styles {
             if matches!(self.document.html_element(node), Some("html" | "body"))
@@ -248,10 +291,10 @@ impl Dirty<'_> {
             }
             self.restyled(node);
         }
-        for &node in changes.content.iter().chain(changes.children.keys()) {
+        for &node in &changes.content {
             if self.document.contains(node) && self.renders(node) {
                 self.mark(node);
-                if self.numbers_siblings(node) {
+                if self.numbers_siblings(node) && !self.is_spliced(node) {
                     self.mark_parent(node);
                 }
             }
@@ -260,7 +303,19 @@ impl Dirty<'_> {
             // Decorations reach text from wherever it is now.
             self.redecorated.push(node);
         }
+        let planned = self.splices.len();
+        self.splices.retain(|node, _| !self.units.contains(node));
+        self.rejected[SpliceFallback::ParentChanged as usize] +=
+            (planned - self.splices.len()) as u64;
         true
+    }
+
+    /// Whether a splice puts the node's box, if any, in its place.
+    fn is_spliced(&self, node: NodeId) -> bool {
+        self.document
+            .parent(node)
+            .and_then(|parent| self.splices.get(&parent))
+            .is_some_and(|(_, children)| children.inserted.contains(&node))
     }
 
     /// Whether the node, or the element around a Text node, has a box or
@@ -289,7 +344,9 @@ impl Dirty<'_> {
             self.mark(node);
         } else {
             self.units.insert(node);
-            self.mark_parent(node);
+            if !self.is_spliced(node) {
+                self.mark_parent(node);
+            }
         }
         if css.is_some_and(|css| {
             css.flags
@@ -326,6 +383,9 @@ impl Dirty<'_> {
                     return;
                 }
             }
+            if self.is_spliced(node) {
+                return;
+            }
             next = self
                 .document
                 .flat_parent(node)
@@ -360,6 +420,10 @@ struct Update<'a> {
     fresh: Vec<Id>,
     /// Those of them that took the place of an older one.
     rebuilt: Vec<Id>,
+    spliced: Vec<Spliced>,
+    /// The rebuilt and the spliced boxes, outer ones first. Each may answer
+    /// its parent differently now.
+    answering: Vec<Id>,
 }
 
 impl Update<'_> {
@@ -378,10 +442,16 @@ impl Update<'_> {
         )
     }
 
-    fn rebuild(&mut self, tree: &mut BoxTree<'_>, units: &HashSet<NodeId>) {
+    fn rebuild(
+        &mut self,
+        tree: &mut BoxTree<'_>,
+        units: &HashSet<NodeId>,
+        mut splices: HashMap<NodeId, (Splice, &ChildChanges)>,
+    ) {
         // Outer boxes first: building one also builds the marked ones in it.
         let mut order: Vec<_> = units
             .iter()
+            .chain(splices.keys())
             .filter_map(|owner| {
                 let id = *self.principals.get(owner)?;
                 Some((tree.boxes.depth(id), id, *owner))
@@ -389,6 +459,16 @@ impl Update<'_> {
             .collect();
         order.sort_unstable_by_key(|&(depth, id, _)| (depth, usize::from(id)));
         for (_, id, owner) in order {
+            if let Some((splice, _)) = splices.remove(&owner) {
+                // A box built around the stack may have made it anew, even with
+                // the same id. The new one has no segments yet.
+                if self.principals.get(&owner) == Some(&id)
+                    && tree.boxes.get(id).is_some_and(|node| node.stack.is_some())
+                {
+                    self.splice(tree, units, splice);
+                }
+                continue;
+            }
             if self.principals.get(&owner) != Some(&id)
                 || tree
                     .boxes
@@ -453,6 +533,62 @@ impl Update<'_> {
             self.discard(tree, new);
             tree.boxes.touch(id);
             self.rebuilt.push(id);
+            self.answering.push(id);
+        }
+    }
+
+    /// Takes boxes out of a long stack and builds those that go into it. The
+    /// segments they were in or come to are cut again later.
+    fn splice(&mut self, tree: &mut BoxTree<'_>, units: &HashSet<NodeId>, splice: Splice) {
+        let Splice {
+            stack,
+            removed,
+            inserted,
+        } = splice;
+        let mut segments = Vec::new();
+        for &id in &removed {
+            let segment = tree[id].segment.take().expect("an item of a stack");
+            tree[segment].children.retain(|&item| item != id);
+            segments.push(segment);
+        }
+        splice::take_out(&mut tree[stack].children, &removed);
+        for (after, elements) in inserted {
+            let mut items = Vec::with_capacity(elements.len());
+            for owner in elements {
+                let css = self.document.computed_style(owner).expect("a styled child");
+                let mut builder = self.builder(tree, units);
+                let item = builder.make_box(owner, css);
+                builder.fit_into(item, stack);
+                tree[item].parent = Some(stack);
+                if tree[item].fresh {
+                    self.adopt(tree, item);
+                }
+                items.push(item);
+            }
+            let segment = match after {
+                Some(after) => tree[after].segment.expect("an item of a stack"),
+                None => tree.first_leaf(stack),
+            };
+            for &item in &items {
+                tree[item].segment = Some(segment);
+            }
+            splice::put_after(&mut tree[segment].children, after, &items);
+            splice::put_after(&mut tree[stack].children, after, &items);
+            segments.push(segment);
+        }
+        // Boxes that moved within the stack are in it again.
+        for id in removed {
+            if tree[id].epoch != tree.boxes.epoch {
+                self.discard(tree, id);
+            }
+        }
+        // Many changes can be in one segment.
+        segments.sort_unstable_by_key(|&segment| usize::from(segment));
+        segments.dedup();
+        if !segments.is_empty() {
+            tree.counts.stacks_spliced += 1;
+            self.spliced.push(Spliced { stack, segments });
+            self.answering.push(stack);
         }
     }
 

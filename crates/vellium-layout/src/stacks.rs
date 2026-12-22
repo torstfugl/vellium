@@ -15,6 +15,8 @@ use vellium_types::fragment::FragmentKind;
 
 use crate::{
     Id,
+    boxes::counts_items,
+    splice,
     tree::{BoxTree, Content},
 };
 
@@ -31,6 +33,16 @@ const ENTER: usize = 128;
 #[derive(Debug)]
 pub(crate) struct Stack {
     pub top: Vec<Id>,
+    /// Whether an item's marker may count the items before it.
+    pub numbered: bool,
+}
+
+/// A stack that gained or lost items, and the segments they were put in or
+/// taken from. Those still list the right items, however many.
+#[derive(Debug)]
+pub(crate) struct Spliced {
+    pub stack: Id,
+    pub segments: Vec<Id>,
 }
 
 /// Why a stack fell back to a flat layout while being laid out, kept while
@@ -369,7 +381,13 @@ impl BoxTree<'_> {
     /// Gives the boxes built in this update, and the stacks around them, the
     /// segments they should have. `rebuilt` are those that replaced a box,
     /// whose escapes still are the old box's.
-    pub fn update_stacks(&mut self, fresh: &[Id], rebuilt: &[Id], enabled: bool) {
+    pub fn update_stacks(
+        &mut self,
+        fresh: &[Id],
+        rebuilt: &[Id],
+        spliced: Vec<Spliced>,
+        enabled: bool,
+    ) {
         let before: Vec<_> = rebuilt
             .iter()
             .filter(|&&id| self.boxes.get(id).is_some())
@@ -380,7 +398,12 @@ impl BoxTree<'_> {
             self[id].escapes = escapes(self, id);
         }
         let new: HashSet<Id> = fresh.iter().copied().collect();
-        for (id, old) in before {
+        // The other steps read the segments, so they come once all are cut.
+        let flattened: Vec<_> = spliced
+            .into_iter()
+            .filter_map(|splice| self.finish_splice(splice))
+            .collect();
+        for (id, old) in before.into_iter().chain(flattened) {
             self.recheck(id, old, &new, enabled);
         }
         for &id in fresh {
@@ -394,7 +417,9 @@ impl BoxTree<'_> {
         while let Some(parent) = self[id].parent {
             let new = self[id].escapes;
             if !fresh.contains(&parent) {
-                if self[parent].stack.is_some() {
+                let counts = self[id].css.as_ref().is_some_and(counts_items);
+                if let Some(stack) = &mut self[parent].stack {
+                    stack.numbered |= counts;
                     if let Some(reason) = child_fallback(self, id) {
                         self.flatten(parent, reason);
                         self.boxes.invalidate(parent);
@@ -492,15 +517,13 @@ impl BoxTree<'_> {
         // Segments built here may take the slots of removed items.
         let mut built = HashSet::new();
         let mut items = self[id].children.clone();
+        let numbered = items
+            .iter()
+            .any(|&item| self[item].css.as_ref().is_some_and(counts_items));
         let mut level = 0;
         while level == 0 || items.len() > MAX {
             let mut segments = Vec::with_capacity(items.len() / MIN + 1);
-            let mut start = 0;
-            for end in 1..=items.len() {
-                if end < items.len() && !self.ends_before(items[end], end - start, level) {
-                    continue;
-                }
-                let run = &items[start..end];
+            for run in self.cut(&items, level) {
                 let kept = old.get(&run[0]).copied().filter(|&segment| {
                     let node = &self[segment];
                     node.children == run
@@ -512,31 +535,16 @@ impl BoxTree<'_> {
                 let segment = match kept {
                     Some(segment) => {
                         old.remove(&run[0]);
-                        self.keep_segment(segment, run);
+                        self.keep_segment(segment, &run);
                         segment
                     }
                     None => {
-                        self.counts.segments_built += 1;
-                        let segment = self.add(
-                            self[id].owner,
-                            FragmentKind::Box,
-                            None,
-                            style.clone(),
-                            Content::Segment(Segment::default()),
-                        );
-                        let node = &mut self[segment];
-                        node.fresh = false;
-                        node.parent = Some(id);
-                        node.children = run.to_vec();
-                        for &item in run {
-                            self[item].segment = Some(segment);
-                        }
+                        let segment = self.add_segment(id, run, &style);
                         built.insert(segment);
                         segment
                     }
                 };
                 segments.push(segment);
-                start = end;
             }
             items = segments;
             level += 1;
@@ -547,7 +555,196 @@ impl BoxTree<'_> {
         for segment in old.into_values() {
             self.drop_segment(segment);
         }
-        self[id].stack = Some(Box::new(Stack { top: items }));
+        self[id].stack = Some(Box::new(Stack {
+            top: items,
+            numbered,
+        }));
+    }
+
+    /// Makes a segment of `stack` around items.
+    fn add_segment(&mut self, stack: Id, items: Vec<Id>, style: &taffy::Style<style::Atom>) -> Id {
+        self.counts.segments_built += 1;
+        let segment = self.add(
+            self[stack].owner,
+            FragmentKind::Box,
+            None,
+            style.clone(),
+            Content::Segment(Segment::default()),
+        );
+        for &item in &items {
+            self[item].segment = Some(segment);
+        }
+        let node = &mut self[segment];
+        node.fresh = false;
+        node.parent = Some(stack);
+        node.children = items;
+        segment
+    }
+
+    /// The segment that holds a stack's first items.
+    pub fn first_leaf(&self, stack: Id) -> Id {
+        let mut segment = self[stack].stack.as_ref().expect("a stack").top[0];
+        while let Some(&first) = self[segment].children.first()
+            && self.is_segment(first)
+        {
+            segment = first;
+        }
+        segment
+    }
+
+    /// Cuts a spliced stack's segments again where that is needed, or lays it
+    /// out flat for what it holds now. Returns a flat stack with what escaped
+    /// it before.
+    fn finish_splice(&mut self, splice: Spliced) -> Option<(Id, Escapes)> {
+        let Spliced { stack, segments } = splice;
+        let node = &self[stack];
+        let reason = if node.children.len() < ENTER {
+            Some(StackFallback::FewChildren)
+        } else if !self[node.children[0]].escapes.solid {
+            Some(StackFallback::CollapseCase)
+        } else {
+            segments
+                .iter()
+                .flat_map(|&segment| &self[segment].children)
+                .find_map(|&item| child_fallback(self, item))
+        };
+        let Some(reason) = reason else {
+            self.counts.stacks_segmented += 1;
+            self.cut_again(stack, segments);
+            return None;
+        };
+        self.flatten(stack, reason);
+        let old = self[stack].escapes;
+        self[stack].escapes = escapes(self, stack);
+        Some((stack, old))
+    }
+
+    /// Gives a stack the segments `group` would, where only the items of
+    /// `changed` differ. On each level the cuts of a fresh layout fall in with
+    /// the old ones again soon after a change.
+    fn cut_again(&mut self, stack: Id, mut changed: Vec<Id>) {
+        let style = segment_style(&self[stack].style);
+        let mut level = 0;
+        while !changed.is_empty() {
+            let mut above = Vec::new();
+            let mut pending: HashSet<Id> = changed.iter().copied().collect();
+            for segment in changed {
+                if pending.contains(&segment) {
+                    self.cut_from(stack, segment, level, &style, &mut pending, &mut above);
+                }
+            }
+            changed = above;
+            level += 1;
+        }
+        // The top is the lowest level of segments that has few enough.
+        let mut top = std::mem::take(self.top(stack));
+        loop {
+            let below: Vec<Id> = top
+                .iter()
+                .flat_map(|&segment| &self[segment].children)
+                .copied()
+                .take(MAX + 1)
+                .collect();
+            if below.len() > MAX || !self.is_segment(below[0]) {
+                break;
+            }
+            for segment in top {
+                self.drop_segment(segment);
+            }
+            for &segment in &below {
+                self[segment].segment = None;
+            }
+            top = below;
+        }
+        while top.len() > MAX {
+            top = self
+                .cut(&top, level)
+                .into_iter()
+                .map(|run| self.add_segment(stack, run, &style))
+                .collect();
+            level += 1;
+        }
+        *self.top(stack) = top;
+    }
+
+    fn top(&mut self, stack: Id) -> &mut Vec<Id> {
+        &mut self[stack].stack.as_mut().expect("a stack").top
+    }
+
+    /// The list that holds the segments with `around` around them, if any.
+    fn level_list(&mut self, stack: Id, around: Option<Id>) -> &mut Vec<Id> {
+        match around {
+            Some(around) => &mut self[around].children,
+            None => self.top(stack),
+        }
+    }
+
+    /// Cuts the items at and after a changed segment again, up to the first
+    /// segment that did not change and starts at a cut as before. `pending`
+    /// loses the changed segments met, and `above` gets the segments around
+    /// the replaced ones.
+    fn cut_from(
+        &mut self,
+        stack: Id,
+        changed: Id,
+        level: u64,
+        style: &taffy::Style<style::Atom>,
+        pending: &mut HashSet<Id>,
+        above: &mut Vec<Id>,
+    ) {
+        // Whether a cut stays before a segment depends on its first item, so
+        // begin with one that did not change.
+        let mut first = changed;
+        while pending.contains(&first)
+            && let Some(before) = self.boxes.beside(first, false)
+        {
+            first = before;
+        }
+        let kept = (!pending.contains(&first)).then_some(first);
+        let mut old = Vec::new();
+        let mut runs = Vec::new();
+        let mut run = Vec::new();
+        let mut next = Some(first);
+        while let Some(segment) = next {
+            if !pending.remove(&segment)
+                && Some(segment) != kept
+                && (run.is_empty() || self.ends_before(self[segment].children[0], run.len(), level))
+            {
+                break;
+            }
+            for index in 0..self[segment].children.len() {
+                let item = self[segment].children[index];
+                if !run.is_empty() && self.ends_before(item, run.len(), level) {
+                    runs.push(std::mem::take(&mut run));
+                }
+                run.push(item);
+            }
+            old.push(segment);
+            next = self.boxes.beside(segment, true);
+        }
+        if !run.is_empty() {
+            runs.push(run);
+        }
+        if kept.is_some_and(|kept| runs[0] == self[kept].children) {
+            old.remove(0);
+            runs.remove(0);
+        }
+        // The new segments go where the first old one was.
+        let place = self[old[0]].segment;
+        let at = splice::position(self.level_list(stack, place), old[0]);
+        for segment in old {
+            let around = self[segment].segment;
+            self.level_list(stack, around).retain(|&id| id != segment);
+            above.extend(around);
+            self.drop_segment(segment);
+        }
+        let mut segments = Vec::with_capacity(runs.len());
+        for run in runs {
+            let segment = self.add_segment(stack, run, style);
+            self[segment].segment = place;
+            segments.push(segment);
+        }
+        self.level_list(stack, place).splice(at..at, segments);
     }
 
     /// Puts items back into the segment they were in. What was built again
@@ -564,6 +761,19 @@ impl BoxTree<'_> {
                 emission.below.push(item);
             }
         }
+    }
+
+    /// Splits all items of a level into the runs its segments hold.
+    fn cut(&self, items: &[Id], level: u64) -> Vec<Vec<Id>> {
+        let mut runs = Vec::with_capacity(items.len() / MIN + 1);
+        let mut start = 0;
+        for end in 1..=items.len() {
+            if end == items.len() || self.ends_before(items[end], end - start, level) {
+                runs.push(items[start..end].to_vec());
+                start = end;
+            }
+        }
+        runs
     }
 
     /// Whether a segment at `level` that has `run` items ends before `item`.

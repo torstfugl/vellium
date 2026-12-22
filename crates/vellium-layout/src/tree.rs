@@ -18,6 +18,7 @@ use crate::{
     css::Calcs,
     inline::{Inline, LineCache},
     results::{Question, Results},
+    splice,
     stacks::{self, Escapes, Held, Stack},
     table,
 };
@@ -179,6 +180,34 @@ impl Boxes {
     pub fn layout_parent(&self, id: Id) -> Option<Id> {
         let node = &self[id];
         node.segment.or(node.parent)
+    }
+
+    /// The box or segment before or after `id` on its level of a stack.
+    pub fn beside(&self, id: Id, forward: bool) -> Option<Id> {
+        let node = &self[id];
+        let list = match (node.segment, node.parent) {
+            (Some(segment), _) => &self[segment].children,
+            (None, Some(stack)) => &self[stack].stack.as_ref()?.top,
+            (None, None) => return None,
+        };
+        let at = splice::position(list, id);
+        let next = if forward {
+            list.get(at + 1)
+        } else {
+            list[..at].last()
+        };
+        // A splice can leave a segment empty until the stack is cut again.
+        next.copied().or_else(|| {
+            let mut around = node.segment?;
+            loop {
+                around = self.beside(around, forward)?;
+                let items = &self[around].children;
+                let nearest = if forward { items.first() } else { items.last() };
+                if nearest.is_some() {
+                    return nearest.copied();
+                }
+            }
+        })
     }
 
     pub fn depth(&self, id: Id) -> usize {

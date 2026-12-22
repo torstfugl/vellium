@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use vellium_layout::StaticDocument;
 use vellium_types::{
+    NodeId,
     engine::{DecodedBatch, DocumentEngine},
     journal::{AtomKind, Opcode, Record},
 };
@@ -57,6 +58,9 @@ pub(super) struct Edits {
     strings: Vec<Vec<u16>>,
     atoms: HashMap<(u32, String), u32>,
     next: u32,
+    /// Ids released in this batch, and those free for new nodes since then.
+    released: Vec<u32>,
+    free: Vec<u32>,
     /// Everything created so far, for tests that go on to edit it.
     pub tags: HashMap<u32, String>,
     pub texts: HashMap<u32, String>,
@@ -71,6 +75,8 @@ impl Edits {
             strings: Vec::new(),
             atoms: HashMap::new(),
             next: 1000,
+            released: Vec::new(),
+            free: Vec::new(),
             tags: HashMap::new(),
             texts: HashMap::new(),
             inserted: Vec::new(),
@@ -90,6 +96,44 @@ impl Edits {
         }
         self.records.clear();
         self.strings.clear();
+        self.free.append(&mut self.released);
+    }
+
+    /// Releases a node that is out of the document, with all that was put in
+    /// it. Later batches use the slots again, as the DOM does.
+    pub fn release(&mut self, node: u32) {
+        let inside: Vec<_> = self
+            .inserted
+            .iter()
+            .filter(|&&(parent, _)| parent == node)
+            .map(|&(_, child)| child)
+            .collect();
+        self.inserted.retain(|&(parent, _)| parent != node);
+        self.record(Opcode::Release, node, 0, 0);
+        self.released.push(node);
+        for child in inside {
+            self.release(child);
+        }
+    }
+
+    fn next_id(&mut self) -> u32 {
+        let recycled = self.free.pop().map(NodeId::from_raw).and_then(|id| {
+            let generation = id.generation().checked_add(1)?;
+            NodeId::new(id.slot(), generation)
+        });
+        recycled.map_or_else(
+            || {
+                self.next += 1;
+                self.next
+            },
+            NodeId::raw,
+        )
+    }
+
+    pub fn attach_shadow(&mut self, host: u32) -> u32 {
+        let root = self.next_id();
+        self.record(Opcode::AttachShadow, root, host, 0);
+        root
     }
 
     pub fn record(&mut self, op: Opcode, a: u32, b: u32, c: u32) {
@@ -126,18 +170,18 @@ impl Edits {
     pub fn create_in(&mut self, namespace: &str, tag: &str) -> u32 {
         let ns = self.atom(AtomKind::Namespace, namespace);
         let name = self.atom(AtomKind::Tag, tag);
-        self.next += 1;
-        self.record(Opcode::CreateElement, self.next, name, ns);
-        self.tags.insert(self.next, tag.to_owned());
-        self.next
+        let id = self.next_id();
+        self.record(Opcode::CreateElement, id, name, ns);
+        self.tags.insert(id, tag.to_owned());
+        id
     }
 
     pub fn create_text(&mut self, value: &str) -> u32 {
         let string = self.string(value);
-        self.next += 1;
-        self.record(Opcode::CreateText, self.next, string, 0);
-        self.texts.insert(self.next, value.to_owned());
-        self.next
+        let id = self.next_id();
+        self.record(Opcode::CreateText, id, string, 0);
+        self.texts.insert(id, value.to_owned());
+        id
     }
 
     pub fn attribute(&mut self, node: u32, name: &str, value: &str) {
