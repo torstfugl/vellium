@@ -5,6 +5,7 @@
 //! `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
 use std::{collections::HashMap, fmt::Write};
 
+use vellium_assets::Pack;
 use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId, Point, Size,
@@ -154,7 +155,52 @@ struct Run<'a> {
     log: Vec<String>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(pack: &'a Pack, seed: u64) -> Self {
+        let engine = |full| {
+            let (send, updates) = resource_channel();
+            std::mem::forget(updates);
+            StaticDocument::from_pack(pack, "https://app.test/index.html".parse().unwrap(), send)
+                .unwrap()
+                .with_visible_scrollbars(true)
+                .with_full_layout(full)
+        };
+        let mut edits = Edits::new();
+        let editor = editor::build(&mut edits, 8 + seed as usize % 20);
+        let model = Model::read(&edits);
+        Self {
+            updated: engine(false),
+            reference: engine(true),
+            frame: input(),
+            edits,
+            model,
+            editor,
+            log: Vec::new(),
+        }
+    }
+
+    fn highlight(&mut self, ranges: &str) {
+        self.log.push(format!("highlight {ranges}"));
+        for engine in [&mut self.updated, &mut self.reference] {
+            let document = engine.snapshot().1.document();
+            let query = Query::SetHighlights { document, ranges };
+            engine.query(&self.frame, query).unwrap();
+        }
+    }
+
+    /// A random place in a text, or between the children of an element.
+    fn position(&self, random: &mut Random) -> (u32, u32) {
+        let (elements, texts) = self.model.attached(self.editor.scroll);
+        if texts.is_empty() || random.below(5) == 0 {
+            let element = random.pick(&elements);
+            let len = self.model.children[&element].len();
+            return (element, random.below(len + 1) as u32);
+        }
+        let text = random.pick(&texts);
+        let len = self.model.texts[&text].encode_utf16().count();
+        (text, random.below(len + 1) as u32)
+    }
+
     /// Creates a small subtree and returns its root.
     fn create(&mut self, random: &mut Random) -> u32 {
         let seed = random.below(1000);
@@ -489,26 +535,7 @@ fn dump_as(tree: &FragmentTree, resolved: bool) -> String {
 fn run(seed: u64) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let pack = Fixture::new(&format!("{}{CSS}", editor::CSS)).pack();
-    let engine = |full| {
-        let (send, updates) = resource_channel();
-        std::mem::forget(updates);
-        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
-            .unwrap()
-            .with_visible_scrollbars(true)
-            .with_full_layout(full)
-    };
-    let mut edits = Edits::new();
-    let editor = editor::build(&mut edits, 8 + seed as usize % 20);
-    let model = Model::read(&edits);
-    let mut run = Run {
-        updated: engine(false),
-        reference: engine(true),
-        frame: input(),
-        edits,
-        model,
-        editor,
-        log: Vec::new(),
-    };
+    let mut run = Run::new(&pack, seed);
     run.update();
     for step in 0..40 {
         for _ in 0..=random.below(3) {
@@ -547,13 +574,108 @@ impl Model {
     }
 }
 
+fn seeds(usual: &str) -> std::ops::Range<u64> {
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| usual.into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    from.parse().unwrap()..to.parse().unwrap()
+}
+
 #[test]
 fn random_edits_update_layout_to_what_a_full_layout_gives() {
-    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..12".into());
-    let (from, to) = seeds.split_once("..").expect("a range of seeds");
-    for seed in from.parse().unwrap()..to.parse().unwrap() {
+    for seed in seeds("0..12") {
         run(seed);
     }
+}
+
+/// A selection that a pointer drags changes again and again while the rest of
+/// the document mostly stays as it is.
+#[test]
+fn random_drags_update_highlights_to_what_a_full_layout_gives() {
+    const SELECTION: &str = "p::selection { background: lime; color: blue }
+        ::highlight(mark) { background: yellow; color: purple }
+        .off { user-select: none } .gone { visibility: hidden }";
+    let pack = Fixture::new(&format!("{}{CSS}{SELECTION}", editor::CSS)).pack();
+    for seed in seeds("0..4") {
+        let mut random = Random(seed * 7919 + 1);
+        let mut run = Run::new(&pack, seed);
+        run.update();
+        for _ in 0..3 {
+            run.step(&mut random);
+        }
+        let mut ends = [run.position(&mut random), run.position(&mut random)];
+        for step in 0..40 {
+            let mut composition = None;
+            match random.below(13) {
+                0 => ends.swap(0, 1),
+                10 => {
+                    let mut marks = Vec::new();
+                    for _ in 0..random.below(3) {
+                        let [from, to] = [(); 2].map(|()| run.position(&mut random));
+                        marks.push(("mark", from.0, from.1, to.0, to.1));
+                    }
+                    run.highlight(&serde_json::to_string(&marks).unwrap());
+                }
+                11 | 12 => {
+                    if let Some(text) = run.model.texts.get(&ends[1].0) {
+                        let len = text.encode_utf16().count();
+                        let [a, b] = [(); 2].map(|()| random.below(len + 1) as u32);
+                        composition = (a != b).then_some([a.min(b), a.max(b)]);
+                    }
+                }
+                1 => ends = [run.position(&mut random), run.position(&mut random)],
+                2 => {
+                    let (elements, _) = run.model.attached(run.editor.scroll);
+                    let element = random.pick(&elements);
+                    let class = random.pick(&["off", "gone", "red", "tall", ""]);
+                    run.log.push(format!("class {element} = {class}"));
+                    run.edits.attribute(element, "class", class);
+                }
+                3 => {
+                    run.step(&mut random);
+                    ends = [run.position(&mut random), run.position(&mut random)];
+                }
+                _ => ends[1] = run.position(&mut random),
+            }
+            run.log
+                .push(format!("select {ends:?} composing {composition:?}"));
+            let host = run.editor.scroll;
+            run.edits
+                .select_in(host, ends[0], ends[1], false, composition);
+            run.update();
+            if let Err(difference) = run.compare(&mut random) {
+                let log = run.log.join("\n");
+                panic!("seed {seed}, step {step}: {difference}\n{log}");
+            }
+        }
+    }
+}
+
+#[test]
+fn extending_a_long_selection_updates_only_the_text_it_reaches() {
+    let pack = Fixture::new(editor::CSS).pack();
+    let changed = |blocks: usize| {
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let frame = input();
+        let mut edits = Edits::new();
+        let document = editor::build(&mut edits, blocks);
+        let text = |block: usize| (document.blocks[block].1, 3);
+        let mut select = |focus: usize| {
+            edits.select(text(1), text(focus));
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&frame).unwrap();
+            engine.layout_counts().fragments_changed
+        };
+        assert!(select(blocks - 3) as usize > blocks);
+        [select(blocks - 2), select(blocks - 3)]
+    };
+    let short = changed(60);
+    assert!(
+        short.iter().all(|&changed| (1..40).contains(&changed)),
+        "{short:?}"
+    );
+    assert_eq!(changed(600).map(|n| n < 40), [true; 2]);
 }
 
 #[test]

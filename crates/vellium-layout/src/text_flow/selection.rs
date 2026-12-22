@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Project document boundary points onto the shaped paragraphs of this layout.
-use std::{cmp::Ordering, ops::Range};
+use std::{cmp::Ordering, collections::BTreeSet, ops::Range};
 
 use vellium_mirror::Document;
 use vellium_types::{NodeId, Rect, fragment::FragmentId};
 
-use super::{Caret, Flow, Flows};
+use super::{Caret, Flow, FlowId, Flows, selectability};
 use crate::LayoutEngine;
 
 pub use vellium_types::engine::Affinity;
@@ -18,6 +18,7 @@ pub struct SelectionSpan<'a> {
     pub fragment: FragmentId,
     pub bytes: Range<usize>,
     pub text: &'a str,
+    pub(crate) paragraph: FlowId,
     flow: &'a Flow,
     object: bool,
 }
@@ -34,8 +35,30 @@ impl SelectionSpan<'_> {
         self.flow.inline
     }
 
+    pub(crate) fn is_object(&self) -> bool {
+        self.object
+    }
+
     pub(crate) fn pieces(&self, push: &mut impl FnMut(FragmentId, Rect)) {
         self.flow.pieces(self.bytes.clone(), self.object, push);
+    }
+}
+
+/// The two ends of a selection, and whether both are in editable content.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SelectionRange {
+    pub anchor: Caret,
+    pub focus: Caret,
+    editing: bool,
+}
+
+impl SelectionRange {
+    pub fn new(document: &Document, anchor: Caret, focus: Caret) -> Self {
+        Self {
+            anchor,
+            focus,
+            editing: selectability::editable_range(document, anchor, focus),
+        }
     }
 }
 
@@ -110,6 +133,29 @@ pub(super) fn visit_range(
     }
 }
 
+/// The part of a leaf between two paths, as `visit_range` finds it.
+fn covered(document: &Document, node: NodeId, lo: &[u32], hi: &[u32]) -> Option<Range<u32>> {
+    let text = document.text(node);
+    if text.is_none() && document.children(node).is_none_or(|c| !c.is_empty()) {
+        return None;
+    }
+    let mut own = path(document, (node, 0))?;
+    own.pop();
+    let inside =
+        |end: &[u32]| (end.len() > own.len() && end.starts_with(&own)).then(|| end[own.len()]);
+    let start = match inside(lo) {
+        Some(offset) => offset,
+        None if lo <= own.as_slice() => 0,
+        None => return None,
+    };
+    let end = match inside(hi) {
+        Some(offset) => offset,
+        None if hi > own.as_slice() => text.map_or(0, |text| text.len() as u32),
+        None => return None,
+    };
+    Some(start..end)
+}
+
 impl Flows {
     pub(crate) fn selection_spans(
         &self,
@@ -117,10 +163,66 @@ impl Flows {
         anchor: Caret,
         focus: Caret,
     ) -> Vec<SelectionSpan<'_>> {
-        let editing = super::selectability::editable_range(document, anchor, focus);
+        let range = SelectionRange::new(document, anchor, focus);
         self.range_spans(document, anchor, focus, |node| {
-            super::selectability::selectable(document, node, editing)
+            selectability::selectable(document, node, range.editing)
         })
+    }
+
+    /// The paragraphs that hold everything only one of two selections
+    /// covers. `None` when that is not known from their ends, or when they
+    /// are so many that one walk over the whole selection is cheaper than
+    /// finding where each is in the document.
+    pub(crate) fn paragraphs_between(
+        &self,
+        document: &Document,
+        old: SelectionRange,
+        new: SelectionRange,
+    ) -> Option<BTreeSet<FlowId>> {
+        const MAX: usize = 64;
+        let mut paragraphs = BTreeSet::new();
+        if old.editing != new.editing {
+            return None;
+        }
+        for (from, to) in [(old.anchor, new.anchor), (old.focus, new.focus)] {
+            path(document, from)?;
+            path(document, to)?;
+            let spans = self.range_spans(document, from, to, |_| true);
+            paragraphs.extend(spans.iter().map(|span| span.paragraph));
+        }
+        (paragraphs.len() <= MAX).then_some(paragraphs)
+    }
+
+    /// The spans of a selection that are in the given paragraphs.
+    pub(crate) fn selection_spans_in(
+        &self,
+        document: &Document,
+        range: SelectionRange,
+        paragraphs: &BTreeSet<FlowId>,
+    ) -> Vec<SelectionSpan<'_>> {
+        let mut spans = Vec::new();
+        let (Some(mut lo), Some(mut hi)) =
+            (path(document, range.anchor), path(document, range.focus))
+        else {
+            return spans;
+        };
+        if lo > hi {
+            std::mem::swap(&mut lo, &mut hi);
+        }
+        let nodes: BTreeSet<_> = paragraphs
+            .iter()
+            .filter_map(|id| self.flows.get(id))
+            .flat_map(|flow| flow.sources.iter().map(|source| source.range.node))
+            .collect();
+        for node in nodes {
+            if let Some(covered) = covered(document, node, &lo, &hi)
+                && selectability::selectable(document, node, range.editing)
+            {
+                self.append_spans(node, covered, !document.is_text(node), &mut spans);
+            }
+        }
+        spans.retain(|span| paragraphs.contains(&span.paragraph));
+        spans
     }
 
     /// The text between two positions in the nodes that `include` accepts.
@@ -147,8 +249,8 @@ impl Flows {
         whole_element: bool,
         out: &mut Vec<SelectionSpan<'a>>,
     ) {
-        for (flow, run) in self.runs(node) {
-            let flow = &self.flows[flow];
+        for (id, run) in self.runs(node) {
+            let flow = &self.flows[id];
             let sources = &flow.sources[run.start as usize..run.end as usize];
             let first =
                 sources.partition_point(|s| !whole_element && s.range.end_utf16 <= range.start);
@@ -162,12 +264,12 @@ impl Flows {
             let mut end = start;
             for source in &sources[first..last] {
                 if source.byte as usize != end {
-                    out.push(flow.selection_span(node, start..end));
+                    out.push(flow.selection_span(*id, node, start..end));
                     start = source.byte as usize;
                 }
                 end = flow.end_of(source);
             }
-            out.push(flow.selection_span(node, start..end));
+            out.push(flow.selection_span(*id, node, start..end));
         }
     }
 
@@ -225,7 +327,12 @@ impl Flow {
         byte
     }
 
-    fn selection_span(&self, node: NodeId, bytes: Range<usize>) -> SelectionSpan<'_> {
+    fn selection_span(
+        &self,
+        paragraph: FlowId,
+        node: NodeId,
+        bytes: Range<usize>,
+    ) -> SelectionSpan<'_> {
         let text = &self.text[bytes.clone()];
         let object = self
             .source(bytes.start)
@@ -236,6 +343,7 @@ impl Flow {
             fragment: self.fragment,
             text: if object { "" } else { text },
             bytes,
+            paragraph,
             flow: self,
             object,
         }

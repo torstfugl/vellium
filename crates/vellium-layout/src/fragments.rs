@@ -100,9 +100,9 @@ pub(crate) struct Output {
 /// What the document selection added to the fragments of the paragraphs.
 #[derive(Debug, Default)]
 struct Marks {
-    /// Paragraphs with highlighted text.
-    paragraphs: Vec<Id>,
-    extras: Vec<FragmentId>,
+    /// Paragraphs with text that an IME is composing.
+    composed: Vec<Id>,
+    painted: highlight::Painted,
     /// The caret and the box it was added to.
     caret: Option<(FragmentId, FragmentId)>,
 }
@@ -160,21 +160,15 @@ impl Output {
         self.field_caret = self.field_caret.filter(|caret| caret.host != owner);
     }
 
-    /// Takes the selection and caret back out, before the paragraphs under
-    /// them can change.
+    /// Takes the composition and caret back out, before the paragraphs under
+    /// them can change. Highlights stay on the paragraphs that keep them.
     pub fn clear_marks(&mut self, boxes: &mut crate::tree::Boxes, tree: &mut FragmentTree) {
-        let marks = std::mem::take(&mut self.marks);
-        for id in marks.paragraphs {
+        for id in std::mem::take(&mut self.marks.composed) {
             if boxes.get(id).is_some() {
                 boxes.mark_stale(id);
             }
         }
-        for id in marks.extras {
-            if let Some(fragment) = tree.nodes.get(&id) {
-                self.ids.retire(fragment);
-            }
-        }
-        if let Some((parent, caret)) = marks.caret {
+        if let Some((parent, caret)) = self.marks.caret.take() {
             if let Some(fragment) = tree.nodes.get(&caret) {
                 self.ids.retire(fragment);
             }
@@ -233,8 +227,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    /// Brings the fragments up to date with the boxes below `root`.
-    pub fn emit(mut self, root: Id) {
+    /// Brings the fragments up to date with the boxes below `root`. `stable`
+    /// says that nothing in the document changed but its selection and highlights.
+    pub fn emit(mut self, root: Id, stable: bool) {
         self.out.pass = self.out.pass.wrapping_add(1);
         // A group's id is never given to another segment, whose items would
         // otherwise keep their place in the old one's space.
@@ -244,18 +239,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.out.removed.push(fragment);
             }
         }
-        self.fragments.root = self.visit(
-            root,
-            Around {
-                fragment: None,
-                origin: Point::default(),
-                content: Rect::default(),
-                scroll_owner: self.document.root(),
-                deep: false,
-            },
-        );
+        let around = Around {
+            fragment: None,
+            origin: Point::default(),
+            content: Rect::default(),
+            scroll_owner: self.document.root(),
+            deep: false,
+        };
+        self.fragments.root = self.visit(root, around);
+        let (highlights, revisit) = self.plan_highlights(stable);
+        if revisit {
+            self.out.pass = self.out.pass.wrapping_add(1);
+            self.visit(root, around);
+            self.out.flows.take_changes();
+        }
         self.underline_composition();
-        self.paint_highlights();
+        self.paint_highlights(highlights);
         self.fragments.caret = self.out.field_caret;
         self.out.document_caret = self.paint_document_caret();
         for id in self.out.ids.unclaimed() {

@@ -9,7 +9,7 @@ use vellium_types::fragment::{
 use crate::{decorations, paint};
 
 /// The decoration a highlight adds, with `y` from the baseline.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Line {
     pub kind: DecorationKind,
     pub style: DecorationStyle,

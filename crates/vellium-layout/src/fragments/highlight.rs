@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Project the committed document range into the existing line paint order.
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    ops::Range,
     sync::Arc,
 };
 
@@ -21,7 +22,13 @@ use vellium_types::{
 };
 
 use super::{Emitter, text_line::Line};
-use crate::{Id, paint, text_flow::selection::SelectionSpan};
+use crate::{
+    paint,
+    text_flow::{
+        FlowId,
+        selection::{SelectionRange, SelectionSpan},
+    },
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Colors {
@@ -130,7 +137,7 @@ fn system_colors(platform: crate::EditingPlatform, normal: PaintColor) -> Colors
 }
 
 /// What one highlight paints. A later layer replaces what it sets itself.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Layer {
     ink: Option<(PaintColor, Option<PaintColor>)>,
     background: Option<(PaintColor, Option<PaintColor>)>,
@@ -151,11 +158,32 @@ struct Band {
     layer: Layer,
 }
 
-/// The highlighted pieces of each line, and the paragraphs they are in.
-#[derive(Default)]
-struct Highlighted {
-    lines: BTreeMap<FragmentId, Vec<Piece>>,
-    paragraphs: Vec<Id>,
+/// Highlighted text of one node in a paragraph.
+#[derive(Debug, PartialEq)]
+pub(super) struct Span {
+    order: usize,
+    bytes: Range<usize>,
+    node: NodeId,
+    object: bool,
+    layer: Layer,
+}
+
+/// The highlights of each paragraph, sorted so that equal ones compare equal.
+pub(super) type Wanted = BTreeMap<FlowId, Vec<Span>>;
+
+/// What highlights added to the fragments of one paragraph.
+#[derive(Debug)]
+pub(super) struct Mark {
+    spans: Vec<Span>,
+    extras: Vec<FragmentId>,
+}
+
+/// The highlighted paragraphs, and the document selection they were painted
+/// for unless custom highlights are among them.
+#[derive(Debug, Default)]
+pub(super) struct Painted {
+    paragraphs: HashMap<FlowId, Mark>,
+    selection: Option<SelectionRange>,
 }
 
 fn collect(
@@ -163,7 +191,7 @@ fn collect(
     spans: Vec<SelectionSpan<'_>>,
     order: usize,
     mut layer: impl FnMut(NodeId) -> Layer,
-    highlighted: &mut Highlighted,
+    wanted: &mut Wanted,
 ) {
     for span in spans {
         let owner = if document.is_text(span.node) {
@@ -171,42 +199,62 @@ fn collect(
         } else {
             span.node
         };
-        let layer = layer(owner);
-        if highlighted.paragraphs.last() != Some(&span.inline()) {
-            highlighted.paragraphs.push(span.inline());
-        }
-        span.pieces(&mut |line, rect| {
-            if rect.size.width > 0. {
-                highlighted.lines.entry(line).or_default().push(Piece {
-                    node: span.node,
-                    rect,
-                    order,
-                    layer,
-                });
-            }
+        wanted.entry(span.paragraph).or_default().push(Span {
+            order,
+            node: span.node,
+            object: span.is_object(),
+            layer: layer(owner),
+            bytes: span.bytes,
         });
     }
 }
 
+fn sorted(mut wanted: Wanted) -> Wanted {
+    for spans in wanted.values_mut() {
+        spans.sort_by_key(|span| (span.order, span.bytes.start));
+    }
+    wanted
+}
+
+/// The layer of the document selection for the text of an element.
+fn selection_layer(document: &Document) -> impl FnMut(NodeId) -> Layer {
+    let mut styles = HashMap::new();
+    move |owner| {
+        *styles.entry(owner).or_insert_with(|| {
+            let colors = colors(document, owner);
+            Layer {
+                ink: Some((colors.ink, colors.inactive_ink)),
+                background: Some((colors.background, colors.inactive_background)),
+                line: None,
+            }
+        })
+    }
+}
+
 impl Emitter<'_, '_> {
-    /// Underline the text an IME is composing, as fields underline theirs.
-    pub(super) fn underline_composition(&mut self) {
+    /// The text an IME is composing in the document.
+    fn composed_spans(&self) -> Vec<SelectionSpan<'_>> {
         let Some(sel) = self.document.document_selection() else {
-            return;
+            return Vec::new();
         };
         let Some([start, end]) = sel.composition else {
-            return;
+            return Vec::new();
         };
         let node = sel.focus.0;
-        let mut pieces = Vec::new();
-        for span in self
-            .out
+        self.out
             .flows
             .selection_spans(self.document, (node, start), (node, end))
-        {
-            self.out.marks.paragraphs.push(span.inline());
+    }
+
+    /// Underline the text an IME is composing, as fields underline theirs.
+    pub(super) fn underline_composition(&mut self) {
+        let mut pieces = Vec::new();
+        let mut composed = Vec::new();
+        for span in self.composed_spans() {
+            composed.push(span.inline());
             span.pieces(&mut |line, rect| pieces.push((line, rect)));
         }
+        self.out.marks.composed.extend(composed);
         for (line, rect) in pieces {
             for id in self.fragments.nodes[&line].children.clone() {
                 let text = self.fragments.nodes.get_mut(&id).unwrap();
@@ -226,9 +274,19 @@ impl Emitter<'_, '_> {
         }
     }
 
-    /// Paints the custom highlights, and the document selection over them.
-    pub(super) fn paint_highlights(&mut self) {
-        let mut highlighted = Highlighted::default();
+    /// The document selection, when the text it covers is highlighted.
+    fn highlighted_selection(&self) -> Option<SelectionRange> {
+        let sel = self.document.document_selection()?;
+        let in_field = self
+            .document
+            .focused()
+            .is_some_and(|node| self.out.editing.contains_key(&node));
+        (sel.anchor != sel.focus && !in_field)
+            .then(|| SelectionRange::new(self.document, sel.anchor, sel.focus))
+    }
+
+    fn all_highlights(&mut self, selection: Option<SelectionRange>) -> Wanted {
+        let mut wanted = Wanted::new();
         let document = self.document;
         let mut styles = HashMap::new();
         for (order, range) in document.highlights.iter().enumerate() {
@@ -250,67 +308,166 @@ impl Emitter<'_, '_> {
                     }
                 })
             };
-            collect(document, spans, order, layer, &mut highlighted);
+            collect(document, spans, order, layer, &mut wanted);
         }
-        if let Some(sel) = document.document_selection()
-            && sel.anchor != sel.focus
-            && document
-                .focused()
-                .is_none_or(|node| !self.out.editing.contains_key(&node))
-        {
-            let mut styles = HashMap::new();
+        if let Some(sel) = selection {
             let spans = self
                 .out
                 .flows
                 .selection_spans(document, sel.anchor, sel.focus);
-            let layer = |owner| {
-                *styles.entry(owner).or_insert_with(|| {
-                    let colors = colors(document, owner);
-                    Layer {
-                        ink: Some((colors.ink, colors.inactive_ink)),
-                        background: Some((colors.background, colors.inactive_background)),
-                        line: None,
-                    }
-                })
-            };
-            collect(document, spans, usize::MAX, layer, &mut highlighted);
+            collect(
+                document,
+                spans,
+                usize::MAX,
+                selection_layer(document),
+                &mut wanted,
+            );
         }
+        sorted(wanted)
+    }
 
-        self.out.marks.paragraphs.extend(highlighted.paragraphs);
-        for (line, mut pieces) in highlighted.lines {
-            pieces.sort_by(|a, b| {
-                (a.order.cmp(&b.order)).then(a.rect.origin.x.total_cmp(&b.rect.origin.x))
-            });
-            let old = std::mem::take(&mut self.fragments.nodes.get_mut(&line).unwrap().children);
-            let mut children = Vec::new();
-            let mut backgrounds = Vec::new();
-            for part in &pieces {
-                let Some((color, inactive)) = part.layer.background else {
-                    continue;
-                };
-                if color.alpha == 0. {
-                    continue;
-                }
-                let owner = document.flat_parent(part.node).unwrap_or(part.node);
-                if let Some(css) = document.computed_style(owner) {
-                    let id = self.edit_rectangle(part.node, line, part.rect, color, inactive, &css);
-                    self.out.marks.extras.push(id);
-                    backgrounds.push(id);
-                }
+    /// Finds the paragraphs whose highlights are out of date and has those
+    /// with old ones emitted again. `stable` says that the document is the
+    /// one the last update saw, apart from its selection and highlights. Only the text
+    /// between the old and new ends of the selection can differ then.
+    /// Returns what to paint, and whether a paragraph needs another visit.
+    pub(super) fn plan_highlights(&mut self, stable: bool) -> (Wanted, bool) {
+        let document = self.document;
+        let flows = self.out.flows.take_changes();
+        for id in &flows.removed {
+            if let Some(mark) = self.out.marks.painted.paragraphs.remove(id) {
+                self.retire_extras(&mark);
             }
-            for &id in &old {
-                // Inline background/border slices precede the line's text.
-                if self.fragments.nodes[&id].kind != FragmentKind::Box {
-                    children.append(&mut backgrounds);
-                }
-                children.push(id);
-                if self.fragments.nodes[&id].kind == FragmentKind::Text {
-                    self.paint_highlighted_text(id, &pieces, &mut children);
-                }
-            }
-            children.append(&mut backgrounds);
-            self.fragments.nodes.get_mut(&line).unwrap().children = children.into_boxed_slice();
         }
+        // The underline takes the color the text has without highlights.
+        let composed: BTreeSet<_> = self
+            .composed_spans()
+            .iter()
+            .map(|span| span.paragraph)
+            .collect();
+        let selection = self.highlighted_selection();
+        let new = selection.filter(|_| document.highlights.is_empty());
+        let old = std::mem::replace(&mut self.out.marks.painted.selection, new);
+        let between = match (old, new) {
+            (Some(old), Some(new)) if stable => {
+                self.out.flows.paragraphs_between(document, old, new)
+            }
+            _ => None,
+        };
+        let (mut wanted, affected) = if let (Some(mut between), Some(sel)) = (between, new) {
+            between.extend(flows.emitted.iter().chain(&flows.moved).chain(&composed));
+            let spans = self.out.flows.selection_spans_in(document, sel, &between);
+            let mut wanted = Wanted::new();
+            collect(
+                document,
+                spans,
+                usize::MAX,
+                selection_layer(document),
+                &mut wanted,
+            );
+            (sorted(wanted), between)
+        } else {
+            let wanted = self.all_highlights(selection);
+            let painted = &self.out.marks.painted.paragraphs;
+            let affected: BTreeSet<_> = painted.keys().chain(wanted.keys()).copied().collect();
+            (wanted, affected)
+        };
+        let mut revisit = false;
+        for id in affected {
+            let emitted = flows.emitted.contains(&id);
+            let painted = &mut self.out.marks.painted.paragraphs;
+            let Some(old) = painted.get(&id) else {
+                continue;
+            };
+            let kept = !emitted && !flows.moved.contains(&id) && !composed.contains(&id);
+            if kept && wanted.get(&id) == Some(&old.spans) {
+                wanted.remove(&id);
+                continue;
+            }
+            let old = painted.remove(&id).expect("a painted paragraph");
+            self.retire_extras(&old);
+            if !emitted && let Some(inline) = self.out.flows.inline(id) {
+                self.tree.boxes.mark_stale(inline);
+                revisit = true;
+            }
+        }
+        (wanted, revisit)
+    }
+
+    fn retire_extras(&mut self, mark: &Mark) {
+        for id in &mark.extras {
+            if let Some(fragment) = self.fragments.nodes.get(id) {
+                self.out.ids.retire(fragment);
+            }
+        }
+    }
+
+    /// Paints the custom highlights, and the document selection over them.
+    pub(super) fn paint_highlights(&mut self, wanted: Wanted) {
+        for (id, spans) in wanted {
+            let mut lines = BTreeMap::<FragmentId, Vec<Piece>>::new();
+            for span in &spans {
+                self.out
+                    .flows
+                    .pieces(id, span.bytes.clone(), span.object, &mut |line, rect| {
+                        if rect.size.width > 0. {
+                            lines.entry(line).or_default().push(Piece {
+                                node: span.node,
+                                rect,
+                                order: span.order,
+                                layer: span.layer,
+                            });
+                        }
+                    });
+            }
+            let mut extras = Vec::new();
+            for (line, pieces) in lines {
+                self.paint_line(line, pieces, &mut extras);
+            }
+            let mark = Mark { spans, extras };
+            self.out.marks.painted.paragraphs.insert(id, mark);
+        }
+    }
+
+    fn paint_line(
+        &mut self,
+        line: FragmentId,
+        mut pieces: Vec<Piece>,
+        extras: &mut Vec<FragmentId>,
+    ) {
+        let document = self.document;
+        pieces.sort_by(|a, b| {
+            (a.order.cmp(&b.order)).then(a.rect.origin.x.total_cmp(&b.rect.origin.x))
+        });
+        let old = std::mem::take(&mut self.fragments.nodes.get_mut(&line).unwrap().children);
+        let mut children = Vec::new();
+        let mut backgrounds = Vec::new();
+        for part in &pieces {
+            let Some((color, inactive)) = part.layer.background else {
+                continue;
+            };
+            if color.alpha == 0. {
+                continue;
+            }
+            let owner = document.flat_parent(part.node).unwrap_or(part.node);
+            if let Some(css) = document.computed_style(owner) {
+                let id = self.edit_rectangle(part.node, line, part.rect, color, inactive, &css);
+                extras.push(id);
+                backgrounds.push(id);
+            }
+        }
+        for &id in &old {
+            // Inline background/border slices precede the line's text.
+            if self.fragments.nodes[&id].kind != FragmentKind::Box {
+                children.append(&mut backgrounds);
+            }
+            children.push(id);
+            if self.fragments.nodes[&id].kind == FragmentKind::Text {
+                self.paint_highlighted_text(id, &pieces, &mut children, extras);
+            }
+        }
+        children.append(&mut backgrounds);
+        self.fragments.nodes.get_mut(&line).unwrap().children = children.into_boxed_slice();
     }
 
     fn paint_highlighted_text(
@@ -318,6 +475,7 @@ impl Emitter<'_, '_> {
         id: FragmentId,
         pieces: &[Piece],
         children: &mut Vec<FragmentId>,
+        extras: &mut Vec<FragmentId>,
     ) {
         let text = &self.fragments.nodes[&id];
         let FragmentContent::Text(runs) = &text.content else {
@@ -346,7 +504,7 @@ impl Emitter<'_, '_> {
             let mut part = template.clone();
             if index != 0 {
                 part.id = self.out.ids.next(part.owner, FragmentKind::Text);
-                self.out.marks.extras.push(part.id);
+                extras.push(part.id);
                 children.push(part.id);
             }
             paint_band(&mut part, &band);

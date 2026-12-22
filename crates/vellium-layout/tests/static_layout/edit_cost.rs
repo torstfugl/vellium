@@ -76,6 +76,20 @@ fn measure(blocks: usize) {
             edits.set_text(text, &sentence(middle, 8 + 20 * ((run + 1) % 2)));
         },
     );
+    let from = |block: usize| (document.blocks[block].1, 1);
+    time("select", 1, &mut engine, &mut edits, &mut |_, edits| {
+        edits.select(from(1), from(blocks - 3));
+    });
+    time(
+        "extend the selection",
+        runs,
+        &mut engine,
+        &mut edits,
+        &mut |run, edits| edits.select(from(1), from(blocks - 2 - run % 2)),
+    );
+    time("clear it", 1, &mut engine, &mut edits, &mut |_, edits| {
+        edits.select(from(1), from(1));
+    });
     time(
         "toggle a class",
         runs,

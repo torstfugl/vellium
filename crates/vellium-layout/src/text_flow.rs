@@ -11,7 +11,7 @@ pub(crate) mod selectability;
 pub(crate) mod selection;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
     rc::Rc,
 };
@@ -59,9 +59,40 @@ pub(crate) struct Flows {
     texts: HashMap<NodeId, Vec<(FlowId, Range<u32>)>>,
     lines: HashMap<FragmentId, FlowId>,
     movement: Option<movement::Navigation>,
+    changes: FlowChanges,
+}
+
+/// What happened to paragraphs since the last `take_changes`.
+#[derive(Debug, Default)]
+pub(crate) struct FlowChanges {
+    pub emitted: HashSet<FlowId>,
+    pub moved: HashSet<FlowId>,
+    pub removed: BTreeSet<FlowId>,
 }
 
 impl Flows {
+    pub fn take_changes(&mut self) -> FlowChanges {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// The paragraph's box in the box tree.
+    pub fn inline(&self, id: FlowId) -> Option<crate::Id> {
+        Some(self.flows.get(&id)?.inline)
+    }
+
+    /// The boxes that text in a paragraph paints in, with their lines.
+    pub fn pieces(
+        &self,
+        id: FlowId,
+        bytes: Range<usize>,
+        object: bool,
+        push: &mut impl FnMut(FragmentId, Rect),
+    ) {
+        if let Some(flow) = self.flows.get(&id) {
+            flow.pieces(bytes, object, push);
+        }
+    }
+
     /// The paragraphs in the order of their lines in the fragment tree.
     pub fn in_order<'a>(&'a self, tree: &FragmentTree) -> Vec<&'a Flow> {
         let mut flows = Vec::with_capacity(self.flows.len());
@@ -99,6 +130,9 @@ impl Flows {
         }
         self.lines.extend(flow.lines.iter().map(|&line| (line, id)));
         self.flows.insert(id, flow);
+        self.changes.removed.remove(&id);
+        self.changes.moved.remove(&id);
+        self.changes.emitted.insert(id);
         id
     }
 
@@ -107,6 +141,8 @@ impl Flows {
         let Some(flow) = self.flows.remove(&id) else {
             return;
         };
+        self.changes.emitted.remove(&id);
+        self.changes.removed.insert(id);
         for line in &flow.lines {
             if self.lines.get(line) == Some(&id) {
                 self.lines.remove(line);
@@ -137,6 +173,7 @@ impl Flows {
         self.movement = None;
         if let Some(flow) = self.flows.get_mut(&id) {
             flow.origin = origin;
+            self.changes.moved.insert(id);
         }
     }
 

@@ -144,6 +144,7 @@ impl LayoutEngine {
         if full || changed {
             self.out.flows.document_changed();
         }
+        let stable = !full && !changed && changes.is_some_and(|c| c.moved.is_empty());
         let seen = fragments.nodes.seen();
         Emitter::new(
             &mut tree,
@@ -154,7 +155,7 @@ impl LayoutEngine {
             fragments,
             &mut self.out,
         )
-        .emit(root);
+        .emit(root, stable);
         let emitted = taffy_done.map(|done| done.elapsed());
         tree.counts.fragments_changed =
             fragments
