@@ -60,6 +60,8 @@ pub(crate) struct Flows {
     lines: HashMap<FragmentId, FlowId>,
     movement: Option<movement::Navigation>,
     changes: FlowChanges,
+    /// The paragraphs that came, went or moved, while something follows them.
+    touched: Option<BTreeSet<FlowId>>,
 }
 
 /// What happened to paragraphs since the last `take_changes`.
@@ -71,6 +73,58 @@ pub(crate) struct FlowChanges {
 }
 
 impl Flows {
+    /// The paragraphs with lines in the fragment tree.
+    pub fn painted<'a>(&'a self, tree: &'a FragmentTree) -> impl Iterator<Item = FlowId> + 'a {
+        self.flows
+            .keys()
+            .copied()
+            .filter(|&id| self.shown(id, tree).is_some())
+    }
+
+    pub fn get(&self, id: FlowId) -> Option<&Flow> {
+        self.flows.get(&id)
+    }
+
+    /// A paragraph that has lines in the fragment tree.
+    pub fn shown(&self, id: FlowId, tree: &FragmentTree) -> Option<&Flow> {
+        self.get(id).filter(|flow| {
+            flow.lines
+                .first()
+                .is_some_and(|line| tree.nodes.contains_key(line))
+        })
+    }
+
+    pub fn of_line(&self, line: FragmentId) -> Option<FlowId> {
+        self.lines.get(&line).copied()
+    }
+
+    /// The paragraphs that hold the text of a node.
+    pub fn of_text(&self, node: NodeId) -> impl Iterator<Item = FlowId> + '_ {
+        self.runs(node)
+            .chunk_by(|a, b| a.0 == b.0)
+            .map(|runs| runs[0].0)
+    }
+
+    /// Starts to follow the paragraphs that come, go or move, or stops.
+    pub fn follow(&mut self, follow: bool) {
+        self.touched = follow.then(BTreeSet::new);
+    }
+
+    /// The paragraphs that came, went or moved since the last call.
+    pub fn take_touched(&mut self) -> BTreeSet<FlowId> {
+        self.touched
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    }
+
+    fn touch(&mut self, id: FlowId) {
+        self.movement = None;
+        if let Some(touched) = &mut self.touched {
+            touched.insert(id);
+        }
+    }
+
     pub fn take_changes(&mut self) -> FlowChanges {
         std::mem::take(&mut self.changes)
     }
@@ -91,23 +145,6 @@ impl Flows {
         if let Some(flow) = self.flows.get(&id) {
             flow.pieces(bytes, object, push);
         }
-    }
-
-    /// The paragraphs in the order of their lines in the fragment tree.
-    pub fn in_order<'a>(&'a self, tree: &FragmentTree) -> Vec<&'a Flow> {
-        let mut flows = Vec::with_capacity(self.flows.len());
-        let mut pending = vec![tree.root];
-        while let Some(id) = pending.pop() {
-            if let Some(flow) = self.line_flow(id)
-                && flow.lines.first() == Some(&id)
-            {
-                flows.push(flow);
-            }
-            if let Some(fragment) = tree.nodes.get(&id) {
-                pending.extend(fragment.children.iter().rev());
-            }
-        }
-        flows
     }
 
     /// Replaces the paragraph `old`, if any, and returns its id.
@@ -137,7 +174,7 @@ impl Flows {
     }
 
     pub fn remove(&mut self, id: FlowId) {
-        self.movement = None;
+        self.touch(id);
         let Some(flow) = self.flows.remove(&id) else {
             return;
         };
@@ -170,7 +207,7 @@ impl Flows {
     }
 
     pub fn set_origin(&mut self, id: FlowId, origin: Point) {
-        self.movement = None;
+        self.touch(id);
         if let Some(flow) = self.flows.get_mut(&id) {
             flow.origin = origin;
             self.changes.moved.insert(id);
@@ -182,7 +219,7 @@ impl Flows {
     }
 
     fn line_flow(&self, line: FragmentId) -> Option<&Flow> {
-        self.flows.get(self.lines.get(&line)?)
+        self.get(self.of_line(line)?)
     }
 
     /// Text box pieces that the UTF-16 range of a Text node covers, in
@@ -282,6 +319,13 @@ struct Stop {
 }
 
 impl Flow {
+    /// The nodes its text is from, each once for a run of its sources.
+    pub fn texts(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.sources
+            .chunk_by(|a, b| a.range.node == b.range.node)
+            .map(|sources| sources[0].range.node)
+    }
+
     fn source(&self, byte: usize) -> Option<&Source> {
         let index = self
             .sources

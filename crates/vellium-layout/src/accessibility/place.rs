@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 
 use vellium_types::{
-    NodeId, Rect,
+    NodeId, Point, Rect,
     a11y::accesskit as ax,
-    fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, PositionKind},
+    fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind},
 };
 
 use crate::query::{Geometry, bounding};
@@ -26,16 +26,23 @@ pub(crate) struct Scroller {
 /// above it, or in a way that only its transform tells.
 #[derive(Clone, Copy, Debug)]
 struct Path {
+    /// The origin of the space it is in, from the groups above it.
+    start: Point,
     plain: bool,
     shift: ax::Vec2,
+    scroller: Option<FragmentId>,
 }
 
 const START: Path = Path {
+    start: Point { x: 0.0, y: 0.0 },
     plain: true,
     shift: ax::Vec2::ZERO,
+    scroller: None,
 };
 
 struct Space {
+    fragment: FragmentId,
+    plain: bool,
     /// What the transforms from here to the document's node take away.
     shift: ax::Vec2,
     outer: ax::Vec2,
@@ -56,6 +63,14 @@ pub(crate) struct RunPlace {
     pub scale: f32,
 }
 
+impl RunPlace {
+    /// The bounds, in the space the run is in.
+    pub fn outer(&self) -> ax::Rect {
+        self.transform
+            .map_or(self.bounds, |t| t.transform_rect_bbox(self.bounds))
+    }
+}
+
 /// The scroll frame of a box that scrolls. One that only clips never has an
 /// offset, and neither has an iframe, whose document scrolls instead.
 pub(super) fn scrolls(fragment: &Fragment) -> Option<&vellium_types::fragment::ScrollFrame> {
@@ -68,7 +83,7 @@ pub(super) fn scrolls(fragment: &Fragment) -> Option<&vellium_types::fragment::S
 
 /// Whether a box moves what is in it by more than its place and its scroll
 /// offset.
-fn bends(fragment: &Fragment) -> bool {
+pub(super) fn bends(fragment: &Fragment) -> bool {
     let properties = &fragment.style.properties;
     let transforms =
         fragment.style.stacking.display != DisplayKind::Inline || fragment.kind.is_replaced();
@@ -84,6 +99,13 @@ fn ax_rect(rect: Rect) -> ax::Rect {
         rect.max_x().into(),
         rect.max_y().into(),
     )
+}
+
+fn at(start: Point, rect: Rect) -> Rect {
+    Rect {
+        origin: start.offset(rect.origin),
+        size: rect.size,
+    }
 }
 
 fn offset(fragment: &Fragment) -> ax::Vec2 {
@@ -120,7 +142,12 @@ impl<'a> Places<'a> {
         } else {
             outer + offset(fragment)
         };
-        self.spaces.push(Space { shift, outer });
+        self.spaces.push(Space {
+            fragment: fragment.id,
+            plain,
+            shift,
+            outer,
+        });
     }
 
     /// The transform of the node that owns a space.
@@ -137,7 +164,14 @@ impl<'a> Places<'a> {
     fn through(&self, around: Path, fragment: &Fragment) -> Path {
         let fixed = fragment.style.stacking.position == PositionKind::Fixed
             && fragment.containing_block == Some(self.geometry.tree.root);
-        let around = if fixed { START } else { around };
+        let around = if fixed {
+            Path {
+                start: around.start,
+                ..START
+            }
+        } else {
+            around
+        };
         Path {
             plain: around.plain && !bends(fragment),
             ..around
@@ -162,7 +196,13 @@ impl<'a> Places<'a> {
         }
         for fragment in above.into_iter().rev() {
             path = self.through(path, fragment);
-            path.shift += offset(fragment);
+            if fragment.kind == FragmentKind::Group {
+                path.start = FragmentTree::inside(path.start, fragment);
+            }
+            if scrolls(fragment).is_some() {
+                path.shift += offset(fragment);
+                path.scroller = Some(fragment.id);
+            }
             self.paths.insert(fragment.id, path);
         }
         path
@@ -172,6 +212,39 @@ impl<'a> Places<'a> {
     fn own(&mut self, fragment: &Fragment) -> Path {
         let around = fragment.parent.map_or(START, |id| self.inside(id));
         self.through(around, fragment)
+    }
+
+    /// Whether what is in a fragment is only moved by scroll offsets.
+    pub fn plain(&mut self, fragment: FragmentId) -> bool {
+        self.inside(fragment).plain
+    }
+
+    /// Whether bounds in `space` stay the same when anything scrolls, for
+    /// the box of a fragment or what is `inside` it.
+    pub fn steady(&mut self, space: usize, fragment: &Fragment, inside: bool) -> bool {
+        let path = if inside {
+            self.inside(fragment.id)
+        } else {
+            self.own(fragment)
+        };
+        let space = &self.spaces[space];
+        path.plain && space.plain && path.scroller == Some(space.fragment)
+    }
+
+    /// [`Self::steady`] for the boxes of an element.
+    pub fn steady_element(
+        &mut self,
+        space: usize,
+        owner: NodeId,
+        parts: &crate::table::Parts,
+    ) -> bool {
+        let geometry = self.geometry;
+        if let Some((table, _)) = parts.get(&owner) {
+            return self.steady(space, &geometry.tree.nodes[table], false);
+        }
+        geometry
+            .boxes(owner)
+            .all(|fragment| self.steady(space, fragment, false))
     }
 
     /// The bounds of an element.
@@ -198,9 +271,8 @@ impl<'a> Places<'a> {
         match paths.first() {
             None => ax::Rect::ZERO,
             Some(first) if paths.iter().all(|p| p.plain && p.shift == first.shift) => {
-                ax_rect(bounding(
-                    rects.iter().map(|(f, r)| geometry.tree.resolve(f.id, *r)),
-                )) + (shift - first.shift)
+                let placed = |(path, (_, rect)): (&Path, &(_, Rect))| at(path.start, *rect);
+                ax_rect(bounding(paths.iter().zip(rects).map(placed))) + (shift - first.shift)
             }
             _ => {
                 ax_rect(bounding(
@@ -210,13 +282,19 @@ impl<'a> Places<'a> {
         }
     }
 
-    /// Places a run of the text in a fragment, which scrolls with what is in
-    /// it when it is a text field.
-    pub fn run(&mut self, space: usize, fragment: &Fragment, rect: Rect) -> RunPlace {
+    /// Places a run of the text in a fragment, from where the text starts.
+    pub fn run(
+        &mut self,
+        space: usize,
+        fragment: &Fragment,
+        origin: Point,
+        rect: Rect,
+    ) -> RunPlace {
         let geometry = self.geometry;
         let shift = self.spaces[space].shift;
         let path = self.inside(fragment.id);
-        let mut rect = geometry.tree.resolve(fragment.id, rect);
+        let start = self.own(fragment).start;
+        let mut rect = at(start, at(origin, rect));
         if path.plain {
             return RunPlace {
                 bounds: ax_rect(rect) + (shift - path.shift),

@@ -11,7 +11,7 @@ use accesskit_consumer::{
 use vellium_layout::StaticDocument;
 use vellium_types::{
     DocumentId,
-    a11y::{A11yNode, A11yNodeIds, AccessibleDocument, accesskit as ax},
+    a11y::{A11yNode, A11yNodeIds, A11yPatch, AccessibleDocument, accesskit as ax},
     engine::{DocumentEngine, Query, QueryValue},
     journal::{ElementState, Opcode},
     render::resource_channel,
@@ -224,6 +224,7 @@ pub(super) struct Client {
     root: ax::NodeId,
     focus: ax::NodeId,
     tree: Option<Tree>,
+    patches: usize,
 }
 
 #[derive(Default)]
@@ -287,12 +288,17 @@ impl Client {
             root: ax::NodeId(0),
             focus: ax::NodeId(0),
             tree: None,
+            patches: 0,
         }
     }
 
     /// Takes what changed in the document and returns how many nodes it was
     /// given.
     pub fn update(&mut self, engine: &mut StaticDocument<'_>) -> usize {
+        if let Some(patch) = engine.accessibility_patch(&mut self.ids).unwrap() {
+            self.patches += 1;
+            return self.patch(patch);
+        }
         let document = engine
             .project_accessibility(DocumentId::ROOT, &mut self.ids, Default::default())
             .unwrap();
@@ -307,6 +313,14 @@ impl Client {
         }
         self.nodes = next;
         (self.root, self.focus) = (root, focus);
+        self.apply(changed)
+    }
+
+    fn patch(&mut self, mut patch: A11yPatch) -> usize {
+        for (_, node) in patch.nodes.iter_mut().filter(|(id, _)| *id == self.root) {
+            place_root(node);
+        }
+        let changed = patch.apply(&mut self.nodes);
         self.apply(changed)
     }
 
@@ -459,6 +473,7 @@ fn updates_match_a_new_projection_after_random_changes() {
             client.update(&mut engine);
             client.check(&mut engine, &page.edits);
         }
+        assert!(client.patches > 20, "{} patches", client.patches);
     }
 }
 
@@ -481,4 +496,41 @@ fn a_scroll_sends_the_scroll_container_and_the_edges_of_the_view() {
             assert!(y == 0 || (1..=50).contains(&sent), "{sent} nodes");
         }
     }
+}
+
+/// Typing gives the client the text and its run. A new line also gives it
+/// the bounds of what is below, and an edit of a heading its name.
+#[test]
+fn an_edit_sends_the_text_and_what_moved() {
+    let pack = pack();
+    let mut engine = engine(&pack);
+    let mut page = Page::new(1000);
+    let mut client = Client::new();
+    let (title, text) = (page.blocks[0].1, page.blocks[501].1);
+    let mut sent = Vec::new();
+    for (node, words) in [
+        (text, 8),
+        (text, 6),
+        (text, 7),
+        (text, 60),
+        (title, 4),
+        (title, 5),
+    ] {
+        page.edits.set_text(node, &sentence(words, words));
+        page.edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        sent.push(client.update(&mut engine));
+        client.check(&mut engine, &page.edits);
+    }
+    let [all, _, typed, wrapped, _, titled] = sent[..] else {
+        unreachable!()
+    };
+    assert_eq!(client.patches, 5);
+    assert!(typed <= 6, "{typed} nodes");
+    assert!(
+        (all / 3..all * 2 / 3).contains(&wrapped),
+        "{wrapped} of {all}"
+    );
+    // The heading and the two fields it names.
+    assert!(titled <= 6, "{titled} nodes");
 }

@@ -76,7 +76,7 @@ const PAGE: &str = r#"
 "#;
 
 /// What changes, and the most nodes that may take.
-const STEPS: [(&str, usize); 22] = [
+const STEPS: [(&str, usize); 26] = [
     ("text.data = 'other'", 4),
     ("text.data = 'text'", 4),
     ("document.getElementById('hidden').className = 'marked'", 4),
@@ -99,6 +99,24 @@ const STEPS: [(&str, usize); 22] = [
     ("frames.deep.scrollTo(0, 40)", usize::MAX),
     ("text.data = 'more '.repeat(200)", usize::MAX),
     ("scrollTo(0, 0)", usize::MAX),
+    // Iframes that change in the same frame as text.
+    (
+        "document.getElementById('hidden').style.width = '80px'; text.data = 'text'",
+        usize::MAX,
+    ),
+    (
+        "document.getElementById('hidden').style.display = 'none'; delete frames.hidden; text.data = 'other'",
+        usize::MAX,
+    ),
+    (
+        "document.getElementById('sticky').remove(); delete frames.sticky; text.data = 'text'",
+        usize::MAX,
+    ),
+    (
+        "document.body.append(Object.assign(document.createElement('iframe'), { id: 'added' })); \
+         frames.added = fill('added', document.getElementById('added').contentDocument); text.data = 'other'",
+        usize::MAX,
+    ),
 ];
 
 /// The same with one iframe, so that a scroll moves no other.

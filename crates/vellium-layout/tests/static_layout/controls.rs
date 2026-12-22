@@ -1485,10 +1485,7 @@ fn local_field_projection_in_a_ten_thousand_node_document() {
         apply(&mut engine, &mut journal, w);
         engine.update_layout(&frame()).unwrap();
         let start = Instant::now();
-        let changed = engine
-            .accessibility_field_patch(doc, &mut ids)
-            .unwrap()
-            .unwrap();
+        let changed = engine.accessibility_patch(&mut ids).unwrap().unwrap();
         eprintln!(
             "local textarea projection: {:?}, {} nodes",
             start.elapsed(),
@@ -1507,12 +1504,7 @@ fn local_field_projection_in_a_ten_thousand_node_document() {
     w.record(Opcode::Remove, 0, BODY, field, 0).unwrap();
     apply(&mut engine, &mut journal, w);
     engine.update_layout(&frame()).unwrap();
-    assert!(
-        engine
-            .accessibility_field_patch(doc, &mut ids)
-            .unwrap()
-            .is_none()
-    );
+    assert!(engine.accessibility_patch(&mut ids).unwrap().is_none());
     assert!(engine.accessibility_dirty());
 }
 

@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use vellium_types::{
     Size,
-    a11y::{AccessibleDocument, accesskit as ax},
+    a11y::{A11yPatch, AccessibleDocument, accesskit as ax},
 };
 
 use super::place::Places;
@@ -22,6 +22,7 @@ const TOUCHING: f64 = 1e-3;
 pub(crate) struct View {
     /// The nodes AccessKit may hide, in reading order.
     shown: Vec<Shown>,
+    index: HashMap<ax::NodeId, usize>,
     nudged: HashSet<ax::NodeId>,
     /// From the document to the window, where AccessKit looks at bounding
     /// boxes.
@@ -90,6 +91,11 @@ impl View {
             // One that is new to the client has nothing to compare.
             shown.reach = old.get(&shown.id).copied().unwrap_or(f64::NAN);
         }
+        self.index = shown
+            .iter()
+            .enumerate()
+            .map(|(index, shown)| (shown.id, index))
+            .collect();
         self.shown = shown;
         self.look(places);
         self.nudged.retain(|id| index.contains_key(id));
@@ -100,8 +106,37 @@ impl View {
         }
     }
 
-    /// Changes the nodes that AccessKit may show or hide now.
-    fn look(&mut self, places: &Places<'_>) {
+    /// [`Self::project`] for a patch, which it adds nodes to.
+    pub fn follow(&mut self, patch: &mut A11yPatch, places: &Places<'_>) {
+        let nodes = patch
+            .nodes
+            .iter()
+            .filter_map(|(id, node)| Some((*id, node.bounds()?)));
+        for (id, bounds) in nodes.chain(patch.bounds.iter().copied()) {
+            if let Some(&index) = self.index.get(&id) {
+                self.shown[index].bounds = bounds;
+            }
+        }
+        let mut nudged = self.look(places);
+        for (id, node) in &mut patch.nodes {
+            if let Some(bounds) = node.bounds() {
+                node.set_bounds(self.settle(*id, bounds));
+            }
+            nudged.remove(id);
+        }
+        for (id, bounds) in &mut patch.bounds {
+            *bounds = self.settle(*id, *bounds);
+            nudged.remove(id);
+        }
+        patch.bounds.extend(nudged.into_iter().map(|id| {
+            let bounds = self.shown[self.index[&id]].bounds;
+            (id, self.settle(id, bounds))
+        }));
+    }
+
+    /// Changes the nodes that AccessKit may show or hide now, and returns
+    /// them.
+    fn look(&mut self, places: &Places<'_>) -> HashSet<ax::NodeId> {
         let plane = self.plane;
         let Size { width, height } = places.geometry.viewport().border_box.size;
         let view = plane.transform_rect_bbox(ax::Rect::new(0.0, 0.0, width.into(), height.into()));
@@ -109,19 +144,22 @@ impl View {
             let bounds = shown.bounds - places.shift(shown.space);
             overlap(plane.transform_rect_bbox(bounds), view)
         };
+        let mut nudged = HashSet::new();
         let mut before = f64::NEG_INFINITY;
         let mut own = self.shown.first().map_or(before, depth);
         for index in 0..self.shown.len() {
             let after = self.shown.get(index + 1).map_or(f64::NEG_INFINITY, depth);
             let shown = &mut self.shown[index];
             let reach = own.max(before).max(after);
-            if differs(std::mem::replace(&mut shown.reach, reach), reach)
-                && !self.nudged.remove(&shown.id)
-            {
-                self.nudged.insert(shown.id);
+            if differs(std::mem::replace(&mut shown.reach, reach), reach) {
+                nudged.insert(shown.id);
+                if !self.nudged.remove(&shown.id) {
+                    self.nudged.insert(shown.id);
+                }
             }
             (before, own) = (own, after);
         }
+        nudged
     }
 
     fn settle(&self, id: ax::NodeId, mut bounds: ax::Rect) -> ax::Rect {

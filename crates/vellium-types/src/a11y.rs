@@ -2,7 +2,7 @@
 //! The document thread and the main-thread accessibility adapter exchange these
 //! messages on a window-addressed channel. Iframes share their window's tree.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 
 pub use accesskit;
@@ -93,12 +93,75 @@ pub struct AccessibleDocument {
     pub live_relevant: BTreeMap<NodeId, String>,
 }
 
-/// Independent editable-field replacements in the projection's spaces. Retired
-/// run IDs have already been invalidated in the active window's ID registry.
+/// Changes to the last projection, in its spaces. Retired run IDs have already
+/// been invalidated in the active window's ID registry.
 #[derive(Debug, Default)]
-pub struct A11yFieldPatch {
+pub struct A11yPatch {
     pub nodes: Vec<(NodeId, accesskit::Node)>,
+    /// New bounds of nodes that are otherwise the same.
+    pub bounds: Vec<(NodeId, accesskit::Rect)>,
+    /// The name and description of nodes that are otherwise the same, empty
+    /// for none.
+    pub names: Vec<(NodeId, String, String)>,
     pub retired: Vec<NodeId>,
+}
+
+/// Names a node, or leaves it without a name or description where empty.
+pub fn set_name(node: &mut accesskit::Node, name: &str, description: &str) {
+    if name.is_empty() {
+        node.clear_label();
+    } else {
+        node.set_label(name);
+    }
+    if description.is_empty() {
+        node.clear_description();
+    } else {
+        node.set_description(description);
+    }
+}
+
+impl A11yPatch {
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+            && self.bounds.is_empty()
+            && self.names.is_empty()
+            && self.retired.is_empty()
+    }
+
+    /// Brings the nodes a client was given up to date, and returns those that
+    /// changed, each once.
+    pub fn apply(
+        self,
+        published: &mut BTreeMap<NodeId, accesskit::Node>,
+    ) -> Vec<(NodeId, accesskit::Node)> {
+        for id in self.retired {
+            published.remove(&id);
+        }
+        let mut renamed = BTreeSet::new();
+        for (id, name, description) in self.names {
+            if let Some(node) = published.get_mut(&id) {
+                set_name(node, &name, &description);
+                renamed.insert(id);
+            }
+        }
+        let mut changed = Vec::with_capacity(self.nodes.len() + self.bounds.len());
+        for (id, node) in self.nodes {
+            if renamed.remove(&id) || published.get(&id) != Some(&node) {
+                published.insert(id, node.clone());
+                changed.push((id, node));
+            }
+        }
+        for (id, bounds) in self.bounds {
+            if let Some(node) = published.get_mut(&id)
+                && (renamed.remove(&id) || node.bounds() != Some(bounds))
+            {
+                node.set_bounds(bounds);
+                changed.push((id, node.clone()));
+            }
+        }
+        changed.extend(renamed.into_iter().map(|id| (id, published[&id].clone())));
+        changed
+    }
 }
 
 /// Identity on the document thread. A DOM identity includes the document and

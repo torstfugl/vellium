@@ -119,13 +119,13 @@ pub trait DocumentEngine {
         self.accessibility_document(id, ids)
     }
 
-    /// Consume only edits whose effects are confined to published textareas.
-    /// None requests a complete projection and leaves pending changes intact.
-    fn accessibility_field_patch(
+    /// Consume changes that only reach nodes of the last projection by their
+    /// text, value, place or scroll offset. None requests a new projection and
+    /// leaves pending changes intact.
+    fn accessibility_patch(
         &mut self,
-        _id: crate::DocumentId,
         _ids: &mut crate::a11y::A11yNodeIds,
-    ) -> Result<Option<crate::a11y::A11yFieldPatch>, EngineError> {
+    ) -> Result<Option<crate::a11y::A11yPatch>, EngineError> {
         Ok(None)
     }
 

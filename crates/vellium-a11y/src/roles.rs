@@ -226,6 +226,19 @@ pub(crate) fn focusable(doc: &Document, id: NodeId) -> bool {
         || attr("contenteditable").is_some_and(|v| v == "true" || v.is_empty())
 }
 
+pub(crate) fn is_text_input(role: Role) -> bool {
+    matches!(
+        role,
+        Role::TextInput
+            | Role::SearchInput
+            | Role::PasswordInput
+            | Role::EmailInput
+            | Role::PhoneNumberInput
+            | Role::UrlInput
+            | Role::MultilineTextInput
+    )
+}
+
 pub(crate) fn name_from_content(role: Role) -> bool {
     matches!(
         role,

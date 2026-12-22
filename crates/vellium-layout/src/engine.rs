@@ -88,6 +88,7 @@ impl<'pack> StaticDocument<'pack> {
         (
             vellium_types::a11y::AccessibleDocument,
             crate::accessibility::Placement,
+            crate::accessibility::Attached,
         ),
         EngineError,
     > {
@@ -102,16 +103,16 @@ impl<'pack> StaticDocument<'pack> {
             cache,
         )?;
         let placement = crate::accessibility::Placement::of(&tree, ids, &geometry);
-        crate::accessibility::attach(
+        let attached = crate::accessibility::attach(
             &mut tree,
             id,
             ids,
             &placement,
-            &geometry,
+            &mut placement.places(&geometry),
             &self.layout,
-            false,
+            None,
         )?;
-        Ok((tree, placement))
+        Ok((tree, placement, attached))
     }
 
     pub fn css_warnings(&self) -> Vec<vellium_style::CssWarning> {
@@ -503,6 +504,11 @@ impl<'pack> StaticDocument<'pack> {
         let changes = self.layout.out.take_changes();
         self.motion
             .publish(&mut self.snapshot, &self.document, &self.cascade, origin);
+        if let Some(cache) = &mut self.accessibility
+            && let Some(projection) = &mut cache.projection
+        {
+            projection.note_removed(&changes.removed);
+        }
         let snapshot = &self.snapshot;
         let mut below = Vec::new();
         let mut pending = changes.shifted.clone();
@@ -726,9 +732,6 @@ impl<'pack> StaticDocument<'pack> {
         let mut changed = self
             .scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
-        if changed && let Some(cache) = &mut self.accessibility {
-            cache.only_field_layout = false;
-        }
         if new_layout {
             self.scroll.restore_offsets(&mut self.snapshot);
         }
@@ -774,9 +777,6 @@ impl<'pack> StaticDocument<'pack> {
         }
         self.reveal_caret.clear();
         for command in self.document.take_scroll_commands() {
-            if let Some(cache) = &mut self.accessibility {
-                cache.only_field_layout = false;
-            }
             changed = true;
             match command {
                 ScrollCommand::To(mut owner, offset) => {
@@ -973,7 +973,6 @@ impl DocumentEngine for StaticDocument<'_> {
             && !only_fields
         {
             cache.semantics.pending = true;
-            cache.only_field_layout = false;
         }
         self.layout_input = Some(layout_input);
         self.changed = false;
@@ -1012,13 +1011,14 @@ impl DocumentEngine for StaticDocument<'_> {
         id: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
     ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {
-        let (mut tree, _) = self.build_accessibility(id, ids, None)?;
+        let (mut tree, ..) = self.build_accessibility(id, ids, None)?;
         tree.nodes.sort_unstable_by_key(|p| p.0);
         Ok(tree)
     }
 
     fn clear_accessibility_cache(&mut self) {
         self.document.set_accessibility_tracking(false);
+        self.layout.out.flows.follow(false);
         self.accessibility = None;
     }
     fn accessibility_dirty(&self) -> bool {
@@ -1037,6 +1037,7 @@ impl DocumentEngine for StaticDocument<'_> {
         plane: vellium_types::a11y::accesskit::Affine,
     ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {
         self.document.set_accessibility_tracking(true);
+        self.layout.out.flows.follow(true);
         let mut cache = self.accessibility.take().unwrap_or_default();
         cache.semantics.measure_timings = self.measure_timings;
         let changes = self
@@ -1044,63 +1045,61 @@ impl DocumentEngine for StaticDocument<'_> {
             .take_accessibility_changes()
             .unwrap_or_default();
         cache.semantics.apply_changes(changes);
-        let (mut tree, placement) =
+        let (mut tree, placement, attached) =
             self.build_accessibility(id, ids, Some(&mut cache.semantics))?;
-        cache.placement = placement;
-        cache.follow_view(&mut tree, plane, ids, &self.geometry());
+        let geometry = self.geometry();
+        cache
+            .view
+            .project(&mut tree, plane, &placement.places(&geometry), |node| {
+                placement.space(ids, node)
+            });
+        cache.projection = Some(crate::accessibility::Projection::new(
+            id,
+            &tree,
+            placement,
+            attached,
+            ids,
+            &geometry,
+            &self.layout,
+        ));
         tree.nodes.sort_unstable_by_key(|p| p.0);
-        cache.fields.clear();
-        for (ax_id, node) in &tree.nodes {
-            if let Some(vellium_types::a11y::A11yNode::Dom(owner)) =
-                ids.resolve(vellium_types::a11y::accesskit::TreeId::ROOT, *ax_id)
-                && self.document.html_element(owner.node) == Some("textarea")
-                && self.layout.out.editing.contains_key(&owner.node)
-            {
-                cache.fields.insert(owner.node, (*ax_id, node.clone()));
-            }
-        }
-        cache.only_field_layout = true;
         self.accessibility = Some(cache);
         Ok(tree)
     }
 
-    fn accessibility_field_patch(
+    fn accessibility_patch(
         &mut self,
-        id: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
-    ) -> Result<Option<vellium_types::a11y::A11yFieldPatch>, EngineError> {
-        let Some(cache) = &self.accessibility else {
+    ) -> Result<Option<vellium_types::a11y::A11yPatch>, EngineError> {
+        let Some(mut cache) = self.accessibility.take() else {
             return Ok(None);
         };
-        let Some(changes) = self.document.accessibility_changes() else {
-            return Ok(None);
-        };
-        if !cache.only_field_layout
-            || changes.outside_text_edit
-            || changes.nodes.is_empty()
-            || !changes.nodes.iter().all(|&node| {
-                cache.fields.contains_key(&node)
-                    && self.layout.out.editing.contains_key(&node)
-                    && cache.semantics.independent_field(&self.document, node)
-            })
-        {
-            return Ok(None);
-        }
-        let mut cache = self.accessibility.take().unwrap();
-        let changes = self.document.take_accessibility_changes().unwrap();
-        let patch = crate::accessibility::patch_fields(
-            &mut cache.fields,
-            &cache.placement,
-            &changes.nodes,
-            id,
-            ids,
-            &self.geometry(),
-            &self.layout,
-        )?;
+        let changes = self
+            .document
+            .take_accessibility_changes()
+            .unwrap_or_default();
         cache.semantics.apply_changes(changes);
-        cache.semantics.invalidate(&self.document);
+        let touched = self.layout.out.flows.take_touched();
+        if let Some(mut projection) = cache.projection.take()
+            && let Some(edited) = cache.semantics.edited(&self.document)
+        {
+            let patch = projection.patch(
+                &mut cache.view,
+                edited,
+                touched,
+                ids,
+                &self.geometry(),
+                &self.layout,
+            )?;
+            if patch.is_some() {
+                cache.semantics.settle(&self.document);
+                cache.projection = Some(projection);
+                self.accessibility = Some(cache);
+                return Ok(patch);
+            }
+        }
         self.accessibility = Some(cache);
-        Ok(Some(patch))
+        Ok(None)
     }
 
     fn embedded_viewport(&self, owner: NodeId) -> Option<Rect> {
@@ -1343,7 +1342,6 @@ impl DocumentEngine for StaticDocument<'_> {
                 if changed {
                     if let Some(cache) = &mut self.accessibility {
                         cache.semantics.pending = true;
-                        cache.only_field_layout = false;
                     }
                     self.snapshot.ime_area = self.ime_area();
                     self.snapshot.generation = next_generation();

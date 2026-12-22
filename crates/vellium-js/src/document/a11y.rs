@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::mpsc::Sender,
 };
 
 use serde_json::{Value, json};
 use vellium_types::{
     a11y::{
-        A11yFieldPatch, A11yNode, A11yNodeIds, A11yUpdate, AccessibleDocument, FullOrDelta,
+        A11yNode, A11yNodeIds, A11yPatch, A11yUpdate, AccessibleDocument, FullOrDelta,
         accesskit::{self as ax, ActionRequest, Node, NodeId, TreeId, TreeInfo, TreeUpdate},
     },
     render::FrameTick,
@@ -27,6 +27,25 @@ struct WindowLayout {
     focused: DocumentId,
     menu: Option<DocumentId>,
     children: BTreeMap<DocumentNode, FrameLocation>,
+}
+
+/// Where a document's root is.
+#[derive(Clone, Copy)]
+struct Placed {
+    root: NodeId,
+    plane: Plane,
+    viewport: Rect,
+    /// From the space around the root to the window.
+    around: ax::Affine,
+    embedding: Option<Embedding>,
+}
+
+/// An iframe element, with where it puts its document in the one it is in.
+#[derive(Clone, Copy)]
+struct Embedding {
+    owner: DocumentNode,
+    to_parent: [[f32; 4]; 4],
+    viewport: Rect,
 }
 
 #[derive(PartialEq)]
@@ -55,7 +74,9 @@ pub(super) struct Accessibility {
     epoch: Option<u64>,
     sequence: Option<u64>,
     previous: BTreeMap<NodeId, Node>,
-    documents: BTreeMap<DocumentId, Plane>,
+    documents: BTreeMap<DocumentId, Placed>,
+    /// The nodes from the window down to every iframe.
+    above_frames: BTreeSet<NodeId>,
     focus: Option<NodeId>,
     viewport: Option<WindowLayout>,
     sink: Option<Box<dyn Fn(A11yUpdate)>>,
@@ -277,14 +298,14 @@ impl DocumentRunner<'_> {
         }
     }
 
-    /// With unchanged frame placement and focus, independent textarea edits
-    /// cannot change frame ownership, root metadata or other documents' nodes.
-    fn publish_field_edits(&mut self, epoch: u64, tick: &FrameTick) -> Result<bool, DocumentError> {
+    /// With the same frames, view and focus, a document's patch reaches nodes of
+    /// that document alone, unless it moves a frame in it.
+    fn publish_patches(&mut self, epoch: u64, tick: &FrameTick) -> Result<bool, DocumentError> {
         let start = self.accessibility.timings.then(std::time::Instant::now);
         let mut patches = Vec::new();
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             let document = realm.document_id;
-            let Some(plane) = self.accessibility.documents.get(&document) else {
+            let Some(placed) = self.accessibility.documents.get(&document) else {
                 continue;
             };
             let patch = self
@@ -292,46 +313,55 @@ impl DocumentRunner<'_> {
                 .enter(realm, |scope, _| {
                     with_bridge(scope, |b| {
                         if b.engine.accessibility_dirty() {
-                            b.engine
-                                .accessibility_field_patch(document, &mut self.accessibility.ids)
+                            b.engine.accessibility_patch(&mut self.accessibility.ids)
                         } else {
-                            Ok(Some(A11yFieldPatch::default()))
+                            Ok(Some(A11yPatch::default()))
                         }
                     })
                 })
                 .map_err(DocumentError::Engine)?;
             // Earlier realms may have consumed a local edit. The full build
             // samples every realm before changing the published map.
-            let Some(patch) = patch else { return Ok(false) };
-            if !patch.nodes.is_empty() {
-                // The nodes under a perspective have window bounds.
-                if plane.affine().is_none() {
-                    return Ok(false);
-                }
-                patches.push(patch);
+            let Some(mut patch) = patch else {
+                return Ok(false);
+            };
+            if patch.is_empty() {
+                continue;
             }
+            // The nodes under a perspective have window bounds.
+            let Some(affine) = placed.plane.affine() else {
+                return Ok(false);
+            };
+            let root = patch.nodes.iter_mut().find(|(id, _)| *id == placed.root);
+            if let Some((_, root)) = root {
+                place_root(root, affine, placed.viewport, placed.around);
+            }
+            // The document of a frame takes back the transforms above it.
+            let moves_frame = patch.nodes.iter().any(|(id, node)| {
+                self.accessibility.above_frames.contains(id)
+                    && self.accessibility.previous[id].transform() != node.transform()
+            });
+            if moves_frame {
+                return Ok(false);
+            }
+            patches.push(patch);
+        }
+        if !patches.is_empty() && !self.frames_stay() {
+            return Ok(false);
         }
         if patches.is_empty() {
             return Ok(true);
         }
         let before = self.accessibility.sequence;
         let mut changed = Vec::new();
-        for A11yFieldPatch { nodes, retired } in patches {
-            for id in retired {
-                self.accessibility.previous.remove(&id);
-            }
-            for (id, node) in nodes {
-                if self.accessibility.previous.get(&id) != Some(&node) {
-                    self.accessibility.previous.insert(id, node.clone());
-                    changed.push((id, node));
-                }
-            }
+        for patch in patches {
+            changed.extend(patch.apply(&mut self.accessibility.previous));
         }
         if !changed.is_empty() {
             let focus = self
                 .accessibility
                 .focus
-                .ok_or_else(|| setup("accessibility field patch before baseline"))?;
+                .ok_or_else(|| setup("accessibility patch before baseline"))?;
             self.accessibility.send_update(
                 TreeUpdate {
                     nodes: changed,
@@ -352,6 +382,29 @@ impl DocumentRunner<'_> {
             );
         }
         Ok(true)
+    }
+
+    /// Whether every frame still has the place its document was published at.
+    fn frames_stay(&mut self) -> bool {
+        let embeddings: Vec<_> = self
+            .accessibility
+            .documents
+            .values()
+            .filter_map(|placed| placed.embedding)
+            .collect();
+        embeddings.into_iter().all(|old| {
+            let realm = std::iter::once(&mut self.realm)
+                .chain(&mut self.children)
+                .find(|realm| realm.document_id == old.owner.document);
+            realm.is_some_and(|realm| {
+                let new = self.isolate.enter(realm, |scope, _| {
+                    with_bridge(scope, |b| b.engine.intersection_embedding(old.owner.node))
+                });
+                new.is_some_and(|new| {
+                    new.to_parent == old.to_parent && new.viewport == Some(old.viewport)
+                })
+            })
+        })
     }
 
     pub(super) fn accessibility_checkpoint(
@@ -383,7 +436,7 @@ impl DocumentRunner<'_> {
             && self.accessibility.dumps.is_empty()
             && self.accessibility.viewport.as_ref() == Some(&layout)
             && self.accessibility.sequence.is_some()
-            && self.publish_field_edits(epoch, tick)?
+            && self.publish_patches(epoch, tick)?
         {
             return Ok(());
         }
@@ -407,12 +460,14 @@ impl DocumentRunner<'_> {
         let mut live_relevant = BTreeMap::new();
         let mut focus = None;
         let mut documents = BTreeMap::new();
+        let mut above_frames = BTreeSet::new();
         let app = (
             None,
             None,
             Plane::inset(inset),
             Rect::new(0., 0., width, height - inset),
             ax::Affine::IDENTITY,
+            None,
         );
         let mut pending = Vec::new();
         if let Some(menu) =
@@ -424,16 +479,18 @@ impl DocumentRunner<'_> {
                 Plane::inset(0.),
                 Rect::new(0., 0., width, height),
                 ax::Affine::IDENTITY,
+                None,
             ));
         }
         pending.push(app);
-        while let Some((child_index, owner_index, plane, viewport, around)) = pending.pop() {
+        while let Some((child_index, owner_index, plane, viewport, around, embedding)) =
+            pending.pop()
+        {
             let realm = match child_index {
                 Some(i) => &mut self.children[i],
                 None => &mut self.realm,
             };
             let document = realm.document_id;
-            documents.insert(document, plane);
             let AccessibleDocument {
                 root,
                 focus: local_focus,
@@ -455,6 +512,16 @@ impl DocumentRunner<'_> {
                     })
                 })
                 .map_err(DocumentError::Engine)?;
+            documents.insert(
+                document,
+                Placed {
+                    root,
+                    plane,
+                    viewport,
+                    around,
+                    embedding,
+                },
+            );
             if child_index.is_none()
                 && let Some(title) = self.accessibility.title.as_deref().or_else(|| {
                     local
@@ -492,12 +559,19 @@ impl DocumentRunner<'_> {
                     if let Some(embedding) = embedding
                         && let Some(view) = embedding.viewport
                     {
+                        let above = std::iter::successors(Some(*id), |id| spaces[id].1);
+                        above_frames.extend(above);
                         pending.push((
                             Some(child.index),
                             Some(start + i),
                             plane.embed(embedding.to_parent),
                             view,
-                            spaces[id],
+                            spaces[id].0,
+                            Some(Embedding {
+                                owner,
+                                to_parent: embedding.to_parent,
+                                viewport: view,
+                            }),
                         ));
                     }
                 }
@@ -544,26 +618,29 @@ impl DocumentRunner<'_> {
                 }
             }
             self.accessibility.documents = documents;
+            self.accessibility.above_frames = above_frames;
             self.accessibility.viewport = Some(layout);
         }
         Ok(())
     }
 }
 
-/// The transform from each node's space to the window, `around` the document.
+/// The transform from each node's space to the window, `around` the document,
+/// with the node it is in.
 fn space_transforms(
     nodes: &[(NodeId, Node)],
     root: NodeId,
     around: ax::Affine,
-) -> HashMap<NodeId, ax::Affine> {
+) -> HashMap<NodeId, (ax::Affine, Option<NodeId>)> {
     let index: HashMap<_, _> = nodes.iter().map(|(id, node)| (*id, node)).collect();
     let mut spaces = HashMap::with_capacity(nodes.len());
-    let mut pending = vec![(root, around)];
-    while let Some((id, around)) = pending.pop() {
+    let mut pending = vec![(root, around, None)];
+    while let Some((id, around, parent)) = pending.pop() {
         let node = index[&id];
         let space = node.transform().map_or(around, |own| around * *own);
-        spaces.insert(id, space);
-        pending.extend(node.children().iter().map(|&child| (child, space)));
+        spaces.insert(id, (space, parent));
+        let children = node.children().iter();
+        pending.extend(children.map(|&child| (child, space, Some(id))));
     }
     spaces
 }
@@ -584,7 +661,7 @@ fn place_document(
             node.clear_transform();
             let bounds = node
                 .bounds()
-                .and_then(|bounds| plane.rect(spaces[id].transform_rect_bbox(bounds)));
+                .and_then(|bounds| plane.rect(spaces[id].0.transform_rect_bbox(bounds)));
             match bounds {
                 Some(bounds) => node.set_bounds(bounds),
                 None => node.clear_bounds(),

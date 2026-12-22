@@ -3,7 +3,7 @@
 
 mod cache;
 mod collections;
-pub use cache::ProjectionCache;
+pub use cache::{Edited, ProjectionCache};
 /// Accessible alternative for a generated CSS box in the finalized layout.
 pub fn generated_text(doc: &Document, id: NodeId, before: bool) -> String {
     use style::selector_parser::PseudoElement;
@@ -173,16 +173,7 @@ fn properties(
     {
         node.set_url(url.as_str());
     }
-    if matches!(
-        role,
-        Role::TextInput
-            | Role::SearchInput
-            | Role::PasswordInput
-            | Role::EmailInput
-            | Role::PhoneNumberInput
-            | Role::UrlInput
-            | Role::MultilineTextInput
-    ) {
+    if roles::is_text_input(role) {
         if matches!(tag, Some("input" | "textarea")) {
             node.set_value(names::control_value(doc, id));
         }
@@ -226,6 +217,16 @@ fn properties(
     }
     properties::apply(doc, id, &mut node);
     node
+}
+
+/// The node of a Text node, unless it is blank.
+pub fn text(doc: &Document, id: NodeId) -> Option<Node> {
+    let value = String::from_utf16_lossy(doc.text(id).unwrap_or_default());
+    (!value.trim().is_empty()).then(|| {
+        let mut node = Node::new(Role::Label);
+        node.set_value(value);
+        node
+    })
 }
 
 /// Compute a full snapshot in composed-tree order, without bounds. Keeping the traversal
@@ -326,12 +327,7 @@ pub fn build(
         let node = if !visible || role == Role::Unknown {
             None
         } else if doc.is_text(id) {
-            let value = String::from_utf16_lossy(doc.text(id).unwrap_or_default());
-            (!value.trim().is_empty()).then(|| {
-                let mut node = Node::new(Role::Label);
-                node.set_value(value);
-                node
-            })
+            text(doc, id)
         } else if doc.html_element(id).is_some() || doc.is_svg_root(id) {
             Some(if let Some(cache) = cache.as_deref_mut() {
                 if cache
@@ -478,6 +474,9 @@ pub fn build(
             appended.entry(index).or_default().push(owned);
             parents.insert(owned, index);
         }
+    }
+    if let Some(cache) = cache.as_deref_mut() {
+        cache.owns = !names.owned.is_empty();
     }
     // Validate against the current parent graph above, then rewrite each original
     // sibling list once. Listed native children follow all unlisted children.

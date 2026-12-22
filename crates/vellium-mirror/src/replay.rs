@@ -135,15 +135,6 @@ impl Document {
         for record in records {
             changes.apply(record, &string)?;
             if let Some(ax) = &mut accessibility {
-                ax.outside_text_edit |= !matches!(
-                    record.op,
-                    Opcode::SetValue
-                        | Opcode::SetSelection
-                        | Opcode::SetPreedit
-                        | Opcode::Listeners
-                        | Opcode::CanvasSubmit
-                        | Opcode::DefineAtom
-                );
                 match record.op {
                     Opcode::Listeners | Opcode::CanvasSubmit | Opcode::DefineAtom => {}
                     // Only styles read these.
@@ -154,6 +145,7 @@ impl Document {
                     | Opcode::SetSelection
                     | Opcode::SetPreedit => {
                         ax.nodes.insert(NodeId::from_raw(record.a));
+                        ax.properties |= record.op == Opcode::SetState;
                         ax.pending = true;
                     }
                     Opcode::SetAttr | Opcode::RemoveAttr => {
@@ -185,6 +177,7 @@ impl Document {
                             // Only styles read these.
                         } else if local {
                             ax.nodes.insert(NodeId::from_raw(record.a));
+                            ax.properties = true;
                         } else {
                             ax.rebuild_scope = true;
                         }
@@ -244,7 +237,7 @@ impl Document {
             accumulated.released.extend(released.iter().copied());
             accumulated.rebuild_scope |= batch.rebuild_scope;
             accumulated.pending |= batch.pending;
-            accumulated.outside_text_edit |= batch.outside_text_edit;
+            accumulated.properties |= batch.properties;
         }
         self.batch_rendered = !sheets.is_empty()
             || selection != self.document_selection

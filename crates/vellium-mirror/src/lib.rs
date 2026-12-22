@@ -157,7 +157,8 @@ pub struct AccessibilityChanges {
     pub restyled: BTreeSet<NodeId>,
     pub released: BTreeSet<NodeId>,
     pub rebuild_scope: bool,
-    pub outside_text_edit: bool,
+    /// Whether a state or an attribute changed that only its node reads.
+    pub properties: bool,
     pub pending: bool,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]

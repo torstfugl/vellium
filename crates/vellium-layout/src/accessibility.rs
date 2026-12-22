@@ -3,7 +3,7 @@
 //! coordinates come from the same fragments used for caret and range queries.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
 };
 
@@ -13,33 +13,53 @@ use vellium_types::{
     DocumentId, NodeId, Point, Rect,
     a11y::{A11yNode, A11yNodeIds, AccessibleDocument, accesskit as ax},
     engine::EngineError,
-    fragment::Fragment,
+    fragment::{Fragment, FragmentId},
 };
 
-use crate::{LayoutEngine, controls, query::Geometry};
+use crate::{LayoutEngine, controls, query::Geometry, text_flow::FlowId};
 
+mod patch;
 mod place;
 mod view;
-pub(crate) use place::Scroller;
-use place::{Places, scrolls};
+use patch::PlacedRun;
+pub(crate) use patch::Projection;
+pub(crate) use place::Places;
+use place::{Scroller, scrolls};
 
 #[derive(Default)]
 pub(crate) struct Tracking {
     pub semantics: vellium_a11y::ProjectionCache,
-    pub fields: BTreeMap<NodeId, (ax::NodeId, ax::Node)>,
-    pub only_field_layout: bool,
-    pub placement: Placement,
+    /// The last projection, while patches can follow it.
+    pub projection: Option<Projection>,
     pub view: view::View,
 }
 
 /// The spaces the bounds of a projection are in.
 #[derive(Default)]
 pub(crate) struct Placement {
-    pub scrollers: Vec<Scroller>,
-    /// The space of each exposed DOM node, an index into `scrollers`: the
-    /// one inside a scroll container for its own node, as its transform
-    /// moves its bounds too.
-    pub spaces: HashMap<NodeId, usize>,
+    scrollers: Vec<Scroller>,
+    /// The exposed DOM nodes.
+    nodes: HashMap<NodeId, Exposed>,
+}
+
+#[derive(Clone, Copy)]
+struct Exposed {
+    id: ax::NodeId,
+    /// Its space, an index into the scroll containers: the one inside a
+    /// scroll container for its own node, as its transform moves its bounds
+    /// too.
+    space: usize,
+}
+
+/// What a projection got from the layout.
+#[derive(Default)]
+pub(crate) struct Attached {
+    runs: HashMap<FlowId, Vec<PlacedRun>>,
+    generated: Vec<(ax::NodeId, FragmentId)>,
+}
+
+fn exhausted(what: &str) -> EngineError {
+    EngineError::Resource(format!("accessibility {what} IDs exhausted"))
 }
 
 struct Unit {
@@ -52,6 +72,9 @@ struct Unit {
 
 struct Run {
     owner: NodeId,
+    /// Its paragraph, if it is not in a field.
+    flow: Option<FlowId>,
+    rect: Rect,
     node: ax::Node,
     offsets: Vec<u32>,
     bytes: Vec<usize>,
@@ -64,7 +87,8 @@ struct Paragraph<'a> {
     text: &'a str,
     origin: Point,
     fragment: &'a Fragment,
-    spaces: &'a HashMap<NodeId, usize>,
+    flow: Option<FlowId>,
+    nodes: &'a HashMap<NodeId, Exposed>,
 }
 
 impl Paragraph<'_> {
@@ -176,7 +200,7 @@ impl Paragraph<'_> {
         rtl: bool,
         metrics: &parley::layout::LineMetrics,
     ) -> Option<Run> {
-        let space = *self.spaces.get(&units[0].0)?;
+        let space = self.nodes.get(&units[0].0)?.space;
         let first = &units[0].1;
         let left = units.iter().map(|(_, u)| u.x).fold(f32::INFINITY, f32::min);
         let right = units
@@ -206,16 +230,13 @@ impl Paragraph<'_> {
             });
             widths.push(u.width);
         }
-        let place = places.run(
-            space,
-            self.fragment,
-            Rect::new(
-                self.origin.x + left,
-                self.origin.y + metrics.content_block_min_coord,
-                right - left,
-                metrics.content_block_max_coord - metrics.content_block_min_coord,
-            ),
+        let rect = Rect::new(
+            left,
+            metrics.content_block_min_coord,
+            right - left,
+            metrics.content_block_max_coord - metrics.content_block_min_coord,
         );
+        let place = places.run(space, self.fragment, self.origin, rect);
         node.set_bounds(place.bounds);
         if let Some(transform) = place.transform {
             node.set_transform(transform);
@@ -235,6 +256,8 @@ impl Paragraph<'_> {
         });
         Some(Run {
             owner: units[0].0,
+            flow: self.flow,
+            rect,
             node,
             offsets,
             bytes,
@@ -244,26 +267,26 @@ impl Paragraph<'_> {
     }
 }
 
-impl Tracking {
-    /// Has AccessKit look again at the nodes that came in or out of view.
-    pub fn follow_view(
-        &mut self,
-        tree: &mut AccessibleDocument,
-        plane: ax::Affine,
-        ids: &A11yNodeIds,
-        geometry: &Geometry<'_>,
-    ) {
-        let places = Places::new(geometry, &self.placement.scrollers);
-        self.view.project(tree, plane, &places, |id| {
-            match ids.resolve(ax::TreeId::ROOT, id)? {
-                A11yNode::Dom(owner) => self.placement.spaces.get(&owner.node).copied(),
-                _ => None,
-            }
-        });
-    }
-}
-
 impl Placement {
+    pub fn places<'a>(&self, geometry: &'a Geometry<'a>) -> Places<'a> {
+        Places::new(geometry, &self.scrollers)
+    }
+
+    /// The scroll container that a node owns.
+    fn scroller(&self, owner: NodeId) -> Option<&Scroller> {
+        self.scrollers
+            .get(self.nodes.get(&owner)?.space)
+            .filter(|scroller| scroller.owner == owner)
+    }
+
+    /// The space of a DOM node, and of what is in it.
+    pub fn space(&self, ids: &A11yNodeIds, id: ax::NodeId) -> Option<usize> {
+        match ids.resolve(ax::TreeId::ROOT, id)? {
+            A11yNode::Dom(owner) => Some(self.nodes.get(&owner.node)?.space),
+            _ => None,
+        }
+    }
+
     /// Gives every node of a tree its space, from the document's down.
     pub fn of(tree: &AccessibleDocument, ids: &A11yNodeIds, geometry: &Geometry<'_>) -> Self {
         let index: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
@@ -273,7 +296,7 @@ impl Placement {
                 fragment: geometry.tree.root,
                 outer: 0,
             }],
-            spaces: HashMap::with_capacity(tree.nodes.len()),
+            nodes: HashMap::with_capacity(tree.nodes.len()),
         };
         let mut pending = vec![(tree.root, 0)];
         while let Some((id, outer)) = pending.pop() {
@@ -290,7 +313,7 @@ impl Placement {
                         outer,
                     });
                 }
-                placement.spaces.insert(owner, space);
+                placement.nodes.insert(owner, Exposed { id, space });
             }
             pending.extend(index[&id].children().iter().map(|&child| (child, space)));
         }
@@ -298,17 +321,20 @@ impl Placement {
     }
 }
 
+/// Gives the nodes of a tree their places and their text. With `flows` it is
+/// a part of a projection, whose texts are in those paragraphs.
 pub(crate) fn attach(
     tree: &mut AccessibleDocument,
     document: DocumentId,
     ids: &mut A11yNodeIds,
     placement: &Placement,
-    geometry: &Geometry<'_>,
+    places: &mut Places<'_>,
     layout: &LayoutEngine,
-    fields_only: bool,
-) -> Result<(), EngineError> {
-    let places = &mut Places::new(geometry, &placement.scrollers);
-    let spaces = &placement.spaces;
+    flows: Option<&BTreeSet<FlowId>>,
+) -> Result<Attached, EngineError> {
+    let geometry = places.geometry;
+    let mut attached = Attached::default();
+    let nodes = &placement.nodes;
     let mut owners = BTreeMap::new();
     for (i, (ax, node)) in tree.nodes.iter_mut().enumerate() {
         let Some(A11yNode::Dom(target)) = ids.resolve(ax::TreeId::ROOT, *ax) else {
@@ -319,9 +345,9 @@ pub(crate) fn attach(
             node.add_action(ax::Action::ScrollIntoView);
             node.add_action(ax::Action::ScrollToPoint);
         }
-        let space = spaces[&target.node];
+        let space = nodes[&target.node].space;
         node.set_bounds(places.element(space, target.node, &layout.out.table_parts));
-        if placement.scrollers[space].owner == target.node {
+        if placement.scroller(target.node).is_some() {
             match places.transform(space) {
                 Some(transform) => node.set_transform(transform),
                 None => node.clear_transform(),
@@ -347,7 +373,7 @@ pub(crate) fn attach(
                     y: f32::MAX,
                 },
             );
-            // A local field edit starts with its previously exposed node.
+            // A patch starts with the node it had.
             node.clear_scroll_x();
             node.clear_scroll_x_min();
             node.clear_scroll_x_max();
@@ -390,7 +416,7 @@ pub(crate) fn attach(
             }
         }
     }
-    if !fields_only {
+    if flows.is_none() {
         let mut ordinals = HashMap::new();
         for fragment in geometry.tree.nodes.values() {
             use vellium_types::fragment::FragmentKind;
@@ -434,9 +460,8 @@ pub(crate) fn attach(
             if text.is_empty() {
                 continue;
             }
-            let id = ids.id_for(key).ok_or_else(|| {
-                EngineError::Resource("accessibility generated node IDs exhausted".into())
-            })?;
+            let id = ids.id_for(key).ok_or_else(|| exhausted("generated node"))?;
+            attached.generated.push((id, fragment.id));
             let parent = &mut tree.nodes[index].1;
             if fragment.kind == FragmentKind::After {
                 parent.push_child(id);
@@ -456,16 +481,17 @@ pub(crate) fn attach(
             }
             let mut node = ax::Node::new(role);
             node.set_value(text);
-            node.set_bounds(
-                places.rects(spaces[&fragment.owner], &[(fragment, fragment.border_box)]),
-            );
+            node.set_bounds(places.rects(
+                nodes[&fragment.owner].space,
+                &[(fragment, fragment.border_box)],
+            ));
             tree.nodes.push((id, node));
         }
     }
     let mut runs = Vec::new();
     let mut line_base = 0;
     let mut selections = BTreeMap::new();
-    let fields: &mut dyn Iterator<Item = _> = if fields_only {
+    let fields: &mut dyn Iterator<Item = _> = if flows.is_some() {
         &mut owners
             .keys()
             .filter_map(|id| layout.out.editing.get_key_value(id))
@@ -485,7 +511,8 @@ pub(crate) fn attach(
             layout: &field.layout,
             origin: field.origin,
             fragment,
-            spaces,
+            flow: None,
+            nodes,
         };
         let mut field_runs = p.runs(places, line_base, |bytes| {
             Some((
@@ -502,13 +529,16 @@ pub(crate) fn attach(
             node.set_value("");
             node.set_character_lengths(Vec::new());
             let end = field.positions.source_at_byte(text.len());
-            let place = places.run(spaces[&owner], fragment, field.caret(end));
+            let rect = field.caret(end);
+            let place = places.run(nodes[&owner].space, fragment, Point::default(), rect);
             node.set_bounds(place.bounds);
             if let Some(transform) = place.transform {
                 node.set_transform(transform);
             }
             field_runs.push(Run {
                 owner,
+                flow: None,
+                rect,
                 node,
                 offsets: vec![end],
                 bytes: vec![text.len()],
@@ -528,19 +558,20 @@ pub(crate) fn attach(
         runs.extend(field_runs);
         line_base += field.layout.len() + 1;
     }
-    let paragraphs = if fields_only {
-        Vec::new()
-    } else {
-        layout.out.flows.in_order(geometry.tree)
+    let paragraphs: &mut dyn Iterator<Item = _> = match flows {
+        Some(flows) => &mut flows.iter().copied(),
+        None => &mut layout.out.flows.painted(geometry.tree),
     };
-    for flow in paragraphs {
+    for id in paragraphs {
+        let flow = layout.out.flows.get(id).expect("a painted paragraph");
         let fragment = &geometry.tree.nodes[&flow.fragment];
         let p = Paragraph {
             text: &flow.text,
             layout: &flow.layout,
             origin: flow.origin,
             fragment,
-            spaces,
+            flow: Some(id),
+            nodes,
         };
         runs.extend(p.runs(places, line_base, |bytes| {
             let i = flow
@@ -582,10 +613,15 @@ pub(crate) fn attach(
             let text = run.node.value().unwrap_or_default();
             let id = ids
                 .text_run(document.node(owner), ordinal, text, &run.offsets)
-                .ok_or_else(|| {
-                    EngineError::Resource("accessibility text run IDs exhausted".into())
-                })?;
+                .ok_or_else(|| exhausted("text run"))?;
             children.push(id);
+            if let Some(flow) = run.flow {
+                attached.runs.entry(flow).or_default().push(PlacedRun {
+                    id,
+                    owner,
+                    rect: run.rect,
+                });
+            }
             positions.extend(
                 run.bytes
                     .iter()
@@ -639,55 +675,5 @@ pub(crate) fn attach(
             tree.nodes[pair[1].1].1.set_previous_on_line(pair[0].2);
         }
     }
-    Ok(())
-}
-
-/// The engine's textarea patch replaces only these editing fragments. Keep
-/// all other names, geometry, line links and run maps from the last layout.
-pub(crate) fn patch_fields(
-    cached: &mut BTreeMap<NodeId, (ax::NodeId, ax::Node)>,
-    placement: &Placement,
-    owners: &std::collections::BTreeSet<NodeId>,
-    document: DocumentId,
-    ids: &mut A11yNodeIds,
-    geometry: &Geometry<'_>,
-    layout: &LayoutEngine,
-) -> Result<vellium_types::a11y::A11yFieldPatch, EngineError> {
-    let root = ids
-        .id_for(A11yNode::Dom(document.node(geometry.document.root())))
-        .ok_or_else(|| EngineError::Resource("accessibility node IDs exhausted".into()))?;
-    let mut fields = AccessibleDocument {
-        root,
-        focus: None,
-        nodes: owners.iter().map(|owner| cached[owner].clone()).collect(),
-        live_relevant: BTreeMap::new(),
-    };
-    let mut old_runs: Vec<_> = fields
-        .nodes
-        .iter()
-        .flat_map(|(_, node)| node.children().iter().copied())
-        .filter(|id| {
-            matches!(
-                ids.resolve(ax::TreeId::ROOT, *id),
-                Some(A11yNode::TextRun { .. })
-            )
-        })
-        .collect();
-    attach(
-        &mut fields,
-        document,
-        ids,
-        placement,
-        geometry,
-        layout,
-        true,
-    )?;
-    for (owner, field) in owners.iter().zip(&fields.nodes) {
-        cached.insert(*owner, field.clone());
-    }
-    old_runs.retain(|id| ids.resolve(ax::TreeId::ROOT, *id).is_none());
-    Ok(vellium_types::a11y::A11yFieldPatch {
-        nodes: fields.nodes,
-        retired: old_runs,
-    })
+    Ok(attached)
 }
