@@ -13,6 +13,7 @@ use crate::{
     hit::element_target,
     input::*,
     properties::PropertyBuilder,
+    retained::{Skipped, Step, Walk},
     stacking::{PaintFragment, Phase, paint_order},
 };
 
@@ -74,7 +75,7 @@ pub enum Damage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ItemId(pub FragmentId, pub u32);
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DisplayItem {
     pub document: vellium_types::DocumentId,
     pub id: ItemId,
@@ -353,7 +354,7 @@ impl PathPaint {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Primitive {
     RoundedRect {
         shape: RoundedRect,
@@ -403,7 +404,7 @@ pub(crate) fn build_resolved_frame(
         None,
         Default::default(),
     )
-    .map(|(frame, _)| frame)
+    .map(|(frame, ..)| frame)
 }
 
 /// Where the walks read a document's fragments, in the document's space.
@@ -444,7 +445,7 @@ pub(crate) fn build_resolved_documents<M: MirrorRead, S: Source>(
     children: BTreeMap<vellium_types::DocumentNode, (S, M)>,
     menu: Option<(S, M, Rect)>,
     settings: FrameSettings,
-) -> Result<(Frame, crate::PaintCounts), PaintError> {
+) -> Result<(Frame, crate::PaintCounts, Option<Walk>), PaintError> {
     let FrameSettings {
         focus,
         overlays,
@@ -452,7 +453,9 @@ pub(crate) fn build_resolved_documents<M: MirrorRead, S: Source>(
     } = settings;
     let mut properties = PropertyBuilder::new();
     properties.ahead = ahead;
+    let walk = (children.is_empty() && menu.is_none() && overlays.is_empty()).then(Walk::default);
     let mut paint = WindowPaint {
+        walk,
         groups: 0,
         overlays,
         overlay_items: Vec::new(),
@@ -503,10 +506,12 @@ pub(crate) fn build_resolved_documents<M: MirrorRead, S: Source>(
             ))
         .then(|| Arc::new(paint.overlay_items)),
     };
-    Ok((frame, counts))
+    Ok((frame, counts, paint.walk))
 }
 
 struct WindowPaint<M, S> {
+    /// Kept for a window with a single document.
+    walk: Option<Walk>,
     /// The group fragments painted so far.
     groups: u64,
     overlays: vellium_types::render::DebugOverlays,
@@ -533,7 +538,8 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
         self.document_clips.insert(document, viewport.clip);
         self.properties.document = document;
         self.properties.viewport = viewport;
-        let fragments = prepare(tree, &mut self.properties, true)?;
+        let mut skipped = Vec::new();
+        let fragments = prepare(tree, &mut self.properties, true, &mut skipped)?;
         self.groups += fragments
             .iter()
             .filter(|paint| paint.fragment.kind == FragmentKind::Group)
@@ -546,6 +552,7 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
             mirror,
             &mut self.overlay_items,
         );
+        let mut steps = Vec::new();
         let mut result = Ok(());
         paint_order(&fragments, tree.root(), |index, phase| {
             let paint = &fragments[index];
@@ -553,28 +560,29 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
             if !fragment.style.visible || result.is_err() {
                 return;
             }
-            let refs = match phase {
-                Phase::Content => paint.content,
-                _ => paint.decoration,
-            };
-            if !hidden[refs.effect.0 as usize] {
-                let mut painter =
-                    ItemBuilder::new(paint, phase, &mut self.properties, &mut self.display_list);
-                match phase {
-                    Phase::Decoration => painter.decoration(),
-                    Phase::Content => painter.content(self.resource_updates),
-                    Phase::Outline => painter.outline(),
-                    Phase::Chrome => painter.scrollbars(),
-                }
-            }
-            if pickable {
-                append_hit_regions(
-                    &mut self.hit_regions,
+            if self.walk.is_some() {
+                steps.push(Step {
+                    index: index as u32,
                     phase,
-                    paint,
-                    mirror,
-                    &self.properties,
-                );
+                    items: self.display_list.len() as u32,
+                    regions: self.hit_regions.len() as u32,
+                });
+            }
+            emit(
+                (paint, phase),
+                &hidden,
+                self.resource_updates,
+                pickable.then_some(mirror),
+                &mut self.properties,
+                (&mut self.display_list, &mut self.hit_regions),
+            );
+            if pickable
+                && matches!(phase, Phase::Decoration)
+                && takes_hits(fragment)
+                && hit_target(fragment, false, mirror).is_none()
+            {
+                // The DOM alone could give it a hit region.
+                self.walk = None;
             }
             if matches!(phase, Phase::Content)
                 && fragment.kind == FragmentKind::EmbeddedDocument
@@ -587,7 +595,7 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
                 if content.rect.size.width > 0.0 && content.rect.size.height > 0.0 {
                     let clipped = self
                         .properties
-                        .add_clip(refs, ClipShape::RoundedRect(content));
+                        .add_clip(paint.content, ClipShape::RoundedRect(content));
                     let origin = content.rect.origin;
                     let space = self.properties.add_transform(
                         clipped,
@@ -605,7 +613,45 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
                 }
             }
         });
+        if let Some(walk) = &mut self.walk {
+            *walk = Walk {
+                document,
+                fragments,
+                skipped,
+                hidden,
+                steps,
+                ahead: self.properties.ahead.clone(),
+            };
+        }
         result
+    }
+}
+
+/// Puts out what a fragment draws in a phase, and with a mirror also where it
+/// takes hits.
+pub(crate) fn emit(
+    (paint, phase): (&PaintFragment, Phase),
+    hidden: &[bool],
+    resource_updates: ResourceSeq,
+    mirror: Option<&dyn MirrorRead>,
+    properties: &mut PropertyBuilder,
+    (items, regions): (&mut Vec<DisplayItem>, &mut Vec<HitRegion>),
+) {
+    let refs = match phase {
+        Phase::Content => paint.content,
+        _ => paint.decoration,
+    };
+    if !hidden[refs.effect.0 as usize] {
+        let mut painter = ItemBuilder::new(paint, phase, properties, items);
+        match phase {
+            Phase::Decoration => painter.decoration(),
+            Phase::Content => painter.content(resource_updates),
+            Phase::Outline => painter.outline(),
+            Phase::Chrome => painter.scrollbars(),
+        }
+    }
+    if let Some(mirror) = mirror {
+        append_hit_regions(regions, phase, paint, mirror, properties);
     }
 }
 
@@ -622,7 +668,7 @@ pub(crate) fn build_resolved_hit_test(
     properties.document = document;
     let cull = ahead.is_some();
     properties.ahead = ahead.unwrap_or_default();
-    let fragments = prepare(&mut tree, &mut properties, cull)?;
+    let fragments = prepare(&mut tree, &mut properties, cull, &mut Vec::new())?;
     let mut regions = Vec::new();
     paint_order(&fragments, tree.root(), |index, phase| {
         let fragment = &fragments[index];
@@ -643,11 +689,13 @@ pub(crate) fn build_resolved_hit_test(
 
 /// The fragments to paint in tree order, with their properties. With `cull`,
 /// groups whose ink is out of reach of the screen are left out with what is
-/// below them, and so are never read from `tree`.
+/// below them, and so are never read from `tree`. Those and the ones without
+/// a box go to `skipped`.
 fn prepare(
     tree: &mut impl Source,
     properties: &mut PropertyBuilder,
     cull: bool,
+    skipped: &mut Vec<Skipped>,
 ) -> Result<Vec<PaintFragment>, PaintError> {
     let mut fragments = Vec::new();
     properties.start_document();
@@ -664,14 +712,21 @@ fn prepare(
         if fragment.id != id || fragment.parent != parent {
             return Err(PaintError::InvalidFragment(id.0));
         }
-        if fragment.style.display == Display::None
-            || cull
-                && fragment
-                    .ink_overflow
-                    .is_some_and(|ink| properties.culls(ink, inherited, screen))
-        {
+        let boxless = fragment.style.display == Display::None;
+        let by = fragment
+            .ink_overflow
+            .filter(|_| cull && !boxless)
+            .and_then(|ink| properties.culls(ink, inherited, screen));
+        if boxless || by.is_some() {
+            skipped.push(Skipped {
+                id,
+                origin,
+                space: inherited.transform,
+                by,
+            });
             continue;
         }
+        let nodes = properties.node_count();
         let (decoration, content, descendants) = properties
             .add(&fragment, inherited, root)
             .ok_or(PaintError::InvalidFragment(id.0))?;
@@ -689,9 +744,12 @@ fn prepare(
                 .map(|child| (*child, Some(id), descendants, inner)),
         );
         fragments.push(PaintFragment {
+            id,
             fragment,
             decoration,
             content,
+            origin,
+            plain: properties.node_count() == nodes,
         });
     }
     Ok(fragments)
@@ -711,12 +769,9 @@ fn append_hit_regions(
         let viewport = fragment.kind == FragmentKind::Viewport;
         let scroll = paint.content.scroll;
         for (bounds, bar) in scrollbar_items(fragment) {
-            let target = if viewport {
-                mirror.document_element()
-            } else {
-                element_target(mirror, fragment.owner)
+            let Some(target) = hit_target(fragment, true, mirror) else {
+                continue;
             };
-            let target = target.unwrap_or(fragment.owner);
             regions.push(HitRegion {
                 document: properties.document,
                 target,
@@ -730,6 +785,20 @@ fn append_hit_regions(
             });
         }
     }
+}
+
+/// The element that a hit on the fragment, or on its scrollbars, goes to.
+pub(crate) fn hit_target(
+    fragment: &Fragment,
+    scrollbar: bool,
+    mirror: &dyn MirrorRead,
+) -> Option<NodeId> {
+    let target = if scrollbar && fragment.kind == FragmentKind::Viewport {
+        mirror.document_element()
+    } else {
+        element_target(mirror, fragment.owner)
+    };
+    target.or(scrollbar.then_some(fragment.owner))
 }
 
 fn scrollbar_items(fragment: &Fragment) -> impl Iterator<Item = (Rect, crate::Scrollbar)> + '_ {
@@ -755,19 +824,23 @@ fn scrollbar_items(fragment: &Fragment) -> impl Iterator<Item = (Rect, crate::Sc
     })
 }
 
+fn takes_hits(fragment: &Fragment) -> bool {
+    !matches!(
+        fragment.kind,
+        FragmentKind::Viewport | FragmentKind::Line | FragmentKind::Group
+    )
+}
+
 fn build_hit_region(
     paint: &PaintFragment,
     mirror: &dyn MirrorRead,
     properties: &PropertyBuilder,
 ) -> Option<HitRegion> {
     let fragment = &*paint.fragment;
-    if matches!(
-        fragment.kind,
-        FragmentKind::Viewport | FragmentKind::Line | FragmentKind::Group
-    ) {
+    if !takes_hits(fragment) {
         return None;
     }
-    let target = element_target(mirror, fragment.owner)?;
+    let target = hit_target(fragment, false, mirror)?;
     Some(HitRegion {
         document: properties.document,
         target,

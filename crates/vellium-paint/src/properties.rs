@@ -430,6 +430,57 @@ fn misses(ink: Rect, area: Rect) -> bool {
         || ink.origin.y > area.max_y()
 }
 
+/// The scroll node that leaves out ink in the space of a transform, with the
+/// offsets it covers, or `None` if the ink is in reach. Out of reach is outside
+/// the scrollport of the nearest scroll node that can move it at every offset
+/// of its [`ScrollNode::coverage`], or else `screen` grown by its size each
+/// way, for which the node is [`ScrollId`] 0. Scroll nodes that show all their
+/// content, such as a box with hidden overflow and an auto height, pass the ink
+/// on to the one around them, and so does a transform that keeps the ink flat
+/// and its axes aligned, with no perspective or preserve-3d, as in Chromium's
+/// cull rect. Never past another transform, an animated one or a sticky box,
+/// which can bring it anywhere.
+pub(crate) fn culled(
+    (transforms, scrolls, animations): (&[TransformNode], &[ScrollNode], &[AnimationTarget]),
+    (mut transform, viewport): (TransformId, TransformId),
+    mut ink: Rect,
+    screen: Rect,
+    ahead: &BTreeMap<DocumentNode, ScrollAhead>,
+) -> Option<(ScrollId, Rect)> {
+    let id = loop {
+        if transform == viewport {
+            let reach = grown(screen, screen.size.width, screen.size.height);
+            return misses(ink, reach).then_some((ScrollId(0), reach));
+        }
+        let node = &transforms[transform.0 as usize];
+        if node.sticky.is_some() {
+            return None;
+        }
+        if node.scroll == ScrollId(0) {
+            let m = node.local;
+            let flat = [m[0][1], m[1][0], m[0][3], m[1][3], m[2][3]] == [0.0; 5]
+                && m[3][3] == 1.0
+                && !node.preserve_3d;
+            let animated = animations
+                .iter()
+                .any(|target| target.transform() == Some(transform));
+            ink = crate::damage::project_bounds(ink, m).filter(|_| flat && !animated)?;
+            transform = node.parent;
+            continue;
+        }
+        let scroll = &scrolls[node.scroll.0 as usize];
+        if !scroll.fixed() {
+            break node.scroll;
+        }
+        ink.origin.x -= scroll.initial_offset.x;
+        ink.origin.y -= scroll.initial_offset.y;
+        transform = node.parent;
+    };
+    let scroll = &scrolls[id.0 as usize];
+    let covers = scroll.coverage(ahead.get(&scroll.owner));
+    misses(ink, scroll.reach(covers)).then_some((id, covers))
+}
+
 #[derive(Debug)]
 pub(crate) struct PropertyBuilder {
     pub document: DocumentId,
@@ -500,60 +551,29 @@ impl PropertyBuilder {
         }
     }
 
+    /// How many property nodes there are.
+    pub fn node_count(&self) -> usize {
+        self.transforms.len()
+            + self.clips.len()
+            + self.effects.len()
+            + self.scrolls.len()
+            + self.animations.len()
+    }
+
     pub fn start_document(&mut self) {
         self.descendants.clear();
     }
 
-    /// Whether ink in the space of `refs` is out of reach: outside the
-    /// scrollport of the nearest scroll node that can move it at every offset
-    /// of its [`ScrollNode::coverage`], or else `screen` grown by its size
-    /// each way. Scroll nodes that show all their content, such as a box
-    /// with hidden overflow and an auto height, pass the ink on to the one
-    /// around them, and so does a transform that keeps the ink flat and its
-    /// axes aligned, with no perspective or preserve-3d, as in Chromium's
-    /// cull rect. Never past another transform, an animated one or a sticky
-    /// box, which can bring it anywhere.
-    pub fn culls(&mut self, mut ink: Rect, refs: PropertyRefs, screen: Rect) -> bool {
-        let mut transform = refs.transform;
-        let scroll = loop {
-            if transform == self.viewport.transform {
-                return misses(ink, grown(screen, screen.size.width, screen.size.height));
-            }
-            let node = &self.transforms[transform.0 as usize];
-            if node.sticky.is_some() {
-                return false;
-            }
-            if node.scroll == ScrollId(0) {
-                let m = node.local;
-                let flat = [m[0][1], m[1][0], m[0][3], m[1][3], m[2][3]] == [0.0; 5]
-                    && m[3][3] == 1.0
-                    && !node.preserve_3d;
-                let animated = self
-                    .animations
-                    .iter()
-                    .any(|target| target.transform() == Some(transform));
-                match crate::damage::project_bounds(ink, m).filter(|_| flat && !animated) {
-                    Some(mapped) => ink = mapped,
-                    None => return false,
-                }
-                transform = node.parent;
-                continue;
-            }
-            let scroll = &self.scrolls[node.scroll.0 as usize];
-            if !scroll.fixed() {
-                break node.scroll;
-            }
-            ink.origin.x -= scroll.initial_offset.x;
-            ink.origin.y -= scroll.initial_offset.y;
-            transform = node.parent;
-        };
-        let scroll = &mut self.scrolls[scroll.0 as usize];
-        let covers = scroll.coverage(self.ahead.get(&scroll.owner));
-        let culls = misses(ink, scroll.reach(covers));
-        if culls {
-            scroll.covers = Some(covers);
+    /// The scroll node by which ink in the space of `refs` is [`culled`], which
+    /// takes a mark of it.
+    pub fn culls(&mut self, ink: Rect, refs: PropertyRefs, screen: Rect) -> Option<ScrollId> {
+        let nodes = (&*self.transforms, &*self.scrolls, &*self.animations);
+        let space = (refs.transform, self.viewport.transform);
+        let (scroll, covers) = culled(nodes, space, ink, screen, &self.ahead)?;
+        if scroll != ScrollId(0) {
+            self.scrolls[scroll.0 as usize].covers = Some(covers);
         }
-        culls
+        Some(scroll)
     }
 
     fn transform(&mut self, node: TransformNode) -> TransformId {

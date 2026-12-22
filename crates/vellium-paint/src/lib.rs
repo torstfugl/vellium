@@ -12,6 +12,7 @@ mod frame;
 mod gradient;
 mod hit;
 mod properties;
+mod retained;
 mod scrollbar;
 mod shared;
 mod stacking;

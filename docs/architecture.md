@@ -248,7 +248,7 @@ The budgets below are for 60 Hz. They are targets for a mid-range laptop, not me
 | 14 | Execute | GPU | ~2 ms | Vello compute, effect surfaces, tile passes, composite. |
 | 15 | Present | GPU | vsync | The frame reaches the screen. |
 
-Canvas drawing and batches that leave rendered state unchanged can skip style and layout. When the viewport, document fragment generations, focused document and native window activation are unchanged, the painter reuses the display list, property trees and hit-test tree. The render thread skips encoding and presenting a scene that can be reused and is already on screen. When a present is skipped, a timer keeps the next requested tick paced at the display's nominal refresh rate.
+Canvas drawing and batches that leave rendered state unchanged can skip style and layout. When the viewport, document fragment generations, focused document and native window activation are unchanged, the painter reuses the display list, property trees and hit-test tree. When only the text, caret or size of a few fragments changed and nothing else moved, as with most key presses, the painter copies the last frame and paints those fragments again. The render thread skips encoding and presenting a scene that can be reused and is already on screen. When a present is skipped, a timer keeps the next requested tick paced at the display's nominal refresh rate.
 
 **Missed deadline.** The compositor keeps the previous commit and applies current scroll offsets and compositor animations. It presents again when those change the scene. A late commit can appear on a later tick.
 

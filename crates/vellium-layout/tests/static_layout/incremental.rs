@@ -763,3 +763,41 @@ fn the_first_change_after_a_load_keeps_the_layout() {
     let changed = engine.layout_counts().layouts_recomputed;
     assert!(changed > 0 && changed * 4 < loaded, "{changed} of {loaded}");
 }
+
+#[test]
+fn the_tree_tells_when_event_parents_or_listeners_may_have_changed() {
+    let pack = Fixture::new("").pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let host = edits.element(super::BODY, "div", &[]);
+    let text = edits.text(host, "a");
+    let mut changes = |edits: &mut Edits| {
+        let before = engine.snapshot().0.nodes.event_paths;
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let after = engine.snapshot().0.nodes.event_paths;
+        assert!(after.is_some());
+        before != after
+    };
+    assert!(changes(&mut edits));
+    edits.set_text(text, "b");
+    edits.select((text, 1), (text, 1));
+    edits.attribute(host, "class", "typed");
+    assert!(!changes(&mut edits));
+    edits.record(Opcode::Listeners, host, 1, 0);
+    assert!(changes(&mut edits));
+    edits.record(Opcode::Listeners, 0, 1, 0);
+    assert!(changes(&mut edits));
+    let root = edits.attach_shadow(host);
+    assert!(changes(&mut edits));
+    let slot = edits.element(root, "slot", &[]);
+    assert!(changes(&mut edits));
+    edits.record(Opcode::AssignSlot, slot, text, 0);
+    assert!(changes(&mut edits));
+    edits.remove(host, text);
+    assert!(changes(&mut edits));
+    edits.record(Opcode::Release, text, 0, 0);
+    assert!(changes(&mut edits));
+}

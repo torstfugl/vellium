@@ -24,7 +24,7 @@ use vellium_types::{
         ResizeBox, ResizeDelivery, ScrollerOffset, SelectMode, TextMetrics,
     },
     fragment::{FragmentId, FragmentTree, MirrorRead},
-    journal::Opcode,
+    journal::{Opcode, Record},
     render::{FrameDemand, ResourceSender, ResourceUpdate, Viewport},
 };
 
@@ -892,6 +892,21 @@ impl DocumentEngine for StaticDocument<'_> {
                 caret.edit_revision = self.caret_edit_revision;
                 self.repaint = true;
             }
+        }
+        let moves_paths = |record: &Record| {
+            matches!(
+                record.op,
+                Opcode::Insert
+                    | Opcode::Remove
+                    | Opcode::Release
+                    | Opcode::Listeners
+                    | Opcode::AttachShadow
+                    | Opcode::AssignSlot
+            )
+        };
+        let paths = &mut self.snapshot.nodes.event_paths;
+        if paths.is_none() || batch.records.iter().any(moves_paths) {
+            *paths = Some(next_generation());
         }
         self.start_image_sources();
         self.publish_resources(mutations)?;

@@ -231,6 +231,10 @@ pub struct Fragments {
     dropped: usize,
     /// No two logs in the process have the same number.
     log: u64,
+    /// A process-wide value that changes with what hit regions take from the
+    /// DOM apart from the fragments: the listeners and the event parents of
+    /// its nodes. `None` if nobody keeps track of them.
+    pub event_paths: Option<u64>,
 }
 
 /// How far a reader of [`Fragments`] has followed the changes.
@@ -259,6 +263,7 @@ impl From<BTreeMap<FragmentId, Arc<Fragment>>> for Fragments {
             changed: Vec::new(),
             dropped: 0,
             log: Self::next_log(),
+            event_paths: None,
         }
     }
 }

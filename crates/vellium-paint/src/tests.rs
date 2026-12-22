@@ -2020,9 +2020,527 @@ mod groups {
             cache.counts(),
             crate::PaintCounts {
                 paint_groups_invalidated: 2,
+                paint_groups_rebuilt: 0,
+                display_items_rebuilt: 1,
+                hit_regions_rebuilt: 1,
                 fragments_projected: 1,
+            }
+        );
+        // A block that takes in another changes how the walk goes.
+        let block = tree.nodes.get_mut(&FragmentId(110)).unwrap();
+        block.children = [FragmentId(500)].into();
+        tree.nodes.insert(
+            FragmentId(500),
+            fragment(500, css::FragmentKind::Box, Some(110), &[], Rect::default()),
+        );
+        items(&tree, 1.0, &mut cache);
+        assert_eq!(
+            cache.counts(),
+            crate::PaintCounts {
+                paint_groups_invalidated: 2,
+                hit_regions_rebuilt: 66,
+                fragments_projected: 2,
                 ..all
             }
+        );
+    }
+
+    /// Elements whose listeners and parents change without their fragments.
+    #[derive(Default)]
+    struct Dom {
+        listeners: BTreeMap<NodeId, ListenerFlags>,
+        texts: BTreeMap<NodeId, NodeId>,
+    }
+
+    impl css::MirrorRead for Dom {
+        fn document(&self) -> NodeId {
+            NodeId::NONE
+        }
+        fn node(&self, id: NodeId) -> Option<NodeRead<'_>> {
+            let mut node = css::MirrorRead::node(&Elements, id)?;
+            node.listeners = self.listeners.get(&id).copied().unwrap_or_default();
+            if let Some(&parent) = self.texts.get(&id) {
+                node.kind = NodeKind::Text;
+                node.links.parent = Some(parent);
+            }
+            Some(node)
+        }
+        fn atom(&self, _: AtomId) -> Option<&[u16]> {
+            None
+        }
+    }
+
+    const TEXTS: u64 = 1000;
+    const HIGHLIGHTS: u64 = 3000;
+
+    fn run_of(glyphs: usize, at: Point) -> css::FragmentContent {
+        css::FragmentContent::Text(std::boxed::Box::new([css::PositionedRun {
+            font: FontInstanceId(7),
+            baseline: at.y + 14.0,
+            bidi_level: 0,
+            glyphs: (0..glyphs)
+                .map(|i| css::PositionedGlyph {
+                    glyph_id: i as u32 % 5,
+                    position: point(at.x + 7.25 * i as f32, at.y + 14.0),
+                    cluster: i as u32,
+                })
+                .collect(),
+            source_ranges: std::boxed::Box::default(),
+            decoration_spans: std::boxed::Box::default(),
+        }]))
+    }
+
+    /// Edits, hovers, scrolls and caret blinks give a cache that keeps the
+    /// last frame what a build from nothing gives.
+    #[test]
+    fn random_changes_paint_what_a_build_from_nothing_paints() {
+        use crate::properties::ScrollAhead;
+        use css::FragmentKind::{Box, Text};
+        let blocks = 160;
+        let (mut repainted, mut built) = (0, 0);
+        for seed in 1..=12_u64 {
+            let mut state = seed;
+            let mut below = |limit: u64| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 33) % limit
+            };
+            let mut tree = stack(blocks);
+            if seed % 4 == 0 {
+                tree = unbounded(&tree);
+            }
+            let mut dom = Dom::default();
+            for block in 0..blocks {
+                let [parent, id] = [100 + block, TEXTS + block];
+                let at = tree.nodes[&FragmentId(parent)].border_box.origin;
+                tree.nodes.get_mut(&FragmentId(parent)).unwrap().children = [FragmentId(id)].into();
+                let mut text = fragment(
+                    id,
+                    Text,
+                    Some(parent),
+                    &[],
+                    Rect::new(0.0, at.y, 36.25, 20.0),
+                );
+                text.content = run_of(5, at);
+                tree.nodes.insert(FragmentId(id), text);
+                dom.texts.insert(node(id), node(parent));
+                let boxed = tree.nodes.get_mut(&FragmentId(parent)).unwrap();
+                match block % 9 {
+                    2 => {
+                        // Selected text.
+                        boxed.children = [FragmentId(id), FragmentId(HIGHLIGHTS + block)].into();
+                        let rect = Rect::new(0.0, at.y, 20.0, 20.0);
+                        let mut highlight =
+                            fragment(HIGHLIGHTS + block, Box, Some(parent), &[], rect);
+                        highlight.content = css::FragmentContent::EditingRect(
+                            css::PaintColor::srgb(0.2, 0.4, 1.0, 0.5),
+                        );
+                        tree.nodes.insert(highlight.id, highlight);
+                    }
+                    4 => {
+                        let style = Arc::make_mut(&mut boxed.style);
+                        style.stacking.position = css::PositionKind::Sticky;
+                        boxed.sticky = Some(css::StickyConstraints {
+                            scroll_owner: node(1),
+                            containing_rect: Rect::new(0.0, 0.0, 400.0, 160.0),
+                            insets: css::Edges {
+                                top: Some(5.0),
+                                ..Default::default()
+                            },
+                        });
+                    }
+                    6 => {
+                        boxed.content = css::FragmentContent::Canvas {
+                            id: node(parent),
+                            bitmap_size: [40, 20],
+                        };
+                    }
+                    _ => {}
+                }
+            }
+            let caret = FragmentId(5000);
+            let mut caret_visible = true;
+            let mut previous: Option<crate::CommittedFrame> = None;
+            let mut cache = ProjectionCache::default();
+            let mut inserted = 0;
+            let mut styled = Vec::new();
+            let mut paths = 0;
+            for step in 0..120 {
+                // Near the view, or anywhere.
+                let y = tree.nodes[&FragmentId(1)].scroll.as_ref().unwrap().offset.y;
+                let block = match below(4) {
+                    0 => below(blocks),
+                    _ => (y as u64 / 20 + below(18)).min(blocks - 1),
+                };
+                let [boxed, text] = [FragmentId(100 + block), FragmentId(TEXTS + block)];
+                let kind = below(17);
+                match kind {
+                    0..=5 => {
+                        for id in [text, FragmentId(TEXTS + block / 2)] {
+                            let glyphs = below(12) as usize;
+                            let text = tree.nodes.get_mut(&id).unwrap();
+                            text.border_box.size.width = 7.25 * glyphs as f32;
+                            text.content = run_of(glyphs, text.border_box.origin);
+                        }
+                    }
+                    6 => {
+                        let boxed = tree.nodes.get_mut(&boxed).unwrap();
+                        let style = Arc::make_mut(&mut boxed.style);
+                        style.art.background_color.alpha = below(3) as f32 / 2.0;
+                    }
+                    7 => {
+                        let at = below(styled.len() as u64 + 1) as usize;
+                        let boxed = styled.get(at).copied().unwrap_or(boxed);
+                        let boxed = tree.nodes.get_mut(&boxed).unwrap();
+                        boxed.border_box.size.width = 400.0 - below(3) as f32;
+                    }
+                    8 => scroll_to(&mut tree, below(blocks * 20 - 300) as f32),
+                    9 => caret_visible = !caret_visible,
+                    10 => {
+                        // The caret goes into another block.
+                        if let Some(old) = tree.caret.take() {
+                            let id = tree.nodes[&old.fragment].parent.unwrap();
+                            tree.nodes.remove(&caret);
+                            let old = tree.nodes.get_mut(&id).unwrap();
+                            old.children = old.children[..1].into();
+                        }
+                        let parent = tree.nodes.get_mut(&boxed).unwrap();
+                        parent.children = [text, caret].into();
+                        let at = parent.border_box.origin;
+                        let mut fragment = fragment(
+                            5000,
+                            Box,
+                            Some(boxed.0),
+                            &[],
+                            Rect::new(9.0, at.y, 1.0, 20.0),
+                        );
+                        fragment.content = css::FragmentContent::EditingRect(
+                            css::PaintColor::srgb(0.0, 0.0, 0.0, 1.0),
+                        );
+                        tree.nodes.insert(caret, fragment);
+                        tree.caret = Some(css::InsertionCaret {
+                            fragment: caret,
+                            host: node(2),
+                            edit_revision: 0,
+                            focus: (node(1000), 0),
+                            upstream: false,
+                        });
+                    }
+                    11 => {
+                        // Typing moves it.
+                        if let Some(caret) = tree.nodes.get_mut(&caret) {
+                            caret.border_box.origin.x += 7.25;
+                        }
+                    }
+                    12 => {
+                        styled.push(boxed);
+                        let boxed = tree.nodes.get_mut(&boxed).unwrap();
+                        let style = Arc::make_mut(&mut boxed.style);
+                        match below(5) {
+                            0 => style.properties.opacity = [0.0, 0.5, 1.0][below(3) as usize],
+                            1 => style.stacking.z_index = Some(below(3) as i32 - 1),
+                            2 => style.stacking.position = css::PositionKind::Relative,
+                            3 => {
+                                style.properties.transform = [css::Transform::Translate {
+                                    xy: css::Position2D {
+                                        x: Default::default(),
+                                        y: css::LengthPercentage {
+                                            px: below(3) as f32 * 400.0,
+                                            fraction: 0.0,
+                                        },
+                                    },
+                                    z: 0.0,
+                                }]
+                                .into();
+                            }
+                            _ => {
+                                style.stacking.visibility = css::Visibility::Hidden;
+                            }
+                        }
+                    }
+                    13 => {
+                        let flags = [ListenerFlags::NON_PASSIVE_WHEEL, ListenerFlags::default()];
+                        let at = [node(boxed.0), node(2)][below(2) as usize];
+                        dom.listeners.insert(at, flags[below(2) as usize]);
+                        dom.texts.insert(node(text.0), node(100 + below(blocks)));
+                        paths += 1;
+                    }
+                    14 => {
+                        // A line more, which moves what is below it.
+                        let leaf = tree.nodes[&boxed].parent.unwrap();
+                        inserted += 1;
+                        let id = FragmentId(6000 + inserted);
+                        let leaf = tree.nodes.get_mut(&leaf).unwrap();
+                        let at = leaf.border_box.size.height;
+                        leaf.border_box.size.height += 20.0;
+                        let size = leaf.border_box.size;
+                        leaf.set_ink_overflow(Some(Rect::new(0.0, 0.0, size.width, size.height)));
+                        leaf.children = leaf.children.iter().copied().chain([id]).collect();
+                        let parent = leaf.id.0;
+                        let mut line =
+                            fragment(id.0, Box, Some(parent), &[], Rect::new(0.0, at, 90.0, 20.0));
+                        line.style = Arc::clone(&tree.nodes[&boxed].style);
+                        tree.nodes.insert(id, line);
+                    }
+                    15 => {
+                        let highlight = FragmentId(HIGHLIGHTS + block / 9 * 9 + 2);
+                        if let Some(highlight) = tree.nodes.get_mut(&highlight) {
+                            highlight.border_box.size.width = below(90) as f32;
+                        }
+                        let stuck = FragmentId(100 + block / 9 * 9 + 4);
+                        if let Some(sticky) = tree.nodes.get_mut(&stuck)
+                            && below(3) == 0
+                        {
+                            let sticky = sticky.sticky.as_mut().unwrap();
+                            sticky.insets.top = Some(below(30) as f32);
+                        }
+                    }
+                    _ => {
+                        // Groups that move in and out of reach.
+                        let group = FragmentId(10_000 + below(blocks / 8));
+                        let group = tree.nodes.get_mut(&group).unwrap();
+                        if below(2) == 0 {
+                            group.border_box.origin.y += below(1200) as f32 - 600.0;
+                        } else {
+                            let up = below(1200) as f32;
+                            let ink = Rect::new(0.0, -up, 400.0, 160.0 + up);
+                            group.set_ink_overflow(Some(ink));
+                        }
+                    }
+                }
+                // Half of the trees leave it to paint to look at the DOM.
+                tree.nodes.event_paths = (seed % 2 == 0).then_some(paths);
+                let ahead = BTreeMap::from([(
+                    DocumentId::ROOT.node(node(1)),
+                    ScrollAhead {
+                        generation: 1,
+                        now: point(0.0, y),
+                        to: point(0.0, y + if below(8) == 0 { 500.0 } else { 0.0 }),
+                        moved: None,
+                        step: Point::default(),
+                    },
+                )]);
+                let prefix = ResourceSeq(step);
+                let frame = |cache: &mut ProjectionCache| {
+                    cache.scroll_ahead(ahead.clone());
+                    build_window_frame_with_overlays(
+                        DocumentId::ROOT,
+                        &tree,
+                        &dom,
+                        prefix,
+                        1.0,
+                        Default::default(),
+                        SelectionPaint {
+                            focus: Default::default(),
+                            caret_visible,
+                        },
+                        DebugOverlays::NONE,
+                        cache,
+                    )
+                    .unwrap()
+                };
+                let kept = frame(&mut cache);
+                let fresh = frame(&mut ProjectionCache::default());
+                let what = format!("seed {seed} step {step} kind {kind}");
+                assert_eq!(kept.display_list, fresh.display_list, "{what}");
+                assert_eq!(kept.property_trees, fresh.property_trees, "{what}");
+                assert_eq!(kept.hit_test.regions, fresh.hit_test.regions, "{what}");
+                assert_eq!(
+                    (
+                        &kept.hit_test.document_spaces,
+                        &kept.hit_test.document_clips
+                    ),
+                    (
+                        &fresh.hit_test.document_spaces,
+                        &fresh.hit_test.document_clips
+                    ),
+                );
+                assert_eq!(kept.resource_updates, prefix);
+                if cache.counts().paint_groups_rebuilt == 0 {
+                    repainted += 1;
+                } else {
+                    built += 1;
+                }
+                let viewport = vellium_types::render::Viewport {
+                    css: Size {
+                        width: 400.0,
+                        height: 300.0,
+                    },
+                    device: [400, 300],
+                    scale: 1.0,
+                    epoch: 1,
+                };
+                if let Some(previous) = &previous {
+                    assert_eq!(
+                        crate::frame_damage(previous, viewport, &kept, ResourceSeq(0)),
+                        crate::frame_damage(previous, viewport, &fresh, ResourceSeq(0)),
+                    );
+                }
+                previous = Some(crate::CommittedFrame {
+                    id: vellium_types::render::FrameId(step),
+                    viewport,
+                    frame: kept,
+                    publication: None,
+                    drag_overlay: None,
+                    debug: None,
+                });
+            }
+        }
+        assert!(repainted > 400, "{repainted} frames kept the last one");
+        assert!(built > 200, "{built} frames were built");
+    }
+
+    /// A paragraph whose lines are all made again, as with a key press in it.
+    /// The log of changes can be too short for them.
+    #[test]
+    fn a_key_press_in_a_long_paragraph_draws_the_lines_in_reach_again() {
+        use css::FragmentKind::{Group, Line, Text, Viewport};
+        for lines in [40, 200] {
+            let height = lines as f32 * 20.0;
+            let ids: Vec<u64> = (0..lines).map(|i| 100 + i).collect();
+            let mut root = fragment(
+                1,
+                Viewport,
+                None,
+                &[2, 3],
+                Rect::new(0.0, 0.0, 400.0, 900.0),
+            );
+            root.style = Arc::new(css::PaintValues {
+                art: css::ArtValues {
+                    background_color: css::PaintColor::srgb(1.0, 1.0, 1.0, 1.0),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            let mut tree = css::FragmentTree {
+                root: FragmentId(1),
+                ime_area: None,
+                caret: None,
+                nodes: [
+                    (root.id, root),
+                    (
+                        FragmentId(2),
+                        fragment(
+                            2,
+                            css::FragmentKind::Box,
+                            Some(1),
+                            &ids,
+                            Rect::new(0.0, 0.0, 400.0, height),
+                        ),
+                    ),
+                    (
+                        FragmentId(3),
+                        fragment(3, Group, Some(1), &[], Rect::default()),
+                    ),
+                ]
+                .into(),
+                generation: 0,
+                scroll_revision: 0,
+            };
+            let mut cache = ProjectionCache::default();
+            for typed in 0..6 {
+                for line in 0..lines {
+                    let (id, at) = (100 + line, point(0.0, line as f32 * 20.0));
+                    let rect = Rect::new(0.0, at.y, 90.0, 20.0);
+                    let mut boxed = fragment(id, Line, Some(2), &[TEXTS + line], rect);
+                    boxed.owner = node(2);
+                    boxed.set_ink_overflow(Some(Rect::new(0.0, 0.0, 90.0, 20.0)));
+                    let mut text = fragment(TEXTS + line, Text, Some(id), &[], rect);
+                    text.content = run_of(if line == 3 { 5 + typed } else { 5 }, at);
+                    for fragment in [boxed, text] {
+                        tree.nodes.remove(&fragment.id);
+                        tree.nodes.insert(fragment.id, fragment);
+                    }
+                }
+                let kept = frame(&tree, &mut cache);
+                let fresh = frame(&tree, &mut ProjectionCache::default());
+                assert_eq!(kept.display_list, fresh.display_list);
+                assert_eq!(kept.property_trees, fresh.property_trees);
+                assert_eq!(kept.hit_test.regions, fresh.hit_test.regions);
+                let built = cache.counts().paint_groups_rebuilt;
+                assert_eq!(built, u64::from(typed == 0), "{lines} lines, {typed} typed");
+            }
+        }
+    }
+
+    /// An iframe, a menu, a layout overlay, another scale and another size of
+    /// the window each take a frame of their own, and so does the way back.
+    #[test]
+    fn a_window_that_changes_in_kind_paints_what_a_build_from_nothing_paints() {
+        let mut tree = stack(40);
+        let mut child = stack(6);
+        // Its document comes and goes without it.
+        tree.nodes.get_mut(&FragmentId(104)).unwrap().kind = css::FragmentKind::EmbeddedDocument;
+        let owner = DocumentId::ROOT.node(node(104));
+
+        let mut cache = ProjectionCache::default();
+        let mut repainted = 0;
+        for step in 0..84_usize {
+            let kind = [
+                0, 0, 1, 1, 0, 0, 2, 2, 0, 3, 3, 0, 4, 4, 0, 5, 5, 1, 2, 3, 4,
+            ][step % 21];
+            for tree in [&mut tree, &mut child] {
+                let block = tree.nodes.get_mut(&FragmentId(102)).unwrap();
+                block.content = run_of(step % 7 + 1, block.border_box.origin);
+            }
+            let size = if kind == 5 { 260.0 } else { 300.0 };
+            if tree.nodes[&FragmentId(1)].border_box.size.height != size {
+                let root = tree.nodes.get_mut(&FragmentId(1)).unwrap();
+                root.border_box.size.height = size;
+                root.scroll.as_mut().unwrap().scrollport.size.height = size;
+            }
+            let children = [vellium_types::render::EmbeddedDocument {
+                id: DocumentId(2),
+                owner,
+                fragments: &child,
+                mirror: &Elements,
+            }];
+            let documents = vellium_types::render::WindowDocuments {
+                children: if kind == 1 { &children } else { &[] },
+                menu: (kind == 2).then_some(vellium_types::render::MenuSnapshot {
+                    active: true,
+                    id: DocumentId(3),
+                    fragments: &child,
+                    mirror: &Elements,
+                    app_viewport: Rect::new(0.0, 30.0, 400.0, 270.0),
+                }),
+            };
+            let frame = |cache: &mut ProjectionCache| {
+                build_window_frame_with_overlays(
+                    DocumentId::ROOT,
+                    &tree,
+                    &Elements,
+                    ResourceSeq(step as u64),
+                    if kind == 4 { 1.5 } else { 1.0 },
+                    documents,
+                    SelectionPaint {
+                        focus: Default::default(),
+                        caret_visible: true,
+                    },
+                    if kind == 3 {
+                        DebugOverlays::LAYOUT_ALL
+                    } else {
+                        DebugOverlays::NONE
+                    },
+                    cache,
+                )
+                .unwrap()
+            };
+            let (kept, fresh) = (frame(&mut cache), frame(&mut ProjectionCache::default()));
+            assert_eq!(kept.display_list, fresh.display_list, "step {step}");
+            assert_eq!(kept.property_trees, fresh.property_trees, "step {step}");
+            assert_eq!(kept.overlay_items, fresh.overlay_items, "step {step}");
+            assert_eq!(
+                format!("{:?}", kept.hit_test),
+                format!("{:?}", fresh.hit_test),
+                "step {step}"
+            );
+            repainted += usize::from(cache.counts().paint_groups_rebuilt == 0);
+        }
+        assert!(
+            (12..60).contains(&repainted),
+            "{repainted} frames kept the last one"
         );
     }
 

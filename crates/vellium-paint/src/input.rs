@@ -114,7 +114,7 @@ pub enum BoxArea {
     Text,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct BackgroundLayer {
     pub area: BoxArea,
     pub origin: Rect,
@@ -127,7 +127,7 @@ pub struct Outline {
     pub offset: f32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct PaintValues {
     pub scrollbars: Option<Arc<vellium_types::fragment::ScrollbarAppearance>>,
     pub display: Display,
@@ -155,7 +155,8 @@ pub struct PaintValues {
     pub object_position: Point,
     pub object_position_offset: Point,
     pub transform: Option<Matrix>,
-    /// An offset from the untransformed border box's origin.
+    /// An offset from the untransformed border box's origin. This and the
+    /// reference are zero without a transform or an animation to use them.
     pub transform_origin: [f32; 3],
     pub transform_reference: Size,
     pub animations: Arc<[vellium_types::fragment::CompositorAnimation]>,

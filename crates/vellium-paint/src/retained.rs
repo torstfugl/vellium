@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: MIT
+//! The walk that built the last frame. An edit inside a paragraph changes what
+//! a few fragments draw, and the next frame takes everything else from here.
+
+use std::{collections::BTreeMap, sync::Arc};
+
+use rustc_hash::FxHashSet;
+use vellium_types::{DocumentId, DocumentNode, Point, render::ResourceSeq};
+
+use crate::{
+    DisplayItem, Frame, HitRegion, ImageSource, Primitive, ScrollId,
+    frame::{Source, emit, hit_target},
+    input::*,
+    properties::{PropertyBuilder, ScrollAhead, TransformId, culled},
+    stacking::{PaintFragment, Phase},
+};
+
+/// The visible fragments of a document in paint order, and what they put out.
+#[derive(Debug, Default)]
+pub(crate) struct Walk {
+    pub document: DocumentId,
+    pub fragments: Vec<PaintFragment>,
+    /// Fragments left out with everything below them.
+    pub skipped: Vec<Skipped>,
+    /// See [`PropertyBuilder::hidden_effects`].
+    pub hidden: Vec<bool>,
+    pub steps: Vec<Step>,
+    /// Where the compositor had scrolled ahead.
+    pub ahead: BTreeMap<DocumentNode, ScrollAhead>,
+}
+
+/// A fragment left out of the walk.
+#[derive(Debug)]
+pub(crate) struct Skipped {
+    pub id: FragmentId,
+    /// See [`PaintFragment::origin`].
+    pub origin: Point,
+    /// The space around it.
+    pub space: TransformId,
+    /// What [`culled`] it, or `None` if it has no box.
+    pub by: Option<ScrollId>,
+}
+
+/// One phase of one fragment, with where its items and hit regions start.
+#[derive(Debug)]
+pub(crate) struct Step {
+    pub index: u32,
+    pub phase: Phase,
+    pub items: u32,
+    pub regions: u32,
+}
+
+impl Walk {
+    /// The next frame, if all that differs from `last` is what the fragments
+    /// among `changed`, or any without it, draw. `same_paths` says that no node has other event
+    /// parents or listeners than before. `None` leaves the walk unusable.
+    pub fn repaint(
+        &mut self,
+        last: &Frame,
+        changed: Option<&FxHashSet<FragmentId>>,
+        tree: &mut impl Source,
+        (mirror, same_paths): (&dyn MirrorRead, bool),
+        resource_updates: ResourceSeq,
+    ) -> Option<(Frame, crate::PaintCounts)> {
+        let may_differ = |id| changed.is_none_or(|changed| changed.contains(id));
+        // A change elsewhere is below a skipped fragment, or its parent
+        // changed too.
+        let mut again = Vec::new();
+        let trees = &last.property_trees;
+        let nodes = (&*trees.transforms, &*trees.scrolls, &*trees.animations);
+        let screen = self.fragments.first()?.fragment.border_box;
+        for (index, paint) in self.fragments.iter_mut().enumerate() {
+            if !may_differ(&paint.id) {
+                continue;
+            }
+            let fragment = tree.fragment(paint.id, paint.origin)?;
+            if Arc::ptr_eq(&fragment, &paint.fragment) {
+                continue;
+            }
+            if !redraws_alone(paint, &fragment) {
+                return None;
+            }
+            let space = (paint.decoration.transform, TransformId(0));
+            if fragment.ink_overflow != paint.fragment.ink_overflow
+                && fragment
+                    .ink_overflow
+                    .is_some_and(|ink| culled(nodes, space, ink, screen, &self.ahead).is_some())
+            {
+                return None;
+            }
+            paint.fragment = fragment;
+            again.push(index as u32);
+        }
+        for skipped in self
+            .skipped
+            .iter()
+            .filter(|skipped| may_differ(&skipped.id))
+        {
+            let fragment = tree.fragment(skipped.id, skipped.origin)?;
+            let boxless = fragment.style.display == Display::None;
+            let space = (skipped.space, TransformId(0));
+            let by = fragment
+                .ink_overflow
+                .filter(|_| !boxless)
+                .and_then(|ink| culled(nodes, space, ink, screen, &self.ahead))
+                .map(|(scroll, _)| scroll);
+            if by != skipped.by || boxless != skipped.by.is_none() {
+                return None;
+            }
+        }
+        let mut properties = PropertyBuilder::new();
+        properties.document = self.document;
+        let (old_items, old_regions) = (&last.display_list, &last.hit_test.regions);
+        let mut items = Vec::with_capacity(old_items.len() + again.len());
+        let mut regions = Vec::with_capacity(old_regions.len() + again.len());
+        let mut counts = crate::PaintCounts::default();
+        let mut steps = self.steps.iter_mut().peekable();
+        while let Some(step) = steps.next() {
+            let (item, region) = (step.items as usize, step.regions as usize);
+            let (item_end, region_end) = steps
+                .peek()
+                .map_or((old_items.len(), old_regions.len()), |next| {
+                    (next.items as usize, next.regions as usize)
+                });
+            (step.items, step.regions) = (items.len() as u32, regions.len() as u32);
+            let paint = &self.fragments[step.index as usize];
+            if again.binary_search(&step.index).is_ok() {
+                emit(
+                    (paint, step.phase),
+                    &self.hidden,
+                    resource_updates,
+                    Some(mirror),
+                    &mut properties,
+                    (&mut items, &mut regions),
+                );
+                counts.display_items_rebuilt += items.len() as u64 - u64::from(step.items);
+                counts.hit_regions_rebuilt += regions.len() as u64 - u64::from(step.regions);
+                continue;
+            }
+            items.extend(
+                old_items[item..item_end]
+                    .iter()
+                    .map(|item| at_version(item, resource_updates)),
+            );
+            if same_paths {
+                regions.extend_from_slice(&old_regions[region..region_end]);
+                continue;
+            }
+            for region in &old_regions[region..region_end] {
+                // The DOM around a fragment can change without the fragment.
+                let target = hit_target(&paint.fragment, region.scrollbar.is_some(), mirror)?;
+                regions.push(HitRegion {
+                    target,
+                    listeners: mirror.path_listeners(target),
+                    ..region.clone()
+                });
+            }
+        }
+        let mut frame = last.clone();
+        frame.display_list = Arc::new(items);
+        frame.hit_test.regions = regions.into();
+        frame.resource_updates = resource_updates;
+        frame.damage = crate::Damage::Full;
+        Some((frame, counts))
+    }
+}
+
+/// Whether the walk goes the same way with `new` in place of the fragment, so
+/// that no other fragment draws anything else.
+fn redraws_alone(paint: &PaintFragment, new: &Fragment) -> bool {
+    let old = &*paint.fragment;
+    let Fragment {
+        id: _,
+        owner,
+        kind,
+        parent,
+        containing_block,
+        children,
+        border_box,
+        ink_overflow: _,
+        padding,
+        border,
+        margin,
+        scroll,
+        sticky,
+        content,
+        style,
+    } = new;
+    // An image or a path adds property nodes as it is drawn.
+    let draws_plainly = |content: &FragmentContent| {
+        matches!(
+            content,
+            FragmentContent::None | FragmentContent::EditingRect(_) | FragmentContent::Text(_)
+        )
+    };
+    let places_others =
+        !paint.plain || matches!(kind, FragmentKind::Viewport | FragmentKind::Group);
+    *owner == old.owner
+        && *kind == old.kind
+        && *parent == old.parent
+        && *containing_block == old.containing_block
+        && *children == old.children
+        && (*border_box == old.border_box || !places_others)
+        && *padding == old.padding
+        && *border == old.border
+        && *margin == old.margin
+        && *scroll == old.scroll
+        && *sticky == old.sticky
+        && draws_plainly(content)
+        && draws_plainly(&old.content)
+        && style.text_shadows.is_empty()
+        && *style == old.style
+}
+
+/// The item in a frame with the resources of `updates`, which a canvas names.
+fn at_version(item: &DisplayItem, updates: ResourceSeq) -> DisplayItem {
+    let mut item = item.clone();
+    if let Primitive::Image(image) = &mut item.primitive
+        && let ImageSource::Canvas { version, .. } = &mut image.source
+    {
+        *version = updates;
+    }
+    item
+}

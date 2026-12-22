@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use vellium_types::Point;
+
 use crate::{PropertyRefs, input::*};
 
 /// An element can contribute at several points in its context. In particular,
@@ -17,9 +19,14 @@ pub(crate) enum Phase {
 
 #[derive(Debug)]
 pub(crate) struct PaintFragment {
+    pub id: FragmentId,
     pub fragment: Arc<Fragment>,
     pub decoration: PropertyRefs,
     pub content: PropertyRefs,
+    /// Where the space of its geometry starts, in the document's.
+    pub origin: Point,
+    /// It added no property nodes.
+    pub plain: bool,
 }
 
 #[derive(Debug)]

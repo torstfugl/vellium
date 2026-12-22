@@ -101,11 +101,34 @@ pub fn build_window_frame_with_overlays(
     for child in children {
         cache.open(child.id, child.fragments, dpr, active(child.id), caret);
     }
-    cache.open(document, fragments, dpr, active(document), caret);
+    let changed = cache.open(document, fragments, dpr, active(document), caret);
     if let Some(menu) = documents.menu {
         cache.open(menu.id, menu.fragments, dpr, active(menu.id), caret);
     }
-    let (mut frame, counts) = {
+    let last = cache.last.take().filter(|last| {
+        children.is_empty()
+            && documents.menu.is_none()
+            && overlays.is_empty()
+            && last.walk.document == document
+            && last.walk.ahead == cache.ahead
+    });
+    let event_paths = fragments.nodes.event_paths;
+    let repainted = last.and_then(|mut last| {
+        let (frame, counts) = last.walk.repaint(
+            &last.frame,
+            changed.as_ref(),
+            &mut cache.source(document, fragments, mirror),
+            (
+                &Mirror::new(mirror),
+                event_paths.is_some() && event_paths == last.event_paths,
+            ),
+            resource_updates,
+        )?;
+        Some((Frame { focus, ..frame }, counts, Some(last.walk)))
+    });
+    let (mut frame, counts, walk) = if let Some(repainted) = repainted {
+        repainted
+    } else {
         let cache = &*cache;
         crate::build_resolved_documents(
             cache.source(document, fragments, mirror),
@@ -138,6 +161,11 @@ pub fn build_window_frame_with_overlays(
         )?
     };
     cache.finish_frame(counts);
+    cache.last = walk.map(|walk| Last {
+        walk,
+        frame: frame.clone(),
+        event_paths,
+    });
     frame.hit_test.active_menu = documents.menu.filter(|m| m.active).map(|m| m.id);
     frame.ime_area = window_ime_area(document, fragments, documents, focus, &frame.hit_test);
     Ok(frame)
@@ -292,6 +320,15 @@ pub struct ProjectionCache {
     /// up from each change.
     counting: bool,
     ahead: std::collections::BTreeMap<vellium_types::DocumentNode, crate::ScrollAhead>,
+    last: Option<Last>,
+}
+
+/// The last frame, if a later one can start from it.
+#[derive(Debug)]
+struct Last {
+    walk: crate::retained::Walk,
+    frame: Frame,
+    event_paths: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -332,7 +369,8 @@ impl ProjectionCache {
     }
 
     /// Readies `document` for a frame, dropping the inputs of fragments that
-    /// layout removed or that the caret draws anew.
+    /// layout removed or that the caret draws anew. Returns the fragments
+    /// that can differ from the last frame's, or `None` if any can.
     fn open(
         &mut self,
         document: DocumentId,
@@ -340,7 +378,7 @@ impl ProjectionCache {
         dpr: f64,
         active: bool,
         caret_visible: bool,
-    ) {
+    ) -> Option<FxHashSet<FragmentId>> {
         let cached = self.documents.remove(&document).map(RefCell::into_inner);
         let mut cached = cached
             .filter(|cached| cached.dpr == dpr && cached.active == active)
@@ -354,7 +392,11 @@ impl ProjectionCache {
                 used: true,
                 projected: 0,
             });
-        if let Some(changes) = tree.nodes.changes_since(cached.seen) {
+        let mut changed = tree
+            .nodes
+            .changes_since(cached.seen)
+            .map(|changes| changes.iter().copied().collect::<FxHashSet<_>>());
+        if let Some(changes) = &changed {
             if self.counting {
                 self.invalidated += invalid_groups(tree, &cached.sources, changes);
             }
@@ -386,10 +428,14 @@ impl ProjectionCache {
             .map(|caret| caret.fragment);
         for id in cached.hidden_caret.into_iter().chain(hidden) {
             cached.sources.remove(&id);
+            if let Some(changed) = &mut changed {
+                changed.insert(id);
+            }
         }
         cached.hidden_caret = hidden;
         cached.used = true;
         self.documents.insert(document, RefCell::new(cached));
+        changed
     }
 
     /// Where paint reads `document`, which [`Self::open`] readied.
@@ -429,7 +475,7 @@ impl ProjectionCache {
 fn invalid_groups(
     tree: &css::FragmentTree,
     sources: &FxHashMap<FragmentId, (Arc<css::Fragment>, Point)>,
-    changes: &[FragmentId],
+    changes: &FxHashSet<FragmentId>,
 ) -> u64 {
     let mut invalid = FxHashSet::default();
     for id in changes {
@@ -589,6 +635,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
     };
     let reference = reference_box(fragment, border, props.transform_box);
     let origin = resolve_position(props.transform_origin, reference.size);
+    let transforms = !props.transform.is_empty() || !props.animations.is_empty();
     let perspective = props.perspective.map(|distance| {
         let origin = resolve_position(props.perspective_origin, border.size);
         let x = border.origin.x + origin.x;
@@ -654,12 +701,20 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         },
         transform: (!props.transform.is_empty())
             .then(|| resolve_transforms(&props.transform, reference.size)),
-        transform_origin: [
-            reference.origin.x - border.origin.x + origin.x,
-            reference.origin.y - border.origin.y + origin.y,
-            props.transform_origin_z,
-        ],
-        transform_reference: reference.size,
+        transform_origin: if transforms {
+            [
+                reference.origin.x - border.origin.x + origin.x,
+                reference.origin.y - border.origin.y + origin.y,
+                props.transform_origin_z,
+            ]
+        } else {
+            [0.0; 3]
+        },
+        transform_reference: if transforms {
+            reference.size
+        } else {
+            Size::default()
+        },
         animations: Arc::from(&*props.animations),
         perspective,
         preserve_3d: props.preserve_3d,
