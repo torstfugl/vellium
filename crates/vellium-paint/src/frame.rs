@@ -317,10 +317,18 @@ pub struct ImageQuad {
     pub sampling: SamplingMode,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct GlyphRun {
     pub color: PaintColor,
     pub glyphs: Arc<[(GlyphKey, Point)]>,
+}
+
+/// Text that did not change keeps its glyphs, which spares a walk over them.
+impl PartialEq for GlyphRun {
+    fn eq(&self, other: &Self) -> bool {
+        self.color == other.color
+            && (Arc::ptr_eq(&self.glyphs, &other.glyphs) || self.glyphs == other.glyphs)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

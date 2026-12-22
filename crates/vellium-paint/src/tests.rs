@@ -1481,6 +1481,84 @@ fn syncing_scroll_nodes_refuses_a_change_of_more_than_the_offset() {
     );
 }
 
+/// Which items changed, came, went or traded places decides the damage, and
+/// where in the list they are does not.
+#[test]
+fn damage_covers_the_items_that_changed_came_or_went() {
+    let viewport = vellium_types::render::Viewport {
+        css: Size {
+            width: 1000.0,
+            height: 100.0,
+        },
+        device: [1000, 100],
+        scale: 1.0,
+        epoch: 1,
+    };
+    let mut state = 5_u64;
+    let mut below = |limit: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % limit
+    };
+    let frame = |boxes: &[(u64, f32)]| {
+        let ids: Vec<u64> = boxes.iter().map(|(id, _)| *id).collect();
+        let root = fragment(1, None, &ids, PaintValues::default());
+        let boxes = boxes.iter().map(|&(id, height)| {
+            let mut fragment = fragment(id, Some(1), &[], ink());
+            fragment.border_box = Rect::new(id as f32 * 20.0, 10.0, 10.0, height);
+            fragment
+        });
+        let tree = tree(std::iter::once(root).chain(boxes));
+        build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap()
+    };
+    let mut full = 0;
+    for _ in 0..500 {
+        let old: Vec<(u64, f32)> = (2..2 + below(8) as u64).map(|id| (id, 10.0)).collect();
+        let mut new = old.clone();
+        for edit in 0..below(4) {
+            let at = below(new.len() + 1);
+            match (below(4), at < new.len()) {
+                (0, _) => new.insert(at, (20 + edit as u64, 10.0)),
+                (1, true) => drop(new.remove(at)),
+                (2, true) => new.swap(0, at),
+                (_, true) => new[at].1 += 5.0,
+                _ => {}
+            }
+        }
+        let kept: Vec<_> = new.iter().map(|b| b.0).filter(|&id| id < 20).collect();
+        let mut expected = Vec::new();
+        for (list, other) in [(&old, &new), (&new, &old)] {
+            for item in list.iter().filter(|item| !other.contains(item)) {
+                expected.push([item.0 as f32 * 20.0 - 1.0, item.1 + 2.0]);
+            }
+        }
+        let previous = crate::CommittedFrame {
+            id: vellium_types::render::FrameId(1),
+            viewport,
+            frame: frame(&old),
+            publication: None,
+            drag_overlay: None,
+            debug: None,
+        };
+        let damage = crate::frame_damage(&previous, viewport, &frame(&new), ResourceSeq(0));
+        let crate::Damage::Rects { rects, .. } = damage else {
+            assert!(!kept.is_sorted(), "{old:?} to {new:?}");
+            full += 1;
+            continue;
+        };
+        assert!(kept.is_sorted(), "{old:?} to {new:?}");
+        let mut rects: Vec<_> = rects
+            .iter()
+            .map(|rect| [rect.origin.x, rect.size.height])
+            .collect();
+        rects.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(rects, expected, "{old:?} to {new:?}");
+    }
+    assert!((20..400).contains(&full), "{full} full");
+}
+
 mod groups {
     use super::*;
     use crate::{

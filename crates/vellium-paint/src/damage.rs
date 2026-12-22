@@ -38,8 +38,18 @@ pub fn frame_damage(
     if shows_effects(old, viewport) || shows_effects(next, viewport) {
         return Damage::Full;
     }
-    let mut before: FxHashMap<_, _> = old
-        .display_list
+    // Most items keep their place from either end of the list, and only
+    // those between have to be looked up.
+    let (olds, nexts) = (&old.display_list, &next.display_list);
+    let same = |(a, b): &(&DisplayItem, &DisplayItem)| (a.document, a.id) == (b.document, b.id);
+    let start = olds.iter().zip(nexts.iter()).take_while(same).count();
+    let end = olds[start..]
+        .iter()
+        .rev()
+        .zip(nexts[start..].iter().rev())
+        .take_while(same)
+        .count();
+    let mut before: FxHashMap<_, _> = olds[start..olds.len() - end]
         .iter()
         .enumerate()
         .map(|(index, item)| ((item.document, item.id), (index, item)))
@@ -74,12 +84,21 @@ pub fn frame_damage(
         }
         true
     };
-    for next in next.display_list.iter() {
-        if let Some((index, old)) = before.remove(&(next.document, next.id)) {
+    for (index, next) in nexts.iter().enumerate() {
+        let kept = if index < start {
+            Some(&olds[index])
+        } else if index >= nexts.len() - end {
+            Some(&olds[index + olds.len() - nexts.len()])
+        } else if let Some((index, old)) = before.remove(&(next.document, next.id)) {
             if last.is_some_and(|last| index < last) {
                 return Damage::Full;
             }
             last = Some(index);
+            Some(old)
+        } else {
+            None
+        };
+        if let Some(old) = kept {
             if old != next && !(add(old) && add(next)) {
                 return Damage::Full;
             }
@@ -88,7 +107,7 @@ pub fn frame_damage(
         }
     }
     // Visit removals in their original paint order for deterministic damage.
-    for old in old.display_list.iter() {
+    for old in &olds[start..olds.len() - end] {
         if before.contains_key(&(old.document, old.id)) && !add(old) {
             return Damage::Full;
         }

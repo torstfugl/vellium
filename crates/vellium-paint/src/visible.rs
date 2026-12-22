@@ -65,12 +65,14 @@ pub fn visible_items(
     frame
         .display_list
         .iter()
-        .map(|item| {
-            let world = matrices[item.properties.transform.0 as usize];
-            item.ink()
-                .is_none_or(|ink| reaches(ink, world, viewport, area))
-        })
+        .map(|item| shows(item, matrices, viewport, area))
         .collect()
+}
+
+fn shows(item: &DisplayItem, matrices: &[Matrix], viewport: Viewport, area: [u32; 4]) -> bool {
+    let world = matrices[item.properties.transform.0 as usize];
+    item.ink()
+        .is_none_or(|ink| reaches(ink, world, viewport, area))
 }
 
 /// Whether anything in view is drawn through an effect. Effect nodes of
@@ -80,20 +82,17 @@ pub fn shows_effects(frame: &Frame, viewport: Viewport) -> bool {
     if trees.effects.len() == 1 {
         return false;
     }
-    let effects = |item: &DisplayItem| item.properties.effect != EffectId(0);
-    if !frame.display_list.iter().any(effects) {
+    let mut drawn = frame
+        .display_list
+        .iter()
+        .filter(|item| item.properties.effect != EffectId(0))
+        .peekable();
+    if drawn.peek().is_none() {
         return false;
     }
     let [width, height] = viewport.device;
-    visible_items(
-        frame,
-        &world_transforms(trees),
-        viewport,
-        [0, 0, width, height],
-    )
-    .into_iter()
-    .zip(frame.display_list.iter())
-    .any(|(visible, item)| visible && effects(item))
+    let matrices = world_transforms(trees);
+    drawn.any(|item| shows(item, &matrices, viewport, [0, 0, width, height]))
 }
 
 /// Whether any of a rectangle can reach a part of the window, in device
