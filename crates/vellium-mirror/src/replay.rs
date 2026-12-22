@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 use markup5ever::{LocalName, Namespace, ns};
 use vellium_journal::{BatchDecoder, DecodedBatch, JournalError};
 use vellium_types::journal::{
-    DocumentSelection, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, NO_STRING, Opcode, Record,
+    DocumentSelection, ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, NO_STRING, Opcode, Record,
     SELECTION_BACKWARD, STYLE_IMPORTANT,
 };
 use vellium_types::{NodeId, Point};
@@ -16,6 +16,14 @@ use super::{
 };
 
 pub use vellium_types::engine::FlushReport;
+
+/// The states that nothing but styles reads.
+const INTERACTION: u32 = ElementState::HOVER.bits()
+    | ElementState::ACTIVE.bits()
+    | ElementState::FOCUS.bits()
+    | ElementState::FOCUS_VISIBLE.bits()
+    | ElementState::FOCUS_WITHIN.bits()
+    | ElementState::PLACEHOLDER_SHOWN.bits();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReplayError {
@@ -138,6 +146,8 @@ impl Document {
                 );
                 match record.op {
                     Opcode::Listeners | Opcode::CanvasSubmit | Opcode::DefineAtom => {}
+                    // Only styles read these.
+                    Opcode::SetState if record.c & !INTERACTION == 0 => ax.pending = true,
                     Opcode::SetValue
                     | Opcode::SetText
                     | Opcode::SetState
@@ -151,27 +161,29 @@ impl Document {
                             .atoms
                             .get(&record.b)
                             .or_else(|| self.atoms.get(&record.b));
-                        let local = atom.is_some_and(|atom| {
-                            matches!(
-                                String::from_utf16_lossy(&atom.value).as_str(),
-                                "aria-label"
-                                    | "aria-description"
-                                    | "aria-checked"
-                                    | "aria-pressed"
-                                    | "aria-valuenow"
-                                    | "aria-valuetext"
-                                    | "aria-valuemin"
-                                    | "aria-valuemax"
-                                    | "aria-invalid"
-                                    | "aria-required"
-                                    | "aria-level"
-                                    | "aria-expanded"
-                                    | "alt"
-                                    | "title"
-                                    | "placeholder"
-                            )
-                        });
-                        if local {
+                        let name =
+                            atom.map_or_else(String::new, |a| String::from_utf16_lossy(&a.value));
+                        let local = matches!(
+                            name.as_str(),
+                            "aria-label"
+                                | "aria-description"
+                                | "aria-checked"
+                                | "aria-pressed"
+                                | "aria-valuenow"
+                                | "aria-valuetext"
+                                | "aria-valuemin"
+                                | "aria-valuemax"
+                                | "aria-invalid"
+                                | "aria-required"
+                                | "aria-level"
+                                | "aria-expanded"
+                                | "alt"
+                                | "title"
+                                | "placeholder"
+                        );
+                        if matches!(name.as_str(), "class" | "style") || name.starts_with("data-") {
+                            // Only styles read these.
+                        } else if local {
                             ax.nodes.insert(NodeId::from_raw(record.a));
                         } else {
                             ax.rebuild_scope = true;
@@ -454,7 +466,6 @@ impl Document {
     }
 
     fn snapshot_changes(&mut self, slots: &BTreeMap<u32, Slot<DomNode>>) {
-        use vellium_types::journal::ElementState;
         let staged = |id: NodeId| match slots.get(&id.slot()) {
             Some(Slot::Live(dom)) if dom.id == id => Some(dom),
             None => self.node(id).map(|node| &node.dom),
@@ -1369,6 +1380,30 @@ mod tests {
         assert_eq!(dirt.nodes, BTreeSet::from([NodeId::from_raw(TEXT)]));
         assert!(!dirt.rebuild_scope);
         assert!(!doc.accessibility_changes().unwrap().pending);
+        let hover = ElementState::HOVER.bits();
+        flush(
+            &mut doc,
+            &mut decoder,
+            &[
+                (Opcode::DefineAtom, 1, "div".into(), 1),
+                (Opcode::DefineAtom, 2, "class".into(), 2),
+                (Opcode::CreateElement, CHILD, 1.into(), 0),
+                (Opcode::Insert, ROOT, CHILD.into(), 0),
+            ],
+        )
+        .unwrap();
+        doc.take_accessibility_changes();
+        let mut writer = BatchWriter::new();
+        writer
+            .record(Opcode::SetAttr, 0, CHILD, 2, "active")
+            .unwrap();
+        writer
+            .record(Opcode::SetState, 0, CHILD, hover, hover)
+            .unwrap();
+        doc.apply_journal(&mut decoder, &writer.finish()[0])
+            .unwrap();
+        let dirt = doc.take_accessibility_changes().unwrap();
+        assert!(dirt.pending && !dirt.rebuild_scope && dirt.nodes.is_empty());
         doc.set_accessibility_tracking(false);
         assert!(doc.accessibility_changes().is_none());
     }

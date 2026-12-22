@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use style::{selector_parser::PseudoElement, values::specified::box_::DisplayOutside};
+use style::{selector_parser::PseudoElement, values::specified::box_::Display};
 use vellium_mirror::Document;
 use vellium_types::{NodeId, a11y::accesskit::Node};
 
@@ -25,9 +25,8 @@ pub struct ProjectionCache {
 
 #[derive(Debug, PartialEq)]
 struct StyleInputs {
-    hidden: bool,
+    display: Option<Display>,
     invisible: bool,
-    block: bool,
     before: String,
     after: String,
 }
@@ -58,13 +57,10 @@ impl ProjectionCache {
     pub(crate) fn sample_style(&mut self, doc: &Document, id: NodeId) {
         let css = doc.computed_style(id);
         let next = StyleInputs {
-            hidden: css.as_ref().is_some_and(|s| s.get_display().is_none()),
+            display: css.as_ref().map(|s| *s.get_display()),
             invisible: css.as_ref().is_some_and(|s| {
                 *s.get_visibility() != style::computed_values::visibility::T::Visible
             }),
-            block: css
-                .as_ref()
-                .is_some_and(|s| s.get_display().outside() == DisplayOutside::Block),
             before: pseudo_text(doc, id, PseudoElement::Before),
             after: pseudo_text(doc, id, PseudoElement::After),
         };

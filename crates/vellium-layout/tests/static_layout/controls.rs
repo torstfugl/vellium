@@ -1630,6 +1630,54 @@ fn owned_text_invalidates_cached_owner_and_its_name_readers() {
 }
 
 #[test]
+fn cached_names_follow_what_a_class_does_to_their_sources() {
+    use vellium_types::{DocumentId, a11y::A11yNodeIds};
+    let mut fixture = Fixture::new(
+        ".box { display: inline-flex } .block { display: block } .gone { display: none }
+        .unseen { visibility: hidden } .prefixed::before { content: 'a ' }",
+    );
+    let owner = [("id", "owner"), ("role", "button"), ("aria-owns", "x")];
+    let owner = fixture.element(BODY, "span", &owner);
+    fixture.text(owner, "One");
+    let owned = fixture.element(BODY, "span", &[("id", "x"), ("class", "")]);
+    fixture.text(owned, "Two");
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut edits = super::editor::Edits::new();
+    let mut ids = A11yNodeIds::default();
+    for (class, name) in [
+        ("", "OneTwo"),
+        ("box", "One Two"),
+        ("", "OneTwo"),
+        ("block", "One Two"),
+        ("gone", "One"),
+        ("prefixed", "Onea Two"),
+        ("unseen", "One"),
+        ("box prefixed", "One a Two"),
+        ("other", "OneTwo"),
+    ] {
+        edits.attribute(owned, "class", class);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let fresh = engine
+            .accessibility_document(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let label = |nodes: &[(_, vellium_types::a11y::accesskit::Node)]| {
+            let owner = nodes.iter().find(|(_, n)| n.author_id() == Some("owner"));
+            owner.unwrap().1.label().map(str::to_owned)
+        };
+        assert_eq!(label(&fresh.nodes).as_deref(), Some(name), "{class}");
+        assert_eq!(label(&tree.nodes).as_deref(), Some(name), "{class}");
+        assert_eq!(tree.nodes, fresh.nodes, "{class}");
+    }
+}
+
+#[test]
 fn cached_invokers_follow_the_target_popover_across_open_and_close() {
     use vellium_types::{DocumentId, a11y::A11yNodeIds};
     let mut fixture = Fixture::new("");
