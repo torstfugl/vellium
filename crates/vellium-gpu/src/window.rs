@@ -759,6 +759,17 @@ struct SurfacePresenter {
     needs_configure: bool,
 }
 
+/// Windows only shows a queued frame at the next refresh when it is ready
+/// about 5 ms before. It takes the newest unqueued frame later than that. The
+/// frame clock already keeps frames there to one per refresh.
+fn present_mode(windows: bool, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    if windows && supported.contains(&wgpu::PresentMode::Mailbox) {
+        wgpu::PresentMode::Mailbox
+    } else {
+        wgpu::PresentMode::Fifo
+    }
+}
+
 impl SurfacePresenter {
     fn new(
         surface: wgpu::Surface<'static>,
@@ -784,7 +795,7 @@ impl SurfacePresenter {
                     .into(),
             );
         }
-        config.present_mode = wgpu::PresentMode::Fifo;
+        config.present_mode = present_mode(cfg!(windows), &capabilities.present_modes);
         if cfg!(windows) {
             // A second queued frame adds a refresh to every key press.
             config.desired_maximum_frame_latency = 1;
@@ -872,6 +883,14 @@ mod tests {
         NodeId,
         render::{ResourceMessage, ResourceSeq, ResourceUpdate},
     };
+
+    #[test]
+    fn only_windows_presents_without_a_queue() {
+        use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+        assert_eq!(present_mode(true, &[Mailbox, Fifo, Immediate]), Mailbox);
+        assert_eq!(present_mode(true, &[Fifo, Immediate]), Fifo);
+        assert_eq!(present_mode(false, &[Mailbox, Fifo]), Fifo);
+    }
 
     #[test]
     fn windows_share_a_device_but_own_their_canvas_versions() {
