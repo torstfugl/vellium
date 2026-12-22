@@ -18,11 +18,28 @@ use vellium_types::{
 
 use crate::{LayoutEngine, controls, query::Geometry};
 
+mod place;
+mod view;
+pub(crate) use place::Scroller;
+use place::{Places, scrolls};
+
 #[derive(Default)]
 pub(crate) struct Tracking {
     pub semantics: vellium_a11y::ProjectionCache,
     pub fields: BTreeMap<NodeId, (ax::NodeId, ax::Node)>,
     pub only_field_layout: bool,
+    pub placement: Placement,
+    pub view: view::View,
+}
+
+/// The spaces the bounds of a projection are in.
+#[derive(Default)]
+pub(crate) struct Placement {
+    pub scrollers: Vec<Scroller>,
+    /// The space of each exposed DOM node, an index into `scrollers`: the
+    /// one inside a scroll container for its own node, as its transform
+    /// moves its bounds too.
+    pub spaces: HashMap<NodeId, usize>,
 }
 
 struct Unit {
@@ -47,12 +64,14 @@ struct Paragraph<'a> {
     text: &'a str,
     origin: Point,
     fragment: &'a Fragment,
-    geometry: &'a Geometry<'a>,
+    spaces: &'a HashMap<NodeId, usize>,
 }
 
 impl Paragraph<'_> {
+    /// The runs of the text that has a node.
     fn runs(
         &self,
+        places: &mut Places<'_>,
         line_base: usize,
         source: impl Fn(Range<usize>) -> Option<(NodeId, Range<u32>, usize)>,
     ) -> Vec<Run> {
@@ -104,7 +123,8 @@ impl Paragraph<'_> {
                         if pending.len() == 255
                             || pending.last().is_some_and(|(id, _)| *id != owner)
                         {
-                            runs.push(self.finish(
+                            runs.extend(self.finish(
+                                places,
                                 &pending,
                                 line_base + line_index,
                                 shaped.is_rtl(),
@@ -135,7 +155,8 @@ impl Paragraph<'_> {
                     }
                 }
                 if !pending.is_empty() {
-                    runs.push(self.finish(
+                    runs.extend(self.finish(
+                        places,
                         &pending,
                         line_base + line_index,
                         shaped.is_rtl(),
@@ -149,11 +170,13 @@ impl Paragraph<'_> {
 
     fn finish(
         &self,
+        places: &mut Places<'_>,
         units: &[(NodeId, Unit)],
         line: usize,
         rtl: bool,
         metrics: &parley::layout::LineMetrics,
-    ) -> Run {
+    ) -> Option<Run> {
+        let space = *self.spaces.get(&units[0].0)?;
         let first = &units[0].1;
         let left = units.iter().map(|(_, u)| u.x).fold(f32::INFINITY, f32::min);
         let right = units
@@ -183,10 +206,9 @@ impl Paragraph<'_> {
             });
             widths.push(u.width);
         }
-        // In the document's space, so a run in a group gets the same bounds
-        // and no transform, as it would in a flat stack.
-        let rect = self.geometry.tree.resolve(
-            self.fragment.id,
+        let place = places.run(
+            space,
+            self.fragment,
             Rect::new(
                 self.origin.x + left,
                 self.origin.y + metrics.content_block_min_coord,
@@ -194,26 +216,12 @@ impl Paragraph<'_> {
                 metrics.content_block_max_coord - metrics.content_block_min_coord,
             ),
         );
-        let m = self.geometry.document_plane(self.fragment);
-        if m.m14 == 0. && m.m24 == 0. && m.m44 > 0. {
-            let transform = ax::Affine::new(
-                [m.m11, m.m12, m.m21, m.m22, m.m41, m.m42].map(|n| f64::from(n / m.m44)),
-            );
-            node.set_bounds(ax_rect(rect));
-            if transform != ax::Affine::IDENTITY {
-                node.set_transform(transform);
-            }
-        } else {
-            let bounds = self.geometry.document_rect(self.fragment, rect);
-            let scale = if rect.size.width > 0. {
-                bounds.size.width / rect.size.width
-            } else {
-                1.
-            };
-            for v in positions.iter_mut().chain(&mut widths) {
-                *v *= scale;
-            }
-            node.set_bounds(ax_rect(bounds));
+        node.set_bounds(place.bounds);
+        if let Some(transform) = place.transform {
+            node.set_transform(transform);
+        }
+        for v in positions.iter_mut().chain(&mut widths) {
+            *v *= place.scale;
         }
         node.set_value(value);
         node.set_character_lengths(lengths);
@@ -225,34 +233,82 @@ impl Paragraph<'_> {
         } else {
             ax::TextDirection::LeftToRight
         });
-        Run {
+        Some(Run {
             owner: units[0].0,
             node,
             offsets,
             bytes,
             line,
             visual_x: left,
-        }
+        })
     }
 }
 
-fn ax_rect(r: Rect) -> ax::Rect {
-    ax::Rect::new(
-        r.origin.x.into(),
-        r.origin.y.into(),
-        r.max_x().into(),
-        r.max_y().into(),
-    )
+impl Tracking {
+    /// Has AccessKit look again at the nodes that came in or out of view.
+    pub fn follow_view(
+        &mut self,
+        tree: &mut AccessibleDocument,
+        plane: ax::Affine,
+        ids: &A11yNodeIds,
+        geometry: &Geometry<'_>,
+    ) {
+        let places = Places::new(geometry, &self.placement.scrollers);
+        self.view.project(tree, plane, &places, |id| {
+            match ids.resolve(ax::TreeId::ROOT, id)? {
+                A11yNode::Dom(owner) => self.placement.spaces.get(&owner.node).copied(),
+                _ => None,
+            }
+        });
+    }
+}
+
+impl Placement {
+    /// Gives every node of a tree its space, from the document's down.
+    pub fn of(tree: &AccessibleDocument, ids: &A11yNodeIds, geometry: &Geometry<'_>) -> Self {
+        let index: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        let mut placement = Self {
+            scrollers: vec![Scroller {
+                owner: geometry.document.root(),
+                fragment: geometry.tree.root,
+                outer: 0,
+            }],
+            spaces: HashMap::with_capacity(tree.nodes.len()),
+        };
+        let mut pending = vec![(tree.root, 0)];
+        while let Some((id, outer)) = pending.pop() {
+            let mut space = outer;
+            if let Some(A11yNode::Dom(owner)) = ids.resolve(ax::TreeId::ROOT, id) {
+                let owner = owner.node;
+                if id != tree.root
+                    && let Some(fragment) = geometry.boxes(owner).find(|f| scrolls(f).is_some())
+                {
+                    space = placement.scrollers.len();
+                    placement.scrollers.push(Scroller {
+                        owner,
+                        fragment: fragment.id,
+                        outer,
+                    });
+                }
+                placement.spaces.insert(owner, space);
+            }
+            pending.extend(index[&id].children().iter().map(|&child| (child, space)));
+        }
+        placement
+    }
 }
 
 pub(crate) fn attach(
     tree: &mut AccessibleDocument,
     document: DocumentId,
     ids: &mut A11yNodeIds,
+    placement: &Placement,
     geometry: &Geometry<'_>,
     layout: &LayoutEngine,
     fields_only: bool,
 ) -> Result<(), EngineError> {
+    let places = &mut Places::new(geometry, &placement.scrollers);
+    let spaces = &placement.spaces;
     let mut owners = BTreeMap::new();
     for (i, (ax, node)) in tree.nodes.iter_mut().enumerate() {
         let Some(A11yNode::Dom(target)) = ids.resolve(ax::TreeId::ROOT, *ax) else {
@@ -262,6 +318,14 @@ pub(crate) fn attach(
         if geometry.document.html_element(target.node).is_some() {
             node.add_action(ax::Action::ScrollIntoView);
             node.add_action(ax::Action::ScrollToPoint);
+        }
+        let space = spaces[&target.node];
+        node.set_bounds(places.element(space, target.node, &layout.out.table_parts));
+        if placement.scrollers[space].owner == target.node {
+            match places.transform(space) {
+                Some(transform) => node.set_transform(transform),
+                None => node.clear_transform(),
+            }
         }
         let fragment = if *ax == tree.root {
             Some(geometry.viewport())
@@ -392,7 +456,9 @@ pub(crate) fn attach(
             }
             let mut node = ax::Node::new(role);
             node.set_value(text);
-            node.set_bounds(ax_rect(geometry.client_rect(fragment, fragment.border_box)));
+            node.set_bounds(
+                places.rects(spaces[&fragment.owner], &[(fragment, fragment.border_box)]),
+            );
             tree.nodes.push((id, node));
         }
     }
@@ -414,21 +480,14 @@ pub(crate) fn attach(
             continue;
         };
         let fragment = &geometry.tree.nodes[&field.fragment];
-        let offset = fragment
-            .scroll
-            .as_deref()
-            .map_or(Point::default(), |s| s.offset);
         let p = Paragraph {
             text: &text,
             layout: &field.layout,
-            origin: Point {
-                x: field.origin.x - offset.x,
-                y: field.origin.y - offset.y,
-            },
+            origin: field.origin,
             fragment,
-            geometry,
+            spaces,
         };
-        let mut field_runs = p.runs(line_base, |bytes| {
+        let mut field_runs = p.runs(places, line_base, |bytes| {
             Some((
                 owner,
                 field.positions.source_at_byte(bytes.start)
@@ -443,10 +502,11 @@ pub(crate) fn attach(
             node.set_value("");
             node.set_character_lengths(Vec::new());
             let end = field.positions.source_at_byte(text.len());
-            let mut caret = field.caret(end);
-            caret.origin.x -= offset.x;
-            caret.origin.y -= offset.y;
-            node.set_bounds(ax_rect(geometry.client_rect(fragment, caret)));
+            let place = places.run(spaces[&owner], fragment, field.caret(end));
+            node.set_bounds(place.bounds);
+            if let Some(transform) = place.transform {
+                node.set_transform(transform);
+            }
             field_runs.push(Run {
                 owner,
                 node,
@@ -475,21 +535,14 @@ pub(crate) fn attach(
     };
     for flow in paragraphs {
         let fragment = &geometry.tree.nodes[&flow.fragment];
-        let offset = fragment
-            .scroll
-            .as_deref()
-            .map_or(Point::default(), |s| s.offset);
         let p = Paragraph {
             text: &flow.text,
             layout: &flow.layout,
-            origin: Point {
-                x: flow.origin.x - offset.x,
-                y: flow.origin.y - offset.y,
-            },
+            origin: flow.origin,
             fragment,
-            geometry,
+            spaces,
         };
-        runs.extend(p.runs(line_base, |bytes| {
+        runs.extend(p.runs(places, line_base, |bytes| {
             let i = flow
                 .sources
                 .binary_search_by_key(&bytes.start, |s| s.byte as usize)
@@ -516,7 +569,6 @@ pub(crate) fn attach(
         }));
         line_base += flow.layout.len() + 1;
     }
-    runs.retain(|r| owners.contains_key(&r.owner));
     runs.sort_by_key(|r| (r.owner, r.offsets[0], r.bytes[0]));
     let mut lines = BTreeMap::<_, Vec<_>>::new();
     for group in runs.chunk_by(|a, b| a.owner == b.owner) {
@@ -594,6 +646,7 @@ pub(crate) fn attach(
 /// all other names, geometry, line links and run maps from the last layout.
 pub(crate) fn patch_fields(
     cached: &mut BTreeMap<NodeId, (ax::NodeId, ax::Node)>,
+    placement: &Placement,
     owners: &std::collections::BTreeSet<NodeId>,
     document: DocumentId,
     ids: &mut A11yNodeIds,
@@ -620,7 +673,15 @@ pub(crate) fn patch_fields(
             )
         })
         .collect();
-    attach(&mut fields, document, ids, geometry, layout, true)?;
+    attach(
+        &mut fields,
+        document,
+        ids,
+        placement,
+        geometry,
+        layout,
+        true,
+    )?;
     for (owner, field) in owners.iter().zip(&fields.nodes) {
         cached.insert(*owner, field.clone());
     }

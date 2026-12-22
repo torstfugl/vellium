@@ -155,7 +155,7 @@ impl Edits {
         });
     }
 
-    fn string(&mut self, text: &str) -> u32 {
+    pub fn string(&mut self, text: &str) -> u32 {
         self.strings.push(text.encode_utf16().collect());
         self.strings.len() as u32 - 1
     }

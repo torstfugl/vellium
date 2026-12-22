@@ -25,7 +25,7 @@ use names::Names;
 
 use vellium_mirror::Document;
 use vellium_types::{
-    DocumentId, NodeId, Rect,
+    DocumentId, NodeId,
     a11y::{
         A11yNode, A11yNodeIds, AccessibleDocument,
         accesskit::{self as ax, Action, Node, Role, Toggled},
@@ -228,7 +228,7 @@ fn properties(
     node
 }
 
-/// Compute a full snapshot in composed-tree order. Keeping the traversal
+/// Compute a full snapshot in composed-tree order, without bounds. Keeping the traversal
 /// iterative also handles deeply nested generated application markup.
 pub fn build(
     doc: &Document,
@@ -236,7 +236,6 @@ pub fn build(
     ids: &mut A11yNodeIds,
     base: &url::Url,
     mut cache: Option<&mut ProjectionCache>,
-    mut bounds: impl FnMut(NodeId) -> Rect,
 ) -> Result<AccessibleDocument, EngineError> {
     let mut allocate = |node| {
         ids.id_for(A11yNode::Dom(document.node(node)))
@@ -357,18 +356,11 @@ pub fn build(
         } else {
             None
         };
-        if let Some(mut node) = node {
+        if let Some(node) = node {
             let ax = allocate(id)?;
             if let Some(v) = live.relevant() {
                 live_relevant.insert(ax, v.to_owned());
             }
-            let rect = bounds(id);
-            node.set_bounds(ax::Rect::new(
-                rect.origin.x.into(),
-                rect.origin.y.into(),
-                rect.max_x().into(),
-                rect.max_y().into(),
-            ));
             if doc.focused() == Some(id) {
                 focus = Some(ax);
             }
@@ -689,7 +681,6 @@ mod tests {
             &mut ids,
             &"https://app.test/".parse().unwrap(),
             None,
-            |_| Rect::default(),
         )
         .unwrap();
         let children = tree.nodes[1].1.children();

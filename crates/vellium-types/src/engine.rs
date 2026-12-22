@@ -108,10 +108,13 @@ pub trait DocumentEngine {
     fn accessibility_dirty(&self) -> bool {
         true
     }
+    /// [`Self::accessibility_document`] for the active client, which sees the
+    /// document through `plane`.
     fn project_accessibility(
         &mut self,
         id: crate::DocumentId,
         ids: &mut crate::a11y::A11yNodeIds,
+        _plane: crate::a11y::accesskit::Affine,
     ) -> Result<crate::a11y::AccessibleDocument, EngineError> {
         self.accessibility_document(id, ids)
     }

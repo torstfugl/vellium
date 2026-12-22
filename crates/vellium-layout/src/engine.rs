@@ -84,7 +84,13 @@ impl<'pack> StaticDocument<'pack> {
         id: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
         cache: Option<&mut vellium_a11y::ProjectionCache>,
-    ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {
+    ) -> Result<
+        (
+            vellium_types::a11y::AccessibleDocument,
+            crate::accessibility::Placement,
+        ),
+        EngineError,
+    > {
         let geometry = self.geometry();
         let mut tree = vellium_a11y::build(
             &self.document,
@@ -94,20 +100,18 @@ impl<'pack> StaticDocument<'pack> {
                 .as_ref()
                 .unwrap_or(self.cascade.resources().document_url),
             cache,
-            |node| {
-                if let Some(&(table, rect)) = self.layout.out.table_parts.get(&node) {
-                    geometry.client_rect(&self.snapshot.nodes[&table], rect)
-                } else {
-                    query::bounding(
-                        geometry
-                            .boxes(node)
-                            .map(|f| geometry.client_rect(f, f.border_box)),
-                    )
-                }
-            },
         )?;
-        crate::accessibility::attach(&mut tree, id, ids, &geometry, &self.layout, false)?;
-        Ok(tree)
+        let placement = crate::accessibility::Placement::of(&tree, ids, &geometry);
+        crate::accessibility::attach(
+            &mut tree,
+            id,
+            ids,
+            &placement,
+            &geometry,
+            &self.layout,
+            false,
+        )?;
+        Ok((tree, placement))
     }
 
     pub fn css_warnings(&self) -> Vec<vellium_style::CssWarning> {
@@ -1008,7 +1012,7 @@ impl DocumentEngine for StaticDocument<'_> {
         id: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
     ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {
-        let mut tree = self.build_accessibility(id, ids, None)?;
+        let (mut tree, _) = self.build_accessibility(id, ids, None)?;
         tree.nodes.sort_unstable_by_key(|p| p.0);
         Ok(tree)
     }
@@ -1030,6 +1034,7 @@ impl DocumentEngine for StaticDocument<'_> {
         &mut self,
         id: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
+        plane: vellium_types::a11y::accesskit::Affine,
     ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {
         self.document.set_accessibility_tracking(true);
         let mut cache = self.accessibility.take().unwrap_or_default();
@@ -1039,7 +1044,10 @@ impl DocumentEngine for StaticDocument<'_> {
             .take_accessibility_changes()
             .unwrap_or_default();
         cache.semantics.apply_changes(changes);
-        let mut tree = self.build_accessibility(id, ids, Some(&mut cache.semantics))?;
+        let (mut tree, placement) =
+            self.build_accessibility(id, ids, Some(&mut cache.semantics))?;
+        cache.placement = placement;
+        cache.follow_view(&mut tree, plane, ids, &self.geometry());
         tree.nodes.sort_unstable_by_key(|p| p.0);
         cache.fields.clear();
         for (ax_id, node) in &tree.nodes {
@@ -1082,6 +1090,7 @@ impl DocumentEngine for StaticDocument<'_> {
         let changes = self.document.take_accessibility_changes().unwrap();
         let patch = crate::accessibility::patch_fields(
             &mut cache.fields,
+            &cache.placement,
             &changes.nodes,
             id,
             ids,

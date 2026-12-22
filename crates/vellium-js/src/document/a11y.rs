@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::BTreeMap, sync::mpsc::Sender};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::mpsc::Sender,
+};
 
 use serde_json::{Value, json};
 use vellium_types::{
@@ -281,7 +284,7 @@ impl DocumentRunner<'_> {
         let mut patches = Vec::new();
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             let document = realm.document_id;
-            let Some(&plane) = self.accessibility.documents.get(&document) else {
+            let Some(plane) = self.accessibility.documents.get(&document) else {
                 continue;
             };
             let patch = self
@@ -301,7 +304,11 @@ impl DocumentRunner<'_> {
             // samples every realm before changing the published map.
             let Some(patch) = patch else { return Ok(false) };
             if !patch.nodes.is_empty() {
-                patches.push((plane, patch));
+                // The nodes under a perspective have window bounds.
+                if plane.affine().is_none() {
+                    return Ok(false);
+                }
+                patches.push(patch);
             }
         }
         if patches.is_empty() {
@@ -309,12 +316,11 @@ impl DocumentRunner<'_> {
         }
         let before = self.accessibility.sequence;
         let mut changed = Vec::new();
-        for (plane, A11yFieldPatch { nodes, retired }) in patches {
+        for A11yFieldPatch { nodes, retired } in patches {
             for id in retired {
                 self.accessibility.previous.remove(&id);
             }
-            for (id, mut node) in nodes {
-                transform_node(&mut node, plane);
+            for (id, node) in nodes {
                 if self.accessibility.previous.get(&id) != Some(&node) {
                     self.accessibility.previous.insert(id, node.clone());
                     changed.push((id, node));
@@ -406,6 +412,7 @@ impl DocumentRunner<'_> {
             None,
             Plane::inset(inset),
             Rect::new(0., 0., width, height - inset),
+            ax::Affine::IDENTITY,
         );
         let mut pending = Vec::new();
         if let Some(menu) =
@@ -416,10 +423,11 @@ impl DocumentRunner<'_> {
                 None,
                 Plane::inset(0.),
                 Rect::new(0., 0., width, height),
+                ax::Affine::IDENTITY,
             ));
         }
         pending.push(app);
-        while let Some((child_index, owner_index, plane, viewport)) = pending.pop() {
+        while let Some((child_index, owner_index, plane, viewport, around)) = pending.pop() {
             let realm = match child_index {
                 Some(i) => &mut self.children[i],
                 None => &mut self.realm,
@@ -436,7 +444,11 @@ impl DocumentRunner<'_> {
                 .enter(realm, |scope, _| {
                     with_bridge(scope, |b| {
                         if active.is_some() {
-                            b.engine.project_accessibility(document, ids)
+                            b.engine.project_accessibility(
+                                document,
+                                ids,
+                                plane.affine().unwrap_or_default(),
+                            )
                         } else {
                             b.engine.accessibility_document(document, ids)
                         }
@@ -464,38 +476,30 @@ impl DocumentRunner<'_> {
                 focus = local_focus;
             }
             let start = nodes.len();
-            for (i, (id, node)) in local.iter_mut().enumerate() {
-                if *id == root {
-                    node.set_bounds(ax::Rect::new(
-                        0.,
-                        0.,
-                        viewport.size.width.into(),
-                        viewport.size.height.into(),
-                    ));
-                    node.set_clips_children();
-                }
-                transform_node(node, plane);
-                if layout.children.is_empty() {
-                    continue;
-                }
-                let Some(A11yNode::Dom(owner)) = ids.resolve(TreeId::ROOT, *id) else {
-                    continue;
-                };
-                let Some(child) = layout.children.get(&owner) else {
-                    continue;
-                };
-                let embedding = self.isolate.enter(realm, |scope, _| {
-                    with_bridge(scope, |b| b.engine.intersection_embedding(owner.node))
-                });
-                if let Some(embedding) = embedding
-                    && let Some(view) = embedding.viewport
-                {
-                    pending.push((
-                        Some(child.index),
-                        Some(start + i),
-                        plane.embed(embedding.to_parent),
-                        view,
-                    ));
+            place_document(&mut local, root, plane, viewport, around);
+            if !layout.children.is_empty() {
+                let spaces = space_transforms(&local, root, around);
+                for (i, (id, _)) in local.iter().enumerate() {
+                    let Some(A11yNode::Dom(owner)) = ids.resolve(TreeId::ROOT, *id) else {
+                        continue;
+                    };
+                    let Some(child) = layout.children.get(&owner) else {
+                        continue;
+                    };
+                    let embedding = self.isolate.enter(realm, |scope, _| {
+                        with_bridge(scope, |b| b.engine.intersection_embedding(owner.node))
+                    });
+                    if let Some(embedding) = embedding
+                        && let Some(view) = embedding.viewport
+                    {
+                        pending.push((
+                            Some(child.index),
+                            Some(start + i),
+                            plane.embed(embedding.to_parent),
+                            view,
+                            spaces[id],
+                        ));
+                    }
                 }
             }
             live_relevant.extend(relevant);
@@ -546,22 +550,91 @@ impl DocumentRunner<'_> {
     }
 }
 
-fn transform_node(node: &mut Node, plane: Plane) {
-    if node.role() == ax::Role::TextRun
-        && let Some(affine) = plane.affine()
-    {
-        let local = node.transform().copied().unwrap_or(ax::Affine::IDENTITY);
-        node.set_transform(affine * local);
-    } else if let Some(rect) = node.bounds() {
-        let local = node
-            .transform()
-            .map_or(rect, |t| t.transform_rect_bbox(rect));
-        node.clear_transform();
-        if let Some(rect) = plane.rect(local) {
-            node.set_bounds(rect);
-        } else {
-            node.clear_bounds();
+/// The transform from each node's space to the window, `around` the document.
+fn space_transforms(
+    nodes: &[(NodeId, Node)],
+    root: NodeId,
+    around: ax::Affine,
+) -> HashMap<NodeId, ax::Affine> {
+    let index: HashMap<_, _> = nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let mut spaces = HashMap::with_capacity(nodes.len());
+    let mut pending = vec![(root, around)];
+    while let Some((id, around)) = pending.pop() {
+        let node = index[&id];
+        let space = node.transform().map_or(around, |own| around * *own);
+        spaces.insert(id, space);
+        pending.extend(node.children().iter().map(|&child| (child, space)));
+    }
+    spaces
+}
+
+/// Puts a document's nodes in the window. With an affine plane its root moves
+/// them. Without one every node gets window bounds of its own.
+fn place_document(
+    nodes: &mut [(NodeId, Node)],
+    root: NodeId,
+    plane: Plane,
+    viewport: Rect,
+    around: ax::Affine,
+) {
+    let affine = plane.affine();
+    if affine.is_none() {
+        let spaces = space_transforms(nodes, root, ax::Affine::IDENTITY);
+        for (id, node) in nodes.iter_mut() {
+            node.clear_transform();
+            let bounds = node
+                .bounds()
+                .and_then(|bounds| plane.rect(spaces[id].transform_rect_bbox(bounds)));
+            match bounds {
+                Some(bounds) => node.set_bounds(bounds),
+                None => node.clear_bounds(),
+            }
         }
+    }
+    let root = nodes.iter_mut().find(|(id, _)| *id == root);
+    let (_, root) = root.expect("a document's root");
+    if let Some(affine) = affine {
+        return place_root(root, affine, viewport, around);
+    }
+    match plane.rect(view(viewport)) {
+        Some(bounds) => root.set_bounds(bounds),
+        None => root.clear_bounds(),
+    }
+    root.set_clips_children();
+    set_transform(root, from_window(around));
+}
+
+/// Gives a document's root its plane in the window, before its scroll offset,
+/// inside the space `around` it.
+fn place_root(root: &mut Node, plane: ax::Affine, viewport: Rect, around: ax::Affine) {
+    let scroll = root.transform().copied().unwrap_or_default();
+    root.set_bounds(scroll.inverse().transform_rect_bbox(view(viewport)));
+    root.set_clips_children();
+    set_transform(root, from_window(around) * plane * scroll);
+}
+
+fn view(viewport: Rect) -> ax::Rect {
+    ax::Rect::new(
+        0.,
+        0.,
+        viewport.size.width.into(),
+        viewport.size.height.into(),
+    )
+}
+
+/// From the window to the space `around` a document.
+fn from_window(around: ax::Affine) -> ax::Affine {
+    // Nothing shows in a space that a transform scales to zero.
+    Some(around.inverse())
+        .filter(ax::Affine::is_finite)
+        .unwrap_or_default()
+}
+
+fn set_transform(node: &mut Node, transform: ax::Affine) {
+    if transform == ax::Affine::IDENTITY {
+        node.clear_transform();
+    } else {
+        node.set_transform(transform);
     }
 }
 

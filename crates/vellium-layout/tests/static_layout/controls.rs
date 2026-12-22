@@ -1149,7 +1149,7 @@ fn summary_exposes_its_contents_as_the_disclosure_name() {
     let mut check = |engine: &mut StaticDocument<'_>, expected: &str| {
         engine.update_layout(&frame()).unwrap();
         let tree = engine
-            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .project_accessibility(DocumentId::ROOT, &mut ids, Default::default())
             .unwrap();
         let (_, disclosure) = tree
             .nodes
@@ -1209,7 +1209,7 @@ fn accessibility_cache_matches_fresh_projection_after_mutations() {
         engine.update_layout(&frame()).unwrap();
         assert!(engine.accessibility_dirty());
         let actual = engine
-            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .project_accessibility(DocumentId::ROOT, &mut ids, Default::default())
             .unwrap();
         let oracle = engine
             .accessibility_document(DocumentId::ROOT, &mut ids)
@@ -1270,7 +1270,9 @@ soft wraps
     w.record(Opcode::Focus, 0, field, 0, 0).unwrap();
     apply(&mut engine, &mut journal, w);
     engine.update_layout(&frame()).unwrap();
-    let tree = engine.project_accessibility(document, &mut ids).unwrap();
+    let tree = engine
+        .project_accessibility(document, &mut ids, Default::default())
+        .unwrap();
     let focus = tree.focus.unwrap();
     let selection = *tree
         .nodes
@@ -1315,7 +1317,9 @@ soft wraps
         .unwrap();
     apply(&mut engine, &mut journal, w);
     engine.update_layout(&frame()).unwrap();
-    let tree = engine.project_accessibility(document, &mut ids).unwrap();
+    let tree = engine
+        .project_accessibility(document, &mut ids, Default::default())
+        .unwrap();
     assert_eq!(ids.text_offset(owner, selection.anchor), None);
     let field = tree.nodes.iter().find(|(id, _)| *id == focus).unwrap();
     let runs: Vec<_> = field
@@ -1364,7 +1368,9 @@ fn accessible_preedit_uses_visual_caret_and_committed_source_offsets() {
             .unwrap();
         apply(&mut engine, &mut journal, w);
         engine.update_layout(&frame()).unwrap();
-        let tree = engine.project_accessibility(document, &mut ids).unwrap();
+        let tree = engine
+            .project_accessibility(document, &mut ids, Default::default())
+            .unwrap();
         let oracle = engine.accessibility_document(document, &mut ids).unwrap();
         assert_eq!(tree.nodes, oracle.nodes);
         let focus = tree.focus.unwrap();
@@ -1418,7 +1424,7 @@ fn accessible_text_moves_with_the_box_it_scrolls_in() {
         apply(&mut engine, &mut journal, w);
         engine.update_layout(&frame()).unwrap();
         let tree = engine
-            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .project_accessibility(DocumentId::ROOT, &mut ids, Default::default())
             .unwrap();
         let update = ax::TreeUpdate {
             tree: Some(ax::TreeInfo::new(tree.root)),
@@ -1468,7 +1474,9 @@ fn local_field_projection_in_a_ten_thousand_node_document() {
     let mut ids = A11yNodeIds::default();
     let doc = DocumentId::ROOT;
     engine.update_layout(&frame()).unwrap();
-    let initial = engine.project_accessibility(doc, &mut ids).unwrap();
+    let initial = engine
+        .project_accessibility(doc, &mut ids, Default::default())
+        .unwrap();
     assert!(initial.nodes.len() >= 10_000);
     let mut accumulated: std::collections::BTreeMap<_, _> = initial.nodes.into_iter().collect();
     for value in ["Edited", "two\nlines", ""] {
@@ -1541,7 +1549,7 @@ fn editable_ownership_keeps_full_and_updated_trees_connected() {
         apply(&mut engine, &mut journal, w);
         engine.update_layout(&frame()).unwrap();
         let tree = engine
-            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .project_accessibility(DocumentId::ROOT, &mut ids, Default::default())
             .unwrap();
         let fresh = engine
             .accessibility_document(DocumentId::ROOT, &mut ids)
@@ -1608,7 +1616,7 @@ fn owned_text_invalidates_cached_owner_and_its_name_readers() {
         }
         engine.update_layout(&frame()).unwrap();
         let tree = engine
-            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .project_accessibility(DocumentId::ROOT, &mut ids, Default::default())
             .unwrap();
         let fresh = engine
             .accessibility_document(DocumentId::ROOT, &mut ids)
@@ -1662,7 +1670,7 @@ fn cached_names_follow_what_a_class_does_to_their_sources() {
         edits.flush(&mut [&mut engine]);
         engine.update_layout(&frame()).unwrap();
         let tree = engine
-            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .project_accessibility(DocumentId::ROOT, &mut ids, Default::default())
             .unwrap();
         let fresh = engine
             .accessibility_document(DocumentId::ROOT, &mut ids)
@@ -1703,7 +1711,7 @@ fn cached_invokers_follow_the_target_popover_across_open_and_close() {
         apply(&mut engine, &mut journal, w);
         engine.update_layout(&frame()).unwrap();
         let tree = engine
-            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .project_accessibility(DocumentId::ROOT, &mut ids, Default::default())
             .unwrap();
         assert_eq!(
             tree.nodes,

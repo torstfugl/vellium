@@ -6,7 +6,7 @@ use vellium_a11y::{ProjectionCache, build};
 use vellium_journal::{BatchDecoder, BatchWriter};
 use vellium_mirror::Document;
 use vellium_types::{
-    DocumentId, NodeId, Rect,
+    DocumentId, NodeId,
     a11y::A11yNodeIds,
     journal::{AtomKind, Opcode},
 };
@@ -52,15 +52,7 @@ fn ten_thousand_name_readers_and_labels_keep_tree_order() {
     let mut cache = ProjectionCache::default();
     for pass in ["initial", "warm"] {
         let start = Instant::now();
-        let snapshot = build(
-            &doc,
-            DocumentId::ROOT,
-            &mut ids,
-            &base,
-            Some(&mut cache),
-            |_| Rect::default(),
-        )
-        .unwrap();
+        let snapshot = build(&doc, DocumentId::ROOT, &mut ids, &base, Some(&mut cache)).unwrap();
         eprintln!("10k name readers and labels {pass}: {:?}", start.elapsed());
         let labels = snapshot.nodes[1].1.labelled_by();
         assert_eq!(labels.len(), 10_000);

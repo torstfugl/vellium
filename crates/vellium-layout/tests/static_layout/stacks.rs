@@ -203,7 +203,7 @@ impl<'pack> Engines<'pack> {
         if let Some(ids) = accessibility {
             for ((engine, ids), text) in engines.iter_mut().zip(ids).zip(&mut dumps) {
                 let document = engine
-                    .project_accessibility(vellium_types::DocumentId::ROOT, ids)
+                    .project_accessibility(vellium_types::DocumentId::ROOT, ids, Default::default())
                     .unwrap();
                 for (id, node) in document.nodes {
                     *text += &format!("{id:?} {node:?}\n");

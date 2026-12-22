@@ -6572,6 +6572,7 @@ version = "0.6.1"
 dependencies = [
  "accesskit",
  "accesskit_atspi_common",
+ "accesskit_consumer",
  "accesskit_winit",
  "arboard",
  "base64 0.22.1",

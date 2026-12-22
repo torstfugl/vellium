@@ -81,7 +81,9 @@ impl A11yUpdate {
     }
 }
 
-/// Projection of one document in its own viewport's CSS pixels.
+/// Projection of one document in CSS pixels. A node that scrolls moves its
+/// subtree by a transform, the document's own node with the viewport's
+/// offset. Together the transforms give places in the document's viewport.
 #[derive(Clone, Debug)]
 pub struct AccessibleDocument {
     pub root: NodeId,
@@ -91,7 +93,7 @@ pub struct AccessibleDocument {
     pub live_relevant: BTreeMap<NodeId, String>,
 }
 
-/// Independent editable-field replacements in document coordinates. Retired
+/// Independent editable-field replacements in the projection's spaces. Retired
 /// run IDs have already been invalidated in the active window's ID registry.
 #[derive(Debug, Default)]
 pub struct A11yFieldPatch {

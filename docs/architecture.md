@@ -182,7 +182,7 @@ Document → main
 
 vellium-a11y
 
-Each window exposes one AccessKit tree. The document thread owns its node IDs and computes names, relationships and control state from the mirror. It reads bounds and shaped text runs from the same layout used for painting and editing. Each iframe's document attaches beneath its owner in the window tree.
+Each window exposes one AccessKit tree. The document thread owns its node IDs and computes names, relationships and control state from the mirror. It reads bounds and shaped text runs from the same layout used for painting and editing. A node that scrolls carries its scroll offset as a transform, and the bounds below it are in its unscrolled content, so a scroll changes that node, the nodes at the edges of the view, and content with fixed or sticky positioning or a transform, which moves in another way. Each iframe's document attaches beneath its owner in the window tree.
 
 A native activation requests a full tree. At the end of the layout and observer loop, the document thread publishes it with focus, then sends complete replacements for changed nodes. Mirror replay records invalidation after a successful transaction while the tree is active. A clean checkpoint skips projection. Deactivation releases the window registry entries and document caches.
 

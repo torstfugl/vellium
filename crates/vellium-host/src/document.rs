@@ -576,6 +576,8 @@ pub(crate) fn run_packed(
 
 #[cfg(test)]
 mod tests {
+    mod frame_accessibility;
+
     use vellium_compositor::FrameMailbox;
     use vellium_paint::Primitive;
     use vellium_types::{
@@ -657,9 +659,27 @@ mod tests {
         Arc<FrameMailbox>,
         FrameTick,
     ) {
+        test_runner_on(pack, demand, resource_channel())
+    }
+
+    fn test_runner_on(
+        pack: &Arc<Pack>,
+        demand: FrameDemand,
+        (resources, updates): (
+            ResourceSender,
+            mpsc::Receiver<vellium_types::render::ResourceMessage>,
+        ),
+    ) -> (
+        (
+            HostService,
+            mpsc::Receiver<vellium_types::render::ResourceMessage>,
+        ),
+        DocumentRunner<'_>,
+        Arc<FrameMailbox>,
+        FrameTick,
+    ) {
         initialize_v8();
         let mailbox = Arc::new(FrameMailbox::default());
-        let (resources, updates) = resource_channel();
         let painter = Painter::new(Arc::clone(&mailbox), resources.clone());
         let first = crate::static_tick(Viewport {
             css: Size {
