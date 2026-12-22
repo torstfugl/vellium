@@ -3250,7 +3250,9 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
     let Some(mut gpu) = gpu() else { return };
     let (sender, receiver) = resource_channel();
     let font = FontInstanceId(4);
-    let glyph = |x: f32, y: f32| GlyphKey::for_position(font, 11, point(x, y), 1.0);
+    let glyph = |id, x: f32, y: f32| {
+        GlyphKey::for_position(font, id, GlyphKey::snap(point(x, y), 1.0), 1.0)
+    };
     let mut keys = std::collections::HashSet::new();
     let mut prefix = ResourceSeq(0);
     let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
@@ -3278,7 +3280,7 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
                             cluster: 0,
                         }]),
                     }]));
-                    let key = glyph(x, y + 12.0);
+                    let key = glyph(11, x, y + 12.0);
                     if keys.insert(key) {
                         prefix = sender
                             .send(ResourceUpdate::PutGlyph {
@@ -3304,9 +3306,10 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
                 Arc::make_mut(&mut item.style).art.background_color = color(0.9, 0.1, 0.1);
             }
             FragmentContent::Text(runs) => {
-                let moved = &mut runs[0].glyphs[0].position;
-                moved.x += 9.3;
-                let key = glyph(moved.x, moved.y);
+                let moved = &mut runs[0].glyphs[0];
+                moved.position.x += 9.3;
+                moved.glyph_id += step as u32 % 4;
+                let key = glyph(moved.glyph_id, moved.position.x, moved.position.y);
                 if keys.insert(key) {
                     uploads += 1;
                     prefix = sender
