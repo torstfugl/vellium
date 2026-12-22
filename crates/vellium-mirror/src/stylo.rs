@@ -1108,18 +1108,18 @@ impl<'a> TElement for NodeRef<'a> {
         self.0.selector_flags.get() & flags.bits() == flags.bits()
     }
 
+    /// `selectors` marks the elements a `:has()` search passes, but not where
+    /// its filter rejects the search first. The flags of the anchors
+    /// themselves are always set, so this goes by those.
     fn relative_selector_search_direction(&self) -> ElementSelectorFlags {
-        let flags = ElementSelectorFlags::from_bits_retain(self.0.selector_flags.get());
-        for direction in [
-            ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING,
-            ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR,
-            ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_SIBLING,
-        ] {
-            if flags.contains(direction) {
-                return direction;
-            }
+        if self
+            .parent_node()
+            .is_some_and(|parent| parent.0.selector_flags.get() & HOLDS_ANCHOR != 0)
+        {
+            ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR_SIBLING
+        } else {
+            ElementSelectorFlags::RELATIVE_SELECTOR_SEARCH_DIRECTION_ANCESTOR
         }
-        ElementSelectorFlags::empty()
     }
 }
 

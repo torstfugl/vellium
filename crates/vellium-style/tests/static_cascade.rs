@@ -1362,3 +1362,79 @@ fn many_children_put_into_a_styled_list_all_get_styles() {
         }
     }
 }
+
+/// A class change restyles an anchor whose `:has()` search was skipped by the filter.
+#[test]
+fn class_changes_reach_has_selectors_that_were_rejected_without_a_search() {
+    const SHADOW: u32 = 104;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    // The changed element, the anchor, and the parent of the two siblings.
+    for (rules, changed, anchor, parent) in [
+        (
+            [
+                ".list:has(> .c4) { height: 1px }",
+                ".c3:has(~ .c4) { width: 21px }",
+            ],
+            102,
+            101,
+            100,
+        ),
+        (
+            [
+                ".list:has(.c3) { height: 1px }",
+                ".list:has(.c4) { width: 21px }",
+            ],
+            103,
+            100,
+            100,
+        ),
+        (
+            [
+                ".list:has(.c4) { height: 1px }",
+                ".c3:has(~ span .c4) { width: 21px }",
+            ],
+            103,
+            101,
+            100,
+        ),
+        (
+            [
+                ".c3:has(~ .c4) { height: 1px }",
+                ".c3:has(~ .c4) { width: 21px }",
+            ],
+            102,
+            101,
+            SHADOW,
+        ),
+    ] {
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        let setup = [
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::SheetInsert, 900, 1, 1),
+            record(Opcode::CreateElement, 100, 6, 1),
+            record(Opcode::SetAttr, 100, CLASS, 2),
+            record(Opcode::Insert, BODY, 100, CARD),
+            record(Opcode::CreateElement, 105, 6, 1),
+            record(Opcode::Insert, BODY, 105, CARD),
+            record(Opcode::AttachShadow, SHADOW, 105, 0),
+            record(Opcode::AdoptSheet, SHADOW, 900, 0),
+            record(Opcode::CreateElement, 101, 7, 1),
+            record(Opcode::SetAttr, 101, CLASS, 3),
+            record(Opcode::Insert, parent, 101, 0),
+            record(Opcode::CreateElement, 102, 7, 1),
+            record(Opcode::Insert, parent, 102, 0),
+            record(Opcode::CreateElement, 103, 7, 1),
+            record(Opcode::Insert, 102, 103, 0),
+        ];
+        let setup = batch_bytes(&setup, &[rules[0], rules[1], "list", "c3"]);
+        document.apply_journal(&mut decoder, &setup).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let edit = batch_bytes(&[record(Opcode::SetAttr, changed, CLASS, 0)], &["c4"]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert_eq!(width(&document, anchor), 21.0, "{rules:?}");
+    }
+}
