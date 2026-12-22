@@ -130,6 +130,15 @@ impl Edits {
         )
     }
 
+    /// Creates a constructed sheet with one rule.
+    pub fn create_sheet(&mut self, rule: &str) -> u32 {
+        let sheet = self.next_id();
+        self.record(Opcode::CreateSheet, sheet, u32::MAX, 0);
+        let rule = self.string(rule);
+        self.record(Opcode::SheetInsert, sheet, 0, rule);
+        sheet
+    }
+
     pub fn attach_shadow(&mut self, host: u32) -> u32 {
         let root = self.next_id();
         self.record(Opcode::AttachShadow, root, host, 0);

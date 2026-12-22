@@ -368,6 +368,7 @@ fn text_or_placeholder(
             .copied()
             .filter(|u| !matches!(u, 10 | 13))
             .collect();
+        debug_assert!(document.reads_lazy_pseudos(owner, css));
         let style = cascade
             .computed_style(document, owner, Some(&PseudoElement::Placeholder))
             .unwrap_or_else(|| css.clone());

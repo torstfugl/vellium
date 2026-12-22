@@ -36,9 +36,12 @@ const CSS: &str = "
     .before::before { content: 'note: '; color: green } .after::after { content: ''; display: block; height: 5px }
     .even > :nth-child(2n) { padding-left: 9px } .paint { background: #fed; outline: 1px solid red }
     .decimal { list-style-type: decimal }
+    .hint::placeholder, .hint ::placeholder { color: green; font-size: 11px }
+    .slim::-webkit-scrollbar, .slim ::-webkit-scrollbar { width: 5px; height: 4px }
+    .slim::-webkit-scrollbar-thumb { background: red }
 ";
 
-const CLASSES: [&str; 33] = [
+const CLASSES: [&str; 37] = [
     "active",
     "wide",
     "hidden",
@@ -70,6 +73,10 @@ const CLASSES: [&str; 33] = [
     "even",
     "paint",
     "decimal",
+    "hint",
+    "slim",
+    "scroller slim",
+    "scroller hint",
     "",
     "active red",
 ];
@@ -247,7 +254,9 @@ impl<'a> Run<'a> {
             self.model.texts.insert(text, value);
             self.model.insert(parent, text, 0);
         }
-        if tags[0] == "input" {
+        if matches!(tags[0], "input" | "textarea") && seed.is_multiple_of(2) {
+            self.edits.attribute(top, "placeholder", &sentence(seed, 2));
+        } else if tags[0] == "input" {
             self.edits.attribute(top, "value", &sentence(seed, 2));
         }
         top
@@ -585,6 +594,62 @@ fn random_edits_update_layout_to_what_a_full_layout_gives() {
     for seed in seeds("0..12") {
         run(seed);
     }
+}
+
+/// Rules for a placeholder or a scrollbar change nothing in the style of the
+/// element itself.
+#[test]
+fn rules_for_placeholders_and_scrollbars_reach_the_fragments() {
+    let css = "
+        .port { height: 40px; overflow: scroll } .port > p { height: 90px }
+        .bad::placeholder { color: red } .dark ::placeholder { color: blue }
+        .thin::-webkit-scrollbar { width: 4px } .dark .port::-webkit-scrollbar { width: 9px }
+        .thumb::-webkit-scrollbar-thumb { background: lime } .tall { height: 900px }";
+    let pack = Fixture::new(css).pack();
+    let mut run = Run::new(&pack, 0);
+    let edits = &mut run.edits;
+    let outer = edits.element(super::BODY, "div", &[]);
+    let input = edits.element(outer, "input", &[("placeholder", "a hint")]);
+    let area = edits.element(outer, "textarea", &[("placeholder", "another")]);
+    let port = edits.element(outer, "div", &[("class", "port")]);
+    edits.element(port, "p", &[]);
+    edits.element(outer, "div", &[("class", "tall")]);
+    let list = edits.element(outer, "select", &[("size", "2")]);
+    for _ in 0..5 {
+        let option = edits.element(list, "option", &[]);
+        edits.text(option, "an option");
+    }
+    run.update();
+    let mut before = dump(run.updated.snapshot().0);
+    let mut wrong = Vec::new();
+    for (node, class) in [
+        (input, "bad"),
+        (area, "bad"),
+        (port, "port thin"),
+        (port, "port thin thumb"),
+        (list, "thin"),
+        (outer, "dark"),
+        (super::BODY, "thin"),
+        (0, ""),
+    ] {
+        if node == 0 {
+            let sheet = run.edits.create_sheet("::placeholder { font-size: 9px }");
+            run.edits.record(Opcode::AdoptSheet, 1, sheet, 0);
+        } else {
+            run.edits.attribute(node, "class", class);
+        }
+        run.update();
+        let after = dump(run.updated.snapshot().0);
+        if after == before || after != dump(run.reference.snapshot().0) {
+            wrong.push((node, class));
+        }
+        before = after;
+    }
+    assert!(
+        wrong.is_empty(),
+        "{wrong:?} of {:?}",
+        [input, area, port, list, outer]
+    );
 }
 
 /// A selection that a pointer drags changes again and again while the rest of

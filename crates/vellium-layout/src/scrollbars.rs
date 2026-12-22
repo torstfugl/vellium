@@ -63,6 +63,7 @@ fn thickness(
     theme: ScrollbarTheme,
     viewport: bool,
 ) -> (f32, f32, bool) {
+    debug_assert!(document.reads_lazy_pseudos(owner, css));
     let width = *css.get_scrollbar_width();
     if width == ScrollbarWidth::None {
         return (0.0, 0.0, false);

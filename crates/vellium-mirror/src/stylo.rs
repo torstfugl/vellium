@@ -17,7 +17,7 @@ use style::context::{
     QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters, SharedStyleContext,
     StyleContext,
 };
-use style::data::{ElementDataMut, ElementDataRef};
+use style::data::{ElementDataMut, ElementDataRef, RestyleKind};
 use style::dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot};
 use style::global_style_data::GLOBAL_STYLE_DATA;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -1138,22 +1138,76 @@ struct RecalcStyle<'a>(
     &'a std::sync::Mutex<Vec<NodeId>>,
 );
 
-/// Whether two style sets share every computed style, so that a traversal
-/// that only passed through an element leaves its boxes alone.
+/// Makes `same_values` from a comparison for each part of a style, and lists
+/// the names of the parts.
+macro_rules! parts_of_a_style {
+    ($($part:ident: |$a:ident, $b:ident| $same:expr,)*) => {
+        /// Whether two styles hold the same values from the same rules. A style
+        /// that is only cascaded again shares most of them with the old one.
+        fn same_values(a: &ComputedValues, b: &ComputedValues) -> bool {
+            true $(&& {
+                let ($a, $b) = (a, b);
+                $same
+            })*
+        }
+
+        #[cfg(test)]
+        const COMPARED: &[&str] = &[$(stringify!($part)),*];
+    };
+}
+
+fn same<T: PartialEq>(a: &T, b: &T) -> bool {
+    std::ptr::eq(a, b) || a == b
+}
+
+parts_of_a_style! {
+    rules: |a, b| a.rules == b.rules,
+    flags: |a, b| a.flags == b.flags,
+    writing_mode: |a, b| a.writing_mode == b.writing_mode,
+    effective_zoom: |a, b| a.effective_zoom == b.effective_zoom,
+    attribute_references: |a, b| a.attribute_references == b.attribute_references,
+    custom_properties: |a, b| same(a.custom_properties(), b.custom_properties()),
+    visited_style: |a, b| match (a.visited_style(), b.visited_style()) {
+        (Some(a), Some(b)) => same_values(a, b),
+        (a, b) => a.is_none() && b.is_none(),
+    },
+    background: |a, b| same(a.get_background(), b.get_background()),
+    border: |a, b| same(a.get_border(), b.get_border()),
+    box_: |a, b| same(a.get_box(), b.get_box()),
+    column: |a, b| same(a.get_column(), b.get_column()),
+    counters: |a, b| same(a.get_counters(), b.get_counters()),
+    effects: |a, b| same(a.get_effects(), b.get_effects()),
+    font: |a, b| same(a.get_font(), b.get_font()),
+    inherited_box: |a, b| same(a.get_inherited_box(), b.get_inherited_box()),
+    inherited_svg: |a, b| same(a.get_inherited_svg(), b.get_inherited_svg()),
+    inherited_table: |a, b| same(a.get_inherited_table(), b.get_inherited_table()),
+    inherited_text: |a, b| same(a.get_inherited_text(), b.get_inherited_text()),
+    inherited_ui: |a, b| same(a.get_inherited_ui(), b.get_inherited_ui()),
+    list: |a, b| same(a.get_list(), b.get_list()),
+    margin: |a, b| same(a.get_margin(), b.get_margin()),
+    outline: |a, b| same(a.get_outline(), b.get_outline()),
+    padding: |a, b| same(a.get_padding(), b.get_padding()),
+    position: |a, b| same(a.get_position(), b.get_position()),
+    svg: |a, b| same(a.get_svg(), b.get_svg()),
+    table: |a, b| same(a.get_table(), b.get_table()),
+    text: |a, b| same(a.get_text(), b.get_text()),
+    ui: |a, b| same(a.get_ui(), b.get_ui()),
+}
+
+/// Whether two style sets hold equal styles, so that a traversal that changed
+/// nothing leaves an element's boxes alone.
 fn same_styles(a: &style::data::ElementStyles, b: &style::data::ElementStyles) -> bool {
     let same = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_values(a, b),
         (None, None) => true,
         _ => false,
     };
     same(a.primary.as_ref(), b.primary.as_ref())
-        && [
-            PseudoElement::Before,
-            PseudoElement::After,
-            PseudoElement::Selection,
-        ]
-        .iter()
-        .all(|pseudo| same(a.pseudos.get(pseudo), b.pseudos.get(pseudo)))
+        && a.pseudos
+            .as_array()
+            .iter()
+            .zip(b.pseudos.as_array())
+            .all(|(a, b)| same(a.as_ref(), b.as_ref()))
 }
 
 impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
@@ -1185,9 +1239,22 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                     children.dedup();
                     (id, children)
                 });
+            let matched = matches!(
+                data.restyle_kind(&self.0),
+                Some(RestyleKind::MatchAndCascade)
+            );
             recalc_style_at(self, context, element, &mut data, note_child);
             document.narrowed.take();
-            if !same_styles(&before, &data.styles) {
+            let lazy_rules_changed = matched
+                && data
+                    .styles
+                    .get_primary()
+                    .is_some_and(|css| document.reads_lazy_pseudos(id, css));
+            if !lazy_rules_changed && same_styles(&before, &data.styles) {
+                // Stylo cascades every child again when any value of the
+                // parent changes. The old style shows that nothing came of it.
+                data.styles = before;
+            } else {
                 self.3.lock().unwrap().push(element.0.id);
             }
             element.0.dirty_descendants.set(false);
@@ -1828,6 +1895,26 @@ impl Document {
         )
     }
 
+    /// Whether layout reads a pseudo-element of the element that Stylo only
+    /// cascades when asked. The styles of the element do not show that rules
+    /// for one of these changed, so matching the element again counts as a
+    /// change to it. Layout reads:
+    ///
+    /// - `::placeholder` of text fields,
+    /// - `::-webkit-scrollbar` and its parts of scroll containers and list
+    ///   boxes, and of the root and body elements for the viewport,
+    /// - `::highlight()` of any element, which it resolves in every update.
+    ///
+    /// Scripts can ask for the others, and nothing keeps the answers.
+    pub fn reads_lazy_pseudos(&self, id: NodeId, css: &ComputedValues) -> bool {
+        matches!(
+            self.html_element(id),
+            Some("input" | "textarea" | "select" | "body")
+        ) || self.parent(id) == Some(self.root)
+            || css.get_overflow_x().is_scrollable()
+            || css.get_overflow_y().is_scrollable()
+    }
+
     /// Author or UA rules matching a virtual scrollbar part of this element.
     /// No matching rules leaves the platform free to draw its default control.
     pub fn scrollbar_style(
@@ -1962,5 +2049,26 @@ impl LayoutThread {
 impl Drop for LayoutThread {
     fn drop(&mut self) {
         thread_state::exit(ThreadState::LAYOUT);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A field that a new version of Stylo adds has to be compared as well.
+    #[test]
+    fn every_part_of_a_style_is_compared() {
+        use style::properties::style_structs::Font;
+        let style = ComputedValues::initial_values_with_font_override(Font::initial_values());
+        let text = format!("{style:#?}");
+        let fields: std::collections::BTreeSet<_> = text
+            .lines()
+            .filter_map(|line| line.strip_prefix("        "))
+            .filter(|line| line.starts_with(|c: char| c.is_ascii_lowercase()))
+            .filter_map(|line| line.split_once(':'))
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(fields, COMPARED.iter().copied().collect());
     }
 }

@@ -1438,3 +1438,59 @@ fn class_changes_reach_has_selectors_that_were_rejected_without_a_search() {
         assert_eq!(width(&document, anchor), 21.0, "{rules:?}");
     }
 }
+
+/// Children get a new style from a changed parent only where a value they
+/// inherit changed.
+#[test]
+fn only_inherited_changes_give_the_children_new_styles() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let mut setup = vec![
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+        record(Opcode::CreateElement, 100, 6, 1),
+        record(Opcode::Insert, BODY, 100, CARD),
+    ];
+    let rules = [
+        "span { height: 5px; background-color: lime }",
+        ".back { background-color: red }",
+        ".none { }",
+        ".ink { color: red }",
+        ".variable { --size: 3px }",
+    ];
+    for index in 0..rules.len() as u32 {
+        setup.push(record(Opcode::SheetInsert, 900, index, index));
+    }
+    for node in 101..131 {
+        setup.push(record(Opcode::CreateElement, node, 7, 1));
+        setup.push(record(
+            Opcode::Insert,
+            if node < 121 { 100 } else { 101 },
+            node,
+            0,
+        ));
+    }
+    let setup = batch_bytes(&setup, &rules);
+    document.apply_journal(&mut decoder, &setup).unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    for (class, changed) in [
+        ("back", 1),
+        ("back none", 1),
+        ("ink", 31),
+        ("ink variable", 31),
+    ] {
+        document.take_layout_changes();
+        let old = document.computed_style(id(105)).unwrap();
+        let edit = batch_bytes(&[record(Opcode::SetAttr, 100, CLASS, 0)], &[class]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert_eq!(
+            document.take_layout_changes().styles.len(),
+            changed,
+            "{class}"
+        );
+        let new = document.computed_style(id(105)).unwrap();
+        assert_eq!(Arc::ptr_eq(&old, &new), changed == 1, "{class}");
+    }
+}
