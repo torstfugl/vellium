@@ -2582,6 +2582,66 @@ fn a_frame_is_submitted_only_after_the_previous_frame_finishes_on_the_gpu() {
 
 /// Add an `overflow: hidden` box, whose rectangular clip gives the batches
 /// inside it a scissor smaller than the viewport.
+#[test]
+fn sibling_opacity_groups_keep_their_order_and_their_own_clips() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([64, 64], 1.0, PaintValues::default());
+    let faded = |r, g, b, opacity| {
+        let mut style = solid(color(r, g, b));
+        style.properties.opacity = opacity;
+        style
+    };
+    // Two groups that touch, a plain box over the second, then a group over
+    // all three.
+    let boxed = Rect::new(4.0, 4.0, 10.0, 20.0);
+    scene.add(ROOT, boxed, faded(1.0, 0.0, 0.0, 0.5));
+    let boxed = Rect::new(14.0, 4.0, 10.0, 20.0);
+    scene.add(ROOT, boxed, faded(0.0, 1.0, 0.0, 0.25));
+    let boxed = Rect::new(18.0, 4.0, 10.0, 20.0);
+    let mut plain = solid(PaintColor::BLACK);
+    plain.stacking.position = PositionKind::Relative;
+    scene.add(ROOT, boxed, plain);
+    let boxed = Rect::new(4.0, 14.0, 30.0, 4.0);
+    scene.add(ROOT, boxed, faded(0.0, 0.0, 1.0, 0.5));
+    // Groups cut by clips outside them, far from the others.
+    for (x, r) in [(4.0, 1.0), (34.0, 0.0)] {
+        let clip = Rect::new(x, 40.0, 10.0, 10.0);
+        let clip = clip_box(&mut scene, ROOT, clip, PaintValues::default());
+        let wide = Rect::new(x - 4.0, 36.0, 20.0, 20.0);
+        scene.add(clip, wide, faded(r, 0.0, 0.0, 0.5));
+    }
+    let rgba = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+
+    for (x, y, pixel) in [
+        (13, 8, [255, 128, 128, 255]),
+        (14, 8, [191, 255, 191, 255]),
+        (17, 8, [191, 255, 191, 255]),
+        (20, 8, [0, 0, 0, 255]),
+        (13, 16, [128, 64, 191, 255]),
+        (14, 16, [96, 128, 223, 255]),
+        (20, 16, [0, 0, 128, 255]),
+        (30, 16, [128, 128, 255, 255]),
+        (4, 40, [255, 128, 128, 255]),
+        (13, 49, [255, 128, 128, 255]),
+        (34, 40, [128, 128, 128, 255]),
+        (43, 49, [128, 128, 128, 255]),
+    ] {
+        rgba.near(x, y, pixel, 1);
+    }
+    for (x, y) in [
+        (3, 8),
+        (28, 8),
+        (34, 16),
+        (3, 45),
+        (14, 45),
+        (33, 45),
+        (44, 45),
+        (8, 39),
+    ] {
+        assert_eq!(rgba.at(x, y), WHITE, "({x}, {y})");
+    }
+}
+
 fn clip_box(scene: &mut Scene, parent: FragmentId, rect: Rect, style: PaintValues) -> FragmentId {
     let mut style = style;
     style.box_paint.overflow = [Overflow::Hidden, Overflow::Hidden];

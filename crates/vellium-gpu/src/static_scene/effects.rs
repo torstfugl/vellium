@@ -180,12 +180,27 @@ impl Effects {
         over: bool,
         area: Option<PixelRect>,
     ) {
+        let bind = self.bind(device, inputs, params);
+        let load = if over {
+            wgpu::LoadOp::Load
+        } else {
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+        };
+        self.run(&mut target.pass(encoder, load), &bind, over, area);
+    }
+
+    pub fn bind(
+        &self,
+        device: &wgpu::Device,
+        inputs: [&wgpu::TextureView; 3],
+        params: Params,
+    ) -> wgpu::BindGroup {
         let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("vellium effect parameters"),
             contents: bytemuck::bytes_of(&params),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("vellium effect inputs"),
             layout: &self.bindings,
             entries: &[
@@ -206,20 +221,23 @@ impl Effects {
                     resource: uniform.as_entire_binding(),
                 },
             ],
-        });
-        let mut pass = target.pass(
-            encoder,
-            if over {
-                wgpu::LoadOp::Load
-            } else {
-                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-            },
-        );
+        })
+    }
+
+    /// Draw what [`Effects::bind`] prepared, limited to `area` when one is
+    /// given.
+    pub fn run(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        bind: &wgpu::BindGroup,
+        over: bool,
+        area: Option<PixelRect>,
+    ) {
         if let Some([x, y, width, height]) = area {
             pass.set_scissor_rect(x, y, width, height);
         }
         pass.set_pipeline(if over { &self.over } else { &self.replace });
-        pass.set_bind_group(0, &bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
 

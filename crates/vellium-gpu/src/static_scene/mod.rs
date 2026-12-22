@@ -7,6 +7,7 @@ mod debug;
 mod depth;
 mod effects;
 mod instances;
+mod layers;
 mod overdraw;
 mod paths;
 mod resources;
@@ -33,11 +34,12 @@ use wgpu::util::DeviceExt;
 
 use self::{
     effects::{Effects, Params},
-    instances::{Batch, Masks, Prepared, RasterTransform},
+    instances::{Batch, Prepared, RasterTransform},
+    layers::{Layer, Round, Step},
     paths::Paths,
     resources::Resources,
     targets::{Target, Targets},
-    tiles::{PixelRect, TEXTURE_BUDGET, TileCache, Update, intersection},
+    tiles::{PixelRect, TEXTURE_BUDGET, TileCache, Update, intersection, union},
 };
 use crate::{
     AdapterPreference, BackendKind, Error, FailureStage, GpuSelectionConfig, GraphicsError,
@@ -452,8 +454,10 @@ impl StaticRenderer {
         let [width, height] = size;
         let scale = frame.viewport.scale as f32;
         let data = self.prepare(frame, whole_window(frame))?;
-        drop(target.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::WHITE)));
-        if !data.instances.is_empty() {
+        let background = wgpu::LoadOp::Clear(wgpu::Color::WHITE);
+        if data.instances.is_empty() {
+            drop(target.pass(encoder, background));
+        } else {
             let raster = self
                 .raster
                 .bind(&self.device, &data, [width, height], scale)?;
@@ -464,11 +468,11 @@ impl StaticRenderer {
                 effects: &self.effects,
                 targets: &self.targets,
                 nodes: &frame.frame.property_trees.effects,
-                masks: &data.masks,
+                data: &data,
                 size,
                 scale,
             };
-            passes.group(EffectId(0), target, &data.batches);
+            passes.group(EffectId(0), target, &data.batches, background);
         }
         Ok(())
     }
@@ -556,11 +560,11 @@ impl StaticRenderer {
                     effects: &self.effects,
                     targets: &self.targets,
                     nodes: &list.frame.property_trees.effects,
-                    masks: &data.masks,
+                    data: &data,
                     size,
                     scale,
                 };
-                passes.group(EffectId(0), &overlay, &data.batches);
+                passes.group(EffectId(0), &overlay, &data.batches, wgpu::LoadOp::Load);
             }
             self.effects.draw_in(
                 &self.device,
@@ -654,11 +658,11 @@ impl StaticRenderer {
                 effects: &self.effects,
                 targets: &self.targets,
                 nodes: &drag_frame.frame.property_trees.effects,
-                masks: &data.masks,
+                data: &data,
                 size,
                 scale: scale as f32,
             };
-            passes.group(EffectId(0), &target, &data.batches);
+            passes.group(EffectId(0), &target, &data.batches, wgpu::LoadOp::Load);
         }
         self.submit_frame(encoder)?;
         self.drag_cache = Some(CachedDragImage {
@@ -1172,36 +1176,118 @@ struct Passes<'a> {
     effects: &'a Effects,
     targets: &'a Targets,
     nodes: &'a [EffectNode],
-    masks: &'a [Masks],
+    data: &'a Prepared,
     size: [u32; 2],
     scale: f32,
 }
 
 impl Passes<'_> {
-    fn group(&mut self, group: EffectId, target: &Target, mut batches: &[Batch]) {
+    /// Draw a group into its target, which starts out as `load` says.
+    fn group(
+        &mut self,
+        group: EffectId,
+        target: &Target,
+        mut batches: &[Batch],
+        mut load: wgpu::LoadOp<wgpu::Color>,
+    ) {
+        let mut round = Round::default();
         while let Some(first) = batches.first() {
+            let count;
             if first.effect == group {
-                let count = batches
+                count = batches
                     .iter()
                     .take_while(|batch| batch.effect == group)
                     .count();
-                let walk = &batches[..count];
-                self.raster.draw(
-                    &mut target.pass(self.encoder, wgpu::LoadOp::Load),
-                    walk,
-                    [0, 0, self.size[0], self.size[1]],
-                );
-                batches = &batches[count..];
+                round.steps.push(Step::Draw(&batches[..count]));
             } else {
                 let child = self
                     .child_of(group, first.effect)
                     .expect("effect tree encloses its batches");
-                let count = batches
+                count = batches
                     .iter()
                     .take_while(|batch| self.child_of(group, batch.effect) == Some(child))
                     .count();
-                self.isolated(child, target, &batches[..count]);
-                batches = &batches[count..];
+                let child_batches = &batches[..count];
+                if let Some(layer) = self.layer(child, child_batches) {
+                    if !round.has_room(layer.area) {
+                        self.round(target, std::mem::take(&mut round), &mut load);
+                    }
+                    if layer.area[2] != 0 {
+                        round.composite(layer);
+                    }
+                } else {
+                    self.round(target, std::mem::take(&mut round), &mut load);
+                    self.start(target, &mut load);
+                    self.isolated(child, target, child_batches);
+                }
+            }
+            batches = &batches[count..];
+        }
+        self.round(target, round, &mut load);
+        self.start(target, &mut load);
+    }
+
+    /// Clear a target that no pass has drawn to yet.
+    fn start(&mut self, target: &Target, load: &mut wgpu::LoadOp<wgpu::Color>) {
+        if !matches!(load, wgpu::LoadOp::Load) {
+            drop(target.pass(self.encoder, std::mem::replace(load, wgpu::LoadOp::Load)));
+        }
+    }
+
+    /// A group that can share a texture with others: it has nothing to it but
+    /// opacity and a clip.
+    fn layer<'b>(&self, id: EffectId, batches: &'b [Batch]) -> Option<Layer<'b>> {
+        let effect = &self.nodes[id.0 as usize];
+        (effect.filters.is_empty()
+            && effect.backdrop.is_empty()
+            && effect.blend == BlendMode::Normal
+            && batches.iter().all(|batch| batch.effect == id))
+        .then(|| Layer {
+            batches,
+            area: self.painted_area(id, batches),
+            opacity: effect.opacity,
+            mask: self.data.masks[id.0 as usize].composite,
+        })
+    }
+
+    fn round(&mut self, target: &Target, round: Round<'_>, load: &mut wgpu::LoadOp<wgpu::Color>) {
+        if round.steps.is_empty() {
+            return;
+        }
+        let whole = [0, 0, self.size[0], self.size[1]];
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut composites = Vec::new();
+        if !round.layers.is_empty() {
+            let shared = self.targets.layer(self.device, self.size);
+            let mut pass = shared.pass(self.encoder, clear);
+            for layer in &round.layers {
+                self.raster.draw(&mut pass, layer.batches, layer.area);
+            }
+            drop(pass);
+            let masks: Vec<_> = round
+                .layers
+                .iter()
+                .filter_map(|layer| Some((layer.mask?, layer.area)))
+                .collect();
+            let mask = (!masks.is_empty()).then(|| self.mask(&masks));
+            composites.extend(round.layers.iter().map(|layer| {
+                let mask = mask.as_ref().filter(|_| layer.mask.is_some());
+                let mask_view = mask.map_or(&shared.view, |mask| &mask.view);
+                self.effects.bind(
+                    self.device,
+                    [&shared.view, &shared.view, mask_view],
+                    Params::opacity(layer.opacity).with_mask(mask.is_some()),
+                )
+            }));
+        }
+        let mut pass = target.pass(self.encoder, std::mem::replace(load, wgpu::LoadOp::Load));
+        for step in &round.steps {
+            match *step {
+                Step::Draw(batches) => self.raster.draw(&mut pass, batches, whole),
+                Step::Composite(index) => {
+                    let area = Some(round.layers[index].area);
+                    self.effects.run(&mut pass, &composites[index], true, area);
+                }
             }
         }
     }
@@ -1217,37 +1303,41 @@ impl Passes<'_> {
         None
     }
 
-    /// Rasterize mask instance `index`. Only `scissor` of the mask is drawn;
-    /// the rest stays transparent, so callers sample it only inside `scissor`.
-    fn mask(&mut self, index: u32, scissor: PixelRect) -> Target {
+    /// Rasterize mask instances, each in its own area. The rest stays
+    /// transparent, so callers sample a mask only inside its area.
+    fn mask(&mut self, masks: &[(u32, PixelRect)]) -> Target {
         let mask = self.targets.layer(self.device, self.size);
         let [w, h] = self.size;
-        self.raster.draw(
-            &mut mask.pass(self.encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
-            &[Batch {
+        let batches: Vec<_> = masks
+            .iter()
+            .map(|&(index, scissor)| Batch {
                 indices: index..index + 1,
                 effect: EffectId(0),
                 texture: 0,
                 scissor,
-            }],
+            })
+            .collect();
+        self.raster.draw(
+            &mut mask.pass(self.encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
+            &batches,
             [0, 0, w, h],
         );
         mask
     }
 
     /// The device pixels of its parent that compositing isolated group `id`
-    /// can change: the union of the scissors its batches draw within. Outside
+    /// can change: the union of what its batches draw within. Outside
     /// it the group stays transparent, and premultiplied `over` with a
     /// transparent source leaves the parent exactly as it was. A filter on
     /// the group, or a filter, backdrop or non-normal blend on an effect
-    /// nested inside it, can paint beyond the scissors, so those groups use
+    /// nested inside it, can paint beyond that, so those groups use
     /// the whole viewport.
     fn painted_area(&self, id: EffectId, batches: &[Batch]) -> PixelRect {
         let full = [0, 0, self.size[0], self.size[1]];
         if !self.nodes[id.0 as usize].filters.is_empty() {
             return full;
         }
-        let mut area: Option<[u32; 4]> = None;
+        let mut area: Option<PixelRect> = None;
         for batch in batches {
             let mut node = batch.effect;
             while node != id && node != EffectId(0) {
@@ -1260,19 +1350,16 @@ impl Passes<'_> {
                 }
                 node = nested.parent;
             }
-            let [x, y, w, h] = batch.scissor;
-            let [right, bottom] = [x + w, y + h];
-            area = Some(area.map_or([x, y, right, bottom], |[left, top, r, b]| {
-                [left.min(x), top.min(y), r.max(right), b.max(bottom)]
-            }));
+            if let Some(ink) = self.data.ink(batch, self.size, self.scale) {
+                area = Some(area.map_or(ink, |area| union(area, ink)));
+            }
         }
-        area.and_then(|[x, y, right, bottom]| intersection([x, y, right - x, bottom - y], full))
-            .unwrap_or([0, 0, 0, 0])
+        area.unwrap_or([0, 0, 0, 0])
     }
 
     fn isolated(&mut self, id: EffectId, parent: &Target, batches: &[Batch]) {
         let effect = &self.nodes[id.0 as usize];
-        let masks = self.masks[id.0 as usize];
+        let masks = self.data.masks[id.0 as usize];
         if let Some(index) = masks.backdrop {
             let original = parent.copy(self.device, self.encoder, self.targets, self.size);
             let filtered = self
@@ -1286,7 +1373,7 @@ impl Passes<'_> {
                     true,
                 )
                 .apply(&effect.backdrop);
-            let mask = self.mask(index, [0, 0, self.size[0], self.size[1]]);
+            let mask = self.mask(&[(index, [0, 0, self.size[0], self.size[1]])]);
             self.effects.draw(
                 self.device,
                 self.encoder,
@@ -1297,8 +1384,8 @@ impl Passes<'_> {
             );
         }
         let group = self.targets.layer(self.device, self.size);
-        drop(group.pass(self.encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)));
-        self.group(id, &group, batches);
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        self.group(id, &group, batches, clear);
         let filtered = self
             .effects
             .filter(
@@ -1318,7 +1405,7 @@ impl Passes<'_> {
         if area[2] == 0 || area[3] == 0 {
             return;
         }
-        let mask = masks.composite.map(|index| self.mask(index, area));
+        let mask = masks.composite.map(|index| self.mask(&[(index, area)]));
         let mask_view = mask.as_ref().map_or(&filtered.view, |mask| &mask.view);
         if effect.blend == BlendMode::Normal {
             self.effects.draw_in(

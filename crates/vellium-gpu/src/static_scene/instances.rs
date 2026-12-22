@@ -9,7 +9,7 @@ use bytemuck::{Pod, Zeroable};
 use vellium_paint::{
     BorderStyle, ClipId, ClipShape, CommittedFrame, EffectId, GradientGeometry, ImageSource,
     InversePlane, Matrix, Primitive, PropertyRefs, RoundedRect, SamplingMode, ScrollbarArrow,
-    ScrollbarMark, resolve_gradient,
+    ScrollbarMark, project_bounds, resolve_gradient,
 };
 use vellium_types::{
     Point, Rect, Size,
@@ -23,6 +23,7 @@ use super::{
     depth,
     paths::Paths,
     resources::{Resources, texture},
+    tiles::{PixelRect, intersection, union},
 };
 use crate::{Error, SCENE_FORMAT, extent};
 
@@ -594,6 +595,34 @@ impl Prepared {
                 scissor: [0, 0, width, height],
             },
         );
+    }
+
+    /// The device pixels a batch can change, or `None` if there are none.
+    pub fn ink(&self, batch: &Batch, size: [u32; 2], scale: f32) -> Option<PixelRect> {
+        // The rasterizer draws the pixels whose centers a quad covers, give or
+        // take the 1/256 pixel it rounds corners to.
+        const SLACK: f32 = 0.5 + 1.0 / 128.0;
+        let span = |start: f32, end: f32, limit: u32| {
+            let clamp = |edge: f32| edge.clamp(0.0, limit as f32) as u32;
+            let start = clamp((start * scale - SLACK).ceil());
+            (
+                start,
+                clamp((end * scale + SLACK).floor()).saturating_sub(start),
+            )
+        };
+        self.instances[batch.indices.start as usize..batch.indices.end as usize]
+            .iter()
+            .filter_map(|instance| {
+                let [x, y, w, h] = instance.bounds;
+                let world = self.matrices[instance.flags[0] as usize];
+                let Some(quad) = project_bounds(Rect::new(x, y, w, h), world) else {
+                    return Some(batch.scissor);
+                };
+                let (x, w) = span(quad.origin.x, quad.max_x(), size[0]);
+                let (y, h) = span(quad.origin.y, quad.max_y(), size[1]);
+                intersection([x, y, w, h], batch.scissor)
+            })
+            .reduce(union)
     }
 
     fn push_mask(
