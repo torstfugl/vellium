@@ -331,4 +331,122 @@ mod tests {
         let source = Source::Clip(&path, FillRule::NonZero);
         assert!(!paths.draw(source, Affine::IDENTITY, [4, 4], [0, 0]));
     }
+
+    /// Nothing but a root, for frames whose items a test puts in by hand.
+    struct Page;
+
+    impl vellium_types::fragment::MirrorRead for Page {
+        fn document(&self) -> vellium_types::NodeId {
+            vellium_types::NodeId::NONE
+        }
+        fn node(&self, _: vellium_types::NodeId) -> Option<vellium_types::fragment::NodeRead<'_>> {
+            None
+        }
+        fn atom(&self, _: vellium_types::fragment::AtomId) -> Option<&[u16]> {
+            None
+        }
+    }
+
+    /// An edit beside an icon leaves the atlas as it is, and an edit of the
+    /// icon does not.
+    #[test]
+    fn icons_out_of_the_changed_area_are_not_prepared() {
+        use vellium_paint::{
+            CommittedFrame, DisplayItem, FillRule, ItemId, PaintColor, PathBrush, PathPaint,
+            Primitive, RoundedRect,
+        };
+        use vellium_types::{
+            DocumentId, NodeId, Rect, Size, fragment as css, fragment::FragmentId, render,
+        };
+        if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let mut gpu = pollster::block_on(crate::StaticRenderer::headless()).unwrap();
+        let window = Rect::new(0.0, 0.0, 600.0, 600.0);
+        let root = css::Fragment {
+            id: FragmentId(1),
+            owner: NodeId::new(1, 0).unwrap(),
+            kind: css::FragmentKind::Viewport,
+            parent: None,
+            containing_block: None,
+            children: Box::default(),
+            border_box: window,
+            padding: Default::default(),
+            border: Default::default(),
+            margin: Default::default(),
+            first_baseline: None,
+            last_baseline: None,
+            scrollable_overflow: window,
+            scroll: None,
+            sticky: None,
+            content: css::FragmentContent::None,
+            style: Arc::default(),
+        };
+        let tree = css::FragmentTree {
+            root: root.id,
+            caret: None,
+            ime_area: None,
+            nodes: [(root.id, root)].into(),
+            generation: 0,
+            scroll_revision: 0,
+        };
+        let mut draw = |step: u64, width: f32, side: f64| {
+            let color = PaintColor::srgb([0.0, 0.0, 1.0, 1.0]);
+            let item = |id, bounds, primitive| DisplayItem {
+                document: DocumentId::ROOT,
+                id: ItemId(FragmentId(id), 0),
+                bounds,
+                properties: Default::default(),
+                primitive,
+            };
+            let bar = Rect::new(10.0, 10.0, width, 20.0);
+            let icon = vello::kurbo::Rect::new(100.0, 100.0, 100.0 + side, 100.0 + side);
+            let mut frame =
+                vellium_paint::build_frame(&tree, &Page, Default::default(), 1.0).unwrap();
+            frame.display_list = Arc::new(vec![
+                item(
+                    2,
+                    bar,
+                    Primitive::RoundedRect {
+                        shape: RoundedRect::new(bar, Default::default()),
+                        color,
+                    },
+                ),
+                item(
+                    3,
+                    Rect::new(100.0, 100.0, 16.0, 16.0),
+                    Primitive::Path(PathPaint {
+                        path: Arc::new(icon.to_path(0.1)),
+                        fill: Some((PathBrush::Color(color), FillRule::NonZero)),
+                        stroke: None,
+                    }),
+                ),
+            ]);
+            // An atlas in use is there after the frame.
+            gpu.small_paths = SmallPaths::default();
+            gpu.render_cached(&CommittedFrame {
+                id: render::FrameId(step),
+                viewport: render::Viewport {
+                    css: Size {
+                        width: 600.0,
+                        height: 600.0,
+                    },
+                    device: [600, 600],
+                    scale: 1.0,
+                    epoch: 1,
+                },
+                frame,
+                publication: None,
+                drag_overlay: None,
+                debug: None,
+            })
+            .unwrap();
+            assert!(gpu.tile_stats().rasterized > 0);
+            gpu.small_paths.atlas.is_some()
+        };
+        assert!(draw(1, 30.0, 14.0));
+        assert!(!draw(2, 40.0, 14.0));
+        assert!(draw(3, 40.0, 11.0));
+        assert!(!draw(4, 20.0, 11.0));
+    }
 }

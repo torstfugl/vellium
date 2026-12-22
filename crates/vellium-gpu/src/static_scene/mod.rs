@@ -869,22 +869,22 @@ impl StaticRenderer {
     fn prepare(&mut self, frame: &CommittedFrame, area: PixelRect) -> Result<Prepared, Error> {
         self.validate_frame(frame)?;
         let matrices = world_transforms(&frame.frame.property_trees);
-        let window = whole_window(frame);
-        let mut visible =
-            vellium_paint::visible_items(&frame.frame, &matrices, frame.viewport, window);
-        let paths = Paths::prepare(
-            &self.device,
-            &self.queue,
-            (&mut self.canvas, &mut self.small_paths),
-            &self.placeholder,
-            (&frame.frame, &visible),
-            frame.viewport,
-            &matrices,
-        )?;
+        let visible = vellium_paint::visible_items(&frame.frame, &matrices, frame.viewport, area);
         // The path atlas is kept from frame to frame, so it holds all in view.
-        if area != window {
-            visible = vellium_paint::visible_items(&frame.frame, &matrices, frame.viewport, area);
-        }
+        // A frame that draws none of them leaves it for the next.
+        let paths = if paths::kept_out(&frame.frame, &visible) {
+            Paths::none(&frame.frame, &self.placeholder)
+        } else {
+            Paths::prepare(
+                &self.device,
+                &self.queue,
+                (&mut self.canvas, &mut self.small_paths),
+                &self.placeholder,
+                &frame.frame,
+                frame.viewport,
+                &matrices,
+            )?
+        };
         Prepared::new(
             &self.device,
             &self.queue,

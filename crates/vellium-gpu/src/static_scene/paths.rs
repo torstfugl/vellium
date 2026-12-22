@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use guillotiere::{SimpleAtlasAllocator, size2};
 use vellium_paint::{
-    ClipShape, FillRule, Frame, GradientGeometry, Matrix, PathBrush, Primitive, reaches,
+    ClipNode, ClipShape, DisplayItem, FillRule, Frame, GradientGeometry, Matrix, PathBrush,
+    Primitive, reaches,
 };
 use vellium_types::{Rect, render::Viewport};
 use vello::{
@@ -155,24 +156,45 @@ struct Job<'a> {
     aligned: bool,
 }
 
+/// Whether the page has paths and none of them is among the visible items or
+/// clips one.
+pub(super) fn kept_out(frame: &Frame, visible: &[bool]) -> bool {
+    let is_path = |item: &DisplayItem| matches!(item.primitive, Primitive::Path(_));
+    let mut paths = frame
+        .display_list
+        .iter()
+        .zip(visible)
+        .filter(|(item, _)| is_path(item))
+        .peekable();
+    let clips = |clip: &ClipNode| matches!(clip.shape, Some(ClipShape::Path(..)));
+    paths.peek().is_some()
+        && paths.all(|(_, visible)| !visible)
+        && !frame.property_trees.clips.iter().any(clips)
+}
+
 impl Paths {
+    /// Draws no paths.
+    pub fn none(frame: &Frame, placeholder: &wgpu::TextureView) -> Self {
+        Self {
+            view: placeholder.clone(),
+            clips: vec![None; frame.property_trees.clips.len()],
+            items: vec![None; frame.display_list.len()],
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         (renderer, small): (&mut vellium_canvas::Renderer, &mut SmallPaths),
         placeholder: &wgpu::TextureView,
-        (frame, visible): (&Frame, &[bool]),
+        frame: &Frame,
         viewport: Viewport,
         matrices: &[Matrix],
     ) -> Result<Self, Error> {
         let scale = viewport.scale;
         let window = [0, 0, viewport.device[0], viewport.device[1]];
-        let mut paths = Self {
-            view: placeholder.clone(),
-            clips: vec![None; frame.property_trees.clips.len()],
-            items: vec![None; frame.display_list.len()],
-        };
+        let mut paths = Self::none(frame, placeholder);
         let clips = frame
             .property_trees
             .clips
@@ -189,7 +211,6 @@ impl Paths {
             .display_list
             .iter()
             .enumerate()
-            .filter(|(index, _)| visible[*index])
             .filter_map(|(index, item)| {
                 if let Primitive::Path(path) = &item.primitive {
                     Some((index, Source::Item(path), item.properties.transform.0))
