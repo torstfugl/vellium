@@ -1396,6 +1396,50 @@ fn accessible_preedit_uses_visual_caret_and_committed_source_offsets() {
 }
 
 #[test]
+fn accessible_text_moves_with_the_box_it_scrolls_in() {
+    use vellium_types::{
+        DocumentId,
+        a11y::{A11yNodeIds, accesskit as ax},
+    };
+    let mut fixture = Fixture::new("body{margin:0} pre{margin:0;height:40px;overflow:auto}");
+    let scroller = fixture.element(BODY, "pre", &[]);
+    fixture.text(scroller, &"line\n".repeat(20));
+    let pack = fixture.pack();
+    let (tx, _rx) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), tx).unwrap();
+    let mut journal = decoder(&pack);
+    let mut ids = A11yNodeIds::default();
+    let mut tops = Vec::new();
+    for y in [0.0_f32, 30.0] {
+        let mut w = BatchWriter::new();
+        w.record(Opcode::ScrollTo, 0, scroller, 0, y.to_bits())
+            .unwrap();
+        apply(&mut engine, &mut journal, w);
+        engine.update_layout(&frame()).unwrap();
+        let tree = engine
+            .project_accessibility(DocumentId::ROOT, &mut ids)
+            .unwrap();
+        let update = ax::TreeUpdate {
+            tree: Some(ax::TreeInfo::new(tree.root)),
+            tree_id: ax::TreeId::ROOT,
+            focus: tree.root,
+            nodes: tree.nodes,
+        };
+        let client = accesskit_consumer::Tree::new(update, false);
+        let mut node = client.state().root();
+        while let Some(child) = node.children().next() {
+            tops.push(child.bounding_box().unwrap().y0);
+            node = child;
+        }
+    }
+    let [html, body, pre, label, run] = tops[..5] else {
+        panic!("{tops:?}")
+    };
+    assert_eq!(tops[5..], [html, body, pre, label - 30.0, run - 30.0]);
+}
+
+#[test]
 fn local_field_projection_in_a_ten_thousand_node_document() {
     use vellium_types::{DocumentId, a11y::A11yNodeIds};
     let mut f = Fixture::new("textarea{width:100px;height:40px}");

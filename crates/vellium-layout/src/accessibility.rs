@@ -475,10 +475,17 @@ pub(crate) fn attach(
     };
     for flow in paragraphs {
         let fragment = &geometry.tree.nodes[&flow.fragment];
+        let offset = fragment
+            .scroll
+            .as_deref()
+            .map_or(Point::default(), |s| s.offset);
         let p = Paragraph {
             text: &flow.text,
             layout: &flow.layout,
-            origin: flow.origin,
+            origin: Point {
+                x: flow.origin.x - offset.x,
+                y: flow.origin.y - offset.y,
+            },
             fragment,
             geometry,
         };
