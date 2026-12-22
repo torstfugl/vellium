@@ -40,6 +40,7 @@ use stylo_dom::ElementState;
 use vellium_types::NodeId;
 use vellium_types::journal::ElementState as JournalState;
 
+use super::holders::Key;
 use super::{Document, Element, ElementSnapshot, Node, NodeKind, StructuralEdit};
 
 /// Stylo's sharing cache requires pointer-sized element handles.
@@ -204,12 +205,7 @@ fn part_names(element: &Element) -> impl Iterator<Item = style::Atom> {
 }
 
 fn classes(element: &Element) -> impl Iterator<Item = style::Atom> {
-    element
-        .attr(&ns!(), &markup5ever::local_name!("class"))
-        .into_iter()
-        .flat_map(|attr| attr.scalar.split([' ', '\t', '\n', '\r', '\x0c']))
-        .filter(|part| !part.is_empty())
-        .map(style::Atom::from)
+    element.class_names().map(style::Atom::from)
 }
 
 fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
@@ -1278,6 +1274,14 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
 /// classes are left out in quirks mode, where they match case-insensitively.
 struct QueryFilter(Option<Vec<Need>>);
 
+/// The number of elements a query walks before it asks the index of holders.
+const SMALL_SCOPE: usize = 64;
+
+/// How many elements a query walks in the time it takes to look up one holder.
+/// It measured 3 to 6 for holders 4 to 23 levels deep, and is set higher
+/// because the size it is held against also counts text nodes.
+const HOLDER_COST: usize = 8;
+
 enum Need {
     Id(style::Atom),
     Attribute(LocalName, LocalName),
@@ -1323,14 +1327,21 @@ impl QueryFilter {
         Self(selectors.slice().iter().map(need).collect())
     }
 
-    /// The one attribute every match needs, when all selectors need the same.
-    fn attribute(&self) -> Option<&LocalName> {
-        let mut needs = self.0.as_ref()?.iter().map(|need| match need {
-            Need::Attribute(_, lower) => Some(lower),
-            _ => None,
-        });
-        let first = needs.next()??;
-        needs.all(|lower| lower == Some(first)).then_some(first)
+    /// What the index of holders can look up so that no match is missed, when
+    /// every selector needs an attribute or a class.
+    fn keys(&self) -> Option<Vec<Key>> {
+        let mut keys = Vec::new();
+        for need in self.0.as_ref()? {
+            let key = match need {
+                Need::Attribute(_, lower) => Key::Attribute(lower.clone()),
+                Need::Class(class) => Key::Class(class.clone()),
+                Need::Id(_) | Need::Name(..) => return None,
+            };
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        Some(keys)
     }
 
     fn admits(&self, node: &Node) -> bool {
@@ -1793,61 +1804,68 @@ impl Document {
                     .map(|found| found.0.id);
                 Ok(QueryValue::Node(found))
             }
-            SelectMode::First | SelectMode::All => {
-                let holders = filter
-                    .attribute()
-                    .and_then(|name| self.holders_below(scope, name));
-                let candidates: Box<dyn Iterator<Item = &Node>> = match &holders {
-                    Some(holders) => Box::new(holders.iter().filter_map(|&id| self.node(id))),
-                    None => Box::new(self.descendants(scope)),
-                };
-                let mut found = candidates
-                    .filter(|&found| matches(NodeRef(found)))
-                    .map(|found| found.id);
-                Ok(if mode == SelectMode::First {
-                    QueryValue::Node(found.next())
-                } else {
-                    QueryValue::Nodes(found.collect())
-                })
+            SelectMode::First => {
+                let found = self.select_below(scope, true, filter.keys(), matches);
+                Ok(QueryValue::Node(found.first().copied()))
             }
+            SelectMode::All => Ok(QueryValue::Nodes(self.select_below(
+                scope,
+                false,
+                filter.keys(),
+                matches,
+            ))),
         }
     }
 
-    /// The elements below `scope` that have the attribute, in tree order, when
-    /// the index answers faster than walking the subtree.
-    fn holders_below(&self, scope: NodeId, name: &LocalName) -> Option<Vec<NodeId>> {
-        let mut index = self.attribute_holders.borrow_mut();
-        let holders = index.entry(name.clone()).or_insert_with(|| {
-            self.descendants(self.root)
-                .filter(|node| {
-                    node.element().is_some_and(|element| {
-                        element
-                            .attrs
-                            .iter()
-                            .any(|attr| attr.name.eq_ignore_ascii_case(name))
-                    })
-                })
-                .map(|node| node.id)
-                .collect()
-        });
-        if scope == self.root {
-            return Some(holders.clone());
-        }
-        let ancestors = |id: NodeId| {
-            std::iter::successors(self.node(id).and_then(|node| node.parent), |&id| {
-                self.node(id).and_then(|node| node.parent)
-            })
+    /// The matches below `scope` in tree order, or only the first. A match
+    /// holds one of the keys, if there are any.
+    fn select_below<'a>(
+        &'a self,
+        scope: NodeId,
+        first: bool,
+        keys: Option<Vec<Key>>,
+        mut matches: impl FnMut(NodeRef<'a>) -> bool,
+    ) -> Vec<NodeId> {
+        let mut found = Vec::new();
+        let mut below = self.descendants(scope);
+        // Walks on by a number of elements, and tells whether that was enough.
+        let mut walk = |count: usize| {
+            for _ in 0..count {
+                let Some(node) = below.next() else {
+                    return true;
+                };
+                if matches(NodeRef(node)) {
+                    found.push(node.id);
+                    if first {
+                        return true;
+                    }
+                }
+            }
+            false
         };
-        // The index covers the document's own tree, not shadow trees, and
-        // each holder costs a walk to the root, so a common attribute is
-        // cheaper to find by walking the scope.
-        (holders.len() <= 64 && ancestors(scope).any(|id| id == self.root)).then(|| {
-            holders
-                .iter()
-                .copied()
-                .filter(|&id| ancestors(id).any(|ancestor| ancestor == scope))
-                .collect()
-        })
+        if walk(SMALL_SCOPE) {
+            return found;
+        }
+        // The walk can be shorter than the lookup, in a small scope or with an
+        // early match, so it gets as long as the lookup takes. The two together
+        // have to take less time than a walk through the whole document.
+        if let Some(keys) = keys
+            && let Some(count) = self.count_holders(&keys)
+            && 2 * count * HOLDER_COST < self.slots.capacity()
+        {
+            if walk(count * HOLDER_COST) {
+                return found;
+            }
+            return self
+                .holders_below(scope, &keys)
+                .into_iter()
+                .filter(|&node| matches(NodeRef(node)))
+                .map(|node| node.id)
+                .take(if first { 1 } else { usize::MAX })
+                .collect();
+        }
+        walk(usize::MAX);
+        found
     }
 
     /// The elements below `scope` in tree order, read straight from the

@@ -18,6 +18,7 @@ use vellium_types::journal::DocumentSelection;
 
 mod arena;
 mod forms;
+mod holders;
 mod replay;
 pub use forms::{InputKind, TextEdit};
 mod motion;
@@ -77,10 +78,7 @@ pub struct Document {
     /// The cascade data of each shadow root's stylesheets, which vellium-style
     /// builds and Stylo reads for the elements of that shadow tree.
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
-    /// The connected elements that have an attribute, by its lowercase name
-    /// and in tree order. A selector query fills a name when it first needs
-    /// it, and a commit drops the names whose holders it may have changed.
-    attribute_holders: RefCell<HashMap<LocalName, Vec<NodeId>>>,
+    holders: RefCell<holders::Holders>,
 }
 
 /// A range that `::highlight(name)` styles.
@@ -224,6 +222,9 @@ struct DomNode {
     prev: Option<NodeId>,
     next: Option<NodeId>,
     children: Vec<NodeId>,
+    /// Where the node was in its parent's `children` when it was last put
+    /// there or looked up. Edits to the list may have moved it since.
+    place: Cell<u32>,
     template_content: Option<NodeId>,
     /// The shadow root this element hosts.
     shadow_root: Option<NodeId>,
@@ -326,6 +327,7 @@ impl DomNode {
             prev: None,
             next: None,
             children: Vec::new(),
+            place: Cell::default(),
             template_content: None,
             shadow_root: None,
             assigned_slot: None,
@@ -355,7 +357,8 @@ impl DomNode {
     }
 
     /// Whether two states of a node hold the same content and links. The
-    /// dirty bits only record that a change was applied, not what it was.
+    /// dirty bits only record that a change was applied, not what it was, and
+    /// the place can be out of date.
     fn same_content(&self, other: &Self) -> bool {
         let Self {
             id,
@@ -364,6 +367,7 @@ impl DomNode {
             prev,
             next,
             children,
+            place: _,
             template_content,
             shadow_root,
             assigned_slot,
@@ -458,6 +462,12 @@ impl Element {
             .iter()
             .find(|attr| attr.namespace == *namespace && attr.name == *name)
     }
+
+    fn class_names(&self) -> impl Iterator<Item = &str> {
+        self.attr(&ns!(), &markup5ever::local_name!("class"))
+            .into_iter()
+            .flat_map(|attr| attr.scalar.split_ascii_whitespace())
+    }
 }
 
 impl Document {
@@ -512,7 +522,7 @@ impl Document {
             sheet_owners: BTreeSet::new(),
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
-            attribute_holders: RefCell::default(),
+            holders: RefCell::default(),
         })
     }
 

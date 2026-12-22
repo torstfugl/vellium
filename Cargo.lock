@@ -6714,6 +6714,7 @@ dependencies = [
  "stylo",
  "stylo_dom",
  "stylo_traits",
+ "url",
  "vellium-journal",
  "vellium-types",
 ]

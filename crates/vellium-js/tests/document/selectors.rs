@@ -15,6 +15,8 @@ fn attribute_queries_follow_attribute_and_tree_changes() {
             r#"
         const ids = (selector, scope = document) =>
           [...scope.querySelectorAll(selector)].map(e => e.id).join(" ") + "|" + (scope.querySelector(selector)?.id ?? "");
+        // Queries walk a small document and look nothing up.
+        document.body.prepend(...Array.from({ length: 100 }, () => document.createElement("b")));
         const list = document.body.appendChild(document.createElement("section"));
         list.id = "list";
         const make = (id, state) => {
@@ -60,6 +62,71 @@ fn attribute_queries_follow_attribute_and_tree_changes() {
     assert_eq!(
         result,
         r#"["a c|a","a|a","a b|a","b c|b","d b c|d","d b c|d","d b|d","d b n|d","n|n","d b n|d","s|s","d b n c|d","d|d","n c|n","|","g|g","|","g|g","|"]"#
+    );
+}
+
+#[test]
+fn class_and_mixed_queries_follow_class_and_tree_changes() {
+    let pack = open_basic_pack();
+    let (mut runner, _mailbox, _updates, origin) = real_engine_runner(&pack, "");
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    let result = runner
+        .eval(
+            r#"
+        const filler = () => Array.from({ length: 100 }, () => document.createElement("b"));
+        const ids = (selector, scope = document) =>
+          [...scope.querySelectorAll(selector)].map(e => e.id).join(" ") + "|" + (scope.querySelector(selector)?.id ?? "");
+        const make = (parent, id, name) => {
+          const e = document.createElement("div");
+          e.id = id;
+          if (name) e.className = name;
+          return parent.appendChild(e);
+        };
+        document.body.prepend(...filler());
+        const list = make(document.body, "list");
+        const a = make(list, "a", "x y"), b = make(list, "b"), c = make(list, "c", "y");
+        b.setAttribute("data-k", "1");
+        const out = [];
+        const all = (scope) => out.push(ids(".x", scope), ids(".y, [data-k]", scope), ids("[data-k], .x, .y", scope));
+        all();
+        // Insert, change and move.
+        list.insertBefore(make(list, "d", "x"), a);
+        c.classList.add("x");
+        a.className = "z";
+        all();
+        list.append(a);
+        a.setAttribute("data-k", "2");
+        a.className = "x y";
+        all();
+        // A subtree changes while it is detached.
+        const inner = make(b, "i", "x");
+        all();
+        b.remove();
+        all();
+        all(b);
+        inner.className = "y";
+        make(b, "j", "x");
+        b.removeAttribute("data-k");
+        list.prepend(b);
+        all();
+        all(b);
+        // A shadow tree is only searched from inside.
+        const shadow = make(list, "host", "y").attachShadow({ mode: "open" });
+        shadow.append(...filler());
+        const wrap = make(shadow, "w", "x");
+        make(wrap, "v", "y");
+        all();
+        all(shadow);
+        all(wrap);
+        // Class names ignore case in quirks mode.
+        const quirks = new DOMParser().parseFromString("<b></b>".repeat(100) + "<p id=q class=X></p><p id=r data-k></p>", "text/html");
+        out.push(quirks.compatMode, ids(".x", quirks), ids("[data-k], .x", quirks), ids(".X"));
+        out"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        r#"["a|a","a b c|a","a b c|a","d c|d","b c|b","d b c|d","d c a|d","b c a|b","d b c a|d","d i c a|d","b c a|b","d b i c a|d","d c a|d","c a|c","d c a|d","i|i","|","i|i","j d c a|j","i c a|i","i j d c a|i","j|j","i|i","i j|i","j d c a|j","i c a host|i","i j d c a host|i","w|w","v|v","w v|w","|","v|v","v|v","BackCompat","q|q","q r|q","|"]"#
     );
 }
 

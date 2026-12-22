@@ -37,6 +37,11 @@ impl<T> Arena<T> {
         page[index % PAGE] = Some(value);
     }
 
+    /// How many values there is room for, which is close to how many there are.
+    pub fn capacity(&self) -> usize {
+        self.pages.iter().flatten().count() * PAGE
+    }
+
     /// The values in slot order.
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.pages

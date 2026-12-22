@@ -260,9 +260,6 @@ impl Document {
         self.document_selection = selection;
         self.scroll_commands.extend(scroll_commands);
         self.image_sources.extend(image_sources);
-        if !child_lists.is_empty() {
-            self.attribute_holders.get_mut().clear();
-        }
         for (parent, change) in child_lists {
             // Capture the old edge elements and emptiness once, even when several
             // batches change the child list before the next style read.
@@ -297,7 +294,19 @@ impl Document {
         self.snapshot_changes(&slots);
         let moved = relocated.clone();
         self.relocated.extend(relocated);
+        let holders = self.holders.get_mut();
         for (slot, entry) in slots {
+            if !holders.is_empty() {
+                let old = match self.slots.get(&slot) {
+                    Some(Slot::Live(node)) => Some(&node.dom),
+                    _ => None,
+                };
+                let new = match &entry {
+                    Slot::Live(dom) => Some(dom),
+                    _ => None,
+                };
+                holders.update(old, new);
+            }
             let entry = match entry {
                 Slot::Live(dom) => {
                     if let Some(tracking) = &mut self.accessibility {
@@ -318,10 +327,6 @@ impl Document {
                         {
                             self.selector_dirty.insert(node.id);
                             self.selector_pending.insert(node.id);
-                            let holders = self.attribute_holders.get_mut();
-                            for attr in old.attrs.iter().chain(&new.attrs) {
-                                holders.remove(&attr.name.to_ascii_lowercase());
-                            }
                         }
                         if dom.children != node.dom.children {
                             self.layout_changes
@@ -1126,6 +1131,7 @@ impl Changes<'_> {
         self.node_mut(parent)?.children.insert(index, child);
         let child_node = self.node_mut(child)?;
         child_node.parent = Some(parent);
+        child_node.place.set(index as u32);
         child_node.prev = prev;
         child_node.next = next;
         if let Some(prev) = prev {
