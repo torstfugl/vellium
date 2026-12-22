@@ -512,6 +512,7 @@ impl BoxTree<'_> {
                 let segment = match kept {
                     Some(segment) => {
                         old.remove(&run[0]);
+                        self.keep_segment(segment, run);
                         segment
                     }
                     None => {
@@ -527,13 +528,13 @@ impl BoxTree<'_> {
                         node.fresh = false;
                         node.parent = Some(id);
                         node.children = run.to_vec();
+                        for &item in run {
+                            self[item].segment = Some(segment);
+                        }
                         built.insert(segment);
                         segment
                     }
                 };
-                for &item in run {
-                    self[item].segment = Some(segment);
-                }
                 segments.push(segment);
                 start = end;
             }
@@ -547,6 +548,22 @@ impl BoxTree<'_> {
             self.drop_segment(segment);
         }
         self[id].stack = Some(Box::new(Stack { top: items }));
+    }
+
+    /// Puts items back into the segment they were in. What was built again
+    /// inside them since then was noted on the stack and not on the segment.
+    fn keep_segment(&mut self, segment: Id, items: &[Id]) {
+        for &item in items {
+            self[item].segment = Some(segment);
+            if !self[item].emission.touched {
+                continue;
+            }
+            let emission = &mut self[segment].emission;
+            emission.touched = true;
+            if !emission.below.contains(&item) {
+                emission.below.push(item);
+            }
+        }
     }
 
     /// Whether a segment at `level` that has `run` items ends before `item`.

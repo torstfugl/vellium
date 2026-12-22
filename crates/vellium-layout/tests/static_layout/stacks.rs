@@ -820,6 +820,25 @@ fn stacks_stay_flat_while_their_children_stay() {
     }
 }
 
+/// Text that changes deep in an item, in the update that builds the stack's
+/// own box again, is painted although its segment keeps its layout.
+#[test]
+fn edits_inside_a_stack_that_is_built_again_reach_the_fragments() {
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let (scroll, nodes, _) = paragraphs(&mut edits, 1500);
+    let outer = edits.element(nodes[700], "div", &[]);
+    let inner = edits.element(outer, "div", &[]);
+    let text = edits.text(inner, "one");
+    engines.check(&mut edits, &[], &[], &|| "open".into());
+    for (step, value) in ["two", "six", "ten"].into_iter().enumerate() {
+        edits.set_text(text, value);
+        edits.text(scroll, "a line of the stack itself");
+        engines.check(&mut edits, &[], &[], &|| format!("step {step}"));
+    }
+}
+
 /// Cards moved between two long columns, as on a kanban board, while one
 /// column now and then falls back to a flat layout and back.
 #[test]
