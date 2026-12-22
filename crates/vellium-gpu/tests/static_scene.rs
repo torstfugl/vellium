@@ -2012,6 +2012,8 @@ fn retained_tiles_rasterize_only_damage_and_match_full_rendering() {
         base: FrameId(3),
         rects: Box::new([]),
     };
+    // The scene outlives a trim, so the first frame after it is as cheap.
+    gpu.trim(Trim::Tiles);
     assert_tiles_equal(&mut gpu, &skipped);
     assert_eq!(gpu.tile_stats().rasterized, 1);
 }

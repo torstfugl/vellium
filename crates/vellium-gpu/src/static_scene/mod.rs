@@ -84,8 +84,8 @@ pub use tiles::TileStats;
 /// How much memory [`StaticRenderer::trim`] gives back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trim {
-    /// The retained tile cache, the drag image, the effect layers and the
-    /// icons: a few viewports of pixels, rebuilt by the next frame that draws.
+    /// The tiles, the drag image, the effect layers and the icons: a few
+    /// viewports of pixels, rebuilt by the next frame that draws them.
     Tiles,
     /// Vello with the buffers it pools, which the next large path or canvas
     /// draw builds again (a pipeline compile, so a hitch).
@@ -213,8 +213,11 @@ impl StaticRenderer {
         let before = crate::startup::enabled().then(|| self.allocated_bytes());
         match level {
             Trim::Tiles => {
-                self.tiles = None;
-                self.tile_stats = TileStats::default();
+                // The window presents the scene itself, so dropping it here
+                // would free nothing and cost the next key press a full redraw.
+                if let Some(cache) = &mut self.tiles {
+                    cache.trim();
+                }
                 self.drag_cache = None;
                 self.targets = Targets::default();
                 self.small_paths = Default::default();
@@ -790,7 +793,7 @@ impl StaticRenderer {
             let mut encoder = self.device.create_command_encoder(&Default::default());
             // Copies from the old scene complete before anything is put back
             // into it, including when the scroll shift overlaps.
-            for (tile, update) in cache.tiles.iter().zip(&updates) {
+            for (tile, update) in cache.tiles.iter_mut().zip(&updates) {
                 match *update {
                     Update::Keep => stats.reused += 1,
                     Update::Rasterize(area) => areas.push(area),
@@ -800,16 +803,17 @@ impl StaticRenderer {
                     } => {
                         stats.shifted += 1;
                         let to = tile.within(destination);
-                        tiles::copy(&mut encoder, &cache.scene, source, &tile.target, to);
+                        let target = tile.target(&self.device);
+                        tiles::copy(&mut encoder, &cache.scene, source, target, to);
                     }
                 }
             }
-            for (tile, update) in cache.tiles.iter().zip(&updates) {
+            for (tile, update) in cache.tiles.iter_mut().zip(&updates) {
                 if let Update::Shift { destination, .. } = *update {
                     let [x, y, ..] = tile.within(destination);
                     tiles::copy(
                         &mut encoder,
-                        &tile.target,
+                        tile.target(&self.device),
                         [x, y],
                         &cache.scene,
                         destination,

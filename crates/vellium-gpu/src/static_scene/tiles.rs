@@ -36,10 +36,17 @@ pub(super) struct TileCache {
 pub(super) struct Tile {
     pub area: PixelRect,
     /// Holds the pixels a scroll moves on their way back into the scene.
-    pub target: Target,
+    /// Made when one first does.
+    target: Option<Target>,
 }
 
 impl Tile {
+    pub fn target(&mut self, device: &wgpu::Device) -> &Target {
+        let [_, _, width, height] = self.area;
+        self.target
+            .get_or_insert_with(|| Target::new(device, [width, height]))
+    }
+
     /// Where a part of the tile is in its own target.
     pub fn within(&self, [x, y, width, height]: PixelRect) -> PixelRect {
         [x - self.area[0], y - self.area[1], width, height]
@@ -63,13 +70,9 @@ impl TileCache {
         let tiles = (0..height)
             .step_by(TILE_SIZE as usize)
             .flat_map(|y| {
-                (0..width).step_by(TILE_SIZE as usize).map(move |x| {
-                    let w = TILE_SIZE.min(width - x);
-                    let h = TILE_SIZE.min(height - y);
-                    Tile {
-                        area: [x, y, w, h],
-                        target: Target::new(device, [w, h]),
-                    }
+                (0..width).step_by(TILE_SIZE as usize).map(move |x| Tile {
+                    area: [x, y, TILE_SIZE.min(width - x), TILE_SIZE.min(height - y)],
+                    target: None,
                 })
             })
             .collect();
@@ -79,6 +82,13 @@ impl TileCache {
             previous: None,
             viewport,
             shows_effects: false,
+        }
+    }
+
+    /// Drop everything but the scene and what the next frame is compared with.
+    pub fn trim(&mut self) {
+        for tile in &mut self.tiles {
+            tile.target = None;
         }
     }
 
