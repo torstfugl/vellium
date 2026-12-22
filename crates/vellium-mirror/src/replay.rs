@@ -255,27 +255,22 @@ impl Document {
             // Capture the old edge elements and emptiness once, even when several
             // batches change the child list before the next style read.
             let initial = if !self.structural_edits.contains_key(&parent) {
-                let mut was_empty = true;
-                let mut old_edges = [None, None];
-                for &child in self.children(parent).unwrap_or_default() {
-                    let Some(node) = self.node(child) else {
-                        continue;
-                    };
-                    match &node.kind {
-                        NodeKind::Element(_) => {
-                            old_edges[0].get_or_insert(child);
-                            old_edges[1] = Some(child);
-                            was_empty = false;
-                        }
-                        NodeKind::Text(text) if !text.is_empty() => was_empty = false,
-                        _ => {}
-                    }
-                }
+                let siblings = self.children(parent).unwrap_or_default();
+                let mut elements = siblings.iter().copied().filter(|&child| {
+                    self.node(child)
+                        .is_some_and(|node| node.element().is_some())
+                });
+                let first = elements.next();
+                let old_edges = [first, elements.next_back().or(first)];
+                let has_text = |&child: &NodeId| {
+                    matches!(self.node(child).map(|node| &node.kind),
+                        Some(NodeKind::Text(text)) if !text.is_empty())
+                };
                 Some(StructuralEdit {
                     membership_changed: false,
                     following: BTreeSet::new(),
                     old_edges,
-                    was_empty,
+                    was_empty: first.is_none() && !siblings.iter().any(has_text),
                 })
             } else {
                 None
