@@ -63,6 +63,9 @@ struct Changes<'a> {
     child_lists: BTreeMap<NodeId, ChildListChanges>,
     children: BTreeMap<NodeId, ChildChanges>,
     relocated: BTreeSet<NodeId>,
+    /// Where the last search for a child ended. The next is often for one
+    /// beside it, and going through a long list each time is slow.
+    last_index: usize,
 }
 
 impl Document {
@@ -116,6 +119,7 @@ impl Document {
             released: Vec::new(),
             child_lists: BTreeMap::new(),
             children: BTreeMap::new(),
+            last_index: 0,
             relocated: BTreeSet::new(),
         };
         let applied = records.len() as u32;
@@ -1103,16 +1107,18 @@ impl Changes<'_> {
             parent_node.children.len()
         } else {
             self.node(before)?;
-            parent_node
-                .children
-                .iter()
-                .position(|&id| id == before)
+            self.child_index(&parent_node.children, before)
                 .ok_or(ReplayError::InvalidInsert)?
         };
         let prev = index
             .checked_sub(1)
             .map(|index| parent_node.children[index]);
         let next = parent_node.children.get(index).copied();
+        // Appending needs no search, so what is put in the new children
+        // between two inserts does not lose the place.
+        if !before.is_none() {
+            self.last_index = index;
+        }
         self.node_mut(parent)?.children.insert(index, child);
         let child_node = self.node_mut(child)?;
         child_node.parent = Some(parent);
@@ -1129,6 +1135,12 @@ impl Changes<'_> {
             self.children.entry(parent).or_default().insert(child);
         }
         self.mark_dirty(child)
+    }
+
+    fn child_index(&self, children: &[NodeId], child: NodeId) -> Option<usize> {
+        let mut near = self.last_index.saturating_sub(1)..self.last_index + 2;
+        near.find(|&index| children.get(index) == Some(&child))
+            .or_else(|| children.iter().position(|&id| id == child))
     }
 
     fn takes_part_in_layout(&self, child: NodeId) -> Result<bool, ReplayError> {
@@ -1171,12 +1183,11 @@ impl Changes<'_> {
             return Err(ReplayError::InvalidRemove);
         }
         let (prev, next) = (child_node.prev, child_node.next);
-        let children = &mut self.node_mut(parent)?.children;
-        let index = children
-            .iter()
-            .position(|&id| id == child)
+        let index = self
+            .child_index(&self.node(parent)?.children, child)
             .ok_or(ReplayError::InvalidRemove)?;
-        children.remove(index);
+        self.node_mut(parent)?.children.remove(index);
+        self.last_index = index;
         let node = self.node_mut(child)?;
         node.parent = None;
         node.prev = None;
@@ -1399,6 +1410,46 @@ mod tests {
         assert_eq!(children.removed, ids(&[3, 4]));
         assert_eq!(changes.children.len(), 1);
         assert!(!changes.content.contains(&NodeId::from_raw(CHILD)));
+    }
+
+    /// The place of each edit is near the last one, far from it, or in another
+    /// list of another length.
+    #[test]
+    fn children_keep_their_order_wherever_the_edits_are() {
+        let (mut doc, mut decoder) = setup();
+        let mut records = vec![(Opcode::DefineAtom, 1, "div".into(), 1)];
+        let mut lists = [(CHILD, Vec::new()), (3, Vec::new())];
+        for (parent, _) in &lists {
+            records.push((Opcode::CreateElement, *parent, 1.into(), 0));
+            records.push((Opcode::Insert, ROOT, (*parent).into(), 0));
+        }
+        let mut place = 0;
+        for step in 0..600_usize {
+            let (parent, list) = &mut lists[usize::from(step % 7 == 0)];
+            place = match step % 5 {
+                0 => step * 31,
+                1 | 2 => place + 1,
+                3 => place,
+                _ => place.saturating_sub(1),
+            } % (list.len() + 1);
+            if step % 3 == 2 && place < list.len() {
+                let child: u32 = list.remove(place);
+                records.push((Opcode::Remove, *parent, child.into(), 0));
+            } else {
+                let child = 10 + step as u32;
+                let before = list.get(place).copied().unwrap_or(0);
+                records.push((Opcode::CreateText, child, "a".into(), 0));
+                records.push((Opcode::Insert, *parent, child.into(), before));
+                list.insert(place, child);
+            }
+        }
+        for part in records.chunks(100) {
+            flush(&mut doc, &mut decoder, part).unwrap();
+        }
+        for (parent, list) in lists {
+            let children = &doc.node(NodeId::from_raw(parent)).unwrap().children;
+            assert_eq!(children.iter().map(|id| id.raw()).collect::<Vec<_>>(), list);
+        }
     }
 
     #[test]
