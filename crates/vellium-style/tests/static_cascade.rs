@@ -1019,3 +1019,234 @@ fn adding_rules_restyles_only_the_elements_they_name() {
         &document.computed_style(id(UNRELATED)).unwrap()
     ));
 }
+
+/// The rules of the tests below, which depend on siblings, positions and
+/// what an element contains.
+const SIBLING_RULES: [&str; 24] = [
+    ".list > :first-child { width: 11px }",
+    ".list > :last-child { height: 12px }",
+    ".list > :only-child { opacity: 0.1 }",
+    ".list > :nth-child(3n + 1) { font-size: 13px }",
+    ".list > :nth-last-child(4n) { width: 14px }",
+    "b:nth-of-type(2n) { height: 15px }",
+    "b:last-of-type { opacity: 0.2 }",
+    ".list > :empty { width: 16px !important }",
+    ".list:empty { height: 17px }",
+    ".c1 + b { width: 18px }",
+    ".c1 ~ .c2 { height: 19px !important }",
+    ".c2:has(+ .c1) { opacity: 0.3 }",
+    ".c3:has(~ .c4) { font-size: 21px }",
+    ".list:has(> .c4) { opacity: 0.4 }",
+    ".c3:has(.c2) > b { width: 22px }",
+    "div:has(.c1) ~ div .c0 { height: 23px !important }",
+    ".list:not(:has(.c2)) > .c0 { font-size: 24px }",
+    ".c3:not(:has(.c2)) + * { width: 25px }",
+    ":is(.c3:has(.c4), .c0) ~ .c1 { font-size: 26px }",
+    ".list > :not(:has(+ .c2)) { height: 27px }",
+    ".list > :is(:has(~ .c3), .c4) + .c0 { opacity: 0.5 }",
+    "::slotted(.c2) { width: 28px !important }",
+    "::slotted(:nth-child(2n)) { opacity: 0.6 }",
+    ".hidden { display: none }",
+];
+
+/// Text, class and place changes in nested child lists restyle every element
+/// that a fresh cascade gives another style, under selectors that look at
+/// siblings and descendants. Some seeds have a list that is a shadow host,
+/// with a slot in a list of its shadow tree, and some get a sheet on the way.
+#[test]
+fn editing_child_lists_matches_a_fresh_cascade() {
+    use style::properties::{LonghandId, PropertyDeclarationId};
+    const SHEET: u32 = 900;
+    const LATE_SHEET: u32 = 901;
+    const LISTS: u32 = 5;
+    const NODES: u32 = 90;
+    const HOST: u32 = 104;
+    const SHADOW: u32 = 400;
+    const INNER_LIST: u32 = 401;
+    const SLOT: u32 = 402;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let classes = [
+        "c0", "c1 c2", "c2", "c3", "c4 c0", "list", "list c3", "hidden",
+    ];
+    let nodes: Vec<u32> = (100..100 + NODES).collect();
+    let texts: Vec<u32> = (300..310).collect();
+    for seed in 1..40_u32 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9);
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % below
+        };
+        let mut strings: Vec<&str> = classes.to_vec();
+        let mut setup = vec![
+            record(Opcode::CreateSheet, SHEET, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, SHEET, 0),
+        ];
+        // Most seeds have few rules, since one that restyles whole lists hides
+        // what the others miss.
+        let mut rules = 0;
+        for rule in SIBLING_RULES {
+            if seed % 4 == 0 || random(8) < seed % 4 {
+                setup.push(record(
+                    Opcode::SheetInsert,
+                    SHEET,
+                    rules,
+                    strings.len() as u32,
+                ));
+                strings.push(rule);
+                rules += 1;
+            }
+        }
+        // The fixture has an `:nth-child` rule for `b`, which restyles whole
+        // lists, so half of the seeds have spans.
+        let tag = 7 + seed % 2;
+        // The test's own copy of where each node is.
+        let mut children = std::collections::BTreeMap::<u32, Vec<u32>>::new();
+        let mut parents = std::collections::BTreeMap::<u32, u32>::new();
+        for &node in &nodes {
+            let list = node < 100 + LISTS;
+            setup.push(record(
+                Opcode::CreateElement,
+                node,
+                if list { 6 } else { tag },
+                1,
+            ));
+            let class = if list { 5 } else { node % 5 };
+            setup.push(record(Opcode::SetAttr, node, CLASS, class));
+            let parent = if list { BODY } else { 100 + random(LISTS) };
+            // The fixture's card anchors a selector that restyles all after it.
+            let before = if list { CARD } else { 0 };
+            setup.push(record(Opcode::Insert, parent, node, before));
+            children.entry(parent).or_default().push(node);
+            parents.insert(node, parent);
+        }
+        for &text in &texts {
+            setup.push(record(Opcode::CreateText, text, 0, 0));
+        }
+        let shadow = seed % 3 == 0;
+        if shadow {
+            setup.extend([
+                record(Opcode::DefineAtom, 14, strings.len() as u32, 1),
+                record(Opcode::AttachShadow, SHADOW, HOST, 0),
+                record(Opcode::AdoptSheet, SHADOW, SHEET, 0),
+                record(Opcode::CreateElement, INNER_LIST, 6, 1),
+                record(Opcode::SetAttr, INNER_LIST, CLASS, 5),
+                record(Opcode::Insert, SHADOW, INNER_LIST, 0),
+                record(Opcode::CreateElement, SLOT, 14, 1),
+                record(Opcode::Insert, INNER_LIST, SLOT, 0),
+            ]);
+            strings.push("slot");
+            children.insert(INNER_LIST, vec![SLOT]);
+            parents.insert(INNER_LIST, HOST);
+        }
+        let mut assigned = Vec::new();
+        let mut assign = |children: &std::collections::BTreeMap<u32, Vec<u32>>,
+                          records: &mut Vec<Record>| {
+            let light = children.get(&HOST).cloned().unwrap_or_default();
+            if shadow && light != assigned {
+                records.push(record(Opcode::AssignSlot, SLOT, 0, 0));
+                records.extend(
+                    light
+                        .iter()
+                        .map(|&node| record(Opcode::AssignSlot, SLOT, node, 0)),
+                );
+                assigned = light;
+            }
+        };
+        assign(&children, &mut setup);
+        let mut batches = vec![batch_bytes(&setup, &strings)];
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        document.apply_journal(&mut decoder, &batches[0]).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        for step in 0..25 {
+            let mut records = Vec::new();
+            for _ in 0..=random(4) {
+                let all = [nodes.as_slice(), &texts].concat();
+                let node = all[random(all.len() as u32) as usize];
+                if random(4) == 0 && node < 300 {
+                    let class = random(classes.len() as u32);
+                    records.push(record(Opcode::SetAttr, node, CLASS, class));
+                    continue;
+                }
+                if let Some(parent) = parents.remove(&node) {
+                    records.push(record(Opcode::Remove, parent, node, 0));
+                    children.get_mut(&parent).unwrap().retain(|&id| id != node);
+                    if random(3) == 0 {
+                        continue;
+                    }
+                }
+                let parent = match random(6) {
+                    0 => BODY,
+                    1 => nodes[random(NODES) as usize],
+                    2 if shadow => INNER_LIST,
+                    _ => 100 + random(LISTS),
+                };
+                if std::iter::successors(Some(parent), |id| parents.get(id).copied())
+                    .any(|id| id == node)
+                {
+                    continue;
+                }
+                let list = children.entry(parent).or_default();
+                let index = random(list.len() as u32 + 1) as usize;
+                let end = if parent == BODY { CARD } else { 0 };
+                let before = list.get(index).copied().unwrap_or(end);
+                records.push(record(Opcode::Insert, parent, node, before));
+                list.insert(index, node);
+                parents.insert(node, parent);
+            }
+            assign(&children, &mut records);
+            let mut strings = classes.to_vec();
+            if step == 12 && seed % 2 == 0 {
+                records.extend([
+                    record(Opcode::CreateSheet, LATE_SHEET, u32::MAX, 0),
+                    record(Opcode::AdoptSheet, 1, LATE_SHEET, 0),
+                    record(Opcode::SheetInsert, LATE_SHEET, 0, strings.len() as u32),
+                ]);
+                strings.push(SIBLING_RULES[random(SIBLING_RULES.len() as u32) as usize]);
+            }
+            batches.push(batch_bytes(&records, &strings));
+            let batch = batches.last().unwrap();
+            document.apply_journal(&mut decoder, batch).unwrap();
+            // Some restyles take in more than one batch.
+            if random(4) == 0 {
+                continue;
+            }
+            cascade.update(&mut document, media.clone()).unwrap();
+            let (mut fresh, mut fresh_decoder, mut fresh_cascade) = load(&pack);
+            for batch in &batches {
+                fresh.apply_journal(&mut fresh_decoder, batch).unwrap();
+            }
+            fresh_cascade.update(&mut fresh, media.clone()).unwrap();
+            for &node in &nodes {
+                let values = |document: &Document| {
+                    let style = document.computed_style(id(node))?;
+                    Some(
+                        [
+                            LonghandId::Width,
+                            LonghandId::Height,
+                            LonghandId::FontSize,
+                            LonghandId::Opacity,
+                            LonghandId::Display,
+                        ]
+                        .map(|name| {
+                            style.computed_value_to_string(PropertyDeclarationId::Longhand(name))
+                        }),
+                    )
+                };
+                let expected = values(&fresh);
+                // What moves into a hidden element keeps styles that nothing
+                // reads until the element shows.
+                if expected.is_none() {
+                    continue;
+                }
+                assert_eq!(
+                    values(&document),
+                    expected,
+                    "seed {seed}, step {step}, node {node}"
+                );
+            }
+        }
+    }
+}

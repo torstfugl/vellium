@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Adapted from Blitz blitz-dom's stylo/dom.rs and stylo/traversal.rs. See NOTICE.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,6 +53,13 @@ thread_local! {
 /// Pins the document borrow to this thread for pointer-sized Stylo handles.
 struct TraversalTree<'a>(&'a Document);
 
+const ANCHORS: ElementSelectorFlags = ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR
+    .union(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT);
+
+/// Set beside the selector flags of a node that has or had a child with one
+/// of `ANCHORS`.
+const HOLDS_ANCHOR: usize = 1 << 31;
+
 impl<'a> TraversalTree<'a> {
     fn new(document: &'a Document) -> Self {
         TRAVERSAL_DOCUMENT.with(|owner| {
@@ -103,6 +110,15 @@ impl NodeRef<'_> {
             std::iter::successors(TNode::traversal_parent(&self), TElement::traversal_parent)
         {
             parent.0.dirty_descendants.set(true);
+        }
+    }
+
+    /// Notes on the parent that one of its children anchors a relative
+    /// selector.
+    fn note_anchor(self) {
+        if let Some(parent) = self.parent_node() {
+            let flags = &parent.0.selector_flags;
+            flags.set(flags.get() | HOLDS_ANCHOR);
         }
     }
 
@@ -731,6 +747,9 @@ impl SelectorElement for NodeRef<'_> {
     fn apply_selector_flags(&self, flags: ElementSelectorFlags) {
         let own = &self.0.selector_flags;
         own.set(own.get() | flags.for_self().bits());
+        if flags.intersects(ANCHORS) {
+            self.note_anchor();
+        }
         if let Some(parent) = self.parent_node() {
             let parent = &parent.0.selector_flags;
             parent.set(parent.get() | flags.for_parent().bits());
@@ -1455,6 +1474,9 @@ impl Document {
             }
             element.mark_ancestors_dirty();
         };
+        let flags = |element: NodeRef<'_>| {
+            ElementSelectorFlags::from_bits_retain(element.0.selector_flags.get())
+        };
         let subtree = RestyleHint::restyle_subtree();
         for id in relocated {
             if let Some(element) = self
@@ -1462,6 +1484,9 @@ impl Document {
                 .map(NodeRef)
                 .and_then(|node| node.as_element())
             {
+                if flags(element).intersects(ANCHORS) {
+                    element.note_anchor();
+                }
                 if element.is_in_document() {
                     hint(element, subtree);
                 } else {
@@ -1469,13 +1494,10 @@ impl Document {
                 }
             }
         }
-        let flags = |element: NodeRef<'_>| {
-            ElementSelectorFlags::from_bits_retain(element.0.selector_flags.get())
-        };
         let mut ancestor_walked = std::collections::HashSet::new();
         let mut preceding_walked = std::collections::HashSet::new();
         let mut anchors_checked = std::collections::HashSet::new();
-        let mut following_hinted = std::collections::HashSet::new();
+        let following_hinted = RefCell::new(std::collections::HashSet::new());
         for (id, edit) in edits {
             let Some(parent) = self.node(id).map(NodeRef) else {
                 continue;
@@ -1519,24 +1541,16 @@ impl Document {
                     }
                 }
             }
-            let Some(parent) = parent.as_element() else {
-                continue;
-            };
-            let mut mark_following = |element: NodeRef<'_>| {
+            let mark_following = |element: NodeRef<'_>| {
                 for next in std::iter::successors(element.next_sibling_element(), |sibling| {
                     sibling.next_sibling_element()
                 }) {
-                    if !following_hinted.insert(next.0.id) {
+                    if !following_hinted.borrow_mut().insert(next.0.id) {
                         break;
                     }
                     hint(next, subtree);
                 }
             };
-            let empty_changed = edit.was_empty != SelectorElement::is_empty(&parent);
-            if empty_changed && flags(parent).contains(ElementSelectorFlags::HAS_EMPTY_SELECTOR) {
-                hint(parent, subtree);
-                mark_following(parent);
-            }
             let mut consider_anchor = |element: NodeRef<'_>| {
                 if !anchors_checked.insert(element.0.id) {
                     return;
@@ -1550,6 +1564,21 @@ impl Document {
                     hint(element, RestyleHint::RESTYLE_SELF);
                 }
             };
+            // An anchor can look at the siblings after it, so those before a
+            // changed place can match differently.
+            if edit.membership_changed && parent.0.selector_flags.get() & HOLDS_ANCHOR != 0 {
+                for child in parent.dom_children().filter_map(|node| node.as_element()) {
+                    consider_anchor(child);
+                }
+            }
+            let Some(parent) = parent.as_element() else {
+                continue;
+            };
+            let empty_changed = edit.was_empty != SelectorElement::is_empty(&parent);
+            if empty_changed && flags(parent).contains(ElementSelectorFlags::HAS_EMPTY_SELECTOR) {
+                hint(parent, subtree);
+                mark_following(parent);
+            }
             if !edit.membership_changed && !empty_changed {
                 continue;
             }
