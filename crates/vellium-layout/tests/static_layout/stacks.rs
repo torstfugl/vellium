@@ -625,9 +625,6 @@ fn an_edit_lays_out_one_path_of_segments() {
     }
     let (opened, _) = update(&mut edits, &mut segmented, &mut flat);
     assert_eq!(opened.stacks_segmented, 1, "{opened}");
-    // The update after an engine's first lays everything out again.
-    edits.set_text(texts[0], &sentence(1, 4));
-    update(&mut edits, &mut segmented, &mut flat);
     // The paragraphs past the edited one's leaf segment, of at most 32,
     // whose fragments stay as they are.
     let later: std::collections::HashSet<_> = nodes[BLOCKS / 2 + 32..]
@@ -815,10 +812,6 @@ fn stacks_stay_flat_while_their_children_stay() {
             edits.set_text(texts[60], &sentence(run, [40, 4][run % 2]));
             engines.check(&mut edits, &[scroll], &[], &|| format!("{style} {run}"));
             let counts = engines.updated.layout_counts();
-            // The update after an engine's first lays everything out again.
-            if run == 0 {
-                continue;
-            }
             assert!(
                 counts.rejected(reason) == 1 && counts.segments_built == 0,
                 "{style} {run}: {counts}"
@@ -912,7 +905,9 @@ fn editing_a_long_editable_stack_matches_a_flat_one() {
         nodes.push(p);
     }
     engines.check(&mut edits, &[scroll, host], &[], &|| "open".into());
-    assert_eq!(engines.updated.layout_counts().stacks_segmented, 1);
+    let counts = engines.updated.layout_counts();
+    assert_eq!(counts.stacks_segmented, 1, "{counts}");
+    assert_eq!(counts.stacks_rejected.iter().sum::<u64>(), 0, "{counts}");
     edits.record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0);
     let at = BLOCKS / 2;
     let (p, text) = (nodes[at], texts[at]);
@@ -936,9 +931,6 @@ fn editing_a_long_editable_stack_matches_a_flat_one() {
     };
     select(&mut edits, (text, 3), (text, 3), None);
     engines.check(&mut edits, &[scroll, host, p], &[], &|| "caret".into());
-    // The update after an engine's first lays everything out again.
-    let counts = engines.updated.layout_counts();
-    assert_eq!(counts.stacks_rejected.iter().sum::<u64>(), 0, "{counts}");
     // The scroller brings the caret into view, so the points below fall on
     // the paragraphs around it.
     let reveal = Query::RevealCaret {

@@ -49,7 +49,8 @@ impl LayoutEngine {
         let timer = || measure.then(std::time::Instant::now);
         let start = timer();
         self.sync_fonts(document, cascade);
-        let changes = changes.filter(|_| !std::mem::take(&mut self.outdated));
+        let outdated = std::mem::take(&mut self.outdated);
+        let changes = changes.filter(|_| !outdated);
         let theme = (!self.hide_scrollbars).then_some(self.scrollbar_theme);
         let mut retained = self.retained.take();
         let mut tree = BoxTree::new(&mut self.fonts, &mut self.lines);

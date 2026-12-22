@@ -555,3 +555,24 @@ fn random_edits_update_layout_to_what_a_full_layout_gives() {
         run(seed);
     }
 }
+
+#[test]
+fn the_first_change_after_a_load_keeps_the_layout() {
+    let pack = Fixture::new(editor::CSS).pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send)
+        .unwrap()
+        .with_visible_scrollbars(true);
+    let frame = input();
+    let mut edits = Edits::new();
+    let document = editor::build(&mut edits, 20);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&frame).unwrap();
+    let loaded = engine.layout_counts().layouts_recomputed;
+    edits.set_text(document.blocks[5].1, "changed");
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&frame).unwrap();
+    let changed = engine.layout_counts().layouts_recomputed;
+    assert!(changed > 0 && changed * 4 < loaded, "{changed} of {loaded}");
+}
