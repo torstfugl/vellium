@@ -37,6 +37,10 @@ pub(crate) use lines::Placed;
 
 type IdKey = (NodeId, u8);
 
+/// The document's caret is a line too, but keeps its id apart from those of
+/// the paragraph it is in, or the two would trade ids with every edit.
+const CARET: u8 = u8::MAX;
+
 /// Gives new fragments the ids of those they replace, in order, so that an
 /// element's fragments keep theirs across updates.
 #[derive(Debug, Default)]
@@ -47,18 +51,19 @@ pub(crate) struct FragmentIds {
 
 impl FragmentIds {
     pub fn retire(&mut self, fragment: &Fragment) {
-        self.retired
-            .entry((fragment.owner, fragment.kind as u8))
-            .or_default()
-            .push_back(fragment.id);
+        self.retire_as((fragment.owner, fragment.kind as u8), fragment.id);
+    }
+
+    fn retire_as(&mut self, key: IdKey, id: FragmentId) {
+        self.retired.entry(key).or_default().push_back(id);
     }
 
     fn next(&mut self, owner: NodeId, kind: FragmentKind) -> FragmentId {
-        if let Some(id) = self
-            .retired
-            .get_mut(&(owner, kind as u8))
-            .and_then(VecDeque::pop_front)
-        {
+        self.next_as((owner, kind as u8))
+    }
+
+    fn next_as(&mut self, key: IdKey) -> FragmentId {
+        if let Some(id) = self.retired.get_mut(&key).and_then(VecDeque::pop_front) {
             return id;
         }
         self.last = self
@@ -170,7 +175,7 @@ impl Output {
         }
         if let Some((parent, caret)) = self.marks.caret.take() {
             if let Some(fragment) = tree.nodes.get(&caret) {
-                self.ids.retire(fragment);
+                self.ids.retire_as((fragment.owner, CARET), caret);
             }
             if let Some(parent) = tree.nodes.get_mut(&parent) {
                 let children = std::mem::take(&mut parent.children).into_vec();
@@ -625,22 +630,21 @@ impl<'a, 'b> Emitter<'a, 'b> {
         inactive_color: Option<PaintColor>,
         css: &crate::Css,
     ) -> FragmentId {
-        let fragment = self.edit_fragment(owner, parent, rect, color, inactive_color, css);
-        let id = fragment.id;
+        let id = self.out.ids.next(owner, FragmentKind::Line);
+        let fragment = self.edit_fragment((id, owner), parent, rect, color, inactive_color, css);
         self.insert(fragment);
         id
     }
 
     fn edit_fragment(
-        &mut self,
-        owner: NodeId,
+        &self,
+        (id, owner): (FragmentId, NodeId),
         parent: FragmentId,
         rect: Rect,
         color: PaintColor,
         inactive_color: Option<PaintColor>,
         css: &crate::Css,
     ) -> Fragment {
-        let id = self.out.ids.next(owner, FragmentKind::Line);
         let mut values = paint::text(css);
         values.art.inactive_selection_color = inactive_color;
         values.interaction.pointer_events = PointerEvents::None;

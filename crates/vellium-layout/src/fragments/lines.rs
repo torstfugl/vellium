@@ -139,8 +139,9 @@ impl Emitter<'_, '_> {
         if let (Some(css), Some(colors)) = (&edit_style, highlight) {
             for &(rect, _) in &selection {
                 let rect = editing::place(origin, rect);
+                let id = self.out.ids.next(owner, FragmentKind::Line);
                 let rectangle = self.edit_fragment(
-                    owner,
+                    (id, owner),
                     parent,
                     rect,
                     colors.background,

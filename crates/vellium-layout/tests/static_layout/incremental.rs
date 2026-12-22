@@ -764,6 +764,103 @@ fn the_first_change_after_a_load_keeps_the_layout() {
     assert!(changed > 0 && changed * 4 < loaded, "{changed} of {loaded}");
 }
 
+/// A key press changes the text, moves the caret after it, and leaves both
+/// with the fragments they had, so that paint draws the paragraph alone again.
+#[test]
+fn typing_at_the_caret_paints_only_the_paragraph_again() {
+    let drawn = type_in(300, 1, false);
+    assert!(drawn.iter().all(|(n, _)| (2..12).contains(n)), "{drawn:?}");
+}
+
+/// Layout makes every line of the paragraph again.
+#[test]
+fn typing_in_a_long_paragraph_does_not_paint_the_rest_again() {
+    for (blocks, lines, mixed) in [
+        (300, 40, false),
+        (300, 40, true),
+        (300, 200, false),
+        (12, 200, true),
+    ] {
+        let drawn = type_in(blocks, lines, mixed);
+        assert!(
+            drawn.iter().all(|(n, all)| n < all),
+            "{blocks} {lines} {mixed}: {drawn:?}"
+        );
+    }
+}
+
+/// Types in a paragraph of `lines` lines, each with bold and code in it if
+/// `mixed`. The items drawn again and all items, after each key press.
+fn type_in(blocks: usize, lines: usize, mixed: bool) -> Vec<(u64, u64)> {
+    use vellium_paint::{ProjectionCache, SelectionPaint, build_window_frame_with_overlays};
+    use vellium_types::{
+        DocumentId,
+        journal::FOCUS_PREVENT_SCROLL,
+        render::{DebugOverlays, FrameFocus, ResourceSeq},
+    };
+    let pack = Fixture::new(editor::CSS).pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send)
+        .unwrap()
+        .with_visible_scrollbars(true);
+    let mut edits = Edits::new();
+    let document = editor::build(&mut edits, blocks);
+    let (host, (block, text)) = (document.root, document.blocks[5]);
+    edits.attribute(block, "style", "white-space: pre-wrap");
+    for line in 1..lines {
+        if mixed {
+            for style in ["font-weight: bold", "font-family: monospace"] {
+                let span = edits.element(block, "span", &[("style", style)]);
+                edits.text(span, " styled");
+            }
+        }
+        edits.text(block, &format!("\nline {line}"));
+    }
+    edits.attribute(host, "contenteditable", "true");
+    edits.record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0);
+    let mut kept = ProjectionCache::default();
+    let mut caret = None;
+    let mut drawn = Vec::new();
+    for typed in 0..12 {
+        edits.set_text(text, &"abcdefghijkl"[..=typed]);
+        let at = (text, typed as u32 + 1);
+        edits.select_in(host, at, at, true, None);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let (tree, mirror) = engine.snapshot();
+        let frame = |cache: &mut ProjectionCache| {
+            build_window_frame_with_overlays(
+                DocumentId::ROOT,
+                tree,
+                mirror,
+                ResourceSeq(0),
+                1.0,
+                Default::default(),
+                SelectionPaint {
+                    focus: FrameFocus::default(),
+                    caret_visible: true,
+                },
+                DebugOverlays::NONE,
+                cache,
+            )
+            .unwrap()
+        };
+        let (updated, fresh) = (frame(&mut kept), frame(&mut ProjectionCache::default()));
+        assert_eq!(updated.display_list, fresh.display_list);
+        assert_eq!(updated.hit_test.regions, fresh.hit_test.regions);
+        let shown = tree.caret.unwrap().fragment;
+        assert!(typed == 0 || caret == Some(shown), "{caret:?} {shown:?}");
+        caret = Some(shown);
+        drawn.push((
+            kept.counts().display_items_rebuilt,
+            updated.display_list.len() as u64,
+        ));
+    }
+    // Layout can start over in the first updates after a load.
+    drawn.split_off(4)
+}
+
 #[test]
 fn the_tree_tells_when_event_parents_or_listeners_may_have_changed() {
     let pack = Fixture::new("").pack();

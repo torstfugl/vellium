@@ -46,7 +46,9 @@ impl Emitter<'_, '_> {
         if !selection.caret {
             return Some((fragment, rect));
         }
-        let caret = self.edit_rectangle(owner, fragment, rect, color(&css), None, &css);
+        let caret = self.out.ids.next_as((owner, super::CARET));
+        let line = self.edit_fragment((caret, owner), fragment, rect, color(&css), None, &css);
+        self.insert(line);
         self.fragments.caret = Some(vellium_types::fragment::InsertionCaret {
             fragment: caret,
             host,
