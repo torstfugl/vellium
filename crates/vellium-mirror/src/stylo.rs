@@ -53,6 +53,9 @@ thread_local! {
 /// Pins the document borrow to this thread for pointer-sized Stylo handles.
 struct TraversalTree<'a>(&'a Document);
 
+/// Past this many dirty children, the traversal looks at every child.
+const MAX_DIRTY_CHILDREN: usize = 1024;
+
 const ANCHORS: ElementSelectorFlags = ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR
     .union(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR_NON_SUBJECT);
 
@@ -106,10 +109,31 @@ impl NodeRef<'_> {
     /// The style traversal walks the flat tree, so its ancestors are the
     /// flat tree's.
     fn mark_ancestors_dirty(self) {
-        for parent in
-            std::iter::successors(TNode::traversal_parent(&self), TElement::traversal_parent)
-        {
-            parent.0.dirty_descendants.set(true);
+        let mut lists = self.doc().dirty_children.borrow_mut();
+        let mut child = self;
+        while let Some(parent) = TNode::traversal_parent(&child) {
+            if !parent.0.dirty_descendants.replace(true) {
+                lists.insert(parent.0.id, vec![child.0.id]);
+            } else if let Some(list) = lists.get_mut(&parent.0.id) {
+                // The mark that began this list went up to the root.
+                if list.last() == Some(&child.0.id) {
+                    return;
+                }
+                if list.len() < MAX_DIRTY_CHILDREN {
+                    list.push(child.0.id);
+                    return;
+                }
+                lists.remove(&parent.0.id);
+            }
+            child = parent;
+        }
+    }
+
+    /// Marks the ancestors of an element whose siblings can turn dirty with it.
+    fn mark_ancestors_and_siblings_dirty(self) {
+        self.mark_ancestors_dirty();
+        if let Some(parent) = TNode::traversal_parent(&self) {
+            self.doc().dirty_children.borrow_mut().remove(&parent.0.id);
         }
     }
 
@@ -328,7 +352,7 @@ fn invalidate_relative_selectors(
         element,
         quirks_mode: stylist.quirks_mode(),
         snapshots: Some(&snapshots),
-        invalidated: |element, _| element.mark_ancestors_dirty(),
+        invalidated: |element, _| element.mark_ancestors_and_siblings_dirty(),
         sibling_traversal_map: Default::default(),
     }
     .invalidate_relative_selectors_for_this(
@@ -816,10 +840,18 @@ impl<'a> TElement for NodeRef<'a> {
     fn traversal_children(&self) -> LayoutIterator<Self::TraversalChildrenIterator> {
         let document = self.doc();
         let id = self.0.id;
-        if document.shadow_root(id).is_none() && !document.is_slot(id) {
+        let narrowed = document.narrowed.borrow_mut().take_if(|(of, _)| *of == id);
+        document.count_examined(match &narrowed {
+            Some((_, children)) => children.len(),
+            None => self.0.children.len(),
+        });
+        if narrowed.is_none() && document.shadow_root(id).is_none() && !document.is_slot(id) {
             return LayoutIterator(FlatChildren::Dom(self.dom_children()));
         }
-        let children = document.flat_children(id);
+        let children = match narrowed {
+            Some((_, children)) => children.into(),
+            None => document.flat_children(id),
+        };
         LayoutIterator(FlatChildren::Listed(
             children
                 .iter()
@@ -900,8 +932,11 @@ impl<'a> TElement for NodeRef<'a> {
     }
 
     // SAFETY: Stylo supplies exclusive traversal access to the element. The flag is a Cell.
+    // No borrow of `dirty_children` is held where Stylo runs.
     unsafe fn set_dirty_descendants(&self) {
         self.0.dirty_descendants.set(true);
+        // Stylo does not say which child it was.
+        self.doc().dirty_children.borrow_mut().remove(&self.0.id);
     }
 
     // SAFETY: Stylo supplies exclusive traversal access to the element. The flag is a Cell.
@@ -1137,7 +1172,21 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 ids.lock().unwrap().push(element.0.id);
             }
             let before = data.styles.clone();
+            let document = element.doc();
+            let id = element.0.id;
+            let list = document.dirty_children.borrow_mut().remove(&id);
+            // Without a hint of its own, the element passes none on, and only
+            // the children marked dirty need a visit.
+            *document.narrowed.borrow_mut() = list
+                .filter(|_| data.has_styles() && data.hint.is_empty())
+                .filter(|_| document.shadow_root(id).is_none() && !document.is_slot(id))
+                .map(|mut children| {
+                    children.sort_unstable();
+                    children.dedup();
+                    (id, children)
+                });
             recalc_style_at(self, context, element, &mut data, note_child);
+            document.narrowed.take();
             if !same_styles(&before, &data.styles) {
                 self.3.lock().unwrap().push(element.0.id);
             }
@@ -1303,6 +1352,7 @@ impl Document {
             }
         }
 
+        self.examined_elements.set(0);
         let after_prepare = timer();
         let visited = AtomicUsize::new(0);
         let restyled = self
@@ -1357,7 +1407,8 @@ impl Document {
                         .hint
                         .insert(RestyleHint::RESTYLE_SELF);
                 }
-                element.mark_ancestors_dirty();
+                // The traversal finds the siblings the change reaches.
+                element.mark_ancestors_and_siblings_dirty();
                 // Stylo finds the elements a changed slot's ::slotted() rules
                 // match through slotted_nodes(), which this mirror leaves
                 // empty, so restyle the slot's assigned elements directly.
@@ -1428,6 +1479,8 @@ impl Document {
         }
         self.snapshots.clear();
         self.restyled_elements = visited.load(Ordering::Relaxed);
+        // Marks on elements the traversal did not reach stay, without a list.
+        self.dirty_children.get_mut().clear();
         self.layout_changes
             .styles
             .extend(changed.into_inner().unwrap());
@@ -1497,7 +1550,18 @@ impl Document {
         let mut ancestor_walked = std::collections::HashSet::new();
         let mut preceding_walked = std::collections::HashSet::new();
         let mut anchors_checked = std::collections::HashSet::new();
+        // Where one of these is, the elements after it are too.
         let following_hinted = RefCell::new(std::collections::HashSet::new());
+        let mark_following = |element: NodeRef<'_>| {
+            for next in std::iter::successors(element.next_sibling_element(), |sibling| {
+                sibling.next_sibling_element()
+            }) {
+                if !following_hinted.borrow_mut().insert(next.0.id) {
+                    break;
+                }
+                hint(next, subtree);
+            }
+        };
         for (id, edit) in edits {
             let Some(parent) = self.node(id).map(NodeRef) else {
                 continue;
@@ -1518,13 +1582,14 @@ impl Document {
                 } else if parent_flags
                     .contains(ElementSelectorFlags::HAS_SLOW_SELECTOR_LATER_SIBLINGS)
                 {
-                    let next = parent
-                        .dom_children()
-                        .find(|node| edit.following.contains(&node.0.id));
-                    for node in std::iter::successors(next, TNode::next_sibling)
-                        .filter_map(|node| node.as_element())
-                    {
-                        hint(node, subtree);
+                    for node in edit.following.iter().filter_map(|&id| self.node(id)) {
+                        let node = NodeRef(node);
+                        if node.parent_node() == Some(parent)
+                            && following_hinted.borrow_mut().insert(node.0.id)
+                        {
+                            hint(node, subtree);
+                            mark_following(node);
+                        }
                     }
                 }
                 if parent_flags.contains(ElementSelectorFlags::HAS_EDGE_CHILD_SELECTOR) {
@@ -1541,16 +1606,6 @@ impl Document {
                     }
                 }
             }
-            let mark_following = |element: NodeRef<'_>| {
-                for next in std::iter::successors(element.next_sibling_element(), |sibling| {
-                    sibling.next_sibling_element()
-                }) {
-                    if !following_hinted.borrow_mut().insert(next.0.id) {
-                        break;
-                    }
-                    hint(next, subtree);
-                }
-            };
             let mut consider_anchor = |element: NodeRef<'_>| {
                 if !anchors_checked.insert(element.0.id) {
                     return;
@@ -1567,6 +1622,7 @@ impl Document {
             // An anchor can look at the siblings after it, so those before a
             // changed place can match differently.
             if edit.membership_changed && parent.0.selector_flags.get() & HOLDS_ANCHOR != 0 {
+                self.count_examined(parent.0.children.len());
                 for child in parent.dom_children().filter_map(|node| node.as_element()) {
                     consider_anchor(child);
                 }
@@ -1590,12 +1646,19 @@ impl Document {
                     break;
                 }
                 consider_anchor(ancestor);
+                if ancestor
+                    .parent_node()
+                    .is_none_or(|parent| parent.0.selector_flags.get() & HOLDS_ANCHOR == 0)
+                {
+                    continue;
+                }
                 for prior in std::iter::successors(ancestor.prev_sibling_element(), |sibling| {
                     sibling.prev_sibling_element()
                 }) {
                     if !preceding_walked.insert(prior.0.id) {
                         break;
                     }
+                    self.count_examined(1);
                     consider_anchor(prior);
                 }
             }

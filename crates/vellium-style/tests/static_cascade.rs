@@ -1250,3 +1250,115 @@ fn editing_child_lists_matches_a_fresh_cascade() {
         }
     }
 }
+
+/// One insert into a long child list looks at the elements around it, and
+/// not at every sibling, unless a sibling anchors a `:has()` selector.
+#[test]
+fn an_insert_into_a_long_list_does_not_look_at_every_sibling() {
+    // Spans, since the fixture has an `:nth-child` rule for `b`.
+    const COUNT: u32 = 3000;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let middle = 1000 + COUNT / 2;
+    for (rule, before, anchored) in [
+        (
+            ".list > :last-child, .list > .c1 { width: 12px }",
+            middle,
+            false,
+        ),
+        (".list > span + span { height: 12px }", 999 + COUNT, false),
+        (".list > .c1:has(~ .c2) { width: 12px }", middle, true),
+    ] {
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        let mut setup = vec![
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::CreateElement, 100, 6, 1),
+            record(Opcode::SetAttr, 100, CLASS, 1),
+            // Before the card, which anchors a selector of the fixture.
+            record(Opcode::Insert, BODY, 100, CARD),
+        ];
+        setup.push(record(Opcode::CreateElement, 200, 7, 1));
+        setup.push(record(Opcode::CreateElement, 1000, 7, 1));
+        setup.push(record(Opcode::SetAttr, 1000, CLASS, 2));
+        setup.push(record(Opcode::Insert, 100, 1000, 0));
+        let setup = batch_bytes(&setup, &[rule, "list", "c1"]);
+        document.apply_journal(&mut decoder, &setup).unwrap();
+        let siblings: Vec<_> = (1001..1000 + COUNT)
+            .flat_map(|node| {
+                [
+                    record(Opcode::CreateElement, node, 7, 1),
+                    record(Opcode::Insert, 100, node, 0),
+                ]
+            })
+            .collect();
+        for siblings in siblings.chunks(1000) {
+            let siblings = batch_bytes(siblings, &[]);
+            document.apply_journal(&mut decoder, &siblings).unwrap();
+        }
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert!(document.examined_elements() >= COUNT as usize);
+        let edits = [
+            record(Opcode::SetAttr, 200, CLASS, 0),
+            record(Opcode::Insert, 100, 200, before),
+        ];
+        let insert = batch_bytes(&edits, &["c2"]);
+        document.apply_journal(&mut decoder, &insert).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let examined = document.examined_elements();
+        assert!(document.computed_style(id(200)).is_some());
+        if anchored {
+            assert_eq!(width(&document, 1000), 12.0);
+            assert!(examined >= COUNT as usize / 2, "{examined}");
+        } else {
+            assert!(examined < 30, "{examined} elements for {rule}");
+        }
+    }
+}
+
+/// More children than a restyle keeps a list of, put into a list that has
+/// styles, and as many as it does keep.
+#[test]
+fn many_children_put_into_a_styled_list_all_get_styles() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    for count in [1000, 1100] {
+        let mut setup = vec![
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::CreateElement, 100, 6, 1),
+            record(Opcode::SetAttr, 100, CLASS, 1),
+            record(Opcode::Insert, BODY, 100, CARD),
+        ];
+        for node in 101..111 {
+            setup.push(record(Opcode::CreateElement, node, 7, 1));
+            setup.push(record(Opcode::Insert, 100, node, 0));
+        }
+        let rule = ".list > span { width: 12px }";
+        let setup = batch_bytes(&setup, &[rule, "list"]);
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        document.apply_journal(&mut decoder, &setup).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let added = 1000..1000 + count;
+        let edits: Vec<_> = added
+            .clone()
+            .flat_map(|node| {
+                [
+                    record(Opcode::CreateElement, node, 7, 1),
+                    record(Opcode::Insert, 100, node, 105),
+                ]
+            })
+            .collect();
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&edits, &[]))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        for node in added.chain(101..111) {
+            let style = document.computed_style(id(node));
+            assert!(style.is_some(), "{node} of {count} has no style");
+            assert_eq!(width(&document, node), 12.0, "{node} of {count}");
+        }
+    }
+}

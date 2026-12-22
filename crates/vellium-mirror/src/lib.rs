@@ -58,6 +58,14 @@ pub struct Document {
     /// them, and the restyle still refreshes the rest of their data.
     selector_pending: BTreeSet<NodeId>,
     restyled_elements: usize,
+    /// Elements the last restyle looked at to find those it had to visit.
+    examined_elements: Cell<usize>,
+    /// For elements first marked dirty in this restyle: their dirty children,
+    /// while all are known.
+    dirty_children: RefCell<HashMap<NodeId, Vec<NodeId>>>,
+    /// The element whose children the traversal is about to go through, with
+    /// those it has to visit.
+    narrowed: RefCell<Option<(NodeId, Vec<NodeId>)>>,
     /// Whether the last applied batch changed what the document renders.
     batch_rendered: bool,
     accessibility: Option<Box<AccessibilityTracking>>,
@@ -490,6 +498,9 @@ impl Document {
             selector_dirty: BTreeSet::new(),
             selector_pending: BTreeSet::new(),
             restyled_elements: 0,
+            examined_elements: Cell::default(),
+            dirty_children: RefCell::default(),
+            narrowed: RefCell::default(),
             batch_rendered: false,
             accessibility: None,
             layout_changes: LayoutChanges::default(),
@@ -758,6 +769,17 @@ impl Document {
 
     pub fn restyled_elements(&self) -> usize {
         self.restyled_elements
+    }
+
+    /// How many children and preceding siblings the last restyle looked at to
+    /// find the elements it had to visit.
+    pub fn examined_elements(&self) -> usize {
+        self.examined_elements.get()
+    }
+
+    fn count_examined(&self, count: usize) {
+        self.examined_elements
+            .set(self.examined_elements.get() + count);
     }
 
     pub fn set_accessibility_tracking(&mut self, active: bool) {
