@@ -988,23 +988,48 @@ fn a_recorded_headless_session_replays_without_javascript() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let tap = dir.join("session.oxjtap");
-    let socket = dir.join("control.sock");
-    let mut session = Command::new(env!("CARGO_BIN_EXE_vellium-runtime"))
-        .arg(pack().with_file_name("runtime-control.velpak"))
-        .arg("--headless")
-        .arg("--test-control")
-        .arg(&socket)
-        .arg("--record-journal")
-        .arg(&tap)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let socket = if cfg!(windows) {
+        format!(r"\\.\pipe\vellium-host-record-{}", std::process::id()).into()
+    } else {
+        dir.join("control.sock")
+    };
+    let record = || {
+        Command::new(env!("CARGO_BIN_EXE_vellium-runtime"))
+            .arg(pack().with_file_name("runtime-control.velpak"))
+            .arg("--headless")
+            .arg("--test-control")
+            .arg(&socket)
+            .arg("--record-journal")
+            .arg(&tap)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut session = record();
+    let mut quiet = Duration::from_millis(800);
     let mut replayed = None;
+    let mut length = 0;
+    let started = std::time::Instant::now();
     for _ in 0..100 {
+        if started.elapsed() > Duration::from_secs(120) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(200));
         if !tap.is_file() {
             continue;
+        }
+        if cfg!(windows) {
+            // Windows locks the file while the session writes it, so end the
+            // session once a second has added nothing. A busy machine can take
+            // longer than that to the first frame, so the next try waits longer.
+            let previous = std::mem::replace(&mut length, tap.metadata().unwrap().len());
+            if length == 0 || length != previous {
+                std::thread::sleep(quiet);
+                continue;
+            }
+            let _ = session.kill();
+            let _ = session.wait();
         }
         let output = timeout::output(
             Command::new(env!("CARGO_BIN_EXE_vellium-runtime"))
@@ -1016,6 +1041,12 @@ fn a_recorded_headless_session_replays_without_javascript() {
         if String::from_utf8_lossy(&output.stdout).contains("frame 1:") {
             replayed = Some(output);
             break;
+        }
+        if cfg!(windows) {
+            std::fs::remove_file(&tap).unwrap();
+            session = record();
+            quiet = (quiet * 3).min(Duration::from_secs(20));
+            length = 0;
         }
     }
     let _ = session.kill();
