@@ -1792,7 +1792,7 @@ fn trimming_gives_memory_back_and_the_next_frame_draws_the_same() {
     let before = scene.render(&mut gpu, drawn).unwrap();
     assert_eq!(before.at(4, 4), RED);
 
-    // Tiles go, Vello stays: a frame after the trim rebuilds the tile cache.
+    // Vello stays, and the frame after the trim is unchanged.
     gpu.trim(Trim::Tiles);
     assert!(gpu.has_vello());
     let after_tiles = scene.render(&mut gpu, drawn).unwrap();

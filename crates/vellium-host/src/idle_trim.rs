@@ -1,21 +1,22 @@
 // SPDX-License-Identifier: MIT
 //! When a window's render thread gives GPU memory back.
 //!
-//! A window keeps the pixels of its last frame and Vello's pooled buffers,
-//! which are the largest GPU allocations after the document's own bitmaps. The
-//! first are quick to draw again and go soon after the last drawn frame. Frame
-//! ticks do not count, since an app can keep a rAF loop running that changes
-//! nothing on screen. Vello takes about 80 ms to build again, so it goes once
-//! no path or canvas has needed it for a while, whatever else is drawn.
-//! A window the system reports hidden or occluded gives the pixels back at once
-//! and Vello after a short wait, since nothing can be seen to need them.
+//! A window keeps textures it drew effects, icons and scrolling with, and
+//! Vello's pooled buffers. The first are quick to make again and go soon after
+//! the last drawn frame. The frame on screen stays, since presenting it holds
+//! its memory anyway. Frame ticks do not count, since an app can keep a rAF
+//! loop running that changes nothing on screen. Vello takes about 80 ms to
+//! build again, so it goes once no path or canvas has needed it for a while,
+//! whatever else is drawn. A window the system reports hidden or occluded gives
+//! the textures back at once and Vello after a short wait, since nothing can be
+//! seen to need them.
 
 use std::time::{Duration, Instant};
 
 use vellium_gpu::{StaticRenderer, Trim};
 use vellium_types::host::WindowVisibility;
 
-/// Nothing drawn for this long before the last frame's pixels go.
+/// Nothing drawn for this long before the textures go.
 const TILES_DELAY: Duration = Duration::from_secs(5);
 
 /// Vello unused for this long before it goes. Longer than a pause to read or

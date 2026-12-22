@@ -282,12 +282,12 @@ const MIB: u64 = 1024 * 1024;
 
 /// Views that live bind groups may hold at once. wgpu's Direct3D 12 heap for
 /// them takes 32 bytes of committed memory each, and its default is a million.
-const MAX_BOUND_VIEWS: u32 = 1 << 17;
+const MAX_BOUND_VIEWS: u32 = 1 << 16;
 
 /// The device every renderer asks for. wgpu reserves device memory in blocks
-/// that start at 4 MiB and double to 16 MiB, so a renderer that holds a few
-/// tens of MiB does not pin several hundred. Larger resources get a block of
-/// their own. Metal and OpenGL ES ignore the hint.
+/// of 4 MiB, the smallest it takes. A window's textures are larger, so each
+/// gets a block of its own that goes when the texture does. Metal and OpenGL
+/// ES ignore the hint.
 fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
     wgpu::DeviceDescriptor {
         required_limits: wgpu::Limits {
@@ -295,7 +295,7 @@ fn device_descriptor() -> wgpu::DeviceDescriptor<'static> {
             ..Default::default()
         },
         memory_hints: wgpu::MemoryHints::Manual {
-            suballocated_device_memory_block_size: 4 * MIB..16 * MIB,
+            suballocated_device_memory_block_size: 4 * MIB..4 * MIB,
         },
         ..Default::default()
     }
@@ -420,8 +420,8 @@ mod tests {
         else {
             panic!("{:?}", descriptor.memory_hints);
         };
-        assert!(blocks.end <= 16 << 20, "{blocks:?}");
-        assert!(descriptor.required_limits.max_non_sampler_bindings <= 1 << 17);
+        assert!(blocks.end <= 4 << 20, "{blocks:?}");
+        assert!(descriptor.required_limits.max_non_sampler_bindings <= 1 << 16);
     }
 
     #[test]

@@ -84,8 +84,8 @@ pub use tiles::TileStats;
 /// How much memory [`StaticRenderer::trim`] gives back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trim {
-    /// The tiles, the drag image, the effect layers and the icons: a few
-    /// viewports of pixels, rebuilt by the next frame that draws them.
+    /// The scroll textures, the drag image, the effect layers and the icons,
+    /// made again by the next frame that needs them.
     Tiles,
     /// Vello with the buffers it pools, which the next large path or canvas
     /// draw builds again (a pipeline compile, so a hitch).
