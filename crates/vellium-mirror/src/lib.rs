@@ -93,12 +93,43 @@ struct AccessibilityTracking {
 /// that are detached or released by then.
 #[derive(Debug, Default)]
 pub struct LayoutChanges {
-    /// Nodes whose content, children or layout-relevant attributes changed.
+    /// Nodes whose content or layout-relevant attributes changed.
     pub content: BTreeSet<NodeId>,
+    /// Nodes whose child list changed.
+    pub children: BTreeMap<NodeId, ChildChanges>,
     /// Elements whose computed or generated-content styles changed.
     pub styles: BTreeSet<NodeId>,
     /// Elements taken from one parent and put in another.
     pub moved: BTreeSet<NodeId>,
+}
+
+/// The elements and Text nodes put into and taken out of a child list. One
+/// that moved within the list is in both sets, and one put in and taken out
+/// again since layout last read the document is in neither.
+#[derive(Debug, Default)]
+pub struct ChildChanges {
+    pub inserted: BTreeSet<NodeId>,
+    pub removed: BTreeSet<NodeId>,
+}
+
+impl ChildChanges {
+    fn insert(&mut self, child: NodeId) {
+        self.inserted.insert(child);
+    }
+
+    fn remove(&mut self, child: NodeId) {
+        if !self.inserted.remove(&child) {
+            self.removed.insert(child);
+        }
+    }
+
+    /// Adds what a later batch changed.
+    fn extend(&mut self, later: Self) {
+        for child in later.removed {
+            self.remove(child);
+        }
+        self.inserted.extend(later.inserted);
+    }
 }
 
 /// Whether the text that styles come from changed since the last cascade.
@@ -350,8 +381,7 @@ impl DomNode {
     /// Whether the change from `old` can alter the boxes built for this
     /// node other than through its computed style.
     fn affects_boxes(&self, old: &Self) -> bool {
-        if self.children != old.children
-            || self.parent != old.parent
+        if self.parent != old.parent
             || self.shadow_root != old.shadow_root
             || self.assigned_slot != old.assigned_slot
             || self.list != old.list

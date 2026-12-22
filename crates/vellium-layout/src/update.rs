@@ -140,7 +140,9 @@ impl LayoutEngine {
         }
         tree.lines.finish_layout();
         let taffy_done = timer();
-        let changed = changes.is_none_or(|c| !c.content.is_empty() || !c.styles.is_empty());
+        let changed = changes.is_none_or(|c| {
+            !(c.content.is_empty() && c.children.is_empty() && c.styles.is_empty())
+        });
         if full || changed {
             self.out.flows.document_changed();
         }
@@ -235,7 +237,7 @@ impl Dirty<'_> {
     /// and body elements reach the viewport, so they start it over.
     fn collect(&mut self, changes: &LayoutChanges) -> bool {
         let root = self.document.root();
-        if changes.content.contains(&root) {
+        if changes.content.contains(&root) || changes.children.contains_key(&root) {
             return false;
         }
         for &node in &changes.styles {
@@ -246,7 +248,7 @@ impl Dirty<'_> {
             }
             self.restyled(node);
         }
-        for &node in &changes.content {
+        for &node in changes.content.iter().chain(changes.children.keys()) {
             if self.document.contains(node) && self.renders(node) {
                 self.mark(node);
                 if self.numbers_siblings(node) {

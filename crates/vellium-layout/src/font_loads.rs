@@ -312,6 +312,7 @@ impl FontLoads {
             let owners: BTreeSet<_> = texts
                 .filter_map(|&text| document.flat_parent(text))
                 .chain(changes.content.iter().copied())
+                .chain(changes.children.keys().copied())
                 .chain(changes.styles.iter().copied())
                 .filter(|&node| document.contains(node) && document.is_connected(node))
                 .collect();

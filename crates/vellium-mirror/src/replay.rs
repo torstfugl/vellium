@@ -11,8 +11,8 @@ use vellium_types::journal::{
 use vellium_types::{NodeId, Point};
 
 use super::{
-    ALL_DIRTY, Atom, Attribute, Document, DomNode, Element, ElementSnapshot, ImageSource,
-    InlineDeclaration, Node, NodeKind, ScrollCommand, Slot, StructuralEdit,
+    ALL_DIRTY, Atom, Attribute, ChildChanges, Document, DomNode, Element, ElementSnapshot,
+    ImageSource, InlineDeclaration, Node, NodeKind, ScrollCommand, Slot, StructuralEdit,
 };
 
 pub use vellium_types::engine::FlushReport;
@@ -61,6 +61,7 @@ struct Changes<'a> {
     image_sources: Vec<ImageSource>,
     released: Vec<NodeId>,
     child_lists: BTreeMap<NodeId, ChildListChanges>,
+    children: BTreeMap<NodeId, ChildChanges>,
     relocated: BTreeSet<NodeId>,
 }
 
@@ -114,6 +115,7 @@ impl Document {
             image_sources: Vec::new(),
             released: Vec::new(),
             child_lists: BTreeMap::new(),
+            children: BTreeMap::new(),
             relocated: BTreeSet::new(),
         };
         let applied = records.len() as u32;
@@ -216,6 +218,7 @@ impl Document {
             image_sources,
             released,
             child_lists,
+            mut children,
             relocated,
             ..
         } = changes;
@@ -310,6 +313,13 @@ impl Document {
                             for attr in old.attrs.iter().chain(&new.attrs) {
                                 holders.remove(&attr.name.to_ascii_lowercase());
                             }
+                        }
+                        if dom.children != node.dom.children {
+                            self.layout_changes
+                                .children
+                                .entry(node.id)
+                                .or_default()
+                                .extend(children.remove(&node.id).unwrap_or_default());
                         }
                         if dom.affects_boxes(&node.dom) {
                             self.layout_changes.content.insert(node.id);
@@ -1115,7 +1125,15 @@ impl Changes<'_> {
             self.node_mut(next)?.prev = Some(child);
         }
         self.record_child_list_change(parent, child, next)?;
+        if self.takes_part_in_layout(child)? {
+            self.children.entry(parent).or_default().insert(child);
+        }
         self.mark_dirty(child)
+    }
+
+    fn takes_part_in_layout(&self, child: NodeId) -> Result<bool, ReplayError> {
+        let kind = &self.node(child)?.kind;
+        Ok(matches!(kind, NodeKind::Element(_) | NodeKind::Text(_)))
     }
 
     fn record_child_list_change(
@@ -1170,6 +1188,9 @@ impl Changes<'_> {
             self.node_mut(next)?.prev = prev;
         }
         self.record_child_list_change(parent, child, next)?;
+        if self.takes_part_in_layout(child)? {
+            self.children.entry(parent).or_default().remove(child);
+        }
         self.mark_dirty(child)?;
         self.mark_dirty(parent)
     }
@@ -1339,6 +1360,45 @@ mod tests {
         assert!(!doc.accessibility_changes().unwrap().pending);
         doc.set_accessibility_tracking(false);
         assert!(doc.accessibility_changes().is_none());
+    }
+
+    #[test]
+    fn layout_changes_name_the_children_put_in_and_taken_out() {
+        let (mut doc, mut decoder) = setup();
+        let mut create = vec![
+            (Opcode::DefineAtom, 1, "div".into(), 1),
+            (Opcode::CreateElement, CHILD, 1.into(), 0),
+            (Opcode::Insert, ROOT, CHILD.into(), 0),
+        ];
+        for node in 3..8 {
+            create.push((Opcode::CreateText, node, "a".into(), 0));
+        }
+        for node in 3..6 {
+            create.push((Opcode::Insert, CHILD, node.into(), 0));
+        }
+        flush(&mut doc, &mut decoder, &create).unwrap();
+        doc.take_layout_changes();
+        // Taken out, moved to the end, put in, and put in and taken out again,
+        // over two batches.
+        let first = [
+            (Opcode::Remove, CHILD, 3.into(), 0),
+            (Opcode::Remove, CHILD, 4.into(), 0),
+            (Opcode::Insert, CHILD, 7.into(), 0),
+        ];
+        let second = [
+            (Opcode::Insert, CHILD, 4.into(), 0),
+            (Opcode::Remove, CHILD, 7.into(), 0),
+            (Opcode::Insert, CHILD, 6.into(), 5),
+        ];
+        flush(&mut doc, &mut decoder, &first).unwrap();
+        flush(&mut doc, &mut decoder, &second).unwrap();
+        let changes = doc.take_layout_changes();
+        let ids = |ids: &[u32]| ids.iter().copied().map(NodeId::from_raw).collect();
+        let children = &changes.children[&NodeId::from_raw(CHILD)];
+        assert_eq!(children.inserted, ids(&[4, 6]));
+        assert_eq!(children.removed, ids(&[3, 4]));
+        assert_eq!(changes.children.len(), 1);
+        assert!(!changes.content.contains(&NodeId::from_raw(CHILD)));
     }
 
     #[test]
