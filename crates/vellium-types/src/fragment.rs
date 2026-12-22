@@ -225,8 +225,10 @@ impl FragmentTree {
 #[derive(Debug)]
 pub struct Fragments {
     nodes: BTreeMap<FragmentId, Arc<Fragment>>,
-    /// The ids changed since `log`, oldest first. An id can be here twice.
+    /// The latest ids to change, oldest first. An id can be here twice.
     changed: Vec<FragmentId>,
+    /// How many changes came before those.
+    dropped: usize,
     /// No two logs in the process have the same number.
     log: u64,
 }
@@ -255,6 +257,7 @@ impl From<BTreeMap<FragmentId, Arc<Fragment>>> for Fragments {
         Self {
             nodes,
             changed: Vec::new(),
+            dropped: 0,
             log: Self::next_log(),
         }
     }
@@ -267,9 +270,11 @@ impl Fragments {
     }
 
     fn change(&mut self, id: FragmentId) {
-        if self.changed.len() > self.nodes.len() {
-            self.changed.clear();
-            self.log = Self::next_log();
+        // A reader further behind than this compares all of the document.
+        if self.changed.len() > self.nodes.len().max(256) {
+            let older = self.changed.len().div_ceil(2);
+            self.changed.drain(..older);
+            self.dropped += older;
         }
         self.changed.push(id);
     }
@@ -277,14 +282,15 @@ impl Fragments {
     pub fn seen(&self) -> FragmentsSeen {
         FragmentsSeen {
             log: self.log,
-            changes: self.changed.len(),
+            changes: self.dropped + self.changed.len(),
         }
     }
 
     /// The fragments added, changed or removed since a reader saw these.
     /// `None` if that is no longer known, or if it saw other fragments.
     pub fn changes_since(&self, seen: FragmentsSeen) -> Option<&[FragmentId]> {
-        (seen.log == self.log).then(|| &self.changed[seen.changes..])
+        let kept = seen.changes.checked_sub(self.dropped)?;
+        (seen.log == self.log).then(|| &self.changed[kept..])
     }
 
     pub fn len(&self) -> usize {
@@ -1367,7 +1373,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_reader_follows_changes_until_the_log_starts_over() {
+    fn a_reader_follows_changes_unless_it_falls_far_behind() {
         let id = FragmentId;
         let mut fragments = Fragments::default();
         let seen = fragments.seen();
@@ -1379,8 +1385,15 @@ mod tests {
         assert_eq!(fragments.clone().changes_since(later), None);
         assert_eq!(Fragments::default().changes_since(seen), None);
         // A log longer than the document costs more than comparing all of it.
-        fragments.remove(&id(2));
+        for _ in 0..200 {
+            fragments.remove(&id(2));
+        }
+        let recent = fragments.seen();
+        for _ in 0..60 {
+            fragments.remove(&id(3));
+        }
         assert_eq!(fragments.changes_since(later), None);
+        assert_eq!(fragments.changes_since(recent), Some(&[id(3); 60][..]));
     }
 
     #[test]

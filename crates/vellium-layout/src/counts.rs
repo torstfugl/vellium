@@ -14,7 +14,7 @@ pub struct LayoutCounts {
     /// Boxes the fragment emission went into.
     pub boxes_visited: u64,
     /// Fragments added, changed or removed, or all of them when the change
-    /// log started over during the update.
+    /// log dropped the start of the update.
     pub fragments_changed: u64,
     /// Segments made, where no old one had the same items.
     pub segments_built: u64,
