@@ -219,3 +219,24 @@ fn the_engine_reports_the_boxes_that_scroll_and_those_that_stopped() {
     assert!(resumed.generation > stopped.generation);
     assert!(page.engine.take_scroll_changes());
 }
+
+/// Whoever reads the tree goes over every fragment that may have changed.
+#[test]
+fn an_update_elsewhere_leaves_the_fragments_of_scroll_containers_alone() {
+    let mut page = Page::new(&["auto", "hidden", "scroll"]);
+    page.scroll_to(0, Point { x: 0.0, y: 30.0 });
+    let text = page.edits.create_text("a");
+    page.edits.insert(BODY, text, 0);
+    page.update(input());
+    page.edits.set_text(text, "b");
+    let seen = page.engine.snapshot().0.nodes.seen();
+    page.update(input());
+    let tree = page.engine.snapshot().0;
+    let changed = tree.nodes.changes_since(seen).unwrap();
+    assert!(!changed.is_empty());
+    for &owner in &page.boxes {
+        let scroller = find(tree, owner).id;
+        assert!(!changed.contains(&scroller), "{changed:?}");
+    }
+    assert_eq!(page.frame(0).offset.y, 30.0);
+}

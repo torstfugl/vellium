@@ -157,15 +157,25 @@ fn publish(
     positions: &mut BTreeMap<NodeId, Position>,
     owner: NodeId,
 ) {
-    let Some(frame) = frame_mut(tree, fragments, owner) else {
+    let Some(position) = positions.get_mut(&owner) else {
         return;
     };
-    if let Some(position) = positions.get_mut(&owner) {
-        let offset = clamp(frame, position.offset);
-        if position.offset != offset {
-            position.offset = offset;
-            position.generation = position.generation.saturating_add(1);
-        }
+    let Some(frame) = fragments
+        .get(&owner)
+        .and_then(|id| tree.nodes.get(id)?.scroll.as_deref())
+    else {
+        return;
+    };
+    let offset = clamp(frame, position.offset);
+    if position.offset != offset {
+        position.offset = offset;
+        position.generation = position.generation.saturating_add(1);
+    }
+    let shown = (frame.offset, frame.generation, frame.moved);
+    // Whoever reads the tree goes over every fragment that may have changed.
+    if shown != (offset, position.generation, position.moved)
+        && let Some(frame) = frame_mut(tree, fragments, owner)
+    {
         frame.offset = offset;
         frame.generation = position.generation;
         frame.moved = position.moved;
