@@ -12,7 +12,7 @@ use crate::{
     ClipShape, FillRule, HitRegion, HitTestTree, PropertyRefs, PropertyTrees, ScrollAxis, ScrollId,
     hit::element_target,
     input::*,
-    properties::PropertyBuilder,
+    properties::{Around, PropertyBuilder},
     retained::{Skipped, Step, Walk},
     stacking::{PaintFragment, Phase, paint_order},
 };
@@ -706,8 +706,9 @@ fn prepare(
     properties.start_document();
     let root = tree.root();
     let mut screen = Rect::default();
-    let mut pending = vec![(root, None, properties.viewport, Point::default())];
-    while let Some((id, parent, inherited, origin)) = pending.pop() {
+    let start = (properties.viewport, Around::NOTHING);
+    let mut pending = vec![(root, None, start, Point::default())];
+    while let Some((id, parent, (inherited, around), origin)) = pending.pop() {
         let fragment = tree
             .fragment(id, origin)
             .ok_or(PaintError::MissingFragment(id.0))?;
@@ -733,7 +734,7 @@ fn prepare(
         }
         let nodes = properties.node_count();
         let (decoration, content, descendants) = properties
-            .add(&fragment, inherited, root)
+            .add(&fragment, inherited, around, root)
             .ok_or(PaintError::InvalidFragment(id.0))?;
         // The fragments below a group start their space at its border box.
         let inner = if fragment.kind == FragmentKind::Group {
@@ -741,12 +742,13 @@ fn prepare(
         } else {
             origin
         };
+        let around = around.inside(&fragment);
         pending.extend(
             fragment
                 .children
                 .iter()
                 .rev()
-                .map(|child| (*child, Some(id), descendants, inner)),
+                .map(|child| (*child, Some(id), (descendants, around), inner)),
         );
         fragments.push(PaintFragment {
             id,

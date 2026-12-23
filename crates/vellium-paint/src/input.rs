@@ -165,7 +165,10 @@ pub struct PaintValues {
     pub transform_reference: Size,
     pub animations: Arc<[vellium_types::fragment::CompositorAnimation]>,
     pub perspective: Option<Matrix>,
+    /// The used `transform-style`, which a grouping property makes flat.
     pub preserve_3d: bool,
+    /// The box is right in an inline one, which is always flat.
+    pub in_inline: bool,
     pub clip: Option<ClipShape>,
     pub opacity: f32,
     pub filters: Box<[Filter]>,
@@ -211,6 +214,7 @@ impl Default for PaintValues {
             animations: Arc::from([]),
             perspective: None,
             preserve_3d: false,
+            in_inline: false,
             clip: None,
             opacity: 1.0,
             filters: Box::new([]),

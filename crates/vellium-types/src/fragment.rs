@@ -1277,7 +1277,13 @@ pub struct PropertyValues {
     pub transform_box: GeometryBox,
     pub perspective: Option<f32>,
     pub perspective_origin: Position2D,
+    /// `transform-style: preserve-3d`, which [`Self::keeps_depth`] may not use.
     pub preserve_3d: bool,
+    /// A property other than an animation makes the used `transform-style`
+    /// flat.
+    pub grouped: bool,
+    /// The box is right in an inline one, which is always flat.
+    pub in_inline: bool,
     pub will_change_transform: bool,
     pub clip: Option<Clip>,
     pub opacity: f32,
@@ -1285,6 +1291,26 @@ pub struct PropertyValues {
     pub backdrop_filters: Box<[Filter]>,
     pub blend: BlendMode,
     pub animations: Box<[CompositorAnimation]>,
+}
+
+impl PropertyValues {
+    /// Whether the used `transform-style` is `preserve-3d`: the boxes right in
+    /// this one keep their depth in the space around it.
+    pub fn keeps_depth(&self) -> bool {
+        let effect = |animation: &CompositorAnimation| {
+            animation
+                .keyframes
+                .iter()
+                .any(|frame| !matches!(frame.value, AnimatedValue::Transform(_)))
+        };
+        self.preserve_3d && !self.grouped && !self.animations.iter().any(effect)
+    }
+
+    /// Whether the boxes right in this one have a depth at all, which its
+    /// perspective also sees.
+    pub fn has_depth_inside(&self) -> bool {
+        self.keeps_depth() || self.perspective.is_some()
+    }
 }
 
 impl Default for PropertyValues {
@@ -1305,6 +1331,8 @@ impl Default for PropertyValues {
             perspective: None,
             perspective_origin: origin,
             preserve_3d: false,
+            grouped: false,
+            in_inline: false,
             will_change_transform: false,
             clip: None,
             opacity: 1.0,

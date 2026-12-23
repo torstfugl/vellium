@@ -92,6 +92,9 @@ pub(crate) struct BoxNode {
     pub content_offset: f32,
     /// An anonymous table box, which belongs to no element of its own.
     pub anonymous: bool,
+    /// The element around it makes an inline box, noted only for a box that
+    /// can have a transform.
+    pub in_inline: bool,
     /// Built again with a style that the box around it lays it out by.
     pub restyled: bool,
     /// The sizes a table took over from its cell.
@@ -458,6 +461,7 @@ impl<'a> BoxTree<'a> {
             marker_outside: false,
             content_offset: 0.0,
             anonymous: false,
+            in_inline: false,
             restyled: false,
             cell: None,
             hangs_marker: false,

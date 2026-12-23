@@ -8,7 +8,7 @@ use vellium_types::{
     engine::BoxMetrics,
     fragment::{
         DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, GeometryBox, Position2D,
-        PositionKind, Transform,
+        PositionKind, PropertyValues, Transform,
     },
 };
 
@@ -88,6 +88,38 @@ fn tree_position(tree: &FragmentTree, id: FragmentId) -> Vec<usize> {
 /// One line's piece of an inline element, which has no margins of its own.
 fn is_inline_slice(fragment: &Fragment) -> bool {
     fragment.style.stacking.display == DisplayKind::Inline && !fragment.kind.is_replaced()
+}
+
+/// The properties of the box that decides whether a fragment has a depth,
+/// `None` if that is an inline box, which never gives it one. In Chromium it is
+/// its parent's box and not its containing block. Lines, groups and anonymous
+/// boxes pass on what is around them.
+pub(crate) fn around<'a>(
+    tree: &'a FragmentTree,
+    fragment: &'a Fragment,
+) -> Option<&'a PropertyValues> {
+    if fragment.style.properties.in_inline {
+        return None;
+    }
+    let parent = |fragment: &&Fragment| tree.nodes.get(&fragment.parent?);
+    let mut boxes = std::iter::successors(parent(&fragment), parent)
+        .filter(|fragment| {
+            !matches!(
+                fragment.kind,
+                FragmentKind::Line | FragmentKind::Text | FragmentKind::Group
+            )
+        })
+        .peekable();
+    while let Some(around) = boxes.next() {
+        let anonymous = around.kind == FragmentKind::Box
+            && boxes
+                .peek()
+                .is_some_and(|outer| outer.owner == around.owner);
+        if !anonymous {
+            return Some(&around.style.properties);
+        }
+    }
+    None
 }
 
 pub(crate) struct Geometry<'a> {
@@ -186,6 +218,9 @@ impl<'a> Geometry<'a> {
     fn client_transform(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
         use euclid::default::Transform3D;
         let mut transform = Transform3D::<f32>::identity();
+        let flatten = |transform: &mut Transform3D<f32>| {
+            (transform.m13, transform.m23, transform.m33, transform.m43) = (0.0, 0.0, 1.0, 0.0);
+        };
         let root_fixed = |f: &Fragment| {
             f.style.stacking.position == PositionKind::Fixed
                 && f.containing_block == Some(self.tree.root)
@@ -213,6 +248,9 @@ impl<'a> Geometry<'a> {
                         .then_translate(euclid::vec3(-origin.x, -origin.y, 0.0))
                         .then(&Transform3D::perspective(depth.max(1.0)))
                         .then_translate(euclid::vec3(origin.x, origin.y, 0.0));
+                    if !item.style.properties.keeps_depth() {
+                        flatten(&mut transform);
+                    }
                 }
             }
             if item.style.stacking.display != DisplayKind::Inline || item.kind.is_replaced() {
@@ -247,6 +285,12 @@ impl<'a> Geometry<'a> {
                     .then_translate(-shift)
                     .then(&local)
                     .then_translate(shift);
+                let depth = [transform.m13, transform.m23, transform.m43];
+                if depth != [0.0; 3]
+                    && !around(self.tree, item).is_some_and(PropertyValues::has_depth_inside)
+                {
+                    flatten(&mut transform);
+                }
             }
             let sticky = self.sticky(item);
             transform = transform.then_translate(euclid::vec3(sticky.x, sticky.y, 0.0));

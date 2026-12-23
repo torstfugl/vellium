@@ -92,7 +92,7 @@ const TAGS: [&str; 30] = [
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-const DECLARATIONS: [Declaration; 124] = [
+const DECLARATIONS: [Declaration; 128] = [
     ("display", "block"),
     ("display", "inline"),
     ("display", "inline-block"),
@@ -159,7 +159,11 @@ const DECLARATIONS: [Declaration; 124] = [
     ("transform", "translate(7px, 3px)"),
     ("transform", "rotate(9deg)"),
     ("transform", "scale(0.5)"),
+    ("transform", "rotateY(50deg)"),
+    ("transform", "rotateX(-40deg) translateZ(150px)"),
     ("transform", "none"),
+    ("transform-style", "preserve-3d"),
+    ("transform-style", "preserve-3d"),
     ("perspective", "300px"),
     ("opacity", "0"),
     ("opacity", "0.5"),

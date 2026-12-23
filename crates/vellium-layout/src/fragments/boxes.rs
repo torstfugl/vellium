@@ -226,6 +226,7 @@ impl Emitter<'_, '_> {
                         )
                     })
                 });
+                style.properties.in_inline = data.in_inline;
                 style.box_paint.scrollbars = data.scrollbars.clone();
                 if let Some(overflow) = data.used_overflow {
                     style.box_paint.overflow = overflow.map(paint::overflow);

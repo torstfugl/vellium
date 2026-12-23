@@ -131,7 +131,36 @@ impl<'a, 'b> Builder<'a, 'b> {
             .kept(owner, &css)
             .unwrap_or_else(|| self.new_box(owner, css));
         self.principals.insert(owner, id);
+        self.note_inline(id, false);
         id
+    }
+
+    /// Notes whether the element around a box, or around those with `display:
+    /// contents`, is an inline one. No fragment shows that, and it can change
+    /// around a box that is kept.
+    fn note_inline(&mut self, id: Id, pseudo: bool) {
+        let document = self.document;
+        // Every box with a transform or `preserve-3d` claims these.
+        let inline = self.tree[id].claims.fixed && {
+            let owner = self.tree[id].owner;
+            let first = if pseudo {
+                Some(owner)
+            } else {
+                document.flat_parent(owner)
+            };
+            std::iter::successors(first, |&node| document.flat_parent(node))
+                .filter_map(|node| document.computed_style(node))
+                .map(|css| *css.get_display())
+                .find(|display| display.inside() != DisplayInside::Contents)
+                .is_some_and(|display| {
+                    display.outside() == DisplayOutside::Inline
+                        && display.inside() == DisplayInside::Flow
+                })
+        };
+        if self.tree[id].in_inline != inline {
+            self.tree[id].in_inline = inline;
+            self.tree.boxes.mark_stale(id);
+        }
     }
 
     fn new_box(&mut self, owner: NodeId, css: Css) -> Id {
@@ -524,6 +553,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             _ => unreachable!("generated content slot"),
         };
         let child = self.generated_box(owner, kind, &css, &text);
+        self.note_inline(child, true);
         if !blockified
             && css.get_box().position.is_absolutely_positioned()
             && self.stays_on_line(&css, tokens)

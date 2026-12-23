@@ -25,6 +25,18 @@ pub(crate) fn multiply(a: Matrix, b: Matrix) -> Matrix {
     })
 }
 
+/// Whether a transform moves anything along the z axis or by it.
+pub(crate) fn has_depth([x, y, z, w]: &Matrix) -> bool {
+    *z != IDENTITY[2] || x[2] != 0.0 || y[2] != 0.0 || w[2] != 0.0
+}
+
+/// What is left of a transform for the boxes that it holds flat.
+pub(crate) fn flatten(matrix: Matrix) -> Matrix {
+    let mut flat = matrix.map(|[x, y, _, w]| [x, y, 0.0, w]);
+    flat[2] = [0.0, 0.0, 1.0, 0.0];
+    flat
+}
+
 pub(crate) fn translation(x: f32, y: f32, z: f32) -> Matrix {
     let mut matrix = IDENTITY;
     matrix[3] = [x, y, z, 1.0];
@@ -116,6 +128,39 @@ pub struct TransformNode {
     pub scroll: ScrollId,
     pub sticky: Option<StickyNode>,
     pub preserve_3d: bool,
+    /// The parent passes no depth on to this node.
+    pub flattens: bool,
+}
+
+/// The box right around a fragment, for the depth of the fragment in it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Around {
+    owner: NodeId,
+    flat: bool,
+}
+
+impl Around {
+    pub const NOTHING: Self = Self {
+        owner: NodeId::NONE,
+        flat: true,
+    };
+
+    /// The box around what is right in `fragment`. Lines, groups and anonymous
+    /// boxes are none themselves, and pass on the one around them.
+    pub fn inside(self, fragment: &Fragment) -> Self {
+        let passes = match fragment.kind {
+            FragmentKind::Line | FragmentKind::Text | FragmentKind::Group => true,
+            FragmentKind::Box => fragment.owner == self.owner,
+            _ => false,
+        };
+        if passes {
+            return self;
+        }
+        Self {
+            owner: fragment.owner,
+            flat: !fragment.style.preserve_3d && fragment.style.perspective.is_none(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -511,6 +556,7 @@ impl PropertyBuilder {
                 scroll: ScrollId(0),
                 sticky: None,
                 preserve_3d: false,
+                flattens: false,
             }],
             clips: vec![ClipNode {
                 parent: ClipId(0),
@@ -613,6 +659,7 @@ impl PropertyBuilder {
         &mut self,
         fragment: &Fragment,
         inherited: PropertyRefs,
+        around: Around,
         root: FragmentId,
     ) -> Option<(PropertyRefs, PropertyRefs, PropertyRefs)> {
         let style = &fragment.style;
@@ -657,6 +704,7 @@ impl PropertyBuilder {
                         })
                 }),
                 preserve_3d: style.preserve_3d,
+                flattens: around.flat || style.in_inline,
             });
         }
         if let Some(shape) = &style.clip {
@@ -713,6 +761,7 @@ impl PropertyBuilder {
                 scroll: ScrollId(0),
                 sticky: None,
                 preserve_3d: style.preserve_3d,
+                flattens: !style.preserve_3d,
             });
         }
         if self.descendants.insert(fragment.id, descendants).is_some() {
@@ -753,6 +802,7 @@ impl PropertyBuilder {
             scroll: ScrollId(0),
             sticky: None,
             preserve_3d: false,
+            flattens: false,
         });
         refs
     }
@@ -861,6 +911,7 @@ impl PropertyBuilder {
                 scroll: id,
                 sticky: None,
                 preserve_3d: fragment.style.preserve_3d,
+                flattens: false,
             });
         }
         refs

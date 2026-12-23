@@ -32,6 +32,8 @@ mod canvas_font_tests;
 mod clip_only;
 #[path = "static_layout/controls.rs"]
 mod control_tests;
+#[path = "static_layout/depth.rs"]
+mod depth_tests;
 #[path = "static_layout/edit_cost.rs"]
 mod edit_cost;
 #[path = "static_layout/editor.rs"]

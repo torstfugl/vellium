@@ -13,7 +13,7 @@ use vellium_types::{
 use crate::{
     ClipId, ClipShape, CommittedFrame, FillRule, Matrix, PropertyRefs, PropertyTrees, RoundedRect,
     input::MirrorRead,
-    properties::{StickyNode, multiply, translation},
+    properties::{StickyNode, flatten, has_depth, multiply, translation},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -471,8 +471,11 @@ fn gaps(properties: &PropertyTrees) -> Box<[Gap]> {
 
 pub fn world_transforms(properties: &PropertyTrees) -> Vec<Matrix> {
     let mut world = Vec::with_capacity(properties.transforms.len());
+    // Up to the first node with a depth there is nothing to flatten.
+    let mut deep = false;
     for node in properties.transforms.iter() {
         let mut local = node.local;
+        deep = deep || has_depth(&local);
         if let Some(sticky) = node.sticky {
             let scroll = &properties.scrolls[sticky.scroll.0 as usize];
             let offset = sticky_offset(sticky, scroll.scrollport, scroll.initial_offset);
@@ -483,6 +486,11 @@ pub fn world_transforms(properties: &PropertyTrees) -> Vec<Matrix> {
             local = multiply(local, translation(-offset.x, -offset.y, 0.0));
         }
         if let Some(&parent) = world.get(node.parent.0 as usize) {
+            let parent = if deep && node.flattens {
+                flatten(parent)
+            } else {
+                parent
+            };
             local = multiply(parent, local);
         }
         world.push(local);

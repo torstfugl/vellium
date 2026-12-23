@@ -5,8 +5,9 @@ use style::{
     computed_values::mix_blend_mode::T as CssBlend,
     properties::{ComputedValues, animated_properties::AnimationValue},
     values::computed::{
-        Angle, CSSPixelLength, LengthPercentage as CssLengthPercentage, Perspective, Rotate, Scale,
-        Translate,
+        Angle, CSSPixelLength, ClipRectOrAuto, LengthPercentage as CssLengthPercentage, Overflow,
+        Perspective, Rotate, Scale, Translate,
+        basic_shape::ClipPath,
         effects::{Filter as CssFilter, SimpleShadow},
         transform::{Transform as CssTransform, TransformOperation as Op, TransformStyle},
     },
@@ -61,6 +62,8 @@ pub(super) fn project(
         },
         perspective_origin: position2d(&geometry.perspective_origin),
         preserve_3d: geometry.transform_style == TransformStyle::Preserve3d,
+        grouped: grouped(css),
+        in_inline: false,
         will_change_transform: geometry
             .will_change
             .bits
@@ -72,6 +75,32 @@ pub(super) fn project(
         blend: blend(effects.mix_blend_mode),
         ..Default::default()
     }
+}
+
+/// Whether a grouping property of css-transforms-2 makes `transform-style`
+/// flat. As in Chromium, `contain` does not, and `will-change` only does with
+/// the opacity or a filter.
+fn grouped(css: &ComputedValues) -> bool {
+    use style::computed_values::{isolation::T as Isolation, position::T as Position};
+
+    let geometry = css.get_box();
+    let effects = css.get_effects();
+    let visible = |overflow| overflow == Overflow::Visible;
+    !visible(geometry.overflow_x)
+        || !visible(geometry.overflow_y)
+        || effects.opacity != 1.0
+        || !effects.filter.0.is_empty()
+        || !effects.backdrop_filter.0.is_empty()
+        || effects.mix_blend_mode != CssBlend::Normal
+        || !matches!(css.get_clip_path(), ClipPath::None)
+        || matches!(geometry.position, Position::Absolute | Position::Fixed)
+            && !matches!(effects.clip, ClipRectOrAuto::Auto)
+        || geometry.isolation == Isolation::Isolate
+        // The second is that of the filters.
+        || geometry
+            .will_change
+            .bits
+            .intersects(WillChangeBits::OPACITY | WillChangeBits::FIXPOS_CB_NON_SVG)
 }
 
 fn transform(operations: &[Op], border: Size) -> Option<Box<[Transform]>> {

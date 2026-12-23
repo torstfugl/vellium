@@ -11,10 +11,12 @@ use vellium_types::{
     Point, Rect, Size,
     fragment::{
         AnimatedValue, DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind,
-        FragmentTree, PositionKind, Transform,
+        FragmentTree, PositionKind, PropertyValues, Transform,
     },
     render::FontInstanceId,
 };
+
+use crate::query::around;
 
 /// The largest font sizes, in device pixels, that a transform enlarges glyph
 /// bitmaps to, from the best down to those that take the least memory. Text
@@ -55,6 +57,12 @@ fn linear(transforms: &[Transform]) -> Linear {
         let [x, y, z, _] = transform.matrix(Size::default());
         multiply(result, [x, y, z].map(|[x, y, z, _]| [x, y, z]))
     })
+}
+
+/// Whether nothing of the third dimension is left around a fragment. That only
+/// a perspective sees it does not count here.
+fn flattens(tree: &FragmentTree, fragment: &Fragment) -> bool {
+    !around(tree, fragment).is_some_and(PropertyValues::keeps_depth)
 }
 
 /// How much a transform enlarges a bitmap. One for each axis would not fit a
@@ -177,7 +185,7 @@ impl Change {
             Some(Self::Held(linear(&properties.transform)))
         } else {
             // A box can also only pass the third dimension on.
-            (!properties.transform.is_empty() || properties.preserve_3d)
+            (!properties.transform.is_empty() || properties.keeps_depth())
                 .then(|| Self::Transform(linear(&properties.transform)))
         }
     }
@@ -191,8 +199,8 @@ struct Space {
     parent: Option<FragmentId>,
     /// From the space to the pixels its text is drawn at.
     matrix: Linear,
-    /// `transform-style: preserve-3d`.
-    preserve_3d: bool,
+    /// The boxes around it pass no depth on to it.
+    flattens: bool,
     /// The scale of its text, which is 0 until it is first worked out.
     scale: f32,
 }
@@ -224,22 +232,21 @@ impl TextScales {
         for id in changed.made.iter().chain(changed.animated) {
             let fragment = tree.nodes.get(id);
             let change = fragment.and_then(Change::of);
-            let preserve_3d = fragment.is_some_and(|f| f.style.properties.preserve_3d);
-            let known = self.spaces.get(id);
-            let Some(change) = change else {
+            let (Some(fragment), Some(change)) = (fragment, change) else {
                 stale |= self.spaces.remove(id).is_some();
                 continue;
             };
+            let flattens = flattens(tree, fragment);
+            let known = self.spaces.get(id);
             if known.is_some_and(|space| {
                 space.change == change
-                    && space.preserve_3d == preserve_3d
+                    && space.flattens == flattens
                     && space.parent == self.outer(tree, *id).0
             }) {
                 continue;
             }
             let space = self.spaces.entry(*id).or_insert_with(Space::new);
             space.change = change;
-            space.preserve_3d = preserve_3d;
             stale = true;
         }
         if stale {
@@ -342,15 +349,17 @@ impl TextScales {
             self.place(tree, parent, done);
         }
         let outer = parent.map(|parent| &self.spaces[&parent]);
+        let flattens = flattens(tree, &tree.nodes[&id]);
         let around = outer.map_or(IDENTITY, |space| {
-            if space.preserve_3d {
-                space.matrix
-            } else {
+            if flattens {
                 flatten(space.matrix)
+            } else {
+                space.matrix
             }
         });
         let space = self.spaces.get_mut(&id).expect("a known space");
         space.parent = parent;
+        space.flattens = flattens;
         space.scale = match &space.change {
             Change::Transform(own) => scale_of(multiply(around, *own)),
             Change::Held(_) if space.scale != 0.0 => space.scale.max(1.0),
@@ -514,7 +523,7 @@ impl Space {
             change: Change::Transform(IDENTITY),
             parent: None,
             matrix: IDENTITY,
-            preserve_3d: false,
+            flattens: true,
             scale: 0.0,
         }
     }

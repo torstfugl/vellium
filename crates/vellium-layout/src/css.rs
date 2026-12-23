@@ -72,11 +72,14 @@ fn position(input: stylo::Position) -> taffy::Position {
 }
 
 fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool {
-    use style::values::computed::{Perspective, Rotate, Scale, Translate};
+    use style::values::computed::{
+        Perspective, Rotate, Scale, Translate, transform::TransformStyle,
+    };
     use style::values::specified::box_::{Contain, ContainerType, WillChangeBits};
 
     let box_style = style.get_box();
     if !box_style.transform.0.is_empty()
+        || box_style.transform_style == TransformStyle::Preserve3d
         || !matches!(box_style.translate, Translate::None)
         || !matches!(box_style.rotate, Rotate::None)
         || !matches!(box_style.scale, Scale::None)

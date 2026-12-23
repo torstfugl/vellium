@@ -673,7 +673,9 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         flex_or_grid_item: stacking.flex_or_grid_item,
         top_layer: stacking.top_layer_order,
         isolation: stacking.isolation,
-        stacking_containment: stacking.containment.layout || stacking.containment.paint,
+        stacking_containment: stacking.containment.layout
+            || stacking.containment.paint
+            || props.preserve_3d,
         visible: stacking.visibility == css::Visibility::Visible,
         background: color(art.background_color),
         background_propagated: box_paint.background_propagated,
@@ -734,7 +736,8 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         },
         animations: Arc::from(&*props.animations),
         perspective,
-        preserve_3d: props.preserve_3d,
+        preserve_3d: props.keeps_depth(),
+        in_inline: props.in_inline,
         clip: props
             .clip
             .as_ref()
