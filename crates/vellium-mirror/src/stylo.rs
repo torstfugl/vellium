@@ -1456,7 +1456,7 @@ impl Document {
             };
             let sheet_changes = stylist.flush(&guards);
             if !reset {
-                self.invalidate_structure(structural_edits, relocated);
+                self.invalidate_structure(stylist, structural_edits, relocated);
             }
             for id in animation_targets {
                 if let Some(node) = self.node(id).filter(|node| node.has_data.get()) {
@@ -1607,6 +1607,7 @@ impl Document {
     /// also affect ancestors or their neighboring branches.
     fn invalidate_structure(
         &self,
+        stylist: &Stylist,
         edits: impl IntoIterator<Item = (NodeId, StructuralEdit)>,
         relocated: impl IntoIterator<Item = NodeId>,
     ) {
@@ -1708,12 +1709,22 @@ impl Document {
                     hint(element, RestyleHint::RESTYLE_SELF);
                 }
             };
-            // An anchor can look at the siblings after it, so those before a
-            // changed place can match differently.
+            // Whether a rule for the element can look at the siblings after it.
+            // Its flags do not say so where a filter rejected the search.
+            let looks_at_siblings = |element: NodeRef<'_>| {
+                flags(element).intersects(ANCHORS)
+                    && stylist.any_applicable_rule_data(element, |data| {
+                        data.relative_invalidation_map_attributes()
+                            .searches_siblings
+                    })
+            };
+            // Such an anchor before a changed place can match differently.
             if edit.membership_changed && parent.0.selector_flags.get() & HOLDS_ANCHOR != 0 {
                 self.count_examined(parent.0.children.len());
                 for child in parent.dom_children().filter_map(|node| node.as_element()) {
-                    consider_anchor(child);
+                    if looks_at_siblings(child) {
+                        consider_anchor(child);
+                    }
                 }
             }
             let Some(parent) = parent.as_element() else {
@@ -1748,7 +1759,9 @@ impl Document {
                         break;
                     }
                     self.count_examined(1);
-                    consider_anchor(prior);
+                    if looks_at_siblings(prior) {
+                        consider_anchor(prior);
+                    }
                 }
             }
         }

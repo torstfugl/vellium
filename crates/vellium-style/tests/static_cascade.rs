@@ -1351,6 +1351,63 @@ fn an_insert_into_a_long_list_does_not_look_at_every_sibling() {
     }
 }
 
+/// A `:has()` that looks only at what an element contains stays the same when
+/// siblings come and go. The first rule with `+` or `~` changes that.
+#[test]
+fn an_insert_restyles_the_has_anchors_that_look_at_siblings() {
+    const ROWS: u32 = 400;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let mut setup = vec![
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+        record(Opcode::SheetInsert, 900, 0, 0),
+        record(Opcode::SheetInsert, 900, 1, 1),
+        // Before the card, which anchors a selector of the fixture.
+        record(Opcode::CreateElement, 100, 6, 1),
+        record(Opcode::Insert, BODY, 100, CARD),
+    ];
+    for row in (1000..1000 + 2 * ROWS).step_by(2) {
+        setup.extend([
+            record(Opcode::CreateElement, row, 6, 1),
+            record(Opcode::SetAttr, row, CLASS, 2),
+            record(Opcode::CreateElement, row + 1, 7, 1),
+            record(Opcode::SetAttr, row + 1, CLASS, 3),
+            record(Opcode::Insert, row, row + 1, 0),
+            record(Opcode::Insert, 100, row, 0),
+        ]);
+    }
+    let rules = [
+        ".row:has(> .icon) { width: 12px }",
+        ".row:has(.icon) > .icon { width: 13px }",
+        "row",
+        "icon",
+    ];
+    let setup = batch_bytes(&setup, &rules);
+    document.apply_journal(&mut decoder, &setup).unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    let mut insert = |node: u32, class: &str, sheet: &[Record], rule: &str| {
+        let mut edits = sheet.to_vec();
+        edits.extend([
+            record(Opcode::CreateElement, node, 6, 1),
+            record(Opcode::SetAttr, node, CLASS, 0),
+            record(Opcode::Insert, 100, node, 1000 + ROWS),
+        ]);
+        let edits = batch_bytes(&edits, &[class, rule]);
+        document.apply_journal(&mut decoder, &edits).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        (document.restyled_elements(), width(&document, 1000))
+    };
+    let (restyled, first) = insert(200, "row", &[], "");
+    assert!(restyled < 10, "{restyled} elements");
+    assert_eq!(first, 12.0);
+    let rule = record(Opcode::SheetInsert, 900, 2, 1);
+    insert(201, "row", &[rule], ".row:has(~ .last) { width: 14px }");
+    let (_, first) = insert(202, "last", &[], "");
+    assert_eq!(first, 14.0);
+}
+
 /// More children than a restyle keeps a list of, put into a list that has
 /// styles, and as many as it does keep.
 #[test]

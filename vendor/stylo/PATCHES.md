@@ -76,6 +76,13 @@ names are interned, so `PseudoElement` stays `Copy`. All names share one
 index, and the embedding compares the name through
 `pseudo_element_matching_fn`.
 
+## Say whether a `:has()` looks at siblings
+
+In `invalidation/element/invalidation_map.rs`, the map of relative selectors
+notes whether any of them starts with `+` or `~`. When none does, a change to
+a child list cannot reach the anchors among the siblings, and the embedding
+leaves them alone.
+
 ## Accept AVIF and SVG in `image-set()` type hints
 
 In `device/servo.rs`, `is_supported_mime_type` reports `image/avif` and

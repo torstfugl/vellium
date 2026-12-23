@@ -399,6 +399,8 @@ pub struct AdditionalRelativeSelectorInvalidationMap {
     pub used: bool,
     /// Flag indicating if invalidating a relative selector requires ancestor traversal.
     pub needs_ancestors_traversal: bool,
+    /// Flag indicating if any relative selector looks at later siblings of its anchor.
+    pub searches_siblings: bool,
 }
 
 impl Default for AdditionalRelativeSelectorInvalidationMap {
@@ -416,6 +418,7 @@ impl AdditionalRelativeSelectorInvalidationMap {
             any_to_selector: SmallVec::default(),
             used: false,
             needs_ancestors_traversal: false,
+            searches_siblings: false,
         }
     }
 
@@ -424,6 +427,7 @@ impl AdditionalRelativeSelectorInvalidationMap {
         self.ts_state_to_selector.clear();
         self.type_to_selector.clear();
         self.any_to_selector.clear();
+        self.searches_siblings = false;
     }
 
     /// Shrink the capacity of hash maps if needed.
@@ -1313,6 +1317,8 @@ impl<'a, 'b> RelativeSelectorDependencyCollector<'a, 'b> {
             | RelativeSelectorMatchHint::InSubtree => true,
             _ => false,
         };
+        self.additional_relative_selector_invalidation_map
+            .searches_siblings |= !self.selector.match_hint.is_descendant_direction();
         loop {
             // Reset the compound state.
             self.compound_state = PerCompoundState::new(index);
