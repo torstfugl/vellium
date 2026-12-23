@@ -724,3 +724,36 @@ fn a_long_box_follows_its_containing_block() {
         }
     }
 }
+
+/// An `input` shows none of its children, wherever script puts them.
+#[test]
+fn what_goes_into_an_input_is_not_exposed() {
+    let pack = Fixture::new(CSS).pack();
+    let mut field = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        field = edits.element(super::BODY, "input", &[]);
+    });
+    let inside = scene.edits.create("p");
+    let text = scene.edits.create_text("inside");
+    scene.edits.insert(inside, text, 0);
+    assert_eq!(scene.pass_through(field, inside, 0), 3);
+}
+
+/// A light child without a slot is not in the flat tree, and neither is what
+/// goes into it.
+#[test]
+fn what_goes_below_a_light_child_without_a_slot_is_not_exposed() {
+    let pack = Fixture::new(CSS).pack();
+    let mut light = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        let host = edits.element(super::BODY, "div", &[]);
+        light = edits.element(host, "div", &[]);
+        let shadow = edits.attach_shadow(host);
+        let shown = edits.element(shadow, "b", &[]);
+        edits.text(shown, "in the shadow tree");
+    });
+    let inside = scene.edits.create("p");
+    let text = scene.edits.create_text("inside");
+    scene.edits.insert(inside, text, 0);
+    assert_eq!(scene.pass_through(light, inside, 0), 3);
+}

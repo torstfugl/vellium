@@ -75,6 +75,14 @@ fn has_slots(doc: &Document, id: NodeId) -> bool {
     doc.shadow_root(id).is_some() || doc.containing_shadow_root(id).is_some()
 }
 
+/// Whether an element shows a child, which it does not in place of its shadow
+/// tree, its slotted nodes or its value.
+fn shows_child(doc: &Document, parent: NodeId, child: NodeId) -> bool {
+    let replaced = doc.parent(child) == Some(parent)
+        && (doc.shadow_root(parent).is_some() || !doc.assigned_nodes(parent).is_empty());
+    !replaced && !is_field(doc, parent)
+}
+
 impl Tree {
     pub fn new(
         doc: &Document,
@@ -133,13 +141,15 @@ impl Tree {
     fn around(&self, doc: &Document, id: NodeId) -> Option<Around> {
         let mut in_modal = self.modal.is_none();
         let (mut shown, mut disabled, mut parent) = (None, None, None);
+        let mut below = id;
         for id in std::iter::successors(doc.flat_parent(id), |&id| doc.flat_parent(id)) {
+            let child = std::mem::replace(&mut below, id);
             // What is around the modal dialog only disables it.
             if in_modal && self.modal.is_some() {
                 disabled = disabled.or_else(|| aria_disabled(doc, id));
                 continue;
             }
-            if excluded(doc, id) {
+            if excluded(doc, id) || !shows_child(doc, id, child) {
                 return None;
             }
             shown = shown.or_else(|| visible(doc, id));
