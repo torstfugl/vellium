@@ -19,7 +19,10 @@ use vellium_types::{
     },
 };
 
-use crate::{LayoutEngine, text_scale::run_scale};
+use crate::{
+    LayoutEngine,
+    text_scale::{MAX_SIZES, run_scale},
+};
 
 /// The most bytes of glyph bitmaps to hold for text that a transform scales.
 pub(crate) const SCALED_GLYPH_BYTES: u64 = 32 * 1024 * 1024;
@@ -50,6 +53,8 @@ pub(crate) struct Uploads {
     /// The bytes of the glyphs sent for scaled text.
     scaled: FxHashMap<GlyphKey, u64>,
     scaled_bytes: u64,
+    /// The device scale at which all scaled text last fitted at its best size.
+    fitted: Option<f64>,
     /// The glyphs that scaled text needs and that are not sent yet.
     wanted: Vec<GlyphKey>,
     /// The bytes of a glyph not made yet for each square pixel of its font
@@ -66,6 +71,7 @@ impl Uploads {
             sender,
             scaled: FxHashMap::default(),
             scaled_bytes: 0,
+            fitted: None,
             wanted: Vec::new(),
             density: 0.5,
             sent: HashSet::new(),
@@ -160,6 +166,12 @@ impl Uploads {
         Ok(())
     }
 
+    /// Whether [`Self::fit`] would find nothing new for the texts it was last
+    /// given.
+    pub fn settled(&self, dpr: f64) -> bool {
+        self.fitted == Some(dpr) && self.scaled_bytes <= SCALED_GLYPH_BYTES
+    }
+
     /// Frees the bitmaps of scaled text that `texts`, all there is with the
     /// scale of each, do not use, and notes which of theirs are missing. Does
     /// nothing and returns false if they take more than scaled text may.
@@ -171,6 +183,7 @@ impl Uploads {
         dpr: f64,
     ) -> Result<bool, EngineError> {
         let unscaled = GlyphKey::units(dpr);
+        self.fitted = None;
         let mut used = FxHashSet::default();
         let mut wanted = Vec::new();
         let mut bytes = 0;
@@ -218,6 +231,7 @@ impl Uploads {
                 self.sent.remove(&key);
             }
         }
+        self.fitted = (max_size == MAX_SIZES[0]).then_some(dpr);
         Ok(true)
     }
 

@@ -585,7 +585,12 @@ impl<'pack> StaticDocument<'pack> {
         self.text_scales.project(&geometry, dpr as f32);
         let moved = self.text_scales.find_near(&self.snapshot);
         // The glyphs of the same text can have changed.
-        if !moved && changes.made.is_empty() && changes.shifted.is_empty() {
+        let made = |text: &crate::text_scale::Near| changes.made.contains(&text.id);
+        let same = || {
+            changes.made.is_empty() && changes.shifted.is_empty()
+                || self.uploads.settled(dpr) && !self.text_scales.near().iter().any(made)
+        };
+        if !moved && same() {
             return Ok(Vec::new());
         }
         let fonts = &self.layout.fonts;

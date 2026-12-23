@@ -353,6 +353,60 @@ fn a_single_change_is_sharp_at_once_and_a_key_press_adds_one_glyph() {
 }
 
 #[test]
+fn a_pan_makes_nothing_and_what_changes_after_it_gets_its_bitmaps() {
+    let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
+    let canvas = fixture.element(BODY, "div", &[("style", "transform: scale(2)")]);
+    let cards = ["ab", "cd"].map(|value| {
+        let card = fixture.element(canvas, "div", &[]);
+        (card, fixture.text(card, value))
+    });
+    let pack = fixture.pack();
+    let mut page = Page::new(&pack, 1.0);
+    let scaled = |made: &HashSet<GlyphKey>, scale: f64| {
+        let units = GlyphKey::units(scale);
+        made.iter().filter(|key| key.scale == units).count()
+    };
+    let mut at = 0;
+    let mut pan = |page: &mut Page| {
+        at += 16;
+        let value = format!("translate({at}px, 0) scale(2)");
+        page.style(canvas, "transform", &value);
+        page.show(at)
+    };
+    assert!(pan(&mut page).is_empty());
+
+    // `show` checks that paint has what it needs.
+    let mut writer = BatchWriter::new();
+    writer
+        .record(Opcode::SetText, 0, cards[0].1, "ax", 0)
+        .unwrap();
+    apply(&mut page.engine, &mut page.journal, writer);
+    assert_eq!(scaled(&pan(&mut page), 2.0), 1);
+    assert_eq!(
+        page.held
+            .keys()
+            .filter(|key| key.scale == GlyphKey::units(2.0))
+            .count(),
+        4
+    );
+    assert!(pan(&mut page).is_empty());
+
+    page.dpr = 1.5;
+    assert_eq!(scaled(&pan(&mut page), 3.0), 4);
+    assert!(pan(&mut page).is_empty());
+
+    page.style(cards[1].0, "display", "none");
+    pan(&mut page);
+    assert_eq!(
+        page.held
+            .keys()
+            .filter(|key| key.scale == GlyphKey::units(3.0))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn will_change_keeps_its_first_scale_and_an_animation_its_largest() {
     let mut fixture = Fixture::new(
         "div { transform-origin: 0 0 } body { margin: 0; font: 16px monospace }
