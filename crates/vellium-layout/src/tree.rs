@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! The box tree, which layout keeps between updates.
 use std::{
-    collections::HashMap,
     ops::{Index, IndexMut},
     rc::Rc,
 };
 
+use rustc_hash::FxHashMap;
 use style::{
     properties::ComputedValues,
     values::specified::box_::{DisplayInside, DisplayOutside},
@@ -50,7 +50,7 @@ pub(crate) struct BoxTree<'a> {
 /// by the address of the computed style, which the entry keeps alive. The style
 /// of a paragraph or of a box without a computed style is by its kind alone.
 type Styles =
-    HashMap<(Option<*const ComputedValues>, u8), (Option<Css>, Rc<taffy::Style<style::Atom>>)>;
+    FxHashMap<(Option<*const ComputedValues>, u8), (Option<Css>, Rc<taffy::Style<style::Atom>>)>;
 
 /// Boxes by id. The slots of removed boxes are used again.
 #[derive(Debug, Default)]

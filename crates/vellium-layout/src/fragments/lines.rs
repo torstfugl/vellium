@@ -269,7 +269,7 @@ impl Emitter<'_, '_> {
                             {
                                 previous = Some(bytes.clone());
                                 cluster = ranges.len() as u32;
-                                ranges.extend(inline.ranges(bytes.clone()));
+                                inline.push_ranges(bytes.clone(), &mut ranges);
                             }
                             if marker.is_some_and(|marker| {
                                 let extent = marker.layout.width();

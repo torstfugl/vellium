@@ -126,6 +126,29 @@ impl Sources {
         run.index as usize + passed.min(count)
     }
 
+    /// Visits the sources of the characters that start in `bytes`.
+    pub fn between(&self, bytes: Range<usize>, mut visit: impl FnMut(Source)) {
+        let after = |run: &Run| (run.first.byte as usize) < bytes.start;
+        let from = self.runs.partition_point(after).saturating_sub(1);
+        for (place, run) in self.runs.iter().enumerate().skip(from) {
+            let count = self.end(place) - run.index;
+            let inside = bytes.start.saturating_sub(run.first.byte as usize);
+            let first = match run.bytes {
+                _ if inside == 0 => 0,
+                0 => count,
+                1 => inside as u32,
+                bytes => inside.div_ceil(usize::from(bytes)) as u32,
+            };
+            for index in first..count {
+                let source = run.at(index);
+                if source.byte as usize >= bytes.end {
+                    return;
+                }
+                visit(source);
+            }
+        }
+    }
+
     /// The source of the character that starts at `byte`.
     pub fn at_byte(&self, byte: usize) -> Option<(usize, Source)> {
         let index = self.from_byte(byte);
@@ -250,6 +273,12 @@ mod tests {
                     .get(index)
                     .filter(|source| source.byte as usize == byte);
                 assert_eq!(runs.at_byte(byte), source.map(|&source| (index, source)));
+                for end in [byte, byte + 1, byte + 4, byte + 30] {
+                    let mut between = Vec::new();
+                    runs.between(byte..end, |source| between.push(source));
+                    let inside = |source: &&Source| (source.byte as usize) < end;
+                    assert!(between.iter().eq(list[index..].iter().take_while(inside)));
+                }
             }
             let nodes: Vec<_> = list
                 .chunk_by(|a, b| a.range.node == b.range.node)

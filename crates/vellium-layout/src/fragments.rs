@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use rustc_hash::FxHashMap;
 use style::{properties::ComputedValues, values::specified::box_::Contain};
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
@@ -201,9 +202,9 @@ struct Around {
 /// Each is found by the address of its style, which the entry keeps alive.
 #[derive(Default)]
 struct Paints {
-    text: HashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
+    text: FxHashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
     /// What the last box of each style paints with.
-    boxes: HashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
+    boxes: FxHashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
 }
 
 impl Paints {

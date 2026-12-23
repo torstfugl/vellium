@@ -785,13 +785,11 @@ impl Inline {
         moved
     }
 
-    pub(crate) fn ranges(&self, bytes: Range<usize>) -> Vec<TextRange> {
-        let start = self.sources.from_byte(bytes.start);
-        let end = self.sources.from_byte(bytes.end);
-        let mut ranges: Vec<TextRange> = Vec::new();
-        for source in self.sources.range(start..end) {
-            let range = source.range;
-            if let Some(last) = ranges.last_mut()
+    /// Adds the DOM text behind `bytes`.
+    pub(crate) fn push_ranges(&self, bytes: Range<usize>, ranges: &mut Vec<TextRange>) {
+        let before = ranges.len();
+        self.sources.between(bytes, |Source { range, .. }| {
+            if let Some(last) = ranges[before..].last_mut()
                 && last.node == range.node
                 && last.end_utf16 >= range.start_utf16
             {
@@ -799,8 +797,7 @@ impl Inline {
             } else {
                 ranges.push(range);
             }
-        }
-        ranges
+        });
     }
 }
 
