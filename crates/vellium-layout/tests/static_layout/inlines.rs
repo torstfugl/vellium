@@ -787,3 +787,25 @@ fn typing_among_many_relative_inline_boxes_costs_about_what_static_ones_do() {
     let still = typing_time(8000, STYLE);
     assert!(moved < still * 3, "relative {moved:?}, static {still:?}");
 }
+
+#[test]
+fn a_point_where_moved_text_is_clipped_does_not_find_it() {
+    let mut fixture = sans_page("");
+    let built = build(
+        &mut fixture,
+        r#"<div id="d" style="overflow: hidden; width: 200px"><span id="m" class="moved" style="top: 21px; left: 14px">eta</span></div>"#,
+    );
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+    let mut page = Page::open(&pack, built);
+    let text = NodeId::from_raw(page.texts[0]);
+    let point = Point { x: 20.0, y: 30.0 };
+    assert!(!page.hits(point.x, point.y).contains(&page.ids["m"]));
+    for id in [page.ids["d"], BODY, 1] {
+        let hit = NodeId::from_raw(id);
+        let caret = page.query(Query::CaretAtHit { hit, point });
+        assert!(
+            matches!(caret, QueryValue::Caret(Some(found)) if found == (text, 3)),
+            "{id}: {caret:?}"
+        );
+    }
+}

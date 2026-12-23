@@ -309,6 +309,7 @@ impl Flows {
         Finder {
             geometry,
             flows: self,
+            hit,
             point,
             platform,
         }
@@ -685,6 +686,8 @@ struct Target<'a> {
 struct Finder<'a, 'g> {
     geometry: &'a Geometry<'g>,
     flows: &'a Flows,
+    /// What hit testing found at the point.
+    hit: NodeId,
     point: Point,
     platform: movement::EditingPlatform,
 }
@@ -859,20 +862,33 @@ impl<'a> Finder<'a, '_> {
         beside(self.document(), fragment.owner, after)
     }
 
+    /// Whether the hit is in the element of a fragment.
+    fn hits(&self, fragment: FragmentId) -> bool {
+        let owner = self.geometry.tree.nodes.get(&fragment).map(|f| f.owner);
+        let document = self.document();
+        std::iter::successors(Some(self.hit), |&node| document.flat_parent(node))
+            .any(|node| Some(node) == owner)
+    }
+
     fn in_flow(&self, flow: &'a Flow) -> Option<Caret> {
         let container = self.geometry.tree.nodes.get(&flow.fragment)?;
         let point = self.content_point(container)?;
         let x = point.x - flow.origin.x;
         let y = point.y - flow.origin.y;
-        // Displaced text is where it is painted, and not on its line.
-        for (index, line) in flow.painted_lines().enumerate() {
-            if !flow.moved.iter().any(|moved| moved.line == index) {
+        // Displaced text is where it is painted, and not on its line. Where it
+        // is clipped or covered, the hit is outside its inline box.
+        for moved in flow.moved.chunk_by(|a, b| a.line == b.line) {
+            if !moved.iter().any(|moved| self.hits(moved.fragment)) {
                 continue;
             }
+            let index = moved[0].line;
+            let line = flow.layout.get(index)?;
             let vertical = Vertical::new(&line);
             let hit = flow.stops(index, &line).into_iter().find(|stop| {
                 let (top, height) = vertical.of(stop);
-                stop.inside.is_some() && stop.x.contains(&x) && (top..top + height).contains(&y)
+                stop.inside.is_some_and(|inside| self.hits(inside))
+                    && stop.x.contains(&x)
+                    && (top..top + height).contains(&y)
             });
             if let Some(hit) = hit
                 && let [target] = &self.targets(flow, index, &[hit])[..]
