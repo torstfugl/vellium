@@ -1183,6 +1183,7 @@ impl DocumentEngine for StaticDocument<'_> {
             .as_ref()
             .unwrap_or(self.cascade.resources().document_url);
         if let Some(mut projection) = cache.projection.take()
+            && projection.knows_changes(&self.snapshot)
             && let Some(edited) =
                 cache
                     .semantics

@@ -220,6 +220,12 @@ impl Projection {
         self.document
     }
 
+    /// Whether the fragments still tell all that changed since this was made.
+    /// If not, as when a page fills up, [`Self::patch`] has no way to follow.
+    pub fn knows_changes(&self, tree: &FragmentTree) -> bool {
+        tree.nodes.changes_since(self.seen).is_some()
+    }
+
     pub fn note_removed(&mut self, removed: &[Arc<Fragment>]) {
         let removed = removed.iter();
         self.removed
