@@ -5,6 +5,7 @@ use vellium_layout::StaticDocument;
 use vellium_types::{
     Rect,
     engine::{DocumentEngine, FrameInput, ScrollbarTheme},
+    journal::Opcode,
     render::{FrameTick, Viewport, resource_channel},
 };
 
@@ -537,5 +538,25 @@ fn a_fixed_box_larger_than_the_viewport_adds_no_scrollbars_to_the_root() {
             (320, 220),
             "{style} quirks {quirks}"
         );
+    }
+}
+
+/// The marker of a list item has the overflow of the item, and scrolls too.
+#[test]
+fn a_list_item_scrolls_instead_of_its_marker() {
+    let css = "li { overflow: scroll; height: 40px; font-size: 30px } p { height: 90px }";
+    let pack = Fixture::new(css).pack();
+    // Which of the two comes first differs from one engine to the next.
+    for _ in 0..12 {
+        let mut engine = super::accessibility::engine(&pack);
+        let mut edits = super::editor::Edits::new();
+        let item = edits.element(super::BODY, "li", &[]);
+        edits.element(item, "p", &[]);
+        edits.record(Opcode::ScrollTo, item, 0, 15.0_f32.to_bits());
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&super::query_tests::input()).unwrap();
+        let tree = engine.snapshot().0;
+        let scroll = super::find(tree, item).scroll.as_ref().unwrap();
+        assert_eq!(scroll.offset.y, 15.0);
     }
 }

@@ -6,7 +6,7 @@ use crate::fragments::Changes;
 use vellium_types::{
     NodeId, Point, ScrollOffset,
     engine::ScrollerOffset,
-    fragment::{FragmentId, FragmentTree, ScrollFrame},
+    fragment::{Fragment, FragmentId, FragmentKind, FragmentTree, ScrollFrame},
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -21,6 +21,13 @@ pub(crate) struct ScrollState {
     positions: BTreeMap<NodeId, Position>,
     fragments: BTreeMap<NodeId, FragmentId>,
     changed: bool,
+}
+
+fn is_generated(fragment: &Fragment) -> bool {
+    matches!(
+        fragment.kind,
+        FragmentKind::Before | FragmentKind::After | FragmentKind::Marker
+    )
 }
 
 impl ScrollState {
@@ -41,6 +48,16 @@ impl ScrollState {
             if let Some(scroll) = &fragment.scroll
                 && (scroll.scroll_x || scroll.scroll_y)
             {
+                // A box generated for an element can scroll as well, and the
+                // offset is the one of the element's own box.
+                let own = self.fragments.get(&scroll.owner);
+                if is_generated(fragment)
+                    && own
+                        .and_then(|id| tree.nodes.get(id))
+                        .is_some_and(|own| !is_generated(own) && own.scroll.is_some())
+                {
+                    continue;
+                }
                 if self.fragments.insert(scroll.owner, fragment.id).is_none() {
                     self.renumber(scroll.owner);
                 }
