@@ -2260,6 +2260,70 @@ fn filter_composition_applies_the_effect_clip_after_blur() {
 }
 
 #[test]
+fn a_context_in_a_flat_box_sorts_on_its_own_and_moves_as_one_plane() {
+    let Some(mut gpu) = gpu() else { return };
+    let near = |z: f32, style: PaintValues| {
+        let mut style = style;
+        style.properties.transform = Box::new([Transform::Translate {
+            xy: Default::default(),
+            z,
+        }]);
+        style
+    };
+    let deep = || {
+        let mut style = PaintValues::default();
+        style.properties.preserve_3d = true;
+        style
+    };
+    let mut scene = Scene::new([40, 20], 1.0, PaintValues::default());
+    let area = Rect::new(0.0, 0.0, 40.0, 20.0);
+    let outer = scene.add(ROOT, area, deep()).id;
+    // A flat box with a context in it, before a box that is nearer than the
+    // flat box and further than what is in it.
+    let flat = scene.add(outer, area, near(5.0, PaintValues::default())).id;
+    let inner = scene.add(flat, area, deep()).id;
+    let red = solid(color(1.0, 0.0, 0.0));
+    let blue = solid(color(0.0, 0.0, 1.0));
+    scene.add(inner, Rect::new(0.0, 0.0, 20.0, 20.0), near(50.0, red));
+    scene.add(inner, Rect::new(10.0, 0.0, 20.0, 20.0), near(40.0, blue));
+    let black = solid(color(0.0, 0.0, 0.0));
+    scene.add(outer, Rect::new(0.0, 10.0, 40.0, 10.0), near(10.0, black));
+    let rgba = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+    assert_eq!(rgba.at(5, 5), RED);
+    assert_eq!(rgba.at(15, 5), RED);
+    assert_eq!(rgba.at(25, 5), BLUE);
+    assert_eq!(rgba.at(15, 15), [0, 0, 0, 255]);
+}
+
+#[test]
+fn boxes_in_one_tilted_plane_keep_their_paint_order() {
+    let Some(mut gpu) = gpu() else { return };
+    let (sin, cos) = 0.7_f32.sin_cos();
+    let mut card = solid(color(1.0, 0.0, 0.0));
+    card.properties.preserve_3d = true;
+    card.properties.transform = Box::new([Transform::Matrix([
+        [cos, 0.0, -sin, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [sin, 0.0, cos, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ])]);
+    let mut scene = Scene::new([80, 40], 1.0, PaintValues::default());
+    let card = scene.add(ROOT, Rect::new(0.0, 0.0, 80.0, 40.0), card).id;
+    // One on each side of the axis, so that the middle of one is behind the
+    // middle of the card.
+    for (x, fill) in [(10.0, [0.0, 0.0, 1.0]), (50.0, [0.0, 0.0, 0.0])] {
+        let mut label = solid(color(fill[0], fill[1], fill[2]));
+        label.properties.transform = Box::new([scale(1.1, 1.1)]);
+        scene.add(card, Rect::new(x, 10.0, 20.0, 20.0), label);
+    }
+    let rgba = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+    let across = |x: f32| (40.0 + (x - 40.0) * cos) as usize;
+    assert_eq!(rgba.at(across(20.0), 20), BLUE);
+    assert_eq!(rgba.at(across(40.0), 20), RED);
+    assert_eq!(rgba.at(across(60.0), 20), [0, 0, 0, 255]);
+}
+
+#[test]
 fn crossing_preserved_planes_draw_in_css_paint_order() {
     let Some(mut gpu) = gpu() else { return };
     let mut scene = Scene::new([43, 35], 1.0, PaintValues::default());

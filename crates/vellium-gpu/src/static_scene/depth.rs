@@ -9,6 +9,14 @@ use vellium_types::{Rect, fragment::FragmentId};
 struct Plane {
     context: TransformId,
     transform: TransformId,
+    /// A node in the plane that the whole context lies flat in.
+    around: Option<TransformId>,
+}
+
+/// The plane of a transform node and those around it, from the inside out.
+fn planes_of(planes: &[Option<Plane>], transform: TransformId) -> impl Iterator<Item = Plane> {
+    let plane = |id: TransformId| planes[id.0 as usize];
+    std::iter::successors(plane(transform), move |inner| plane(inner.around?))
 }
 
 pub(super) fn paint_order(
@@ -21,16 +29,16 @@ pub(super) fn paint_order(
     for (i, node) in properties.transforms.iter().enumerate().skip(1) {
         let parent = node.parent.0 as usize;
         let transform = TransformId(i as u32);
-        planes[i] = if properties.transforms[parent].preserve_3d {
-            let context = planes[parent].map_or(node.parent, |plane| plane.context);
-            Some(Plane { context, transform })
-        } else if node.preserve_3d && planes[parent].is_none() {
-            Some(Plane {
+        planes[i] = match planes[parent] {
+            Some(plane) if properties.transforms[parent].preserve_3d && !node.flattens => {
+                Some(Plane { transform, ..plane })
+            }
+            around if node.preserve_3d => Some(Plane {
                 context: transform,
                 transform,
-            })
-        } else {
-            planes[parent]
+                around: around.map(|_| node.parent),
+            }),
+            around => around,
         };
     }
     let mut order: Vec<_> = (0..items.len()).collect();
@@ -51,45 +59,108 @@ pub(super) fn paint_order(
         }
     }
 
+    // A context sorts before the one around it, which then moves it as a part
+    // of one plane.
+    let level = |plane: Plane| planes_of(&planes, plane.transform).count();
+    let deepest = planes.iter().flatten().map(|&plane| level(plane)).max();
+    for level in (1..=deepest.unwrap_or(0)).rev() {
+        sort_level(items, matrices, &planes, &crossing, level, &mut order);
+    }
+    order
+}
+
+/// Sorts the contexts with `level` planes from the outermost to their own.
+fn sort_level(
+    items: &[DisplayItem],
+    matrices: &[Matrix],
+    planes: &[Option<Plane>],
+    crossing: &HashSet<TransformId>,
+    level: usize,
+    order: &mut [usize],
+) {
+    let plane_of = |index: usize| {
+        let transform = items[index].properties.transform;
+        let outside = planes_of(planes, transform).count().checked_sub(level)?;
+        planes_of(planes, transform).nth(outside)
+    };
     let mut depth = vec![None; matrices.len()];
     let mut start = 0;
-    while start < items.len() {
-        let item = &items[start];
-        let Some(plane) = planes[item.properties.transform.0 as usize] else {
+    while start < order.len() {
+        let Some(plane) = plane_of(order[start]) else {
             start += 1;
             continue;
         };
-        let effect = item.properties.effect;
+        let effect = items[order[start]].properties.effect;
         let mut end = start + 1;
-        while end < items.len()
-            && items[end].properties.effect == effect
-            && planes[items[end].properties.transform.0 as usize]
-                .is_some_and(|other| other.context == plane.context)
+        while end < order.len()
+            && items[order[end]].properties.effect == effect
+            && plane_of(order[end]).is_some_and(|other| other.context == plane.context)
         {
             end += 1;
         }
         if !crossing.contains(&plane.context) {
-            for item in &items[start..end] {
-                let plane = planes[item.properties.transform.0 as usize].unwrap();
-                let transform = plane.transform.0 as usize;
-                depth[transform].get_or_insert_with(|| {
-                    let x = item.bounds.origin.x + item.bounds.size.width * 0.5;
-                    let y = item.bounds.origin.y + item.bounds.size.height * 0.5;
-                    let m = matrices[transform];
-                    let z = m[0][2] * x + m[1][2] * y + m[3][2];
-                    let w = m[0][3] * x + m[1][3] * y + m[3][3];
-                    z / w.max(1e-6)
+            let mut seen: Vec<([f64; 3], f32)> = Vec::new();
+            for &index in &order[start..end] {
+                let transform = plane_of(index).unwrap().transform.0 as usize;
+                if depth[transform].is_some() {
+                    continue;
+                }
+                let own = plane_depth(matrices[transform]);
+                // Boxes in one plane keep their order, wherever they are on it.
+                let corners = project(
+                    items[index].bounds,
+                    matrices[items[index].properties.transform.0 as usize],
+                );
+                let same = own.and_then(|own| {
+                    seen.iter().find(|(other, _)| {
+                        let [a, b, c] = std::array::from_fn(|i| own[i] - other[i]);
+                        corners
+                            .iter()
+                            .all(|[x, y]| (a * x + b * y + c).abs() < COPLANAR)
+                    })
                 });
+                let z =
+                    same.map_or_else(|| depth_in(&items[index], matrices, transform), |&(_, z)| z);
+                depth[transform] = Some(z);
+                seen.extend(own.map(|own| (own, z)));
             }
-            let z = |index: usize| {
-                let plane = planes[items[index].properties.transform.0 as usize].unwrap();
-                depth[plane.transform.0 as usize].unwrap()
-            };
+            let z = |index: usize| depth[plane_of(index).unwrap().transform.0 as usize].unwrap();
             order[start..end].sort_by(|&a, &b| z(a).total_cmp(&z(b)));
         }
         start = end;
     }
-    order
+}
+
+/// Planes closer than this many pixels count as one.
+const COPLANAR: f64 = 1e-2;
+
+/// How near the center of an item is, on the plane of a transform node.
+fn depth_in(item: &DisplayItem, matrices: &[Matrix], plane: usize) -> f32 {
+    let x = item.bounds.origin.x + item.bounds.size.width * 0.5;
+    let y = item.bounds.origin.y + item.bounds.size.height * 0.5;
+    let m = matrices[plane];
+    let own = item.properties.transform.0 as usize;
+    if own != plane
+        && let Some([a, b, c]) = plane_depth(m)
+    {
+        // Another transform took the item to its place on the plane.
+        let at = matrices[own];
+        let [x, y, w] = [0, 1, 3].map(|i| f64::from(at[0][i] * x + at[1][i] * y + at[3][i]));
+        return ((a * x + b * y) / w.max(1e-6) + c) as f32;
+    }
+    let z = m[0][2] * x + m[1][2] * y + m[3][2];
+    let w = m[0][3] * x + m[1][3] * y + m[3][3];
+    z / w.max(1e-6)
+}
+
+/// Z/W of a plane, which is affine in projected X/W and Y/W. `None` if the
+/// plane is seen from its edge.
+fn plane_depth(world: Matrix) -> Option<[f64; 3]> {
+    let InversePlane(inverse) = InversePlane::new(world)?;
+    let z = [world[0][2], world[1][2], world[3][2]].map(f64::from);
+    Some(std::array::from_fn(|column| {
+        (0..3).map(|i| z[i] * inverse[i][column]).sum()
+    }))
 }
 
 type Point = [f64; 2];
@@ -97,7 +168,7 @@ type Point = [f64; 2];
 struct Surface {
     transform: TransformId,
     polygon: Vec<Point>,
-    /// Z/W is affine in projected X/W and Y/W for a single plane.
+    /// See [`plane_depth`].
     depth: [f64; 3],
 }
 
@@ -109,37 +180,33 @@ fn intersections(
     let mut groups: HashMap<_, Vec<Surface>> = HashMap::new();
     let mut crossing = HashSet::new();
     for item in items {
-        let transform = item.properties.transform.0 as usize;
-        let Some(plane) = planes[transform] else {
-            continue;
-        };
-        if crossing.contains(&plane.context) {
-            continue;
-        }
-        let world = matrices[plane.transform.0 as usize];
-        let Some(InversePlane(inverse)) = InversePlane::new(world) else {
-            continue;
-        };
-        let z = [world[0][2], world[1][2], world[3][2]].map(f64::from);
-        let depth = std::array::from_fn(|column| (0..3).map(|i| z[i] * inverse[i][column]).sum());
-        let polygon = project(item.bounds, matrices[transform]);
-        if polygon.len() < 3 || area(&polygon).abs() < 1e-6 {
-            continue;
-        }
-        let surface = Surface {
-            transform: plane.transform,
-            polygon,
-            depth,
-        };
-        let siblings = groups.entry(plane.context).or_default();
-        if siblings
-            .iter()
-            .any(|other| other.transform != surface.transform && intersects(other, &surface))
-        {
-            crossing.insert(plane.context);
-            siblings.clear();
-        } else {
-            siblings.push(surface);
+        let transform = item.properties.transform;
+        for plane in planes_of(planes, transform) {
+            if crossing.contains(&plane.context) {
+                continue;
+            }
+            let Some(depth) = plane_depth(matrices[plane.transform.0 as usize]) else {
+                continue;
+            };
+            let polygon = project(item.bounds, matrices[transform.0 as usize]);
+            if polygon.len() < 3 || area(&polygon).abs() < 1e-6 {
+                continue;
+            }
+            let surface = Surface {
+                transform: plane.transform,
+                polygon,
+                depth,
+            };
+            let siblings = groups.entry(plane.context).or_default();
+            if siblings
+                .iter()
+                .any(|other| other.transform != surface.transform && intersects(other, &surface))
+            {
+                crossing.insert(plane.context);
+                siblings.clear();
+            } else {
+                siblings.push(surface);
+            }
         }
     }
     crossing
