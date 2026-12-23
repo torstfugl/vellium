@@ -39,7 +39,7 @@ const CSS: &str = "
     .absolute { position: absolute; top: 40px; left: 30px } .box { display: inline-flex }
     #wide { direction: rtl; width: 200px; overflow: auto } #wide > div { width: 700px }
     #panel { inset: 30px auto auto 50px; margin: 0; width: 220px }
-    li::before { content: 'a ' } .tall { padding: 13px 0 }
+    li::before { content: 'a ' } .thin { width: 0 } .tall { padding: 13px 0 }
 ";
 
 /// Text blocks, lists and tables in a scroll container, which with boxes that
@@ -64,8 +64,9 @@ pub(super) struct Page {
     texts: Vec<u32>,
 }
 
-const CLASSES: [&str; 10] = [
-    "", "tall", "turned", "deep", "sticky", "contents", "none", "scroller", "floating", "absolute",
+const CLASSES: [&str; 11] = [
+    "", "thin", "tall", "turned", "deep", "sticky", "contents", "none", "scroller", "floating",
+    "absolute",
 ];
 
 impl Page {
@@ -507,6 +508,29 @@ fn updates_match_a_new_projection_after_random_changes() {
             client.check(&mut engine, &page.edits);
         }
         assert!(client.patches > 20, "{} patches", client.patches);
+    }
+}
+
+/// AccessKit never shows a node without an area for its own sake, only for
+/// one next to it.
+#[test]
+fn a_node_without_a_width_comes_and_goes_with_the_ones_next_to_it() {
+    let css = "body { margin: 0 } p { margin: 0 0 200px; height: 20px }
+        .thin { width: 0 } .far { margin-top: 2000px }";
+    let pack = Fixture::new(css).pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    for class in ["", "thin", "far"] {
+        let block = edits.element(super::BODY, "p", &[("class", class)]);
+        edits.text(block, "a");
+    }
+    let mut client = Client::new();
+    for y in [0.0_f32, 100.0, 300.0, 100.0, 0.0, 300.0, 0.0] {
+        edits.record(Opcode::ScrollTo, 1, 0, y.to_bits());
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        client.update(&mut engine);
+        client.check(&mut engine, &edits);
     }
 }
 

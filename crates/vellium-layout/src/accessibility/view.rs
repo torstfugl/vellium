@@ -4,7 +4,7 @@
 //! node whose data changed, and AT-SPI serves only the nodes it saw come into
 //! view. A scroll changes the data of the scroll container alone, so the
 //! nodes it brings in or out of view get a change of their own: the last bit
-//! of their right edge.
+//! of their right edge, and of the left one too where they have no width.
 use std::collections::{HashMap, HashSet};
 
 use vellium_types::{
@@ -335,6 +335,10 @@ impl View {
 
     fn settle(&self, id: ax::NodeId, mut bounds: ax::Rect) -> ax::Rect {
         if self.nudged.contains(&id) {
+            // One without a width stays that way, or AccessKit would show it.
+            if bounds.x0 == bounds.x1 {
+                bounds.x0 = bounds.x0.next_up();
+            }
             bounds.x1 = bounds.x1.next_up();
         }
         bounds
