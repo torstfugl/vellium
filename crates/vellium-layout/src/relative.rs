@@ -102,13 +102,21 @@ impl Relative {
         }
     }
 
+    /// The widths of its padding and its border.
+    fn edges(&self, basis: Option<f32>, calcs: &Calcs) -> [Rect<f32>; 2] {
+        let resolve = |calc, basis| calcs.resolve(calc, basis);
+        let style = &self.mover.style;
+        [
+            style.padding.resolve_or_zero(basis, resolve),
+            style.border.resolve_or_zero(basis, resolve),
+        ]
+    }
+
     /// The containing block for absolute boxes: from the start of the first
     /// piece to the end of the last one, inside the borders.
     fn area(&self, basis: Option<f32>, rtl: bool, calcs: &Calcs) -> Option<OofPositioningArea> {
         let (first, last) = (self.pieces.first()?, self.pieces.last()?);
-        let resolve = |calc, basis| calcs.resolve(calc, basis);
-        let padding = self.mover.style.padding.resolve_or_zero(basis, resolve);
-        let border = self.mover.style.border.resolve_or_zero(basis, resolve);
+        let [padding, border] = self.edges(basis, calcs);
         let inner = |piece: &Piece| {
             let [left, right] = piece.edges;
             [
@@ -407,12 +415,13 @@ impl BoxTree<'_> {
             relative.placed.clear();
             let offset = relative.offset;
             if offset != vellium_types::Point::default() {
+                let [padding, border] = relative.edges(basis, &calcs);
                 for piece in &relative.pieces {
                     reach = reach.union(Rect {
                         left: offset.x + piece.x[0],
                         right: offset.x + piece.x[1],
-                        top: offset.y + piece.y[0],
-                        bottom: offset.y + piece.y[1],
+                        top: offset.y + piece.y[0] - padding.top - border.top,
+                        bottom: offset.y + piece.y[1] + padding.bottom + border.bottom,
                     });
                 }
             }

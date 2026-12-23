@@ -518,3 +518,46 @@ fn an_underline_stays_with_the_element_it_is_from() {
         ]
     );
 }
+
+/// Markup, and the scroll size of the element `a` in it.
+type Scrolled<'a> = (&'a str, [i32; 2]);
+
+fn assert_scroll_sizes(cases: &[Scrolled<'_>]) {
+    for (markup, expected) in cases {
+        let mut fixture = sans_page("");
+        let built = build(&mut fixture, markup);
+        let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+        let mut page = Page::open(&pack, built);
+        let node = NodeId::from_raw(page.ids["a"]);
+        let QueryValue::BoxMetrics(found) = page.query(Query::BoxMetrics(node)) else {
+            panic!("box metrics")
+        };
+        assert_eq!(
+            [found.scroll_width, found.scroll_height],
+            *expected,
+            "{markup}"
+        );
+    }
+}
+
+#[test]
+fn the_edges_of_a_relative_inline_box_move_once() {
+    assert_scroll_sizes(&[
+        (
+            r#"<div id="a"><span class="moved" style="top: 30px; border: 3px solid">eps</span></div>"#,
+            [640, 53],
+        ),
+        (
+            r#"<div id="a" style="overflow: auto; width: 100px"><span class="moved" style="left: 40px; padding: 0 4px">eps</span></div>"#,
+            [100, 24],
+        ),
+        (
+            r#"<div id="a"><span class="moved" style="left: 620px; margin: 0 5px">eps</span></div>"#,
+            [651, 24],
+        ),
+        (
+            r#"<div id="a"><span class="moved" style="top: 30px; padding: 7px"><span class="moved" style="top: 10px; padding: 2px">eps</span></span></div>"#,
+            [640, 62],
+        ),
+    ]);
+}

@@ -1155,6 +1155,12 @@ impl BoxTree<'_> {
                         item.x + layout.margin.left
                     };
                     layout.location.y = item.y + layout.margin.top + correction;
+                    if matches!(self[child].content, Content::InlineEdge(_)) {
+                        // It has the style of its inline box, which moves as
+                        // a whole.
+                        self[child].layout = layout;
+                        continue;
+                    }
                     // Relative positioning moves an atomic inline after the
                     // line is laid out, as it moves a block.
                     let own = crate::relative_offset(&self[child].style, block, rtl, &self.calcs);
