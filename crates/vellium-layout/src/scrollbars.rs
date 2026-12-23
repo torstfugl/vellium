@@ -300,7 +300,7 @@ impl Candidate {
         let layout = &node.layout;
         let port = layout.size - layout.border.sum_axes();
         let [taller, wider] = if measure {
-            self.overflows(tree, Edges::default())
+            self.overflows(tree, Size::default())
         } else {
             [false; 2]
         };
@@ -382,21 +382,22 @@ impl Candidate {
 
     /// Whether the content is taller and wider than the box with this much
     /// more room.
-    fn overflows(&self, tree: &BoxTree<'_>, room: Edges<f32>) -> [bool; 2] {
+    fn overflows(&self, tree: &BoxTree<'_>, room: Size) -> [bool; 2] {
         let rect = tree.overflow_rect(self.id);
         let layout = &tree[self.id].layout;
         let port = layout.size - layout.border.sum_axes();
-        let (right, bottom) = (port.width + room.right, port.height + room.bottom);
-        if tree[self.id].reach.is_some() {
-            // Transforms often end within a pixel, which Chromium rounds off.
-            return [
-                rect.top < 0.0 || rect.bottom.round() > bottom.round(),
-                rect.left.round() < -room.left || rect.right.round() > right.round(),
-            ];
-        }
+        let over = |start: f32, end: f32, port: f32, room: f32| {
+            let content = end.max(port) - start.min(0.0);
+            if tree[self.id].reach.is_some() {
+                // Transforms often end within a pixel, which Chromium rounds off.
+                content.round() > (port + room).round()
+            } else {
+                content > port + room + 0.001
+            }
+        };
         [
-            rect.top < 0.0 || rect.bottom > bottom + 0.001,
-            rect.left < -room.left - 0.001 || rect.right > right + 0.001,
+            over(rect.top, rect.bottom, port.height, room.height),
+            over(rect.left, rect.right, port.width, room.width),
         ]
     }
 
@@ -407,7 +408,11 @@ impl Candidate {
         if axes(node.gutter) != [true; 2] || self.overflow != [Overflow::Auto; 2] || self.stable {
             return false;
         }
-        self.overflows(tree, node.gutter) == [false; 2]
+        let room = Size {
+            width: node.gutter.left + node.gutter.right,
+            height: node.gutter.bottom,
+        };
+        self.overflows(tree, room) == [false; 2]
     }
 
     fn apply(&self, tree: &mut BoxTree<'_>, edges: Edges<f32>) {

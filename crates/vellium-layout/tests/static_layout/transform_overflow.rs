@@ -166,6 +166,28 @@ fn boxes_scroll_to_where_transformed_ones_show() {
             &["direction: rtl", "transform: translateX(90px)"],
             [100, 60, 100, 60],
         ),
+        // The sizes are rounded, not the edges.
+        (
+            &[
+                "direction: rtl; width: 100.25px",
+                "width: 100.25px; transform: translateX(-0.375px)",
+            ],
+            [101, 45, 100, 45],
+        ),
+        (
+            &[
+                "direction: rtl; width: 100.5px",
+                "width: 100.5px; transform: translateX(-0.625px)",
+            ],
+            [101, 60, 101, 60],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: column-reverse",
+                "height: 60px; transform: translateY(-0.4px)",
+            ],
+            [100, 60, 100, 60],
+        ),
         // Chromium divides by the depth behind the viewer as well.
         (
             &[
