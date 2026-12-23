@@ -301,7 +301,11 @@ impl Emitter<'_, '_> {
                     )),
                     _ => FragmentContent::None,
                 };
-                (Arc::new(style), content)
+                let style = match &data.css {
+                    Some(css) => self.paints.boxed(css, style),
+                    None => Arc::new(style),
+                };
+                (style, content)
             }
         };
         let children = old.map_or_else(Box::default, |old| old.children.clone());

@@ -3,11 +3,11 @@
 //! neither changed nor moved are kept, so the walk goes only where layout
 //! left a mark.
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map::Entry},
     sync::Arc,
 };
 
-use style::values::specified::box_::Contain;
+use style::{properties::ComputedValues, values::specified::box_::Contain};
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
 use vellium_style::Cascade;
@@ -20,7 +20,7 @@ use vellium_types::{
 };
 
 use crate::{
-    Id,
+    Css, Id,
     boxes::Principals,
     editing, paint,
     text_flow::Flows,
@@ -197,6 +197,40 @@ struct Around {
     deep: bool,
 }
 
+/// The paint values made in one pass, which fragments of the same style share.
+/// Each is found by the address of its style, which the entry keeps alive.
+#[derive(Default)]
+struct Paints {
+    text: HashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
+    /// What the last box of each style paints with.
+    boxes: HashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
+}
+
+impl Paints {
+    fn text(&mut self, css: &Css) -> Arc<PaintValues> {
+        let shared = self.text.entry(&raw const **css);
+        let (_, shared) = shared.or_insert_with(|| (css.clone(), Arc::new(paint::text(css))));
+        Arc::clone(shared)
+    }
+
+    /// The size and the place of a box can also decide its values.
+    fn boxed(&mut self, css: &Css, values: PaintValues) -> Arc<PaintValues> {
+        match self.boxes.entry(&raw const **css) {
+            Entry::Occupied(last) => {
+                let (_, shared) = last.into_mut();
+                if **shared != values {
+                    *shared = Arc::new(values);
+                }
+                Arc::clone(shared)
+            }
+            Entry::Vacant(first) => {
+                let (_, shared) = first.insert((css.clone(), Arc::new(values)));
+                Arc::clone(shared)
+            }
+        }
+    }
+}
+
 pub(crate) struct Emitter<'a, 'b> {
     tree: &'a mut BoxTree<'b>,
     document: &'a Document,
@@ -207,6 +241,7 @@ pub(crate) struct Emitter<'a, 'b> {
     fragments: &'a mut FragmentTree,
     out: &'a mut Output,
     empty_paint: Arc<PaintValues>,
+    paints: Paints,
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -229,6 +264,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             fragments,
             out,
             empty_paint: Arc::default(),
+            paints: Paints::default(),
         }
     }
 

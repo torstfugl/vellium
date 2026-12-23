@@ -26,6 +26,7 @@ pub(crate) struct PaintedSlice {
     pub rect: Rect,
     pub border: Edges<f32>,
     pub padding: Edges<f32>,
+    pub css: Css,
     pub style: PaintValues,
 }
 
@@ -204,6 +205,7 @@ impl Slices {
                     rect,
                     border,
                     padding,
+                    css: slice.css,
                     style,
                 }
             })

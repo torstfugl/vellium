@@ -10,7 +10,7 @@ use vellium_types::{
     NodeId, Point, Rect,
     fragment::{
         DecorationKind, DecorationSpan, DecorationStyle, Fragment, FragmentContent, FragmentId,
-        FragmentKind, PaintValues, PositionedGlyph, PositionedRun, TextRange,
+        FragmentKind, PositionedGlyph, PositionedRun, TextRange,
     },
 };
 
@@ -19,7 +19,6 @@ use crate::{
     Id, decorations, editing,
     inline::Inline,
     inline_paint::{PaintedSlice, Slices},
-    paint,
     relative::Piece,
     text_flow::{Displaced, Flow},
     tree::{Content, Context, Emission},
@@ -157,7 +156,6 @@ impl Emitter<'_, '_> {
                 fragments.push(self.put(rectangle, &mut placed, top));
             }
         }
-        let mut last_paint: Option<(&crate::Css, Arc<PaintValues>)> = None;
         let mut line_ids = Vec::new();
         let mut moved = Vec::new();
         for relative in &inline.relatives {
@@ -336,17 +334,7 @@ impl Emitter<'_, '_> {
                         );
                         slices.text(self.document, style_owner, owner, text_box);
                         let paint = match css {
-                            Some(css) => {
-                                if let Some((cached, paint)) = &last_paint
-                                    && style::servo_arc::Arc::ptr_eq(cached, css)
-                                {
-                                    paint.clone()
-                                } else {
-                                    let paint = Arc::new(paint::text(css));
-                                    last_paint = Some((css, paint.clone()));
-                                    paint
-                                }
-                            }
+                            Some(css) => self.paints.text(css),
                             None => self.empty_paint.clone(),
                         };
                         let relative = inline.relative_of(style_owner);
@@ -529,10 +517,10 @@ impl Emitter<'_, '_> {
                         }]),
                         decoration_spans: Box::default(),
                     };
-                    let paint = self.tree[node].css.as_ref().map_or_else(
-                        || self.empty_paint.clone(),
-                        |css| Arc::new(paint::text(css)),
-                    );
+                    let paint = match self.tree[node].css.clone() {
+                        Some(css) => self.paints.text(&css),
+                        None => self.empty_paint.clone(),
+                    };
                     let id = self.out.ids.next(owner, FragmentKind::Text);
                     let rect = Rect::new(
                         x + part.offset(),
@@ -591,7 +579,7 @@ impl Emitter<'_, '_> {
                 let id = self.out.ids.next(slice.owner, FragmentKind::Box);
                 let offset =
                     relative.map_or(Point::default(), |index| inline.relatives[index].offset);
-                let fragment = slice_fragment(slice, id, around, baseline);
+                let fragment = self.slice_fragment(slice, id, around, baseline);
                 let id = self.put(shifted(fragment, offset), &mut placed, top);
                 parts.of(relative).slices.push(id);
             }
@@ -610,7 +598,7 @@ impl Emitter<'_, '_> {
                 };
                 let relative = &inline.relatives[index];
                 let around = parts.id(relative.around).unwrap_or(line_id);
-                let mut fragment = slice_fragment(slice, part.id, around, baseline);
+                let mut fragment = self.slice_fragment(slice, part.id, around, baseline);
                 fragment.containing_block = Some(parent);
                 let (place, children) = part.children(true);
                 fragment.children = children;
@@ -764,6 +752,27 @@ impl Emitter<'_, '_> {
             .find_map(|node| inline.relative_owned_by(node))
     }
 
+    fn slice_fragment(
+        &mut self,
+        slice: PaintedSlice,
+        id: FragmentId,
+        parent: FragmentId,
+        baseline: f32,
+    ) -> Fragment {
+        let mut fragment = simple_fragment(
+            id,
+            slice.owner,
+            FragmentKind::Box,
+            parent,
+            slice.rect,
+            baseline,
+            self.paints.boxed(&slice.css, slice.style),
+        );
+        fragment.padding = slice.padding;
+        fragment.border = slice.border;
+        fragment
+    }
+
     /// Adds a fragment laid out from the paragraph's top to the tree.
     fn put(&mut self, mut fragment: Fragment, placed: &mut Vec<Placed>, top: f32) -> FragmentId {
         let place = Placed::of(&fragment);
@@ -843,26 +852,6 @@ fn shifted(fragment: Fragment, by: Point) -> Fragment {
     } else {
         fragment.moved(by)
     }
-}
-
-fn slice_fragment(
-    slice: PaintedSlice,
-    id: FragmentId,
-    parent: FragmentId,
-    baseline: f32,
-) -> Fragment {
-    let mut fragment = simple_fragment(
-        id,
-        slice.owner,
-        FragmentKind::Box,
-        parent,
-        slice.rect,
-        baseline,
-        Arc::new(slice.style),
-    );
-    fragment.padding = slice.padding;
-    fragment.border = slice.border;
-    fragment
 }
 
 /// Where a paragraph's fragment sits below the paragraph's top. Moving the
