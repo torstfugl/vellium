@@ -582,3 +582,33 @@ fn large_text_made_smaller_stays_within_the_limit() {
     }
     assert!(page.peak <= 32 * 1024 * 1024, "{} bytes", page.peak);
 }
+
+/// Transforms do not apply to an inline box, and so not to one that CSS
+/// generates either.
+#[test]
+fn a_generated_inline_box_is_drawn_without_its_transform() {
+    let mut fixture = Fixture::new(
+        "body { margin: 0; font: 16px monospace }
+         p::before, p::after { content: 'made'; transform: scale(2) }
+         .block::before, .block::after { display: inline-block }",
+    );
+    for class in ["", "block"] {
+        let node = fixture.element(BODY, "p", &[("class", class)]);
+        fixture.text(node, "text");
+    }
+    let pack = fixture.pack();
+    let page = Page::new(&pack, 1.0);
+    let (tree, mirror) = page.engine.snapshot();
+    let frame = vellium_paint::build_frame(tree, mirror, Default::default(), 1.0).unwrap();
+    let matrices = vellium_paint::world_transforms(&frame.property_trees);
+    let mut shown = Vec::new();
+    for item in frame.display_list.iter() {
+        if let vellium_paint::Primitive::GlyphRun(run) = &item.primitive {
+            let scale = matrices[item.properties.transform.0 as usize][0][0];
+            assert_eq!(run.glyphs[0].0.scale, GlyphKey::units(f64::from(scale)));
+            shown.push(scale);
+        }
+    }
+    shown.sort_by(f32::total_cmp);
+    assert_eq!(shown, [1.0, 1.0, 1.0, 1.0, 2.0, 2.0]);
+}

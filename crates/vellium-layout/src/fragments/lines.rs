@@ -14,7 +14,7 @@ use vellium_types::{
     },
 };
 
-use super::{Around, Emitter, caret, highlight, simple_fragment};
+use super::{Around, Emitter, caret, highlight, simple_fragment, untransformed};
 use crate::{
     Id, decorations, editing,
     inline::Inline,
@@ -612,11 +612,7 @@ impl Emitter<'_, '_> {
                 let Some(mut slice) = boxes.remove(&index) else {
                     continue;
                 };
-                // Transforms do not apply to an inline box.
-                let properties = &mut slice.style.properties;
-                properties.transform = Default::default();
-                properties.perspective = None;
-                properties.preserve_3d = false;
+                untransformed(&mut slice.style.properties);
                 let relative = &inline.relatives[index];
                 let around = parts.id(relative.around).unwrap_or(line_id);
                 let mut fragment = slice_fragment(slice, part.id, around, baseline);

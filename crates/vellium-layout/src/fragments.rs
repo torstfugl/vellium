@@ -15,7 +15,7 @@ use vellium_types::{
     NodeId, Point, Rect, Size,
     fragment::{
         Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, InsertionCaret,
-        PaintColor, PaintValues, PointerEvents,
+        PaintColor, PaintValues, PointerEvents, PropertyValues,
     },
 };
 
@@ -682,6 +682,13 @@ fn lays_out_items(fragment: &Fragment) -> bool {
         fragment.style.stacking.display,
         Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid
     )
+}
+
+/// Transforms do not apply to an inline box.
+fn untransformed(properties: &mut PropertyValues) {
+    properties.transform = Default::default();
+    properties.perspective = None;
+    properties.preserve_3d = false;
 }
 
 fn simple_fragment(
