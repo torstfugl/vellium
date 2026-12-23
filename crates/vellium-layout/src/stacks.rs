@@ -489,7 +489,7 @@ impl BoxTree<'_> {
                 let kept = old.get(&run[0]).copied().filter(|&segment| {
                     let node = &self[segment];
                     node.children == run
-                        && node.style == style
+                        && *node.style == style
                         && !run
                             .iter()
                             .any(|item| fresh.contains(item) || built.contains(item))

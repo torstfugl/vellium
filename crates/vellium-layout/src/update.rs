@@ -575,7 +575,7 @@ impl Update<'_> {
             node.escapes = escapes;
             if viewport_source && used_overflow.is_some() {
                 node.used_overflow = used_overflow;
-                node.style.overflow = overflow;
+                Rc::make_mut(&mut node.style).overflow = overflow;
             }
             if !movers.is_empty() {
                 node.claims.absolute = true;

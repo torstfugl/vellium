@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: MIT
 //! The box tree, which layout keeps between updates.
 use std::{
+    collections::HashMap,
     ops::{Index, IndexMut},
     rc::Rc,
 };
 
-use style::values::specified::box_::{DisplayInside, DisplayOutside};
+use style::{
+    properties::ComputedValues,
+    values::specified::box_::{DisplayInside, DisplayOutside},
+};
 use taffy::{Baselines, ContainingBlockClaims, DetailedLayoutInfo, Layout};
 use vellium_assets::{Image, IntrinsicSize};
 use vellium_text::Fonts;
@@ -39,7 +43,14 @@ pub(crate) struct BoxTree<'a> {
     pub speculative: Vec<Id>,
     pub transformed: Transformed,
     pub counts: LayoutCounts,
+    styles: Styles,
 }
+
+/// The last box style made from each computed style and for each kind of box,
+/// by the address of the computed style, which the entry keeps alive. The style
+/// of a paragraph or of a box without a computed style is by its kind alone.
+type Styles =
+    HashMap<(Option<*const ComputedValues>, u8), (Option<Css>, Rc<taffy::Style<style::Atom>>)>;
 
 /// Boxes by id. The slots of removed boxes are used again.
 #[derive(Debug, Default)]
@@ -57,7 +68,9 @@ pub(crate) struct BoxNode {
     pub owner: NodeId,
     pub kind: FragmentKind,
     pub css: Option<Css>,
-    pub style: taffy::Style<style::Atom>,
+    /// Boxes with the same style share it, and one that changes its own gets a
+    /// copy.
+    pub style: Rc<taffy::Style<style::Atom>>,
     pub content: Content,
     pub children: Vec<Id>,
     pub hoisted: Vec<Id>,
@@ -352,6 +365,7 @@ impl<'a> BoxTree<'a> {
             speculative: Vec::new(),
             transformed: Transformed::default(),
             counts: LayoutCounts::default(),
+            styles: Styles::default(),
         }
     }
 
@@ -457,6 +471,18 @@ impl<'a> BoxTree<'a> {
                 css::containing_block_claims(css)
             })
         };
+        let css_of_style = css
+            .as_ref()
+            .filter(|_| !matches!(content, Content::Inline(_)));
+        let key = (css_of_style.map(|css| &raw const **css), kind as u8);
+        let (_, shared) = self
+            .styles
+            .entry(key)
+            .or_insert_with(|| (css_of_style.cloned(), Rc::default()));
+        if **shared != style {
+            *shared = Rc::new(style);
+        }
+        let style = Rc::clone(shared);
         let epoch = self.boxes.epoch;
         self.boxes.insert(BoxNode {
             owner,

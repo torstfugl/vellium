@@ -849,7 +849,7 @@ impl BoxTree<'_> {
         let mut reach = None;
         let mut output = taffy::compute_leaf_layout(
             input,
-            &style,
+            &*style,
             |handle, basis| calcs.resolve(handle, basis),
             |_, available| {
                 let result = self.format_lines(id, input, available);

@@ -486,7 +486,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     pub fn fit_into(&mut self, child: Id, parent: Id) {
         if matches!(self.tree[child].content, Content::Control(_)) {
             let stretches = self.tree[parent].style.display == taffy::Display::Grid;
-            self.tree[child].style.item_is_replaced = !stretches;
+            Rc::make_mut(&mut self.tree[child].style).item_is_replaced = !stretches;
         }
     }
 
@@ -605,15 +605,16 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn marker(&mut self, owner: NodeId, css: &Css, label: &str) -> Id {
         let marker = self.generated_box(owner, FragmentKind::Marker, css, label);
         // The marker's size comes from its own glyphs, independently of the list item's box.
-        self.tree[marker].style = Style {
+        let mut style = Style {
             display: Display::Block,
             ..Default::default()
         };
+        style.margin.right =
+            taffy::LengthPercentageAuto::length(css.get_font().font_size.used_size.0.px() * 0.35);
+        self.tree[marker].style = Rc::new(style);
         self.tree[marker].claims = taffy::ContainingBlockClaims::NONE;
         self.tree[marker].marker_outside = *css.get_list_style_position()
             == style::computed_values::list_style_position::T::Outside;
-        self.tree[marker].style.margin.right =
-            taffy::LengthPercentageAuto::length(css.get_font().font_size.used_size.0.px() * 0.35);
         marker
     }
 
@@ -794,7 +795,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         let fixed = *css.get_table_layout() == TableLayout::Fixed;
         if collapse {
             // A table whose borders collapse has no padding.
-            self.tree[table].style.padding = taffy::Rect::<taffy::LengthPercentage>::ZERO;
+            Rc::make_mut(&mut self.tree[table].style).padding =
+                taffy::Rect::<taffy::LengthPercentage>::ZERO;
         }
 
         // The first header group comes first and the first footer group last.
@@ -1008,7 +1010,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         grid.column = end;
         grid.columns = grid.columns.max(end);
         let node = &mut self.tree[child];
-        let style = &mut node.style;
+        let style = &node.style;
         let sizes = **node.cell.get_or_insert_with(|| {
             Box::new(crate::table::CellSizes {
                 size: style.size,
@@ -1026,12 +1028,18 @@ impl<'a, 'b> Builder<'a, 'b> {
             min_size: sizes.min_size,
             max_width: sizes.max_width,
         });
-        style.size = taffy::Size::AUTO;
-        style.min_size = taffy::Size::AUTO;
-        style.max_size = taffy::Size::AUTO;
-        style.aspect_ratio = None;
-        // Table cells have no margins.
-        style.margin = taffy::Rect::<taffy::LengthPercentageAuto>::ZERO;
+        let own = Style {
+            size: taffy::Size::AUTO,
+            min_size: taffy::Size::AUTO,
+            max_size: taffy::Size::AUTO,
+            aspect_ratio: None,
+            // Table cells have no margins.
+            margin: taffy::Rect::<taffy::LengthPercentageAuto>::ZERO,
+            ..Style::clone(style)
+        };
+        if **style != own {
+            node.style = Rc::new(own);
+        }
         self.tree[table].children.push(child);
     }
 

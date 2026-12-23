@@ -534,7 +534,7 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     }
     let calcs = tree.calcs.clone();
     let resolve = |handle, basis| calcs.resolve(handle, basis);
-    let style = &tree[id].style;
+    let style = &*tree[id].style;
     let mut output = taffy::compute_leaf_layout(input, style, resolve, |_, _| intrinsic);
     let Some(metrics) = metrics else {
         return output;

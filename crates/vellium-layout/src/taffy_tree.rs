@@ -251,7 +251,7 @@ impl BoxTree<'_> {
                     && intrinsic.height.is_none()
                     && intrinsic.ratio.is_some();
                 let calcs = Rc::clone(&tree.calcs);
-                let style = &tree[id].style;
+                let style = &*tree[id].style;
                 let resolve = |handle, basis| calcs.resolve(handle, basis);
                 let specified = style.size.maybe_resolve(input.parent_size, resolve);
                 let constrained = input.known_dimensions.or(specified);
@@ -334,7 +334,8 @@ impl BoxTree<'_> {
         }
         let calcs = Rc::clone(&self.calcs);
         let resolve = |handle, basis| calcs.resolve(handle, basis);
-        let empty = taffy::compute_leaf_layout(*input, &self[id].style, resolve, |_, _| Size::ZERO);
+        let empty =
+            taffy::compute_leaf_layout(*input, &*self[id].style, resolve, |_, _| Size::ZERO);
         Some(Size {
             width: input
                 .known_dimensions

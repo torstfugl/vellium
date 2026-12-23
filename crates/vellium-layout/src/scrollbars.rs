@@ -438,7 +438,7 @@ impl Candidate {
         });
         let node = &mut tree.boxes[self.id];
         node.gutter = edges;
-        let style = &mut node.style;
+        let style = Rc::make_mut(&mut node.style);
         let add = |border: LengthPercentage, gutter| {
             let ExpandedLengthPercentage::Length(px) = border.expand() else {
                 unreachable!("CSS borders are absolute")
@@ -502,7 +502,7 @@ impl Candidate {
 fn use_overflow(node: &mut BoxNode, axes: [Overflow; 2]) {
     node.used_overflow = Some(axes);
     let [x, y] = axes.map(crate::css::overflow);
-    node.style.overflow = taffy::Point { x, y };
+    Rc::make_mut(&mut node.style).overflow = taffy::Point { x, y };
 }
 
 /// CSS Overflow propagates one element's overflow to the viewport. Keep
@@ -556,8 +556,10 @@ fn viewport_style(
     );
     use_overflow(&mut tree[source], [Overflow::Visible; 2]);
     use_overflow(&mut tree[root], axes);
-    tree[root].style.direction = tree[element].style.direction;
-    tree[root].style.box_sizing = BoxSizing::BorderBox;
+    let direction = tree[element].style.direction;
+    let style = Rc::make_mut(&mut tree[root].style);
+    style.direction = direction;
+    style.box_sizing = BoxSizing::BorderBox;
     Some((css, owner))
 }
 
