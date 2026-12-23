@@ -590,23 +590,31 @@ impl<'pack> StaticDocument<'pack> {
         self.text_scales.project(&geometry, dpr as f32);
         let moved = self.text_scales.find_near(&self.snapshot);
         // The glyphs of the same text can have changed.
-        let made = |text: &crate::text_scale::Near| changes.made.contains(&text.id);
+        let made = |id| changes.made.contains(&id);
         let same = || {
             changes.made.is_empty() && changes.shifted.is_empty()
-                || self.uploads.settled(dpr) && !self.text_scales.near().iter().any(made)
+                || self.uploads.settled(dpr)
+                    && !self.text_scales.near().iter().any(|text| made(text.id))
         };
         if !moved && same() {
             return Ok(Vec::new());
         }
         let fonts = &self.layout.fonts;
         let snapshot = &self.snapshot;
-        let mut fitting = None;
-        for max_size in crate::text_scale::MAX_SIZES {
-            let near = self.text_scales.near().iter();
-            let texts = near.map(|text| (&snapshot.nodes[&text.id], text.origin, text.scale));
-            if self.uploads.fit(texts, max_size, fonts, dpr)? {
-                fitting = max_size;
-                break;
+        let near = self.text_scales.near().iter();
+        let texts = near.map(|text| crate::resources::ScaledText {
+            fragment: &snapshot.nodes[&text.id],
+            origin: text.origin,
+            scale: text.scale,
+        });
+        let mut fitting = crate::text_scale::MAX_SIZES[0];
+        if !self.uploads.refit(texts.clone(), made, fonts, dpr)? {
+            fitting = None;
+            for max_size in crate::text_scale::MAX_SIZES {
+                if self.uploads.fit(texts.clone(), max_size, fonts, dpr)? {
+                    fitting = max_size;
+                    break;
+                }
             }
         }
         let size = |font| {

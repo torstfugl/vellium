@@ -6,13 +6,13 @@ use std::{
 };
 
 use rayon::prelude::*;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_text::{Fonts, GlyphRasterizer};
 use vellium_types::{
     NodeId, Point,
     engine::EngineError,
-    fragment::{BackgroundImage, Fragment, FragmentContent, PositionedRun},
+    fragment::{BackgroundImage, Fragment, FragmentContent, FragmentId, PositionedRun},
     render::{
         Bitmap, BitmapFormat, FontInstanceId, GlyphKey, ImageKey, ResourceKey, ResourceSender,
         ResourceUpdate,
@@ -48,8 +48,36 @@ pub(crate) fn draws_unscaled(fragment: &Fragment, dpr: f64) -> bool {
     }
 }
 
+/// A text that a transform scales, with where its space starts and its scale.
+#[derive(Clone, Copy)]
+pub(crate) struct ScaledText<'a> {
+    pub fragment: &'a Fragment,
+    pub origin: Point,
+    pub scale: f32,
+}
+
+/// The glyphs of a scaled text, as they were last counted.
+struct Counted {
+    origin: Point,
+    scale: f32,
+    glyphs: Box<[GlyphKey]>,
+    /// The pass that last saw the text.
+    pass: u64,
+}
+
+/// How often scaled text uses each glyph, while all of it fits at its best
+/// size.
+#[derive(Default)]
+struct Counts {
+    texts: FxHashMap<FragmentId, Counted>,
+    uses: FxHashMap<GlyphKey, u32>,
+    pass: u64,
+}
+
 pub(crate) struct Uploads {
     sender: ResourceSender,
+    /// What [`Self::refit`] goes on from.
+    counts: Option<Counts>,
     /// The bytes of the glyphs sent for scaled text.
     scaled: FxHashMap<GlyphKey, u64>,
     scaled_bytes: u64,
@@ -69,6 +97,7 @@ impl Uploads {
     pub fn new(sender: ResourceSender) -> Self {
         Self {
             sender,
+            counts: None,
             scaled: FxHashMap::default(),
             scaled_bytes: 0,
             fitted: None,
@@ -172,67 +201,186 @@ impl Uploads {
         self.fitted == Some(dpr) && self.scaled_bytes <= SCALED_GLYPH_BYTES
     }
 
-    /// Frees the bitmaps of scaled text that `texts`, all there is with the
-    /// scale of each, do not use, and notes which of theirs are missing. Does
-    /// nothing and returns false if they take more than scaled text may.
+    /// Frees the bitmaps of scaled text that `texts`, all there is, do not use,
+    /// and notes which of theirs are missing. Does nothing and returns false if
+    /// they take more than scaled text may.
     pub fn fit<'a>(
         &mut self,
-        texts: impl Iterator<Item = (&'a Fragment, Point, f32)>,
+        texts: impl Iterator<Item = ScaledText<'a>>,
         max_size: Option<f32>,
         fonts: &Fonts,
         dpr: f64,
     ) -> Result<bool, EngineError> {
-        let unscaled = GlyphKey::units(dpr);
         self.fitted = None;
-        let mut used = FxHashSet::default();
+        self.counts = None;
+        let best = max_size == MAX_SIZES[0];
+        let mut counts = Counts::default();
         let mut wanted = Vec::new();
         let mut bytes = 0;
-        for (fragment, origin, scale) in texts {
-            let FragmentContent::Text(runs) = &fragment.content else {
-                continue;
-            };
-            for run in runs {
-                let size = fonts.instance(run.font).map_or(0.0, |font| font.size);
-                let dpr = dpr * f64::from(run_scale(scale, size * dpr as f32, max_size));
-                let units = GlyphKey::units(dpr);
-                if units == unscaled {
-                    continue;
+        for text in texts {
+            let mut glyphs = Vec::new();
+            for (key, unmade) in self.glyphs_of(text, max_size, fonts, dpr) {
+                if best {
+                    glyphs.push(key);
                 }
-                let unmade = (f64::from(size) * dpr).powi(2) * self.density;
-                for key in glyphs(run, origin, units) {
-                    if !used.insert(key) {
-                        continue;
-                    }
+                let uses = counts.uses.entry(key).or_insert(0);
+                *uses += 1;
+                if *uses == 1 {
                     bytes += self.scaled.get(&key).copied().unwrap_or_else(|| {
                         wanted.push(key);
-                        unmade as u64
+                        unmade
                     });
                 }
-                if bytes > SCALED_GLYPH_BYTES {
-                    return Ok(false);
-                }
+            }
+            if bytes > SCALED_GLYPH_BYTES {
+                return Ok(false);
+            }
+            if best {
+                let counted = Counted {
+                    origin: text.origin,
+                    scale: text.scale,
+                    glyphs: glyphs.into(),
+                    pass: 0,
+                };
+                counts.texts.insert(text.fragment.id, counted);
             }
         }
+        let unused = self
+            .scaled
+            .keys()
+            .filter(|key| !counts.uses.contains_key(key));
+        let unused = unused.copied().collect();
+        // A glyph that is sent for other text has no bytes of its own to add
+        // up again.
+        let all_new = self.exchange(wanted, unused, dpr)?;
+        self.fitted = best.then_some(dpr);
+        self.counts = (best && all_new).then_some(counts);
+        Ok(true)
+    }
+
+    /// [`Self::fit`] at the best size after one that fitted, which looks only
+    /// at the texts with another place or scale and those that `made` names.
+    /// Returns false if it takes a [`Self::fit`].
+    pub fn refit<'a>(
+        &mut self,
+        texts: impl ExactSizeIterator<Item = ScaledText<'a>> + Clone,
+        made: impl Fn(FragmentId) -> bool,
+        fonts: &Fonts,
+        dpr: f64,
+    ) -> Result<bool, EngineError> {
+        if !self.settled(dpr) {
+            return Ok(false);
+        }
+        let Some(mut counts) = self.counts.take() else {
+            return Ok(false);
+        };
+        counts.pass += 1;
+        let pass = counts.pass;
+        let all = texts.len();
+        let changed: Vec<_> = texts
+            .filter(|text| {
+                let id = text.fragment.id;
+                let known = counts.texts.get_mut(&id).filter(|known| {
+                    known.origin == text.origin && known.scale == text.scale && !made(id)
+                });
+                known.map(|known| known.pass = pass).is_none()
+            })
+            .collect();
+        // Most of them are new after a zoom.
+        if changed.len() > all / 2 {
+            return Ok(false);
+        }
+        let mut dropped: Vec<_> = counts
+            .texts
+            .extract_if(|_, text| text.pass != pass)
+            .flat_map(|(_, text)| text.glyphs)
+            .collect();
+        let mut wanted = Vec::new();
+        let mut bytes = self.scaled_bytes;
+        for text in changed {
+            let mut glyphs = Vec::new();
+            for (key, unmade) in self.glyphs_of(text, MAX_SIZES[0], fonts, dpr) {
+                glyphs.push(key);
+                let uses = counts.uses.entry(key).or_insert(0);
+                *uses += 1;
+                if *uses == 1 {
+                    bytes += unmade;
+                    wanted.push(key);
+                }
+            }
+            let counted = Counted {
+                origin: text.origin,
+                scale: text.scale,
+                glyphs: glyphs.into(),
+                pass,
+            };
+            counts.texts.insert(text.fragment.id, counted);
+        }
+        dropped.retain(|key| {
+            let uses = counts.uses.get_mut(key).expect("a counted glyph");
+            *uses -= 1;
+            *uses == 0
+        });
+        for key in &dropped {
+            counts.uses.remove(key);
+            bytes -= self.scaled.get(key).copied().unwrap_or_default();
+        }
+        if bytes > SCALED_GLYPH_BYTES {
+            return Ok(false);
+        }
+        let all_new = self.exchange(wanted, dropped, dpr)?;
+        self.counts = all_new.then_some(counts);
+        Ok(true)
+    }
+
+    /// The bitmap of each glyph of a text that has another size than unscaled
+    /// text, with the bytes to expect of it while it is not made.
+    fn glyphs_of(
+        &self,
+        text: ScaledText<'_>,
+        max_size: Option<f32>,
+        fonts: &Fonts,
+        dpr: f64,
+    ) -> impl Iterator<Item = (GlyphKey, u64)> {
+        let density = self.density;
+        let runs = match &text.fragment.content {
+            FragmentContent::Text(runs) => &**runs,
+            _ => &[],
+        };
+        runs.iter().flat_map(move |run| {
+            let size = fonts.instance(run.font).map_or(0.0, |font| font.size);
+            let raster = dpr * f64::from(run_scale(text.scale, size * dpr as f32, max_size));
+            let units = GlyphKey::units(raster);
+            let unmade = ((f64::from(size) * raster).powi(2) * density) as u64;
+            let scaled = units != GlyphKey::units(dpr);
+            let glyphs = scaled.then(|| glyphs(run, text.origin, units));
+            glyphs.into_iter().flatten().map(move |key| (key, unmade))
+        })
+    }
+
+    /// Notes the glyphs to make and frees the bitmaps of the `unused` ones.
+    /// Tells whether all of `wanted` are to be made.
+    fn exchange(
+        &mut self,
+        mut wanted: Vec<GlyphKey>,
+        unused: Vec<GlyphKey>,
+        dpr: f64,
+    ) -> Result<bool, EngineError> {
+        let all = wanted.len();
         // Text that nothing scales can use bitmaps made for another scale
         // after the device scale changes, and the other way round.
         wanted.retain(|&key| !self.sent.contains(&ResourceKey::Glyph(key)));
+        let all_new = wanted.len() == all;
         self.wanted = wanted;
-        let unused: Vec<_> = self
-            .scaled
-            .keys()
-            .filter(|key| !used.contains(key))
-            .copied()
-            .collect();
         for key in unused {
-            self.scaled_bytes -= self.scaled.remove(&key).expect("a sent glyph");
-            if key.scale != unscaled {
+            self.scaled_bytes -= self.scaled.remove(&key).unwrap_or_default();
+            if key.scale != GlyphKey::units(dpr) {
                 let key = ResourceKey::Glyph(key);
                 self.send(ResourceUpdate::Free { key })?;
                 self.sent.remove(&key);
             }
         }
-        self.fitted = (max_size == MAX_SIZES[0]).then_some(dpr);
-        Ok(true)
+        Ok(all_new)
     }
 
     /// Sends what the fragments draw with, each given with the origin of
@@ -244,6 +392,8 @@ impl Uploads {
         resources: Resources<'_>,
         dpr: f64,
     ) -> Result<(), EngineError> {
+        // They hold once all that is wanted is made.
+        let counts = self.counts.take();
         let mut unsent = Vec::new();
         let mut images = Vec::new();
         let mut pending = HashSet::new();
@@ -346,6 +496,7 @@ impl Uploads {
         for (key, bitmap) in images {
             self.send_image(layout.images_mut(), key, bitmap)?;
         }
+        self.counts = counts;
         Ok(())
     }
 }
