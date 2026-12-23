@@ -507,6 +507,19 @@ type Place = (u32, u8);
 /// The scrollbars of a document after a layout, the horizontal one first.
 type Bars = BTreeMap<Place, (FragmentKind, [bool; 2])>;
 
+/// What each box scrolls.
+fn contents(side: &Side<'_>) -> BTreeMap<Place, Rect> {
+    let nodes = &side.engine.snapshot().0.nodes;
+    nodes
+        .values()
+        .filter_map(|fragment| {
+            let content = fragment.scroll.as_deref()?.content;
+            let name = *side.names.get(&fragment.owner.raw())?;
+            Some(((name, fragment.kind as u8), content))
+        })
+        .collect()
+}
+
 fn bars(side: &Side<'_>) -> Bars {
     let nodes = &side.engine.snapshot().0.nodes;
     nodes
@@ -528,6 +541,9 @@ type Around = Vec<(u32, String)>;
 #[derive(Default)]
 struct History {
     generation: u64,
+    /// The scrollbars that the last layout started with.
+    start: Bars,
+    contents: BTreeMap<Place, Rect>,
     /// The scrollbars, each with what was around it.
     bars: Vec<(Place, FragmentKind, [bool; 2], Around)>,
     /// The child lists that the engine was last told.
@@ -587,28 +603,38 @@ impl History {
     /// the next one starts with.
     fn laid_out(&mut self, model: &Model, side: &mut Side<'_>, frame: &FrameInput<'_>) -> Bars {
         let generation = side.engine.snapshot().0.generation;
-        let same = generation == self.generation;
+        let contents = contents(side);
+        if generation == self.generation {
+            return self.start.clone();
+        }
         self.generation = generation;
+        let inserted = std::mem::take(&mut self.inserted);
+        let counts = side.engine.layout_counts();
+        let same = counts.layouts_recomputed == 0 && contents == self.contents;
+        self.contents = contents;
+        // A layout can end with a scrollbar that has nothing to scroll, and only
+        // the next one takes it away. Chromium does so too.
+        if same {
+            return self.start.clone();
+        }
         let mut start = Bars::new();
         for (place, kind, axes, around) in &self.bars {
             let kept = model.nodes.contains_key(&place.0)
                 && (place.0 == DOCUMENT || model.connected(place.0))
-                && !around.iter().any(|(name, _)| self.inserted.contains(name))
+                && !around.iter().any(|(name, _)| inserted.contains(name))
                 && Self::around(model, side, frame, place.0) == *around;
-            if same || kept {
+            if kept {
                 start.insert(*place, (*kind, *axes));
             }
         }
-        if !same {
-            self.inserted.clear();
-            self.bars = bars(side)
-                .into_iter()
-                .map(|(place, (kind, axes))| {
-                    let around = Self::around(model, side, frame, place.0);
-                    (place, kind, axes, around)
-                })
-                .collect();
-        }
+        self.bars = bars(side)
+            .into_iter()
+            .map(|(place, (kind, axes))| {
+                let around = Self::around(model, side, frame, place.0);
+                (place, kind, axes, around)
+            })
+            .collect();
+        self.start.clone_from(&start);
         start
     }
 }

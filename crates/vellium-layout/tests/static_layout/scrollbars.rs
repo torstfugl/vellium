@@ -1090,3 +1090,42 @@ fn content_that_ends_in_an_empty_gutter_needs_no_scrollbar() {
         assert_eq!(found, expected, "{gutter}, {size:?}");
     }
 }
+
+/// Without scrollbars both boxes are on one line and stick out, and beside the
+/// vertical one they are not. The horizontal one stays until the next layout,
+/// so an edited page can have other scrollbars than a new one in Chromium too.
+#[test]
+fn a_scrollbar_with_nothing_to_scroll_goes_at_the_next_layout() {
+    let pack = Fixture::new(KEPT_CSS).pack();
+    let open = |edits: &mut Edits, height| {
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let port = edits.element(BODY, "div", &[("id", "port")]);
+        let tall = edits.element(port, "div", &[("style", height)]);
+        let row = edits.element(port, "div", &[("id", "row")]);
+        let first = edits.element(row, "div", &[]);
+        edits.element(row, "div", &[("style", "position: relative; left: 15px")]);
+        edits.flush(&mut [&mut engine]);
+        (engine, port, tall, first)
+    };
+    let client = |engine: &mut StaticDocument<'_>, port| {
+        let query = Query::BoxMetrics(NodeId::from_raw(port));
+        let frame = input(ScrollbarTheme::Fluent);
+        let QueryValue::BoxMetrics(found) = engine.query(&frame, query).unwrap() else {
+            panic!()
+        };
+        (found.client_width, found.client_height)
+    };
+    let mut edits = Edits::new();
+    let (mut engine, port, tall, first) = open(&mut edits, "height: 90px");
+    assert_eq!(client(&mut engine, port), (185, 85));
+    edits.inline_style(first, "color", "red");
+    edits.flush(&mut [&mut engine]);
+    assert_eq!(client(&mut engine, port), (185, 85));
+    edits.inline_style(tall, "height", "91px");
+    edits.flush(&mut [&mut engine]);
+    assert_eq!(client(&mut engine, port), (185, 100));
+    let (mut engine, port, ..) = open(&mut Edits::new(), "height: 91px");
+    assert_eq!(client(&mut engine, port), (185, 85));
+}
