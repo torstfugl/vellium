@@ -594,3 +594,62 @@ fn a_cell_aligns_a_relative_block_where_it_would_be_static() {
         ),
     ]);
 }
+
+#[test]
+fn a_block_stacks_in_every_relative_inline_box_around_it() {
+    // The later block covers the first one. Who is on top at a point in both?
+    let cases = [
+        // The styles of the outer and inner inline boxes, of the block in
+        // them, and of the block after them.
+        [
+            "z-index: 1",
+            "z-index: 9",
+            "",
+            "position: relative; z-index: 5",
+        ],
+        [
+            "z-index: -1",
+            "z-index: 5",
+            "",
+            "position: relative; z-index: 0",
+        ],
+        [
+            "z-index: 1",
+            "",
+            "position: relative; z-index: 9",
+            "position: relative; z-index: 5",
+        ],
+        [
+            "z-index: 7",
+            "",
+            "position: relative; z-index: 1",
+            "position: relative; z-index: 5",
+        ],
+        [
+            "",
+            "",
+            "position: relative; z-index: 9",
+            "position: relative; z-index: 5",
+        ],
+        ["", "z-index: 9", "", "position: relative; z-index: 5"],
+    ];
+    let expected = ["n", "n", "n", "m", "m", "m"];
+    let top = |markup: &str| {
+        let mut fixture = sans_page("#m, #n { height: 20px } #n { margin-top: -20px }");
+        let built = build(&mut fixture, markup);
+        let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+        let page = Page::open(&pack, built);
+        let hit = page.hits(300.0, 10.0)[0];
+        let mut ids = page.ids.iter();
+        ids.find(|(_, id)| **id == hit).unwrap().0.clone()
+    };
+    for ([outer, inner, block, after], expected) in cases.into_iter().zip(expected) {
+        let markup = format!(
+            r#"<span class="moved" style="{outer}"><span class="moved" style="{inner}"><div id="m" style="{block}"></div></span></span><div id="n" style="{after}"></div>"#
+        );
+        assert_eq!(top(&markup), expected, "{markup}");
+    }
+    // Two blocks in one of them still go by their own levels.
+    let inside = r#"<span class="moved" style="z-index: 1"><span class="moved" style="z-index: 9"><div id="m"></div></span><span class="moved" style="z-index: 5"><div id="n"></div></span></span>"#;
+    assert_eq!(top(inside), "m");
+}

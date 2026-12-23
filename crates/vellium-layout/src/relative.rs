@@ -59,9 +59,10 @@ impl Mover {
         crate::stacks::is_percent(inset.top) || crate::stacks::is_percent(inset.bottom)
     }
 
-    pub fn z_index(&self) -> Option<i32> {
+    /// The element and its level, where it makes a stacking context.
+    pub fn level(&self) -> Option<(NodeId, i32)> {
         match self.css.get_position().z_index {
-            style::values::computed::ZIndex::Integer(index) => Some(index),
+            style::values::computed::ZIndex::Integer(index) => Some((self.owner, index)),
             style::values::computed::ZIndex::Auto => None,
         }
     }

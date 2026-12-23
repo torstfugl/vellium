@@ -230,9 +230,13 @@ impl Emitter<'_, '_> {
                 if let Some(overflow) = data.used_overflow {
                     style.box_paint.overflow = overflow.map(paint::overflow);
                 }
-                if !data.movers.is_empty() && style.stacking.position == PositionKind::Static {
-                    style.stacking.position = PositionKind::Relative;
-                    style.stacking.z_index = data.movers.iter().rev().find_map(Mover::z_index);
+                if !data.movers.is_empty() {
+                    if style.stacking.position == PositionKind::Static {
+                        style.stacking.position = PositionKind::Relative;
+                        style.stacking.z_index = None;
+                    }
+                    let levels = data.movers.iter().filter_map(Mover::level);
+                    style.stacking.inside = levels.collect();
                 }
                 style.box_paint.resize_grip =
                     resize_grip(data, self.document.html_element(owner) == Some("textarea"));

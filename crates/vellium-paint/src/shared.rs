@@ -653,6 +653,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         display,
         position: stacking.position,
         z_index: stacking.z_index,
+        inside: stacking.inside.clone(),
         floating: stacking.floating,
         flex_or_grid_item: stacking.flex_or_grid_item,
         top_layer: stacking.top_layer_order,

@@ -134,6 +134,9 @@ pub struct PaintValues {
     pub display: Display,
     pub position: Position,
     pub z_index: Option<i32>,
+    /// The stacking contexts around it that have no fragment there, outer
+    /// ones first.
+    pub inside: Box<[(NodeId, i32)]>,
     pub floating: bool,
     pub flex_or_grid_item: bool,
     pub top_layer: Option<u32>,
@@ -181,6 +184,7 @@ impl Default for PaintValues {
             display: Display::Block,
             position: Position::Static,
             z_index: None,
+            inside: Box::new([]),
             floating: false,
             flex_or_grid_item: false,
             top_layer: None,

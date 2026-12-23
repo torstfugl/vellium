@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use vellium_types::Point;
+use rustc_hash::FxHashMap;
+use vellium_types::{NodeId, Point};
 
 use crate::{PropertyRefs, input::*};
 
@@ -37,7 +38,8 @@ enum Entry {
 
 #[derive(Debug, Default)]
 struct Context {
-    root: usize,
+    /// None for an inline box that has no fragment around the blocks in it.
+    root: Option<usize>,
     /// The root is an inline box, whose background is part of its line and
     /// so above the boxes with a negative level.
     inline_root: bool,
@@ -51,28 +53,45 @@ struct Context {
 }
 
 impl Context {
+    /// Adds a context at a level of the one with the index `stack`.
+    fn enter(contexts: &mut Vec<Self>, stack: usize, level: i32, context: Self) -> usize {
+        let inner = contexts.len();
+        contexts.push(context);
+        match level {
+            z if z < 0 => contexts[stack].negative.push((z, inner)),
+            0 => contexts[stack].positioned.push(Entry::Group(inner)),
+            z => contexts[stack].positive.push((z, inner)),
+        }
+        inner
+    }
+
     fn emit(contexts: &[Self], index: usize, emit: &mut impl FnMut(usize, Phase)) {
         let context = &contexts[index];
+        let root = |phase, emit: &mut dyn FnMut(usize, Phase)| {
+            if let Some(root) = context.root {
+                emit(root, phase);
+            }
+        };
         if !context.inline_root {
-            emit(context.root, Phase::Decoration);
+            root(Phase::Decoration, emit);
         }
         for &(_, index) in &context.negative {
             Self::emit(contexts, index, emit);
         }
         if context.inline_root {
-            emit(context.root, Phase::Decoration);
+            root(Phase::Decoration, emit);
         }
         Self::emit_entries(contexts, &context.blocks, emit);
         Self::emit_entries(contexts, &context.floats, emit);
-        emit(context.root, Phase::Content);
+        root(Phase::Content, emit);
         Self::emit_entries(contexts, &context.inline, emit);
         Self::emit_entries(contexts, &context.positioned, emit);
         for &(_, index) in &context.positive {
             Self::emit(contexts, index, emit);
         }
         Self::emit_entries(contexts, &context.outlines, emit);
-        emit(context.root, Phase::Chrome);
-        emit(context.root, Phase::Outline);
+        root(Phase::Chrome, emit);
+        root(Phase::Outline, emit);
     }
 
     fn emit_entries(contexts: &[Self], entries: &[Entry], emit: &mut impl FnMut(usize, Phase)) {
@@ -98,6 +117,8 @@ pub(crate) fn paint_order(
 
     let mut contexts = Vec::new();
     let mut top_layer = Vec::new();
+    // The contexts without a root fragment, by the one around them.
+    let mut rootless: FxHashMap<(usize, NodeId), usize> = FxHashMap::default();
     let mut pending = vec![(root, 0, 0, None)];
     let mut index = 0;
     while let Some((id, stack, group, finish)) = pending.pop() {
@@ -121,29 +142,35 @@ pub(crate) fn paint_order(
         } else {
             None
         };
+        let (mut stack, mut group) = (stack, group);
+        for &(owner, level) in &style.inside {
+            stack = *rootless
+                .entry((stack, owner))
+                .or_insert_with(|| Context::enter(&mut contexts, stack, level, Context::default()));
+            group = stack;
+        }
         let (stack, group) = if id == root || style.creates_context() || level.is_some() {
-            let inner = contexts.len();
-            contexts.push(Context {
-                root: index,
+            let context = Context {
+                root: Some(index),
                 inline_root: fragment.kind == FragmentKind::Box && style.display == Display::Inline,
                 ..Context::default()
-            });
-            if id != root {
-                if let Some(order) = style.top_layer {
-                    top_layer.push((order, inner));
-                } else {
-                    match level.unwrap_or(0) {
-                        z if z < 0 => contexts[stack].negative.push((z, inner)),
-                        0 => contexts[stack].positioned.push(Entry::Group(inner)),
-                        z => contexts[stack].positive.push((z, inner)),
-                    }
-                }
+            };
+            let inner = if id == root || style.top_layer.is_some() {
+                contexts.push(context);
+                contexts.len() - 1
+            } else {
+                Context::enter(&mut contexts, stack, level.unwrap_or(0), context)
+            };
+            if id != root
+                && let Some(order) = style.top_layer
+            {
+                top_layer.push((order, inner));
             }
             (inner, inner)
         } else if positioned || style.floating || style.display == Display::InlineBlock {
             let inner = contexts.len();
             contexts.push(Context {
-                root: index,
+                root: Some(index),
                 ..Context::default()
             });
             let entry = Entry::Group(inner);

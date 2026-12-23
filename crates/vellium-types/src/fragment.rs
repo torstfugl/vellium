@@ -676,12 +676,15 @@ pub struct Containment {
     pub paint: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StackingValues {
     pub position: PositionKind,
     pub display: DisplayKind,
     pub visibility: Visibility,
     pub z_index: Option<i32>,
+    /// The relative inline boxes around a block that have a `z-index`, outer
+    /// ones first. None of them has a fragment around the block.
+    pub inside: Box<[(NodeId, i32)]>,
     pub isolation: bool,
     pub floating: bool,
     pub flex_or_grid_item: bool,
