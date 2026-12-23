@@ -1035,3 +1035,19 @@ fn an_edit_beside_a_kept_scrollbar_lays_out_one_path() {
         }
     }
 }
+
+/// The width of the box around the scroller follows from its scrollbars, and
+/// theirs from half of that. The page is measured all the same.
+#[test]
+fn a_scroller_as_wide_as_its_scrollbars_leaves_the_page_its_own() {
+    let mut f = Fixture::new(
+        "body { margin: 0 } #around { display: table-cell } #tall { height: 481px }
+        p { width: 50%; margin: 0; overflow: scroll }",
+    );
+    f.element(BODY, "div", &[("id", "tall")]);
+    let around = f.element(BODY, "div", &[("id", "around")]);
+    f.element(around, "p", &[]);
+    let tree = super::layout(&f.pack());
+    let gutter = tree.nodes[&tree.root].scroll.as_deref().unwrap().gutter;
+    assert_eq!((gutter.right, gutter.bottom), (15.0, 0.0));
+}

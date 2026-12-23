@@ -638,10 +638,16 @@ pub(crate) fn layout(
     // They keep it, or content that only overflows without one would never
     // settle.
     let mut grown: HashSet<Id> = HashSet::new();
-    // Each candidate can lose and get a scrollbar on two axes, plus a
-    // correction when the containing block first supplies a percentage basis.
-    // Cyclic intrinsic percentages must not keep the document thread in layout.
-    let mut remaining = bars.0.len().saturating_mul(5);
+    // Boxes whose scrollbars were made narrower since then, when the
+    // containing block first supplied a percentage basis. A second time only
+    // follows from the first: the box around shrinks with its scrollbars.
+    let mut narrowed: HashSet<Id> = HashSet::new();
+    // Boxes that start with scrollbars of the full width, as new ones do.
+    let mut started: HashSet<Id> = fresh.iter().copied().collect();
+    // Each candidate can lose and get a scrollbar on two axes, plus those two
+    // steps. Nested ones start over with the box around them, which must not
+    // keep the document thread in layout.
+    let mut remaining = bars.0.len().saturating_mul(6);
     relayout(tree, rebuilt);
     loop {
         layout_root(tree);
@@ -666,21 +672,28 @@ pub(crate) fn layout(
             let bar = &bars.0[&id];
             let current = tree[id].gutter;
             let had = axes(current);
-            let edges = if grown.contains(&id) {
+            let full = bar.edges(tree, viewport, false, had);
+            let edges = if started.insert(id) && full != current {
+                full
+            } else if grown.contains(&id) {
                 bar.edges(tree, viewport, true, had)
             } else {
                 let measure = !bar.fits_without_both(tree);
                 bar.edges(tree, viewport, measure, [false; 2])
             };
-            if current == edges {
+            let grows = axes(edges).iter().zip(had).any(|(&has, had)| has && !had);
+            let narrows = axes(edges) == had && edges != full;
+            if current == edges || narrows && !narrowed.insert(id) {
                 continue;
             }
             bar.apply(tree, edges);
-            grown.retain(|&inner| {
-                !std::iter::successors(tree[inner].parent, |&above| tree[above].parent)
+            let outside = |inner: &Id| {
+                !std::iter::successors(tree[*inner].parent, |&above| tree[above].parent)
                     .any(|above| above == id)
-            });
-            if axes(edges).iter().zip(had).any(|(&has, had)| has && !had) {
+            };
+            grown.retain(outside);
+            narrowed.retain(outside);
+            if grows {
                 grown.insert(id);
             }
             dirty.extend(std::iter::successors(Some(id), |&id| {
