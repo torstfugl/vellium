@@ -18,7 +18,7 @@ use crate::{
     Css, Id, LayoutCounts, controls, css,
     css::Calcs,
     inline::{Inline, LineCache},
-    reach::Transformed,
+    reach::{Reach, Transformed},
     relative::Mover,
     results::{Question, Results},
     splice,
@@ -80,9 +80,9 @@ pub(crate) struct BoxNode {
     /// Whether one of the children has any.
     pub moves_children: bool,
     pub layout: Layout,
-    /// The scrollable overflow with the transforms in the box, where that is
-    /// not the one in `layout`.
-    pub reach: Option<taffy::Rect<f32>>,
+    /// What the box scrolls with the transforms in it, where that is not the
+    /// overflow in `layout`.
+    pub reach: Option<Box<Reach>>,
     /// The area the box adds to the one around it, where transforms change it.
     pub shown: Option<taffy::Rect<f32>>,
     pub scrollbars: Option<std::sync::Arc<ScrollbarAppearance>>,
@@ -281,6 +281,14 @@ impl IndexMut<Id> for Boxes {
 }
 
 impl BoxNode {
+    /// The scrollable overflow, with the transforms in the box.
+    pub fn reached_overflow(&self) -> taffy::Rect<f32> {
+        match &self.reach {
+            Some(reach) => reach.rect,
+            None => self.layout.scrollable_overflow_rect.rect(),
+        }
+    }
+
     /// Whether this is an inline `::before` or `::after`, which transforms do
     /// not apply to.
     pub fn is_generated_inline(&self) -> bool {
@@ -409,9 +417,7 @@ impl<'a> BoxTree<'a> {
     pub fn overflow_rect(&self, id: Id) -> taffy::Rect<f32> {
         let node = &self[id];
         let layout = &node.layout;
-        let mut rect = node
-            .reach
-            .unwrap_or_else(|| layout.scrollable_overflow_rect.rect());
+        let mut rect = node.reached_overflow();
         if layout.padding.bottom > 0.0
             && node
                 .css

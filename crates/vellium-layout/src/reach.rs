@@ -3,7 +3,7 @@
 //! Taffy lays boxes out without their transforms. Where there are some, this
 //! adds up again how far the boxes around them reach, from the boxes that an
 //! update touched and only as far up as something changes.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use taffy::{Point, Rect};
 use vellium_types::fragment::FragmentKind;
@@ -37,6 +37,17 @@ impl Transformed {
             self.boxes.remove(&id);
         }
     }
+}
+
+/// How far a box with transforms in it reaches.
+#[derive(Debug)]
+pub(crate) struct Reach {
+    /// The scrollable overflow, in the space Taffy has it in.
+    pub rect: Rect<f32>,
+    /// The part from what transforms do not change.
+    plain: Rect<f32>,
+    /// The boxes they do change, and whether each is in the flow.
+    changing: Vec<(Id, bool)>,
 }
 
 /// Transforms do not apply to lines, segments and inline boxes.
@@ -143,14 +154,15 @@ impl BoxTree<'_> {
     pub fn follow_transforms(&mut self, root: Id) {
         let any = !self.transformed.boxes.is_empty();
         if any || self.transformed.followed {
-            self.follow(root, &mut HashSet::new());
+            self.follow(root, &mut HashMap::new());
             self.transformed.followed = any;
         }
     }
 
     /// Goes into the touched boxes in `id` first. `changed` has those with a
-    /// box in them that now reaches elsewhere.
-    fn follow(&mut self, id: Id, changed: &mut HashSet<Id>) {
+    /// box in them that now reaches elsewhere, and whether transforms start or
+    /// stop to change one.
+    fn follow(&mut self, id: Id, changed: &mut HashMap<Id, bool>) {
         let stale = self[id].emission.stale;
         let count = |tree: &Self| match stale {
             true => tree.layout_children(id).len(),
@@ -169,20 +181,25 @@ impl BoxTree<'_> {
                 self.follow(child, changed);
             }
         }
-        if !changed.remove(&id) && !stale {
+        let changed_in = changed.remove(&id);
+        if changed_in.is_none() && !stale {
             return;
         }
-        let reach = self.reach_with_transforms(id);
+        let old = self[id].reach.take();
+        let old_rect = old.as_ref().map(|old| old.rect);
+        let known = old.filter(|_| !stale && changed_in == Some(false));
+        let reach = self.reach_with_transforms(id, known);
         let node = &mut self[id];
-        if node.reach != reach {
-            node.reach = reach;
-            node.emission.reached = true;
-        }
+        node.emission.reached |= reach.as_ref().map(|reach| reach.rect) != old_rect;
+        node.reach = reach;
         let shown = self.shown(id);
         let node = &mut self[id];
         if node.shown != shown {
+            let switches = node.shown.is_some() != shown.is_some();
             node.shown = shown;
-            changed.extend(node.containing.or_else(|| self.boxes.layout_parent(id)));
+            if let Some(around) = node.containing.or_else(|| self.boxes.layout_parent(id)) {
+                *changed.entry(around).or_default() |= switches;
+            }
         }
     }
 
@@ -191,16 +208,13 @@ impl BoxTree<'_> {
     fn shown(&self, id: Id) -> Option<Rect<f32>> {
         let node = &self[id];
         if matches!(node.content, Content::Segment(_)) {
-            return node.reach;
+            return node.reach.as_ref().map(|reach| reach.rect);
         }
         let transformed = is_transformed(node);
         if !transformed && node.reach.is_none() {
             return None;
         }
-        let reach = node
-            .reach
-            .unwrap_or_else(|| node.layout.scrollable_overflow_rect.rect());
-        let area = contribution(node, reach);
+        let area = contribution(node, node.reached_overflow());
         let size = node.layout.size;
         let css = node.css.as_ref().filter(|_| transformed);
         Some(css.map_or(area, |css| {
@@ -223,21 +237,21 @@ impl BoxTree<'_> {
         })
     }
 
-    /// The scrollable overflow of a box with transforms in it, in the space
-    /// Taffy has it in. `None` where it is the same as Taffy's.
-    fn reach_with_transforms(&self, id: Id) -> Option<Rect<f32>> {
+    /// How far a box with transforms in it reaches, and `None` for others.
+    /// `known` is the last answer, if the same boxes still make a difference.
+    fn reach_with_transforms(&self, id: Id, known: Option<Box<Reach>>) -> Option<Box<Reach>> {
         let node = &self[id];
         let in_flow = |child: Id| {
             let style = &self[child].style;
             !style.position.is_out_of_flow() && style.display != taffy::Display::None
         };
         let on_level = self.layout_children(id).iter().copied();
-        if !on_level
-            .clone()
-            .filter(|&child| in_flow(child))
-            .chain(self.placed_in(id))
-            .any(|child| self[child].shown.is_some())
-        {
+        let all = || {
+            let in_flow = on_level.clone().filter(|&child| in_flow(child));
+            let placed = self.placed_in(id).map(|child| (child, false));
+            in_flow.map(|child| (child, true)).chain(placed)
+        };
+        if known.is_none() && !all().any(|(child, _)| self[child].shown.is_some()) {
             return None;
         }
         let layout = &node.layout;
@@ -315,12 +329,29 @@ impl BoxTree<'_> {
             node.style.display,
             taffy::Display::Block | taffy::Display::FlowRoot
         );
-        for child in on_level.filter(|&child| in_flow(child)) {
-            self.add_reach(child, origin, in_block, &mut sum);
-        }
-        sum.padding = None;
-        for child in self.placed_in(id) {
-            self.add_reach(child, origin, in_block, &mut sum);
+        let padding = sum.padding;
+        let add = |sum: &mut Sum, child, in_flow| {
+            sum.padding = padding.filter(|_| in_flow);
+            self.add_reach(child, origin, in_block, sum);
+        };
+        let mut reach = known.unwrap_or_else(|| {
+            let mut changing = Vec::new();
+            for (child, in_flow) in all() {
+                if self[child].shown.is_some() {
+                    changing.push((child, in_flow));
+                } else {
+                    add(&mut sum, child, in_flow);
+                }
+            }
+            Box::new(Reach {
+                rect: Rect::ZERO,
+                plain: sum.rect,
+                changing,
+            })
+        });
+        sum.rect = reach.plain;
+        for &(child, in_flow) in &reach.changing {
+            add(&mut sum, child, in_flow);
         }
         let mut rect = sum.rect;
         if scrolls {
@@ -335,7 +366,8 @@ impl BoxTree<'_> {
                 rect.left = 0.0;
             }
         }
-        Some(rect)
+        reach.rect = rect;
+        Some(reach)
     }
 
     /// Adds the area of a box that is `origin` away from its border box.

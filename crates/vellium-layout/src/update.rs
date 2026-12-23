@@ -554,7 +554,7 @@ impl Update<'_> {
             let (layout, baselines, containing) = (old.layout, old.baselines, old.containing);
             let containing_inline = old.containing_inline;
             let movers = std::mem::take(&mut old.movers);
-            let (reach, shown) = (old.reach, old.shown);
+            let (reach, shown) = (old.reach.take(), old.shown);
             let viewport_source =
                 matches!(self.document.html_element(owner), Some("html" | "body"));
             let overflow = old.style.overflow;
