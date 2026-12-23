@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use style::values::specified::box_::ScrollbarGutter;
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Point, Rect,
@@ -385,17 +386,22 @@ impl<'a> Geometry<'a> {
             let mut rect = viewport.border_box;
             if let Some(scroll) = &viewport.scroll {
                 use vellium_types::fragment::Overflow;
-                let shows = |overflow, extent: f32, port: f32| {
-                    overflow == Overflow::Scroll
-                        || overflow == Overflow::Auto && extent > port + 0.001
+                let [_, y] = viewport.style.box_paint.overflow;
+                // Without `stable` there is only a gutter for a scrollbar.
+                let html = if html_root {
+                    Some(owner)
+                } else {
+                    self.document.flat_parent(owner)
                 };
-                let [x, y] = viewport.style.box_paint.overflow;
-                if shows(y, scroll.content.size.height, scroll.scrollport.size.height) {
+                let css = html.and_then(|html| self.document.computed_style(html));
+                let stable = css.is_some_and(|css| {
+                    css.get_scrollbar_gutter().contains(ScrollbarGutter::STABLE)
+                });
+                let taller = scroll.content.size.height > scroll.scrollport.size.height + 0.001;
+                if !stable || y == Overflow::Scroll || y == Overflow::Auto && taller {
                     rect.size.width -= scroll.gutter.right;
                 }
-                if shows(x, scroll.content.size.width, scroll.scrollport.size.width) {
-                    rect.size.height -= scroll.gutter.bottom;
-                }
+                rect.size.height -= scroll.gutter.bottom;
             }
             rect
         } else {

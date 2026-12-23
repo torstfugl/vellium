@@ -282,6 +282,23 @@ fn a_scrollbar_does_not_give_way_to_one_that_only_it_needs() {
     }
 }
 
+/// The box is narrower beside the scrollbar and then ends in the window, as it
+/// is turned on its side.
+#[test]
+fn the_root_is_as_wide_as_the_page_beside_a_scrollbar_with_nothing_to_scroll() {
+    let pack = Fixture::new(CSS).pack();
+    let (send, _) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    edits.element(BODY, "div", &[("style", "height: 106px")]);
+    let turned = "height: 112px; transform: rotate(90deg)";
+    let turned = edits.element(BODY, "div", &[("style", turned)]);
+    edits.flush(&mut [&mut engine]);
+    let found = [super::HTML, turned].map(|node| sizes(&mut engine, &input(), node));
+    assert_eq!(found, [[625, 480, 625, 480], [625, 112, 625, 112]]);
+}
+
 #[test]
 fn an_animated_transform_changes_the_scroll_size_without_a_layout_of_the_page() {
     let pack = Fixture::new(
