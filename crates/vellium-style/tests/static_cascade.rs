@@ -1585,3 +1585,47 @@ fn only_inherited_changes_give_the_children_new_styles() {
         assert_eq!(Arc::ptr_eq(&old, &new), changed == 1, "{class}");
     }
 }
+
+/// What is not displayed has no style, but an anchor above it looks at it.
+#[test]
+fn changes_in_a_hidden_element_reach_has_selectors() {
+    const SHEET: u32 = 900;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let hover = vellium_types::journal::ElementState::HOVER.bits();
+    for edit in [
+        record(Opcode::SetAttr, 102, CLASS, 0),
+        record(Opcode::SetState, 102, hover, hover),
+    ] {
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        let setup = [
+            record(Opcode::CreateSheet, SHEET, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, SHEET, 0),
+            record(Opcode::SheetInsert, SHEET, 0, 0),
+            record(Opcode::SheetInsert, SHEET, 1, 1),
+            record(Opcode::CreateElement, 100, 6, 1),
+            record(Opcode::SetAttr, 100, CLASS, 2),
+            record(Opcode::CreateElement, 101, 6, 1),
+            record(Opcode::SetAttr, 101, CLASS, 3),
+            record(Opcode::CreateElement, 102, 6, 1),
+            record(Opcode::Insert, 101, 102, 0),
+            record(Opcode::Insert, 100, 101, 0),
+            record(Opcode::Insert, BODY, 100, CARD),
+        ];
+        let rules = [
+            ".list:has(.c4, :hover) { width: 21px }",
+            ".hidden { display: none }",
+            "list",
+            "hidden",
+        ];
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&setup, &rules))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&[edit], &["c4"]))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert_eq!(width(&document, 100), 21.0, "{edit:?}");
+    }
+}

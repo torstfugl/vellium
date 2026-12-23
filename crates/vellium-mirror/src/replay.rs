@@ -534,8 +534,10 @@ impl Document {
             if self.snapshots.contains_key(&id) {
                 continue;
             }
+            // An element that is not displayed has no style, but a `:has()`
+            // above it can match it.
             if let Some(node) = self.node(id)
-                && node.has_data.get()
+                && (node.has_data.get() || self.is_connected(id))
                 && let Some(element) = node.element()
             {
                 let snapshot = ElementSnapshot {

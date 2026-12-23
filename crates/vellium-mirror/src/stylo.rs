@@ -1483,10 +1483,11 @@ impl Document {
                 node.handled_snapshot.set(false);
                 snapshot_map.insert(TNode::opaque(&element), snapshot(old, new));
                 let old = &old.element;
-                if old.inline != new.inline
-                    || old.attr(&ns!(), &markup5ever::local_name!("style"))
-                        != new.attr(&ns!(), &markup5ever::local_name!("style"))
-                    || hint_attributes_changed(old, new)
+                if node.has_data.get()
+                    && (old.inline != new.inline
+                        || old.attr(&ns!(), &markup5ever::local_name!("style"))
+                            != new.attr(&ns!(), &markup5ever::local_name!("style"))
+                        || hint_attributes_changed(old, new))
                 {
                     node.style
                         .borrow_mut()
