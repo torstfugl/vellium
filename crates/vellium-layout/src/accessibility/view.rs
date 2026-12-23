@@ -30,6 +30,9 @@ pub(crate) struct View {
     /// out, whose children take their place.
     open: HashMap<ax::NodeId, Open>,
     nudged: HashSet<ax::NodeId>,
+    /// The last ID given to a node so far. They only go up, so a node with a
+    /// later one is new to the client.
+    newest: u64,
     /// From the document to the window, where AccessKit looks at bounding
     /// boxes.
     plane: ax::Affine,
@@ -98,7 +101,8 @@ impl View {
             children: Vec::new(),
         };
         self.open = HashMap::from([(tree.root, root)]);
-        self.arrange(&index, loose, space_of);
+        let turned = self.arrange(&index, loose, space_of);
+        self.nudge(turned);
         self.look(places);
         self.nudged.retain(|id| index.contains_key(id));
         for (id, node) in &mut tree.nodes {
@@ -109,12 +113,15 @@ impl View {
     }
 
     /// Puts new versions of nodes in the reading order, with what they hold.
+    /// Returns those that the client knows and that came into the order or
+    /// left it, as a role above them or their place decides whether AccessKit
+    /// may hide them.
     fn arrange(
         &mut self,
         new: &HashMap<ax::NodeId, &ax::Node>,
         mut loose: Loose,
         space_of: impl Fn(ax::NodeId) -> Option<usize>,
-    ) {
+    ) -> Vec<ax::NodeId> {
         let mut edits = Vec::new();
         for (&id, node) in new {
             let Some(open) = self.open.get(&id) else {
@@ -158,11 +165,12 @@ impl View {
             let open = self.open.get_mut(&id).expect("a container that stays");
             open.children = new[&id].children().to_vec();
         }
+        let mut turned = Vec::new();
         for (id, start, _, end) in edits {
             let children = &self.open[&id].children;
             let end = children.len() - end;
             let put = children[start..end].to_vec();
-            let slots = self.put(id, put, new, &mut loose, &space_of);
+            let slots = self.put(id, put, new, &mut loose, &mut turned, &space_of);
             if !slots.is_empty() {
                 let next = self.shown_after(id, end);
                 let at = next.and_then(|next| self.order.iter().position(|&slot| slot == next));
@@ -170,6 +178,9 @@ impl View {
                 self.order.splice(at..at, slots);
             }
         }
+        turned.extend(loose.shown.into_keys().filter(|id| new.contains_key(id)));
+        self.newest = new.keys().map(|id| id.0).fold(self.newest, u64::max);
+        turned
     }
 
     /// The space of a node in the reading order or a container in it. A
@@ -186,6 +197,7 @@ impl View {
         nodes: Vec<ax::NodeId>,
         new: &HashMap<ax::NodeId, &ax::Node>,
         loose: &mut Loose,
+        turned: &mut Vec<ax::NodeId>,
         space_of: impl Fn(ax::NodeId) -> Option<usize>,
     ) -> Vec<usize> {
         let mut slots = Vec::new();
@@ -196,6 +208,7 @@ impl View {
             .map(|id| (id, parent, space))
             .collect();
         while let Some((id, parent, outer)) = pending.pop() {
+            let old = loose.shown.remove(&id);
             let shown = match new.get(&id) {
                 Some(node) if node.role() == ax::Role::GenericContainer => None,
                 Some(node) if node.role() == ax::Role::TextRun => continue,
@@ -203,15 +216,18 @@ impl View {
                     let Some(bounds) = node.bounds() else {
                         continue;
                     };
+                    if old.is_none() && id.0 <= self.newest {
+                        turned.push(id);
+                    }
                     Some(Shown {
                         id,
                         space: space_of(id).unwrap_or(outer),
                         bounds,
-                        // One that is new to the client has nothing to compare.
-                        reach: loose.shown.get(&id).map_or(f64::NAN, |old| old.reach),
+                        // One that was not here has nothing to compare.
+                        reach: old.map_or(f64::NAN, |old| old.reach),
                     })
                 }
-                None => loose.shown.get(&id).copied(),
+                None => old,
             };
             if let Some(shown) = shown {
                 let slot = self.free.pop().unwrap_or(self.shown.len());
@@ -277,7 +293,8 @@ impl View {
         space_of: impl Fn(ax::NodeId) -> Option<usize>,
     ) {
         let new = patch.nodes.iter().map(|(id, node)| (*id, node)).collect();
-        self.arrange(&new, Loose::default(), space_of);
+        let turned = self.arrange(&new, Loose::default(), space_of);
+        self.nudge(turned);
         for id in &patch.retired {
             self.nudged.remove(id);
         }
@@ -332,13 +349,20 @@ impl View {
             let reach = own.max(before).max(after);
             if differs(std::mem::replace(&mut shown.reach, reach), reach) {
                 nudged.insert(shown.id);
-                if !self.nudged.remove(&shown.id) {
-                    self.nudged.insert(shown.id);
-                }
             }
             (before, own) = (own, after);
         }
+        self.nudge(nudged.iter().copied());
         nudged
+    }
+
+    /// Gives nodes the other one of their two right edges.
+    fn nudge(&mut self, ids: impl IntoIterator<Item = ax::NodeId>) {
+        for id in ids {
+            if !self.nudged.remove(&id) {
+                self.nudged.insert(id);
+            }
+        }
     }
 
     fn settle(&self, id: ax::NodeId, mut bounds: ax::Rect) -> ax::Rect {

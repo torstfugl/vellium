@@ -239,9 +239,6 @@ pub(super) struct Client {
     focus: ax::NodeId,
     tree: Option<Tree>,
     pub patches: usize,
-    /// Whether to check that the client looks again at every node that
-    /// AccessKit shows or hides.
-    pub looks: bool,
 }
 
 #[derive(Default)]
@@ -313,7 +310,6 @@ impl Client {
             focus: ax::NodeId(0),
             tree: None,
             patches: 0,
-            looks: true,
         }
     }
 
@@ -371,10 +367,6 @@ impl Client {
             self.tree = Some(Tree::new(update, false));
             return sent;
         };
-        if !self.looks {
-            tree.update_and_process_changes(update, &mut Told::default());
-            return sent;
-        }
         let before = exposed(tree.state());
         let mut told = Told::default();
         tree.update_and_process_changes(update, &mut told);
@@ -619,6 +611,28 @@ fn a_field_that_loses_or_gets_its_text_layout_is_projected_again() {
     let mut client = Client::new();
     for class in ["", "sized", "", "sized"] {
         edits.attribute(field, "class", class);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        client.update(&mut engine);
+        client.check(&mut engine, &edits);
+    }
+}
+
+/// AccessKit hides what is out of view only right in the document, so a role
+/// on an element around a node can show or hide it.
+#[test]
+fn a_role_tells_of_the_nodes_out_of_view_below_it() {
+    let pack = Fixture::new("div { height: 300px }").pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    let outer = edits.element(super::BODY, "div", &[]);
+    for _ in 0..5 {
+        let block = edits.element(outer, "div", &[]);
+        edits.text(block, "text");
+    }
+    let mut client = Client::new();
+    for role in ["", "group", "", "list"] {
+        edits.attribute(outer, "role", role);
         edits.flush(&mut [&mut engine]);
         engine.update_layout(&input()).unwrap();
         client.update(&mut engine);

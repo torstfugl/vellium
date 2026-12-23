@@ -438,9 +438,6 @@ fn run(seed: u64) -> (usize, usize) {
         page.add_shadow();
     }
     let mut client = Client::new();
-    // A projection does not mark a node that leaves a heading, a list or the
-    // like for a plain container outside of the view.
-    client.looks = false;
     let steps = 120;
     for step in 0..steps {
         let mut done = Vec::new();
@@ -825,6 +822,29 @@ fn owned_content_stays_in_the_names_that_an_edit_reaches() {
         scene.update();
         assert_eq!(scene.client.patches, 1, "{reads}");
     }
+}
+
+/// AccessKit hides a node out of view right in the document, and not one in a
+/// group, so a move between them shows or hides it.
+#[test]
+fn a_move_tells_of_a_node_that_it_shows_or_hides() {
+    let pack = Fixture::new("h2 { position: absolute; top: 1200px }").pack();
+    let [mut group, mut block] = [0; 2];
+    let mut scene = Scene::new(&pack, |edits| {
+        group = edits.element(super::BODY, "div", &[("role", "group")]);
+        edits.text(group, "in view");
+        for _ in 0..3 {
+            block = edits.element(super::BODY, "div", &[]);
+            let heading = edits.element(block, "h2", &[]);
+            edits.text(heading, "out of view");
+        }
+    });
+    for (from, to) in [(super::BODY, group), (group, super::BODY)] {
+        scene.edits.remove(from, block);
+        scene.edits.insert(to, block, 0);
+        scene.update();
+    }
+    assert_eq!(scene.client.patches, 2);
 }
 
 /// A scroll container that is built again in its place still moves with the
