@@ -285,37 +285,43 @@ impl Uploads {
                 _ => {}
             }
         }
-        let (bitmaps, images): (Vec<_>, Vec<_>) = rayon::join(
-            || {
-                // Each rasterizer has caches to fill, so share them among many.
-                let each = unsent.len().div_ceil(rayon::current_num_threads());
-                unsent
-                    .into_par_iter()
-                    .with_min_len(each)
-                    .map_init(GlyphRasterizer::default, |raster, (key, font)| {
-                        (key, raster.rasterize(key, font))
-                    })
-                    .collect()
-            },
-            || {
-                images
-                    .into_par_iter()
-                    .map(|key| {
-                        let bitmap = catalog
-                            .bitmap(key)
-                            .cloned()
-                            .or_else(|| {
-                                catalog
-                                    .url(key)
-                                    .and_then(|url| resources.get(url))
-                                    .and_then(|resource| resource.decode_image())
-                            })
-                            .unwrap_or_else(transparent_image);
-                        (key, bitmap)
-                    })
-                    .collect()
-            },
-        );
+        // Most frames have nothing to make, and need not wait for a worker.
+        let idle = unsent.is_empty() && images.is_empty();
+        let (bitmaps, images): (Vec<_>, Vec<_>) = if idle {
+            Default::default()
+        } else {
+            rayon::join(
+                || {
+                    // Each rasterizer has caches to fill, so share them among many.
+                    let each = unsent.len().div_ceil(rayon::current_num_threads());
+                    unsent
+                        .into_par_iter()
+                        .with_min_len(each)
+                        .map_init(GlyphRasterizer::default, |raster, (key, font)| {
+                            (key, raster.rasterize(key, font))
+                        })
+                        .collect()
+                },
+                || {
+                    images
+                        .into_par_iter()
+                        .map(|key| {
+                            let bitmap = catalog
+                                .bitmap(key)
+                                .cloned()
+                                .or_else(|| {
+                                    catalog
+                                        .url(key)
+                                        .and_then(|url| resources.get(url))
+                                        .and_then(|resource| resource.decode_image())
+                                })
+                                .unwrap_or_else(transparent_image);
+                            (key, bitmap)
+                        })
+                        .collect()
+                },
+            )
+        };
         // Install the exact prefix this snapshot needs before paint can read it.
         for (key, update) in bitmaps {
             if key.scale != unscaled
