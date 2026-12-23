@@ -396,3 +396,16 @@ fn follow(shown: &str, steps: &[(&str, usize)]) {
         });
     }
 }
+
+/// Script can put nodes where an element shows none of its children.
+#[test]
+fn what_goes_where_nothing_shows_it_has_no_node() {
+    let page = "const [field, host, light, a, b] = ['input', 'div', 'div', 'p', 'p']
+            .map(tag => document.createElement(tag));
+        host.append(light);
+        host.attachShadow({ mode: 'open' }).innerHTML = '<b>in the shadow tree</b>';
+        a.textContent = b.textContent = 'new';
+        document.body.append(field, host)";
+    let steps = [page, "field.append(a)", "light.append(b)"];
+    follow("Object.keys(frames)", &steps.map(|step| (step, usize::MAX)));
+}
