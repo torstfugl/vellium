@@ -193,7 +193,7 @@ impl Emitter<'_, '_> {
             let marker = inline
                 .overflow_marker
                 .as_ref()
-                .filter(|marker| metrics.advance - metrics.hanging_advance > marker.width);
+                .filter(|marker| inline.line_width(&line, layout.is_rtl()) > marker.width);
             let aligned_start = origin.x + metrics.inline_min_coord + metrics.offset;
             let mut decoration_extent = [aligned_start, aligned_start + metrics.advance];
             if layout.is_rtl() {

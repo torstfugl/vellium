@@ -159,6 +159,11 @@ pub(crate) struct LineCache {
     shapes: ShapingCache,
 }
 
+/// Whether a space hangs at the end of a line that wraps.
+fn is_hanging(char: char) -> bool {
+    matches!(char, ' ' | '\t' | '\u{3000}')
+}
+
 type RunStyle = parley::TextStyle<'static, 'static, TextBrush>;
 
 #[derive(Debug, PartialEq)]
@@ -579,6 +584,52 @@ impl Inline {
     pub(crate) fn shared_sources(&self) -> Option<(Rc<String>, Rc<Vec<Source>>)> {
         (!self.is_control && !self.sources.is_empty())
             .then(|| (Rc::clone(&self.text), Rc::clone(&self.sources)))
+    }
+
+    /// The width of the spaces where a line wraps that Parley lets not hang, as
+    /// they follow text against the direction of the paragraph.
+    fn unhung_spaces(&self, line: &parley::Line<'_, TextBrush>, rtl: bool) -> f32 {
+        let end = line.text_range().end;
+        if matches!(
+            line.break_reason(),
+            parley::BreakReason::None | parley::BreakReason::Explicit
+        ) || !self.text[..end].ends_with(is_hanging)
+        {
+            return 0.0;
+        }
+        let last = line.runs().find(|run| run.text_range().end == end);
+        let Some(run) = last.filter(|run| run.is_rtl() != rtl) else {
+            return 0.0;
+        };
+        let segment = self.segments.iter().find(|s| s.range.contains(&(end - 1)));
+        if segment.is_some_and(|segment| {
+            segment.css.get_inherited_text().white_space_collapse
+                == style::computed_values::white_space_collapse::T::BreakSpaces
+        }) {
+            return 0.0;
+        }
+        (0..run.len())
+            .rev()
+            .filter_map(|index| run.get(index))
+            .take_while(|cluster| self.text[cluster.text_range()].chars().all(is_hanging))
+            .map(|space| space.advance())
+            .sum()
+    }
+
+    /// The width of a line without the spaces that hang where it wraps.
+    pub(crate) fn line_width(&self, line: &parley::Line<'_, TextBrush>, rtl: bool) -> f32 {
+        let metrics = line.metrics();
+        metrics.advance - metrics.hanging_advance - self.unhung_spaces(line, rtl)
+    }
+
+    /// The width of the widest line, as Parley adds it up.
+    fn width(&self, layout: &TextLayout<TextBrush>) -> f32 {
+        let lines = layout.lines().map(|line| {
+            let metrics = line.metrics();
+            let end = metrics.inline_min_coord + metrics.advance + metrics.indent.max(0.0);
+            end - metrics.hanging_advance - self.unhung_spaces(&line, layout.is_rtl())
+        });
+        lines.fold(0.0, f32::max)
     }
 
     pub(crate) fn line_count(&self, layout: &TextLayout<TextBrush>) -> usize {
@@ -1317,7 +1368,7 @@ impl BoxTree<'_> {
             inline.basis = basis;
             reach = Some(boxes_reach.rect);
         }
-        let mut measured_width = layout.width();
+        let mut measured_width = inline.width(&layout);
         if available.width == AvailableSpace::MaxContent
             && css.get_display().inside() == style::values::specified::box_::DisplayInside::Flex
             && measured_width > 0.0
@@ -1342,7 +1393,7 @@ impl BoxTree<'_> {
                 && let Some(width) = width
                 && layout
                     .lines()
-                    .any(|line| line.metrics().advance - line.metrics().hanging_advance > width)
+                    .any(|line| inline.line_width(&line, layout.is_rtl()) > width)
             {
                 let overflow = css.get_text_overflow();
                 let end = if !overflow.sides_are_logical && layout.is_rtl() {

@@ -392,3 +392,36 @@ fn long_stacks_count_margins_and_relative_boxes() {
         assert_eq!(counts.stacks_rejected.iter().sum::<u64>(), 0, "{counts}");
     }
 }
+
+/// Whatever its direction, a line that wraps ends without its space.
+#[test]
+fn a_space_where_a_line_wraps_is_nothing_to_scroll_to() {
+    let pack = Fixture::new(CSS).pack();
+    for (direction, text) in [
+        ("rtl", "while note continues while every note"),
+        (
+            "ltr",
+            "\u{5d0}\u{5d1}\u{5d2} \u{5d3}\u{5d4}\u{5d5} \u{5d6}\u{5d7}\u{5d8} \u{5d9}\u{5dc}",
+        ),
+        (
+            "rtl",
+            "\u{5d0}\u{5d1}\u{5d2} \u{5d3}\u{5d4}\u{5d5} \u{5d6}\u{5d7}\u{5d8} \u{5d9}\u{5dc}",
+        ),
+        ("ltr", "while note continues while every note"),
+    ] {
+        let mut edits = Edits::new();
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let style = format!("overflow: auto; direction: {direction}; height: 400px");
+        let port = edits.element(BODY, "div", &[("style", &style)]);
+        edits.text(port, text);
+        for step in 0..120 {
+            let width = 100.0 + step as f32 * 0.7;
+            edits.inline_style(port, "width", &format!("{width}px"));
+            edits.flush(&mut [&mut engine]);
+            let [scroll, _, client, _] = sizes(&mut engine, &input(), port);
+            assert_eq!(scroll, client, "{direction}, {width}px, {text}");
+        }
+    }
+}
