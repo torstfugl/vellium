@@ -653,3 +653,34 @@ fn a_block_stacks_in_every_relative_inline_box_around_it() {
     let inside = r#"<span class="moved" style="z-index: 1"><span class="moved" style="z-index: 9"><div id="m"></div></span><span class="moved" style="z-index: 5"><div id="n"></div></span></span>"#;
     assert_eq!(top(inside), "m");
 }
+
+#[test]
+fn a_table_no_taller_than_its_rows_gives_no_height_to_percentages() {
+    assert_rects(&[
+        (
+            r#"<table style="height: 20px"><tr><td><div id="i" style="display: inline-block; height: 50%">a<br></br>b<br></br>c</div></td></tr></table>"#,
+            [0.0, 0.0, 8.91, 72.0],
+        ),
+        (
+            r#"<table style="height: 20px"><tr><td><div id="i" style="height: 50%">a<br></br>b<br></br>c</div></td></tr></table>"#,
+            [0.0, 0.0, 8.91, 72.0],
+        ),
+        (
+            r#"<table style="height: 72px"><tr><td><div id="i" style="display: inline-block; height: 50%">a<br></br>b<br></br>c</div></td></tr></table>"#,
+            [0.0, 0.0, 8.91, 72.0],
+        ),
+        (
+            r#"<table style="height: 91px"><tr><td><div id="i" style="display: inline-block; height: 50%">a<br></br>b<br></br>c</div></td></tr><tr><td style="height: 30px">z</td></tr></table>"#,
+            [0.0, 0.0, 8.91, 72.0],
+        ),
+        // A taller table does, and so does a height on the cell.
+        (
+            r#"<table style="height: 73px"><tr><td><div id="i" style="display: inline-block; height: 50%">a<br></br>b<br></br>c</div></td></tr></table>"#,
+            [0.0, 0.5, 8.91, 36.5],
+        ),
+        (
+            r#"<table style="height: 20px"><tr><td style="height: 10px"><div id="i" style="display: inline-block; height: 50%">a<br></br>b<br></br>c</div></td></tr></table>"#,
+            [0.0, 0.0, 8.91, 36.0],
+        ),
+    ]);
+}
