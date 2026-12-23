@@ -302,6 +302,12 @@ impl<'c> Dirty<'_, 'c> {
                 }
             }
         }
+        // A new box for the root element gives the body a new one as well, and
+        // the viewport takes its background from either.
+        let top = self.document.children(root).unwrap_or_default();
+        if top.iter().any(|node| self.units.contains(node)) {
+            return false;
+        }
         let planned = self.splices.len();
         self.splices.retain(|node, _| !self.units.contains(node));
         self.rejected[SpliceFallback::ParentChanged as usize] +=

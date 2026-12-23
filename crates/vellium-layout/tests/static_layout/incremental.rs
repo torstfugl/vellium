@@ -853,6 +853,23 @@ fn removed_text_decorations_leave_the_text_in_blocks_that_have_their_own() {
     }
 }
 
+/// A change to the root element that leaves its style makes new boxes for it
+/// and the body, whose background still goes on the viewport alone.
+#[test]
+fn a_new_root_box_leaves_the_background_of_the_body_on_the_viewport() {
+    let pack = Fixture::new("body { background: rgb(0 0 0 / 0.5) }").pack();
+    let mut run = Run::new(&pack, 0);
+    run.update();
+    run.edits.attribute(super::HTML, "name", "x");
+    // An empty box leaves the viewport as it is.
+    run.edits.element(super::BODY, "div", &[]);
+    run.update();
+    let tree = run.updated.snapshot().0;
+    let body = super::find(tree, super::BODY);
+    assert!(body.style.box_paint.background_propagated);
+    assert_eq!(dump(tree), dump(run.reference.snapshot().0));
+}
+
 /// The lines of a block are not part of an inline element around the block,
 /// also where they hold a box generated for the block itself.
 #[test]
