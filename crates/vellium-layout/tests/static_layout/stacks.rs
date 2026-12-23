@@ -890,6 +890,43 @@ fn stacks_stay_flat_while_their_children_stay() {
     }
 }
 
+/// Empty blocks with negative margins can end above the start of their segment.
+/// What comes after them moves up as far as it does in Chromium.
+#[test]
+fn negative_margins_move_what_follows_a_segment_up() {
+    let pack = Fixture::new("div > div { display: flow-root; margin-top: -6px }").pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let stack = edits.element(super::BODY, "div", &[]);
+    let blocks: Vec<_> = (0..200)
+        .map(|index| {
+            let style = if index < 100 { "height: 20px" } else { "" };
+            edits.element(stack, "div", &[("style", style)])
+        })
+        .collect();
+    engines.check(&mut edits, &[], &[], &|| "open".into());
+    for (style, height) in [
+        ("", 806),
+        ("height: 700px", 1506),
+        ("height: 700px; margin: 0", 1512),
+    ] {
+        edits.attribute(blocks[150], "style", style);
+        engines.check(&mut edits, &[], &[], &|| style.into());
+        let metrics = Query::BoxMetrics(NodeId::from_raw(stack));
+        let QueryValue::BoxMetrics(metrics) = engines.updated.query(&input(), metrics).unwrap()
+        else {
+            panic!("box metrics")
+        };
+        let counts = engines.updated.layout_counts();
+        assert_eq!(metrics.offset_height, height, "{style}");
+        assert_eq!(
+            counts.rejected(StackFallback::CollapseCase),
+            1,
+            "{style}: {counts}"
+        );
+    }
+}
+
 /// Text that changes deep in an item, in the update that builds the stack's
 /// own box again, is painted although its segment keeps its layout.
 #[test]

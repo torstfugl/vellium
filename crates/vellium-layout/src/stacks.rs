@@ -72,6 +72,9 @@ pub(crate) struct Segment {
     leading: bool,
     /// A segment inside starts with such an item.
     inner: bool,
+    /// Negative margins move the end of the items above the start, where no
+    /// height reaches.
+    negative: bool,
 }
 
 impl Default for Segment {
@@ -94,6 +97,7 @@ impl Default for Segment {
             bottom: f32::NEG_INFINITY,
             leading: false,
             inner: false,
+            negative: false,
         }
     }
 }
@@ -206,14 +210,15 @@ impl BoxTree<'_> {
             return output;
         }
         // A collapsed-through box at a segment's start sits where the margins
-        // after it end, not where the flat stack puts it.
-        let collapsed = top.iter().any(|&segment| {
+        // after it end, not where the flat stack puts it. What follows items
+        // that end above their segment's start would not move up as far.
+        let differs = top.iter().any(|&segment| {
             let Content::Segment(data) = &self[segment].content else {
                 unreachable!("a stack holds segments")
             };
-            data.leading || data.inner
+            data.leading || data.inner || data.negative
         });
-        let reason = if collapsed {
+        let reason = if differs {
             Some(StackFallback::CollapseCase)
         } else {
             self.scroll_overflow(id, input, &top, &mut output)
@@ -242,13 +247,18 @@ impl BoxTree<'_> {
             return output;
         }
         let mut data = Segment::default();
+        let mut end = 0.0;
         for (index, &item) in self[id].children.iter().enumerate() {
             let node = &self[item];
             let location = node.layout.location;
+            if !collapses_through(node) {
+                end = self.flow_origin(item, id).y + node.layout.size.height;
+            }
             if let Content::Segment(inner) = &node.content {
                 data.add(location, inner.far, inner.near, inner.padded);
                 data.bottom = data.bottom.max(location.y + inner.bottom);
                 data.inner |= inner.inner || index > 0 && inner.leading;
+                data.negative |= inner.negative;
                 if index == 0 {
                     data.leading = inner.leading;
                 }
@@ -272,8 +282,23 @@ impl BoxTree<'_> {
                 data.add(location, far, far, padded);
             }
         }
+        data.negative |= end < 0.0;
         self[id].content = Content::Segment(data);
         output
+    }
+
+    /// Where a box in `around` is before it moves as a relative one.
+    fn flow_origin(&self, id: Id, around: Id) -> taffy::Point<f32> {
+        let node = &self[id];
+        let basis = node
+            .asked
+            .map_or(taffy::Size::NONE, |asked| asked.input.parent_size);
+        let rtl = self[around].style.direction.is_rtl();
+        let by = crate::relative_offset(&node.style, basis, rtl, &self.calcs);
+        taffy::Point {
+            x: node.layout.location.x - by.x,
+            y: node.layout.location.y - by.y,
+        }
     }
 
     /// Sets a scroll container's overflow to what its children would give
