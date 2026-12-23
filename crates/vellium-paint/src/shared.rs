@@ -649,6 +649,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
     });
     input::PaintValues {
         scrollbars: box_paint.scrollbars.clone(),
+        resize_grip: box_paint.resize_grip,
         display,
         position: stacking.position,
         z_index: stacking.z_index,

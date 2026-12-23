@@ -169,7 +169,7 @@ pub(crate) fn paint_order(
                 context.inline.push(decoration);
             }
             context.inline.push(Entry::Fragment(index, Phase::Content));
-            if style.scrollbars.is_some() {
+            if style.scrollbars.is_some() || style.resize_grip.is_some() {
                 pending.push((id, stack, group, Some(index)));
             }
             context

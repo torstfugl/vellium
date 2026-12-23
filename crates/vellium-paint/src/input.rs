@@ -14,7 +14,7 @@ use crate::{BorderSide, ClipShape, Filter, Matrix, PaintColor, PathPaint, Sampli
 
 pub use vellium_types::fragment::{
     BlendMode, Cursor, FragmentId, FragmentKind, ObjectFit, OverscrollBehavior,
-    PositionKind as Position,
+    PositionKind as Position, ResizeGrip,
 };
 
 #[derive(Debug)]
@@ -130,6 +130,7 @@ pub struct Outline {
 #[derive(Debug, PartialEq)]
 pub struct PaintValues {
     pub scrollbars: Option<Arc<vellium_types::fragment::ScrollbarAppearance>>,
+    pub resize_grip: Option<ResizeGrip>,
     pub display: Display,
     pub position: Position,
     pub z_index: Option<i32>,
@@ -176,6 +177,7 @@ impl Default for PaintValues {
     fn default() -> Self {
         Self {
             scrollbars: None,
+            resize_grip: None,
             display: Display::Block,
             position: Position::Static,
             z_index: None,

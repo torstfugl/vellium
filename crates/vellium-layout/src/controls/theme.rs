@@ -129,10 +129,9 @@ pub(crate) fn control_art(
     border_box: Rect,
     content_box: Rect,
     rtl: bool,
-    resize_grip: bool,
 ) -> FragmentContent {
     let mut paths = Vec::new();
-    if !control.native && control.kind != Kind::Multiline {
+    if !control.native {
         return FragmentContent::None;
     }
     let disabled = has(state, State::DISABLED);
@@ -168,27 +167,6 @@ pub(crate) fn control_art(
                         PaintColor::BLACK
                     },
                     2.0,
-                ));
-            }
-        }
-        Kind::Multiline
-            if resize_grip
-                && !disabled
-                && border_box.size.width >= 12.0
-                && border_box.size.height >= 12.0 =>
-        {
-            let (edge, inward) = if rtl {
-                (border_box.origin.x + 3.0, 1.0)
-            } else {
-                (border_box.max_x() - 3.0, -1.0)
-            };
-            let x = edge - content_box.origin.x;
-            let y = border_box.max_y() - content_box.origin.y - 3.0;
-            for length in [3.0, 7.0] {
-                paths.push(stroked(
-                    polyline(&[(x + inward * length, y), (x, y - length)]),
-                    GRAY,
-                    1.0,
                 ));
             }
         }

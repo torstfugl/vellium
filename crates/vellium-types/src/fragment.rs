@@ -804,6 +804,7 @@ pub struct ScrollbarAppearance {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BoxPaintValues {
     pub scrollbars: Option<Arc<ScrollbarAppearance>>,
+    pub resize_grip: Option<ResizeGrip>,
     /// This background has been propagated to the viewport and is drawn there.
     pub background_propagated: bool,
     pub background_clip: BackgroundClip,
@@ -818,6 +819,13 @@ pub struct BoxPaintValues {
     pub outline: Outline,
     pub overflow: [Overflow; 2],
     pub overscroll: [OverscrollBehavior; 2],
+}
+
+/// The bottom corner of the padding box where a resizable box shows its grip.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResizeGrip {
+    Left,
+    Right,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

@@ -96,6 +96,40 @@ fn cascades_scrollbar_gutter_and_supports_valid_values() {
 }
 
 #[test]
+fn cascades_resize_and_supports_its_keywords() {
+    use style::values::computed::Resize;
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let sheet = "body { resize: both }
+        .card { resize: vertical; resize: diagonal }
+        .card > span { resize: inherit }
+        .card > b { resize: inline }";
+    doc.apply_journal(
+        &mut decoder,
+        &batch_bytes(&[record(Opcode::SetText, CSS, 0, 0)], &[sheet]),
+    )
+    .unwrap();
+    cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+    let resize = |slot| doc.computed_style(id(slot)).unwrap().get_box().resize;
+    assert_eq!(resize(BODY), Resize::Both);
+    assert_eq!(resize(CARD), Resize::Vertical);
+    assert_eq!(resize(CHILD), Resize::Vertical);
+    assert_eq!(resize(SIBLING), Resize::Inline);
+    assert_eq!(resize(UNRELATED), Resize::None, "it does not inherit");
+    let supports = |value| {
+        cascade.css_supports(
+            &format!("resize: {value}")
+                .encode_utf16()
+                .collect::<Vec<_>>(),
+        )
+    };
+    assert!(
+        ["none", "both", "horizontal", "vertical", "inline", "block"].map(supports) == [true; 6]
+    );
+    assert!(!supports("diagonal"));
+}
+
+#[test]
 fn incremental_class_attribute_style_and_state_match_full_cascade() {
     let pack = fixture();
     let media = screen(800.0, 600.0, 1.0);

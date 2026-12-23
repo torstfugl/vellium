@@ -27,6 +27,14 @@ KaTeX's fractional `vertical-align`, differed from Chromium's.
 In `properties/longhands.toml`, expose the existing ScrollbarGutter type to
 Servo's cascade. The embedding layout engine consumes the computed value.
 
+## Parse resize in Servo builds
+
+In `properties/longhands.toml`, remove the Gecko-only guard on `resize`. In
+`values/computed/box.rs`, Servo builds keep the `inline` and `block` keywords
+as computed values, where Gecko resolves them against the writing mode.
+Chromium's computed style reports the keywords. The embedding layout engine
+decides from the computed value whether a box has a resize grip.
+
 ## Cascade WebKit scrollbar pseudo-elements in Servo builds
 
 `servo/selector_parser.rs` parses the scrollbar, thumb, track, corner and

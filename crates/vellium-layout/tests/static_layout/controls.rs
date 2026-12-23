@@ -952,32 +952,78 @@ fn hanging_textarea_spaces_do_not_expand_horizontal_overflow() {
 }
 
 #[test]
-fn shows_the_textarea_resize_grip_with_scrollable_overflow() {
-    let mut fixture = Fixture::new(
-        "
-        textarea { width: 90px; height: 40px }
-        .off { overflow: visible }
-        .clip { overflow: clip }
-        .plain { appearance: none }
-        ",
-    );
-    let default = fixture.element(BODY, "textarea", &[]);
-    let off = fixture.element(BODY, "textarea", &[("class", "off")]);
-    let clipped = fixture.element(BODY, "textarea", &[("class", "clip")]);
-    let plain = fixture.element(BODY, "textarea", &[("class", "plain")]);
-    let tree = layout(&fixture.pack());
-    for owner in [default, plain] {
-        assert!(matches!(
-            &box_fragment(&tree, owner).content,
-            FragmentContent::Svg(geometry) if geometry.paths.len() == 2
-        ));
+fn shows_the_resize_grip_that_the_computed_value_asks_for() {
+    use vellium_types::fragment::ResizeGrip::{Left, Right};
+    // The grip and the computed value in the pinned Chromium for each case.
+    let cases = [
+        ("textarea", "", Some(Right), "both"),
+        ("textarea", "resize: none", None, "none"),
+        ("textarea", "resize: vertical", Some(Right), "vertical"),
+        ("textarea", "resize: inline", Some(Right), "inline"),
+        ("textarea", "resize: block", Some(Right), "block"),
+        ("textarea", "resize: sideways", Some(Right), "both"),
+        ("textarea", "direction: rtl", Some(Left), "both"),
+        ("textarea", "appearance: none", Some(Right), "both"),
+        ("textarea", "overflow: hidden", Some(Right), "both"),
+        ("textarea", "overflow: visible", Some(Right), "both"),
+        ("textarea", "overflow: clip", None, "both"),
+        ("div", "overflow: auto", None, "none"),
+        ("div", "resize: both", None, "both"),
+        ("div", "resize: both; overflow: clip", None, "both"),
+        (
+            "div",
+            "resize: horizontal; overflow: hidden",
+            Some(Right),
+            "horizontal",
+        ),
+        (
+            "div",
+            "resize: both; overflow: auto; direction: rtl",
+            Some(Left),
+            "both",
+        ),
+    ];
+    let mut fixture = Fixture::new("textarea, div { width: 90px; height: 40px }");
+    let ids = cases.map(|(name, style, ..)| fixture.element(BODY, name, &[("style", style)]));
+    let disabled = fixture.element(BODY, "textarea", &[("disabled", "")]);
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    engine.update_layout(&frame()).unwrap();
+    let grip = |engine: &StaticDocument<'_>, owner| {
+        box_fragment(engine.snapshot().0, owner)
+            .style
+            .box_paint
+            .resize_grip
+    };
+    for ((name, style, expected, computed), owner) in cases.into_iter().zip(ids) {
+        assert_eq!(grip(&engine, owner), expected, "{name} {style}");
+        let value = engine
+            .query(
+                &frame(),
+                Query::ComputedStyle {
+                    node: NodeId::from_raw(owner),
+                    pseudo: None,
+                    property: "resize",
+                },
+            )
+            .unwrap();
+        assert_eq!(value, QueryValue::String(computed.into()), "{name} {style}");
     }
-    for owner in [off, clipped] {
-        assert!(matches!(
-            box_fragment(&tree, owner).content,
-            FragmentContent::None
-        ));
-    }
+    assert_eq!(grip(&engine, disabled), Some(Right));
+
+    let mut journal = decoder(&pack);
+    let mut writer = BatchWriter::new();
+    writer
+        .record(Opcode::DefineAtom, 0, 1000, "resize", 3)
+        .unwrap();
+    writer
+        .record(Opcode::SetStyle, 0, ids[0], 1000, "none")
+        .unwrap();
+    apply(&mut engine, &mut journal, writer);
+    engine.update_layout(&frame()).unwrap();
+    assert_eq!(grip(&engine, ids[0]), None);
 }
 
 #[test]

@@ -195,6 +195,7 @@ pub(crate) fn project(
         },
         box_paint: BoxPaintValues {
             scrollbars: None,
+            resize_grip: None,
             background_clip: clip(background.background_clip.0[bottom_layer]),
             backgrounds: backgrounds.into_boxed_slice(),
             overflow: [

@@ -6,7 +6,7 @@ use vellium_types::{
     Point, Rect, Size,
     fragment::{
         Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues, PositionKind,
-        ScrollFrame, StickyConstraints,
+        ResizeGrip, ScrollFrame, StickyConstraints,
     },
 };
 
@@ -14,8 +14,24 @@ use super::{Emitter, edges, inset};
 use crate::{
     Id, editing, paint,
     relative::Mover,
-    tree::{Content, Context, Replacement},
+    tree::{BoxNode, Content, Context, Replacement},
 };
+
+fn resize_grip(node: &BoxNode, multiline: bool) -> Option<ResizeGrip> {
+    let css = node.css.as_ref()?;
+    // Chromium turns `overflow: visible` on a textarea into `auto`.
+    let scrolls =
+        |overflow: Overflow| overflow.is_scrollable() || multiline && overflow == Overflow::Visible;
+    let [x, y] = node
+        .used_overflow
+        .unwrap_or([*css.get_overflow_x(), *css.get_overflow_y()]);
+    (css.get_box().resize != style::values::computed::Resize::None && scrolls(x) && scrolls(y))
+        .then_some(if node.style.direction.is_rtl() {
+            ResizeGrip::Left
+        } else {
+            ResizeGrip::Right
+        })
+}
 
 impl Emitter<'_, '_> {
     /// Makes a box's own fragment. Without `repaint` only its place changed,
@@ -218,6 +234,8 @@ impl Emitter<'_, '_> {
                     style.stacking.position = PositionKind::Relative;
                     style.stacking.z_index = data.movers.iter().rev().find_map(Mover::z_index);
                 }
+                style.box_paint.resize_grip =
+                    resize_grip(data, self.document.html_element(owner) == Some("textarea"));
                 style.stacking.flex_or_grid_item = context.flex_or_grid_item;
                 style.box_paint.background_propagated = self.out.propagation == Some(node);
                 style.stacking.top_layer_order = self.document.top_layer_order(owner);
@@ -245,9 +263,6 @@ impl Emitter<'_, '_> {
                             rect,
                             content_box,
                             data.style.direction.is_rtl(),
-                            data.css
-                                .as_ref()
-                                .is_some_and(|css| css.get_overflow_y().is_scrollable()),
                         )
                     }
                     Content::Replaced(_, Replacement::Image(image)) => {

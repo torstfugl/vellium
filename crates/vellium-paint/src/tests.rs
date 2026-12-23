@@ -1562,7 +1562,8 @@ fn damage_covers_the_items_that_changed_came_or_went() {
 mod groups {
     use super::*;
     use crate::{
-        ProjectionCache, SelectionPaint, build_hit_test, build_window_frame_with_overlays,
+        ProjectionCache, SelectionPaint, build_frame, build_hit_test,
+        build_window_frame_with_overlays,
     };
     use vellium_types::{
         DocumentId,
@@ -2067,6 +2068,91 @@ mod groups {
         }
         fn atom(&self, _: AtomId) -> Option<&[u16]> {
             None
+        }
+    }
+
+    #[test]
+    fn the_resize_grip_covers_the_pixels_chromium_draws_over_scrolled_content() {
+        use css::ResizeGrip::{Left, Right};
+        for corner in [Right, Left] {
+            let mut tree = page(None, point(0.0, 0.0));
+            let boxed = tree.nodes.get_mut(&FragmentId(5)).unwrap();
+            boxed.border = css::Edges {
+                top: 1.0,
+                right: 1.0,
+                bottom: 1.0,
+                left: 1.0,
+            };
+            Arc::make_mut(&mut boxed.style).box_paint.resize_grip = Some(corner);
+            let mut scroll = tree.nodes[&FragmentId(1)].scroll.clone();
+            scroll.get_or_insert_with(|| {
+                std::boxed::Box::new(css::ScrollFrame {
+                    owner: node(5),
+                    offset: point(0.0, 30.0),
+                    generation: 1,
+                    moved: Point::default(),
+                    scrollport: Rect::new(1.0, 1.0, 48.0, 18.0),
+                    content: Rect::new(1.0, 1.0, 48.0, 200.0),
+                    gutter: Default::default(),
+                    scroll_x: false,
+                    scroll_y: true,
+                    clip_x: true,
+                    clip_y: true,
+                })
+            });
+            tree.nodes.get_mut(&FragmentId(5)).unwrap().scroll = scroll;
+            let frame = build_frame(&tree, &Elements, ResourceSeq(0), 1.0).unwrap();
+            let [.., dark, light] = &frame.display_list[..] else {
+                panic!("expected a grip after everything else");
+            };
+            let text = frame
+                .display_list
+                .iter()
+                .find(|item| matches!(item.primitive, Primitive::GlyphRun(_)))
+                .unwrap();
+            assert_ne!(text.properties.transform, dark.properties.transform);
+            // Distances from the bottom corner of the padding box.
+            let pixels = |item: &DisplayItem| {
+                let Primitive::Path(path) = &item.primitive else {
+                    panic!("expected a path");
+                };
+                let mut covered = Vec::new();
+                for up in 1..=12 {
+                    for along in 1..=12 {
+                        let x = match corner {
+                            Right => 49.0 - f64::from(along) + 0.5,
+                            Left => 1.0 + f64::from(along) - 0.5,
+                        };
+                        let at = kurbo::Point::new(x, 19.0 - f64::from(up) + 0.5);
+                        if kurbo::Shape::contains(&*path.path, at) {
+                            covered.push((along, up));
+                        }
+                    }
+                }
+                covered
+            };
+            assert_eq!(
+                pixels(dark),
+                [
+                    (5, 3),
+                    (9, 3),
+                    (4, 4),
+                    (8, 4),
+                    (3, 5),
+                    (7, 5),
+                    (6, 6),
+                    (5, 7),
+                    (4, 8),
+                    (3, 9)
+                ]
+            );
+            assert_eq!(
+                pixels(light),
+                pixels(dark)
+                    .into_iter()
+                    .map(|(along, up)| (along, up - 1))
+                    .collect::<Vec<_>>()
+            );
         }
     }
 

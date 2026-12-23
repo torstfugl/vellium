@@ -79,11 +79,29 @@ pub enum Resize {
     Both,
     Horizontal,
     Vertical,
+    #[cfg(feature = "servo")]
+    Inline,
+    #[cfg(feature = "servo")]
+    Block,
 }
 
 impl ToComputedValue for specified::Resize {
     type ComputedValue = Resize;
 
+    #[cfg(feature = "servo")]
+    #[inline]
+    fn to_computed_value(&self, _: &Context) -> Resize {
+        match self {
+            specified::Resize::None => Resize::None,
+            specified::Resize::Both => Resize::Both,
+            specified::Resize::Horizontal => Resize::Horizontal,
+            specified::Resize::Vertical => Resize::Vertical,
+            specified::Resize::Inline => Resize::Inline,
+            specified::Resize::Block => Resize::Block,
+        }
+    }
+
+    #[cfg(feature = "gecko")]
     #[inline]
     fn to_computed_value(&self, context: &Context) -> Resize {
         let is_vertical = context.style().writing_mode.is_vertical();
@@ -124,6 +142,10 @@ impl ToComputedValue for specified::Resize {
             Resize::Both => specified::Resize::Both,
             Resize::Horizontal => specified::Resize::Horizontal,
             Resize::Vertical => specified::Resize::Vertical,
+            #[cfg(feature = "servo")]
+            Resize::Inline => specified::Resize::Inline,
+            #[cfg(feature = "servo")]
+            Resize::Block => specified::Resize::Block,
         }
     }
 }

@@ -647,7 +647,10 @@ pub(crate) fn emit(
             Phase::Decoration => painter.decoration(),
             Phase::Content => painter.content(resource_updates),
             Phase::Outline => painter.outline(),
-            Phase::Chrome => painter.scrollbars(),
+            Phase::Chrome => {
+                painter.scrollbars();
+                painter.resize_grip();
+            }
         }
     }
     if let Some(mirror) = mirror {
@@ -1151,6 +1154,44 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         for (bounds, bar) in scrollbar_items(self.fragment) {
             let scroll = self.scroll;
             self.push(bounds, Primitive::Scrollbar { scroll, bar });
+        }
+    }
+
+    /// Two diagonals of whole pixels, each with a light copy one pixel below
+    /// that keeps them visible on a dark background, as Chromium draws them.
+    fn resize_grip(&mut self) {
+        let Some(corner) = self.fragment.style.resize_grip else {
+            return;
+        };
+        let area = self.area(BoxArea::Padding).rect;
+        if area.size.width < 9.0 || area.size.height < 9.0 {
+            return;
+        }
+        for (shade, below) in [(0.0, 0.0), (1.0, 1.0)] {
+            let mut path = kurbo::BezPath::new();
+            for steps in [7, 3] {
+                for step in 0..steps {
+                    let x = match corner {
+                        ResizeGrip::Right => area.max_x() - 3.0 - step as f32,
+                        ResizeGrip::Left => area.origin.x + 2.0 + step as f32,
+                    };
+                    let y = area.max_y() - 2.0 - (steps - step) as f32 + below;
+                    let origin = (f64::from(x), f64::from(y));
+                    let pixel = kurbo::Rect::from_origin_size(origin, (1.0, 1.0));
+                    path.extend(kurbo::Shape::path_elements(&pixel, 0.1));
+                }
+            }
+            self.push(
+                area,
+                Primitive::Path(PathPaint {
+                    path: Arc::new(path),
+                    fill: Some((
+                        PathBrush::Color(PaintColor::srgb([shade, shade, shade, 0.6])),
+                        FillRule::NonZero,
+                    )),
+                    stroke: None,
+                }),
+            );
         }
     }
 }

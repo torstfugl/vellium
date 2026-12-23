@@ -411,6 +411,7 @@
     {"name":"position-visibility","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"quotes","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"r","kind":"longhand","support":"supported","cssSupports":true},
+    {"name":"resize","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"right","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"rotate","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"row-gap","kind":"longhand","support":"supported","cssSupports":true},
