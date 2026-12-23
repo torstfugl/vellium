@@ -522,7 +522,22 @@ impl crate::frame::Source for Lazy<'_> {
         {
             return Some(Arc::clone(fragment));
         }
-        let mut fragment = project(source, origin, self.mirror, cached.dpr, cached.active);
+        // Text that only changed its glyphs keeps its paint values.
+        let style = cached.sources.get(&id).and_then(|(old, at)| {
+            let same = Arc::ptr_eq(&old.style, &source.style)
+                && *at == origin
+                && old.border_box == source.border_box
+                && (old.border, old.padding) == (source.border, source.padding);
+            same.then(|| cached.nodes.get(&id))?
+        });
+        let style = style.map(|old| Arc::clone(&old.style));
+        let mut fragment = project(
+            source,
+            origin,
+            self.mirror,
+            (cached.dpr, cached.active),
+            style,
+        );
         if cached.hidden_caret == Some(id) {
             fragment.content = input::FragmentContent::None;
         }
@@ -535,13 +550,13 @@ impl crate::frame::Source for Lazy<'_> {
 }
 
 /// Projects a fragment in the space that starts at `origin`, in the
-/// document's.
+/// document's, with the paint values it is known to have, if any.
 fn project(
     fragment: &css::Fragment,
     origin: Point,
     mirror: &dyn css::MirrorRead,
-    dpr: f64,
-    active: bool,
+    (dpr, active): (f64, bool),
+    known: Option<Arc<input::PaintValues>>,
 ) -> input::Fragment {
     let at = |rect: Rect| Rect {
         origin: origin.offset(rect.origin),
@@ -590,7 +605,7 @@ fn project(
             insets: edges(constraints.insets),
         }),
         content: content(fragment, origin, border_box, mirror, dpr, active),
-        style: Arc::new(style(fragment, border_box, active)),
+        style: known.unwrap_or_else(|| Arc::new(style(fragment, border_box, active))),
     }
 }
 
@@ -771,7 +786,7 @@ fn content(
         css::FragmentContent::Text(runs) => input::FragmentContent::Text(
             runs.iter()
                 .map(|run| {
-                    let dpr = dpr * f64::from(run.scale);
+                    let units = GlyphKey::units(dpr * f64::from(run.scale));
                     let decoration = |span: &css::DecorationSpan| {
                         let x = span.x.map(|x| origin.x + x);
                         (
@@ -785,12 +800,16 @@ fn content(
                             .iter()
                             .map(|glyph| {
                                 let raw = origin.offset(glyph.position);
+                                if run.scale != 1.0 {
+                                    // The pixels under scaled text are only
+                                    // known with its whole transform.
+                                    let id = glyph.glyph_id;
+                                    return (GlyphKey::at_unsnapped(run.font, id, raw, units), raw);
+                                }
                                 let position = GlyphKey::snap(raw, dpr);
                                 let key =
                                     GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr);
-                                // The pixels under scaled text are only known
-                                // with its whole transform.
-                                (key, if run.scale == 1.0 { position } else { raw })
+                                (key, position)
                             })
                             .collect(),
                         under_and_overlines: run

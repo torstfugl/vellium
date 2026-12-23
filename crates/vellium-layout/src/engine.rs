@@ -551,7 +551,11 @@ impl<'pack> StaticDocument<'pack> {
             .iter()
             .chain(&below)
             .chain(&rescaled)
-            .filter_map(|id| Some((snapshot.nodes.get(id)?, snapshot.origin(*id))));
+            .filter_map(|id| {
+                let fragment = snapshot.nodes.get(id)?;
+                crate::resources::draws_unscaled(fragment, dpr)
+                    .then(|| (fragment, snapshot.origin(*id)))
+            });
         self.uploads
             .prepare(fragments, &mut self.layout, self.cascade.resources(), dpr)?;
         Ok(!rescaled.is_empty())
@@ -582,9 +586,8 @@ impl<'pack> StaticDocument<'pack> {
         let snapshot = &self.snapshot;
         let mut fitting = None;
         for max_size in crate::text_scale::MAX_SIZES {
-            let texts = self.text_scales.near().iter().filter_map(|&(id, scale)| {
-                Some((snapshot.nodes.get(&id)?, snapshot.origin(id), scale))
-            });
+            let near = self.text_scales.near().iter();
+            let texts = near.map(|text| (&snapshot.nodes[&text.id], text.origin, text.scale));
             if self.uploads.fit(texts, max_size, fonts, dpr)? {
                 fitting = max_size;
                 break;

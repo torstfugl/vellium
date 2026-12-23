@@ -339,6 +339,21 @@ impl GlyphKey {
         }
     }
 
+    /// The key of a glyph at an unsnapped document position. It is the one that
+    /// [`Self::for_position`] gives for the position from [`Self::snap`], as
+    /// long as an `f32` can tell quarter device pixels there apart. `scale` is
+    /// from [`Self::units`].
+    pub fn at_unsnapped(font: FontInstanceId, glyph_id: u32, point: Point, scale: u32) -> Self {
+        let quarters = f64::from(point.x) * f64::from(scale) / 256.0;
+        let phase = ((quarters + 0.5).floor() as i64 & 3) as u8;
+        Self {
+            font,
+            glyph_id,
+            phase: [phase, 0],
+            scale,
+        }
+    }
+
     /// Where a glyph whose unsnapped document position is `point` is drawn:
     /// at the nearest quarter device pixel along the baseline and the nearest
     /// whole device pixel across it, in CSS pixels. Snapping an already
@@ -876,6 +891,11 @@ mod tests {
                 };
                 let once = GlyphKey::snap(point, dpr);
                 assert_eq!(GlyphKey::snap(once, dpr), once);
+                let font = FontInstanceId(1);
+                assert_eq!(
+                    GlyphKey::at_unsnapped(font, 2, point, GlyphKey::units(dpr)),
+                    GlyphKey::for_position(font, 2, once, dpr)
+                );
             }
         }
     }

@@ -25,11 +25,24 @@ use crate::{LayoutEngine, text_scale::run_scale};
 pub(crate) const SCALED_GLYPH_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The bitmap of each glyph of a run in a space that starts at `origin`.
-fn glyphs(run: &PositionedRun, origin: Point, dpr: f64) -> impl Iterator<Item = GlyphKey> {
+fn glyphs(run: &PositionedRun, origin: Point, scale: u32) -> impl Iterator<Item = GlyphKey> {
     run.glyphs.iter().map(move |glyph| {
-        let position = GlyphKey::snap(origin.offset(glyph.position), dpr);
-        GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr)
+        let position = origin.offset(glyph.position);
+        GlyphKey::at_unsnapped(run.font, glyph.glyph_id, position, scale)
     })
+}
+
+fn has_own_size(run: &PositionedRun, dpr: f64) -> bool {
+    run.scale == 1.0 || GlyphKey::units(dpr * f64::from(run.scale)) == GlyphKey::units(dpr)
+}
+
+/// Whether [`Uploads::prepare`] has to look at a fragment. The glyphs of
+/// scaled text come from [`Uploads::fit`].
+pub(crate) fn draws_unscaled(fragment: &Fragment, dpr: f64) -> bool {
+    match &fragment.content {
+        FragmentContent::Text(runs) => runs.iter().any(|run| has_own_size(run, dpr)),
+        _ => true,
+    }
 }
 
 pub(crate) struct Uploads {
@@ -168,11 +181,12 @@ impl Uploads {
             for run in runs {
                 let size = fonts.instance(run.font).map_or(0.0, |font| font.size);
                 let dpr = dpr * f64::from(run_scale(scale, size * dpr as f32, max_size));
-                if GlyphKey::units(dpr) == unscaled {
+                let units = GlyphKey::units(dpr);
+                if units == unscaled {
                     continue;
                 }
                 let unmade = (f64::from(size) * dpr).powi(2) * self.density;
-                for key in glyphs(run, origin, dpr) {
+                for key in glyphs(run, origin, units) {
                     if !used.insert(key) {
                         continue;
                     }
@@ -246,10 +260,8 @@ impl Uploads {
             match &fragment.content {
                 FragmentContent::Image { key, .. } => add_image(*key, &mut pending),
                 FragmentContent::Text(runs) => {
-                    let unscaled = runs
-                        .iter()
-                        .filter(|run| GlyphKey::units(dpr * f64::from(run.scale)) == unscaled);
-                    for key in unscaled.flat_map(|run| glyphs(run, origin, dpr)) {
+                    let runs = runs.iter().filter(|run| has_own_size(run, dpr));
+                    for key in runs.flat_map(|run| glyphs(run, origin, unscaled)) {
                         let resource = ResourceKey::Glyph(key);
                         if !self.sent.contains(&resource) && pending.insert(resource) {
                             add_glyph(key)?;
@@ -261,8 +273,11 @@ impl Uploads {
         }
         let (bitmaps, images): (Vec<_>, Vec<_>) = rayon::join(
             || {
+                // Each rasterizer has caches to fill, so share them among many.
+                let each = unsent.len().div_ceil(rayon::current_num_threads());
                 unsent
                     .into_par_iter()
+                    .with_min_len(each)
                     .map_init(GlyphRasterizer::default, |raster, (key, font)| {
                         (key, raster.rasterize(key, font))
                     })
