@@ -310,11 +310,20 @@ impl<'a> BoxTree<'a> {
         // Outer boxes first, since laying one out decides what it asks the
         // boxes in it. That can measure some of those once more.
         for _ in 0..16 {
-            let mut pending: Vec<_> = std::mem::take(&mut self.speculative)
-                .into_iter()
-                .filter(|&id| self.boxes.get(id).is_some())
-                .map(|id| (self.boxes.depth(id), usize::from(id)))
-                .collect();
+            let mut pending = Vec::new();
+            for mut id in std::mem::take(&mut self.speculative) {
+                let Some(node) = self.boxes.get(id) else {
+                    continue;
+                };
+                // Only the table can move the content of a cell to its line.
+                if let Some(parent) = node.parent
+                    && matches!(self[parent].content, Content::Table(_))
+                {
+                    self[parent].cache.full = None;
+                    id = parent;
+                }
+                pending.push((self.boxes.depth(id), usize::from(id)));
+            }
             pending.sort_unstable();
             pending.dedup();
             if pending.is_empty() {

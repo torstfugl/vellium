@@ -853,6 +853,40 @@ fn removed_text_decorations_leave_the_text_in_blocks_that_have_their_own() {
     }
 }
 
+/// Measuring a table lays out its cells, and those on a baseline have to go
+/// back to it when the table itself stays as it is.
+#[test]
+fn table_cells_stay_on_their_baseline_when_something_beside_the_table_changes() {
+    let pack = Fixture::new("body { margin: 0 }").pack();
+    let mut run = Run::new(&pack, 0);
+    let edits = &mut run.edits;
+    let button = edits.element(super::BODY, "button", &[]);
+    let table = edits.element(button, "table", &[]);
+    let beside = edits.element(button, "div", &[]);
+    let empty = edits.element(table, "div", &[]);
+    let cell = edits.element(table, "td", &[]);
+    edits.text(cell, "a wide cell");
+    run.update();
+    let places = |run: &Run<'_>| {
+        [table, empty].map(|node| {
+            super::find(run.updated.snapshot().0, node)
+                .border_box
+                .origin
+                .y
+        })
+    };
+    let [table_y, empty_y] = places(&run);
+    assert!(empty_y > table_y + 5.0);
+    run.edits.text(beside, "text");
+    run.update();
+    assert_eq!(
+        dump(run.updated.snapshot().0),
+        dump(run.reference.snapshot().0)
+    );
+    let [new_table_y, new_empty_y] = places(&run);
+    assert_eq!(new_empty_y - new_table_y, empty_y - table_y);
+}
+
 /// A change to the root element that leaves its style makes new boxes for it
 /// and the body, whose background still goes on the viewport alone.
 #[test]
