@@ -46,7 +46,7 @@ use vellium_types::{
 use winit::{
     application::ApplicationHandler,
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
-    event::WindowEvent,
+    event::{StartCause, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     window::{Fullscreen, Window, WindowAttributes, WindowId},
 };
@@ -323,6 +323,7 @@ pub(crate) fn run_window_detailed(
         show_error_dialog,
         dialog_shown: false,
         memory: crate::memory::Trimmer::new(Instant::now()),
+        awake: Awake::default(),
         native,
         updater,
         windows: WindowRegistry::new(),
@@ -775,6 +776,7 @@ struct App {
     show_error_dialog: bool,
     dialog_shown: bool,
     memory: crate::memory::Trimmer,
+    awake: Awake,
     request: WindowRequest,
     /// The recording; the primary window takes it, later windows only note it.
     recorder: Option<Arc<vellium_journal::TapRecorder>>,
@@ -801,6 +803,17 @@ struct App {
 }
 
 impl App {
+    /// Does the due work of `about_to_wait` while a modal loop keeps it from
+    /// running. Nothing wakes that loop for a deadline, so work due within a
+    /// frame runs early.
+    fn serve_modal_loop(&mut self) {
+        let now = Instant::now();
+        if self.awake.in_modal_loop(now) {
+            self.windows
+                .before_wait(|window| window.before_wait(now + DEFAULT_REFRESH));
+        }
+    }
+
     /// The first window records; a later one is only noted in the file.
     fn recorder_for_window(&mut self) -> Option<Arc<dyn vellium_journal::JournalTap>> {
         let recorder = Arc::clone(self.recorder.as_ref()?);
@@ -1395,6 +1408,7 @@ impl ApplicationHandler<Event> for App {
         if self.embedded_press(id, &event) {
             return;
         }
+        self.serve_modal_loop();
         if let Some(window) = self.windows.by_native_id(id) {
             #[cfg(target_os = "macos")]
             let focused = matches!(event, WindowEvent::Focused(true)).then(|| window.address());
@@ -1733,9 +1747,15 @@ impl ApplicationHandler<Event> for App {
                 }
             }
         }
+        self.serve_modal_loop();
+    }
+
+    fn new_events(&mut self, _events: &ActiveEventLoop, _cause: StartCause) {
+        self.awake.0 = Some(Instant::now());
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        self.awake.0 = None;
         #[cfg(target_os = "linux")]
         if let Some(drops) = &mut self.wayland_drops {
             for event in drops.dispatch_pending() {
@@ -2819,6 +2839,24 @@ impl IdleFrames {
     }
 }
 
+/// When the event loop woke up, until it waits again.
+#[derive(Default)]
+struct Awake(Option<Instant>);
+
+impl Awake {
+    /// Windows runs a loop of its own while a window is moved or resized or a
+    /// menu is open. Events still arrive then, but `about_to_wait` never runs.
+    fn in_modal_loop(&self, now: Instant) -> bool {
+        cfg!(windows)
+            && self
+                .0
+                .is_some_and(|since| now.saturating_duration_since(since) > MODAL_AFTER)
+    }
+}
+
+/// Longer than one round of the event loop normally takes.
+const MODAL_AFTER: Duration = Duration::from_millis(50);
+
 fn wake_window(proxy: &WindowProxy, clock: &FrameClock, tick: FrameTick) -> bool {
     proxy.send(WindowUpdate::RequestRedraw(
         clock.next_redraw(tick, Instant::now()),
@@ -2829,6 +2867,15 @@ fn wake_window(proxy: &WindowProxy, clock: &FrameClock, tick: FrameTick) -> bool
 mod tests {
     use super::*;
     use vellium_types::render::FrameId;
+
+    #[test]
+    fn a_loop_that_stays_awake_is_a_modal_loop_on_windows() {
+        let woke = Instant::now();
+        assert!(!Awake(None).in_modal_loop(woke));
+        let awake = Awake(Some(woke));
+        assert!(!awake.in_modal_loop(woke + MODAL_AFTER));
+        assert_eq!(awake.in_modal_loop(woke + MODAL_AFTER * 2), cfg!(windows));
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
