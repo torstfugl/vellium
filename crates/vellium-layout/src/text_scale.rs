@@ -24,31 +24,36 @@ pub(crate) const MAX_SIZE: f32 = 512.0;
 
 const MIN_SCALE: f32 = 1.0 / 16.0;
 
-/// The linear part of a transform in the plane, column-major.
-type Linear = [[f32; 2]; 2];
+/// The linear part of a transform, column-major.
+type Linear = [[f32; 3]; 3];
 
-const IDENTITY: Linear = [[1.0, 0.0], [0.0, 1.0]];
+const IDENTITY: Linear = uniform(1.0);
 
-fn uniform(scale: f32) -> Linear {
-    [[scale, 0.0], [0.0, scale]]
+const fn uniform(scale: f32) -> Linear {
+    [[scale, 0.0, 0.0], [0.0, scale, 0.0], [0.0, 0.0, scale]]
 }
 
 fn multiply(a: Linear, b: Linear) -> Linear {
-    b.map(|[x, y]| [a[0][0] * x + a[1][0] * y, a[0][1] * x + a[1][1] * y])
+    b.map(|[x, y, z]| [0, 1, 2].map(|row| a[0][row] * x + a[1][row] * y + a[2][row] * z))
+}
+
+/// What is left of a transform for the boxes in a flat one.
+fn flatten([[a, b, _], [c, d, _], _]: Linear) -> Linear {
+    [[a, b, 0.0], [c, d, 0.0], [0.0, 0.0, 1.0]]
 }
 
 fn linear(transforms: &[Transform]) -> Linear {
     transforms.iter().fold(IDENTITY, |result, transform| {
         // Only translations depend on the size of the box.
-        let [[a, b, ..], [c, d, ..], ..] = transform.matrix(Size::default());
-        multiply(result, [[a, b], [c, d]])
+        let [x, y, z, _] = transform.matrix(Size::default());
+        multiply(result, [x, y, z].map(|[x, y, z, _]| [x, y, z]))
     })
 }
 
 /// How much a transform enlarges a bitmap. One for each axis would not fit a
 /// rotation, so the larger wins, within what the other can be shrunk by
 /// without skipping texels. Shearing alone enlarges nothing.
-fn scale_of([[a, b], [c, d]]: Linear) -> f32 {
+fn scale_of([[a, b, _], [c, d, _], _]: Linear) -> f32 {
     let [x, y] = [a.hypot(b), c.hypot(d)];
     let scale = if (a * c + b * d).abs() > x * y / 1024.0 {
         (a * d - b * c).abs().sqrt()
@@ -100,7 +105,8 @@ impl Change {
         } else if properties.will_change_transform {
             Some(Self::Held(linear(&properties.transform)))
         } else {
-            (!properties.transform.is_empty())
+            // A box can also only pass the third dimension on.
+            (!properties.transform.is_empty() || properties.preserve_3d)
                 .then(|| Self::Transform(linear(&properties.transform)))
         }
     }
@@ -114,6 +120,8 @@ struct Space {
     parent: Option<FragmentId>,
     /// From the space to the pixels its text is drawn at.
     matrix: Linear,
+    /// `transform-style: preserve-3d`.
+    preserve_3d: bool,
     /// The scale its text would have at rest, and the one it has, which is 0
     /// until they are first worked out.
     ideal: f32,
@@ -201,6 +209,7 @@ impl TextScales {
         for id in changed.made.iter().chain(changed.animated) {
             let fragment = tree.nodes.get(id);
             let change = fragment.and_then(Change::of);
+            let preserve_3d = fragment.is_some_and(|f| f.style.properties.preserve_3d);
             let known = self.spaces.get(id);
             let Some(change) = change else {
                 if known.is_some() {
@@ -211,11 +220,15 @@ impl TextScales {
                 continue;
             };
             if known.is_some_and(|space| {
-                space.change == change && space.parent == self.outer(tree, *id)
+                space.change == change
+                    && space.preserve_3d == preserve_3d
+                    && space.parent == self.outer(tree, *id)
             }) {
                 continue;
             }
-            self.spaces.entry(*id).or_insert_with(Space::new).change = change;
+            let space = self.spaces.entry(*id).or_insert_with(Space::new);
+            space.change = change;
+            space.preserve_3d = preserve_3d;
             stale = true;
         }
         if self.spaces.is_empty() && dropped.is_empty() {
@@ -321,7 +334,13 @@ impl TextScales {
             self.place(tree, parent, now, done, pending);
         }
         let outer = parent.map(|parent| &self.spaces[&parent]);
-        let around = outer.map_or(IDENTITY, |space| space.matrix);
+        let around = outer.map_or(IDENTITY, |space| {
+            if space.preserve_3d {
+                space.matrix
+            } else {
+                flatten(space.matrix)
+            }
+        });
         let outer = outer
             .filter(|space| space.moving)
             .map(|space| space.changed);
@@ -417,6 +436,7 @@ impl Space {
             change: Change::Transform(IDENTITY),
             parent: None,
             matrix: IDENTITY,
+            preserve_3d: false,
             ideal: 0.0,
             scale: 0.0,
             changed: None,

@@ -373,3 +373,68 @@ fn large_text_and_many_glyphs_stay_within_their_limits() {
     page.show(1000);
     assert!(close(&page.scales(texts[1][3]), 6.0));
 }
+
+#[test]
+fn transforms_multiply_in_3d_until_a_flat_box() {
+    const DEEP: &str = "transform-style: preserve-3d;";
+    // The styles of the boxes around some text, from the outermost.
+    let cases = [
+        // The front and a side of a cube, turned to the viewer.
+        (
+            vec![
+                format!("{DEEP} transform: translateZ(-100px) rotateY(-90deg)"),
+                "transform: rotateY(90deg) translateZ(100px)".into(),
+            ],
+            1.0,
+        ),
+        // A carousel.
+        (
+            vec![
+                format!("{DEEP} transform: rotateY(-75deg)"),
+                "transform: rotateY(75deg) translateZ(100px) scale(2)".into(),
+            ],
+            2.0,
+        ),
+        (
+            vec![
+                format!("{DEEP} transform: rotateX(80deg)"),
+                DEEP.into(),
+                "transform: rotateX(-80deg)".into(),
+            ],
+            1.0,
+        ),
+        (
+            vec!["transform: rotateY(90deg) rotateY(-90deg)".into()],
+            1.0,
+        ),
+        // What a flat box turns away stays narrow.
+        (
+            vec![
+                "transform: rotateY(75deg)".into(),
+                "transform: rotateY(-75deg)".into(),
+            ],
+            0.134,
+        ),
+        (
+            vec![
+                format!("{DEEP} transform: rotateY(75deg)"),
+                "transform: scale(1)".into(),
+                "transform: rotateY(-75deg)".into(),
+            ],
+            0.134,
+        ),
+    ];
+    let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
+    let texts = cases.each_ref().map(|(styles, _)| {
+        let inner = styles.iter().fold(BODY, |parent, style| {
+            fixture.element(parent, "div", &[("style", style)])
+        });
+        fixture.text(inner, "Face")
+    });
+    let pack = fixture.pack();
+    let page = Page::new(&pack, 1.0);
+    for ((styles, expected), text) in cases.iter().zip(texts) {
+        let scales = page.scales(text);
+        assert!(close(&scales, *expected), "{styles:?}: {scales:?}");
+    }
+}
