@@ -130,6 +130,48 @@ const ALONE: [(&str, usize); 7] = [
     ("scrollTo(0, 0)", usize::MAX),
 ];
 
+/// Elements that come, go and move around the iframes and in them.
+const STRUCTURE: [(&str, usize); 12] = [
+    (
+        "const late = document.createElement('p'); late.id = 'late'; late.textContent = 'late'",
+        0,
+    ),
+    (
+        "for (const id of ['fixed', 'hidden']) document.getElementById(id).setAttribute('aria-labelledby', 'late')",
+        usize::MAX,
+    ),
+    // This names the iframes, whose nodes hold their documents.
+    ("document.body.append(late)", usize::MAX),
+    ("document.body.lastChild.append('more')", 10),
+    (
+        "const button = frames.fixed.document.createElement('button'); button.textContent = 'fixed new'; \
+         frames.fixed.document.body.append(button)",
+        12,
+    ),
+    ("frames.fixed.document.body.prepend(button)", usize::MAX),
+    (
+        "text.parentNode.before(document.createElement('p'), 'loose')",
+        usize::MAX,
+    ),
+    ("late.remove()", usize::MAX),
+    (
+        "const { hidden } = frames; delete frames.hidden; document.getElementById('hidden').parentNode.style.display = 'none'",
+        usize::MAX,
+    ),
+    (
+        "frames.hidden = hidden; document.getElementById('hidden').parentNode.style.display = ''",
+        usize::MAX,
+    ),
+    (
+        "document.getElementById('hidden').after('beside')",
+        usize::MAX,
+    ),
+    (
+        "document.getElementById('fixed').parentNode.remove(); delete frames.fixed",
+        usize::MAX,
+    ),
+];
+
 /// A window with a document thread behind it, seen from the main thread.
 struct Window {
     tasks: mpsc::Sender<DocumentTask>,
@@ -303,6 +345,7 @@ fn check(window: &Window, tree: &Tree, step: &str) {
 #[test]
 fn frames_are_where_the_page_shows_them() {
     follow("Object.keys(frames)", &STEPS);
+    follow("Object.keys(frames)", &STRUCTURE);
     for alone in [
         "['fixed']",
         "['hidden']",

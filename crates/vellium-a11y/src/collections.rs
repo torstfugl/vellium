@@ -233,8 +233,11 @@ impl<F: Fn(NodeId) -> Option<usize>> Nodes for Projected<'_, F> {
     }
 }
 
-/// Counts what is in every list and table.
-pub(crate) fn apply(nodes: &mut [(NodeId, Node)], declared_size: impl Fn(NodeId) -> Option<usize>) {
+/// Counts what is in every list and table, and returns the places by index.
+pub(crate) fn apply(
+    nodes: &mut [(NodeId, Node)],
+    declared_size: impl Fn(NodeId) -> Option<usize>,
+) -> Vec<(usize, Place)> {
     let projected = Projected {
         nodes,
         index: nodes
@@ -248,9 +251,10 @@ pub(crate) fn apply(nodes: &mut [(NodeId, Node)], declared_size: impl Fn(NodeId)
     for root in 0..nodes.len() {
         count(&projected, root, |id, place| places.push((id, place)));
     }
-    for (id, place) in places {
+    for &(id, place) in &places {
         place.set(&mut nodes[id].1);
     }
+    places
 }
 
 #[cfg(test)]

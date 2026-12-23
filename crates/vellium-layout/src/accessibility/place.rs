@@ -115,14 +115,23 @@ fn offset(fragment: &Fragment) -> ax::Vec2 {
 }
 
 impl<'a> Places<'a> {
-    pub fn new(geometry: &'a Geometry<'a>, scrollers: &[Scroller]) -> Self {
+    /// Leaves out the scroll containers that are gone.
+    pub fn new(geometry: &'a Geometry<'a>, scrollers: &[Option<Scroller>]) -> Self {
         let mut places = Self {
             geometry,
             paths: HashMap::new(),
             spaces: Vec::with_capacity(scrollers.len()),
         };
         for scroller in scrollers {
-            places.add(scroller);
+            match scroller {
+                Some(scroller) => places.add(scroller),
+                None => places.spaces.push(Space {
+                    fragment: FragmentId(0),
+                    plain: true,
+                    shift: ax::Vec2::ZERO,
+                    outer: ax::Vec2::ZERO,
+                }),
+            }
         }
         places
     }

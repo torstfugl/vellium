@@ -3,7 +3,7 @@
 //! and paragraphs lead to the nodes they place, and the rest is left alone.
 //! A change this cannot follow asks for a new projection.
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     rc::Rc,
     sync::Arc,
 };
@@ -18,7 +18,7 @@ use vellium_types::{
 };
 
 use super::{
-    Attached, Exposed, Placement, attach,
+    Attached, Exposed, Part as TreePart, Placement, Stages, attach, marker_text,
     place::{Places, bends, scrolls},
     view::View,
 };
@@ -47,6 +47,12 @@ enum Part {
     Generated(FragmentId),
 }
 
+/// A marker or pseudo-element, with its node and text if it has one.
+struct Generated {
+    fragment: FragmentId,
+    node: Option<(ax::NodeId, Box<str>)>,
+}
+
 /// What about a box decides how the boxes in it are placed.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Role {
@@ -73,15 +79,18 @@ pub(crate) struct Projection {
     document: DocumentId,
     root: ax::NodeId,
     seen: FragmentsSeen,
-    /// The owners of the boxes removed since.
-    removed: Vec<NodeId>,
+    /// The fragments removed since, with their owners and whether they were
+    /// boxes.
+    removed: HashMap<FragmentId, (NodeId, bool)>,
     placement: Placement,
     /// The nodes that are made again from their last version: the scroll
     /// containers and the text fields.
     nodes: HashMap<NodeId, ax::Node>,
     paragraphs: HashMap<FlowId, Paragraph>,
-    /// The node of each marker and pseudo-element that has one.
-    generated: HashMap<FragmentId, Option<(ax::NodeId, usize)>>,
+    /// The markers and pseudo-elements by the elements that own them.
+    generated: HashMap<NodeId, Vec<Generated>>,
+    /// The lists that number their items.
+    numbered: HashSet<NodeId>,
     /// The boxes with a role, with the parents of those out of the flow.
     roles: HashMap<FragmentId, (Role, Option<FragmentId>)>,
     /// Where the space in each group starts.
@@ -97,6 +106,10 @@ struct Moved {
     elements: Vec<NodeId>,
     paragraphs: Vec<FlowId>,
     generated: Vec<FragmentId>,
+    /// The owners of the markers and pseudo-elements that came or went, and
+    /// the nodes of those that went.
+    owners: BTreeSet<NodeId>,
+    dropped: Vec<ax::NodeId>,
 }
 
 impl Moved {
@@ -150,11 +163,12 @@ impl Projection {
             document,
             root: tree.root,
             seen: geometry.tree.nodes.seen(),
-            removed: Vec::new(),
+            removed: HashMap::new(),
             placement,
             nodes: HashMap::new(),
             paragraphs: HashMap::new(),
             generated: HashMap::new(),
+            numbered: attached.numbered,
             roles: HashMap::new(),
             groups: HashMap::new(),
             table_parts: layout.out.table_parts.keys().copied().collect(),
@@ -180,7 +194,9 @@ impl Projection {
                     projection.groups.insert(id, start);
                 }
                 FragmentKind::Marker | FragmentKind::Before | FragmentKind::After => {
-                    projection.generated.insert(id, None);
+                    let node = None;
+                    let generated = projection.generated.entry(fragment.owner).or_default();
+                    generated.push(Generated { fragment: id, node });
                 }
                 _ => {}
             }
@@ -189,19 +205,19 @@ impl Projection {
                 projection.roles.insert(id, (role, fragment.parent));
             }
         }
-        for (id, fragment) in attached.generated {
-            let fragment = &geometry.tree.nodes[&fragment];
-            let space = projection.placement.nodes[&fragment.owner].space;
-            projection.generated.insert(fragment.id, Some((id, space)));
-            projection.settle_generated(&mut places, fragment, space);
-        }
+        projection.keep_generated(attached.generated, &mut places);
         projection.keep_paragraphs(attached.runs, &mut places, layout);
         projection
     }
 
+    pub fn document(&self) -> DocumentId {
+        self.document
+    }
+
     pub fn note_removed(&mut self, removed: &[Arc<Fragment>]) {
-        let boxes = removed.iter().filter(|fragment| is_box(fragment.kind));
-        self.removed.extend(boxes.map(|fragment| fragment.owner));
+        let removed = removed.iter();
+        self.removed
+            .extend(removed.map(|fragment| (fragment.id, (fragment.owner, is_box(fragment.kind)))));
     }
 
     fn unsteady(&mut self, part: Part, steady: bool) {
@@ -240,6 +256,24 @@ impl Projection {
         places.rects(space, &[(fragment, fragment.border_box)])
     }
 
+    fn keep_generated(
+        &mut self,
+        generated: Vec<(ax::NodeId, FragmentId, Box<str>)>,
+        places: &mut Places<'_>,
+    ) {
+        for (id, fragment, text) in generated {
+            let fragment = &places.geometry.tree.nodes[&fragment];
+            let space = self.placement.nodes[&fragment.owner].space;
+            self.settle_generated(places, fragment, space);
+            let known = self.generated.get_mut(&fragment.owner);
+            let known = known
+                .into_iter()
+                .flatten()
+                .find(|g| g.fragment == fragment.id);
+            known.expect("a known marker or pseudo-element").node = Some((id, text));
+        }
+    }
+
     fn keep_paragraphs(
         &mut self,
         runs: HashMap<FlowId, Vec<PlacedRun>>,
@@ -266,93 +300,180 @@ impl Projection {
 
     /// Finds the nodes that the changed fragments place. `None` if a change
     /// reaches further than that.
-    fn moved(&mut self, geometry: &Geometry<'_>, layout: &LayoutEngine) -> Option<Moved> {
+    fn moved(
+        &mut self,
+        geometry: &Geometry<'_>,
+        layout: &LayoutEngine,
+        rebuilt: &HashSet<NodeId>,
+    ) -> Option<Moved> {
         let tree = geometry.tree;
         let changed: HashSet<_> = tree.nodes.changes_since(self.seen)?.iter().collect();
         let mut moved = Moved::default();
-        if changed.is_empty() {
+        if changed.is_empty() && self.removed.is_empty() && rebuilt.is_empty() {
             return Some(moved);
         }
-        let mut below = Vec::new();
+        // The boxes in another parent, before the groups that moved.
+        let mut below = VecDeque::new();
         let mut swept = HashSet::new();
         for &&id in &changed {
             let Some(fragment) = tree.nodes.get(&id) else {
-                if self.roles.contains_key(&id) || self.generated.contains_key(&id) {
+                self.groups.remove(&id);
+                let (owner, _) = *self.removed.get(&id)?;
+                // What is in a box that was not built again keeps its place.
+                if self.roles.remove(&id).is_some() && !rebuilt.contains(&owner) {
                     return None;
                 }
-                self.groups.remove(&id);
+                if let Some(generated) = self.generated.get_mut(&owner)
+                    && let Some(index) = generated.iter().position(|g| g.fragment == id)
+                {
+                    moved
+                        .dropped
+                        .extend(generated.remove(index).node.map(|(id, _)| id));
+                    self.unsteady.remove(&Part::Generated(id));
+                    moved.owners.insert(owner);
+                }
                 continue;
             };
+            let owner = fragment.owner;
             let role = Role::of(fragment);
             let (old, parent) = self.roles.get(&id).copied().unwrap_or_default();
             if role != old {
-                return None;
+                if !rebuilt.contains(&owner) {
+                    return None;
+                }
+                self.roles.insert(id, (role, fragment.parent));
+            }
+            if matches!(
+                fragment.kind,
+                FragmentKind::Marker | FragmentKind::Before | FragmentKind::After
+            ) {
+                let generated = self.generated.entry(owner).or_default();
+                if generated.iter().all(|g| g.fragment != id) {
+                    let node = None;
+                    generated.push(Generated { fragment: id, node });
+                    moved.owners.insert(owner);
+                }
             }
             if role.position.is_some() && parent != fragment.parent {
                 self.roles.insert(id, (role, fragment.parent));
-                below.push(id);
+                below.push_front((id, true));
             }
             if fragment.kind == FragmentKind::Group {
                 let start = FragmentTree::inside(tree.origin(id), fragment);
-                if self.groups.insert(id, start) != Some(start) && swept.insert(id) {
-                    below.push(id);
+                if self.groups.insert(id, start) != Some(start) {
+                    below.push_back((id, false));
                 }
             }
             moved.note(fragment, layout);
         }
         // What is in a group moves with it, and has not changed itself.
-        while let Some(id) = below.pop() {
+        while let Some((id, reparented)) = below.pop_front() {
             for &child in &tree.nodes[&id].children {
                 let Some(fragment) = tree.nodes.get(&child) else {
                     continue;
                 };
                 if fragment.kind == FragmentKind::Group {
                     let start = FragmentTree::inside(tree.origin(child), fragment);
-                    self.groups.insert(child, start);
-                    if !swept.insert(child) {
+                    let stays = self.groups.insert(child, start) == Some(start);
+                    if stays && !reparented || !swept.insert(child) {
                         continue;
                     }
                 }
                 moved.note(fragment, layout);
-                below.push(child);
+                below.push_front((child, reparented));
             }
         }
         for &part in &self.unsteady {
             moved.part(part);
         }
-        moved.elements.extend(self.removed.iter().copied());
+        let boxes = self.removed.values().filter(|(_, is_box)| *is_box);
+        moved.elements.extend(boxes.map(|(owner, _)| *owner));
         let parts = &layout.out.table_parts;
         if !parts.is_empty() {
             let owners: HashSet<_> = moved.elements.iter().copied().collect();
-            let of_moved = parts
-                .iter()
-                .filter(|(_, (table, _))| owners.contains(&tree.nodes[table].owner));
+            let mut moves = HashMap::new();
+            let of_moved = parts.iter().filter(|(_, (table, _))| {
+                *moves
+                    .entry(*table)
+                    .or_insert_with(|| owners.contains(&tree.nodes[table].owner))
+            });
             moved.elements.extend(of_moved.map(|(&owner, _)| owner));
         }
-        let gone = |owner: &&NodeId| !parts.contains_key(owner);
-        moved.elements.extend(self.table_parts.iter().filter(gone));
+        if !self.table_parts.iter().eq(parts.keys()) {
+            let gone = |owner: &&NodeId| !parts.contains_key(owner);
+            moved.elements.extend(self.table_parts.iter().filter(gone));
+            self.table_parts = parts.keys().copied().collect();
+        }
         moved.elements.sort_unstable();
         moved.elements.dedup();
-        if !moved
-            .generated
-            .iter()
-            .all(|id| self.generated.contains_key(id))
-        {
-            return None;
-        }
         Some(moved)
     }
 
-    /// The nodes to update after an edit of the text or value of `edited`, a
-    /// layout or a scroll. `None` asks for a new projection.
+    /// Forgets where a node was, before it goes or is placed again.
+    fn forget(&mut self, owner: NodeId, old_runs: &mut Vec<ax::NodeId>) {
+        if let Some(node) = self.nodes.remove(&owner).filter(is_field) {
+            old_runs.extend(node.children());
+        }
+        self.unsteady.remove(&Part::Element(owner));
+        self.placement.remove(owner);
+    }
+
+    /// The markers with another number, after items came or went before them.
+    fn renumber(
+        &mut self,
+        lists: &[NodeId],
+        made: &HashSet<NodeId>,
+        places: &mut Places<'_>,
+    ) -> Vec<(ax::NodeId, ax::Node)> {
+        let Geometry { document, tree, .. } = *places.geometry;
+        let mut nodes = Vec::new();
+        let mut ordinals = HashMap::new();
+        for list in lists {
+            if !self.numbered.contains(list) {
+                continue;
+            }
+            for &item in document.children(*list).unwrap_or_default() {
+                let generated = self
+                    .generated
+                    .get_mut(&item)
+                    .filter(|_| !made.contains(&item));
+                let marker = generated.into_iter().flatten().find_map(|g| {
+                    let fragment = &tree.nodes[&g.fragment];
+                    let is_marker = fragment.kind == FragmentKind::Marker;
+                    is_marker.then_some((fragment, g.node.as_mut()?))
+                });
+                let Some((fragment, (id, old))) = marker else {
+                    continue;
+                };
+                let text = marker_text(document, item, &mut ordinals).unwrap_or_default();
+                if **old == *text {
+                    continue;
+                }
+                *old = text.as_str().into();
+                let id = *id;
+                let mut node = ax::Node::new(ax::Role::ListMarker);
+                node.set_value(text);
+                let space = self.placement.nodes[&item].space;
+                node.set_bounds(self.settle_generated(places, fragment, space));
+                nodes.push((id, node));
+            }
+        }
+        nodes
+    }
+
+    /// The nodes to update after what `edited` holds, a layout or a scroll.
+    /// `None` asks for a new projection.
+    #[expect(clippy::too_many_arguments)]
     pub fn patch(
         &mut self,
         view: &mut View,
-        edited: vellium_a11y::Edited,
+        semantics: &vellium_a11y::ProjectionCache,
+        mut edited: vellium_a11y::Edited,
         touched: BTreeSet<FlowId>,
         ids: &mut A11yNodeIds,
         geometry: &Geometry<'_>,
         layout: &LayoutEngine,
+        stages: &mut Stages,
     ) -> Result<Option<A11yPatch>, EngineError> {
         let document = geometry.document;
         let flows = &layout.out.flows;
@@ -367,9 +488,43 @@ impl Projection {
                 return Ok(None);
             }
         }
-        let Some(mut moved) = self.moved(geometry, layout) else {
+        if self.placement.is_sparse() {
+            return Ok(None);
+        }
+        let restructured = !edited.made.is_empty() || !edited.gone.is_empty();
+        let mut patch = A11yPatch::default();
+        let mut old_runs = Vec::new();
+        for &(id, ax) in &edited.gone {
+            self.forget(id, &mut old_runs);
+            self.numbered.remove(&id);
+            let generated = self.generated.remove(&id).into_iter().flatten();
+            patch.retired.push(ax);
+            patch
+                .retired
+                .extend(generated.filter_map(|g| Some(g.node?.0)));
+        }
+        for made in edited.made.iter().filter(|made| made.fresh) {
+            self.forget(made.id, &mut old_runs);
+            let outer = self.placement.nodes[&made.parent].space;
+            self.placement.add(geometry, made.id, made.ax, outer);
+        }
+        let Some(mut moved) = self.moved(geometry, layout, &edited.rebuilt) else {
             return Ok(None);
         };
+        let mut made: HashSet<_> = edited.made.iter().map(|made| made.id).collect();
+        for &owner in &moved.owners {
+            if self.placement.nodes.contains_key(&owner) && made.insert(owner) {
+                edited.made.push(semantics.compose(document, owner));
+            }
+        }
+        let mut old_generated = std::mem::take(&mut moved.dropped);
+        let mut generated = BTreeSet::new();
+        for id in &made {
+            for g in self.generated.get_mut(id).into_iter().flatten() {
+                old_generated.extend(g.node.take().map(|(id, _)| id));
+                generated.insert(g.fragment);
+            }
+        }
         moved.paragraphs.extend(touched);
         moved.paragraphs.sort_unstable();
         moved.paragraphs.dedup();
@@ -377,9 +532,11 @@ impl Projection {
             edited.nodes.iter().partition(|&&id| document.is_text(id));
         moved.elements.retain(|owner| !fields.contains(owner));
         moved.elements.extend(fields);
+        moved.elements.retain(|owner| !made.contains(owner));
 
         let places = &mut Places::new(geometry, &self.placement.scrollers);
         let is_text = |id: &NodeId| document.is_text(*id);
+        texts.extend(made.iter().copied().filter(is_text));
         let mut shifted = Vec::new();
         for &id in &moved.paragraphs {
             let old = self.paragraphs.get(&id);
@@ -408,7 +565,6 @@ impl Projection {
                 }
             }
         }
-        let mut old_runs = Vec::new();
         for id in moved.paragraphs.iter().chain(&remade) {
             if (remade.contains(id) || flows.shown(*id, geometry.tree).is_none())
                 && let Some(old) = self.paragraphs.remove(id)
@@ -418,7 +574,6 @@ impl Projection {
             }
         }
 
-        let mut patch = A11yPatch::default();
         for (owner, name, description) in edited.names {
             if let Some(node) = self.nodes.get_mut(&owner) {
                 set_name(node, &name, &description);
@@ -433,6 +588,13 @@ impl Projection {
             nodes: Vec::new(),
             live_relevant: BTreeMap::new(),
         };
+        for made in edited.made.into_iter().filter(|made| !is_text(&made.id)) {
+            self.settle_element(places, made.id, layout);
+            if let Some(node) = self.nodes.get(&made.id).filter(|node| is_field(node)) {
+                old_runs.extend(node.children());
+            }
+            tree.nodes.push((made.ax, made.node));
+        }
         for &owner in &moved.elements {
             let Some(&Exposed { id, .. }) = self.placement.nodes.get(&owner) else {
                 continue;
@@ -460,20 +622,37 @@ impl Projection {
             &self.placement,
             places,
             layout,
-            Some(&remade),
+            Some(&TreePart {
+                flows: &remade,
+                generated: &generated,
+            }),
         )?;
         for (id, node) in &tree.nodes {
             let Some(A11yNode::Dom(owner)) = ids.resolve(ax::TreeId::ROOT, *id) else {
                 continue;
             };
-            if let Some(kept) = self.nodes.get_mut(&owner.node) {
-                kept.clone_from(node);
+            if self.placement.scroller(owner.node).is_some() || is_field(node) {
+                self.nodes.insert(owner.node, node.clone());
             } else if node.children().is_empty() {
                 ids.finish_text_runs(owner, 0);
             }
         }
+        self.numbered.extend(attached.numbered);
+        self.keep_generated(attached.generated, places);
+        if !old_generated.is_empty() {
+            let kept: HashSet<_> = tree.nodes.iter().map(|(id, _)| *id).collect();
+            for id in old_generated.into_iter().filter(|id| !kept.contains(id)) {
+                if let Some(node) = ids.resolve(ax::TreeId::ROOT, id) {
+                    ids.retire(node);
+                    patch.retired.push(id);
+                }
+            }
+        }
         self.keep_paragraphs(attached.runs, places, layout);
         patch.nodes = tree.nodes;
+        patch
+            .nodes
+            .extend(self.renumber(&edited.lists, &made, places));
 
         for id in shifted.into_iter().filter(|id| !remade.contains(id)) {
             let flow = flows.get(id).expect("a paragraph that moved");
@@ -507,18 +686,27 @@ impl Projection {
             }
         }
         for id in moved.generated {
-            if let Some((node, space)) = self.generated[&id] {
-                let fragment = &geometry.tree.nodes[&id];
+            let Some(fragment) = geometry.tree.nodes.get(&id) else {
+                continue;
+            };
+            let known = self.generated.get(&fragment.owner);
+            let known = known.into_iter().flatten().find(|g| g.fragment == id);
+            if let Some(&(node, _)) = known.and_then(|g| g.node.as_ref()) {
+                let space = self.placement.nodes[&fragment.owner].space;
                 let bounds = self.settle_generated(places, fragment, space);
                 patch.bounds.push((node, bounds));
             }
         }
         old_runs.retain(|id| ids.resolve(ax::TreeId::ROOT, *id).is_none());
-        patch.retired = old_runs;
+        patch.retired.extend(old_runs);
+        stages.end("text_and_bounds");
+        if restructured {
+            view.restructure(&patch, |id| self.placement.space(ids, id));
+        }
         view.follow(&mut patch, places);
+        stages.end("view");
         self.seen = geometry.tree.nodes.seen();
         self.removed.clear();
-        self.table_parts = layout.out.table_parts.keys().copied().collect();
         Ok(Some(patch))
     }
 }

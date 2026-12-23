@@ -1103,22 +1103,34 @@ impl DocumentEngine for StaticDocument<'_> {
             .unwrap_or_default();
         cache.semantics.apply_changes(changes);
         let touched = self.layout.out.flows.take_touched();
+        let mut stages = crate::accessibility::Stages::new(self.measure_timings);
+        let base = self
+            .fallback_base
+            .as_ref()
+            .unwrap_or(self.cascade.resources().document_url);
         if let Some(mut projection) = cache.projection.take()
-            && let Some(edited) = cache.semantics.edited(&self.document)
+            && let Some(edited) =
+                cache
+                    .semantics
+                    .edited(&self.document, projection.document(), ids, base)?
         {
+            stages.end("semantics");
             let patch = projection.patch(
                 &mut cache.view,
+                &cache.semantics,
                 edited,
                 touched,
                 ids,
                 &self.geometry(),
                 &self.layout,
+                &mut stages,
             )?;
-            if patch.is_some() {
+            if let Some(patch) = patch {
+                stages.print("patch", patch.nodes.len() + patch.bounds.len());
                 cache.semantics.settle(&self.document);
                 cache.projection = Some(projection);
                 self.accessibility = Some(cache);
-                return Ok(patch);
+                return Ok(Some(patch));
             }
         }
         self.accessibility = Some(cache);

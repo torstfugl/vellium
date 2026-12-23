@@ -336,12 +336,25 @@ impl DocumentRunner<'_> {
             if let Some((_, root)) = root {
                 place_root(root, affine, placed.viewport, placed.around);
             }
-            // The document of a frame takes back the transforms above it.
+            // The document of a frame takes back the transforms above it, and
+            // its root is in the node of its element.
+            let state = &self.accessibility;
+            let frames = state.viewport.as_ref().map(|layout| &layout.children);
+            let is_frame = |id| match state.ids.resolve(TreeId::ROOT, id) {
+                Some(A11yNode::Dom(owner)) => frames.is_some_and(|f| f.contains_key(&owner)),
+                _ => false,
+            };
             let moves_frame = patch.nodes.iter().any(|(id, node)| {
-                self.accessibility.above_frames.contains(id)
-                    && self.accessibility.previous[id].transform() != node.transform()
+                is_frame(*id)
+                    || state.above_frames.contains(id)
+                        && state.previous[id].transform() != node.transform()
             });
-            if moves_frame {
+            if moves_frame
+                || patch
+                    .retired
+                    .iter()
+                    .any(|id| state.above_frames.contains(id))
+            {
                 return Ok(false);
             }
             patches.push(patch);

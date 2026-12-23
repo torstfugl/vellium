@@ -2,22 +2,26 @@
 //! Active-document semantic cache. Layout can move an element without changing
 //! its name or state. Reuse those properties while sampling fresh geometry.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use style::{selector_parser::PseudoElement, values::specified::box_::Display};
-use vellium_mirror::Document;
+use vellium_mirror::{ChildChanges, Document};
 use vellium_types::{
-    NodeId,
+    DocumentId, NodeId,
     a11y::{
-        accesskit::{Node, Role},
+        A11yNodeIds,
+        accesskit::{self as ax, Node},
         set_name,
     },
+    engine::EngineError,
 };
 
 use crate::{
+    collections::Place,
     index::Index,
     names::{Names, control_value, pseudo_text},
     roles,
+    structure::{Made, Tree},
 };
 
 #[derive(Debug, Default)]
@@ -25,23 +29,42 @@ pub struct ProjectionCache {
     pub(crate) properties: BTreeMap<NodeId, Node>,
     styles: BTreeMap<NodeId, StyleInputs>,
     pub(crate) index: Index,
+    pub(crate) tree: Tree,
     /// Whether any node owns another through `aria-owns`.
     pub(crate) owns: bool,
-    dirty: BTreeSet<NodeId>,
-    /// Whether anything but text and field values is dirty.
-    properties_dirty: bool,
-    rescan: bool,
+    pub(crate) dirty: BTreeSet<NodeId>,
+    /// The dirty nodes with more than a new text or field value.
+    pub(crate) dirty_properties: BTreeSet<NodeId>,
+    /// Elements with a new attribute that others can read.
+    pub(crate) links: BTreeSet<NodeId>,
+    pub(crate) children: BTreeMap<NodeId, ChildChanges>,
+    /// The elements whose styles give the tree something else than before.
+    pub(crate) styled: BTreeSet<NodeId>,
+    pub(crate) released: BTreeSet<NodeId>,
+    pub(crate) rescan: bool,
     restyled: BTreeSet<NodeId>,
     styles_initialized: bool,
     pub pending: bool,
     pub measure_timings: bool,
 }
 
-/// Text and value edits, and the names and descriptions they changed.
-#[derive(Debug)]
+/// What the changes of the document did to the nodes of the tree.
+#[derive(Debug, Default)]
 pub struct Edited {
+    /// The nodes with a new text or value.
     pub nodes: BTreeSet<NodeId>,
+    /// The names and descriptions that changed.
     pub names: Vec<(NodeId, String, String)>,
+    /// New nodes, and those with new children, links or places. A new node
+    /// comes before those in it.
+    pub made: Vec<Made>,
+    /// The nodes that are no longer in the tree. Their IDs are retired.
+    pub gone: Vec<(NodeId, ax::NodeId)>,
+    /// Everything in the document that was put in, taken out or built again,
+    /// exposed or not.
+    pub rebuilt: HashSet<NodeId>,
+    /// The nodes whose child list changed, apart from those in `rebuilt`.
+    pub lists: Vec<NodeId>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -57,14 +80,19 @@ struct StyleInputs {
 impl ProjectionCache {
     pub fn apply_changes(&mut self, changes: vellium_mirror::AccessibilityChanges) {
         self.dirty.extend(changes.nodes);
-        self.properties_dirty |= !changes.properties.is_empty();
+        self.dirty_properties.extend(changes.properties);
+        self.links.extend(changes.links);
+        for (parent, change) in changes.children {
+            self.children.entry(parent).or_default().extend(change);
+        }
         self.restyled.extend(changes.restyled);
-        for id in changes.released {
+        for &id in &changes.released {
             self.styles.remove(&id);
             self.restyled.remove(&id);
+            self.styled.remove(&id);
         }
-        self.rescan |=
-            changes.rebuild_scope || !changes.links.is_empty() || !changes.children.is_empty();
+        self.released.extend(changes.released);
+        self.rescan |= changes.rebuild_scope;
         self.pending |= changes.pending;
     }
 
@@ -95,62 +123,45 @@ impl ProjectionCache {
         };
         if self.styles.get(&id) != Some(&next) {
             self.styles.insert(id, next);
-            self.rescan = true;
+            self.styled.insert(id);
         }
     }
 
-    /// What the changed texts and values reach, if nothing else changed that
-    /// a node reads. `None` asks for a new projection.
-    pub fn edited(&mut self, doc: &Document) -> Option<Edited> {
+    /// What the changes since the last call reach, or `None` to ask for a new
+    /// projection.
+    pub fn edited(
+        &mut self,
+        doc: &Document,
+        document: DocumentId,
+        ids: &mut A11yNodeIds,
+        base: &url::Url,
+    ) -> Result<Option<Edited>, EngineError> {
         self.refresh_styles(doc);
-        let followed = |&id: &NodeId| {
-            let node = self.properties.get(&id);
-            doc.is_text(id) || node.is_some_and(|node| roles::is_text_input(node.role()))
-        };
-        if self.rescan || self.properties_dirty || !self.dirty.iter().all(followed) {
-            return None;
+        if self.rescan {
+            return Ok(None);
+        }
+        if !self.children.is_empty() || !self.links.is_empty() || !self.styled.is_empty() {
+            return self.restructured(doc, document, ids, base);
+        }
+        if !self.dirty_properties.is_empty() || !self.dirty.iter().all(|&id| self.follows(doc, id))
+        {
+            return Ok(None);
         }
         let mut edited = Edited {
             nodes: self.dirty.clone(),
-            names: Vec::new(),
+            ..Edited::default()
         };
-        let reached = self.reached(doc);
+        let reached = self.reached(doc, self.dirty.iter().copied());
         let named = |&id: &NodeId| {
             self.index.readers(id).next().is_some()
                 || !self.dirty.contains(&id) && self.names_from_content(doc, id)
         };
-        if !reached.iter().any(named) {
-            return Some(edited);
+        // Owned content reaches a name from outside the element.
+        if self.owns && reached.iter().any(named) {
+            return Ok(None);
         }
-        // Owned content and options reach nodes by more than a name.
-        if self.owns || reached.iter().any(|&id| self.in_context(doc, id)) {
-            return None;
-        }
-        let names = Names::new(doc, &self.index);
-        for id in reached {
-            let Some(node) = self.properties.get_mut(&id) else {
-                continue;
-            };
-            let (name, used_title) = names.name(id, node.role());
-            let description = names.description(id, used_title);
-            if node.label().unwrap_or_default() != name
-                || node.description().unwrap_or_default() != description
-            {
-                set_name(node, &name, &description);
-                edited.names.push((id, name, description));
-            }
-        }
-        Some(edited)
-    }
-
-    /// Whether the projection looks at what is around a node to describe it.
-    fn in_context(&self, doc: &Document, id: NodeId) -> bool {
-        let role = self.properties.get(&id).map(Node::role);
-        matches!(doc.html_element(id), Some("option" | "select"))
-            || matches!(
-                role,
-                Some(Role::ListItem | Role::ListBoxOption | Role::TreeItem)
-            ) && doc.attribute_str(id, "role").is_some()
+        let dropped = self.rename(doc, reached, &mut edited);
+        Ok(dropped.is_some_and(|ids| ids.is_empty()).then_some(edited))
     }
 
     fn names_from_content(&self, doc: &Document, id: NodeId) -> bool {
@@ -161,10 +172,53 @@ impl ProjectionCache {
             )
     }
 
+    /// Whether a node changes only by its text or value.
+    pub(crate) fn follows(&self, doc: &Document, id: NodeId) -> bool {
+        let node = self.properties.get(&id);
+        doc.is_text(id) || node.is_some_and(|node| roles::is_text_input(node.role()))
+    }
+
+    /// Names nodes again, and returns those that have another role in the tree
+    /// than of their own. `None` if a name reaches more than its node.
+    pub(crate) fn rename(
+        &mut self,
+        doc: &Document,
+        reached: BTreeSet<NodeId>,
+        edited: &mut Edited,
+    ) -> Option<Vec<NodeId>> {
+        let mut dropped = Vec::new();
+        let names = Names::new(doc, &self.index);
+        for id in reached {
+            let Some(node) = self.properties.get_mut(&id) else {
+                continue;
+            };
+            let (name, used_title) = names.name(id, node.role());
+            let description = names.description(id, used_title);
+            if self.tree.role(id) != Some(node.role()) {
+                dropped.push(id);
+            }
+            if node.label().unwrap_or_default() != name
+                || node.description().unwrap_or_default() != description
+            {
+                // A select shows the name of its option.
+                if doc.html_element(id) == Some("option") {
+                    return None;
+                }
+                set_name(node, &name, &description);
+                edited.names.push((id, name, description));
+            }
+        }
+        Some(dropped)
+    }
+
     /// The changed nodes and those that can take a name from them.
-    fn reached(&self, doc: &Document) -> BTreeSet<NodeId> {
+    pub(crate) fn reached(
+        &self,
+        doc: &Document,
+        changed: impl Iterator<Item = NodeId>,
+    ) -> BTreeSet<NodeId> {
         let mut reached = BTreeSet::new();
-        let mut pending: Vec<_> = self.dirty.iter().copied().collect();
+        let mut pending: Vec<_> = changed.collect();
         while let Some(id) = pending.pop() {
             if reached.insert(id) {
                 pending.extend(doc.flat_parent(id));
@@ -174,26 +228,52 @@ impl ProjectionCache {
         reached
     }
 
+    /// Starts to follow a new projection.
+    pub(crate) fn keep(
+        &mut self,
+        doc: &Document,
+        nodes: impl Iterator<Item = (NodeId, ax::NodeId, NodeId, ax::Role)>,
+        places: impl Iterator<Item = (NodeId, Place)>,
+        index: Index,
+    ) {
+        self.tree = Tree::new(doc, &index, nodes, places);
+        self.index = index;
+    }
+
     /// Settles what [`Self::edited`] gave, once the nodes have it.
     pub fn settle(&mut self, doc: &Document) {
         for id in std::mem::take(&mut self.dirty) {
-            if let Some(field) = self.properties.get_mut(&id) {
+            if let Some(field) = self.properties.get_mut(&id)
+                && roles::is_text_input(field.role())
+            {
                 field.set_value(control_value(doc, id));
             }
         }
-        self.pending = false;
+        self.forget_changes();
     }
 
     pub fn invalidate(&mut self, doc: &Document) {
-        if self.rescan {
+        if self.rescan
+            || !self.children.is_empty()
+            || !self.links.is_empty()
+            || !self.styled.is_empty()
+        {
             self.properties.clear();
         } else {
-            for id in self.reached(doc) {
+            for id in self.reached(doc, self.dirty.iter().copied()) {
                 self.properties.remove(&id);
             }
         }
+        self.forget_changes();
+    }
+
+    fn forget_changes(&mut self) {
         self.dirty.clear();
-        self.properties_dirty = false;
+        self.dirty_properties.clear();
+        self.links.clear();
+        self.children.clear();
+        self.styled.clear();
+        self.released.clear();
         self.rescan = false;
         self.pending = false;
     }

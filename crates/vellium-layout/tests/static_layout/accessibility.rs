@@ -224,7 +224,10 @@ pub(super) struct Client {
     root: ax::NodeId,
     focus: ax::NodeId,
     tree: Option<Tree>,
-    patches: usize,
+    pub patches: usize,
+    /// Whether to check that the client looks again at every node that
+    /// AccessKit shows or hides.
+    pub looks: bool,
 }
 
 #[derive(Default)]
@@ -289,6 +292,7 @@ impl Client {
             focus: ax::NodeId(0),
             tree: None,
             patches: 0,
+            looks: true,
         }
     }
 
@@ -341,6 +345,10 @@ impl Client {
             self.tree = Some(Tree::new(update, false));
             return sent;
         };
+        if !self.looks {
+            tree.update_and_process_changes(update, &mut Told::default());
+            return sent;
+        }
         let before = exposed(tree.state());
         let mut told = Told::default();
         tree.update_and_process_changes(update, &mut told);
@@ -392,6 +400,13 @@ impl Client {
         let (actual, expected) = (list(tree), list(fresh.state()));
         assert_eq!(actual.len(), count);
         assert_eq!(expected.len(), count);
+        let shown: HashSet<_> = expected.iter().map(|node| node.0).collect();
+        for (id, node) in &self.nodes {
+            assert!(
+                shown.contains(id),
+                "{id:?} stays after it is gone: {node:?}"
+            );
+        }
         assert_eq!(tree.focus_id_in_tree(), fresh.state().focus_id_in_tree());
         for (actual, expected) in actual.iter().zip(&expected) {
             assert_eq!((&actual.0, &actual.1), (&expected.0, &expected.1));

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Which elements the IDs and labels of a document lead to, and which
-//! elements read them.
+//! elements read them. A change of the document updates the parts it reaches.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 use vellium_mirror::Document;
 use vellium_types::{NodeId, journal::ElementState};
@@ -38,6 +41,28 @@ impl ById {
     fn entry(&mut self, (scope, id): Key) -> &mut Vec<NodeId> {
         self.0.entry(scope).or_default().entry(id).or_default()
     }
+
+    fn remove(&mut self, (scope, id): &Key, node: NodeId) {
+        let Some(ids) = self.0.get_mut(scope) else {
+            return;
+        };
+        if let Some(nodes) = ids.get_mut(id) {
+            nodes.retain(|&other| other != node);
+            if nodes.is_empty() {
+                ids.remove(id);
+            }
+        }
+        if ids.is_empty() {
+            self.0.remove(scope);
+        }
+    }
+}
+
+/// What the index holds of one element.
+#[derive(Debug, Default)]
+struct Entry {
+    id: Option<Key>,
+    reads: Vec<Key>,
 }
 
 #[derive(Debug, Default)]
@@ -45,8 +70,7 @@ pub(crate) struct Index {
     /// The elements with each ID, in tree order.
     ids: ById,
     readers: ById,
-    /// The ID of each element that has one.
-    named: HashMap<NodeId, Key>,
+    entries: HashMap<NodeId, Entry>,
     /// The labels of each control, in tree order.
     labels: HashMap<NodeId, Vec<NodeId>>,
     /// Every label, with its control.
@@ -54,6 +78,17 @@ pub(crate) struct Index {
     /// The `base` and `title` elements in the document's tree, in its order.
     heads: Vec<NodeId>,
     dialogs: BTreeSet<NodeId>,
+    /// The elements with a `popovertarget`.
+    pub invokers: BTreeSet<NodeId>,
+}
+
+/// What a change of the index reaches.
+#[derive(Debug, Default)]
+pub(crate) struct Reached {
+    ids: BTreeSet<Key>,
+    labels: BTreeSet<NodeId>,
+    /// The elements that read an ID or have a label that changed.
+    pub readers: BTreeSet<NodeId>,
 }
 
 /// The root of the tree that an element's IDs resolve in.
@@ -72,6 +107,37 @@ fn tree_ranks(doc: &Document) -> BTreeMap<NodeId, usize> {
         pending.extend(doc.shadow_root(id));
     }
     ranks
+}
+
+/// The order of two nodes of one tree.
+fn tree_order(doc: &Document, a: NodeId, b: NodeId) -> Ordering {
+    let path = |id| {
+        let mut path: Vec<_> = std::iter::successors(Some(id), |&id| doc.parent(id)).collect();
+        path.reverse();
+        path
+    };
+    let (a, b) = (path(a), path(b));
+    let shared = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+    match (a.get(shared), b.get(shared)) {
+        (Some(a), Some(b)) => {
+            let siblings = doc.parent(*a).and_then(|parent| doc.children(parent));
+            let first = siblings
+                .unwrap_or_default()
+                .iter()
+                .find(|&id| id == a || id == b);
+            if first == Some(a) {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            }
+        }
+        (a, b) => a.is_some().cmp(&b.is_some()),
+    }
+}
+
+fn put_in_order(doc: &Document, nodes: &mut Vec<NodeId>, id: NodeId) {
+    let index = nodes.partition_point(|&other| tree_order(doc, other, id).is_lt());
+    nodes.insert(index, id);
 }
 
 impl Index {
@@ -133,7 +199,7 @@ impl Index {
         if let Some(value) = doc.attribute_str(id, "id").filter(|s| !s.is_empty()) {
             let key = (scope, Box::from(value));
             self.ids.entry(key.clone()).push(id);
-            self.named.insert(id, key);
+            self.entries.entry(id).or_default().id = Some(key);
         }
         match doc.html_element(id) {
             Some("label") => labels.push(id),
@@ -146,8 +212,11 @@ impl Index {
     }
 
     /// Notes which IDs an element reads.
-    fn note_reads(&mut self, doc: &Document, id: NodeId) {
-        let mut reads = Vec::new();
+    pub fn note_reads(&mut self, doc: &Document, id: NodeId) {
+        if doc.attribute_str(id, "popovertarget").is_some() {
+            self.invokers.insert(id);
+        }
+        let mut reads: Vec<Key> = Vec::new();
         for attr in READS {
             for value in doc
                 .attribute_str(id, attr)
@@ -161,6 +230,9 @@ impl Index {
                 }
             }
         }
+        if !reads.is_empty() {
+            self.entries.entry(id).or_default().reads = reads;
+        }
     }
 
     /// [`Self::note_reads`] for the exposed elements and every label.
@@ -173,6 +245,98 @@ impl Index {
         let labels: Vec<_> = self.controls.keys().copied().collect();
         for id in labels {
             self.note_reads(doc, id);
+        }
+    }
+
+    /// Adds an element that came into the document. Its labels follow in
+    /// [`Self::settle`].
+    pub fn insert(&mut self, doc: &Document, id: NodeId, reached: &mut Reached) {
+        let scope = scope(doc, id);
+        if let Some(value) = doc.attribute_str(id, "id").filter(|s| !s.is_empty()) {
+            let key = (scope, Box::from(value));
+            put_in_order(doc, self.ids.entry(key.clone()), id);
+            self.entries.entry(id).or_default().id = Some(key.clone());
+            reached.ids.insert(key);
+        }
+        match doc.html_element(id) {
+            Some("label") => {
+                self.controls.insert(id, None);
+                reached.labels.insert(id);
+            }
+            Some("dialog") => {
+                self.dialogs.insert(id);
+            }
+            Some("base" | "title") if scope == doc.root() => put_in_order(doc, &mut self.heads, id),
+            _ => {}
+        }
+        self.note_reads(doc, id);
+    }
+
+    /// Removes an element, before the document is asked about its order again.
+    pub fn remove(&mut self, id: NodeId, reached: &mut Reached) {
+        if let Some(entry) = self.entries.remove(&id) {
+            if let Some(key) = entry.id {
+                self.ids.remove(&key, id);
+                reached.ids.insert(key);
+            }
+            for key in entry.reads {
+                self.readers.remove(&key, id);
+            }
+        }
+        if let Some(Some(control)) = self.controls.remove(&id) {
+            self.unlabel(id, control);
+            reached.readers.insert(control);
+        }
+        self.heads.retain(|&head| head != id);
+        self.dialogs.remove(&id);
+        self.invokers.remove(&id);
+    }
+
+    fn unlabel(&mut self, label: NodeId, control: NodeId) {
+        if let Some(labels) = self.labels.get_mut(&control) {
+            labels.retain(|&other| other != label);
+            if labels.is_empty() {
+                self.labels.remove(&control);
+            }
+        }
+    }
+
+    /// Finds the controls of the labels around a node again, as the first one
+    /// in a label can have changed.
+    pub fn relabel_around(&self, doc: &Document, id: NodeId, reached: &mut Reached) {
+        let around = std::iter::successors(Some(id), |&id| doc.parent(id));
+        reached
+            .labels
+            .extend(around.filter(|id| self.controls.contains_key(id)));
+    }
+
+    /// Follows the changed IDs to their readers, and the changed labels to
+    /// the controls they had and have.
+    pub fn settle(&mut self, doc: &Document, reached: &mut Reached) {
+        for (scope, id) in &reached.ids {
+            for &reader in self.readers.get(*scope, id) {
+                if self.controls.contains_key(&reader) {
+                    reached.labels.insert(reader);
+                }
+                reached.readers.insert(reader);
+            }
+        }
+        for &label in &reached.labels {
+            let new = self.control(doc, label);
+            let Some(control) = self.controls.get_mut(&label) else {
+                continue;
+            };
+            let old = std::mem::replace(control, new);
+            if old == new {
+                continue;
+            }
+            if let Some(old) = old {
+                self.unlabel(label, old);
+            }
+            if let Some(new) = new {
+                put_in_order(doc, self.labels.entry(new).or_default(), label);
+            }
+            reached.readers.extend(old.into_iter().chain(new));
         }
     }
 
@@ -203,7 +367,7 @@ impl Index {
 
     /// The elements that can take a name from `id` without containing it.
     pub fn readers(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-        let key = self.named.get(&id);
+        let key = self.entries.get(&id).and_then(|entry| entry.id.as_ref());
         let by_id = key.map_or(&[][..], |(scope, id)| self.readers.get(*scope, id));
         let control = self.controls.get(&id).copied().flatten();
         by_id.iter().copied().chain(control)

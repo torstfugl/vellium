@@ -4,7 +4,9 @@
 mod cache;
 mod collections;
 mod index;
+mod structure;
 pub use cache::{Edited, ProjectionCache};
+pub use structure::Made;
 /// Accessible alternative for a generated CSS box in the finalized layout.
 pub fn generated_text(doc: &Document, id: NodeId, before: bool) -> String {
     use style::selector_parser::PseudoElement;
@@ -671,7 +673,7 @@ pub fn build(
             drop_role(&names, id, &mut nodes[index].1);
         }
     }
-    collections::apply(&mut nodes, |ax_id| {
+    let places = collections::apply(&mut nodes, |ax_id| {
         let A11yNode::Dom(item) = ids.resolve(ax::TreeId::ROOT, ax_id)? else {
             return None;
         };
@@ -681,7 +683,20 @@ pub fn build(
             .ok()
     });
     if let Some(cache) = cache {
-        cache.index = index;
+        let dom = |index: usize| match index {
+            0 => doc.root(),
+            index => order[index - 1].1,
+        };
+        let kept = nodes.iter().enumerate().map(|(index, (ax, node))| {
+            let parent = parents.get(ax).map_or(doc.root(), |&parent| dom(parent));
+            (dom(index), *ax, parent, node.role())
+        });
+        cache.keep(
+            doc,
+            kept,
+            places.into_iter().map(|(i, place)| (dom(i), place)),
+            index,
+        );
     }
     Ok(AccessibleDocument {
         root,

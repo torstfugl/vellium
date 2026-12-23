@@ -1504,8 +1504,16 @@ fn local_field_projection_in_a_ten_thousand_node_document() {
     w.record(Opcode::Remove, 0, BODY, field, 0).unwrap();
     apply(&mut engine, &mut journal, w);
     engine.update_layout(&frame()).unwrap();
-    assert!(engine.accessibility_patch(&mut ids).unwrap().is_none());
-    assert!(engine.accessibility_dirty());
+    let field = DocumentId::ROOT.node(NodeId::from_raw(field));
+    let gone = ids
+        .id_for(vellium_types::a11y::A11yNode::Dom(field))
+        .unwrap();
+    let removed = engine.accessibility_patch(&mut ids).unwrap().unwrap();
+    assert!(removed.retired.contains(&gone));
+    removed.apply(&mut accumulated);
+    let fresh = engine.accessibility_document(doc, &mut ids).unwrap();
+    assert_eq!(accumulated, fresh.nodes.into_iter().collect());
+    assert!(!engine.accessibility_dirty());
 }
 
 #[test]

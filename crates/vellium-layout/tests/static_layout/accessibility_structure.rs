@@ -1,0 +1,634 @@
+// SPDX-License-Identifier: MIT
+//! Nodes that come, go and move give a client of the accessibility tree what
+//! a new projection gives it, whatever reads something of them.
+//!
+//! `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
+use std::collections::HashMap;
+
+use vellium_types::{
+    engine::DocumentEngine,
+    journal::{ElementState, Opcode},
+};
+
+use super::{
+    Fixture,
+    accessibility::{Client, engine},
+    editor::{Edits, sentence},
+    incremental::Random,
+    query_tests::input,
+};
+
+const CSS: &str = "
+    body { margin: 0; font: 15px/20px sans-serif }
+    .none { display: none } .contents { display: contents }
+    .hidden { visibility: hidden } .shown { visibility: visible }
+    .scroller { height: 60px; overflow: auto } .turned { transform: rotate(3deg) }
+    .fixed { position: fixed; top: 10px; left: 30px } .floating { float: left }
+    .absolute { position: absolute; top: 20px } .sticky { position: sticky; top: 0 }
+    .item { display: list-item } .quoted::before { content: 'q ' }
+    li:last-child::after { content: '.' } p:empty { display: none }
+    div:nth-child(5)::before { content: 'fifth' } span + span { display: inline-block }
+    h2:first-child { visibility: hidden }
+";
+
+const TAGS: [&str; 41] = [
+    "dialog",
+    "div",
+    "div",
+    "div",
+    "div",
+    "p",
+    "p",
+    "span",
+    "span",
+    "h2",
+    "ul",
+    "ol",
+    "ol",
+    "li",
+    "li",
+    "li",
+    "table",
+    "tbody",
+    "tr",
+    "tr",
+    "td",
+    "td",
+    "th",
+    "caption",
+    "label",
+    "label",
+    "input",
+    "button",
+    "button",
+    "textarea",
+    "details",
+    "summary",
+    "summary",
+    "fieldset",
+    "legend",
+    "figure",
+    "figcaption",
+    "section",
+    "header",
+    "a",
+    "img",
+];
+
+const ROLES: [&str; 20] = [
+    "list", "listitem", "listitem", "listbox", "option", "option", "tree", "treeitem", "group",
+    "none", "button", "heading", "row", "cell", "table", "grid", "alert", "tablist", "tab",
+    "rowgroup",
+];
+
+const CLASSES: [&str; 14] = [
+    "", "none", "contents", "hidden", "shown", "scroller", "turned", "fixed", "floating",
+    "absolute", "sticky", "item", "quoted", "quoted",
+];
+
+/// Few enough that some name several elements, and some none.
+const IDS: [&str; 9] = ["a", "b", "c", "d", "e", "f", "g", "h", "i"];
+
+/// A document of any elements in any place, as script can put them there.
+struct Page {
+    edits: Edits,
+    root: u32,
+    parents: HashMap<u32, u32>,
+    children: HashMap<u32, Vec<u32>>,
+    /// Trees that are out of the document, to be put in again.
+    detached: Vec<u32>,
+    focus: Option<u32>,
+    /// The dialog that hides the rest.
+    modal: Option<u32>,
+    shadow: Option<Shadow>,
+    /// Whether elements own others.
+    owns: bool,
+}
+
+/// A shadow tree with an element and a slot.
+struct Shadow {
+    host: u32,
+    inside: u32,
+    slot: u32,
+    assigned: Vec<u32>,
+}
+
+impl Page {
+    fn new(random: &mut Random, blocks: usize, owns: bool) -> Self {
+        let mut edits = Edits::new();
+        let root = edits.element(super::BODY, "div", &[]);
+        let mut page = Self {
+            edits,
+            root,
+            parents: HashMap::new(),
+            children: HashMap::from([(root, Vec::new())]),
+            detached: Vec::new(),
+            focus: None,
+            modal: None,
+            shadow: None,
+            owns,
+        };
+        for index in 0..blocks {
+            let block = page.grow(random, 0);
+            page.put(root, block, index);
+        }
+        page
+    }
+
+    fn add_shadow(&mut self) {
+        let [host, inside, slot] = ["div", "div", "slot"].map(|tag| self.edits.create(tag));
+        self.children.insert(host, Vec::new());
+        self.children.insert(inside, Vec::new());
+        self.put(self.root, host, 0);
+        let shadow = self.edits.attach_shadow(host);
+        self.edits.insert(shadow, inside, 0);
+        self.edits.insert(shadow, slot, 0);
+        self.shadow = Some(Shadow {
+            host,
+            inside,
+            slot,
+            assigned: Vec::new(),
+        });
+    }
+
+    /// Gives the slot the children of its host, as the DOM does.
+    fn assign(&mut self) {
+        let Some(shadow) = &mut self.shadow else {
+            return;
+        };
+        let children = &self.children[&shadow.host];
+        if shadow.assigned != *children {
+            shadow.assigned.clone_from(children);
+            for &node in [0].iter().chain(children) {
+                self.edits.record(Opcode::AssignSlot, shadow.slot, node, 0);
+            }
+        }
+    }
+
+    fn attribute(&mut self, random: &mut Random, node: u32) -> String {
+        let id = random.pick(&IDS);
+        let two = format!("{id} {}", random.pick(&IDS));
+        let number = (1 + random.below(4)).to_string();
+        let (name, value) = match random.below(30) {
+            0..=4 => ("id", id),
+            5 => ("aria-labelledby", two.as_str()),
+            6 => ("aria-describedby", two.as_str()),
+            7 => ("aria-controls", id),
+            8 => ("aria-details", id),
+            9 => ("aria-activedescendant", id),
+            10 | 11 => ("for", id),
+            12..=15 => ("role", random.pick(&ROLES)),
+            16 => ("aria-label", "labelled"),
+            17 => ("title", "titled"),
+            18 => ("aria-hidden", "true"),
+            19 => ("inert", ""),
+            20 => ("aria-posinset", number.as_str()),
+            21 => ("aria-setsize", number.as_str()),
+            22 => ("rowspan", number.as_str()),
+            23 => ("aria-colspan", number.as_str()),
+            24 => ("aria-disabled", random.pick(&["true", "false"])),
+            25 => ("aria-live", random.pick(&["polite", "off"])),
+            26 => ("value", number.as_str()),
+            27 => ("popover", "manual"),
+            28 => ("popovertarget", id),
+            _ if self.owns => ("aria-owns", two.as_str()),
+            _ => ("tabindex", "0"),
+        };
+        self.edits.attribute(node, name, value);
+        format!("{name}={value}")
+    }
+
+    /// Creates a tree of its own.
+    fn grow(&mut self, random: &mut Random, depth: usize) -> u32 {
+        if random.below(4) == 0 || depth > 4 {
+            let text = [sentence(random.below(50), 1 + random.below(12)), " ".into()];
+            return self
+                .edits
+                .create_text(&text[usize::from(random.below(8) == 0)]);
+        }
+        let tag = random.pick(&TAGS);
+        let (tag, inside) = match random.below(24) {
+            0 => ("select", random.below(4)),
+            1 => ("svg", 1),
+            _ => (tag, random.below(4)),
+        };
+        let node = if tag == "svg" {
+            self.edits.create_in("http://www.w3.org/2000/svg", tag)
+        } else {
+            self.edits.create(tag)
+        };
+        self.children.insert(node, Vec::new());
+        if random.below(3) == 0 {
+            self.edits.attribute(node, "class", random.pick(&CLASSES));
+        }
+        if tag == "dialog" {
+            self.edits.attribute(node, "open", "");
+        }
+        for _ in 0..random.below(3) {
+            self.attribute(random, node);
+        }
+        for index in 0..inside {
+            let child = match tag {
+                "select" => {
+                    let option = self.edits.create("option");
+                    self.children.insert(option, Vec::new());
+                    let text = self.edits.create_text(&sentence(random.below(50), 2));
+                    self.put(option, text, 0);
+                    option
+                }
+                "svg" => {
+                    let title = self.edits.create_in("http://www.w3.org/2000/svg", "title");
+                    self.children.insert(title, Vec::new());
+                    let text = self.edits.create_text("drawn");
+                    self.put(title, text, 0);
+                    title
+                }
+                "input" | "img" => break,
+                "textarea" => self.edits.create_text("written"),
+                _ => self.grow(random, depth + 1),
+            };
+            self.put(node, child, index);
+        }
+        node
+    }
+
+    fn put(&mut self, parent: u32, node: u32, index: usize) {
+        let children = self.children.get_mut(&parent).unwrap();
+        let before = children.get(index).copied().unwrap_or(0);
+        children.insert(index, node);
+        self.parents.insert(node, parent);
+        self.edits.insert(parent, node, before);
+    }
+
+    fn take(&mut self, node: u32) {
+        let parent = self.parents.remove(&node).unwrap();
+        self.children
+            .get_mut(&parent)
+            .unwrap()
+            .retain(|&child| child != node);
+        self.edits.remove(parent, node);
+    }
+
+    fn inside(&self, top: u32) -> Vec<u32> {
+        let mut nodes = vec![top];
+        let mut next = 0;
+        while let Some(&node) = nodes.get(next) {
+            nodes.extend(self.children.get(&node).into_iter().flatten());
+            next += 1;
+        }
+        nodes
+    }
+
+    /// Releases a detached node with all that is in it, or `alone`, which
+    /// leaves its children detached.
+    fn release(&mut self, node: u32, alone: bool) {
+        let parents = &self.parents;
+        self.edits.inserted.sort_unstable();
+        self.edits.inserted.dedup();
+        self.edits.inserted.retain(|(parent, child)| {
+            parents.get(child) == Some(parent) && !(alone && *parent == node)
+        });
+        self.edits.release(node);
+        if alone {
+            let children = self.children.remove(&node);
+            for child in children.into_iter().flatten() {
+                self.parents.remove(&child);
+                self.detached.push(child);
+            }
+            return;
+        }
+        for node in self.inside(node) {
+            self.parents.remove(&node);
+            self.children.remove(&node);
+        }
+    }
+
+    /// A place outside of `node` that can have children.
+    fn place(&self, random: &mut Random, node: u32) -> (u32, usize) {
+        let taken = self.inside(node);
+        let mut open: Vec<_> = self
+            .inside(self.root)
+            .into_iter()
+            .filter(|id| self.children.contains_key(id) && !taken.contains(id))
+            .filter(|id| !matches!(&*self.edits.tags[id], "input" | "img"))
+            .collect();
+        open.extend(self.shadow.iter().map(|shadow| shadow.inside));
+        // Most changes are in the longest list, as in an app.
+        open.extend(std::iter::repeat_n(self.root, open.len() / 2));
+        let parent = random.pick(&open);
+        (parent, random.below(self.children[&parent].len() + 1))
+    }
+
+    fn step(&mut self, random: &mut Random) -> String {
+        let all = self.inside(self.root);
+        let node = all[random.below(all.len())];
+        let element = self.children.contains_key(&node);
+        match random.below(24) {
+            0..=6 => {
+                let node = self.grow(random, 1);
+                let (parent, index) = self.place(random, node);
+                self.put(parent, node, index);
+                format!("put {node} in {parent} at {index}")
+            }
+            7..=11 if node != self.root => {
+                let focused = self.focus.is_some_and(|id| self.inside(node).contains(&id));
+                if focused && random.below(2) == 0 {
+                    let focus = self.focus.take().unwrap();
+                    self.edits.record(Opcode::Focus, focus, 1, 0);
+                }
+                self.take(node);
+                self.detached.push(node);
+                format!("take {node} out")
+            }
+            12..=15 if node != self.root => {
+                self.take(node);
+                let (parent, index) = self.place(random, node);
+                self.put(parent, node, index);
+                format!("move {node} into {parent} at {index}")
+            }
+            16 if node != self.root => {
+                let parent = self.parents[&node];
+                let index = self.children[&parent].iter().position(|&id| id == node);
+                self.take(node);
+                let wrapper = self.edits.create("div");
+                self.children.insert(wrapper, Vec::new());
+                self.put(wrapper, node, 0);
+                self.put(parent, wrapper, index.unwrap());
+                format!("wrap {node} in {wrapper}")
+            }
+            17 if !self.detached.is_empty() => {
+                let node = self.detached.remove(random.below(self.detached.len()));
+                let (parent, index) = self.place(random, node);
+                self.put(parent, node, index);
+                format!("put {node} back in {parent} at {index}")
+            }
+            18 if !self.detached.is_empty() => {
+                let index = random.below(self.detached.len());
+                let inside = self.inside(self.detached[index]);
+                if self
+                    .shadow
+                    .iter()
+                    .any(|shadow| inside.contains(&shadow.host))
+                {
+                    return "nothing".into();
+                }
+                let node = self.detached.remove(index);
+                let alone = random.below(2) == 0;
+                self.release(node, alone);
+                format!("release {node}, alone: {alone}")
+            }
+            _ if element && self.edits.tags[&node] == "dialog" || random.below(150) == 0 => {
+                let topmost = ElementState::TOPMOST_MODAL.bits();
+                if let Some(modal) = self
+                    .modal
+                    .take()
+                    .filter(|id| self.children.contains_key(id))
+                {
+                    self.edits.record(Opcode::SetState, modal, 0, topmost);
+                }
+                let dialog = element && self.edits.tags[&node] == "dialog";
+                if dialog && random.below(3) > 0 {
+                    self.modal = Some(node);
+                    self.edits.record(Opcode::SetState, node, topmost, topmost);
+                }
+                format!("topmost dialog {:?}", self.modal)
+            }
+            19 if element && node != self.root => {
+                let class = random.pick(&CLASSES);
+                self.edits.attribute(node, "class", class);
+                format!("class of {node} = {class}")
+            }
+            20 if element && node != self.root => {
+                format!("{node} {}", self.attribute(random, node))
+            }
+            21 if element => {
+                self.focus = Some(node);
+                self.edits.record(Opcode::Focus, node, 0, 0);
+                format!("focus {node}")
+            }
+            22 if element && node != self.root => {
+                let state = random.pick(&[ElementState::POPOVER_OPEN, ElementState::DISABLED]);
+                let on = [0, state.bits()][random.below(2)];
+                self.edits.record(Opcode::SetState, node, on, state.bits());
+                format!("state of {node} = {on} of {}", state.bits())
+            }
+            _ if !element => {
+                let text = sentence(random.below(50), random.below(9));
+                self.edits.set_text(node, &text);
+                format!("text of {node} = {text}")
+            }
+            _ => {
+                let y = random.below(300) as f32;
+                self.edits.record(Opcode::ScrollTo, 1, 0, y.to_bits());
+                format!("scroll to {y}")
+            }
+        }
+    }
+}
+
+fn run(seed: u64) -> (usize, usize) {
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let pack = Fixture::new(CSS).pack();
+    let mut engine = engine(&pack);
+    let mut page = Page::new(&mut random, [6, 25][seed as usize % 2], seed % 5 == 4);
+    if seed % 5 == 3 {
+        page.add_shadow();
+    }
+    let mut client = Client::new();
+    // A projection does not mark a node that leaves a heading, a list or the
+    // like for a plain container outside of the view.
+    client.looks = false;
+    let steps = 120;
+    for step in 0..steps {
+        let mut done = Vec::new();
+        if step > 0 {
+            for _ in 0..=random.below(3) {
+                done.push(page.step(&mut random));
+            }
+        }
+        eprintln!("seed {seed}, step {step}: {}", done.join(", "));
+        page.assign();
+        page.edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        // Some changes add up before a client gets them.
+        if random.below(6) == 0 {
+            continue;
+        }
+        client.update(&mut engine);
+        client.check(&mut engine, &page.edits);
+    }
+    (client.patches, steps)
+}
+
+#[test]
+fn nodes_that_come_go_and_move_match_a_new_projection() {
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..20".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let (mut patches, mut steps) = (0, 0);
+    for seed in from.parse().unwrap()..to.parse().unwrap() {
+        let (patched, of) = run(seed);
+        (patches, steps) = (patches + patched, steps + of);
+    }
+    eprintln!("{patches} patches in {steps} steps");
+    assert!(patches * 3 > steps, "{patches} patches in {steps} steps");
+}
+
+/// A document with a client, for changes that a patch has to follow.
+struct Scene<'a> {
+    edits: Edits,
+    engine: vellium_layout::StaticDocument<'a>,
+    client: Client,
+}
+
+impl<'a> Scene<'a> {
+    fn new(pack: &'a vellium_assets::Pack, build: impl FnOnce(&mut Edits)) -> Self {
+        let mut scene = Self {
+            edits: Edits::new(),
+            engine: engine(pack),
+            client: Client::new(),
+        };
+        build(&mut scene.edits);
+        scene.update();
+        scene
+    }
+
+    fn update(&mut self) {
+        self.edits.flush(&mut [&mut self.engine]);
+        self.engine.update_layout(&input()).unwrap();
+        self.client.update(&mut self.engine);
+        self.client.check(&mut self.engine, &self.edits);
+    }
+
+    /// Puts a node in, moves it to the end and takes it out. Returns how many
+    /// of the three updates were patches.
+    fn pass_through(&mut self, parent: u32, node: u32, before: u32) -> usize {
+        let patches = self.client.patches;
+        self.edits.insert(parent, node, before);
+        self.update();
+        self.edits.remove(parent, node);
+        self.edits.insert(parent, node, 0);
+        self.update();
+        self.edits.remove(parent, node);
+        self.update();
+        self.client.patches - patches
+    }
+}
+
+/// What nodes say of others that are beside or around them.
+#[test]
+fn nodes_follow_what_comes_and_goes_beside_them() {
+    let pack = Fixture::new(CSS).pack();
+    let body = super::BODY;
+
+    let mut summary = 0;
+    let mut details = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        details = edits.element(body, "details", &[("open", "")]);
+        summary = edits.element(details, "summary", &[]);
+        edits.text(summary, "first");
+    });
+    let other = scene.edits.create("summary");
+    assert_eq!(scene.pass_through(details, other, summary), 3, "a summary");
+
+    let mut popover = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        edits.element(
+            body,
+            "button",
+            &[("type", "button"), ("popovertarget", "p")],
+        );
+        popover = edits.element(body, "div", &[("id", "p"), ("popover", "manual")]);
+        edits.text(popover, "shown");
+        let open = ElementState::POPOVER_OPEN.bits();
+        edits.record(Opcode::SetState, popover, open, open);
+    });
+    let between = scene.edits.create("p");
+    assert_eq!(
+        scene.pass_through(body, between, popover),
+        3,
+        "an element before a popover"
+    );
+
+    let [mut list, mut first, mut control, mut named] = [0; 4];
+    let mut scene = Scene::new(&pack, |edits| {
+        list = edits.element(body, "ol", &[]);
+        first = edits.element(list, "li", &[]);
+        edits.text(first, "one");
+        let second = edits.element(list, "li", &[]);
+        edits.text(second, "two");
+        let label = edits.element(body, "label", &[]);
+        edits.text(label, "wrapped");
+        control = edits.element(label, "input", &[]);
+        edits.element(body, "button", &[("aria-labelledby", "name")]);
+        named = edits.element(body, "p", &[("id", "name")]);
+        edits.text(named, "old name");
+    });
+    let item = scene.edits.create("li");
+    assert_eq!(scene.pass_through(list, item, first), 3, "a numbered item");
+    let input = scene.edits.create("input");
+    let label = scene.edits.inserted.iter().find(|pair| pair.1 == control);
+    let label = label.unwrap().0;
+    assert_eq!(
+        scene.pass_through(label, input, control),
+        3,
+        "a control in a label"
+    );
+    let twin = scene.edits.create("p");
+    scene.edits.attribute(twin, "id", "name");
+    let text = scene.edits.create_text("new name");
+    scene.edits.insert(twin, text, 0);
+    assert_eq!(
+        scene.pass_through(body, twin, named),
+        3,
+        "an element with the same ID"
+    );
+}
+
+/// The role of a node can depend on one that lost its own.
+#[test]
+fn roles_that_need_a_context_match_in_any_order_of_ids() {
+    let pack = Fixture::new(CSS).pack();
+    for item_first in [true, false] {
+        let mut list = 0;
+        let mut scene = Scene::new(&pack, |edits| {
+            list = edits.element(super::BODY, "div", &[("role", "listbox")]);
+        });
+        let [a, b] = [(); 2].map(|()| scene.edits.create("div"));
+        let (item, option) = if item_first { (a, b) } else { (b, a) };
+        scene.edits.attribute(item, "role", "listitem");
+        scene.edits.attribute(option, "role", "option");
+        scene.edits.insert(item, option, 0);
+        assert_eq!(scene.pass_through(list, item, 0), 3, "an item in a listbox");
+    }
+}
+
+/// Changes that a patch leaves to a new projection.
+#[test]
+fn what_reaches_the_whole_document_is_projected_again() {
+    let pack = Fixture::new(CSS).pack();
+    let body = super::BODY;
+    let mut owned = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        owned = edits.element(body, "p", &[("id", "owned")]);
+        edits.text(owned, "a text");
+        let link = edits.element(body, "a", &[("href", "page")]);
+        edits.text(link, "a link");
+    });
+    let owner = scene.edits.create("button");
+    scene.edits.attribute(owner, "aria-owns", "owned");
+    assert_eq!(scene.pass_through(body, owner, owned), 0, "aria-owns");
+    let dialog = scene.edits.create("dialog");
+    scene.edits.attribute(dialog, "open", "");
+    let topmost = ElementState::TOPMOST_MODAL.bits();
+    scene
+        .edits
+        .record(Opcode::SetState, dialog, topmost, topmost);
+    assert_eq!(scene.pass_through(body, dialog, owned), 0, "a modal dialog");
+    let title = scene.edits.create("title");
+    let text = scene.edits.create_text("a title");
+    scene.edits.insert(title, text, 0);
+    assert!(scene.pass_through(body, title, owned) < 3, "a title");
+    let base = scene.edits.create("base");
+    scene.edits.attribute(base, "href", "https://other.test/");
+    assert!(scene.pass_through(body, base, owned) < 3, "a base address");
+}

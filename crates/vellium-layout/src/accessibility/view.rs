@@ -20,15 +20,35 @@ const TOUCHING: f64 = 1e-3;
 
 #[derive(Default)]
 pub(crate) struct View {
-    /// The nodes AccessKit may hide, in reading order.
+    /// The nodes AccessKit may hide, in no order, and the places left free.
     shown: Vec<Shown>,
+    free: Vec<usize>,
     index: HashMap<ax::NodeId, usize>,
+    /// Their places in reading order.
+    order: Vec<usize>,
+    /// The document's node and the containers in it that AccessKit leaves
+    /// out, whose children take their place.
+    open: HashMap<ax::NodeId, Open>,
     nudged: HashSet<ax::NodeId>,
     /// From the document to the window, where AccessKit looks at bounding
     /// boxes.
     plane: ax::Affine,
 }
 
+struct Open {
+    parent: Option<ax::NodeId>,
+    space: usize,
+    children: Vec<ax::NodeId>,
+}
+
+/// What was taken out of the reading order, by node.
+#[derive(Default)]
+struct Loose {
+    shown: HashMap<ax::NodeId, Shown>,
+    open: HashMap<ax::NodeId, Open>,
+}
+
+#[derive(Clone, Copy)]
 struct Shown {
     id: ax::NodeId,
     space: usize,
@@ -63,46 +83,195 @@ impl View {
     ) {
         self.plane = plane;
         let index: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
-        let mut shown = Vec::new();
-        let children = |id, space| {
-            let node: &ax::Node = index[&id];
-            node.children()
-                .iter()
-                .rev()
-                .map(move |&child| (child, space))
+        let old = self.index.iter();
+        let loose = Loose {
+            shown: old.map(|(id, &slot)| (*id, self.shown[slot])).collect(),
+            open: HashMap::new(),
         };
-        let mut pending: Vec<_> = children(tree.root, 0).collect();
-        while let Some((id, outer)) = pending.pop() {
-            let space = space_of(id).unwrap_or(outer);
-            let node = index[&id];
-            if matches!(node.role(), ax::Role::GenericContainer | ax::Role::TextRun) {
-                pending.extend(children(id, space));
-            } else if let Some(bounds) = node.bounds() {
-                shown.push(Shown {
-                    id,
-                    space,
-                    bounds,
-                    reach: f64::NEG_INFINITY,
-                });
-            }
-        }
-        let old: HashMap<_, _> = self.shown.iter().map(|old| (old.id, old.reach)).collect();
-        for shown in &mut shown {
-            // One that is new to the client has nothing to compare.
-            shown.reach = old.get(&shown.id).copied().unwrap_or(f64::NAN);
-        }
-        self.index = shown
-            .iter()
-            .enumerate()
-            .map(|(index, shown)| (shown.id, index))
-            .collect();
-        self.shown = shown;
+        self.shown.clear();
+        self.free.clear();
+        self.index.clear();
+        self.order.clear();
+        let root = Open {
+            parent: None,
+            space: 0,
+            children: Vec::new(),
+        };
+        self.open = HashMap::from([(tree.root, root)]);
+        self.arrange(&index, loose, space_of);
         self.look(places);
         self.nudged.retain(|id| index.contains_key(id));
         for (id, node) in &mut tree.nodes {
             if let Some(bounds) = node.bounds().filter(|_| self.nudged.contains(id)) {
                 node.set_bounds(self.settle(*id, bounds));
             }
+        }
+    }
+
+    /// Puts new versions of nodes in the reading order, with what they hold.
+    fn arrange(
+        &mut self,
+        new: &HashMap<ax::NodeId, &ax::Node>,
+        mut loose: Loose,
+        space_of: impl Fn(ax::NodeId) -> Option<usize>,
+    ) {
+        let mut edits = Vec::new();
+        for (&id, node) in new {
+            let Some(open) = self.open.get(&id) else {
+                continue;
+            };
+            let (old, new_children) = (&open.children, node.children());
+            let same = |(a, b): &(&ax::NodeId, &ax::NodeId)| {
+                a == b
+                    && new.get(a).is_none_or(|node| {
+                        (node.role() == ax::Role::GenericContainer) == self.open.contains_key(a)
+                    })
+            };
+            let start = old.iter().zip(new_children).take_while(same).count();
+            let rest = old[start..].iter().rev();
+            let end = rest.zip(new_children[start..].iter().rev());
+            let end = end.take_while(same).count();
+            edits.push((id, start, old[start..old.len() - end].to_vec(), end));
+        }
+        // All that moves is taken out before any of it is put back.
+        let mut taken = HashSet::new();
+        for (_, _, old, _) in &mut edits {
+            let mut pending = std::mem::take(old);
+            while let Some(id) = pending.pop() {
+                if let Some(slot) = self.index.remove(&id) {
+                    loose.shown.insert(id, self.shown[slot]);
+                    taken.insert(slot);
+                } else if let Some(open) = self.open.remove(&id) {
+                    pending.extend(&open.children);
+                    loose.open.insert(id, open);
+                }
+            }
+        }
+        if !taken.is_empty() {
+            self.order.retain(|slot| !taken.contains(slot));
+            self.free.extend(taken);
+        }
+        // A container that was taken out comes back with the one it is in.
+        edits.retain(|(id, ..)| self.open.contains_key(id));
+        for &(id, ..) in &edits {
+            let open = self.open.get_mut(&id).expect("a container that stays");
+            open.children = new[&id].children().to_vec();
+        }
+        for (id, start, _, end) in edits {
+            let children = &self.open[&id].children;
+            let end = children.len() - end;
+            let put = children[start..end].to_vec();
+            let slots = self.put(id, put, new, &mut loose, &space_of);
+            if !slots.is_empty() {
+                let next = self.shown_after(id, end);
+                let at = next.and_then(|next| self.order.iter().position(|&slot| slot == next));
+                let at = at.unwrap_or(self.order.len());
+                self.order.splice(at..at, slots);
+            }
+        }
+    }
+
+    /// Makes places for nodes in a container, and returns them in order.
+    fn put(
+        &mut self,
+        parent: ax::NodeId,
+        nodes: Vec<ax::NodeId>,
+        new: &HashMap<ax::NodeId, &ax::Node>,
+        loose: &mut Loose,
+        space_of: impl Fn(ax::NodeId) -> Option<usize>,
+    ) -> Vec<usize> {
+        let mut slots = Vec::new();
+        let space = self.open[&parent].space;
+        let mut pending: Vec<_> = nodes
+            .into_iter()
+            .rev()
+            .map(|id| (id, parent, space))
+            .collect();
+        while let Some((id, parent, outer)) = pending.pop() {
+            let shown = match new.get(&id) {
+                Some(node) if node.role() == ax::Role::GenericContainer => None,
+                Some(node) if node.role() == ax::Role::TextRun => continue,
+                Some(node) => {
+                    let Some(bounds) = node.bounds() else {
+                        continue;
+                    };
+                    Some(Shown {
+                        id,
+                        space: space_of(id).unwrap_or(outer),
+                        bounds,
+                        // One that is new to the client has nothing to compare.
+                        reach: loose.shown.get(&id).map_or(f64::NAN, |old| old.reach),
+                    })
+                }
+                None => loose.shown.get(&id).copied(),
+            };
+            if let Some(shown) = shown {
+                let slot = self.free.pop().unwrap_or(self.shown.len());
+                if slot == self.shown.len() {
+                    self.shown.push(shown);
+                } else {
+                    self.shown[slot] = shown;
+                }
+                self.index.insert(id, slot);
+                slots.push(slot);
+                continue;
+            }
+            let open = match new.get(&id) {
+                Some(node) => Open {
+                    parent: Some(parent),
+                    space: space_of(id).unwrap_or(outer),
+                    children: node.children().to_vec(),
+                },
+                None => match loose.open.remove(&id) {
+                    Some(open) => Open {
+                        parent: Some(parent),
+                        ..open
+                    },
+                    None => continue,
+                },
+            };
+            let children = open.children.iter().rev();
+            pending.extend(children.map(|&child| (child, id, open.space)));
+            self.open.insert(id, open);
+        }
+        slots
+    }
+
+    /// The first node in reading order from a child of a container on.
+    fn shown_after(&self, container: ax::NodeId, child: usize) -> Option<usize> {
+        let (mut container, mut from) = (container, child);
+        loop {
+            let open = &self.open[&container];
+            let mut pending: Vec<_> = vec![open.children[from..].iter()];
+            while let Some(children) = pending.last_mut() {
+                let Some(child) = children.next() else {
+                    pending.pop();
+                    continue;
+                };
+                if let Some(&slot) = self.index.get(child) {
+                    return Some(slot);
+                }
+                if let Some(open) = self.open.get(child) {
+                    pending.push(open.children.iter());
+                }
+            }
+            let parent = open.parent?;
+            let siblings = &self.open[&parent].children;
+            from = 1 + siblings.iter().position(|&id| id == container)?;
+            container = parent;
+        }
+    }
+
+    /// Follows nodes that came, went or have other children.
+    pub fn restructure(
+        &mut self,
+        patch: &A11yPatch,
+        space_of: impl Fn(ax::NodeId) -> Option<usize>,
+    ) {
+        let new = patch.nodes.iter().map(|(id, node)| (*id, node)).collect();
+        self.arrange(&new, Loose::default(), space_of);
+        for id in &patch.retired {
+            self.nudged.remove(id);
         }
     }
 
@@ -146,10 +315,12 @@ impl View {
         };
         let mut nudged = HashSet::new();
         let mut before = f64::NEG_INFINITY;
-        let mut own = self.shown.first().map_or(before, depth);
-        for index in 0..self.shown.len() {
-            let after = self.shown.get(index + 1).map_or(f64::NEG_INFINITY, depth);
-            let shown = &mut self.shown[index];
+        let place = |index: usize| self.order.get(index).map(|&slot| &self.shown[slot]);
+        let mut own = place(0).map_or(before, depth);
+        for index in 0..self.order.len() {
+            let after = self.order.get(index + 1);
+            let after = after.map_or(f64::NEG_INFINITY, |&slot| depth(&self.shown[slot]));
+            let shown = &mut self.shown[self.order[index]];
             let reach = own.max(before).max(after);
             if differs(std::mem::replace(&mut shown.reach, reach), reach) {
                 nudged.insert(shown.id);
@@ -167,5 +338,119 @@ impl View {
             bounds.x1 = bounds.x1.next_up();
         }
         bounds
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tree of containers and other nodes, by child lists. Each node keeps
+    /// its role.
+    struct Model {
+        random: u64,
+        children: Vec<Vec<usize>>,
+    }
+
+    impl Model {
+        fn below(&mut self, limit: usize) -> usize {
+            self.random = self
+                .random
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.random >> 33) as usize % limit
+        }
+
+        fn inside(&self, top: usize) -> Vec<usize> {
+            let mut nodes = vec![top];
+            let mut next = 0;
+            while let Some(&node) = nodes.get(next) {
+                nodes.extend(&self.children[node]);
+                next += 1;
+            }
+            nodes
+        }
+
+        fn node(&self, id: usize) -> (ax::NodeId, ax::Node) {
+            let role = [ax::Role::GenericContainer, ax::Role::Button][usize::from(id % 3 == 1)];
+            let mut node = ax::Node::new(role);
+            node.set_bounds(ax::Rect::ZERO);
+            let children = self.children[id].iter();
+            node.set_children(
+                children
+                    .map(|&id| ax::NodeId(id as u64))
+                    .collect::<Vec<_>>(),
+            );
+            (ax::NodeId(id as u64), node)
+        }
+    }
+
+    fn order(view: &View) -> Vec<ax::NodeId> {
+        view.order.iter().map(|&slot| view.shown[slot].id).collect()
+    }
+
+    fn arranged(nodes: &[(ax::NodeId, ax::Node)]) -> View {
+        let root = Open {
+            parent: None,
+            space: 0,
+            children: Vec::new(),
+        };
+        let mut view = View {
+            open: HashMap::from([(ax::NodeId(0), root)]),
+            ..View::default()
+        };
+        let new = nodes.iter().map(|(id, node)| (*id, node)).collect();
+        view.arrange(&new, Loose::default(), |_| None);
+        view
+    }
+
+    #[test]
+    fn nodes_that_move_keep_the_reading_order() {
+        for seed in 1..60 {
+            let mut model = Model {
+                random: seed,
+                children: vec![Vec::new()],
+            };
+            let mut view = arranged(&[model.node(0)]);
+            for _ in 0..80 {
+                let mut changed = HashSet::new();
+                for _ in 0..=model.below(4) {
+                    let all = model.inside(0);
+                    let mut moved = all[model.below(all.len())];
+                    if moved == 0 || model.below(3) == 0 {
+                        moved = model.children.len();
+                        model.children.push(Vec::new());
+                    } else {
+                        let parent = all.iter().find(|&&id| model.children[id].contains(&moved));
+                        let parent = *parent.unwrap();
+                        model.children[parent].retain(|&id| id != moved);
+                        changed.insert(parent);
+                    }
+                    if model.below(4) > 0 {
+                        let inside = model.inside(moved);
+                        let mut places = model.inside(0);
+                        places.retain(|id| !inside.contains(id));
+                        let parent = places[model.below(places.len())];
+                        let at = model.below(model.children[parent].len() + 1);
+                        model.children[parent].insert(at, moved);
+                        changed.insert(parent);
+                        changed.extend(inside);
+                    }
+                }
+                let all = model.inside(0);
+                let nodes = |ids: &mut dyn Iterator<Item = &usize>| {
+                    ids.map(|&id| model.node(id)).collect::<Vec<_>>()
+                };
+                let patch = A11yPatch {
+                    nodes: nodes(&mut all.iter().filter(|id| changed.contains(id))),
+                    ..A11yPatch::default()
+                };
+                view.restructure(&patch, |_| None);
+                let fresh = arranged(&nodes(&mut all.iter()));
+                assert_eq!(order(&view), order(&fresh), "seed {seed}");
+                assert_eq!(view.index.len(), view.order.len());
+                assert_eq!(view.open.len(), fresh.open.len());
+            }
+        }
     }
 }

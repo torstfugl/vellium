@@ -10,9 +10,49 @@ use vellium_types::engine::DocumentEngine;
 
 use super::{
     accessibility::{Client, Page, engine, pack},
-    editor::Edits,
+    editor::{Edits, sentence},
     query_tests::input,
 };
+
+/// Puts an item in a list of `items` and takes it out again.
+fn measure_list(items: usize) {
+    let pack = pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    let list = edits.element(super::BODY, "ol", &[]);
+    let nodes: Vec<_> = (0..items)
+        .map(|seed| {
+            let item = edits.element(list, "li", &[]);
+            edits.text(item, &sentence(seed, 3));
+            item
+        })
+        .collect();
+    let mut client = Client::new();
+    let mut update = |edits: &mut Edits| {
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let start = Instant::now();
+        let (changed, patched) = client.take(&mut engine);
+        let how = if patched { "patch" } else { "projection" };
+        format!(
+            "{:>12.2?}, {:>6} nodes, {how}",
+            start.elapsed(),
+            changed.len()
+        )
+    };
+    println!("{items:>6} items open {}", update(&mut edits));
+    for (place, before) in [("in the middle", nodes[items / 2]), ("at the end", 0)] {
+        for _ in 0..2 {
+            let item = edits.create("li");
+            let text = edits.create_text("a new item");
+            edits.insert(item, text, 0);
+            edits.insert(list, item, before);
+            println!("{items:>6} items insert {place:<13} {}", update(&mut edits));
+            edits.remove(list, item);
+            println!("{items:>6} items remove {place:<13} {}", update(&mut edits));
+        }
+    }
+}
 
 fn measure(blocks: usize) {
     let pack = pack();
@@ -68,5 +108,8 @@ fn measure(blocks: usize) {
 fn structure_cost() {
     for blocks in [1000, 10_000, 50_000] {
         measure(blocks);
+    }
+    for items in [1000, 10_000] {
+        measure_list(items);
     }
 }

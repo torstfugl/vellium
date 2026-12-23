@@ -3,12 +3,13 @@
 //! coordinates come from the same fragments used for caret and range queries.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
     time::Instant,
 };
 
 use parley::Layout;
+use vellium_mirror::Document;
 use vellium_text::TextBrush;
 use vellium_types::{
     DocumentId, NodeId, Point, Rect,
@@ -68,7 +69,9 @@ impl Stages {
 /// The spaces the bounds of a projection are in.
 #[derive(Default)]
 pub(crate) struct Placement {
-    scrollers: Vec<Scroller>,
+    /// Each after the one around it. One that is gone leaves its place, as
+    /// the nodes know their spaces by index.
+    scrollers: Vec<Option<Scroller>>,
     /// The exposed DOM nodes.
     nodes: HashMap<NodeId, Exposed>,
 }
@@ -86,7 +89,18 @@ struct Exposed {
 #[derive(Default)]
 pub(crate) struct Attached {
     runs: HashMap<FlowId, Vec<PlacedRun>>,
-    generated: Vec<(ax::NodeId, FragmentId)>,
+    /// The markers and pseudo-elements that have a node, with their text.
+    generated: Vec<(ax::NodeId, FragmentId, Box<str>)>,
+    /// The lists that number their items.
+    numbered: HashSet<NodeId>,
+}
+
+/// What a part of a projection takes from the layout.
+pub(crate) struct Part<'a> {
+    /// The paragraphs that its texts are in.
+    flows: &'a BTreeSet<FlowId>,
+    /// The markers and pseudo-elements to put in the nodes that own them.
+    generated: &'a BTreeSet<FragmentId>,
 }
 
 fn exhausted(what: &str) -> EngineError {
@@ -306,8 +320,45 @@ impl Placement {
     /// The scroll container that a node owns.
     fn scroller(&self, owner: NodeId) -> Option<&Scroller> {
         self.scrollers
-            .get(self.nodes.get(&owner)?.space)
+            .get(self.nodes.get(&owner)?.space)?
+            .as_ref()
             .filter(|scroller| scroller.owner == owner)
+    }
+
+    /// Adds a DOM node in the space `outer`, and a space for what is in it if
+    /// it scrolls. Returns the space inside.
+    fn add(
+        &mut self,
+        geometry: &Geometry<'_>,
+        owner: NodeId,
+        id: ax::NodeId,
+        outer: usize,
+    ) -> usize {
+        let mut space = outer;
+        if let Some(fragment) = geometry.boxes(owner).find(|f| scrolls(f).is_some()) {
+            space = self.scrollers.len();
+            self.scrollers.push(Some(Scroller {
+                owner,
+                fragment: fragment.id,
+                outer,
+            }));
+        }
+        self.nodes.insert(owner, Exposed { id, space });
+        space
+    }
+
+    fn remove(&mut self, owner: NodeId) {
+        if self.scroller(owner).is_some() {
+            let space = self.nodes[&owner].space;
+            self.scrollers[space] = None;
+        }
+        self.nodes.remove(&owner);
+    }
+
+    /// Whether most of the scroll containers are gone.
+    fn is_sparse(&self) -> bool {
+        self.scrollers.len() > 64
+            && self.scrollers.iter().flatten().count() < self.scrollers.len() / 2
     }
 
     /// The space of a DOM node, and of what is in it.
@@ -322,11 +373,11 @@ impl Placement {
     pub fn of(tree: &AccessibleDocument, ids: &A11yNodeIds, geometry: &Geometry<'_>) -> Self {
         let index: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
         let mut placement = Self {
-            scrollers: vec![Scroller {
+            scrollers: vec![Some(Scroller {
                 owner: geometry.document.root(),
                 fragment: geometry.tree.root,
                 outer: 0,
-            }],
+            })],
             nodes: HashMap::with_capacity(tree.nodes.len()),
         };
         let mut pending = vec![(tree.root, 0)];
@@ -334,17 +385,11 @@ impl Placement {
             let mut space = outer;
             if let Some(A11yNode::Dom(owner)) = ids.resolve(ax::TreeId::ROOT, id) {
                 let owner = owner.node;
-                if id != tree.root
-                    && let Some(fragment) = geometry.boxes(owner).find(|f| scrolls(f).is_some())
-                {
-                    space = placement.scrollers.len();
-                    placement.scrollers.push(Scroller {
-                        owner,
-                        fragment: fragment.id,
-                        outer,
-                    });
+                if id == tree.root {
+                    placement.nodes.insert(owner, Exposed { id, space });
+                } else {
+                    space = placement.add(geometry, owner, id, outer);
                 }
-                placement.nodes.insert(owner, Exposed { id, space });
             }
             pending.extend(index[&id].children().iter().map(|&child| (child, space)));
         }
@@ -352,8 +397,26 @@ impl Placement {
     }
 }
 
-/// Gives the nodes of a tree their places and their text. With `flows` it is
-/// a part of a projection, whose texts are in those paragraphs.
+/// The text of the marker of a list item, with the numbers of the lists seen
+/// so far.
+fn marker_text(
+    document: &Document,
+    owner: NodeId,
+    ordinals: &mut HashMap<NodeId, HashMap<NodeId, i32>>,
+) -> Option<String> {
+    let css = document.computed_style(owner)?;
+    crate::boxes::marker_label(&css, || {
+        let list = document.parent(owner)?;
+        ordinals
+            .entry(list)
+            .or_insert_with(|| crate::boxes::ordinals(document, list))
+            .get(&owner)
+            .copied()
+    })
+}
+
+/// Gives the nodes of a tree their places and their text, or those of a part
+/// of it.
 pub(crate) fn attach(
     tree: &mut AccessibleDocument,
     document: DocumentId,
@@ -361,7 +424,7 @@ pub(crate) fn attach(
     placement: &Placement,
     places: &mut Places<'_>,
     layout: &LayoutEngine,
-    flows: Option<&BTreeSet<FlowId>>,
+    part: Option<&Part<'_>>,
 ) -> Result<Attached, EngineError> {
     let geometry = places.geometry;
     let mut attached = Attached::default();
@@ -447,82 +510,74 @@ pub(crate) fn attach(
             }
         }
     }
-    if flows.is_none() {
-        let mut ordinals = HashMap::new();
-        for fragment in geometry.tree.nodes.values() {
-            use vellium_types::fragment::FragmentKind;
-            let Some(&index) = owners.get(&fragment.owner) else {
-                continue;
-            };
-            let owner = document.node(fragment.owner);
-            let (role, key, text) = match fragment.kind {
-                FragmentKind::Marker => {
-                    let Some(css) = geometry.document.computed_style(owner.node) else {
-                        continue;
-                    };
-                    (
-                        ax::Role::ListMarker,
-                        A11yNode::ListMarker(owner),
-                        crate::boxes::marker_label(&css, || {
-                            let list = geometry.document.parent(owner.node)?;
-                            ordinals
-                                .entry(list)
-                                .or_insert_with(|| crate::boxes::ordinals(geometry.document, list))
-                                .get(&owner.node)
-                                .copied()
-                        })
-                        .unwrap_or_default(),
-                    )
-                }
-                kind @ (FragmentKind::Before | FragmentKind::After) => {
-                    let before = kind == FragmentKind::Before;
-                    (
-                        ax::Role::Label,
-                        if before {
-                            A11yNode::Before(owner)
-                        } else {
-                            A11yNode::After(owner)
-                        },
-                        vellium_a11y::generated_text(geometry.document, owner.node, before),
-                    )
-                }
-                _ => continue,
-            };
-            if text.is_empty() {
-                continue;
+    let mut ordinals = HashMap::new();
+    let fragments: &mut dyn Iterator<Item = &Fragment> = match part {
+        Some(part) => &mut part.generated.iter().map(|id| &geometry.tree.nodes[id]),
+        None => &mut geometry.tree.nodes.values(),
+    };
+    for fragment in fragments {
+        use vellium_types::fragment::FragmentKind;
+        let Some(&index) = owners.get(&fragment.owner) else {
+            continue;
+        };
+        let owner = document.node(fragment.owner);
+        let (role, key, text) = match fragment.kind {
+            FragmentKind::Marker => (
+                ax::Role::ListMarker,
+                A11yNode::ListMarker(owner),
+                marker_text(geometry.document, owner.node, &mut ordinals).unwrap_or_default(),
+            ),
+            kind @ (FragmentKind::Before | FragmentKind::After) => {
+                let before = kind == FragmentKind::Before;
+                (
+                    ax::Role::Label,
+                    if before {
+                        A11yNode::Before(owner)
+                    } else {
+                        A11yNode::After(owner)
+                    },
+                    vellium_a11y::generated_text(geometry.document, owner.node, before),
+                )
             }
-            let id = ids.id_for(key).ok_or_else(|| exhausted("generated node"))?;
-            attached.generated.push((id, fragment.id));
-            let parent = &mut tree.nodes[index].1;
-            if fragment.kind == FragmentKind::After {
-                parent.push_child(id);
-            } else {
-                let mut children = parent.children().to_vec();
-                let position = usize::from(
-                    fragment.kind == FragmentKind::Before
-                        && children.first().is_some_and(|id| {
-                            matches!(
-                                ids.resolve(ax::TreeId::ROOT, *id),
-                                Some(A11yNode::ListMarker(_))
-                            )
-                        }),
-                );
-                children.insert(position, id);
-                parent.set_children(children);
-            }
-            let mut node = ax::Node::new(role);
-            node.set_value(text);
-            node.set_bounds(places.rects(
-                nodes[&fragment.owner].space,
-                &[(fragment, fragment.border_box)],
-            ));
-            tree.nodes.push((id, node));
+            _ => continue,
+        };
+        if text.is_empty() {
+            continue;
         }
+        let id = ids.id_for(key).ok_or_else(|| exhausted("generated node"))?;
+        attached
+            .generated
+            .push((id, fragment.id, text.as_str().into()));
+        let parent = &mut tree.nodes[index].1;
+        if fragment.kind == FragmentKind::After {
+            parent.push_child(id);
+        } else {
+            let mut children = parent.children().to_vec();
+            let position = usize::from(
+                fragment.kind == FragmentKind::Before
+                    && children.first().is_some_and(|id| {
+                        matches!(
+                            ids.resolve(ax::TreeId::ROOT, *id),
+                            Some(A11yNode::ListMarker(_))
+                        )
+                    }),
+            );
+            children.insert(position, id);
+            parent.set_children(children);
+        }
+        let mut node = ax::Node::new(role);
+        node.set_value(text);
+        node.set_bounds(places.rects(
+            nodes[&fragment.owner].space,
+            &[(fragment, fragment.border_box)],
+        ));
+        tree.nodes.push((id, node));
     }
+    attached.numbered.extend(ordinals.into_keys());
     let mut runs = Vec::new();
     let mut line_base = 0;
     let mut selections = BTreeMap::new();
-    let fields: &mut dyn Iterator<Item = _> = if flows.is_some() {
+    let fields: &mut dyn Iterator<Item = _> = if part.is_some() {
         &mut owners
             .keys()
             .filter_map(|id| layout.out.editing.get_key_value(id))
@@ -589,8 +644,8 @@ pub(crate) fn attach(
         runs.extend(field_runs);
         line_base += field.layout.len() + 1;
     }
-    let paragraphs: &mut dyn Iterator<Item = _> = match flows {
-        Some(flows) => &mut flows.iter().copied(),
+    let paragraphs: &mut dyn Iterator<Item = _> = match part {
+        Some(part) => &mut part.flows.iter().copied(),
         None => &mut layout.out.flows.painted(geometry.tree),
     };
     for id in paragraphs {
