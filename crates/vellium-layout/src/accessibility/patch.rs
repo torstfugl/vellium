@@ -336,6 +336,9 @@ impl Projection {
                     moved
                         .dropped
                         .extend(generated.remove(index).node.map(|(id, _)| id));
+                    if generated.is_empty() {
+                        self.generated.remove(&owner);
+                    }
                     self.unsteady.remove(&Part::Generated(id));
                     moved.owners.insert(owner);
                 }
@@ -499,11 +502,14 @@ impl Projection {
             return Ok(None);
         }
         let restructured = !edited.made.is_empty() || !edited.gone.is_empty();
+        // A list can number its items without a node of its own.
+        for id in &edited.rebuilt {
+            self.numbered.remove(id);
+        }
         let mut patch = A11yPatch::default();
         let mut old_runs = Vec::new();
         for &(id, ax) in &edited.gone {
             self.forget(id, &mut old_runs);
-            self.numbered.remove(&id);
             let generated = self.generated.remove(&id).into_iter().flatten();
             patch.retired.push(ax);
             patch
@@ -734,5 +740,136 @@ impl Projection {
         self.seen = geometry.tree.nodes.seen();
         self.removed.clear();
         Ok(Some(patch))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use vellium_types::{
+        Size,
+        engine::{DecodedBatch, DocumentEngine, FrameInput},
+        journal::{AtomKind, Opcode, Record},
+        pack::QuirksMode,
+        render::{FrameTick, Viewport, resource_channel},
+    };
+
+    use super::*;
+    use crate::StaticDocument;
+
+    const ROOT: u32 = 1;
+    const BODY: u32 = 2;
+
+    fn flush(engine: &mut StaticDocument<'_>, records: &[(Opcode, u32, u32, u32)], text: &[&str]) {
+        let record = |&(op, a, b, c)| Record {
+            op,
+            flags: 0,
+            a,
+            b,
+            c,
+        };
+        let records: Vec<_> = records.iter().map(record).collect();
+        let strings: Vec<Vec<u16>> = text.iter().map(|s| s.encode_utf16().collect()).collect();
+        let strings: Vec<_> = strings.iter().map(Vec::as_slice).collect();
+        let batch = DecodedBatch {
+            records: &records,
+            strings: &strings,
+            staged_bytes: &[],
+        };
+        engine.flush(batch).unwrap();
+        let now = Instant::now();
+        let input = FrameInput {
+            tick: FrameTick {
+                sequence: 1,
+                vsync: now,
+                present_at: now,
+                commit_deadline: now,
+                viewport: Viewport {
+                    css: Size {
+                        width: 640.0,
+                        height: 480.0,
+                    },
+                    device: [640, 480],
+                    scale: 1.0,
+                    epoch: 1,
+                },
+            },
+            media: Default::default(),
+            scroll: Default::default(),
+        };
+        engine.update_layout(&input).unwrap();
+    }
+
+    /// A list or an item without a node of its own leaves nothing behind.
+    #[test]
+    fn what_goes_leaves_no_entry_behind() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/pack/basic.appended.bin"
+        );
+        let pack = vellium_assets::Pack::open(&std::fs::File::open(fixture).unwrap()).unwrap();
+        let (resources, _updates) = resource_channel();
+        let mut engine = StaticDocument::blank(
+            &pack,
+            NodeId::from_raw(ROOT),
+            QuirksMode::Standards,
+            "https://app.test/".parse().unwrap(),
+            resources,
+        )
+        .unwrap();
+        let atom = |id, kind| (Opcode::DefineAtom, id, id - 10, kind as u32);
+        let names = [
+            "http://www.w3.org/1999/xhtml",
+            "body",
+            "ol",
+            "li",
+            "aria-hidden",
+            "role",
+        ];
+        let start = [
+            atom(10, AtomKind::Namespace),
+            atom(11, AtomKind::Tag),
+            atom(12, AtomKind::Tag),
+            atom(13, AtomKind::Tag),
+            atom(14, AtomKind::Attribute),
+            atom(15, AtomKind::Attribute),
+            (Opcode::CreateElement, BODY, 11, 10),
+            (Opcode::Insert, ROOT, BODY, 0),
+        ];
+        flush(&mut engine, &start, &names);
+        let mut ids = A11yNodeIds::default();
+        engine
+            .project_accessibility(DocumentId::ROOT, &mut ids, Default::default())
+            .unwrap();
+        // An item with a node in a list without one, and an item without one.
+        for (list, name, value, entries) in [(20, 15, 1, (1, 1)), (30, 14, 2, (1, 0))] {
+            let [item, text] = [list + 1, list + 2];
+            let put = [
+                (Opcode::CreateElement, list, 12, 10),
+                (Opcode::CreateElement, item, 13, 10),
+                (Opcode::CreateText, text, 3, 0),
+                (Opcode::SetAttr, list, 15, 0),
+                (Opcode::SetAttr, item, name, value),
+                (Opcode::Insert, item, text, 0),
+                (Opcode::Insert, list, item, 0),
+                (Opcode::Insert, BODY, list, 0),
+            ];
+            let mut patch = |engine: &mut StaticDocument<'_>| {
+                let patch = engine.accessibility_patch(&mut ids).unwrap();
+                assert!(patch.is_some(), "a new projection");
+            };
+            flush(&mut engine, &put, &["none", "group", "true", "text"]);
+            patch(&mut engine);
+            let projection = |engine: &StaticDocument<'_>| {
+                let tracking = engine.accessibility.as_ref().unwrap();
+                let projection = tracking.projection.as_ref().unwrap();
+                (projection.generated.len(), projection.numbered.len())
+            };
+            assert_eq!(projection(&engine), entries);
+            flush(&mut engine, &[(Opcode::Remove, BODY, list, 0)], &[]);
+            patch(&mut engine);
+            assert_eq!(projection(&engine), (0, 0));
+        }
     }
 }

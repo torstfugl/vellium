@@ -54,7 +54,7 @@ pub struct StaticDocument<'pack> {
     /// Paint input changed outside the tree, such as window listeners.
     repaint: bool,
     fallback_base: Option<Url>,
-    accessibility: Option<Box<crate::accessibility::Tracking>>,
+    pub(crate) accessibility: Option<Box<crate::accessibility::Tracking>>,
     edited_textareas: BTreeSet<NodeId>,
     caret_edit_revision: u64,
     cascade_dirty: bool,
