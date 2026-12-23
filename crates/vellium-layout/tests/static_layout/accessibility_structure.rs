@@ -101,15 +101,20 @@ struct Page {
     /// The dialog that hides the rest.
     modal: Option<u32>,
     shadow: Option<Shadow>,
+    /// Shadow roots whose hosts were released.
+    hostless: Vec<u32>,
     /// Whether elements own others.
     owns: bool,
+    /// Whether script puts nodes in an `input`, which shows none of them.
+    fills_inputs: bool,
 }
 
-/// A shadow tree with an element and a slot.
+/// A shadow tree with an element and maybe a slot.
 struct Shadow {
     host: u32,
+    root: u32,
     inside: u32,
-    slot: u32,
+    slot: Option<u32>,
     assigned: Vec<u32>,
 }
 
@@ -126,7 +131,9 @@ impl Page {
             focus: None,
             modal: None,
             shadow: None,
+            hostless: Vec::new(),
             owns,
+            fills_inputs: false,
         };
         for index in 0..blocks {
             let block = page.grow(random, 0);
@@ -135,16 +142,22 @@ impl Page {
         page
     }
 
-    fn add_shadow(&mut self) {
-        let [host, inside, slot] = ["div", "div", "slot"].map(|tag| self.edits.create(tag));
+    fn add_shadow(&mut self, slotted: bool) {
+        let [host, inside] = [(); 2].map(|()| self.edits.create("div"));
         self.children.insert(host, Vec::new());
         self.children.insert(inside, Vec::new());
         self.put(self.root, host, 0);
-        let shadow = self.edits.attach_shadow(host);
-        self.edits.insert(shadow, inside, 0);
-        self.edits.insert(shadow, slot, 0);
+        let root = self.edits.attach_shadow(host);
+        self.children.insert(root, Vec::new());
+        self.put(root, inside, 0);
+        let slot = slotted.then(|| {
+            let slot = self.edits.create("slot");
+            self.put(root, slot, 1);
+            slot
+        });
         self.shadow = Some(Shadow {
             host,
+            root,
             inside,
             slot,
             assigned: Vec::new(),
@@ -156,11 +169,14 @@ impl Page {
         let Some(shadow) = &mut self.shadow else {
             return;
         };
+        let Some(slot) = shadow.slot else {
+            return;
+        };
         let children = &self.children[&shadow.host];
         if shadow.assigned != *children {
             shadow.assigned.clone_from(children);
             for &node in [0].iter().chain(children) {
-                self.edits.record(Opcode::AssignSlot, shadow.slot, node, 0);
+                self.edits.record(Opcode::AssignSlot, slot, node, 0);
             }
         }
     }
@@ -282,6 +298,11 @@ impl Page {
     /// Releases a detached node with all that is in it, or `alone`, which
     /// leaves its children detached.
     fn release(&mut self, node: u32, alone: bool) {
+        let host = self.shadow.as_ref().map(|shadow| shadow.host);
+        if host.is_some_and(|host| host == node || !alone && self.inside(node).contains(&host)) {
+            self.hostless
+                .extend(self.shadow.take().map(|shadow| shadow.root));
+        }
         let parents = &self.parents;
         self.edits.inserted.sort_unstable();
         self.edits.inserted.dedup();
@@ -310,16 +331,51 @@ impl Page {
             .inside(self.root)
             .into_iter()
             .filter(|id| self.children.contains_key(id) && !taken.contains(id))
-            .filter(|id| !matches!(&*self.edits.tags[id], "input" | "img"))
+            .filter(|id| match &*self.edits.tags[id] {
+                "input" => self.fills_inputs,
+                tag => tag != "img",
+            })
             .collect();
         // A host cannot go into its own shadow tree.
         let shadow = self.shadow.iter();
         let shadow = shadow.filter(|shadow| !taken.contains(&shadow.host));
-        open.extend(shadow.map(|shadow| shadow.inside));
+        for shadow in shadow {
+            open.push(shadow.inside);
+            // Few changes would reach its light children otherwise.
+            let light = self.inside(shadow.host);
+            let light: Vec<_> = light.into_iter().filter(|id| open.contains(id)).collect();
+            open.extend(light.repeat(3));
+        }
         // Most changes are in the longest list, as in an app.
         open.extend(std::iter::repeat_n(self.root, open.len() / 2));
         let parent = random.pick(&open);
         (parent, random.below(self.children[&parent].len() + 1))
+    }
+
+    /// Puts a host in, takes it out or releases it, or a shadow root whose
+    /// host is gone.
+    fn step_shadow(&mut self, random: &mut Random) -> String {
+        if random.below(2) == 0
+            && let Some(root) = self.hostless.pop()
+        {
+            self.release(root, false);
+            return format!("release the shadow root {root}");
+        }
+        let Some(host) = self.shadow.as_ref().map(|shadow| shadow.host) else {
+            let slotted = random.below(2) == 0;
+            self.add_shadow(slotted);
+            return format!("add a shadow tree, slotted: {slotted}");
+        };
+        if self.parents.contains_key(&host) {
+            self.take(host);
+            self.detached.push(host);
+            if random.below(2) == 0 {
+                return format!("take the host {host} out");
+            }
+        }
+        self.detached.retain(|&node| node != host);
+        self.release(host, random.below(2) == 0);
+        format!("release the host {host}")
     }
 
     fn step(&mut self, random: &mut Random) -> String {
@@ -367,14 +423,6 @@ impl Page {
             }
             18 if !self.detached.is_empty() => {
                 let index = random.below(self.detached.len());
-                let inside = self.inside(self.detached[index]);
-                if self
-                    .shadow
-                    .iter()
-                    .any(|shadow| inside.contains(&shadow.host))
-                {
-                    return "nothing".into();
-                }
                 let node = self.detached.remove(index);
                 let alone = random.below(2) == 0;
                 self.release(node, alone);
@@ -434,9 +482,11 @@ fn run(seed: u64) -> (usize, usize) {
     let pack = Fixture::new(CSS).pack();
     let mut engine = engine(&pack);
     let mut page = Page::new(&mut random, [6, 25][seed as usize % 2], seed % 5 == 4);
-    if seed % 5 == 3 {
-        page.add_shadow();
+    let shadows = seed % 5 == 3;
+    if shadows {
+        page.add_shadow(seed.is_multiple_of(2));
     }
+    page.fills_inputs = seed % 5 == 1;
     let mut client = Client::new();
     let steps = 120;
     for step in 0..steps {
@@ -444,6 +494,9 @@ fn run(seed: u64) -> (usize, usize) {
         if step > 0 {
             for _ in 0..=random.below(3) {
                 done.push(page.step(&mut random));
+            }
+            if shadows && random.below(8) == 0 {
+                done.push(page.step_shadow(&mut random));
             }
         }
         eprintln!("seed {seed}, step {step}: {}", done.join(", "));
@@ -467,9 +520,10 @@ fn nodes_that_come_go_and_move_match_a_new_projection() {
             let (from, to) = seeds.split_once("..").expect("a range of seeds");
             (from.parse().unwrap()..to.parse().unwrap()).collect()
         }
-        // The last three have a hidden modal dialog, a text that is no longer
-        // exposed in a paragraph that stays, and a name from a hidden element.
-        Err(_) => (0..20).chain([112, 320, 464]).collect(),
+        // The others have a node put into a light child without a slot, a
+        // hidden modal dialog, a text that is no longer exposed in a paragraph
+        // that stays, and a name from a hidden element.
+        Err(_) => (0..20).chain([23, 112, 320, 464]).collect(),
     };
     let (mut patches, mut steps) = (0, 0);
     for seed in seeds {
