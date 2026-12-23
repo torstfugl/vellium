@@ -80,96 +80,176 @@ impl RowSpans {
     }
 }
 
-fn members(
-    nodes: &[(NodeId, Node)],
-    index: &BTreeMap<NodeId, usize>,
-    root: usize,
-    accept: impl Fn(Role) -> bool,
-) -> Vec<usize> {
-    let mut pending = nodes[root].1.children().to_vec();
-    pending.reverse();
+/// The nodes whose places are counted, before any place is set.
+pub(crate) trait Nodes {
+    type Id: Copy;
+    fn children(&self, id: Self::Id) -> impl DoubleEndedIterator<Item = Self::Id>;
+    fn role(&self, id: Self::Id) -> Role;
+    /// The node with only the indices that the author gave it.
+    fn node(&self, id: Self::Id) -> &Node;
+    fn declared_size(&self, id: Self::Id) -> Option<usize>;
+}
+
+/// The place of a node in a list or table, or what a list or table holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Place {
+    List { size: usize },
+    Item { position: usize },
+    Table { rows: usize, columns: usize },
+    Row { row: usize },
+    Cell { row: usize, column: usize },
+}
+
+impl Place {
+    pub fn set(self, node: &mut Node) {
+        match self {
+            Self::List { size } => node.set_size_of_set(size),
+            Self::Item { position } => node.set_position_in_set(position),
+            Self::Table { rows, columns } => {
+                node.set_row_count(rows);
+                node.set_column_count(columns);
+            }
+            Self::Row { row } => node.set_row_index(row),
+            Self::Cell { row, column } => {
+                node.set_row_index(row);
+                node.set_column_index(column);
+            }
+        }
+    }
+}
+
+pub(crate) fn is_list(role: Role) -> bool {
+    matches!(role, Role::List | Role::ListBox | Role::TabList)
+}
+
+pub(crate) fn is_table(role: Role) -> bool {
+    matches!(role, Role::Table | Role::Grid)
+}
+
+/// Whether a list, table or row looks for its members in such a node.
+pub(crate) fn is_transparent(role: Role) -> bool {
+    matches!(role, Role::GenericContainer | Role::Group | Role::RowGroup)
+}
+
+fn members<N: Nodes>(nodes: &N, root: N::Id, accept: impl Fn(Role) -> bool) -> Vec<N::Id> {
+    let mut pending: Vec<_> = nodes.children(root).rev().collect();
     let mut result = Vec::new();
     while let Some(id) = pending.pop() {
-        let i = index[&id];
-        match nodes[i].1.role() {
-            role if accept(role) => result.push(i),
-            Role::GenericContainer | Role::Group | Role::RowGroup => {
-                pending.extend(nodes[i].1.children().iter().rev())
-            }
+        match nodes.role(id) {
+            role if accept(role) => result.push(id),
+            role if is_transparent(role) => pending.extend(nodes.children(id).rev()),
             _ => {}
         }
     }
     result
 }
 
-pub(crate) fn apply(nodes: &mut [(NodeId, Node)], declared_size: impl Fn(NodeId) -> Option<usize>) {
-    let index: BTreeMap<_, _> = nodes
-        .iter()
-        .enumerate()
-        .map(|(i, (id, _))| (*id, i))
-        .collect();
-    for i in 0..nodes.len() {
-        match nodes[i].1.role() {
-            Role::List | Role::ListBox | Role::TabList => {
-                let items = members(nodes, &index, i, |r| {
-                    matches!(r, Role::ListItem | Role::ListBoxOption | Role::Tab)
-                });
-                let mut size = items.len();
-                for (position, item) in items.into_iter().enumerate() {
-                    let pos = nodes[item].1.position_in_set().unwrap_or(position);
-                    size = size
-                        .max(pos.saturating_add(1))
-                        .max(declared_size(nodes[item].0).unwrap_or(0));
-                    nodes[item].1.set_position_in_set(pos);
-                }
-                nodes[i].1.set_size_of_set(size);
-            }
-            Role::Table | Role::Grid => {
-                let rows = members(nodes, &index, i, |r| r == Role::Row);
-                let mut columns = 0;
-                let mut height = 0;
-                let mut spans = RowSpans::default();
-                for (r, row) in rows.into_iter().enumerate() {
-                    let row_index = nodes[row].1.row_index().unwrap_or(r);
-                    nodes[row].1.set_row_index(row_index);
-                    height = height.max(row_index.saturating_add(1));
-                    spans.expire(row_index);
-                    let cells = members(nodes, &index, row, |r| {
-                        matches!(
-                            r,
-                            Role::Cell | Role::GridCell | Role::ColumnHeader | Role::RowHeader
-                        )
-                    });
-                    let mut col = nodes[row].1.column_index().unwrap_or(0);
-                    for cell in cells {
-                        let node = &mut nodes[cell].1;
-                        col = node.column_index().unwrap_or_else(|| {
-                            spans
-                                .columns
-                                .first_free(0..usize::MAX, col)
-                                .unwrap_or(usize::MAX)
-                        });
-                        let end = col.saturating_add(node.column_span().unwrap_or(1));
-                        node.set_column_index(col);
-                        if node.row_index().is_none() {
-                            node.set_row_index(row_index);
-                        }
-                        if let Some(span) = node.row_span().filter(|n| *n > 1) {
-                            spans.insert(col..end, row_index.saturating_add(span));
-                        }
-                        col = end;
-                    }
-                    columns = columns.max(col);
-                }
-                if nodes[i].1.row_count().is_none() {
-                    nodes[i].1.set_row_count(height);
-                }
-                if nodes[i].1.column_count().is_none() {
-                    nodes[i].1.set_column_count(columns);
-                }
-            }
-            _ => {}
+/// Counts what is in one list or table.
+pub(crate) fn count<N: Nodes>(nodes: &N, root: N::Id, mut put: impl FnMut(N::Id, Place)) {
+    if is_list(nodes.role(root)) {
+        let items = members(nodes, root, |r| {
+            matches!(r, Role::ListItem | Role::ListBoxOption | Role::Tab)
+        });
+        let mut size = items.len();
+        for (index, item) in items.into_iter().enumerate() {
+            let position = nodes.node(item).position_in_set().unwrap_or(index);
+            size = size
+                .max(position.saturating_add(1))
+                .max(nodes.declared_size(item).unwrap_or(0));
+            put(item, Place::Item { position });
         }
+        put(root, Place::List { size });
+    } else if is_table(nodes.role(root)) {
+        let rows = members(nodes, root, |r| r == Role::Row);
+        let mut columns = 0;
+        let mut height = 0;
+        let mut spans = RowSpans::default();
+        for (r, row) in rows.into_iter().enumerate() {
+            let row_index = nodes.node(row).row_index().unwrap_or(r);
+            put(row, Place::Row { row: row_index });
+            height = height.max(row_index.saturating_add(1));
+            spans.expire(row_index);
+            let cells = members(nodes, row, |r| {
+                matches!(
+                    r,
+                    Role::Cell | Role::GridCell | Role::ColumnHeader | Role::RowHeader
+                )
+            });
+            let mut col = nodes.node(row).column_index().unwrap_or(0);
+            for cell in cells {
+                let node = nodes.node(cell);
+                col = node.column_index().unwrap_or_else(|| {
+                    spans
+                        .columns
+                        .first_free(0..usize::MAX, col)
+                        .unwrap_or(usize::MAX)
+                });
+                let end = col.saturating_add(node.column_span().unwrap_or(1));
+                let place = Place::Cell {
+                    row: node.row_index().unwrap_or(row_index),
+                    column: col,
+                };
+                if let Some(span) = node.row_span().filter(|n| *n > 1) {
+                    spans.insert(col..end, row_index.saturating_add(span));
+                }
+                put(cell, place);
+                col = end;
+            }
+            columns = columns.max(col);
+        }
+        let table = nodes.node(root);
+        let place = Place::Table {
+            rows: table.row_count().unwrap_or(height),
+            columns: table.column_count().unwrap_or(columns),
+        };
+        put(root, place);
+    }
+}
+
+/// The nodes of a projection by their index in it.
+struct Projected<'a, F> {
+    nodes: &'a [(NodeId, Node)],
+    index: BTreeMap<NodeId, usize>,
+    declared_size: F,
+}
+
+impl<F: Fn(NodeId) -> Option<usize>> Nodes for Projected<'_, F> {
+    type Id = usize;
+    fn children(&self, id: usize) -> impl DoubleEndedIterator<Item = usize> {
+        self.nodes[id]
+            .1
+            .children()
+            .iter()
+            .map(|child| self.index[child])
+    }
+    fn role(&self, id: usize) -> Role {
+        self.nodes[id].1.role()
+    }
+    fn node(&self, id: usize) -> &Node {
+        &self.nodes[id].1
+    }
+    fn declared_size(&self, id: usize) -> Option<usize> {
+        (self.declared_size)(self.nodes[id].0)
+    }
+}
+
+/// Counts what is in every list and table.
+pub(crate) fn apply(nodes: &mut [(NodeId, Node)], declared_size: impl Fn(NodeId) -> Option<usize>) {
+    let projected = Projected {
+        nodes,
+        index: nodes
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (*id, i))
+            .collect(),
+        declared_size,
+    };
+    let mut places = Vec::new();
+    for root in 0..nodes.len() {
+        count(&projected, root, |id, place| places.push((id, place)));
+    }
+    for (id, place) in places {
+        place.set(&mut nodes[id].1);
     }
 }
 

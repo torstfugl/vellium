@@ -219,6 +219,33 @@ fn properties(
     node
 }
 
+/// Whether an element shows its value and none of its children.
+fn is_field(doc: &Document, id: NodeId) -> bool {
+    matches!(doc.html_element(id), Some("textarea" | "input"))
+}
+
+/// Whether a node has `visibility: visible`, if it has a style.
+fn visible(doc: &Document, id: NodeId) -> Option<bool> {
+    doc.computed_style(id)
+        .map(|css| *css.get_visibility() == style::computed_values::visibility::T::Visible)
+}
+
+fn aria_disabled(doc: &Document, id: NodeId) -> Option<bool> {
+    match doc.attribute_str(id, "aria-disabled") {
+        Some(v) if v.eq_ignore_ascii_case("true") => Some(true),
+        Some(v) if v.eq_ignore_ascii_case("false") => Some(false),
+        _ => None,
+    }
+}
+
+fn web_area(title: &str) -> Node {
+    let mut web = Node::new(Role::RootWebArea);
+    if !title.is_empty() {
+        web.set_label(title);
+    }
+    web
+}
+
 /// The node of a Text node, unless it is blank.
 pub fn text(doc: &Document, id: NodeId) -> Option<Node> {
     let value = String::from_utf16_lossy(doc.text(id).unwrap_or_default());
@@ -227,6 +254,144 @@ pub fn text(doc: &Document, id: NodeId) -> Option<Node> {
         node.set_value(value);
         node
     })
+}
+
+/// Links an element's node to the nodes that its attributes and labels name.
+fn relate(
+    doc: &Document,
+    names: &Names,
+    id: NodeId,
+    node: &mut Node,
+    resolve: impl Fn(NodeId) -> Option<ax::NodeId>,
+    hint_content: &mut std::collections::BTreeMap<NodeId, bool>,
+) {
+    let targets = |attr| {
+        names
+            .targets(id, attr)
+            .into_iter()
+            .filter_map(&resolve)
+            .collect::<Vec<_>>()
+    };
+    let labels = if doc.attribute_str(id, "aria-labelledby").is_some() {
+        targets("aria-labelledby")
+    } else {
+        names
+            .labels(id)
+            .iter()
+            .copied()
+            .filter_map(&resolve)
+            .collect()
+    };
+    if !labels.is_empty() {
+        node.set_labelled_by(labels);
+    }
+    let described = targets("aria-describedby");
+    if !described.is_empty() {
+        node.set_described_by(described);
+    }
+    let mut details = targets("aria-details");
+    if let Some(target) = popover::target(doc, names, id) {
+        let open = doc.control_state(target).bits() & ElementState::POPOVER_OPEN.bits() != 0;
+        node.set_expanded(open);
+        node.remove_action(Action::Expand);
+        node.remove_action(Action::Collapse);
+        let action = doc
+            .attribute_str(id, "popovertargetaction")
+            .unwrap_or_default();
+        if !node.is_disabled() && !action.eq_ignore_ascii_case(if open { "show" } else { "hide" }) {
+            node.add_action(if open {
+                Action::Collapse
+            } else {
+                Action::Expand
+            });
+        }
+        if open
+            && doc.attribute_str(id, "aria-details").is_none()
+            && let Some(ax) = resolve(target)
+            && popover::needs_details(doc, id, target, hint_content)
+        {
+            details.push(ax);
+        }
+    }
+    if !details.is_empty() {
+        node.set_details(details);
+    }
+    let controls = targets("aria-controls");
+    if !controls.is_empty() {
+        node.set_controls(controls);
+    }
+    if let Some(target) = targets("aria-activedescendant").first() {
+        node.set_active_descendant(*target);
+    }
+}
+
+/// The option that a closed select shows, from its options in tree order.
+fn chosen<'a>(
+    doc: &Document,
+    select: NodeId,
+    options: impl DoubleEndedIterator<Item = (NodeId, &'a Node)> + Clone,
+) -> Option<NodeId> {
+    let selected = options
+        .clone()
+        .rfind(|(_, node)| node.is_selected() == Some(true));
+    let first = || {
+        doc.live_value(select)
+            .is_none()
+            .then(|| options.clone().find(|(_, node)| !node.is_disabled()))
+            .flatten()
+    };
+    selected.or_else(first).map(|(id, _)| id)
+}
+
+fn select_of(doc: &Document, option: NodeId) -> Option<NodeId> {
+    std::iter::successors(doc.flat_parent(option), |&n| doc.flat_parent(n))
+        .find(|&n| doc.html_element(n) == Some("select"))
+}
+
+/// Whether an element has a role from its `role` attribute that counts only
+/// below some others.
+fn needs_context(doc: &Document, id: NodeId, role: Role) -> bool {
+    matches!(role, Role::ListItem | Role::ListBoxOption | Role::TreeItem)
+        && doc.attribute_str(id, "role").is_some()
+        && !matches!(
+            (doc.html_element(id), role),
+            (Some("li"), Role::ListItem) | (Some("option"), Role::ListBoxOption)
+        )
+}
+
+/// Whether such an element is in the right place, by the roles of the nodes
+/// above it.
+fn in_context(
+    doc: &Document,
+    id: NodeId,
+    role: Role,
+    mut above: impl Iterator<Item = Role>,
+) -> bool {
+    let context = above.find(|&r| r != Role::GenericContainer);
+    let native_list = role == Role::ListItem
+        && std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n))
+            .take_while(|&p| matches!(roles::role(doc, p), Role::GenericContainer | Role::Unknown))
+            .any(|p| matches!(doc.html_element(p), Some("ul" | "ol" | "menu")));
+    native_list
+        || matches!(
+            (role, context),
+            (_, Some(Role::Group))
+                | (Role::ListItem, Some(Role::List))
+                | (Role::ListBoxOption, Some(Role::ListBox))
+                | (Role::TreeItem, Some(Role::Tree))
+        )
+}
+
+/// Makes such an element that is not in the right place a plain container.
+fn drop_role(names: &Names, id: NodeId, node: &mut Node) {
+    node.set_role(Role::GenericContainer);
+    node.remove_action(Action::Click);
+    let (label, _) = names.name(id, Role::GenericContainer);
+    if label.is_empty() {
+        node.clear_label();
+    } else {
+        node.set_label(label);
+    }
 }
 
 /// Compute a full snapshot in composed-tree order, without bounds. Keeping the traversal
@@ -267,11 +432,7 @@ pub fn build(
     }
     let effective_base = names.base_href.and_then(|href| base.join(href).ok());
     let base = effective_base.as_ref().unwrap_or(base);
-    let mut web = Node::new(Role::RootWebArea);
-    if !names.title.is_empty() {
-        web.set_label(names.title.clone());
-    }
-    let mut nodes = vec![(root, web)];
+    let mut nodes = vec![(root, web_area(&names.title))];
     let mut exposed = std::collections::BTreeMap::new();
     let roots = match names.modal {
         Some(id)
@@ -285,16 +446,11 @@ pub fn build(
         Some(id) => vec![id],
         None => doc.flat_children(doc.root()).into_owned(),
     };
-    let aria_disabled = |id| match doc.attribute_str(id, "aria-disabled") {
-        Some(v) if v.eq_ignore_ascii_case("true") => Some(true),
-        Some(v) if v.eq_ignore_ascii_case("false") => Some(false),
-        _ => None,
-    };
     let modal_disabled = names
         .modal
         .and_then(|id| {
             std::iter::successors(doc.flat_parent(id), |&p| doc.flat_parent(p))
-                .find_map(aria_disabled)
+                .find_map(|id| aria_disabled(doc, id))
         })
         .unwrap_or(false);
     let mut stack: Vec<_> = roots
@@ -317,10 +473,8 @@ pub fn build(
         if excluded(doc, id) {
             continue;
         }
-        let visible = doc.computed_style(id).map_or(parent_visible, |css| {
-            *css.get_visibility() == style::computed_values::visibility::T::Visible
-        });
-        let disabled = aria_disabled(id).unwrap_or(inherited_disabled);
+        let visible = visible(doc, id).unwrap_or(parent_visible);
+        let disabled = aria_disabled(doc, id).unwrap_or(inherited_disabled);
         let mut children_parent = parent;
         let role = roles::role(doc, id);
         let live = live.child(doc, id, role);
@@ -365,7 +519,7 @@ pub fn build(
             exposed.insert(id, (ax, children_parent));
             nodes.push((ax, node));
         }
-        if !matches!(doc.html_element(id), Some("textarea" | "input")) {
+        if !is_field(doc, id) {
             stack.extend(
                 doc.flat_children(id)
                     .iter()
@@ -389,67 +543,14 @@ pub fn build(
     let mut hint_content = std::collections::BTreeMap::new();
     for &(index, id) in &order {
         let resolve = |target: NodeId| exposed.get(&target).map(|&(ax, _)| ax);
-        let targets = |attr| {
-            names
-                .targets(id, attr)
-                .into_iter()
-                .filter_map(resolve)
-                .collect::<Vec<_>>()
-        };
-        let labels = if doc.attribute_str(id, "aria-labelledby").is_some() {
-            targets("aria-labelledby")
-        } else {
-            names
-                .labels(id)
-                .iter()
-                .copied()
-                .filter_map(resolve)
-                .collect()
-        };
-        if !labels.is_empty() {
-            nodes[index].1.set_labelled_by(labels);
-        }
-        let described = targets("aria-describedby");
-        if !described.is_empty() {
-            nodes[index].1.set_described_by(described);
-        }
-        let mut details = targets("aria-details");
-        if let Some(target) = popover::target(doc, &names, id) {
-            let open = doc.control_state(target).bits() & ElementState::POPOVER_OPEN.bits() != 0;
-            let node = &mut nodes[index].1;
-            node.set_expanded(open);
-            node.remove_action(Action::Expand);
-            node.remove_action(Action::Collapse);
-            let action = doc
-                .attribute_str(id, "popovertargetaction")
-                .unwrap_or_default();
-            if !node.is_disabled()
-                && !action.eq_ignore_ascii_case(if open { "show" } else { "hide" })
-            {
-                node.add_action(if open {
-                    Action::Collapse
-                } else {
-                    Action::Expand
-                });
-            }
-            if open
-                && doc.attribute_str(id, "aria-details").is_none()
-                && let Some(ax) = resolve(target)
-                && popover::needs_details(doc, id, target, &mut hint_content)
-            {
-                details.push(ax);
-            }
-        }
-        if !details.is_empty() {
-            nodes[index].1.set_details(details);
-        }
-        let controls = targets("aria-controls");
-        if !controls.is_empty() {
-            nodes[index].1.set_controls(controls);
-        }
-        if let Some(target) = targets("aria-activedescendant").first() {
-            nodes[index].1.set_active_descendant(*target);
-        }
+        relate(
+            doc,
+            &names,
+            id,
+            &mut nodes[index].1,
+            resolve,
+            &mut hint_content,
+        );
         // Native text fields own only their editor runs, even when empty.
         if doc.is_text_control(id) {
             continue;
@@ -528,14 +629,12 @@ pub fn build(
     }
     // Native selects expose their displayed option label, including the
     // initial default selection before the first live form-state journal.
-    let mut options = std::collections::BTreeMap::<_, Vec<usize>>::new();
+    let mut options = std::collections::BTreeMap::<_, Vec<_>>::new();
     for &(index, id) in &order {
         if doc.html_element(id) == Some("option")
-            && let Some(select) =
-                std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n))
-                    .find(|&n| doc.html_element(n) == Some("select"))
+            && let Some(select) = select_of(doc, id)
         {
-            options.entry(select).or_default().push(index);
+            options.entry(select).or_default().push((id, index));
         }
     }
     for (select, options) in options {
@@ -545,68 +644,34 @@ pub fn build(
         if nodes[index].1.role() != Role::ComboBox {
             continue;
         }
-        let chosen = options
-            .iter()
-            .copied()
-            .rfind(|&i| nodes[i].1.is_selected() == Some(true))
-            .or_else(|| {
-                doc.live_value(select)
-                    .is_none()
-                    .then(|| options.iter().copied().find(|&i| !nodes[i].1.is_disabled()))
-                    .flatten()
-            });
-        for i in options {
-            nodes[i].1.set_selected(chosen == Some(i));
+        let chosen = chosen(
+            doc,
+            select,
+            options.iter().map(|&(id, i)| (id, &nodes[i].1)),
+        );
+        let mut value = String::new();
+        for (id, i) in options {
+            let option = &mut nodes[i].1;
+            if chosen == Some(id) {
+                value = option.label().unwrap_or_default().to_owned();
+            }
+            option.set_selected(chosen == Some(id));
         }
-        let value = chosen
-            .and_then(|i| nodes[i].1.label())
-            .unwrap_or_default()
-            .to_owned();
         nodes[index].1.set_value(value);
     }
     // Resolve required ARIA contexts after ownership has established the
     // accessible parent. Generic wrappers are transparent to this lookup.
     for (&id, &(ax_id, index)) in &exposed {
         let role = nodes[index].1.role();
-        if !matches!(role, Role::ListItem | Role::ListBoxOption | Role::TreeItem)
-            || doc.attribute_str(id, "role").is_none()
-            || matches!(
-                (doc.html_element(id), role),
-                (Some("li"), Role::ListItem) | (Some("option"), Role::ListBoxOption)
-            )
-        {
+        if !needs_context(doc, id, role) {
             continue;
         }
-        let context = std::iter::successors(parents.get(&ax_id).copied(), |&p| {
+        let above = std::iter::successors(parents.get(&ax_id).copied(), |&p| {
             parents.get(&nodes[p].0).copied()
         })
-        .map(|p| nodes[p].1.role())
-        .find(|&r| r != Role::GenericContainer);
-        let native_list = role == Role::ListItem
-            && std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n))
-                .take_while(|&p| {
-                    matches!(roles::role(doc, p), Role::GenericContainer | Role::Unknown)
-                })
-                .any(|p| matches!(doc.html_element(p), Some("ul" | "ol" | "menu")));
-        if native_list
-            || matches!(
-                (role, context),
-                (_, Some(Role::Group))
-                    | (Role::ListItem, Some(Role::List))
-                    | (Role::ListBoxOption, Some(Role::ListBox))
-                    | (Role::TreeItem, Some(Role::Tree))
-            )
-        {
-            continue;
-        }
-        let node = &mut nodes[index].1;
-        node.set_role(Role::GenericContainer);
-        node.remove_action(Action::Click);
-        let (label, _) = names.name(id, Role::GenericContainer);
-        if label.is_empty() {
-            node.clear_label();
-        } else {
-            node.set_label(label);
+        .map(|p| nodes[p].1.role());
+        if !in_context(doc, id, role, above) {
+            drop_role(&names, id, &mut nodes[index].1);
         }
     }
     collections::apply(&mut nodes, |ax_id| {
