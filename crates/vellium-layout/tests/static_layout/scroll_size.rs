@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What boxes scroll, without transforms. The sizes are the ones Chromium gives.
 use vellium_layout::StaticDocument;
-use vellium_types::{engine::DocumentEngine, render::resource_channel};
+use vellium_types::render::resource_channel;
 
 use super::{
     BODY, Fixture,

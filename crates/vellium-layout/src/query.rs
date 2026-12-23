@@ -426,14 +426,14 @@ impl<'a> Geometry<'a> {
             .document
             .computed_style(owner)
             .is_some_and(|css| *css.get_direction() == style::computed_values::direction::T::Rtl);
-        let before = |edge: f32, start: f32, counts| match counts {
+        let past = |edge: f32, start: f32, counts| match counts {
             true => (edge - start).max(0.0),
             false => 0.0,
         };
-        let left = before(client.origin.x, scroll.origin.x, scrolls || rtl);
-        let right = before(scroll.max_x(), client.max_x(), scrolls || !rtl);
-        let top = before(client.origin.y, scroll.origin.y, scrolls);
-        let bottom = before(scroll.max_y(), client.max_y(), true);
+        let left = past(client.origin.x, scroll.origin.x, scrolls || rtl);
+        let right = past(scroll.max_x(), client.max_x(), scrolls || !rtl);
+        let top = past(client.origin.y, scroll.origin.y, scrolls);
+        let bottom = past(scroll.max_y(), client.max_y(), true);
         let round = |value: f32| value.round() as i32;
         BoxMetrics {
             offset_parent,

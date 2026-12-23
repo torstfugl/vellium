@@ -200,7 +200,7 @@ impl BoxTree<'_> {
         };
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         let top = stack.top.clone();
-        let mut output = taffy::compute_block_layout(self, id, input, block.as_deref_mut());
+        let output = taffy::compute_block_layout(self, id, input, block.as_deref_mut());
         if !full {
             return output;
         }
