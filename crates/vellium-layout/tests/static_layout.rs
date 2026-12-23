@@ -64,6 +64,8 @@ mod stack_tests;
 mod table_tests;
 #[path = "static_layout/text_scale.rs"]
 mod text_scale_tests;
+#[path = "static_layout/transform_overflow.rs"]
+mod transform_overflow_tests;
 #[path = "static_layout/web_animations.rs"]
 mod web_animation_tests;
 

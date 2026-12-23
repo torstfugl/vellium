@@ -120,6 +120,10 @@ pub(crate) struct Inline {
     pub(crate) layout: Option<Rc<TextLayout<TextBrush>>>,
     unbroken: Option<Shaped>,
     pub(crate) overflow_marker: Option<OverflowMarker>,
+    /// How far the paragraph reaches without the boxes on its lines.
+    pub(crate) plain_reach: Rect<f32>,
+    /// The width that percentages in it resolve against.
+    pub(crate) basis: Option<f32>,
     pub(crate) edit: Option<(EditText, bool)>,
     /// The fragments last made from this paragraph.
     pub(crate) placed: Vec<Placed>,
@@ -307,6 +311,8 @@ impl Inline {
             layout: None,
             unbroken: None,
             overflow_marker: None,
+            plain_reach: Rect::ZERO,
+            basis: None,
             edit: None,
             placed: Vec::new(),
             tops: Box::default(),
@@ -715,7 +721,7 @@ pub(crate) struct Reach {
     pub rect: Rect<f32>,
     /// What ends before the first or starts after the last of these is where
     /// the box around the paragraph cannot scroll to.
-    limits: [f32; 2],
+    pub limits: [f32; 2],
 }
 
 impl Reach {
@@ -773,6 +779,9 @@ impl BoxTree<'_> {
                 overflow.rect().union(reach),
                 overflow.is_reversed(),
             );
+            if let Content::Inline(inline) = &mut self[id].content {
+                inline.plain_reach = inline.plain_reach.union(overflow.rect());
+            }
         }
         output
     }
@@ -1221,17 +1230,8 @@ impl BoxTree<'_> {
                     layout.location.y += own.y + offset.y;
                     self[child].layout = layout;
                     if !self[child].marker_outside
-                        && let Some(mut reach) = crate::stacks::overflow_contribution(&self[child])
+                        && let Some(reach) = crate::stacks::overflow_contribution(&self[child])
                     {
-                        if let Some(css) = self[child].css.as_ref()
-                            && !self[child].is_generated_inline()
-                        {
-                            let border = vellium_types::Size {
-                                width: layout.size.width,
-                                height: layout.size.height,
-                            };
-                            reach = crate::paint::effects::transformed(css, border, reach);
-                        }
                         boxes_reach.add(Rect {
                             left: layout.location.x + reach.left,
                             right: layout.location.x + reach.right,
@@ -1251,7 +1251,7 @@ impl BoxTree<'_> {
                 }
             }
             if !inline.relatives.is_empty() {
-                let placed = self.place_in_relatives(
+                let [moved, placed] = self.place_in_relatives(
                     id,
                     &mut inline,
                     &layout,
@@ -1259,8 +1259,12 @@ impl BoxTree<'_> {
                     &mut out_of_flow,
                     basis,
                 );
-                boxes_reach.rect = boxes_reach.rect.union(placed);
+                boxes_reach.rect = boxes_reach.rect.union(moved).union(placed);
+                inline.plain_reach = moved;
+            } else {
+                inline.plain_reach = Rect::ZERO;
             }
+            inline.basis = basis;
             reach = Some(boxes_reach.rect);
         }
         let mut measured_width = layout.width();

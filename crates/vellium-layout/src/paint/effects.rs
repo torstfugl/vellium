@@ -24,6 +24,14 @@ use vellium_types::{
 use super::{color, length_percentage, position2d};
 use style::values::{animated::ToAnimatedValue, specified::box_::WillChangeBits};
 
+pub(crate) fn has_transform(css: &ComputedValues) -> bool {
+    let geometry = css.get_box();
+    !geometry.transform.0.is_empty()
+        || !matches!(geometry.translate, Translate::None)
+        || !matches!(geometry.rotate, Rotate::None)
+        || !matches!(geometry.scale, Scale::None)
+}
+
 /// The transform that the properties of a box with this border box add up to.
 fn own_transform(css: &ComputedValues, border: Size) -> Box<[Transform]> {
     let geometry = css.get_box();
@@ -45,7 +53,8 @@ fn own_transform(css: &ComputedValues, border: Size) -> Box<[Transform]> {
 }
 
 /// Where the transform of a box shows an area of it. Both start at its border
-/// box. An area that reaches behind the viewer stays as it is.
+/// box. Like Chromium, this divides by the depth of a point behind the viewer
+/// too, and leaves one right at the viewer undivided.
 pub(crate) fn transformed(
     css: &ComputedValues,
     border: Size,
@@ -76,13 +85,23 @@ pub(crate) fn transformed(
                 .map(|from| point[from] * matrix[from][to])
                 .sum::<f32>()
         });
-        (w > 0.0).then_some([a / w + x, b / w + y])
+        let (a, b) = (a + x * w, b + y * w);
+        if w.abs() > 1e-6 {
+            [a / w, b / w]
+        } else {
+            [a, b]
+        }
     });
-    let [Some(a), Some(b), Some(c), Some(d)] = shown else {
-        return area;
-    };
+    let [a, b, c, d] = shown;
     let edge = |axis: usize, pick: fn(f32, f32) -> f32| {
-        pick(pick(a[axis], b[axis]), pick(c[axis], d[axis]))
+        let edge = pick(pick(a[axis], b[axis]), pick(c[axis], d[axis]));
+        // The error of a turn by 90 degrees must not reach into view.
+        let whole = edge.round();
+        if (edge - whole).abs() < 1e-3 {
+            whole
+        } else {
+            edge
+        }
     };
     taffy::Rect {
         left: edge(0, f32::min),

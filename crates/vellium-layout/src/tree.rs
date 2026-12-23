@@ -18,6 +18,7 @@ use crate::{
     Css, Id, LayoutCounts, controls, css,
     css::Calcs,
     inline::{Inline, LineCache},
+    reach::Transformed,
     relative::Mover,
     results::{Question, Results},
     splice,
@@ -36,6 +37,7 @@ pub(crate) struct BoxTree<'a> {
     /// Boxes that a size-only computation laid out in full, such as for a
     /// baseline. Their layout may not be the one their parent placed.
     pub speculative: Vec<Id>,
+    pub transformed: Transformed,
     pub counts: LayoutCounts,
 }
 
@@ -78,6 +80,11 @@ pub(crate) struct BoxNode {
     /// Whether one of the children has any.
     pub moves_children: bool,
     pub layout: Layout,
+    /// The scrollable overflow with the transforms in the box, where that is
+    /// not the one in `layout`.
+    pub reach: Option<taffy::Rect<f32>>,
+    /// The area the box adds to the one around it, where transforms change it.
+    pub shown: Option<taffy::Rect<f32>>,
     pub scrollbars: Option<std::sync::Arc<ScrollbarAppearance>>,
     pub used_overflow: Option<[css::stylo::Overflow; 2]>,
     pub gutter: Edges<f32>,
@@ -122,6 +129,8 @@ pub(crate) struct Emission {
     pub origin: Point,
     /// The fragments have to be made again.
     pub stale: bool,
+    /// Only what the box scrolls changed.
+    pub reached: bool,
     /// This box or one below it needs a visit.
     pub touched: bool,
     /// The children that do.
@@ -307,6 +316,7 @@ impl<'a> BoxTree<'a> {
             lines,
             placing: true,
             speculative: Vec::new(),
+            transformed: Transformed::default(),
             counts: LayoutCounts::default(),
         }
     }
@@ -399,7 +409,9 @@ impl<'a> BoxTree<'a> {
     pub fn overflow_rect(&self, id: Id) -> taffy::Rect<f32> {
         let node = &self[id];
         let layout = &node.layout;
-        let mut rect = layout.scrollable_overflow_rect.rect();
+        let mut rect = node
+            .reach
+            .unwrap_or_else(|| layout.scrollable_overflow_rect.rect());
         if layout.padding.bottom > 0.0
             && node
                 .css
@@ -462,6 +474,8 @@ impl<'a> BoxTree<'a> {
             movers: Box::default(),
             moves_children: false,
             layout: Layout::new(),
+            reach: None,
+            shown: None,
             used_overflow: None,
             scrollbars: None,
             gutter: Default::default(),

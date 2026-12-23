@@ -311,6 +311,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let emission = &node.emission;
         let moved = origin != emission.origin;
+        let reached = emission.reached;
         let sticky = node.style.position == taffy::Position::Sticky;
         let old = emission.context;
         let deep = around.deep || old.is_some_and(|old| old.scroll_owner != context.scroll_owner);
@@ -346,7 +347,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 ..Default::default()
             },
         );
-        if stale || moved || !same_context || sticky {
+        if stale || moved || !same_context || sticky || reached {
             self.emit_box(id, fragment, origin, context, stale);
         }
         let below = partial.then_some(old.below);

@@ -298,15 +298,16 @@ impl Candidate {
         let node = &tree[self.id];
         let [x, y] = self.overflow;
         let layout = &node.layout;
-        let rect = tree.overflow_rect(self.id);
         let port = layout.size - layout.border.sum_axes();
+        let [taller, wider] = if measure {
+            self.overflows(tree, Edges::default())
+        } else {
+            [false; 2]
+        };
         let vertical = y == Overflow::Scroll
             || self.stable && y.is_scrollable()
-            || y == Overflow::Auto
-                && (kept[1] || measure && (rect.top < 0.0 || rect.bottom > port.height + 0.001));
-        let horizontal = x == Overflow::Scroll
-            || x == Overflow::Auto
-                && (kept[0] || measure && (rect.left < -0.001 || rect.right > port.width + 0.001));
+            || y == Overflow::Auto && (kept[1] || taller);
+        let horizontal = x == Overflow::Scroll || x == Overflow::Auto && (kept[0] || wider);
         let rtl = is_rtl(node);
         let reserved = node.gutter;
         let mut edges = Edges::default();
@@ -379,6 +380,26 @@ impl Candidate {
         edges
     }
 
+    /// Whether the content is taller and wider than the box with this much
+    /// more room.
+    fn overflows(&self, tree: &BoxTree<'_>, room: Edges<f32>) -> [bool; 2] {
+        let rect = tree.overflow_rect(self.id);
+        let layout = &tree[self.id].layout;
+        let port = layout.size - layout.border.sum_axes();
+        let (right, bottom) = (port.width + room.right, port.height + room.bottom);
+        if tree[self.id].reach.is_some() {
+            // Transforms often end within a pixel, which Chromium rounds off.
+            return [
+                rect.top < 0.0 || rect.bottom.round() > bottom.round(),
+                rect.left.round() < -room.left || rect.right.round() > right.round(),
+            ];
+        }
+        [
+            rect.top < 0.0 || rect.bottom > bottom + 0.001,
+            rect.left < -room.left - 0.001 || rect.right > right + 0.001,
+        ]
+    }
+
     /// Whether the box has two `auto` scrollbars and room for its content
     /// where they are. Each is only there for the other one then.
     fn fits_without_both(&self, tree: &BoxTree<'_>) -> bool {
@@ -386,12 +407,7 @@ impl Candidate {
         if axes(node.gutter) != [true; 2] || self.overflow != [Overflow::Auto; 2] || self.stable {
             return false;
         }
-        let rect = tree.overflow_rect(self.id);
-        let port = node.layout.size - node.layout.border.sum_axes();
-        rect.top >= 0.0
-            && rect.left >= -node.gutter.left - 0.001
-            && rect.right <= port.width + node.gutter.right + 0.001
-            && rect.bottom <= port.height + node.gutter.bottom + 0.001
+        self.overflows(tree, node.gutter) == [false; 2]
     }
 
     fn apply(&self, tree: &mut BoxTree<'_>, edges: Edges<f32>) {
@@ -584,6 +600,7 @@ pub(crate) fn layout(
             },
         );
         tree.settle();
+        tree.follow_transforms(root);
     };
     let Some(theme) = theme else {
         relayout(tree, rebuilt);
@@ -670,7 +687,10 @@ pub(crate) fn layout(
         let mut laid_out: Vec<_> = bars
             .0
             .values()
-            .filter(|bar| tree[bar.id].emission.stale)
+            .filter(|bar| {
+                let emission = &tree[bar.id].emission;
+                emission.stale || emission.reached
+            })
             .map(|bar| (tree.boxes.depth(bar.id), bar.id))
             .collect();
         laid_out.sort_unstable_by_key(|&(depth, id)| std::cmp::Reverse((depth, usize::from(id))));

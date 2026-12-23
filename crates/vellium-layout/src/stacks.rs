@@ -59,13 +59,13 @@ pub(crate) struct Held {
 #[derive(Debug)]
 pub(crate) struct Segment {
     /// The furthest left, right and bottom edges of the items' overflow.
-    far: Rect<f32>,
+    pub far: Rect<f32>,
     /// The nearest of the same edges. An item wholly before the start of a
     /// scroll container adds nothing.
-    near: Rect<f32>,
+    pub near: Rect<f32>,
     /// The furthest border edges, moved by negative margins, that a scroll
     /// container pads past.
-    padded: Rect<f32>,
+    pub padded: Rect<f32>,
     /// The furthest bottom margin edge of any item.
     pub bottom: f32,
     /// The first item's margins collapse through it.
@@ -811,7 +811,7 @@ fn segment_style(stack: &taffy::Style<style::Atom>) -> taffy::Style<style::Atom>
     }
 }
 
-fn collapses_through(node: &crate::tree::BoxNode) -> bool {
+pub(crate) fn collapses_through(node: &crate::tree::BoxNode) -> bool {
     node.cache
         .full
         .as_ref()
@@ -821,6 +821,12 @@ fn collapses_through(node: &crate::tree::BoxNode) -> bool {
 /// The edges a box adds to its scroll container's overflow, from its
 /// border box origin, as Taffy has them. A box with no extent adds none.
 pub(crate) fn overflow_contribution(node: &crate::tree::BoxNode) -> Option<Rect<f32>> {
+    let area = contribution(node, node.layout.scrollable_overflow_rect.rect());
+    (area.right > 0.0 && area.bottom > 0.0).then_some(area)
+}
+
+/// The border box of a box with what of `inner`, its own overflow, it lets out.
+pub(crate) fn contribution(node: &crate::tree::BoxNode, inner: Rect<f32>) -> Rect<f32> {
     let layout = &node.layout;
     let style = &node.style;
     let overflow = style.overflow;
@@ -828,28 +834,21 @@ pub(crate) fn overflow_contribution(node: &crate::tree::BoxNode) -> Option<Rect<
     let propagates = |axis: taffy::Overflow| {
         !scroll && !style.contain.contains_scrollable_overflow() && axis == taffy::Overflow::Visible
     };
-    let inner = layout.scrollable_overflow_rect.rect();
-    let (x, y) = (propagates(overflow.x), propagates(overflow.y));
-    let width = if x {
-        layout.size.width.max(inner.right + layout.border.left)
-    } else {
-        layout.size.width
-    };
-    let height = if y {
-        layout.size.height.max(inner.bottom + layout.border.top)
-    } else {
-        layout.size.height
-    };
-    (width > 0.0 && height > 0.0).then(|| Rect {
-        left: if x {
-            (inner.left + layout.border.left).min(0.0)
-        } else {
-            0.0
-        },
-        right: width,
+    let mut area = Rect {
+        left: 0.0,
+        right: layout.size.width,
         top: 0.0,
-        bottom: height,
-    })
+        bottom: layout.size.height,
+    };
+    if propagates(overflow.x) {
+        area.left = area.left.min(inner.left + layout.border.left);
+        area.right = area.right.max(inner.right + layout.border.left);
+    }
+    if propagates(overflow.y) {
+        area.top = area.top.min(inner.top + layout.border.top);
+        area.bottom = area.bottom.max(inner.bottom + layout.border.top);
+    }
+    area
 }
 
 /// Why a box cannot have segments, whatever its children.

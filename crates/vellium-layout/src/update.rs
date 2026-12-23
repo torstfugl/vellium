@@ -19,6 +19,7 @@ use crate::{
     boxes::{Builder, Principals},
     css::{Calcs, containing_block_claims},
     fragments::Emitter,
+    reach::Transformed,
     scrollbars::{self, Bars, Carried},
     splice::{self, Splice, SpliceFallback},
     stacks::Spliced,
@@ -35,6 +36,7 @@ pub(crate) struct Retained {
     bars: Bars,
     /// Sticky boxes, whose constraints follow their scroll container.
     sticky: HashSet<Id>,
+    transformed: Transformed,
     viewport: Size,
 }
 
@@ -72,6 +74,7 @@ impl LayoutEngine {
             principals = std::mem::take(&mut old.principals);
             bars = std::mem::take(&mut old.bars);
             sticky = std::mem::take(&mut old.sticky);
+            tree.transformed = std::mem::take(&mut old.transformed);
             kept_root = Some(old.root);
         }
         let dirty = match (&retained, changes) {
@@ -207,6 +210,7 @@ impl LayoutEngine {
         let BoxTree {
             boxes,
             calcs,
+            transformed,
             counts,
             ..
         } = tree;
@@ -218,6 +222,7 @@ impl LayoutEngine {
             principals,
             bars,
             sticky,
+            transformed,
             viewport,
         });
     }
@@ -549,6 +554,7 @@ impl Update<'_> {
             let (layout, baselines, containing) = (old.layout, old.baselines, old.containing);
             let containing_inline = old.containing_inline;
             let movers = std::mem::take(&mut old.movers);
+            let (reach, shown) = (old.reach, old.shown);
             let viewport_source =
                 matches!(self.document.html_element(owner), Some("html" | "body"));
             let overflow = old.style.overflow;
@@ -558,6 +564,8 @@ impl Update<'_> {
             node.emission = emission;
             node.cache = cache;
             node.layout = layout;
+            node.reach = reach;
+            node.shown = shown;
             node.baselines = baselines;
             node.containing = containing;
             node.containing_inline = containing_inline;
@@ -647,6 +655,7 @@ impl Update<'_> {
             } else {
                 self.sticky.remove(&id);
             }
+            tree.transformed.note(id, &tree.boxes[id]);
             for index in 0..tree[id].children.len() {
                 let child = tree[id].children[index];
                 tree[child].parent = Some(id);
@@ -676,6 +685,7 @@ impl Update<'_> {
             }
             self.bars.remove(id);
             self.sticky.remove(&id);
+            tree.transformed.forget(id);
             if self.principals.get(&node.owner) == Some(&id) {
                 self.principals.remove(&node.owner);
             }

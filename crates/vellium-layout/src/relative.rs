@@ -397,7 +397,7 @@ impl BoxTree<'_> {
     /// Lays out the absolute boxes that the relative inline boxes of a
     /// paragraph contain. `waiting` has the out-of-flow boxes in each one,
     /// and `rest` gets those that it does not place. Returns how far the moved
-    /// and the placed boxes reach.
+    /// inline boxes and the placed boxes reach.
     pub fn place_in_relatives(
         &mut self,
         id: Id,
@@ -406,8 +406,9 @@ impl BoxTree<'_> {
         mut waiting: BTreeMap<usize, Vec<OofCandidate>>,
         rest: &mut OofCandidates,
         basis: Option<f32>,
-    ) -> Rect<f32> {
+    ) -> [Rect<f32>; 2] {
         let mut reach = self.reach(id, basis);
+        let mut moved = self.reach(id, basis);
         use style::computed_values::white_space_collapse::T as Collapse;
         let collapsible = self[id].css.as_ref().is_some_and(|css| {
             matches!(
@@ -426,7 +427,7 @@ impl BoxTree<'_> {
             if offset != vellium_types::Point::default() {
                 let [padding, border] = relative.edges(basis, &calcs);
                 for piece in &relative.pieces {
-                    reach.add(Rect {
+                    moved.add(Rect {
                         left: offset.x + piece.kept[0],
                         right: offset.x + piece.kept[1],
                         top: offset.y + piece.y[0] - padding.top - border.top,
@@ -467,6 +468,6 @@ impl BoxTree<'_> {
             }
             relative.placed = result.hoisted;
         }
-        reach.rect
+        [moved.rect, reach.rect]
     }
 }
