@@ -87,6 +87,8 @@ pub struct LayoutEngine {
     /// Lays long block stacks out without segments.
     flat_stacks: bool,
     counts: LayoutCounts,
+    /// The scrollbars the next update starts with, in tests.
+    start: Option<scrollbars::Carried>,
     /// Kept between updates so counting the changed fragments allocates
     /// only when an update changes more than any before it.
     changed: std::collections::HashSet<FragmentId>,

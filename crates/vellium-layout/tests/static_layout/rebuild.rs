@@ -3,10 +3,15 @@
 //! query results and accessibility tree of a document built from nothing in
 //! the state they end in.
 //!
+//! One thing depends on more than that state, as it does in Chromium: a
+//! scrollbar stays while the content overflows beside it. So the new document
+//! starts with the scrollbars that the edited one had, except in elements that
+//! moved or have a new `display`, and `overflows` checks each on its own.
+//!
 //! `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few. A
 //! failure is reduced to a few edits before it is reported.
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
     panic::{AssertUnwindSafe, catch_unwind},
     time::{Duration, Instant},
@@ -18,7 +23,7 @@ use vellium_paint::{ClipShape, Frame, ProjectionCache, PropertyRefs, SelectionPa
 use vellium_types::{
     DocumentId, NodeId, Point, Rect, Size,
     a11y::accesskit::TreeId,
-    engine::{DocumentEngine, FrameInput, Pseudo, Query, SelectMode},
+    engine::{DocumentEngine, FrameInput, Pseudo, Query, QueryValue, SelectMode},
     fragment::{FragmentKind, FragmentTree},
     journal::{ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, Opcode},
     render::ResourceSeq,
@@ -494,6 +499,203 @@ fn renamed(text: &str, marker: &str, mut name: impl FnMut(u64) -> String) -> Str
     out + rest
 }
 
+/// A box by the element it is for and its kind.
+type Place = (u32, u8);
+
+/// The scrollbars of a document after a layout, the horizontal one first.
+type Bars = BTreeMap<Place, (FragmentKind, [bool; 2])>;
+
+fn bars(side: &Side<'_>) -> Bars {
+    let nodes = &side.engine.snapshot().0.nodes;
+    nodes
+        .values()
+        .filter_map(|fragment| {
+            let gutter = fragment.scroll.as_deref()?.gutter;
+            let axes = [gutter.bottom > 0.0, gutter.left + gutter.right > 0.0];
+            let name = *side.names.get(&fragment.owner.raw())?;
+            let place = (name, fragment.kind as u8);
+            (axes != [false; 2]).then_some((place, (fragment.kind, axes)))
+        })
+        .collect()
+}
+
+/// The elements around one, from itself up, with their `display`.
+type Around = Vec<(u32, String)>;
+
+/// What decides which scrollbars the next layout starts with.
+#[derive(Default)]
+struct History {
+    generation: u64,
+    /// The scrollbars, each with what was around it.
+    bars: Vec<(Place, FragmentKind, [bool; 2], Around)>,
+    /// The child lists that the engine was last told.
+    lists: HashMap<u32, Vec<u32>>,
+    /// Nodes put into a list since the last flush, and since the last layout.
+    put: Vec<u32>,
+    inserted: HashSet<u32>,
+}
+
+impl History {
+    fn around(model: &Model, side: &mut Side<'_>, frame: &FrameInput<'_>, name: u32) -> Around {
+        let slots: HashMap<u32, u32> = model
+            .nodes
+            .iter()
+            .flat_map(|(&slot, node)| node.assigned.iter().map(move |&child| (child, slot)))
+            .collect();
+        let up = std::iter::successors(Some(name), |name| {
+            slots.get(name).copied().or(match model.nodes[name] {
+                Node {
+                    kind: Kind::Shadow(host),
+                    ..
+                } => Some(host),
+                Node { parent, .. } => parent,
+            })
+        });
+        up.filter(|name| *name != DOCUMENT && !matches!(model.nodes[name].kind, Kind::Shadow(_)))
+            .map(|name| {
+                let query = Query::ComputedStyle {
+                    node: side.id(name),
+                    pseudo: None,
+                    property: "display",
+                };
+                (name, format!("{:?}", side.engine.query(frame, query)))
+            })
+            .collect()
+    }
+
+    /// Notes what a flush tells the engine. A list that ends as it was does
+    /// not count as changed.
+    fn flushed(&mut self, model: &Model) {
+        for node in std::mem::take(&mut self.put) {
+            let Some(parent) = model.nodes.get(&node).and_then(|node| node.parent) else {
+                continue;
+            };
+            if self.lists.get(&parent) != Some(&model.nodes[&parent].children) {
+                self.inserted.insert(node);
+            }
+        }
+        self.lists = model
+            .nodes
+            .iter()
+            .map(|(&name, node)| (name, node.children.clone()))
+            .collect();
+    }
+
+    /// The scrollbars that a layout just now started with. Notes those that
+    /// the next one starts with.
+    fn laid_out(&mut self, model: &Model, side: &mut Side<'_>, frame: &FrameInput<'_>) -> Bars {
+        let generation = side.engine.snapshot().0.generation;
+        let same = generation == self.generation;
+        self.generation = generation;
+        let mut start = Bars::new();
+        for (place, kind, axes, around) in &self.bars {
+            let kept = model.nodes.contains_key(&place.0)
+                && (place.0 == DOCUMENT || model.connected(place.0))
+                && !around.iter().any(|(name, _)| self.inserted.contains(name))
+                && Self::around(model, side, frame, place.0) == *around;
+            if same || kept {
+                start.insert(*place, (*kind, *axes));
+            }
+        }
+        if !same {
+            self.inserted.clear();
+            self.bars = bars(side)
+                .into_iter()
+                .map(|(place, (kind, axes))| {
+                    let around = Self::around(model, side, frame, place.0);
+                    (place, kind, axes, around)
+                })
+                .collect();
+        }
+        start
+    }
+}
+
+const OVERFLOW: [&str; 2] = ["overflow-x", "overflow-y"];
+
+/// Checks that no scrollbar is missing, and that one which a new document
+/// does not have is there because the content overflows beside it.
+fn overflows(
+    side: &mut Side<'_>,
+    plain: &Side<'_>,
+    model: &Model,
+    frame: &FrameInput<'_>,
+) -> Result<(), Failure> {
+    let plain = bars(plain);
+    let fragments: Vec<_> = side
+        .engine
+        .snapshot()
+        .0
+        .nodes
+        .values()
+        .filter(|fragment| fragment.scroll.is_some())
+        .cloned()
+        .collect();
+    for fragment in fragments {
+        let (Some(scroll), Some(&name)) = (
+            fragment.scroll.as_deref(),
+            side.names.get(&fragment.owner.raw()),
+        ) else {
+            continue;
+        };
+        let (port, content, gutter) = (scroll.scrollport, scroll.content, scroll.gutter);
+        // The caret at the end of a line of a field can stick out.
+        let caret = match model.nodes[&name].kind {
+            Kind::Element("textarea") => 1.0,
+            _ => 0.0,
+        };
+        let over = [
+            content.size.width > port.size.width + caret + 0.01,
+            content.size.height > port.size.height + 0.01,
+        ];
+        let has = [gutter.bottom > 0.0, gutter.left + gutter.right > 0.0];
+        let new = plain
+            .get(&(name, fragment.kind as u8))
+            .map_or([false; 2], |(_, axes)| *axes);
+        let mut computed = |name, properties: [&str; 2]| {
+            properties.map(|property| {
+                let query = Query::ComputedStyle {
+                    node: side.id(name),
+                    pseudo: None,
+                    property,
+                };
+                let QueryValue::String(value) = side.engine.query(frame, query).unwrap() else {
+                    panic!("a computed style")
+                };
+                value
+            })
+        };
+        // A field scrolls its text without scrollbars.
+        let auto = match (fragment.kind, &model.nodes[&name].kind) {
+            (_, Kind::Element("input")) | (FragmentKind::Before | FragmentKind::After, _) => {
+                [false; 2]
+            }
+            (FragmentKind::Viewport, _) => {
+                let [html, body] = [super::HTML, super::BODY].map(|name| computed(name, OVERFLOW));
+                let from = if html == ["visible", "visible"] {
+                    body
+                } else {
+                    html
+                };
+                from.map(|value| value == "auto" || value == "visible")
+            }
+            // A table has no scrollbars.
+            _ if computed(name, ["display"; 2])[0].ends_with("table") => [false; 2],
+            _ => computed(name, OVERFLOW).map(|value| value == "auto"),
+        };
+        for axis in 0..2 {
+            let scrolls = auto[axis];
+            let room = [port.size.height, port.size.width][axis] > 0.0;
+            if has[axis] && !new[axis] && !over[axis] || scrolls && room && over[axis] && !has[axis]
+            {
+                let text = format!("{name} axis {axis}: {scroll:?}, new {new:?}");
+                return Err(Failure("scrollbars", text));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The test's own copy of the document.
 #[derive(Clone)]
 struct Model {
@@ -893,6 +1095,9 @@ struct Paths {
     spliced: u64,
     /// Updates that laid out fewer boxes than there are.
     partial: usize,
+    /// Frames with a scrollbar that a new document would not have, or without
+    /// one that it would.
+    kept_bars: usize,
 }
 
 /// Where the first difference is between two lists of lines.
@@ -1251,6 +1456,7 @@ fn run(
     let mut model = Model::new();
     edited.adopt(DOCUMENT, &[0, 1]);
     let mut cache = ProjectionCache::default();
+    let mut history = History::default();
     // Reads come from the edits, so that a reduced list reads the same.
     let mut random = Random(0x9e37_79b9);
     for (index, op) in ops.iter().enumerate() {
@@ -1258,8 +1464,12 @@ fn run(
         if !model.apply(op, &mut edited) {
             continue;
         }
+        if let Op::Insert(_, node, _) = op {
+            history.put.push(*node);
+        }
         let frame = model.input();
-        let send = |model: &mut Model, edited: &mut Side<'_>| {
+        let mut send = |model: &mut Model, edited: &mut Side<'_>| {
+            history.flushed(model);
             for (slot, nodes) in model.assign() {
                 edited.assign(slot, &nodes);
             }
@@ -1279,6 +1489,7 @@ fn run(
                 send(&mut model, &mut edited);
                 let query = Query::BoundingRect(edited.id(*name));
                 edited.engine.query(&frame, query).unwrap();
+                history.laid_out(&model, &mut edited, &frame);
             }
             Op::Select(selector) => {
                 send(&mut model, &mut edited);
@@ -1292,6 +1503,7 @@ fn run(
             &Op::Frame(paints, accessible) => {
                 send(&mut model, &mut edited);
                 edited.engine.update_layout(&frame).unwrap();
+                let start = history.laid_out(&model, &mut edited, &frame);
                 if index < from {
                     if paints {
                         paint(&edited.engine, &mut cache);
@@ -1302,7 +1514,15 @@ fn run(
                     continue;
                 }
                 let caches = (&mut cache, paints, accessible);
-                compare(pack, &model, &mut edited, caches, &mut random, paths)?;
+                compare(
+                    pack,
+                    &model,
+                    &mut edited,
+                    &start,
+                    caches,
+                    &mut random,
+                    paths,
+                )?;
             }
             _ => {}
         }
@@ -1314,15 +1534,33 @@ fn compare<'a>(
     pack: &'a Pack,
     model: &Model,
     edited: &mut Side<'a>,
+    start: &Bars,
     (cache, paints, accessibility): (&mut ProjectionCache, bool, bool),
     random: &mut Random,
     paths: &mut Paths,
 ) -> Result<(), Failure> {
     let frame = model.input();
-    let mut built = Side::new(pack);
-    model.build(&mut built);
-    built.flush();
-    built.engine.update_layout(&frame).unwrap();
+    let build = |start: &Bars| {
+        let mut built = Side::new(pack);
+        model.build(&mut built);
+        built.flush();
+        let ids = &built.ids;
+        built.engine.start_with_scrollbars(
+            start
+                .iter()
+                .map(|(place, &(kind, axes))| (NodeId::from_raw(ids[&place.0]), kind, axes)),
+        );
+        built.engine.update_layout(&frame).unwrap();
+        built
+    };
+    let mut built = build(start);
+    if start.is_empty() {
+        overflows(edited, &built, model, &frame)?;
+    } else {
+        let plain = build(&Bars::new());
+        overflows(edited, &plain, model, &frame)?;
+        paths.kept_bars += usize::from(bars(edited) != bars(&plain));
+    }
     // Scrolling is state that no edit describes, since a layout can limit it.
     // A box generated for an element that scrolls can report for it too, with
     // no offset, so those go first.
@@ -2054,6 +2292,7 @@ fn random_edits_give_what_a_new_document_gives() {
         spliced,
         repainted,
         patched,
+        kept_bars: _,
     } = paths;
     let ran = partial > frames / 2 && spliced > 0 && repainted > 5 && patched > 5;
     assert!(ran || !usual, "{paths:?}");

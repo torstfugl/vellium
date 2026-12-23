@@ -148,6 +148,9 @@ impl LayoutEngine {
         if all_changes.is_none() {
             carried.gone.clear();
         }
+        if let Some(start) = self.start.take() {
+            carried = start;
+        }
         tree.update_stacks(&fresh, &rebuilt, spliced, !self.flat_stacks);
         let boxes_done = timer();
         if full || !answering.is_empty() {

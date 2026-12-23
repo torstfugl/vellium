@@ -619,6 +619,16 @@ impl<'pack> StaticDocument<'pack> {
         self
     }
 
+    /// Has the next update start with these scrollbars, the horizontal one of
+    /// each box first, to compare a new document with an edited one.
+    #[doc(hidden)]
+    pub fn start_with_scrollbars(
+        &mut self,
+        bars: impl IntoIterator<Item = (NodeId, vellium_types::fragment::FragmentKind, [bool; 2])>,
+    ) {
+        self.layout.start = Some(crate::scrollbars::Carried::new(bars));
+    }
+
     /// Lays long block stacks out in segments, or flat to compare with.
     pub fn with_stack_segments(mut self, segments: bool) -> Self {
         self.layout.flat_stacks = !segments;

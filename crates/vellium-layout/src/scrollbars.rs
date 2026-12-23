@@ -193,6 +193,16 @@ pub(crate) struct Carried {
 }
 
 impl Carried {
+    pub fn new(bars: impl IntoIterator<Item = (NodeId, FragmentKind, Axes)>) -> Self {
+        Self {
+            gone: bars
+                .into_iter()
+                .map(|(owner, kind, axes)| ((owner, kind as u8), axes))
+                .collect(),
+            reset: HashSet::new(),
+        }
+    }
+
     fn resets(&self, document: &Document, owner: NodeId) -> bool {
         !self.reset.is_empty()
             && std::iter::successors(Some(owner), |&node| document.flat_parent(node))
