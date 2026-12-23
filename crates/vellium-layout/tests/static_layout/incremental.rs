@@ -823,6 +823,24 @@ fn text_that_moves_between_flex_items_counts_in_one_of_them() {
     }
 }
 
+/// Text with a line from one element around it loses the line of another.
+#[test]
+fn an_element_that_loses_its_underline_takes_it_off_the_text_in_it() {
+    let pack = Fixture::new(".line { text-decoration: underline }").pack();
+    let mut run = Run::new(&pack, 0);
+    let outer = run.edits.element(super::BODY, "div", &[]);
+    let inner = run.edits.element(outer, "div", &[("class", "line")]);
+    let block = run.edits.element(inner, "div", &[]);
+    run.edits.text(block, "text");
+    for class in ["line", "", "line"] {
+        run.edits.attribute(outer, "class", class);
+        run.update();
+        let [updated, reference] =
+            [&run.updated, &run.reference].map(|engine| dump(engine.snapshot().0));
+        assert_eq!(updated, reference, "{class}");
+    }
+}
+
 /// Text in a block with lines of its own loses those of an element around it,
 /// also when that element has no box, and no other element is emitted again.
 #[test]
