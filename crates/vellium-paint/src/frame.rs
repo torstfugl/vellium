@@ -570,6 +570,7 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
                     regions: self.hit_regions.len() as u32,
                 });
             }
+            let regions = self.hit_regions.len();
             emit(
                 (paint, phase),
                 &hidden,
@@ -581,7 +582,7 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
             if pickable
                 && matches!(phase, Phase::Decoration)
                 && takes_hits(fragment)
-                && hit_target(fragment, false, mirror).is_none()
+                && self.hit_regions.len() == regions
             {
                 // The DOM alone could give it a hit region.
                 self.walk = None;
