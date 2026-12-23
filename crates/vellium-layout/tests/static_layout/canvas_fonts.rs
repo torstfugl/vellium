@@ -234,7 +234,7 @@ fn canvas_rewrites_text_and_preserves_resize_and_other_commands() {
             font_css: font,
             text: &units(text),
             direction: Direction::Ltr,
-            letter_spacing: 0.0,
+            letter_spacing: "",
             word_spacing: 0.0,
             font_environment: Some(id),
         })
@@ -410,7 +410,7 @@ fn canvas_uses_hinted_ink_bounds_and_typographic_baselines() {
                 font_css: font,
                 text: &units(text),
                 direction: Direction::Ltr,
-                letter_spacing: 0.0,
+                letter_spacing: "",
                 word_spacing: 0.0,
                 font_environment: Some(canvas),
             })
@@ -541,7 +541,7 @@ fn canvas_measurement_preserves_every_space() {
                 font_css: "50px CanvasTest",
                 text: &units(text),
                 direction: Direction::Ltr,
-                letter_spacing: 0.0,
+                letter_spacing: "",
                 word_spacing: 0.0,
                 font_environment: Some(canvas),
             })
@@ -599,7 +599,7 @@ fn canvas_kerns_letters_within_words_and_keeps_space_advances() {
                 font_css: "32px SpacingTest",
                 text: &units(text),
                 direction: Direction::Ltr,
-                letter_spacing: 0.0,
+                letter_spacing: "",
                 word_spacing: 0.0,
                 font_environment: None,
             })
@@ -845,7 +845,7 @@ fn font_faces_load_packed_blob_and_binary_sources_and_match_ranges() {
                 font_css,
                 text: &units(text),
                 direction: Direction::Ltr,
-                letter_spacing: 0.0,
+                letter_spacing: "",
                 word_spacing: 0.0,
                 font_environment: None,
             })
@@ -1050,7 +1050,7 @@ fn system_ui_shapes_with_the_fontconfig_system_ui_family() {
                 font_css: css,
                 text: &text,
                 direction: Direction::Ltr,
-                letter_spacing: 0.0,
+                letter_spacing: "",
                 word_spacing: 0.0,
             })
             .unwrap()
@@ -1082,7 +1082,7 @@ fn local_font_faces_select_one_font_from_a_macos_system_collection() {
                 font_css: css,
                 text: &text,
                 direction: Direction::Ltr,
-                letter_spacing: 0.0,
+                letter_spacing: "",
                 word_spacing: 0.0,
             })
             .unwrap()
@@ -1220,7 +1220,7 @@ fn canvas_text_and_measure_text_start_unloaded_document_fonts() {
             font_css: "18px 'Canvas Measure Face', sans-serif",
             text: &measured,
             direction: Direction::Ltr,
-            letter_spacing: 0.0,
+            letter_spacing: "",
             word_spacing: 0.0,
         })
         .unwrap();
@@ -1581,5 +1581,186 @@ fn frees_only_allocated_canvases_after_their_final_batch() {
         ])
         .unwrap();
         assert_eq!(received(), [resize(id, [0, 0]), free(id)]);
+    }
+}
+
+/// The glyph positions of the shaped runs in a rewritten canvas stream.
+fn glyph_positions(stream: &[u8]) -> Vec<[f64; 2]> {
+    let word = |at: usize| u32::from_le_bytes(stream[at..at + 4].try_into().unwrap()) as usize;
+    let number = |at: usize| f64::from_le_bytes(stream[at..at + 8].try_into().unwrap());
+    let mut positions = Vec::new();
+    let mut at = 12;
+    while at < stream.len() {
+        let end = at + 8 + word(at + 4);
+        if stream[at] == 24 {
+            let mut run = at + 16;
+            while run < end {
+                let glyphs = word(run + 8);
+                positions.extend((0..glyphs).map(|glyph| {
+                    let glyph = run + 12 + glyph * 20;
+                    [number(glyph + 4), number(glyph + 12)]
+                }));
+                run += 12 + glyphs * 20;
+            }
+        }
+        at += 8 + word(at + 4).next_multiple_of(8);
+    }
+    positions
+}
+
+#[test]
+fn canvas_letter_spacing_follows_chromium_when_measured_and_drawn() {
+    let sans: &[u8] = include_bytes!(
+        "../../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2"
+    );
+    // The root font and an inherited spacing would show in the wrong widths.
+    let mut fixture = Fixture::new(
+        "@font-face { font-family: Sans; src: url('/sans.woff2') }
+         html { font-size: 30px } canvas { font-size: 7px; letter-spacing: 9px }",
+    );
+    let canvas = NodeId::from_raw(fixture.element(BODY, "canvas", &[]));
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, sans)]);
+    let (send, updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://example.test/".parse().unwrap(), send).unwrap();
+    engine.update_layout(&input()).unwrap();
+
+    for (value, expected) in [
+        ("5px", Some("5px")),
+        (" 3PX ", Some("3px")),
+        ("+4px", Some("4px")),
+        ("-2px", Some("-2px")),
+        ("1e1px", Some("10px")),
+        ("0", Some("0px")),
+        ("1.123456789px", Some("1.12346px")),
+        ("0.5em", Some("0.5em")),
+        ("1Q", Some("1q")),
+        ("1vw", Some("1vw")),
+        ("calc(1px + 2px)", Some("calc(3px)")),
+        ("", None),
+        ("1", None),
+        ("10%", None),
+        ("calc(10% + 1px)", None),
+        ("normal", None),
+        ("inherit", None),
+        ("var(--x)", None),
+        ("5px 3px", None),
+        ("5px;", None),
+    ] {
+        assert_eq!(
+            engine
+                .parse_letter_spacing(&units(value))
+                .map(|text| String::from_utf16(&text).unwrap()),
+            expected.map(String::from),
+            "{value}"
+        );
+    }
+
+    // Measured in the pinned Chromium with the same font at 20px.
+    let mut measure = |spacing: &str, text: &str| {
+        engine
+            .measure_text(MeasureText {
+                font_css: "20px Sans",
+                text: &units(text),
+                direction: Direction::Ltr,
+                letter_spacing: spacing,
+                word_spacing: 0.0,
+                font_environment: Some(canvas),
+            })
+            .unwrap()
+    };
+    for (spacing, text, width, right) in [
+        ("", "Hello, world", 104.482421875, 103.359375),
+        ("0px", "Hello, world", 104.482421875, 103.359375),
+        ("5px", "Hello, world", 164.482421875, 158.359375),
+        ("-2px", "Hello, world", 80.482421875, 81.359375),
+        ("-30px", "Hello", -104.423828125, 13.0),
+        ("0.25em", "AVAV", 68.90625, 64.56640625),
+        ("2.5px", "office fi", 85.498046875, 82.5546875),
+        ("4px", "e\u{301}x", 29.123046875, 25.123046875),
+        ("5px", "\u{200b}ab", 32.24609375, 27.123046875),
+        ("3px", "a b", 36.802734375, 33.6796875),
+    ] {
+        let metrics = measure(spacing, text);
+        assert!(
+            (metrics.width - width).abs() < 0.001,
+            "{spacing} {text}: {} for {width}",
+            metrics.width
+        );
+        assert!(
+            (metrics.actual_right - right).abs() < 0.001,
+            "{spacing} {text}: {} for {right}",
+            metrics.actual_right
+        );
+    }
+    let unspaced = measure("", "Hello, world").width;
+    for (unit, spacing) in [
+        ("1em", 20.0),
+        ("1rem", 20.0),
+        ("1ex", 10.56640625),
+        ("1rex", 10.56640625),
+        ("1ch", 11.123046875),
+        ("1rch", 11.123046875),
+        ("1cap", 13.759765625),
+        ("1ic", 20.0),
+        ("1q", 0.94487),
+        ("1vw", 0.0),
+        ("1lh", 0.0),
+    ] {
+        let width = (measure(unit, "Hello, world").width - unspaced) / 12.0;
+        assert!((width - spacing).abs() < 0.001, "{unit}: {width}");
+    }
+    // Chromium caps the advance of a letter with its spacing, and Vellium the
+    // spacing alone, so they differ by the letters.
+    let huge = measure("99999999px", "Hello, world").width;
+    assert!((huge - 393216.0).abs() < unspaced + 1.0, "{huge}");
+
+    let mut draw = |spacing: &str, align: u32, max_width: f64| {
+        let mut text = rect_text("20px Sans", "Hello", align);
+        text[16..24].copy_from_slice(&max_width.to_le_bytes());
+        text.extend(units(spacing).into_iter().flat_map(u16::to_le_bytes));
+        let stream = canvas_stream(&[command(26, &text)]);
+        engine
+            .flush(DecodedBatch {
+                records: &[Record {
+                    op: Opcode::CanvasSubmit,
+                    flags: 0,
+                    a: canvas.raw(),
+                    b: 1,
+                    c: stream.len() as u32,
+                }],
+                strings: &[],
+                staged_bytes: &[(1, &stream)],
+            })
+            .unwrap();
+        updates
+            .try_iter()
+            .find_map(|message| match message.update {
+                ResourceUpdate::SubmitCanvas { stream, .. } => Some(glyph_positions(&stream)),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let (start, center) = (2, 4);
+    let plain = draw("", start, f64::NAN);
+    let spaced = draw("5px", start, f64::NAN);
+    assert_eq!(plain.len(), 5);
+    for (index, (plain, spaced)) in plain.iter().zip(&spaced).enumerate() {
+        assert!((spaced[0] - plain[0] - 5.0 * index as f64).abs() < 0.001);
+        assert_eq!(spaced[1], plain[1]);
+    }
+    // The space after the last letter counts for the alignment.
+    let centered = draw("5px", center, f64::NAN);
+    assert!((centered[0][0] - (100.0 - 70.576171875 / 2.0)).abs() < 0.001);
+    // The spacing shrinks with the font to fit a width.
+    let fitted = draw("5px", start, 40.0);
+    let ratio = 40.0 / 70.576171875;
+    for (spaced, fitted) in spaced.iter().zip(&fitted) {
+        let expected = 100.0 + (spaced[0] - 100.0) * ratio;
+        assert!(
+            (fitted[0] - expected).abs() < 0.02,
+            "{} for {expected}",
+            fitted[0]
+        );
     }
 }

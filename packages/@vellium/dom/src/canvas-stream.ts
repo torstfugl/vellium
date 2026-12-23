@@ -145,12 +145,14 @@ export class CanvasStream {
     return new Uint8ClampedArray(this.#view.buffer, offset + 16, length);
   }
 
-  text(x: number, y: number, maxWidth: number, align: number, baseline: number, font: string, text: string): void {
-    const offset = this.#payload(Command.FillText, 44 + (font.length + text.length) * 2);
+  text(x: number, y: number, maxWidth: number, align: number, baseline: number, font: string, text: string,
+    letterSpacing: string): void {
+    const offset = this.#payload(Command.FillText, 44 + (font.length + text.length + letterSpacing.length) * 2);
     doubles(this.#view, offset, [x, y, maxWidth]);
     // CanvasDirection uses WebIDL order: ltr, rtl, inherit.
     const strings = words(this.#view, offset + 24, [align, baseline, 2, font.length, text.length]);
-    utf16(this.#view, utf16(this.#view, strings, font), text);
+    // What is left of the payload after the text is the letter spacing, if there is any.
+    utf16(this.#view, utf16(this.#view, utf16(this.#view, strings, font), text), letterSpacing);
   }
 
   filter(text: string): void {

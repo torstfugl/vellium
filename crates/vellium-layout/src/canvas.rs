@@ -30,6 +30,7 @@ enum Command<'a> {
 
 struct Text {
     font: String,
+    letter_spacing: String,
     text: Vec<u16>,
     origin: [f64; 2],
     max_width: Option<f64>,
@@ -103,12 +104,12 @@ impl Text {
         let end = (word(bytes, 40)? as usize)
             .checked_mul(2)?
             .checked_add(font_end)?;
-        if end != bytes.len() {
-            return None;
-        }
+        // The letter spacing takes the rest, which is empty for none.
+        let letter_spacing = bytes.get(end..).filter(|rest| rest.len() % 2 == 0)?;
         Some(Self {
             font: String::from_utf16_lossy(&units(&bytes[44..font_end])),
-            text: units(&bytes[font_end..]),
+            letter_spacing: String::from_utf16_lossy(&units(letter_spacing)),
+            text: units(&bytes[font_end..end]),
             origin,
             max_width: max_width.is_finite().then_some(max_width),
             align,
@@ -208,7 +209,12 @@ impl<'a> CanvasSubmit<'a> {
                     used_images.push(key);
                 }
                 Command::Text(text) => {
-                    let Some(css) = cascade.canvas_font(document, Some(canvas), &text.font) else {
+                    let Some(css) = cascade.canvas_font(
+                        document,
+                        Some(canvas),
+                        &text.font,
+                        &text.letter_spacing,
+                    ) else {
                         continue;
                     };
                     let _ = font_loads.start_matching(&css, &text.text, cascade.resources());

@@ -211,6 +211,21 @@ fn canvas_readback_encoding_and_staging_are_ordered_in_the_v8_runner() {
         ops(&journal.borrow().canvases.last().unwrap().1),
         vec![27, 26]
     );
+    assert_eq!(
+        runner
+            .eval(
+                r#"
+        const states = [ctx.letterSpacing];
+        ctx.letterSpacing = "2PX";
+        ctx.letterSpacing = "wide";
+        states.push(ctx.letterSpacing, ctx.measureText("\ud800T").width);
+        ctx.letterSpacing = "0px";
+        states
+    "#
+            )
+            .unwrap(),
+        r#"["0px","2px",18]"#
+    );
     assert_eq!(runner.eval(r#"
         globalThis.result = [];
         ctx.strokeRect(0, 0, 2, 2);

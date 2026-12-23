@@ -1604,12 +1604,18 @@ impl DocumentEngine for StaticDocument<'_> {
         self.layout.sync_fonts(&self.document, &self.cascade);
         let font = self
             .cascade
-            .canvas_font(&self.document, request.font_environment, request.font_css)
+            .canvas_font(
+                &self.document,
+                request.font_environment,
+                request.font_css,
+                request.letter_spacing,
+            )
             .or_else(|| {
                 self.cascade.canvas_font(
                     &self.document,
                     request.font_environment,
                     "10px sans-serif",
+                    request.letter_spacing,
                 )
             })
             .expect("default Canvas font parses");
@@ -1624,6 +1630,10 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn parse_canvas_font(&self, canvas: NodeId, css: &[u16]) -> Option<Vec<u16>> {
         StaticDocument::parse_canvas_font(self, canvas, css)
+    }
+
+    fn parse_letter_spacing(&self, css: &[u16]) -> Option<Vec<u16>> {
+        self.cascade.canvas_letter_spacing(&self.document, css)
     }
 
     fn validate_filter(&self, text: &[u16]) -> bool {
@@ -1646,7 +1656,7 @@ impl DocumentEngine for StaticDocument<'_> {
         let font = String::from_utf16_lossy(font);
         let font = self
             .cascade
-            .canvas_font(&self.document, None, &font)
+            .canvas_font(&self.document, None, &font, "")
             .ok_or_else(|| EngineError::Resource("invalid CSS font shorthand".into()))?;
         Ok(self.font_loads.matches(&font, text))
     }

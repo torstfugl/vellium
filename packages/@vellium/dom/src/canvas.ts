@@ -25,7 +25,8 @@ export type CanvasHost = {
   cssParseColor(text: string, id: number): Color | null;
   cssValidateFilter(text: string): boolean;
   cssParseCanvasFont(text: string, id: number): string | null;
-  measureText(font: string, text: string): Metrics;
+  cssParseLetterSpacing(text: string): string | null;
+  measureText(font: string, text: string, letterSpacing: string): Metrics;
   canvasImageSize(id: number): Size | null;
   prepareImageBitmap(bytes: Uint8Array<ArrayBuffer>, request: string): string | null;
   canvasReadback(id: number, x: number, y: number, width: number, height: number): Uint8ClampedArray<ArrayBuffer>;
@@ -94,7 +95,7 @@ function defaults() {
   return {
     transform: identity, alpha: 1, filter: "none", smoothing: true, quality: "low" as typeof qualities[number],
     fill: "#000000", stroke: "#000000", width: 1, cap: "butt" as typeof caps[number],
-    join: "miter" as typeof joins[number], miterLimit: 10, dash: [] as number[], dashOffset: 0, font: "10px sans-serif",
+    join: "miter" as typeof joins[number], miterLimit: 10, dash: [] as number[], dashOffset: 0, font: "10px sans-serif", letterSpacing: "0px",
     align: "start" as typeof aligns[number], baseline: "alphabetic" as typeof baselines[number],
   };
 }
@@ -353,6 +354,11 @@ export class CanvasRenderingContext2D extends CanvasPath {
     const font = this.#host.cssParseCanvasFont(String(value), nodeId(this.#canvas));
     if (font !== null) this.#state.font = font;
   }
+  get letterSpacing(): string { return this.#state.letterSpacing; }
+  set letterSpacing(value: string) {
+    const spacing = this.#host.cssParseLetterSpacing(String(value));
+    if (spacing !== null) this.#state.letterSpacing = spacing;
+  }
   get textAlign(): string { return this.#state.align; }
   set textAlign(value: string) {
     const align = aligns.find(item => item === String(value));
@@ -368,13 +374,14 @@ export class CanvasRenderingContext2D extends CanvasPath {
     const coords = finite([x, y]);
     const width = maxWidth === undefined ? NaN : Number(maxWidth);
     if (coords === null || maxWidth !== undefined && (!Number.isFinite(width) || width <= 0) || text.length === 0) return;
-    const { font, align, baseline } = this.#state;
-    this.#record().text(coords[0], coords[1], width, aligns.indexOf(align), baselines.indexOf(baseline), font, text);
+    const { font, align, baseline, letterSpacing } = this.#state;
+    this.#record().text(coords[0], coords[1], width, aligns.indexOf(align), baselines.indexOf(baseline), font, text,
+      letterSpacing === "0px" ? "" : letterSpacing);
   }
   measureText(text: string): Metrics {
     text = String(text);
     flushDocument(this.#canvas.ownerDocument);
-    return this.#host.measureText(this.#state.font, text);
+    return this.#host.measureText(this.#state.font, text, this.#state.letterSpacing);
   }
 
   drawImage(source: HTMLCanvasElement | HTMLImageElement | ImageBitmap, dx: number, dy: number): void;

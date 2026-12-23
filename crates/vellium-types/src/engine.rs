@@ -193,6 +193,11 @@ pub trait DocumentEngine {
         None
     }
 
+    /// Parses and serializes the CSS length of a Canvas 2D `letterSpacing`.
+    fn parse_letter_spacing(&self, _css: &[u16]) -> Option<Vec<u16>> {
+        None
+    }
+
     /// Validate the CSS text before vellium-dom records a canvas filter.
     fn validate_filter(&self, _text: &[u16]) -> bool {
         false
@@ -774,7 +779,8 @@ pub struct MeasureText<'a> {
     pub font_css: &'a str,
     pub text: &'a [u16],
     pub direction: Direction,
-    pub letter_spacing: f32,
+    /// A CSS length to go with `font_css`. Empty for none.
+    pub letter_spacing: &'a str,
     pub word_spacing: f32,
     pub font_environment: Option<NodeId>,
 }

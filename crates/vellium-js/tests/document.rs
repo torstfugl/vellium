@@ -586,6 +586,10 @@ impl DocumentEngine for Engine {
         }
     }
 
+    fn parse_letter_spacing(&self, css: &[u16]) -> Option<Vec<u16>> {
+        (String::from_utf16_lossy(css) == "2PX").then(|| "2px".encode_utf16().collect())
+    }
+
     fn validate_filter(&self, css: &[u16]) -> bool {
         css == "invert(93%) hue-rotate(180deg)"
             .encode_utf16()
@@ -597,7 +601,11 @@ impl DocumentEngine for Engine {
         assert_eq!(request.text, [0xd800, b'T' as u16]);
         self.trace("measure");
         Ok(TextMetrics {
-            width: 14.,
+            width: if request.letter_spacing == "2px" {
+                18.
+            } else {
+                14.
+            },
             actual_left: 2.,
             ..Default::default()
         })

@@ -1052,7 +1052,7 @@ fn measures_svg_objects_and_shapes_canvas_text_with_font_environment() {
         direction: Direction::Ltr,
         text: &units,
         font_environment: Some(id(BODY)),
-        letter_spacing: 0.0,
+        letter_spacing: "",
         word_spacing: 0.0,
     };
     let result = engine.measure_text(request).unwrap();
@@ -1070,7 +1070,7 @@ fn measures_svg_objects_and_shapes_canvas_text_with_font_environment() {
     assert!(
         engine
             .measure_text(MeasureText {
-                letter_spacing: 2.0,
+                letter_spacing: "2px",
                 ..request
             })
             .unwrap()
@@ -1153,7 +1153,7 @@ fn uses_blinks_macos_courier_ascent_for_line_boxes_and_canvas() {
                     direction: Direction::Ltr,
                     text: &units,
                     font_environment: Some(id(BODY)),
-                    letter_spacing: 0.0,
+                    letter_spacing: "",
                     word_spacing: 0.0,
                 })
                 .unwrap();

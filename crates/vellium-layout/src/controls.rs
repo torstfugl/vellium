@@ -390,7 +390,7 @@ fn advance(fonts: &mut Fonts, style: &Css, text: &[u16]) -> f32 {
                 font_css: "",
                 text,
                 direction: dir,
-                letter_spacing: style_values.letter_spacing,
+                letter_spacing: "",
                 word_spacing: style_values.word_spacing,
                 font_environment: None,
             },

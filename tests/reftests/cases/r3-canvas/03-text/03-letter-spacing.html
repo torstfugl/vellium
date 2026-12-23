@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":480,"height":200,"dpr":1,"maxChannelDelta":8,"maxDiffRatio":0.045} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>canvas letterSpacing</title>
+  <link rel="stylesheet" href="../_assets/r3.css">
+</head>
+<body>
+  <canvas id="c" width="480" height="200"></canvas>
+  <script>
+    async function draw() {
+      await document.fonts.load("20px TestSans");
+      await document.fonts.ready;
+      const ctx = document.getElementById("c").getContext("2d");
+      ctx.font = "20px TestSans";
+      ["0px", "5px", "-2px", "0.25em"].forEach((spacing, row) => {
+        ctx.save();
+        ctx.letterSpacing = spacing;
+        const y = 34 + row * 44;
+        ctx.fillText("AVA office fi", 10, y);
+        ctx.textAlign = "center";
+        ctx.fillText("center", 290, y);
+        ctx.textAlign = "right";
+        ctx.fillText("right", 470, y);
+        const { width } = ctx.measureText("AVA office fi");
+        ctx.fillRect(10, y + 8, width, 1);
+        ctx.restore();
+      });
+    }
+    draw();
+  </script>
+</body>
+</html>

@@ -149,6 +149,30 @@ pub struct CanvasText<'a> {
     pub baseline: CanvasBaseline,
 }
 
+/// The style of canvas text, which takes no word spacing from the element.
+fn canvas_style(css: &ComputedValues) -> parley::TextStyle<'static, 'static, crate::TextBrush> {
+    // Chromium's text widths stop growing at this spacing.
+    const MAX_SPACING: f32 = 32768.0;
+    let mut style = crate::style(NodeId::NONE, css);
+    style.word_spacing = 0.0;
+    style.letter_spacing = style.letter_spacing.clamp(-MAX_SPACING, MAX_SPACING);
+    style
+}
+
+/// The width of a line of canvas text. Parley's own stops at zero, which a
+/// negative letter spacing can go below.
+fn canvas_width(layout: &parley::Layout<crate::TextBrush>, letter_spacing: f32) -> f64 {
+    if letter_spacing >= 0.0 {
+        return f64::from(layout.full_width());
+    }
+    let items = layout.lines().flat_map(|line| line.items());
+    let advances = items.map(|item| match item {
+        PositionedLayoutItem::GlyphRun(run) => f64::from(run.advance()),
+        PositionedLayoutItem::InlineBox(_) => 0.0,
+    });
+    advances.sum()
+}
+
 #[derive(Debug)]
 pub struct CanvasRun {
     pub font: FontInstanceId,
@@ -512,17 +536,17 @@ impl Fonts {
         if text.is_empty() {
             return Vec::new();
         }
-        let mut style = crate::style(NodeId::NONE, css);
-        style.letter_spacing = 0.0;
-        style.word_spacing = 0.0;
+        let mut style = canvas_style(css);
         let mut layout = self.shape_plain(&text, style.clone(), request.direction, true);
-        let width = f64::from(layout.full_width());
+        let width = canvas_width(&layout, style.letter_spacing);
         if let Some(max) = request.max_width
             && max < width
         {
             // The Canvas algorithm permits reducing the font size to fit.
-            style.font_size *= (max / width) as f32;
-            layout = self.shape_plain(&text, style, request.direction, true);
+            let fit = (max / width) as f32;
+            style.font_size *= fit;
+            style.letter_spacing *= fit;
+            layout = self.shape_plain(&text, style.clone(), request.direction, true);
         }
         let Some(line) = layout.lines().next() else {
             return Vec::new();
@@ -551,7 +575,7 @@ impl Fonts {
         let metrics = self
             .primary_canvas_font_metrics(css, run.font_size())
             .unwrap_or(metrics);
-        let width = f64::from(layout.full_width());
+        let width = canvas_width(&layout, style.letter_spacing);
         let rtl = matches!(request.direction, Direction::Rtl);
         let shift = match request.align {
             CanvasAlign::Start if rtl => width,
@@ -618,17 +642,23 @@ impl Fonts {
         } else {
             canvas_whitespace(request.text)
         };
-        let mut style = crate::style(NodeId::NONE, css);
-        style.letter_spacing = request.letter_spacing;
+        let mut style = if canvas {
+            canvas_style(css)
+        } else {
+            crate::style(NodeId::NONE, css)
+        };
         style.word_spacing = request.word_spacing;
         #[cfg(target_os = "macos")]
         let primary_metrics = canvas
             .then(|| self.primary_canvas_font_metrics(css, style.font_size))
             .flatten();
+        let letter_spacing = style.letter_spacing;
         let layout = self.shape_plain(&text, style, request.direction, canvas);
         let mut result = TextMetrics {
             width: if empty {
                 0.0
+            } else if canvas {
+                canvas_width(&layout, letter_spacing)
             } else {
                 f64::from(layout.full_width())
             },

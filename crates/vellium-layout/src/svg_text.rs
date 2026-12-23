@@ -130,7 +130,7 @@ fn visit(
                     font_css: "",
                     text: &text,
                     direction,
-                    letter_spacing: text_style.letter_spacing,
+                    letter_spacing: "",
                     word_spacing: text_style.word_spacing,
                     font_environment: Some(node),
                 },

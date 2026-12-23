@@ -92,12 +92,15 @@ function setup(runtime = false) {
       calls.push(["font", value, id]);
       return value.trim() === "bold 16px serif" ? value.trim() : null;
     },
+    cssParseLetterSpacing(value) {
+      return value === " 5PX " ? "5px" : value === "0" ? "0px" : null;
+    },
     canvasImageSize(id) {
       calls.push(["image size", id]);
       return [6, 12];
     },
-    measureText(font, value) {
-      calls.push(["measure", font, value, submissions.length]);
+    measureText(font, value, letterSpacing) {
+      calls.push(["measure", font, value, submissions.length, ...(letterSpacing === "0px" ? [] : [letterSpacing])]);
       return { width: 12, actualBoundingBoxAscent: 9, actualBoundingBoxDescent: 3 };
     },
     canvasReadback(id, x, y, width, height) {
@@ -226,6 +229,36 @@ test("canvas dimensions, state restoration and geometry are recorded in JCV1", (
   assert.equal(hasPendingRecords(document), false);
   assert.deepEqual(journalRecords.filter(([op]) => op === Opcode.CanvasSize).map(record => record.slice(2)),
     [[300, 150], [300, 150], [300, 42], [300, 150]]);
+});
+
+test("letterSpacing is part of the state and goes with text and its measurement", () => {
+  const { canvas, context: ctx, submissions, calls } = setup();
+  assert.ok("letterSpacing" in ctx);
+  assert.equal(ctx.letterSpacing, "0px");
+  ctx.fillText("a", 0, 0);
+  ctx.save();
+  ctx.letterSpacing = " 5PX ";
+  assert.equal(ctx.letterSpacing, "5px");
+  ctx.letterSpacing = "wide";
+  assert.equal(ctx.letterSpacing, "5px");
+  ctx.fillText("b", 0, 0);
+  ctx.measureText("b");
+  assert.deepEqual(calls.at(-1), ["measure", "10px sans-serif", "b", 1, "5px"]);
+  ctx.restore();
+  assert.equal(ctx.letterSpacing, "0px");
+  ctx.measureText("a");
+  assert.deepEqual(calls.at(-1), ["measure", "10px sans-serif", "a", 2]);
+
+  const texts = stream(submissions[0].bytes).filter(({ op }) => op === 26).map(({ payload }) => {
+    const [font, length] = words(payload, 2, 36);
+    const start = 44 + (font + length) * 2;
+    return text(payload, (payload.byteLength - start) / 2, start);
+  });
+  assert.deepEqual(texts, ["", "5px"]);
+
+  ctx.letterSpacing = " 5PX ";
+  canvas.width = 10;
+  assert.equal(ctx.letterSpacing, "0px");
 });
 
 test("Path2D lowers SVG arcs, shorthand curves and scaled roundRect corners", () => {

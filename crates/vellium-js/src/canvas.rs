@@ -147,6 +147,7 @@ pub(crate) fn install(
         ("cssParseColor", Function::new(scope, parse_color)),
         ("cssValidateFilter", Function::new(scope, validate_filter)),
         ("cssParseCanvasFont", Function::new(scope, parse_font)),
+        ("cssParseLetterSpacing", Function::new(scope, parse_spacing)),
         ("canvasImageSize", Function::new(scope, image_size)),
         ("canvasReadback", Function::new(scope, readback)),
         ("canvasEncodeSync", Function::new(scope, encode_sync)),
@@ -233,6 +234,17 @@ fn parse_font(
         })
     });
     let value = font.and_then(|font| two_byte(scope, &font).map(Local::<Value>::from));
+    result.set(value.unwrap_or_else(|| v8::null(scope).into()));
+}
+
+fn parse_spacing(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    mut result: ReturnValue<'_>,
+) {
+    let spacing = utf16(scope, args.get(0))
+        .and_then(|text| with_bridge(scope, |bridge| bridge.engine.parse_letter_spacing(&text)));
+    let value = spacing.and_then(|text| two_byte(scope, &text).map(Local::<Value>::from));
     result.set(value.unwrap_or_else(|| v8::null(scope).into()));
 }
 

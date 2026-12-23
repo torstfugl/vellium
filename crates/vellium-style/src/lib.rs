@@ -587,13 +587,42 @@ impl<'a> Cascade<'a> {
         }
     }
 
+    /// The style of canvas text with a `font` and a letter spacing from
+    /// [`Self::canvas_letter_spacing`], where an empty one is none.
     pub fn canvas_font(
         &self,
         document: &Document,
         environment: Option<NodeId>,
         font: &str,
+        letter_spacing: &str,
     ) -> Option<Arc<ComputedValues>> {
-        self.canvas_declaration(document, environment, "font", font)
+        let spacing = self
+            .canvas_length(document, letter_spacing)
+            .map_or_else(|| "0px".into(), own_font_length);
+        self.canvas_declarations(
+            document,
+            environment,
+            &[("font", font), ("letter-spacing", &spacing)],
+        )
+    }
+
+    /// Parses and serializes the CSS length of a canvas's `letterSpacing`.
+    pub fn canvas_letter_spacing(&self, document: &Document, text: &[u16]) -> Option<Vec<u16>> {
+        let length = self.canvas_length(document, &String::from_utf16_lossy(text))?;
+        Some(length.to_css_string().encode_utf16().collect())
+    }
+
+    fn canvas_length(
+        &self,
+        document: &Document,
+        text: &str,
+    ) -> Option<style::values::specified::Length> {
+        use style::{parser::Parse, values::specified::Length};
+        let url = self.document_url.clone().into();
+        let context = author_context(&url, document);
+        Parser::new(text)
+            .parse_entirely(|input| Length::parse(&context, input))
+            .ok()
     }
 
     pub fn canvas_font_css(
@@ -604,7 +633,7 @@ impl<'a> Cascade<'a> {
     ) -> Option<Vec<u16>> {
         use style::values::computed::font::{FontFamilyNameSyntax, SingleFontFamily};
         use style::values::computed::{FontStyle, FontWeight, FontWidth};
-        let css = self.canvas_font(document, Some(canvas), &String::from_utf16_lossy(text))?;
+        let css = self.canvas_font(document, Some(canvas), &String::from_utf16_lossy(text), "")?;
         let font = css.get_font();
         let mut parts = Vec::new();
         if font.font_style != FontStyle::NORMAL {
@@ -647,28 +676,17 @@ impl<'a> Cascade<'a> {
         environment: Option<NodeId>,
         filter: &[u16],
     ) -> Option<Arc<ComputedValues>> {
-        self.canvas_declaration(
+        self.canvas_declarations(
             document,
             environment,
-            "filter",
-            &String::from_utf16_lossy(filter),
+            &[("filter", &String::from_utf16_lossy(filter))],
         )
     }
 
     pub fn canvas_filter_uses_url(&self, document: &Document, filter: &[u16]) -> bool {
         use style::{parser::Parse, values::specified::effects::SpecifiedFilter};
         let url = self.document_url.clone().into();
-        let context = ParserContext::new(
-            Origin::Author,
-            &url,
-            Some(CssRuleType::Style),
-            ParsingMode::DEFAULT,
-            document.quirks(),
-            Default::default(),
-            None,
-            None,
-            Default::default(),
-        );
+        let context = author_context(&url, document);
         let filter = String::from_utf16_lossy(filter);
         let mut input = Parser::new(&filter);
         let mut has_url = false;
@@ -693,17 +711,7 @@ impl<'a> Cascade<'a> {
     ) -> Option<[u8; 4]> {
         use style::{color::AbsoluteColor, values::specified::Color};
         let url = self.document_url.clone().into();
-        let context = ParserContext::new(
-            Origin::Author,
-            &url,
-            Some(CssRuleType::Style),
-            ParsingMode::DEFAULT,
-            document.quirks(),
-            Default::default(),
-            None,
-            None,
-            Default::default(),
-        );
+        let context = author_context(&url, document);
         let current = document.computed_style(canvas);
         let current = current
             .as_ref()
@@ -758,15 +766,20 @@ impl<'a> Cascade<'a> {
         Some(result)
     }
 
-    fn canvas_declaration(
+    fn canvas_declarations(
         &self,
         document: &Document,
         environment: Option<NodeId>,
-        name: &str,
-        value: &str,
+        declarations: &[(&str, &str)],
     ) -> Option<Arc<ComputedValues>> {
-        use style::properties::PropertyDeclaration;
-        let (_, block) = self.declaration(document, name, value)?;
+        use style::properties::{Importance, PropertyDeclaration, PropertyDeclarationBlock};
+        let mut block = PropertyDeclarationBlock::default();
+        for (name, value) in declarations {
+            let (_, parsed) = self.declaration(document, name, value)?;
+            for declaration in parsed.declarations() {
+                block.push(declaration.clone(), Importance::Normal);
+            }
+        }
         if block.declarations().iter().any(|declaration| {
             matches!(
                 declaration,
@@ -1014,6 +1027,45 @@ pub(crate) fn enable_preferences() {
     // The compositor stops scroll chaining at a box that contains its
     // overscroll.
     stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
+}
+
+fn author_context<'a>(
+    url: &'a style::stylesheets::UrlExtraData,
+    document: &Document,
+) -> ParserContext<'a> {
+    ParserContext::new(
+        Origin::Author,
+        url,
+        Some(CssRuleType::Style),
+        ParsingMode::DEFAULT,
+        document.quirks(),
+        Default::default(),
+        None,
+        None,
+        Default::default(),
+    )
+}
+
+/// Chromium resolves a canvas's letter spacing against its font alone. That
+/// font stands in for the root element's, and viewports, containers and lines
+/// have no size.
+fn own_font_length(length: style::values::specified::Length) -> String {
+    use style::values::specified::LengthPercentage;
+    let length = match LengthPercentage::from(length) {
+        LengthPercentage::Length(length) => length,
+        calc => return calc.to_css_string(),
+    };
+    let unit = match length.unit() {
+        "rem" => "em",
+        "rex" => "ex",
+        "rch" => "ch",
+        "rcap" => "cap",
+        "ric" => "ic",
+        unit @ ("em" | "ex" | "ch" | "cap" | "ic") => unit,
+        unit @ ("px" | "in" | "cm" | "mm" | "q" | "pt" | "pc") => unit,
+        _ => return "0px".into(),
+    };
+    format!("{}{unit}", length.unitless_value())
 }
 
 /// Canvas stream colours are unpremultiplied, sRGB, and stored as RGBA8.

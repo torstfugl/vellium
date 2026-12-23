@@ -1209,12 +1209,13 @@ fn measure_text(
         throw(scope, "invalid text measurement arguments", false);
         return;
     };
+    let letter_spacing = string(scope, args.get(2)).unwrap_or_default();
     let metrics = with_bridge(scope, |bridge| {
         bridge.engine.measure_text(MeasureText {
             font_css: &font,
             text: &text,
             direction: Direction::Ltr,
-            letter_spacing: 0.0,
+            letter_spacing: &letter_spacing,
             word_spacing: 0.0,
             font_environment: None,
         })
