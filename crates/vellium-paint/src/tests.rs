@@ -2157,6 +2157,51 @@ mod groups {
         }
     }
 
+    #[test]
+    fn a_small_box_cuts_the_resize_grip_off() {
+        use css::ResizeGrip::{Left, Right};
+        // The size of the padding box, and the pixels Chromium draws in it.
+        let cases = [
+            (9.0, 9.0, 10),
+            (8.0, 8.0, 8),
+            (7.0, 7.0, 6),
+            (5.0, 5.0, 3),
+            (3.0, 3.0, 0),
+            (40.0, 7.0, 8),
+            (40.0, 4.0, 4),
+            (7.0, 40.0, 8),
+            (4.0, 40.0, 4),
+        ];
+        for ((width, height, pixels), corner) in cases
+            .into_iter()
+            .flat_map(|case| [(case, Right), (case, Left)])
+        {
+            let mut tree = page(None, point(0.0, 0.0));
+            let boxed = tree.nodes.get_mut(&FragmentId(5)).unwrap();
+            boxed.border = Default::default();
+            boxed.border_box.size = Size { width, height };
+            let area = boxed.border_box;
+            Arc::make_mut(&mut boxed.style).box_paint.resize_grip = Some(corner);
+            let frame = build_frame(&tree, &Elements, ResourceSeq(0), 1.0).unwrap();
+            let mut paths = frame.display_list.iter().filter_map(|item| {
+                if let Primitive::Path(path) = &item.primitive {
+                    Some(&path.path)
+                } else {
+                    None
+                }
+            });
+            let dark = paths.next();
+            let size = dark.map_or(0.0, |path| kurbo::Shape::area(&**path));
+            assert_eq!(size, f64::from(pixels), "{width}x{height} {corner:?}");
+            if let Some(path) = dark {
+                let bounds = kurbo::Shape::bounding_box(&**path);
+                assert!(bounds.x0 >= f64::from(area.origin.x));
+                assert!(bounds.x1 <= f64::from(area.max_x()));
+                assert!(bounds.y0 >= f64::from(area.origin.y));
+            }
+        }
+    }
+
     const TEXTS: u64 = 1000;
     const HIGHLIGHTS: u64 = 3000;
 
