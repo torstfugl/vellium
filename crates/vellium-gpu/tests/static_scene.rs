@@ -2664,6 +2664,78 @@ fn glyphs_made_for_a_transform_land_on_whole_pixels_and_can_be_sent_again() {
 }
 
 #[test]
+fn letters_of_scaled_text_keep_their_places_to_each_other_while_it_pans() {
+    let Some(mut gpu) = gpu() else { return };
+    let font = FontInstanceId(1);
+    let scale = 1.37;
+    let places = [4.1, 9.37, 15.9, 21.2, 26.55].map(|x| point(x, 7.0));
+    let (sender, receiver) = resource_channel();
+    let mut sent = std::collections::HashSet::new();
+    for at in places {
+        let dpr = f64::from(scale);
+        let key = GlyphKey::for_position(font, 1, GlyphKey::snap(at, dpr), dpr);
+        if sent.insert(key) {
+            let bitmap = Bitmap {
+                size: [1, 1],
+                stride: 1,
+                format: BitmapFormat::R8Coverage,
+                pixels: [255].into(),
+            };
+            let bearing = [0, 0];
+            let update = ResourceUpdate::PutGlyph {
+                key,
+                bitmap,
+                bearing,
+            };
+            sender.send(update).unwrap();
+        }
+    }
+    gpu.drain_resources(&receiver).unwrap();
+    let mut word = Vec::new();
+    for pan in 0..20 {
+        let mut scene = Scene::new([60, 60], 1.0, PaintValues::default());
+        let mut style = PaintValues::default();
+        let mut matrix = [[0.0; 4]; 4];
+        for (axis, row) in matrix.iter_mut().enumerate() {
+            row[axis] = if axis < 2 { scale } else { 1.0 };
+        }
+        matrix[3][0] = 10.0 + pan as f32 / 10.0;
+        style.properties.transform = Box::new([Transform::Matrix(matrix)]);
+        let rect = Rect::new(0.0, 0.0, 40.0, 14.0);
+        let parent = scene.add(ROOT, rect, style).id;
+        let text = scene.add(parent, rect, PaintValues::default());
+        text.kind = FragmentKind::Text;
+        text.content = FragmentContent::Text(Box::new([PositionedRun {
+            font,
+            scale,
+            baseline: 7.0,
+            bidi_level: 0,
+            source_ranges: Box::new([]),
+            decoration_spans: Box::new([]),
+            glyphs: places
+                .map(|position| PositionedGlyph {
+                    glyph_id: 1,
+                    position,
+                    cluster: 0,
+                })
+                .into(),
+        }]));
+        let rgba = scene.render(&mut gpu, sender.watermark()).unwrap();
+        let ink: Vec<_> = (0..60)
+            .flat_map(|y| (0..60).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgba.at(x, y) != WHITE)
+            .collect();
+        assert_eq!(ink.len(), places.len(), "{pan}");
+        let shape: Vec<_> = ink.iter().map(|&(x, y)| (x - ink[0].0, y)).collect();
+        if pan == 0 {
+            word = shape;
+        } else {
+            assert_eq!(shape, word, "moved by {pan} tenths");
+        }
+    }
+}
+
+#[test]
 fn a_frame_is_submitted_only_after_the_previous_frame_finishes_on_the_gpu() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let Some(mut gpu) = gpu() else { return };

@@ -506,6 +506,13 @@ impl Prepared {
                     let world = scene.matrices[props.transform.0 as usize];
                     let [nudge_x, nudge_y] = pixel_nudge(world, scale);
                     let unscaled = GlyphKey::units(viewport.scale);
+                    let grid = run
+                        .glyphs
+                        .first()
+                        .filter(|(key, _)| key.scale != unscaled)
+                        .and_then(|&(key, first)| {
+                            PixelGrid::new(world, scale, key.raster_scale(), first)
+                        });
                     for &(key, position) in run.glyphs.iter() {
                         let resource =
                             match resources.get(item.document, ResourceKey::Glyph(key), prefix) {
@@ -532,14 +539,13 @@ impl Prepared {
                             )
                         } else {
                             let raster = key.raster_scale();
-                            if let Some(grid) = PixelGrid::new(world, scale, raster) {
+                            let snapped = GlyphKey::snap(position, f64::from(raster));
+                            let [x, y] = key.device_origin(snapped);
+                            let [x, y] = [x + bx, y - by];
+                            if let Some(grid) = &grid {
                                 draw.flags[3] = 0;
-                                let [x, y] = grid.place(key, position);
-                                grid.rect(x + bx, y - by, w, h)
+                                grid.rect(x, y, w, h)
                             } else {
-                                let snapped = GlyphKey::snap(position, f64::from(raster));
-                                let [x, y] = key.device_origin(snapped);
-                                let [x, y] = [x + bx, y - by];
                                 // Fade the border out over a texel more, which
                                 // the sampler fills with the outermost ones.
                                 let rim = Rect::new(x - 1.0, y - 1.0, w + 2.0, h + 2.0);
@@ -765,41 +771,47 @@ fn pixel_nudge(world: Matrix, scale: f32) -> [f32; 2] {
     })
 }
 
-/// The device pixels under a space whose transform shows bitmaps made at
+/// The device pixels under a run whose transform shows bitmaps made at
 /// another scale than the layout's at just their size.
 struct PixelGrid {
     /// Device pixels per unit of the space.
     scale: [f32; 2],
+    /// From the raster pixels of the bitmaps to device pixels. Whole pixels
+    /// move, so the letters keep their places to each other.
+    shift: [f32; 2],
     offset: [f32; 2],
 }
 
 impl PixelGrid {
-    fn new(world: Matrix, scale: f32, raster: f32) -> Option<Self> {
+    /// `first` is where the first glyph of the run is, which goes to the
+    /// device pixels nearest to its place.
+    fn new(world: Matrix, scale: f32, raster: f32, first: Point) -> Option<Self> {
         let flat = [world[0][1], world[1][0], world[0][3], world[1][3]] == [0.0; 4];
         let sizes = [world[0][0] * scale, world[1][1] * scale];
         let fits = |size: f32| (size / raster - 1.0).abs() < 1.0 / 256.0;
-        (flat && world[3][3] == 1.0 && sizes.into_iter().all(fits)).then_some(Self {
+        if !flat || world[3][3] != 1.0 || !sizes.into_iter().all(fits) {
+            return None;
+        }
+        let offset = [world[3][0] * scale, world[3][1] * scale];
+        let snapped = GlyphKey::snap(first, f64::from(raster));
+        let places = [(first.x, snapped.x), (first.y, snapped.y)];
+        let shift = [0, 1].map(|axis| {
+            let (place, snapped) = places[axis];
+            (place * sizes[axis] + offset[axis] - snapped * raster + 0.5).floor()
+        });
+        Some(Self {
             scale: sizes,
-            offset: [world[3][0] * scale, world[3][1] * scale],
+            shift,
+            offset,
         })
     }
 
-    /// The device pixel to anchor a glyph's bitmap at. It is the one nearest
-    /// to the glyph's place less the part of a pixel the bitmap has in it.
-    fn place(&self, key: GlyphKey, position: Point) -> [f32; 2] {
-        let place = [position.x, position.y];
-        [0, 1].map(|axis| {
-            let device = place[axis] * self.scale[axis] + self.offset[axis];
-            (device - f32::from(key.phase[axis]) * 0.25 + 0.5).floor()
-        })
-    }
-
-    /// A rectangle of device pixels, in the space.
+    /// The rectangle of a bitmap in raster pixels, in the space.
     fn rect(&self, x: f32, y: f32, width: f32, height: f32) -> Rect {
         let [sx, sy] = self.scale;
         Rect::new(
-            (x - self.offset[0]) / sx,
-            (y - self.offset[1]) / sy,
+            (x + self.shift[0] - self.offset[0]) / sx,
+            (y + self.shift[1] - self.offset[1]) / sy,
             width / sx,
             height / sy,
         )
