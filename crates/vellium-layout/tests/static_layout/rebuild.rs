@@ -97,7 +97,7 @@ const TAGS: [&str; 30] = [
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-const DECLARATIONS: [Declaration; 130] = [
+const DECLARATIONS: [Declaration; 135] = [
     ("display", "block"),
     ("display", "inline"),
     ("display", "inline-block"),
@@ -129,6 +129,7 @@ const DECLARATIONS: [Declaration; 130] = [
     ("top", "10%"),
     ("bottom", "3px"),
     ("left", "5px"),
+    ("left", "-40px"),
     ("left", "20%"),
     ("right", "4px"),
     ("width", "90px"),
@@ -147,9 +148,11 @@ const DECLARATIONS: [Declaration; 130] = [
     ("margin", "0 auto"),
     ("margin-top", "-6px"),
     ("margin-bottom", "12px"),
+    ("margin", "0 9px -14px"),
     ("margin-left", "10%"),
     ("padding", "5px"),
     ("padding-left", "9px"),
+    ("padding", "0 6px"),
     ("padding-top", "5%"),
     ("border", "1px solid red"),
     ("border-left", "3px dashed currentcolor"),
@@ -186,10 +189,12 @@ const DECLARATIONS: [Declaration; 130] = [
     ("flex", "none"),
     ("flex-direction", "column"),
     ("flex-direction", "row-reverse"),
+    ("flex-direction", "column-reverse"),
     ("flex-wrap", "wrap"),
     ("gap", "4px"),
     ("grid-template-columns", "40px 1fr"),
     ("grid-template-columns", "repeat(3, auto)"),
+    ("grid-template-columns", "90px 700px"),
     ("grid-column", "span 2"),
     ("align-items", "center"),
     ("align-self", "flex-end"),
