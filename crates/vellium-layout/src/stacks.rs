@@ -262,7 +262,7 @@ impl BoxTree<'_> {
             }
         }
         data.negative |= end.edge < 0.0;
-        self[id].content = Content::Segment(data);
+        self[id].content = Content::Segment(Box::new(data));
         output
     }
 
@@ -531,7 +531,7 @@ impl BoxTree<'_> {
             FragmentKind::Box,
             None,
             style.clone(),
-            Content::Segment(Segment::default()),
+            Content::Segment(Box::default()),
         );
         for &item in &items {
             self[item].segment = Some(segment);

@@ -237,7 +237,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                 },
                 Some(css),
                 style,
-                Content::Replaced(size, replacement),
+                Content::Replaced(Box::new((size, replacement))),
             );
         }
         if style.size.width == Dimension::AUTO
@@ -845,7 +845,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         self.end_anonymous_cell(table, &mut grid);
         grid.end_group();
-        self.tree[table].content = Content::Table(crate::table::Table {
+        self.tree[table].content = Content::Table(Box::new(crate::table::Table {
             spacing,
             fixed,
             rows: grid.rows,
@@ -853,7 +853,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             columns: grid.columns,
             parts: grid.parts,
             tracks: Default::default(),
-        });
+        }));
     }
 
     /// Places a child of a table or row group: a row as it is, a cell in an

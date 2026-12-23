@@ -258,7 +258,7 @@ fn captures_sticky_scroll_geometry_and_propagates_body_background() {
     assert_eq!(scroll.scrollport, Rect::new(0.0, 0.0, width, 60.0));
     assert_eq!(scroll.content, Rect::new(0.0, 0.0, width, 180.0));
     assert!(scroll.scroll_y && scroll.clip_y);
-    let constraint = find(tree, sticky).sticky.unwrap();
+    let constraint = find(tree, sticky).sticky.as_deref().unwrap();
     assert_eq!(constraint.containing_rect, scroll.scrollport);
     assert_eq!(constraint.scroll_owner.raw(), scroller);
     assert_eq!(constraint.insets.top, Some(6.0));

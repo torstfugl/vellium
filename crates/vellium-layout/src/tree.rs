@@ -168,11 +168,11 @@ pub(crate) struct Context {
 #[derive(Debug)]
 pub(crate) enum Content {
     Container,
-    Segment(stacks::Segment),
-    Table(table::Table),
+    Segment(Box<stacks::Segment>),
+    Table(Box<table::Table>),
     InlineEdge(bool),
     Inline(Box<Inline>),
-    Replaced(IntrinsicSize, Replacement),
+    Replaced(Box<(IntrinsicSize, Replacement)>),
     Control(Box<controls::Control>),
 }
 

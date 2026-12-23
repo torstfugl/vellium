@@ -396,7 +396,7 @@ pub struct Fragment {
     /// that no fragment grows for it. Read it with [`Fragment::ink_overflow`].
     pub scrollable_overflow: Rect,
     pub scroll: Option<Box<ScrollFrame>>,
-    pub sticky: Option<StickyConstraints>,
+    pub sticky: Option<Box<StickyConstraints>>,
     pub content: FragmentContent,
     pub style: Arc<PaintValues>,
 }

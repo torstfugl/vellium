@@ -2274,14 +2274,14 @@ mod groups {
                     4 => {
                         let style = Arc::make_mut(&mut boxed.style);
                         style.stacking.position = css::PositionKind::Sticky;
-                        boxed.sticky = Some(css::StickyConstraints {
+                        boxed.sticky = Some(std::boxed::Box::new(css::StickyConstraints {
                             scroll_owner: node(1),
                             containing_rect: Rect::new(0.0, 0.0, 400.0, 160.0),
                             insets: css::Edges {
                                 top: Some(5.0),
                                 ..Default::default()
                             },
-                        });
+                        }));
                     }
                     6 => {
                         boxed.content = css::FragmentContent::Canvas {
@@ -3012,14 +3012,15 @@ mod groups {
             assert!(shown > 1, "{shown}");
         }
         let mut sticky = stack(500);
-        sticky.nodes.get_mut(&FragmentId(2)).unwrap().sticky = Some(css::StickyConstraints {
-            scroll_owner: node(1),
-            containing_rect: Rect::new(0.0, 0.0, 400.0, 10_000.0),
-            insets: css::Edges {
-                top: Some(0.0),
-                ..Default::default()
-            },
-        });
+        sticky.nodes.get_mut(&FragmentId(2)).unwrap().sticky =
+            Some(Box::new(css::StickyConstraints {
+                scroll_owner: node(1),
+                containing_rect: Rect::new(0.0, 0.0, 400.0, 10_000.0),
+                insets: css::Edges {
+                    top: Some(0.0),
+                    ..Default::default()
+                },
+            }));
         let (culled, full) = paint(&sticky);
         assert_eq!(culled, full);
 

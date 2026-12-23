@@ -199,7 +199,7 @@ impl Emitter<'_, '_> {
                     self.tree.calcs.resolve(handle, basis)
                 })
             };
-            StickyConstraints {
+            Box::new(StickyConstraints {
                 scroll_owner: context.scroll_owner,
                 containing_rect: context.content,
                 insets: Edges {
@@ -208,7 +208,7 @@ impl Emitter<'_, '_> {
                     left: resolve(data.style.inset.left, target.width),
                     right: resolve(data.style.inset.right, target.width),
                 },
-            }
+            })
         });
 
         let (style, content) = match old {
@@ -273,32 +273,31 @@ impl Emitter<'_, '_> {
                             data.style.direction.is_rtl(),
                         )
                     }
-                    Content::Replaced(_, Replacement::Image(image)) => {
-                        let natural = crate::replaced_size(image.intrinsic, taffy::Size::NONE);
-                        FragmentContent::Image {
-                            key: image.key,
-                            intrinsic_size: Size {
-                                width: natural.width,
-                                height: natural.height,
-                            },
+                    Content::Replaced(replaced) => match &replaced.1 {
+                        Replacement::Image(image) => {
+                            let natural = crate::replaced_size(image.intrinsic, taffy::Size::NONE);
+                            FragmentContent::Image {
+                                key: image.key,
+                                intrinsic_size: Size {
+                                    width: natural.width,
+                                    height: natural.height,
+                                },
+                            }
                         }
-                    }
-                    Content::Replaced(_, Replacement::Canvas(bitmap_size)) => {
-                        FragmentContent::Canvas {
+                        Replacement::Canvas(bitmap_size) => FragmentContent::Canvas {
                             id: owner,
                             bitmap_size: *bitmap_size,
-                        }
-                    }
-                    Content::Replaced(_, Replacement::BrokenImage) => {
-                        crate::controls::broken_image(
+                        },
+                        Replacement::BrokenImage => crate::controls::broken_image(
                             content_box.size,
                             data.style.direction.is_rtl(),
-                        )
-                    }
-                    Content::Replaced(_, Replacement::Svg) => FragmentContent::Svg(Arc::new(
-                        crate::svg::geometry(self.document, owner, content_box.size)
-                            .unwrap_or_default(),
-                    )),
+                        ),
+                        Replacement::Svg => FragmentContent::Svg(Arc::new(
+                            crate::svg::geometry(self.document, owner, content_box.size)
+                                .unwrap_or_default(),
+                        )),
+                        Replacement::IFrame | Replacement::EmptyImage => FragmentContent::None,
+                    },
                     _ => FragmentContent::None,
                 };
                 let style = match &data.css {

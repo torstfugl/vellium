@@ -324,7 +324,7 @@ impl<'a> Geometry<'a> {
     }
 
     fn sticky(&self, item: &Fragment) -> Point {
-        let Some(sticky) = item.sticky else {
+        let Some(sticky) = item.sticky.as_deref() else {
             return Point::default();
         };
         let Some((scroller, frame)) = self.ancestors(item).find_map(|f| {

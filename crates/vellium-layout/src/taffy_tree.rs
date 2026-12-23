@@ -242,10 +242,12 @@ impl BoxTree<'_> {
             // overflow it.
             input.known_dimensions = known;
         }
-        let mut output = match tree[id].content {
+        let mut output = match &tree[id].content {
             Content::Inline(_) => tree.inline_layout(id, input),
             Content::InlineEdge(_) => unreachable!("inline edges are measured by Parley"),
-            Content::Replaced(intrinsic, ref replacement) => {
+            Content::Replaced(replaced) => {
+                let (intrinsic, replacement) = &**replaced;
+                let intrinsic = *intrinsic;
                 let has_only_svg_ratio = matches!(replacement, crate::tree::Replacement::Svg)
                     && intrinsic.width.is_none()
                     && intrinsic.height.is_none()

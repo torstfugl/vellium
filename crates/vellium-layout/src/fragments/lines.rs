@@ -863,15 +863,17 @@ pub(crate) struct Placed {
     pub id: FragmentId,
     top: f32,
     baseline: Option<f32>,
-    ink: Ink,
-    decorations: Box<[f32]>,
+    /// Where the glyphs sit, on one line in nearly all runs.
+    level: f32,
+    uneven: Option<Box<Uneven>>,
 }
 
+/// What of a text does not follow its line.
 #[derive(Debug)]
-enum Ink {
-    /// Every glyph sits on one line, as nearly all runs do.
-    Level(f32),
-    Scattered(Box<[f32]>),
+struct Uneven {
+    /// Where each glyph sits, if not all sit on one line.
+    glyphs: Box<[f32]>,
+    decorations: Box<[f32]>,
 }
 
 impl Placed {
@@ -881,26 +883,25 @@ impl Placed {
             FragmentContent::Text(runs) => runs.as_ref(),
             _ => &[],
         };
-        let mut rows = runs
-            .iter()
-            .flat_map(|run| &run.glyphs)
-            .map(|glyph| glyph.position.y);
-        let first = rows.next().unwrap_or_default();
+        let rows = || {
+            let glyphs = runs.iter().flat_map(|run| &run.glyphs);
+            glyphs.map(|glyph| glyph.position.y)
+        };
+        let level = rows().next().unwrap_or_default();
+        let scattered = rows().any(|y| y != level);
+        let decorated = runs.iter().any(|run| !run.decoration_spans.is_empty());
         Self {
             id: fragment.id,
             top: fragment.border_box.origin.y,
             baseline: fragment.first_baseline,
-            ink: if rows.all(|y| y == first) {
-                Ink::Level(first)
-            } else {
-                let glyphs = runs.iter().flat_map(|run| &run.glyphs);
-                Ink::Scattered(glyphs.map(|glyph| glyph.position.y).collect())
-            },
-            decorations: runs
-                .iter()
-                .flat_map(|run| &run.decoration_spans)
-                .map(|span| span.y)
-                .collect(),
+            level,
+            uneven: (scattered || decorated).then(|| {
+                let spans = runs.iter().flat_map(|run| &run.decoration_spans);
+                Box::new(Uneven {
+                    glyphs: rows().filter(|_| scattered).collect(),
+                    decorations: spans.map(|span| span.y).collect(),
+                })
+            }),
         }
     }
 
@@ -909,8 +910,8 @@ impl Placed {
             id,
             top: 0.0,
             baseline: None,
-            ink: Ink::Level(0.0),
-            decorations: Box::default(),
+            level: 0.0,
+            uneven: None,
         }
     }
 
@@ -924,23 +925,25 @@ impl Placed {
         let FragmentContent::Text(runs) = &mut fragment.content else {
             return;
         };
+        let (rows, decorations) = match &self.uneven {
+            Some(uneven) => (&*uneven.glyphs, &*uneven.decorations),
+            None => (&[][..], &[][..]),
+        };
         let mut glyph = 0;
         let mut decoration = 0;
-        let level = match self.ink {
-            Ink::Level(y) => top + y,
-            Ink::Scattered(_) => 0.0,
-        };
+        let level = top + self.level;
         for run in runs {
             run.baseline = top + self.baseline.unwrap_or_default();
             for positioned in &mut run.glyphs {
-                positioned.position.y = match &self.ink {
-                    Ink::Level(_) => level,
-                    Ink::Scattered(rows) => top + rows[glyph],
+                positioned.position.y = if rows.is_empty() {
+                    level
+                } else {
+                    top + rows[glyph]
                 };
                 glyph += 1;
             }
             for span in &mut run.decoration_spans {
-                span.y = top + self.decorations[decoration];
+                span.y = top + decorations[decoration];
                 decoration += 1;
             }
         }

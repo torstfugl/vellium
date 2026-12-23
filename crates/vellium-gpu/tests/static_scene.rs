@@ -1312,14 +1312,14 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
     let mut header_style = solid(color(1.0, 0.0, 0.0));
     header_style.stacking.position = PositionKind::Sticky;
     let header = scene.add(parent, Rect::new(6.0, 15.0, 24.0, 8.0), header_style);
-    header.sticky = Some(StickyConstraints {
+    header.sticky = Some(Box::new(StickyConstraints {
         scroll_owner,
         containing_rect: Rect::new(5.0, 5.0, 40.0, 58.0),
         insets: Edges {
             top: Some(2.0),
             ..Default::default()
         },
-    });
+    }));
 
     let mut frame = scene.commit(ResourceSeq(0));
     let mut draw = |frame: &CommittedFrame| {

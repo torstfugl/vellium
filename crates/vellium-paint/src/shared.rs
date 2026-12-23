@@ -599,11 +599,14 @@ fn project(
                 }),
             })
         }),
-        sticky: fragment.sticky.map(|constraints| input::StickyConstraints {
-            scroll_owner: constraints.scroll_owner,
-            containing_rect: at(constraints.containing_rect),
-            insets: edges(constraints.insets),
-        }),
+        sticky: fragment
+            .sticky
+            .as_deref()
+            .map(|constraints| input::StickyConstraints {
+                scroll_owner: constraints.scroll_owner,
+                containing_rect: at(constraints.containing_rect),
+                insets: edges(constraints.insets),
+            }),
         content: content(fragment, origin, border_box, mirror, dpr, active),
         style: known.unwrap_or_else(|| Arc::new(style(fragment, border_box, active))),
     }
