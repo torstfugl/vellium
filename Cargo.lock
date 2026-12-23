@@ -6711,6 +6711,7 @@ dependencies = [
  "cssparser",
  "euclid",
  "markup5ever",
+ "rustc-hash 2.1.3",
  "selectors",
  "stylo",
  "stylo_dom",

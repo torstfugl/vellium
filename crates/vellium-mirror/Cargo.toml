@@ -15,6 +15,7 @@ euclid = "0.22"
 vellium-types.workspace = true
 vellium-journal.workspace = true
 markup5ever = "0.40"
+rustc-hash.workspace = true
 selectors = "=0.43.0"
 stylo.workspace = true
 stylo_traits.workspace = true

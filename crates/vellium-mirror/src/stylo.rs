@@ -7,6 +7,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use markup5ever::{LocalName, Namespace, ns};
+use rustc_hash::FxHashMap;
 use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
 use selectors::matching::{ElementSelectorFlags, MatchingContext, VisitedHandlingMode};
 use selectors::sink::Push;
@@ -1144,7 +1145,30 @@ struct RecalcStyle<'a>(
     &'a AtomicUsize,
     Option<&'a std::sync::Mutex<Vec<NodeId>>>,
     &'a std::sync::Mutex<Vec<(NodeId, bool)>>,
+    Compared,
 );
+
+/// The styles compared in one traversal, by their addresses. Elements that
+/// share a style mostly share the new one too.
+#[derive(Default)]
+struct Compared(std::sync::Mutex<FxHashMap<[usize; 2], Comparison>>);
+
+/// Whether two styles are the same, which it keeps alive so that no other gets
+/// their addresses.
+type Comparison = (bool, [Arc<ComputedValues>; 2]);
+
+impl Compared {
+    fn same(&self, a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> bool {
+        Arc::ptr_eq(a, b)
+            || self
+                .0
+                .lock()
+                .unwrap()
+                .entry([a, b].map(|css| (&raw const **css).addr()))
+                .or_insert_with(|| (same_values(a, b), [a.clone(), b.clone()]))
+                .0
+    }
+}
 
 /// Makes `same_values` from a comparison for each part of a style, and lists
 /// the names of the parts.
@@ -1170,6 +1194,8 @@ fn same<T: PartialEq>(a: &T, b: &T) -> bool {
 
 parts_of_a_style! {
     rules: |a, b| a.rules == b.rules,
+    // What a change further up most often reaches comes first.
+    inherited_text: |a, b| same(a.get_inherited_text(), b.get_inherited_text()),
     flags: |a, b| a.flags == b.flags,
     writing_mode: |a, b| a.writing_mode == b.writing_mode,
     effective_zoom: |a, b| a.effective_zoom == b.effective_zoom,
@@ -1189,7 +1215,6 @@ parts_of_a_style! {
     inherited_box: |a, b| same(a.get_inherited_box(), b.get_inherited_box()),
     inherited_svg: |a, b| same(a.get_inherited_svg(), b.get_inherited_svg()),
     inherited_table: |a, b| same(a.get_inherited_table(), b.get_inherited_table()),
-    inherited_text: |a, b| same(a.get_inherited_text(), b.get_inherited_text()),
     inherited_ui: |a, b| same(a.get_inherited_ui(), b.get_inherited_ui()),
     list: |a, b| same(a.get_list(), b.get_list()),
     margin: |a, b| same(a.get_margin(), b.get_margin()),
@@ -1204,9 +1229,13 @@ parts_of_a_style! {
 
 /// Whether two style sets hold equal styles, so that a traversal that changed
 /// nothing leaves an element's boxes alone.
-fn same_styles(a: &style::data::ElementStyles, b: &style::data::ElementStyles) -> bool {
+fn same_styles(
+    compared: &Compared,
+    a: &style::data::ElementStyles,
+    b: &style::data::ElementStyles,
+) -> bool {
     let same = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| match (a, b) {
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || same_values(a, b),
+        (Some(a), Some(b)) => compared.same(a, b),
         (None, None) => true,
         _ => false,
     };
@@ -1236,7 +1265,10 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
             let before = data.styles.clone();
             let document = element.doc();
             let id = element.0.id;
-            let list = document.dirty_children.borrow_mut().remove(&id);
+            let mut lists = document.dirty_children.borrow_mut();
+            // It mostly is empty where a whole subtree is styled again.
+            let list = (!lists.is_empty()).then(|| lists.remove(&id)).flatten();
+            drop(lists);
             // Without a hint of its own, the element passes none on, and only
             // the children marked dirty need a visit.
             *document.narrowed.borrow_mut() = list
@@ -1258,7 +1290,7 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                     .styles
                     .get_primary()
                     .is_some_and(|css| document.reads_lazy_pseudos(id, css));
-            if !lazy_rules_changed && same_styles(&before, &data.styles) {
+            if !lazy_rules_changed && same_styles(&self.4, &before, &data.styles) {
                 // Stylo cascades every child again when any value of the
                 // parent changes. The old style shows that nothing came of it.
                 data.styles = before;
@@ -1549,7 +1581,13 @@ impl Document {
             let token = RecalcStyle::pre_traverse(root, &context);
             if token.should_traverse() {
                 style::driver::traverse_dom(
-                    &RecalcStyle(context, &visited, restyled.as_ref(), &changed),
+                    &RecalcStyle(
+                        context,
+                        &visited,
+                        restyled.as_ref(),
+                        &changed,
+                        Compared::default(),
+                    ),
                     token,
                     None,
                 );
