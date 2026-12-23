@@ -1129,3 +1129,47 @@ fn a_scrollbar_with_nothing_to_scroll_goes_at_the_next_layout() {
     let (mut engine, port, ..) = open(&mut Edits::new(), "height: 91px");
     assert_eq!(client(&mut engine, port), (185, 85));
 }
+
+/// Content that needed both scrollbars gets smaller. Chromium takes both away
+/// only if it fits without them to the fraction of a pixel. The numbers are
+/// Chromium's.
+#[test]
+fn both_scrollbars_stay_for_a_fraction_of_a_pixel() {
+    let pack = Fixture::new("").pack();
+    let frame = input(ScrollbarTheme::Fluent);
+    for (port, content, expected) in [
+        ("width: 100.45px; height: 60.5px", [100.49, 60.45], (85, 46)),
+        ("width: 100.2px; height: 60.55px", [100.2, 61.0], (85, 46)),
+        ("width: 100.2px; height: 60.55px", [100.2, 60.5], (100, 61)),
+        (
+            "width: 100.5px; height: 60.3px; direction: rtl",
+            [100.55, 60.0],
+            (86, 45),
+        ),
+        (
+            "width: 100.5px; height: 60.3px; direction: rtl",
+            [100.5, 60.3],
+            (101, 60),
+        ),
+    ] {
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let style = format!("overflow: auto; {port}");
+        let port = edits.element(BODY, "div", &[("style", &style)]);
+        let child = edits.element(port, "div", &[("style", "width: 130px; height: 90px")]);
+        for size in [[130.0, 90.0], content] {
+            edits.inline_style(child, "width", &format!("{}px", size[0]));
+            edits.inline_style(child, "height", &format!("{}px", size[1]));
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&frame).unwrap();
+        }
+        let query = Query::BoxMetrics(NodeId::from_raw(port));
+        let QueryValue::BoxMetrics(found) = engine.query(&frame, query).unwrap() else {
+            panic!()
+        };
+        let found = (found.client_width, found.client_height);
+        assert_eq!(found, expected, "{style}, {content:?}");
+    }
+}

@@ -414,11 +414,18 @@ impl Candidate {
         if axes(node.gutter) != [true; 2] || self.overflow != [Overflow::Auto; 2] || self.stable {
             return false;
         }
-        let room = Size {
-            width: node.gutter.left + node.gutter.right,
-            height: node.gutter.bottom,
+        // Chromium compares whole pixels when it adds one, but not here.
+        let rect = node.reached_overflow();
+        let port = node.layout.size - node.layout.border.sum_axes();
+        let fits = |start: f32, end: f32, port: f32, room: f32| {
+            end.max(port) - start.min(0.0) <= port + room + 0.001
         };
-        self.overflows(tree, room) == [false; 2]
+        fits(
+            rect.left,
+            rect.right,
+            port.width,
+            node.gutter.left + node.gutter.right,
+        ) && fits(rect.top, rect.bottom, port.height, node.gutter.bottom)
     }
 
     fn apply(&self, tree: &mut BoxTree<'_>, edges: Edges<f32>) {
