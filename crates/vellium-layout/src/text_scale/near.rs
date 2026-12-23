@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: MIT
+//! The scaled text near the screen. The text in each group is kept in the
+//! group's own space, so that a group or a transform around it that moves takes
+//! no walk through what is below.
+
+use rustc_hash::FxHashMap;
+use vellium_types::{
+    Point, Rect,
+    fragment::{
+        Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, FragmentsSeen,
+        PositionKind,
+    },
+};
+
+use super::{Near, View, negative};
+
+/// How the view of a unit leads to that of something in it.
+#[derive(Clone, Copy, Debug, Default)]
+struct Way {
+    scrolled: Point,
+    /// It needs the view that the whole space has, as an out-of-flow box is
+    /// between, which need not scroll with what is around it.
+    whole: bool,
+    /// It can be anywhere.
+    lost: bool,
+}
+
+impl Way {
+    /// Past a box that is not a unit itself.
+    fn into_box(self, fragment: &Fragment) -> Self {
+        let out = is_out_of_flow(fragment);
+        Self {
+            whole: self.whole || out,
+            lost: self.lost
+                || fragment.sticky.is_some()
+                || out && self.scrolled != Point::default(),
+            ..self
+        }
+    }
+
+    /// To what is in a box.
+    fn inside(self, fragment: &Fragment) -> Self {
+        let offset = fragment.scroll.as_ref().map(|scroll| scroll.offset);
+        Self {
+            scrolled: self.scrolled.offset(offset.unwrap_or_default()),
+            lost: self.lost || fragment.style.properties.perspective.is_some(),
+            ..self
+        }
+    }
+
+    fn of(self, view: Option<View>, whole: Option<View>) -> Option<View> {
+        view.filter(|_| !self.lost && (!self.whole || view == whole))
+            .map(|view| view.moved(negative(self.scrolled)))
+    }
+}
+
+/// A text, with its rect in the unit, or a group in it.
+#[derive(Debug)]
+struct Item {
+    id: FragmentId,
+    text: Option<Rect>,
+    way: Way,
+}
+
+/// A group or a box with a transform that scales, without the units in it.
+#[derive(Debug)]
+struct Unit {
+    /// Where its space starts in the one around it.
+    start: Point,
+    ink: Option<Rect>,
+    way: Way,
+    top_layer: bool,
+    /// Listed once the unit is near.
+    items: Option<Box<[Item]>>,
+}
+
+fn is_out_of_flow(fragment: &Fragment) -> bool {
+    let position = fragment.style.stacking.position;
+    matches!(position, PositionKind::Absolute | PositionKind::Fixed)
+}
+
+fn is_in_top_layer(fragment: &Fragment) -> bool {
+    fragment.style.stacking.top_layer_order.is_some()
+}
+
+impl Unit {
+    fn of(fragment: &Fragment) -> Self {
+        let group = fragment.kind == FragmentKind::Group;
+        Self {
+            start: if group {
+                FragmentTree::inside(Point::default(), fragment)
+            } else {
+                Point::default()
+            },
+            ink: fragment.ink_overflow(),
+            way: Way::default().into_box(fragment),
+            top_layer: is_in_top_layer(fragment),
+            items: None,
+        }
+    }
+}
+
+/// Lists what is in a unit, without what is in the spaces inside it.
+fn items(
+    tree: &FragmentTree,
+    unit: &Fragment,
+    is_space: &impl Fn(FragmentId) -> bool,
+) -> Box<[Item]> {
+    let mut items = Vec::new();
+    let mut pending = vec![(unit, Way::default().inside(unit))];
+    while let Some((around, way)) = pending.pop() {
+        for &id in &around.children {
+            let Some(fragment) = tree.nodes.get(&id).filter(|_| !is_space(id)) else {
+                continue;
+            };
+            if fragment.kind == FragmentKind::Group {
+                let text = None;
+                items.push(Item { id, text, way });
+                continue;
+            }
+            if is_in_top_layer(fragment) {
+                continue;
+            }
+            let way = way.into_box(fragment);
+            if matches!(fragment.content, FragmentContent::Text(_)) {
+                let text = Some(fragment.border_box);
+                items.push(Item { id, text, way });
+            }
+            pending.push((fragment, way.inside(fragment)));
+        }
+    }
+    items.into()
+}
+
+/// The units that were near the screen so far.
+#[derive(Debug, Default)]
+pub(super) struct Units {
+    units: FxHashMap<FragmentId, Unit>,
+    seen: FragmentsSeen,
+}
+
+impl Units {
+    /// Forgets all units, as after a box became a space or stopped to be one.
+    pub fn clear(&mut self) {
+        self.units.clear();
+    }
+
+    /// Leaves out changes that a unit does not depend on.
+    pub fn skip_changes(&mut self, tree: &FragmentTree) {
+        self.seen = tree.nodes.seen();
+    }
+
+    /// Forgets the units with a changed fragment.
+    pub fn follow(&mut self, tree: &FragmentTree, is_space: impl Fn(FragmentId) -> bool) {
+        let Some(changes) = tree.nodes.changes_since(self.seen) else {
+            self.units.clear();
+            self.seen = tree.nodes.seen();
+            return;
+        };
+        let is_unit =
+            |fragment: &Fragment| fragment.kind == FragmentKind::Group || is_space(fragment.id);
+        for id in changes {
+            let known = self.units.remove(id).is_some();
+            let Some(fragment) = tree.nodes.get(id) else {
+                continue;
+            };
+            // The unit around it knows it only by its ID.
+            if known && is_unit(fragment) {
+                continue;
+            }
+            let mut parent = fragment.parent;
+            while let Some(around) = parent.and_then(|id| tree.nodes.get(&id)) {
+                if is_unit(around) {
+                    self.units.remove(&around.id);
+                    break;
+                }
+                parent = around.parent;
+            }
+        }
+        self.seen = tree.nodes.seen();
+    }
+
+    /// Adds the text below a space that shows in `reach`, without that in the
+    /// spaces inside it. The space starts at `origin` in the document.
+    pub fn find(
+        &mut self,
+        tree: &FragmentTree,
+        (space, view, origin): (FragmentId, Option<View>, Point),
+        reach: Rect,
+        is_space: impl Fn(FragmentId) -> bool,
+        mut found: impl FnMut(FragmentId, Point),
+    ) {
+        let shows = |view: Option<View>, origin: Point, rect: Rect| {
+            let origin = origin.offset(rect.origin);
+            view.is_none_or(|view| view.shows(Rect { origin, ..rect }, reach))
+        };
+        let mut pending = vec![(space, view, origin)];
+        while let Some((id, mut inner, origin)) = pending.pop() {
+            let unit = match self.units.entry(id) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let Some(fragment) = tree.nodes.get(&id) else {
+                        continue;
+                    };
+                    entry.insert(Unit::of(fragment))
+                }
+            };
+            if id != space {
+                if unit.top_layer {
+                    continue;
+                }
+                inner = unit.way.of(inner, view);
+            }
+            let origin = origin.offset(unit.start);
+            if unit.ink.is_some_and(|ink| !shows(inner, origin, ink)) {
+                continue;
+            }
+            let items = unit
+                .items
+                .get_or_insert_with(|| items(tree, &tree.nodes[&id], &is_space));
+            for item in items {
+                let inner = item.way.of(inner, view);
+                match item.text {
+                    Some(rect) if shows(inner, origin, rect) => found(item.id, origin),
+                    Some(_) => {}
+                    None => pending.push((item.id, inner, origin)),
+                }
+            }
+        }
+    }
+}
+
+/// How the text near the screen differs from that of the last time.
+#[derive(Debug, Default)]
+pub(crate) struct NearChanges {
+    /// The new texts, and those with another place or scale.
+    pub added: Vec<Near>,
+    pub gone: Vec<FragmentId>,
+}
+
+impl NearChanges {
+    pub(super) fn between(old: &[Near], new: &[Near]) -> Self {
+        let same = |(a, b): &(&Near, &Near)| a == b;
+        let start = old.iter().zip(new).take_while(same).count();
+        let (old, new) = (&old[start..], &new[start..]);
+        let end = old.iter().rev().zip(new.iter().rev());
+        let end = end.take_while(same).count();
+        let (old, new) = (&old[..old.len() - end], &new[..new.len() - end]);
+        let mut left: FxHashMap<_, _> = old.iter().map(|near| (near.id, near)).collect();
+        let added = new
+            .iter()
+            .filter(|near| left.remove(&near.id) != Some(near));
+        Self {
+            added: added.copied().collect(),
+            gone: left.into_keys().collect(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.gone.is_empty()
+    }
+}

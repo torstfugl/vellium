@@ -6,13 +6,15 @@ use std::{
 };
 
 use rayon::prelude::*;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_text::{Fonts, GlyphRasterizer};
 use vellium_types::{
     NodeId, Point,
     engine::EngineError,
-    fragment::{BackgroundImage, Fragment, FragmentContent, FragmentId, PositionedRun},
+    fragment::{
+        BackgroundImage, Fragment, FragmentContent, FragmentId, FragmentTree, PositionedRun,
+    },
     render::{
         Bitmap, BitmapFormat, FontInstanceId, GlyphKey, ImageKey, ResourceKey, ResourceSender,
         ResourceUpdate,
@@ -21,7 +23,7 @@ use vellium_types::{
 
 use crate::{
     LayoutEngine,
-    text_scale::{MAX_SIZES, run_scale},
+    text_scale::{MAX_SIZES, Near, NearChanges, run_scale},
 };
 
 /// The most bytes of glyph bitmaps to hold for text that a transform scales.
@@ -56,13 +58,21 @@ pub(crate) struct ScaledText<'a> {
     pub scale: f32,
 }
 
+impl<'a> ScaledText<'a> {
+    pub fn of(tree: &'a FragmentTree, near: &Near) -> Self {
+        Self {
+            fragment: &tree.nodes[&near.id],
+            origin: near.origin,
+            scale: near.scale,
+        }
+    }
+}
+
 /// The glyphs of a scaled text, as they were last counted.
 struct Counted {
     origin: Point,
     scale: f32,
     glyphs: Box<[GlyphKey]>,
-    /// The pass that last saw the text.
-    pass: u64,
 }
 
 /// How often scaled text uses each glyph, while all of it fits at its best
@@ -71,7 +81,6 @@ struct Counted {
 struct Counts {
     texts: FxHashMap<FragmentId, Counted>,
     uses: FxHashMap<GlyphKey, u32>,
-    pass: u64,
 }
 
 pub(crate) struct Uploads {
@@ -240,7 +249,6 @@ impl Uploads {
                     origin: text.origin,
                     scale: text.scale,
                     glyphs: glyphs.into(),
-                    pass: 0,
                 };
                 counts.texts.insert(text.fragment.id, counted);
             }
@@ -259,12 +267,13 @@ impl Uploads {
     }
 
     /// [`Self::fit`] at the best size after one that fitted, which looks only
-    /// at the texts with another place or scale and those that `made` names.
+    /// at `changes` and at the texts among `made`, which it adds to them.
     /// Returns false if it takes a [`Self::fit`].
-    pub fn refit<'a>(
+    pub fn refit(
         &mut self,
-        texts: impl ExactSizeIterator<Item = ScaledText<'a>> + Clone,
-        made: impl Fn(FragmentId) -> bool,
+        changes: &mut NearChanges,
+        made: &HashSet<FragmentId>,
+        tree: &FragmentTree,
         fonts: &Fonts,
         dpr: f64,
     ) -> Result<bool, EngineError> {
@@ -274,31 +283,26 @@ impl Uploads {
         let Some(mut counts) = self.counts.take() else {
             return Ok(false);
         };
-        counts.pass += 1;
-        let pass = counts.pass;
-        let all = texts.len();
-        let changed: Vec<_> = texts
-            .filter(|text| {
-                let id = text.fragment.id;
-                let known = counts.texts.get_mut(&id).filter(|known| {
-                    known.origin == text.origin && known.scale == text.scale && !made(id)
-                });
-                known.map(|known| known.pass = pass).is_none()
-            })
-            .collect();
+        let mut dropped = Vec::new();
+        for id in &changes.gone {
+            dropped.extend(counts.texts.remove(id).into_iter().flat_map(|t| t.glyphs));
+        }
+        // The text around these stayed as it was.
+        let known: FxHashSet<_> = changes.added.iter().map(|near| near.id).collect();
+        for &id in made.iter().filter(|id| !known.contains(id)) {
+            if let Some(&Counted { origin, scale, .. }) = counts.texts.get(&id) {
+                changes.added.push(Near { id, origin, scale });
+            }
+        }
         // Most of them are new after a zoom.
-        if changed.len() > all / 2 {
+        if changes.added.len() > counts.texts.len() / 2 {
             return Ok(false);
         }
-        let mut dropped: Vec<_> = counts
-            .texts
-            .extract_if(|_, text| text.pass != pass)
-            .flat_map(|(_, text)| text.glyphs)
-            .collect();
         let mut wanted = Vec::new();
         let mut bytes = self.scaled_bytes;
-        for text in changed {
+        for near in &changes.added {
             let mut glyphs = Vec::new();
+            let text = ScaledText::of(tree, near);
             for (key, unmade) in self.glyphs_of(text, MAX_SIZES[0], fonts, dpr) {
                 glyphs.push(key);
                 let uses = counts.uses.entry(key).or_insert(0);
@@ -312,9 +316,9 @@ impl Uploads {
                 origin: text.origin,
                 scale: text.scale,
                 glyphs: glyphs.into(),
-                pass,
             };
-            counts.texts.insert(text.fragment.id, counted);
+            let old = counts.texts.insert(near.id, counted);
+            dropped.extend(old.into_iter().flat_map(|text| text.glyphs));
         }
         dropped.retain(|key| {
             let uses = counts.uses.get_mut(key).expect("a counted glyph");

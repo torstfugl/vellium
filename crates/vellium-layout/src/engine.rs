@@ -588,41 +588,43 @@ impl<'pack> StaticDocument<'pack> {
             index: &self.boxes,
         };
         self.text_scales.project(&geometry, dpr as f32);
-        let moved = self.text_scales.find_near(&self.snapshot);
+        let mut near = self.text_scales.find_near(&self.snapshot);
         // The glyphs of the same text can have changed.
-        let made = |id| changes.made.contains(&id);
         let same = || {
             changes.made.is_empty() && changes.shifted.is_empty()
                 || self.uploads.settled(dpr)
-                    && !self.text_scales.near().iter().any(|text| made(text.id))
+                    && !self
+                        .text_scales
+                        .near()
+                        .iter()
+                        .any(|text| changes.made.contains(&text.id))
         };
-        if !moved && same() {
+        if near.is_empty() && same() {
             return Ok(Vec::new());
         }
         let fonts = &self.layout.fonts;
-        let snapshot = &self.snapshot;
-        let near = self.text_scales.near().iter();
-        let texts = near.map(|text| crate::resources::ScaledText {
-            fragment: &snapshot.nodes[&text.id],
-            origin: text.origin,
-            scale: text.scale,
-        });
-        let mut fitting = crate::text_scale::MAX_SIZES[0];
-        if !self.uploads.refit(texts.clone(), made, fonts, dpr)? {
-            fitting = None;
-            for max_size in crate::text_scale::MAX_SIZES {
-                if self.uploads.fit(texts.clone(), max_size, fonts, dpr)? {
-                    fitting = max_size;
-                    break;
-                }
-            }
-        }
         let size = |font| {
             fonts
                 .instance(font)
                 .map_or(1.0, |font| font.size * dpr as f32)
         };
-        Ok(self.text_scales.assign(&mut self.snapshot, fitting, &size))
+        let snapshot = &mut self.snapshot;
+        if self
+            .uploads
+            .refit(&mut near, &changes.made, snapshot, fonts, dpr)?
+        {
+            return Ok(self.text_scales.assign_changed(snapshot, &near, &size));
+        }
+        let mut fitting = None;
+        for max_size in crate::text_scale::MAX_SIZES {
+            let near = self.text_scales.near().iter();
+            let texts = near.map(|near| crate::resources::ScaledText::of(snapshot, near));
+            if self.uploads.fit(texts, max_size, fonts, dpr)? {
+                fitting = max_size;
+                break;
+            }
+        }
+        Ok(self.text_scales.assign(snapshot, fitting, &size))
     }
 
     /// Lays the whole document out on every update, to compare with what

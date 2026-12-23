@@ -5,18 +5,21 @@
 
 use std::collections::HashSet;
 
-use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_types::{
     Point, Rect, Size,
     fragment::{
-        AnimatedValue, DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind,
-        FragmentTree, PositionKind, PropertyValues, Transform,
+        AnimatedValue, DisplayKind, Fragment, FragmentContent, FragmentId, FragmentTree,
+        PositionKind, PropertyValues, Transform,
     },
     render::FontInstanceId,
 };
 
 use crate::query::{Geometry, around};
+
+mod near;
+pub(crate) use near::NearChanges;
+use near::Units;
 
 /// The largest font sizes, in device pixels, that a transform enlarges glyph
 /// bitmaps to, from the best down to those that take the least memory. Text
@@ -151,6 +154,33 @@ fn negative(Point { x, y }: Point) -> Point {
     Point { x: -x, y: -y }
 }
 
+/// Gives a text the scale of its space, and notes it if that is another one.
+/// Tells whether any of its runs is scaled.
+fn set_scale(
+    tree: &mut FragmentTree,
+    id: FragmentId,
+    space: f32,
+    max_size: Option<f32>,
+    size: &dyn Fn(FontInstanceId) -> f32,
+    touched: &mut Vec<FragmentId>,
+) -> bool {
+    let scale = |font| run_scale(space, size(font), max_size);
+    let Some(FragmentContent::Text(runs)) = tree.nodes.get(&id).map(|f| &f.content) else {
+        return false;
+    };
+    let scaled = runs.iter().any(|run| scale(run.font) != 1.0);
+    if runs.iter().any(|run| run.scale != scale(run.font)) {
+        let fragment = tree.nodes.get_mut(&id).expect("a text");
+        if let FragmentContent::Text(runs) = &mut fragment.content {
+            for run in runs {
+                run.scale = scale(run.font);
+            }
+        }
+        touched.push(id);
+    }
+    scaled
+}
+
 /// What a fragment's own style does to the scale of its text.
 #[derive(Clone, Debug, PartialEq)]
 enum Change {
@@ -215,6 +245,7 @@ pub(crate) struct TextScales {
     /// The text fragments with a run at another scale than 1.
     scaled: FxHashSet<FragmentId>,
     near: Vec<Near>,
+    units: Units,
 }
 
 /// What [`TextScales::update`] looks at.
@@ -234,6 +265,7 @@ impl TextScales {
             stale |= self.spaces.remove(&id).is_some();
             self.perspectives.remove(&id);
         }
+        let mut other_spaces = stale;
         for id in changed.made.iter().chain(changed.animated) {
             let fragment = tree.nodes.get(id);
             let change = fragment.and_then(Change::of);
@@ -243,7 +275,7 @@ impl TextScales {
                 self.perspectives.remove(id);
             }
             let (Some(fragment), Some(change)) = (fragment, change) else {
-                stale |= self.spaces.remove(id).is_some();
+                other_spaces |= self.spaces.remove(id).is_some();
                 continue;
             };
             let flattens = flattens(tree, fragment);
@@ -255,11 +287,15 @@ impl TextScales {
             }) {
                 continue;
             }
+            other_spaces |= known.is_none();
             let space = self.spaces.entry(*id).or_insert_with(Space::new);
             space.change = change;
             stale = true;
         }
-        if stale {
+        if other_spaces {
+            self.units.clear();
+        }
+        if stale || other_spaces {
             let mut done = FxHashSet::default();
             let ids: Vec<_> = self.spaces.keys().copied().collect();
             for id in ids {
@@ -284,9 +320,9 @@ impl TextScales {
     }
 
     /// Finds the text that is on the screen or less than a screen away, below
-    /// a transform that scales it. Tells whether it or a scale is another than
-    /// the last time.
-    pub fn find_near(&mut self, tree: &FragmentTree) -> bool {
+    /// a transform that scales it. Tells what is new or has another place or
+    /// scale than the last time.
+    pub fn find_near(&mut self, tree: &FragmentTree) -> NearChanges {
         let screen = tree.nodes[&tree.root].border_box;
         let Size { width, height } = screen.size;
         let reach = Rect::new(
@@ -295,28 +331,23 @@ impl TextScales {
             3.0 * width,
             3.0 * height,
         );
+        let is_space = |id| self.spaces.contains_key(&id);
+        self.units.follow(tree, is_space);
         let mut views = FxHashMap::with_capacity_and_hasher(self.spaces.len(), Default::default());
-        let mut spaces = Vec::new();
+        let mut near = Vec::with_capacity(self.near.len());
         for (&id, space) in &self.spaces {
             let scale = space.projected.unwrap_or(space.scale);
             if scale != 1.0 {
-                spaces.push((id, self.view(tree, id, &mut views), scale));
+                let (view, origin) = self.view(tree, id, &mut views);
+                self.units
+                    .find(tree, (id, view, origin), reach, is_space, |id, origin| {
+                        near.push(Near { id, origin, scale });
+                    });
             }
         }
-        let near: Vec<_> = spaces
-            .into_par_iter()
-            .with_min_len(64)
-            .flat_map_iter(|(id, (view, origin), scale)| {
-                let mut near = Vec::new();
-                self.near_in(tree, (id, view, origin), reach, |id, origin| {
-                    near.push(Near { id, origin, scale });
-                });
-                near
-            })
-            .collect();
-        let changed = near != self.near;
+        let changes = NearChanges::between(&self.near, &near);
         self.near = near;
-        changed
+        changes
     }
 
     /// What [`Self::find_near`] found.
@@ -334,34 +365,44 @@ impl TextScales {
         size: &dyn Fn(FontInstanceId) -> f32,
     ) -> Vec<FragmentId> {
         let mut touched = Vec::new();
-        let mut set = |id, space| {
-            let scale = |font| run_scale(space, size(font), max_size);
-            let Some(FragmentContent::Text(runs)) = tree.nodes.get(&id).map(|f| &f.content) else {
-                return false;
-            };
-            let scaled = runs.iter().any(|run| scale(run.font) != 1.0);
-            if runs.iter().any(|run| run.scale != scale(run.font)) {
-                let fragment = tree.nodes.get_mut(&id).expect("a text");
-                if let FragmentContent::Text(runs) = &mut fragment.content {
-                    for run in runs {
-                        run.scale = scale(run.font);
-                    }
-                }
-                touched.push(id);
-            }
-            scaled
-        };
         let mut scaled = FxHashSet::default();
         for &Near { id, scale, .. } in &self.near {
-            if set(id, scale) {
+            if set_scale(tree, id, scale, max_size, size, &mut touched) {
                 scaled.insert(id);
             }
             self.scaled.remove(&id);
         }
         for &id in &self.scaled {
-            set(id, 1.0);
+            set_scale(tree, id, 1.0, max_size, size, &mut touched);
         }
         self.scaled = scaled;
+        self.units.skip_changes(tree);
+        touched
+    }
+
+    /// [`Self::assign`] at the best size after the last did that too, given the
+    /// texts that changed since.
+    pub fn assign_changed(
+        &mut self,
+        tree: &mut FragmentTree,
+        changes: &NearChanges,
+        size: &dyn Fn(FontInstanceId) -> f32,
+    ) -> Vec<FragmentId> {
+        let best = MAX_SIZES[0];
+        let mut touched = Vec::new();
+        for &id in &changes.gone {
+            if self.scaled.remove(&id) {
+                set_scale(tree, id, 1.0, best, size, &mut touched);
+            }
+        }
+        for &Near { id, scale, .. } in &changes.added {
+            if set_scale(tree, id, scale, best, size, &mut touched) {
+                self.scaled.insert(id);
+            } else {
+                self.scaled.remove(&id);
+            }
+        }
+        self.units.skip_changes(tree);
         touched
     }
 
@@ -479,67 +520,6 @@ impl TextScales {
         let view = (place(), start);
         known.insert(id, view);
         view
-    }
-
-    /// Finds the text below a space that shows in `reach`, without that in the
-    /// spaces inside it.
-    fn near_in(
-        &self,
-        tree: &FragmentTree,
-        (space, view, origin): (FragmentId, Option<View>, Point),
-        reach: Rect,
-        mut found: impl FnMut(FragmentId, Point),
-    ) {
-        let shows = |view: Option<View>, origin: Point, rect: Rect| {
-            let origin = origin.offset(rect.origin);
-            view.is_none_or(|view| view.shows(Rect { origin, ..rect }, reach))
-        };
-        let mut pending = vec![(space, view, origin)];
-        while let Some((id, mut inner, mut origin)) = pending.pop() {
-            let Some(fragment) = tree.nodes.get(&id) else {
-                continue;
-            };
-            let stacking = &fragment.style.stacking;
-            if id != space {
-                if self.spaces.contains_key(&id) || stacking.top_layer_order.is_some() {
-                    continue;
-                }
-                let out_of_flow = matches!(
-                    stacking.position,
-                    PositionKind::Absolute | PositionKind::Fixed
-                );
-                // It need not scroll with what is around it.
-                if fragment.sticky.is_some() || out_of_flow && inner != view {
-                    inner = None;
-                }
-            }
-            if matches!(fragment.content, FragmentContent::Text(_))
-                && shows(inner, origin, fragment.border_box)
-            {
-                found(id, origin);
-            }
-            if fragment.kind == FragmentKind::Group {
-                origin = FragmentTree::inside(origin, fragment);
-                if fragment
-                    .ink_overflow()
-                    .is_some_and(|ink| !shows(inner, origin, ink))
-                {
-                    continue;
-                }
-            }
-            if fragment.style.properties.perspective.is_some() {
-                inner = None;
-            }
-            if let Some(scroll) = &fragment.scroll {
-                inner = inner.map(|view| view.moved(negative(scroll.offset)));
-            }
-            pending.extend(
-                fragment
-                    .children
-                    .iter()
-                    .map(|&child| (child, inner, origin)),
-            );
-        }
     }
 }
 
