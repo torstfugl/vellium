@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! The scaled text near the screen. The text in each group is kept in the
 //! group's own space, so that a group or a transform around it that moves takes
-//! no walk through what is below.
+//! no walk through what is below. An out-of-flow box keeps its text too, so
+//! that a change in one takes no walk through those beside it.
 
 use rustc_hash::FxHashMap;
 use vellium_types::{
@@ -54,7 +55,7 @@ impl Way {
     }
 }
 
-/// A text, with its rect in the unit, or a group in it.
+/// A text, with its rect in the unit, or another unit in it.
 #[derive(Debug)]
 struct Item {
     id: FragmentId,
@@ -62,7 +63,8 @@ struct Item {
     way: Way,
 }
 
-/// A group or a box with a transform that scales, without the units in it.
+/// A group, an out-of-flow box or a box with a transform that scales, without
+/// the units in it.
 #[derive(Debug)]
 struct Unit {
     /// Where its space starts in the one around it.
@@ -77,6 +79,11 @@ struct Unit {
 fn is_out_of_flow(fragment: &Fragment) -> bool {
     let position = fragment.style.stacking.position;
     matches!(position, PositionKind::Absolute | PositionKind::Fixed)
+}
+
+/// Whether a fragment that is no space is a unit.
+fn is_unit(fragment: &Fragment) -> bool {
+    fragment.kind == FragmentKind::Group || is_out_of_flow(fragment)
 }
 
 fn is_in_top_layer(fragment: &Fragment) -> bool {
@@ -113,7 +120,7 @@ fn items(
             let Some(fragment) = tree.nodes.get(&id).filter(|_| !is_space(id)) else {
                 continue;
             };
-            if fragment.kind == FragmentKind::Group {
+            if is_unit(fragment) {
                 let text = None;
                 items.push(Item { id, text, way });
                 continue;
@@ -157,8 +164,7 @@ impl Units {
             self.seen = tree.nodes.seen();
             return;
         };
-        let is_unit =
-            |fragment: &Fragment| fragment.kind == FragmentKind::Group || is_space(fragment.id);
+        let is_unit = |fragment: &Fragment| is_unit(fragment) || is_space(fragment.id);
         for id in changes {
             let known = self.units.remove(id).is_some();
             let Some(fragment) = tree.nodes.get(id) else {
