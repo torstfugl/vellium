@@ -542,7 +542,7 @@ fn sticky_axis(
     position.clamp(min.min(start), (max - length).max(start)) - start
 }
 
-fn transform_reference_box(fragment: &Fragment) -> Rect {
+pub(crate) fn transform_reference_box(fragment: &Fragment) -> Rect {
     match fragment.style.properties.transform_box {
         GeometryBox::Content | GeometryBox::Fill => inset(
             inset(fragment.border_box, fragment.border),
@@ -553,7 +553,7 @@ fn transform_reference_box(fragment: &Fragment) -> Rect {
     }
 }
 
-fn reference_point(rect: Rect, position: Position2D) -> Point {
+pub(crate) fn reference_point(rect: Rect, position: Position2D) -> Point {
     Point {
         x: rect.origin.x + position.x.px + rect.size.width * position.x.fraction,
         y: rect.origin.y + position.y.px + rect.size.height * position.y.fraction,

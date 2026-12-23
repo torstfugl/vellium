@@ -6,51 +6,42 @@ use std::{
 };
 
 use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_assets::{ImageCatalog, Resources};
-use vellium_text::{FontInstance, Fonts, GlyphRasterizer};
+use vellium_text::{Fonts, GlyphRasterizer};
 use vellium_types::{
     NodeId, Point,
     engine::EngineError,
-    fragment::{BackgroundImage, Fragment, FragmentContent},
+    fragment::{BackgroundImage, Fragment, FragmentContent, PositionedRun},
     render::{
         Bitmap, BitmapFormat, FontInstanceId, GlyphKey, ImageKey, ResourceKey, ResourceSender,
         ResourceUpdate,
     },
 };
 
-use crate::LayoutEngine;
+use crate::{LayoutEngine, text_scale::run_scale};
 
 /// The most bytes of glyph bitmaps to hold for text that a transform scales.
 pub(crate) const SCALED_GLYPH_BYTES: u64 = 32 * 1024 * 1024;
 
-/// The bitmap of each glyph of a fragment, whose space starts at `origin`,
-/// with the font size it is made at in device pixels.
-fn glyphs<'a>(
-    fragment: &'a Fragment,
-    origin: Point,
-    fonts: &'a Fonts,
-    dpr: f64,
-) -> impl Iterator<Item = (GlyphKey, Option<&'a FontInstance>)> {
-    let runs = match &fragment.content {
-        FragmentContent::Text(runs) => &runs[..],
-        _ => &[],
-    };
-    runs.iter().flat_map(move |run| {
-        let font = fonts.instance(run.font);
-        let dpr = dpr * f64::from(run.scale);
-        run.glyphs.iter().map(move |glyph| {
-            let position = GlyphKey::snap(origin.offset(glyph.position), dpr);
-            let key = GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr);
-            (key, font)
-        })
+/// The bitmap of each glyph of a run in a space that starts at `origin`.
+fn glyphs(run: &PositionedRun, origin: Point, dpr: f64) -> impl Iterator<Item = GlyphKey> {
+    run.glyphs.iter().map(move |glyph| {
+        let position = GlyphKey::snap(origin.offset(glyph.position), dpr);
+        GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr)
     })
 }
 
 pub(crate) struct Uploads {
     sender: ResourceSender,
     /// The bytes of the glyphs sent for scaled text.
-    scaled: HashMap<GlyphKey, u64>,
+    scaled: FxHashMap<GlyphKey, u64>,
     scaled_bytes: u64,
+    /// The glyphs that scaled text needs and that are not sent yet.
+    wanted: Vec<GlyphKey>,
+    /// The bytes of a glyph not made yet for each square pixel of its font
+    /// size.
+    density: f64,
     sent: HashSet<ResourceKey>,
     sent_fonts: HashSet<FontInstanceId>,
     font_bytes: HashMap<u64, Arc<[u8]>>,
@@ -60,8 +51,10 @@ impl Uploads {
     pub fn new(sender: ResourceSender) -> Self {
         Self {
             sender,
-            scaled: HashMap::new(),
+            scaled: FxHashMap::default(),
             scaled_bytes: 0,
+            wanted: Vec::new(),
+            density: 0.5,
             sent: HashSet::new(),
             sent_fonts: HashSet::new(),
             font_bytes: HashMap::new(),
@@ -154,63 +147,53 @@ impl Uploads {
         Ok(())
     }
 
-    /// About how many bytes the bitmaps of scaled text take, counted once
-    /// each, with those not made yet at half the square of their font size.
-    fn scaled_glyphs<'a>(
-        &self,
-        texts: impl Iterator<Item = (&'a Fragment, Point)>,
-        fonts: &'a Fonts,
-        dpr: f64,
-    ) -> HashMap<GlyphKey, u64> {
-        let unscaled = GlyphKey::units(dpr);
-        texts
-            .flat_map(|(fragment, origin)| glyphs(fragment, origin, fonts, dpr))
-            .filter(|(key, _)| key.scale != unscaled)
-            .map(|(key, font)| {
-                let bytes = self.scaled.get(&key).copied().unwrap_or_else(|| {
-                    let size = font.map_or(0.0, |font| font.size * key.raster_scale());
-                    (size * size / 2.0) as u64
-                });
-                (key, bytes)
-            })
-            .collect()
-    }
-
-    /// Whether the bitmaps of these texts would take more than scaled text may.
-    pub fn exceeds<'a>(
-        &self,
-        texts: impl Iterator<Item = (&'a Fragment, Point)>,
-        fonts: &'a Fonts,
-        dpr: f64,
-    ) -> bool {
-        let new: u64 = self
-            .scaled_glyphs(texts, fonts, dpr)
-            .iter()
-            .filter(|(key, _)| !self.scaled.contains_key(key))
-            .map(|(_, bytes)| bytes)
-            .sum();
-        new > 0 && self.scaled_bytes + new > SCALED_GLYPH_BYTES
-    }
-
-    /// Frees the bitmaps of scaled text that `texts`, all there is, do not
-    /// use, if those they use fit. Returns whether they do.
+    /// Frees the bitmaps of scaled text that `texts`, all there is with the
+    /// scale of each, do not use, and notes which of theirs are missing. Does
+    /// nothing and returns false if they take more than scaled text may.
     pub fn fit<'a>(
         &mut self,
-        texts: impl Iterator<Item = (&'a Fragment, Point)>,
-        fonts: &'a Fonts,
+        texts: impl Iterator<Item = (&'a Fragment, Point, f32)>,
+        max_size: Option<f32>,
+        fonts: &Fonts,
         dpr: f64,
     ) -> Result<bool, EngineError> {
-        let used = self.scaled_glyphs(texts, fonts, dpr);
-        if used.values().sum::<u64>() > SCALED_GLYPH_BYTES {
-            return Ok(false);
+        let unscaled = GlyphKey::units(dpr);
+        let mut used = FxHashSet::default();
+        let mut wanted = Vec::new();
+        let mut bytes = 0;
+        for (fragment, origin, scale) in texts {
+            let FragmentContent::Text(runs) = &fragment.content else {
+                continue;
+            };
+            for run in runs {
+                let size = fonts.instance(run.font).map_or(0.0, |font| font.size);
+                let dpr = dpr * f64::from(run_scale(scale, size * dpr as f32, max_size));
+                if GlyphKey::units(dpr) == unscaled {
+                    continue;
+                }
+                let unmade = (f64::from(size) * dpr).powi(2) * self.density;
+                for key in glyphs(run, origin, dpr) {
+                    if !used.insert(key) {
+                        continue;
+                    }
+                    bytes += self.scaled.get(&key).copied().unwrap_or_else(|| {
+                        wanted.push(key);
+                        unmade as u64
+                    });
+                }
+                if bytes > SCALED_GLYPH_BYTES {
+                    return Ok(false);
+                }
+            }
         }
         // Text that nothing scales can use bitmaps made for another scale
-        // after the device scale changes.
-        let unscaled = GlyphKey::units(dpr);
+        // after the device scale changes, and the other way round.
+        wanted.retain(|&key| !self.sent.contains(&ResourceKey::Glyph(key)));
+        self.wanted = wanted;
         let unused: Vec<_> = self
             .scaled
             .keys()
-            .filter(|key| !used.contains_key(key))
+            .filter(|key| !used.contains(key))
             .copied()
             .collect();
         for key in unused {
@@ -225,7 +208,7 @@ impl Uploads {
     }
 
     /// Sends what the fragments draw with, each given with the origin of
-    /// its space.
+    /// its space, and the glyphs that [`Self::fit`] found missing.
     pub fn prepare<'a>(
         &mut self,
         fragments: impl Iterator<Item = (&'a Fragment, Point)>,
@@ -237,6 +220,17 @@ impl Uploads {
         let mut images = Vec::new();
         let mut pending = HashSet::new();
         let catalog = layout.images();
+        let unscaled = GlyphKey::units(dpr);
+        let mut add_glyph = |key: GlyphKey| {
+            let font = layout.fonts().instance(key.font);
+            let font =
+                font.ok_or_else(|| EngineError::Resource(format!("missing font {}", key.font.0)))?;
+            unsent.push((key, font));
+            Ok::<_, EngineError>(())
+        };
+        for key in self.wanted.drain(..) {
+            add_glyph(key)?;
+        }
         let mut add_image = |key: ImageKey, pending: &mut HashSet<ResourceKey>| {
             let resource = ResourceKey::Image(key);
             if !self.sent.contains(&resource) && pending.insert(resource) {
@@ -251,14 +245,14 @@ impl Uploads {
             }
             match &fragment.content {
                 FragmentContent::Image { key, .. } => add_image(*key, &mut pending),
-                FragmentContent::Text(_) => {
-                    for (key, font) in glyphs(fragment, origin, layout.fonts(), dpr) {
+                FragmentContent::Text(runs) => {
+                    let unscaled = runs
+                        .iter()
+                        .filter(|run| GlyphKey::units(dpr * f64::from(run.scale)) == unscaled);
+                    for key in unscaled.flat_map(|run| glyphs(run, origin, dpr)) {
                         let resource = ResourceKey::Glyph(key);
                         if !self.sent.contains(&resource) && pending.insert(resource) {
-                            let font = font.ok_or_else(|| {
-                                EngineError::Resource(format!("missing font {}", key.font.0))
-                            })?;
-                            unsent.push((key, font));
+                            add_glyph(key)?;
                         }
                     }
                 }
@@ -294,7 +288,6 @@ impl Uploads {
             },
         );
         // Install the exact prefix this snapshot needs before paint can read it.
-        let unscaled = GlyphKey::units(dpr);
         for (key, update) in bitmaps {
             if key.scale != unscaled
                 && let ResourceUpdate::PutGlyph { bitmap, .. } = &update
@@ -305,6 +298,15 @@ impl Uploads {
             }
             self.send(update)?;
             self.sent.insert(ResourceKey::Glyph(key));
+        }
+        if self.scaled_bytes > SCALED_GLYPH_BYTES {
+            // Expect as much of the glyphs to come.
+            let area = |key: &GlyphKey| {
+                let size = layout.fonts().instance(key.font).map_or(0.0, |f| f.size);
+                f64::from(size * key.raster_scale()).powi(2)
+            };
+            let area: f64 = self.scaled.keys().map(area).sum();
+            self.density = self.density.max(self.scaled_bytes as f64 / area);
         }
         for (key, bitmap) in images {
             self.send_image(layout.images_mut(), key, bitmap)?;

@@ -6684,6 +6684,7 @@ dependencies = [
  "html5ever",
  "parley",
  "rayon",
+ "rustc-hash 2.1.3",
  "serde",
  "serde_json",
  "stylo",

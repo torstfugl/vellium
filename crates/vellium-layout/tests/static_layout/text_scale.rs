@@ -11,8 +11,8 @@ use vellium_assets::Pack;
 use vellium_journal::{BatchDecoder, BatchWriter};
 use vellium_layout::StaticDocument;
 use vellium_types::{
-    NodeId, Size,
-    engine::{DocumentEngine, FrameInput},
+    DocumentId, NodeId, Point, ScrollOffset, Size,
+    engine::{DocumentEngine, FrameInput, ScrollSync},
     fragment::FragmentContent,
     journal::{AtomKind, Opcode},
     render::{
@@ -58,6 +58,10 @@ impl<'pack> Page<'pack> {
 
     /// Updates the layout `at` milliseconds and returns the bitmaps it made.
     fn show(&mut self, at: u64) -> HashSet<GlyphKey> {
+        self.show_scrolled(at, &[])
+    }
+
+    fn show_scrolled(&mut self, at: u64, offsets: &[ScrollOffset]) -> HashSet<GlyphKey> {
         let now = self.start + Duration::from_millis(at);
         self.engine
             .update_layout(&FrameInput {
@@ -77,7 +81,10 @@ impl<'pack> Page<'pack> {
                     },
                 },
                 media: Default::default(),
-                scroll: Default::default(),
+                scroll: ScrollSync {
+                    offsets,
+                    ..Default::default()
+                },
             })
             .unwrap();
         let mut made = HashSet::new();
@@ -120,6 +127,7 @@ impl<'pack> Page<'pack> {
         let atom = match property {
             "transform" => 1000,
             "will-change" => 1001,
+            "display" => 1002,
             _ => unreachable!("a property without an atom"),
         };
         let mut writer = BatchWriter::new();
@@ -185,7 +193,8 @@ fn text_is_made_at_the_scale_its_transforms_show_it_at() {
         ("will-change: transform; transform: scale(3)", "", 3.0),
     ];
     for dpr in [1.0, 1.5] {
-        let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
+        let mut fixture =
+            Fixture::new("div { transform-origin: 0 0 } body { margin: 0; font: 16px monospace }");
         let nodes = cases.map(|(own, outer, _)| {
             let outer = fixture.element(BODY, "div", &[("style", outer)]);
             let node = fixture.element(outer, "div", &[("style", own)]);
@@ -207,7 +216,7 @@ fn text_is_made_at_the_scale_its_transforms_show_it_at() {
 }
 
 #[test]
-fn a_zoom_makes_few_sizes_and_the_exact_one_when_it_rests() {
+fn a_zoom_makes_the_exact_size_in_every_frame() {
     let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
     let canvas = fixture.element(BODY, "div", &[("style", "transform: scale(0.5)")]);
     let texts: Vec<_> = (0..20)
@@ -221,54 +230,97 @@ fn a_zoom_makes_few_sizes_and_the_exact_one_when_it_rests() {
     let still = fixture.text(still, "zooming");
     let pack = fixture.pack();
     let mut page = Page::new(&pack, 1.0);
-    assert!(close(&page.scales(texts[0]), 0.5));
-    assert!(!page.engine.has_running_animations());
-
-    let frames = 120;
-    let mut sizes = HashSet::new();
-    for frame in 1..=frames {
-        let scale = 0.5 + 2.5 * frame as f32 / frames as f32;
+    // Whatever time a frame takes.
+    let mut at = 0;
+    for frame in 1..=60 {
+        at += [16, 90, 150][frame % 3];
+        let scale = 0.5 + 2.5 * frame as f32 / 60.0;
         page.style(canvas, "transform", &format!("scale({scale})"));
-        let made = page.show(frame * 16);
-        sizes.extend(made.iter().map(|key| key.scale));
-        let [drawn] = page.scales(texts[7])[..] else {
-            panic!("expected one scale");
-        };
-        // Never enlarged visibly, nor shrunk so far that texels are skipped.
-        assert!(
-            (0.9..=2.25).contains(&(drawn / scale)),
-            "{drawn} at {scale}"
-        );
+        page.show(at);
+        for &text in &texts {
+            assert!(close(&page.scales(text), scale), "at {scale}");
+        }
         assert_eq!(page.scales(still), [1.0]);
+        // Only this frame's size is held.
+        let held: HashSet<_> = page.held.keys().map(|key| key.scale).collect();
+        let units = [1.0, f64::from(scale)].map(GlyphKey::units);
+        assert_eq!(held, units.into(), "at {scale}");
+        // Nothing is left to do later.
+        assert!(!page.engine.has_running_animations());
     }
-    assert!(sizes.len() <= 5, "{sizes:?}");
-    assert!(page.engine.has_running_animations(), "it asks for a frame");
-
-    // Nothing changes until the zoom has rested, and then only once.
-    let end = frames * 16;
-    assert!(page.show(end + 50).is_empty());
     let generation = page.engine.snapshot().0.generation;
-    let made = page.show(end + 100);
-    assert!(made.iter().all(|key| key.scale == GlyphKey::units(3.0)));
-    assert_ne!(page.engine.snapshot().0.generation, generation);
-    for &text in &texts {
-        assert!(close(&page.scales(text), 3.0));
-    }
-    let held: HashSet<_> = page.held.keys().map(|key| key.scale).collect();
-    assert_eq!(held, [GlyphKey::units(1.0), GlyphKey::units(3.0)].into());
-    assert!(!page.engine.has_running_animations());
-    assert!(page.show(end + 500).is_empty());
+    assert!(page.show(at + 500).is_empty());
+    assert_eq!(page.engine.snapshot().0.generation, generation);
 
     // Panning changes no scale.
     for frame in 0..5 {
-        page.style(
-            canvas,
-            "transform",
-            &format!("translate({frame}px, 0) scale(3)"),
-        );
-        assert!(page.show(end + 1000 + frame * 16).is_empty());
-        assert!(!page.engine.has_running_animations());
+        let pan = format!("translate({frame}px, 0) scale(3)");
+        page.style(canvas, "transform", &pan);
+        assert!(page.show(at + 1000 + frame * 16).is_empty());
     }
+}
+
+#[test]
+fn text_far_from_the_screen_keeps_its_own_size_until_it_comes_near() {
+    let mut fixture = Fixture::new(
+        "body { margin: 0; font: 16px monospace } div { transform-origin: 0 0 }
+         .card { position: absolute } .port { height: 100px; overflow: hidden }",
+    );
+    let canvas = fixture.element(BODY, "div", &[("style", "transform: scale(2)")]);
+    let height = VIEWPORT.height as u32;
+    let cards = [0, 1, 2, 3].map(|index| {
+        let style = format!("transform: translate(0, {}px)", index * height);
+        let card = fixture.element(canvas, "div", &[("class", "card"), ("style", &style)]);
+        fixture.text(card, "card")
+    });
+    let port = fixture.element(BODY, "div", &[("class", "port")]);
+    let scaled = fixture.element(port, "div", &[("style", "transform: scale(3)")]);
+    let tall = format!("height: {}px", 4 * height);
+    fixture.element(scaled, "div", &[("style", &tall)]);
+    let scrolled = [0, 1, 2, 3].map(|index| {
+        let style = format!("top: {}px", index * height);
+        let card = fixture.element(scaled, "div", &[("class", "card"), ("style", &style)]);
+        fixture.text(card, "scrolled")
+    });
+    let pack = fixture.pack();
+    let mut page = Page::new(&pack, 1.0);
+    let scales = |page: &Page, texts: [u32; 4]| texts.map(|text| page.scales(text)[0]);
+    // The second is at two screens down.
+    assert_eq!(scales(&page, cards), [2.0, 2.0, 1.0, 1.0]);
+    assert_eq!(scales(&page, scrolled), [3.0, 1.0, 1.0, 1.0]);
+
+    let pan = format!("translate(0, -{}px) scale(2)", 4 * height);
+    page.style(canvas, "transform", &pan);
+    page.show(16);
+    assert_eq!(scales(&page, cards), [1.0, 1.0, 2.0, 2.0]);
+
+    // A scroll alone lays nothing out.
+    let offset = ScrollOffset {
+        owner: DocumentId::ROOT.node(NodeId::from_raw(port)),
+        offset: Point {
+            x: 0.0,
+            y: 3.0 * VIEWPORT.height,
+        },
+        generation: 1,
+    };
+    let generation = page.engine.snapshot().0.generation;
+    page.show_scrolled(32, &[offset]);
+    assert_eq!(scales(&page, scrolled), [1.0, 3.0, 1.0, 1.0]);
+    assert_ne!(page.engine.snapshot().0.generation, generation);
+}
+
+#[test]
+fn bitmaps_go_with_the_text_that_used_them() {
+    let mut fixture =
+        Fixture::new("div { transform-origin: 0 0 } body { margin: 0; font: 40px monospace }");
+    let node = fixture.element(BODY, "div", &[("style", "transform: scale(10)")]);
+    fixture.text(node, "Large");
+    let pack = fixture.pack();
+    let mut page = Page::new(&pack, 1.0);
+    assert!(page.scaled_bytes() > 0);
+    page.style(node, "display", "none");
+    page.show(16);
+    assert_eq!(page.scaled_bytes(), 0);
 }
 
 #[test]
@@ -301,7 +353,7 @@ fn a_single_change_is_sharp_at_once_and_a_key_press_adds_one_glyph() {
 #[test]
 fn will_change_keeps_its_first_scale_and_an_animation_its_largest() {
     let mut fixture = Fixture::new(
-        "body { margin: 0; font: 16px monospace }
+        "div { transform-origin: 0 0 } body { margin: 0; font: 16px monospace }
          @keyframes grow { from { transform: scale(1) } to { transform: scale(3) } }
          .grow { animation: grow 1s linear }",
     );
@@ -332,8 +384,9 @@ fn will_change_keeps_its_first_scale_and_an_animation_its_largest() {
 
 #[test]
 fn large_text_and_many_glyphs_stay_within_their_limits() {
-    let mut fixture =
-        Fixture::new("body { margin: 0; font: 16px monospace } h1 { font-size: 200px }");
+    let mut fixture = Fixture::new(
+        "div { transform-origin: 0 0 } body { margin: 0; font: 16px monospace } h1 { font-size: 200px }",
+    );
     let node = fixture.element(BODY, "div", &[("style", "transform: scale(4)")]);
     let small = fixture.text(node, "small");
     let heading = fixture.element(node, "h1", &[]);
@@ -347,12 +400,13 @@ fn large_text_and_many_glyphs_stay_within_their_limits() {
     page.show(500);
     assert_eq!(page.scales(small), [32.0]);
 
-    let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
+    let mut fixture =
+        Fixture::new("div { transform-origin: 0 0 } body { margin: 0; font: 16px monospace }");
     let node = fixture.element(BODY, "div", &[]);
     let printable: String = ('!'..='~').collect();
     let texts = ["400", "700"].map(|weight| {
         [0.0, 0.25, 0.5, 0.75].map(|offset| {
-            let style = format!("margin-left: {offset}px; font-weight: {weight}");
+            let style = format!("position: absolute; left: {offset}px; font-weight: {weight}");
             let line = fixture.element(node, "div", &[("style", &style)]);
             fixture.text(line, &printable)
         })
@@ -445,18 +499,37 @@ fn a_box_that_loses_its_transform_box_rescales_what_is_below() {
     let outer = fixture.element(BODY, "div", &[("style", "transform: scale(0.25)")]);
     let inner = fixture.element(outer, "div", &[("style", "transform: translate(5px, 5px)")]);
     let text = fixture.text(inner, "Text");
+    let plain = fixture.element(outer, "div", &[]);
+    let plain = fixture.text(plain, "Text");
     let pack = fixture.pack();
     let mut page = Page::new(&pack, 1.0);
-    let mut writer = BatchWriter::new();
-    let kind = AtomKind::CssProperty as u32;
-    writer
-        .record(Opcode::DefineAtom, 0, 1100, "display", kind)
-        .unwrap();
-    writer
-        .record(Opcode::SetStyle, 0, outer, 1100, "contents")
-        .unwrap();
-    apply(&mut page.engine, &mut page.journal, writer);
+    page.style(outer, "display", "contents");
     page.show(1000);
-    page.show(2000);
-    assert!(close(&page.scales(text), 1.0));
+    assert_eq!([page.scales(text), page.scales(plain)], [[1.0], [1.0]]);
+}
+
+#[test]
+fn large_text_made_smaller_stays_within_the_limit() {
+    let mut fixture =
+        Fixture::new("div { transform-origin: 0 0 } body { margin: 0; font: 480px monospace }");
+    let node = fixture.element(BODY, "div", &[]);
+    let printable: String = ('!'..='~').collect();
+    for face in ["400 1em monospace", "700 1em monospace", "400 1em serif"] {
+        for offset in [0.0, 0.25, 0.5, 0.75] {
+            let style = format!("margin-left: {offset}px; font: {face}");
+            let line = fixture.element(node, "div", &[("style", &style)]);
+            fixture.text(line, &printable);
+        }
+    }
+    let pack = fixture.pack();
+    let mut page = Page::new(&pack, 1.0);
+    for step in 1..=8 {
+        page.style(
+            node,
+            "transform",
+            &format!("scale({})", 0.95 - 0.01 * step as f32),
+        );
+        page.show(step * 1000);
+    }
+    assert!(page.peak <= 32 * 1024 * 1024, "{} bytes", page.peak);
 }
