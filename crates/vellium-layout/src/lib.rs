@@ -104,7 +104,7 @@ impl LayoutEngine {
             nodes: std::mem::take(&mut self.last),
             ..empty_fragments()
         };
-        self.update(document, cascade, viewport, None, &mut fragments);
+        self.update(document, cascade, viewport, None, false, &mut fragments);
         self.out.take_changes();
         self.last = fragments.nodes.clone();
         fragments

@@ -359,7 +359,10 @@ impl Document {
                         if dom.affects_boxes(&node.dom) {
                             self.layout_changes.content.insert(node.id);
                         }
-                        if dom.parent != node.dom.parent && dom.element().is_some() {
+                        if (dom.parent, dom.assigned_slot)
+                            != (node.dom.parent, node.dom.assigned_slot)
+                            && dom.element().is_some()
+                        {
                             self.layout_changes.moved.insert(node.id);
                         }
                         node.dom = dom;
@@ -2076,6 +2079,22 @@ mod tests {
             .unwrap();
         let ids = [host, root, slot, light, text, fallback].map(NodeId::from_raw);
         (doc, decoder, ids)
+    }
+
+    #[test]
+    fn layout_changes_name_an_element_that_leaves_its_slot() {
+        let (mut doc, mut decoder, [_, _, slot, light, text, _]) = shadow_fixture();
+        doc.take_layout_changes();
+        // An emptied slot that gets the same nodes again changes nothing.
+        for (nodes, moved) in [(vec![light, text], vec![]), (vec![text], vec![light])] {
+            let mut records = vec![(Opcode::AssignSlot, slot.raw(), 0.into(), 0)];
+            for node in nodes {
+                records.push((Opcode::AssignSlot, slot.raw(), node.raw().into(), 0));
+            }
+            flush(&mut doc, &mut decoder, &records).unwrap();
+            let changes = doc.take_layout_changes();
+            assert_eq!(changes.moved, moved.into_iter().collect());
+        }
     }
 
     #[test]

@@ -1046,13 +1046,13 @@ impl DocumentEngine for StaticDocument<'_> {
         self.font_loads
             .start_used(&self.document, &changes, self.cascade.resources())?;
         let layout_start = self.measure_timings.then(Instant::now);
-        let changes =
-            (self.layout_input == Some(layout_input) && !self.full_layout).then_some(&changes);
+        let keep = self.layout_input == Some(layout_input) && !self.full_layout;
         self.layout.update(
             &self.document,
             &self.cascade,
             viewport.css,
-            changes,
+            Some(&changes),
+            keep,
             &mut self.snapshot,
         );
         if let (Some(style_start), Some(layout_start)) = (style_start, layout_start) {

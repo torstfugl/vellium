@@ -19,7 +19,7 @@ use crate::{
     boxes::{Builder, Principals},
     css::{Calcs, containing_block_claims},
     fragments::Emitter,
-    scrollbars::{self, Bars},
+    scrollbars::{self, Bars, Carried},
     splice::{self, Splice, SpliceFallback},
     stacks::Spliced,
     tree::{BoxTree, Boxes, Content},
@@ -40,13 +40,14 @@ pub(crate) struct Retained {
 
 impl LayoutEngine {
     /// Updates `fragments` for `changes`, or lays everything out again when
-    /// there are none to go by.
+    /// there are none to go by or `keep` is not set.
     pub(crate) fn update(
         &mut self,
         document: &Document,
         cascade: &Cascade<'_>,
         viewport: Size,
         changes: Option<&LayoutChanges>,
+        keep: bool,
         fragments: &mut FragmentTree,
     ) {
         let measure = self.measure_timings;
@@ -54,7 +55,8 @@ impl LayoutEngine {
         let start = timer();
         self.sync_fonts(document, cascade);
         let outdated = std::mem::take(&mut self.outdated);
-        let changes = changes.filter(|_| !outdated);
+        let all_changes = changes;
+        let changes = changes.filter(|_| keep && !outdated);
         let theme = (!self.hide_scrollbars).then_some(self.scrollbar_theme);
         let mut retained = self.retained.take();
         let mut tree = BoxTree::new(&mut self.fonts, &mut self.lines);
@@ -89,6 +91,12 @@ impl LayoutEngine {
             }
             _ => None,
         };
+        let carried = Carried {
+            gone: HashMap::new(),
+            reset: all_changes.map_or_else(HashSet::new, |changes| {
+                moved_elsewhere(document, &tree.boxes, &principals, changes)
+            }),
+        };
         let mut update = Update {
             document,
             cascade,
@@ -102,6 +110,7 @@ impl LayoutEngine {
             rebuilt: Vec::new(),
             spliced: Vec::new(),
             answering: Vec::new(),
+            carried,
         };
         let full = dirty.is_none();
         let root = match (dirty, kept_root) {
@@ -133,14 +142,18 @@ impl LayoutEngine {
             rebuilt,
             spliced,
             answering,
+            mut carried,
             ..
         } = update;
+        if all_changes.is_none() {
+            carried.gone.clear();
+        }
         tree.update_stacks(&fresh, &rebuilt, spliced, !self.flat_stacks);
         let boxes_done = timer();
         if full || !answering.is_empty() {
             scrollbars::layout(
                 &mut tree, &mut bars, &fresh, &answering, root, document, cascade, viewport, theme,
-                full,
+                full, &carried,
             );
         }
         for &id in &sticky {
@@ -205,6 +218,28 @@ impl LayoutEngine {
             viewport,
         });
     }
+}
+
+/// The elements that were put somewhere, or whose `display` is new.
+fn moved_elsewhere(
+    document: &Document,
+    boxes: &Boxes,
+    principals: &Principals,
+    changes: &LayoutChanges,
+) -> HashSet<NodeId> {
+    let inserted = changes.children.values().flat_map(|list| &list.inserted);
+    let restyled = changes.styles.iter().filter(|node| {
+        let old = principals.get(node).and_then(|&id| boxes[id].css.as_ref());
+        let new = document.computed_style(**node);
+        match (old, new) {
+            (Some(old), Some(new)) => old.get_box().display != new.get_box().display,
+            // One with `display: contents` has no box before and after.
+            (None, Some(new)) => !new.get_display().is_none() && !new.get_display().is_contents(),
+            _ => false,
+        }
+    });
+    let moved = changes.moved.iter();
+    inserted.chain(moved).chain(restyled).copied().collect()
 }
 
 /// Marks all boxes in an element. One without a box of its own, such as a
@@ -423,6 +458,7 @@ struct Update<'a> {
     /// The rebuilt and the spliced boxes, outer ones first. Each may answer
     /// its parent differently now.
     answering: Vec<Id>,
+    carried: Carried,
 }
 
 impl Update<'_> {
@@ -502,7 +538,7 @@ impl Update<'_> {
                 stale: true,
                 ..std::mem::take(&mut old.emission)
             };
-            let (gutter, used_overflow) = (old.gutter, old.used_overflow);
+            let used_overflow = old.used_overflow;
             let (segment, stack, escapes) = (old.segment, old.stack.take(), old.escapes);
             let held = old.held.take();
             // Until it is laid out, the box stands for the old one.
@@ -517,7 +553,6 @@ impl Update<'_> {
             node.restyled = restyled;
             node.parent = parent;
             node.emission = emission;
-            node.gutter = gutter;
             node.cache = cache;
             node.layout = layout;
             node.baselines = baselines;
@@ -627,6 +662,12 @@ impl Update<'_> {
         while let Some(id) = pending.pop() {
             let node = tree.boxes.remove(id);
             self.out.retire(&node, self.fragments);
+            let axes = scrollbars::axes(node.gutter);
+            if axes != [false; 2] {
+                self.carried
+                    .gone
+                    .insert((node.owner, node.kind as u8), axes);
+            }
             if let Some(stack) = node.stack {
                 tree.remove_segments(id, stack.top);
             }

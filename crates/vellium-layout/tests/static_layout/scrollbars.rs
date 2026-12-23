@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: MIT
-use super::{BODY, Fixture, find};
-use std::time::Instant;
+use super::{
+    BODY, Fixture,
+    editor::{Edits, sentence},
+    find,
+};
+use std::{collections::HashMap, time::Instant};
 use vellium_layout::StaticDocument;
 use vellium_types::{
-    Rect,
-    engine::{DocumentEngine, FrameInput, ScrollbarTheme},
+    NodeId, Rect, Size,
+    engine::{DocumentEngine, FrameInput, Query, QueryValue, ScrollbarTheme},
     journal::Opcode,
     render::{FrameTick, Viewport, resource_channel},
 };
@@ -558,5 +562,476 @@ fn a_list_item_scrolls_instead_of_its_marker() {
         let tree = engine.snapshot().0;
         let scroll = super::find(tree, item).scroll.as_ref().unwrap();
         assert_eq!(scroll.offset.y, 15.0);
+    }
+}
+
+/// The cases below, with the client sizes that Chromium gives after each step.
+const KEPT_CSS: &str = "
+    body { margin: 0 }
+    #port { width: 200px; height: 100px; overflow: auto; position: relative }
+    #row { display: flex; flex-wrap: wrap }
+    #row div { flex: none; width: 95px; height: 20px }
+    #wide { position: absolute; top: 0; height: 1px }
+    #cols { display: none; flex-flow: column wrap; align-content: flex-start; height: 100% }
+    #cols div { flex: none; width: 150px; height: 32px }
+";
+
+type Edit = (&'static str, &'static str, &'static str);
+type Case = (
+    &'static str,
+    bool,
+    &'static [&'static [Edit]],
+    &'static [(i32, i32)],
+);
+
+const KEPT: &[Case] = &[
+    (
+        "the content still needs the bar it has",
+        false,
+        &[&[("s", "height", "90px")], &[("s", "height", "70px")]],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "it fits beside the bar",
+        false,
+        &[&[("s", "height", "90px")], &[("s", "height", "60px")]],
+        &[(185, 100), (200, 100)],
+    ),
+    (
+        "it comes to fit without the bar and keeps its height",
+        false,
+        &[
+            &[("s", "height", "70px"), ("a", "width", "110px")],
+            &[("a", "width", "95px")],
+        ],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "an edit far below",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px")],
+            &[("a", "opacity", "0.5")],
+        ],
+        &[(185, 100), (185, 100), (185, 100)],
+    ),
+    (
+        "it grows",
+        false,
+        &[&[("s", "height", "10px")], &[("s", "height", "90px")]],
+        &[(200, 100), (185, 100)],
+    ),
+    (
+        "two bars that need each other",
+        false,
+        &[
+            &[
+                ("s", "height", "300px"),
+                ("s", "width", "195px"),
+                ("row", "display", "none"),
+            ],
+            &[("s", "height", "95px")],
+        ],
+        &[(185, 85), (200, 100)],
+    ),
+    (
+        "two bars, and the content is too tall beside them",
+        false,
+        &[
+            &[("s", "height", "90px"), ("s", "width", "195px")],
+            &[("s", "height", "70px")],
+        ],
+        &[(185, 85), (185, 85)],
+    ),
+    (
+        "a horizontal bar that makes the columns wrap",
+        false,
+        &[
+            &[
+                ("wide", "width", "900px"),
+                ("s", "display", "none"),
+                ("row", "display", "none"),
+                ("cols", "display", "flex"),
+            ],
+            &[("wide", "width", "10px")],
+        ],
+        &[(200, 85), (200, 85)],
+    ),
+    (
+        "height from the width, too tall only without the bar",
+        false,
+        &[
+            &[
+                ("row", "display", "none"),
+                ("s", "aspect-ratio", "1 / 0.52"),
+            ],
+            &[("s", "opacity", "0.5")],
+        ],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "from scroll to auto",
+        false,
+        &[
+            &[("s", "height", "70px"), ("port", "overflow-y", "scroll")],
+            &[("port", "overflow-y", "auto")],
+        ],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "through hidden without a layout",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[
+                ("s", "height", "70px"),
+                ("port", "overflow", "hidden"),
+                ("port", "overflow", "auto"),
+            ],
+        ],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "through hidden with a layout",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("port", "overflow", "hidden")],
+            &[("port", "overflow", "auto")],
+        ],
+        &[(185, 100), (200, 100), (200, 100)],
+    ),
+    (
+        "a taller port",
+        false,
+        &[
+            &[("s", "height", "70px"), ("port", "height", "85px")],
+            &[("port", "height", "100px")],
+        ],
+        &[(185, 85), (185, 100)],
+    ),
+    (
+        "another color",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("port", "color", "red")],
+        ],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "another position",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("port", "position", "absolute")],
+        ],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "another direction",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("port", "direction", "rtl")],
+        ],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "another display",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("port", "display", "flow-root")],
+        ],
+        &[(185, 100), (200, 100)],
+    ),
+    (
+        "another display around it",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("outer", "display", "grid")],
+        ],
+        &[(185, 100), (200, 100)],
+    ),
+    (
+        "moved",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("port", "move", "")],
+        ],
+        &[(185, 100), (200, 100)],
+    ),
+    (
+        "moved with the box around it",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("outer", "move", "")],
+        ],
+        &[(185, 100), (200, 100)],
+    ),
+    (
+        "other content",
+        false,
+        &[
+            &[("s", "height", "90px")],
+            &[("s", "height", "70px"), ("row", "move", "")],
+        ],
+        &[(185, 100), (185, 100)],
+    ),
+    (
+        "the box around it loses its bar",
+        false,
+        &[
+            &[
+                ("s", "height", "70px"),
+                ("outer", "width", "215px"),
+                ("outer", "height", "200px"),
+                ("outer", "overflow", "auto"),
+                ("port", "width", "auto"),
+                ("after", "height", "300px"),
+            ],
+            &[("after", "height", "0")],
+        ],
+        &[(200, 100), (215, 100)],
+    ),
+    (
+        "page: the content still needs the bar it has",
+        true,
+        &[
+            &[
+                ("s", "height", "600px"),
+                ("a", "width", "315px"),
+                ("b", "width", "315px"),
+                ("a", "height", "100px"),
+                ("b", "height", "100px"),
+            ],
+            &[("s", "height", "300px")],
+        ],
+        &[(625, 480), (625, 480)],
+    ),
+    (
+        "page: it fits beside the bar",
+        true,
+        &[
+            &[
+                ("s", "height", "600px"),
+                ("a", "width", "315px"),
+                ("b", "width", "315px"),
+                ("a", "height", "100px"),
+                ("b", "height", "100px"),
+            ],
+            &[("s", "height", "200px")],
+        ],
+        &[(625, 480), (640, 480)],
+    ),
+    (
+        "page: new styles on the body",
+        true,
+        &[
+            &[
+                ("s", "height", "600px"),
+                ("a", "width", "315px"),
+                ("b", "width", "315px"),
+                ("a", "height", "100px"),
+                ("b", "height", "100px"),
+            ],
+            &[("s", "height", "300px"), ("body", "color", "red")],
+        ],
+        &[(625, 480), (625, 480)],
+    ),
+    (
+        "page: new styles on the root",
+        true,
+        &[
+            &[
+                ("s", "height", "600px"),
+                ("a", "width", "315px"),
+                ("b", "width", "315px"),
+                ("a", "height", "100px"),
+                ("b", "height", "100px"),
+            ],
+            &[("s", "height", "300px"), ("html", "color", "red")],
+        ],
+        &[(625, 480), (625, 480)],
+    ),
+    (
+        "page: another display of the root",
+        true,
+        &[
+            &[
+                ("s", "height", "600px"),
+                ("a", "width", "315px"),
+                ("b", "width", "315px"),
+                ("a", "height", "100px"),
+                ("b", "height", "100px"),
+            ],
+            &[("s", "height", "300px"), ("html", "display", "flow-root")],
+        ],
+        &[(625, 480), (625, 480)],
+    ),
+    (
+        "page: a larger window",
+        true,
+        &[
+            &[
+                ("s", "height", "600px"),
+                ("a", "width", "315px"),
+                ("b", "width", "315px"),
+                ("a", "height", "100px"),
+                ("b", "height", "100px"),
+                ("window", "", "640x380"),
+            ],
+            &[("s", "height", "300px")],
+            &[("window", "", "640x480")],
+        ],
+        &[(625, 380), (625, 380), (625, 480)],
+    ),
+    (
+        "page: two bars that need each other",
+        true,
+        &[
+            &[
+                ("s", "height", "600px"),
+                ("s", "width", "630px"),
+                ("row", "display", "none"),
+            ],
+            &[("s", "height", "470px")],
+        ],
+        &[(625, 465), (640, 480)],
+    ),
+    (
+        "page: it grows",
+        true,
+        &[
+            &[
+                ("s", "height", "300px"),
+                ("a", "width", "315px"),
+                ("b", "width", "315px"),
+                ("a", "height", "100px"),
+                ("b", "height", "100px"),
+            ],
+            &[("s", "height", "400px")],
+        ],
+        &[(640, 480), (625, 480)],
+    ),
+];
+
+/// A scrollbar stays as long as the content overflows beside it, also when
+/// the content would fit without it. The sizes are Chromium's.
+#[test]
+fn a_scrollbar_goes_when_the_content_fits_beside_it() {
+    let pack = Fixture::new(KEPT_CSS).pack();
+    let mut wrong = Vec::new();
+    for &(name, page, steps, expected) in KEPT {
+        for full in [false, true] {
+            let (send, _updates) = resource_channel();
+            let mut engine =
+                StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send)
+                    .unwrap()
+                    .with_visible_scrollbars(true)
+                    .with_full_layout(full);
+            let mut edits = Edits::new();
+            let app = edits.element(BODY, "div", &[]);
+            let mut ids = HashMap::from([("html", (0, super::HTML)), ("body", (0, BODY))]);
+            let mut add = |edits: &mut Edits, name, parent| {
+                let node = edits.element(parent, "div", &[("id", name)]);
+                ids.insert(name, (parent, node));
+                node
+            };
+            let mut around = app;
+            if !page {
+                let outer = add(&mut edits, "outer", app);
+                around = add(&mut edits, "port", outer);
+                add(&mut edits, "after", outer);
+            }
+            add(&mut edits, "s", around);
+            let row = add(&mut edits, "row", around);
+            add(&mut edits, "a", row);
+            add(&mut edits, "b", row);
+            let columns = add(&mut edits, "cols", around);
+            for _ in 0..3 {
+                edits.element(columns, "div", &[]);
+            }
+            add(&mut edits, "wide", around);
+            edits.element(app, "div", &[]);
+            let measured = if page { super::HTML } else { ids["port"].1 };
+            let mut frame = input(ScrollbarTheme::Fluent);
+            let mut sizes = Vec::new();
+            for &step in steps {
+                for &(id, property, value) in step {
+                    if id == "window" {
+                        let (width, height) = value.split_once('x').unwrap();
+                        frame.tick.viewport.css = Size {
+                            width: width.parse().unwrap(),
+                            height: height.parse().unwrap(),
+                        };
+                        continue;
+                    }
+                    let (parent, node) = ids[id];
+                    if property == "move" {
+                        edits.remove(parent, node);
+                        edits.insert(parent, node, 0);
+                    } else {
+                        edits.inline_style(node, property, value);
+                    }
+                }
+                edits.flush(&mut [&mut engine]);
+                engine.update_layout(&frame).unwrap();
+                let query = Query::BoxMetrics(NodeId::from_raw(measured));
+                let QueryValue::BoxMetrics(metrics) = engine.query(&frame, query).unwrap() else {
+                    panic!()
+                };
+                sizes.push((metrics.client_width, metrics.client_height));
+            }
+            if sizes != expected {
+                wrong.push(format!("{name}, full {full}: {sizes:?}, not {expected:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// An edit on a page that keeps its scrollbar lays out one path of the page,
+/// also when the page is hardly longer than the window.
+#[test]
+fn an_edit_beside_a_kept_scrollbar_lays_out_one_path() {
+    let pack =
+        Fixture::new("body { margin: 0 } p { margin: 0; font: 15px/20px sans-serif }").pack();
+    for blocks in [30, 10_000] {
+        let (send, _updates) = resource_channel();
+        let mut engine =
+            StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send)
+                .unwrap()
+                .with_visible_scrollbars(true);
+        let frame = input(ScrollbarTheme::Fluent);
+        let mut edits = Edits::new();
+        let page = edits.element(BODY, "div", &[]);
+        let mut texts = Vec::new();
+        for block in 0..blocks {
+            let paragraph = edits.element(page, "p", &[]);
+            texts.push(edits.text(paragraph, &sentence(block, 8)));
+        }
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&frame).unwrap();
+        // The second one makes the page longer.
+        for words in [7, 60] {
+            edits.set_text(texts[blocks / 2], &sentence(1, words));
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&frame).unwrap();
+            let counts = engine.layout_counts();
+            assert!(
+                counts.layouts_recomputed <= 8,
+                "{blocks}, {words}: {counts}"
+            );
+            assert!(
+                counts.segments_recomputed <= 4,
+                "{blocks}, {words}: {counts}"
+            );
+        }
     }
 }
