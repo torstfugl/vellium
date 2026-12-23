@@ -72,10 +72,9 @@ impl ServoRestyleDamage {
         }
 
         let mut any_style_changed = !damage.is_empty();
-        // FIXME(emilio): Differentiate between reset and inherited
-        // properties here, and set `reset_only` appropriately so the
-        // optimization to skip the cascade in those cases applies.
-        let mut reset_only = !any_style_changed;
+        // Children that inherit no reset property need no cascade when only
+        // those changed.
+        let mut reset_only = !any_style_changed || same_inherited_structs(old, new);
 
         let old_custom_props = old.custom_properties();
         let new_custom_props = new.custom_properties();
@@ -111,6 +110,21 @@ impl ServoRestyleDamage {
         // this interface is that a fully saturated restyle damage means to rebuild everything.
         ServoRestyleDamage::from_bits_retain(<ServoRestyleDamage as Flags>::Bits::MAX)
     }
+}
+
+/// Whether two styles pass the same inherited properties on, custom ones aside.
+fn same_inherited_structs(old: &ComputedValues, new: &ComputedValues) -> bool {
+    fn same<T: PartialEq>(old: &T, new: &T) -> bool {
+        std::ptr::eq(old, new) || old == new
+    }
+    old.writing_mode == new.writing_mode
+        && same(old.get_font(), new.get_font())
+        && same(old.get_inherited_box(), new.get_inherited_box())
+        && same(old.get_inherited_svg(), new.get_inherited_svg())
+        && same(old.get_inherited_table(), new.get_inherited_table())
+        && same(old.get_inherited_text(), new.get_inherited_text())
+        && same(old.get_inherited_ui(), new.get_inherited_ui())
+        && same(old.get_list(), new.get_list())
 }
 
 impl Default for ServoRestyleDamage {

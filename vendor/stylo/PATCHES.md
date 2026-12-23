@@ -51,6 +51,14 @@ In `device/servo.rs`, the embedder can set the space reserved by the root
 element's scrollbar policy. Viewport unit resolution deducts this space.
 Media queries continue to use the device's full CSS viewport.
 
+## Stop the cascade where only reset properties changed in Servo builds
+
+Upstream candidate. In `servo/restyle_damage.rs`, `compute_style_difference`
+compares the structs of inherited properties and sets `reset_only` when they
+are equal, as Gecko builds do. A new transform on an element then no longer
+cascades each of its children again, apart from those that inherit a reset
+property.
+
 ## Use pregenerated Servo properties in runtime source distributions
 
 When `properties/pregenerated/properties.rs` is present, `build.rs` copies
