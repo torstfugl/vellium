@@ -8,7 +8,8 @@
 use std::collections::{HashMap, HashSet};
 
 use taffy::{
-    CollapsibleMarginSet, LayoutOutput, Point, Rect, ResolveOrZero, ScrollableOverflow, Size,
+    CollapsibleMarginSet, DetailedGridTracksInfo, DetailedLayoutInfo, LayoutOutput, Point, Rect,
+    ResolveOrZero, ScrollableOverflow, Size,
 };
 use vellium_types::fragment::FragmentKind;
 
@@ -234,8 +235,8 @@ impl BoxTree<'_> {
         !style.position.is_out_of_flow() && style.display != taffy::Display::None
     }
 
-    /// How far the margin boxes in a scroll container reach, with its padding
-    /// after them.
+    /// How far the margin boxes in a scroll container or the tracks of a grid
+    /// reach, with the padding after them.
     fn flow(
         &self,
         id: Id,
@@ -245,10 +246,27 @@ impl BoxTree<'_> {
         reversed: Point<bool>,
     ) -> Rect<f32> {
         let mut edges = NOTHING;
-        let mut end = FlowEnd::new(padding.top - origin.y);
-        for &child in self.layout_children(id) {
-            if self.in_flow(child) {
-                edges = edges.union(self.margin_box(child, id, &mut end));
+        if let DetailedLayoutInfo::Grid(grid) = &self[id].details
+            && self[id].style.display == taffy::Display::Grid
+        {
+            // Its tracks count, whatever is in them.
+            let ends = |axis: &DetailedGridTracksInfo<_>| {
+                let tracks = axis.positions.iter();
+                let lines = tracks.flat_map(|track| [track.start, track.end]);
+                lines
+                    .chain(axis.empty_axis_line)
+                    .fold([f32::INFINITY, f32::NEG_INFINITY], |[start, end], line| {
+                        [start.min(line), end.max(line)]
+                    })
+            };
+            [edges.left, edges.right] = ends(&grid.columns);
+            [edges.top, edges.bottom] = ends(&grid.rows);
+        } else {
+            let mut end = FlowEnd::new(padding.top - origin.y);
+            for &child in self.layout_children(id) {
+                if self.in_flow(child) {
+                    edges = edges.union(self.margin_box(child, id, &mut end));
+                }
             }
         }
         let edges = moved(edges, origin);

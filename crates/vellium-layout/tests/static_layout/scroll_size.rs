@@ -152,6 +152,77 @@ fn the_end_margins_of_boxes_count() {
     ]);
 }
 
+#[test]
+fn empty_grid_tracks_count() {
+    check(&[
+        (
+            &["display: grid; grid-template-columns: 200px 200px", ""],
+            [400, 45, 100, 45],
+        ),
+        (
+            &["display: grid; grid-template-rows: 200px 200px", ""],
+            [85, 400, 85, 60],
+        ),
+        (
+            &["display: grid; grid-template-columns: 200px 200px; padding: 7px"],
+            [414, 59, 114, 59],
+        ),
+        (
+            &[
+                "display: grid; grid-template-columns: 200px 200px; gap: 7px",
+                "",
+            ],
+            [407, 45, 100, 45],
+        ),
+        (
+            &[
+                "display: grid; grid-template-columns: 200px 200px; direction: rtl",
+                "",
+            ],
+            [400, 45, 100, 45],
+        ),
+        (
+            &[
+                "display: grid; grid-template-columns: 200px 200px; justify-content: center",
+                "",
+            ],
+            [250, 45, 100, 45],
+        ),
+        (
+            &[
+                "display: grid; grid-template-columns: 200px 200px; justify-content: end",
+                "",
+            ],
+            [100, 60, 100, 60],
+        ),
+        (
+            &[
+                "display: grid; grid-template-columns: repeat(auto-fit, 200px)",
+                "",
+            ],
+            [200, 45, 100, 45],
+        ),
+        (
+            &[
+                "display: grid; grid-template-columns: 50px; padding: 10px",
+                "width: 200px; margin: 4px",
+            ],
+            [214, 68, 105, 65],
+        ),
+        (
+            &[
+                "display: grid; grid-template-columns: 200px 200px",
+                "transform: translateX(5px)",
+            ],
+            [400, 45, 100, 45],
+        ),
+        (
+            &["", "display: grid; grid-template-columns: 200px 200px", ""],
+            [100, 60, 100, 60],
+        ),
+    ]);
+}
+
 /// A long stack is laid out in segments, which add up their own boxes.
 #[test]
 fn long_stacks_count_margins_and_relative_boxes() {
