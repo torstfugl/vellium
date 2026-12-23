@@ -14,3 +14,7 @@ in `third_party/blink/renderer/platform/fonts/font_metrics.cc`.
 marks the edges of padded inline boxes with inline objects, and lines may not
 wrap between such an edge and what is in the box. The characters around it do
 not tell an edge from an atomic box.
+
+Clones of a `ShapedText` share its data until one of them changes, and shaping
+gives back the capacity it did not use. Parley clones a shaped layout for each
+width it breaks lines at, and these are kept.

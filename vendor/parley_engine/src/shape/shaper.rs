@@ -238,6 +238,7 @@ impl Shaper {
             char_count,
             "All characters must have been processed"
         );
+        shaped_text.shrink_to_fit();
     }
 }
 

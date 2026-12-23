@@ -5,7 +5,7 @@
 
 use core::ops::Range;
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use parlance::{BidiLevel, FontFeature, Language, NormalizedCoord, Script};
 use skrifa::MetadataProvider;
 
@@ -193,6 +193,14 @@ fn macos_ascent_increase(font: &skrifa::FontRef<'_>, ascent: f32, descent: f32) 
 /// [graphemes](crate::Grapheme) (e.g., [`ShapedSlice::graphemes_start`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShapedText {
+    /// Clones share this until one of them changes.
+    parts: Arc<Parts>,
+    /// See [`Self::has_safe_to_concat_flags`].
+    pub(crate) has_safe_to_concat_flags: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Parts {
     runs: Vec<ShapedRun>,
     characters: Vec<Character>,
     shaped_clusters: Vec<ShapedCluster>,
@@ -200,8 +208,6 @@ pub struct ShapedText {
     fonts: Vec<FontInstance>,
     normalized_coords: Vec<NormalizedCoord>,
     features: Vec<FontFeature>,
-    /// See [`Self::has_safe_to_concat_flags`].
-    pub(crate) has_safe_to_concat_flags: bool,
 }
 
 impl ShapedText {
@@ -215,21 +221,39 @@ impl ShapedText {
     /// This speculatively reserves capacity for `additional_chars` more clusters and glyphs.
     #[inline]
     pub(crate) fn reserve(&mut self, additional_chars: usize) {
-        self.characters.reserve(additional_chars);
-        self.shaped_clusters.reserve(additional_chars);
-        self.glyphs.reserve(additional_chars);
+        let parts = Arc::make_mut(&mut self.parts);
+        parts.characters.reserve(additional_chars);
+        parts.shaped_clusters.reserve(additional_chars);
+        parts.glyphs.reserve(additional_chars);
     }
 
-    /// Clear the result while retaining capacity.
+    /// Give back the capacity that the text did not need.
+    #[inline]
+    pub(crate) fn shrink_to_fit(&mut self) {
+        let parts = Arc::make_mut(&mut self.parts);
+        parts.runs.shrink_to_fit();
+        parts.characters.shrink_to_fit();
+        parts.shaped_clusters.shrink_to_fit();
+        parts.glyphs.shrink_to_fit();
+        parts.fonts.shrink_to_fit();
+        parts.normalized_coords.shrink_to_fit();
+        parts.features.shrink_to_fit();
+    }
+
+    /// Clear the result, retaining capacity that no clone shares.
     #[inline]
     pub fn clear(&mut self) {
-        self.runs.clear();
-        self.characters.clear();
-        self.shaped_clusters.clear();
-        self.glyphs.clear();
-        self.fonts.clear();
-        self.normalized_coords.clear();
-        self.features.clear();
+        if let Some(parts) = Arc::get_mut(&mut self.parts) {
+            parts.runs.clear();
+            parts.characters.clear();
+            parts.shaped_clusters.clear();
+            parts.glyphs.clear();
+            parts.fonts.clear();
+            parts.normalized_coords.clear();
+            parts.features.clear();
+        } else {
+            self.parts = Arc::default();
+        }
         self.has_safe_to_concat_flags = false;
     }
 
@@ -245,12 +269,12 @@ impl ShapedText {
 
     /// Get a [`ShapedSlice`] of the run at `run_index`.
     pub fn run_slice(&self, run_index: u32) -> ShapedSlice<'_> {
-        let run = &self.runs[run_index as usize];
+        let run = &self.parts.runs[run_index as usize];
         ShapedSlice {
-            characters: &self.characters,
+            characters: &self.parts.characters,
 
-            shaped_clusters: &self.shaped_clusters,
-            glyphs: &self.glyphs,
+            shaped_clusters: &self.parts.shaped_clusters,
+            glyphs: &self.parts.glyphs,
 
             clusters: (
                 run.shaped_clusters_range.start,
@@ -264,7 +288,7 @@ impl ShapedText {
     /// Each run contains glyphs that can be rendered with a single font.
     #[inline(always)]
     pub fn runs(&self) -> &[ShapedRun] {
-        &self.runs
+        &self.parts.runs
     }
 
     /// Set the advance of the inline object whose shaped cluster is at `cluster_index`, which
@@ -279,12 +303,15 @@ impl ShapedText {
     ///
     /// Panics if the shaped cluster is not an inline object.
     pub fn set_inline_object_advance(&mut self, cluster_index: u32, advance: f32) {
-        let cluster = &mut self.shaped_clusters[cluster_index as usize];
+        let cluster = &self.parts.shaped_clusters[cluster_index as usize];
         assert!(
             cluster.is_inline_object(),
             "shaped cluster {cluster_index} is not an inline object"
         );
-        cluster.advance = advance;
+        if cluster.advance != advance {
+            let parts = Arc::make_mut(&mut self.parts);
+            parts.shaped_clusters[cluster_index as usize].advance = advance;
+        }
     }
 
     /// Escape hatch for `parley` tests that remap style indices to check whether layouts are
@@ -292,10 +319,11 @@ impl ShapedText {
     #[doc(hidden)]
     #[inline(always)]
     pub fn remap_styles(&mut self, remap: &[u16]) {
-        for character in self.characters.iter_mut() {
+        let parts = Arc::make_mut(&mut self.parts);
+        for character in parts.characters.iter_mut() {
             character.style_index = remap[character.style_index as usize];
         }
-        for shaped_cluster in self.shaped_clusters.iter_mut() {
+        for shaped_cluster in parts.shaped_clusters.iter_mut() {
             shaped_cluster.style_index = remap[shaped_cluster.style_index as usize];
         }
     }
@@ -308,7 +336,7 @@ impl ShapedText {
     /// [`FontSelector::select_font`][crate::FontSelector::select_font] failing to return a font.
     #[inline(always)]
     pub fn characters(&self) -> &[Character] {
-        &self.characters
+        &self.parts.characters
     }
 
     /// The shaped clusters.
@@ -316,7 +344,7 @@ impl ShapedText {
     /// [`ShapedRun::shaped_clusters_range`] indexes into this.
     #[inline(always)]
     pub fn shaped_clusters(&self) -> &[ShapedCluster] {
-        &self.shaped_clusters
+        &self.parts.shaped_clusters
     }
 
     /// The shaped glyphs.
@@ -324,7 +352,7 @@ impl ShapedText {
     /// [`ShapedRun::glyphs_range`] indexes into this.
     #[inline(always)]
     pub fn glyphs(&self) -> &[Glyph] {
-        &self.glyphs
+        &self.parts.glyphs
     }
 
     /// The fonts.
@@ -332,7 +360,7 @@ impl ShapedText {
     /// [`ShapedRun::font_index`] indexes into this.
     #[inline(always)]
     pub fn fonts(&self) -> &[FontInstance] {
-        &self.fonts
+        &self.parts.fonts
     }
 
     /// The normalized font coordinates used by runs in this shaped text.
@@ -340,7 +368,7 @@ impl ShapedText {
     /// [`ShapedRun::normalized_coords_range`] splits this into per-run slices.
     #[inline(always)]
     pub fn normalized_coords(&self) -> &[NormalizedCoord] {
-        &self.normalized_coords
+        &self.parts.normalized_coords
     }
 
     /// The font features used by runs in this shaped text.
@@ -348,7 +376,7 @@ impl ShapedText {
     /// [`ShapedRun::features_range`] splits this into per-run slices.
     #[inline(always)]
     pub fn features(&self) -> &[FontFeature] {
-        &self.features
+        &self.parts.features
     }
 
     #[expect(clippy::cast_possible_truncation, reason = "Deferred")]
@@ -371,35 +399,35 @@ impl ShapedText {
             "The claimed character range and the text's covered byte range should agree"
         );
 
+        let parts = Arc::make_mut(&mut self.parts);
         let glyph_infos = glyph_buffer.glyph_infos();
 
         let normalized_coords_range = {
-            let start = self.normalized_coords.len();
-            self.normalized_coords.extend(
+            let start = parts.normalized_coords.len();
+            parts.normalized_coords.extend(
                 normalized_coords
                     .iter()
                     .map(|c| NormalizedCoord::from_bits(c.to_bits())),
             );
-            start..self.normalized_coords.len()
+            start..parts.normalized_coords.len()
         };
 
         let features_range = {
-            let start = self.features.len();
-            self.features.extend_from_slice(options.features);
-            start..self.features.len()
+            let start = parts.features.len();
+            parts.features.extend_from_slice(options.features);
+            start..parts.features.len()
         };
 
-        let font_index = self
-            .fonts
+        let font_index = parts.fonts
             .iter()
             .position(|f| f == font)
             .unwrap_or_else(|| {
-                let index = self.fonts.len();
-                self.fonts.push(font.clone());
+                let index = parts.fonts.len();
+                parts.fonts.push(font.clone());
                 index
             });
 
-        let font = &self.fonts[font_index];
+        let font = &parts.fonts[font_index];
         let font_ref =
             skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).unwrap();
         let metrics = skrifa::metrics::Metrics::new(
@@ -415,16 +443,16 @@ impl ShapedText {
 
         let glyph_positions = glyph_buffer.glyph_positions();
         let scale_factor = options.font_size / units_per_em;
-        let shaped_clusters_start = self.shaped_clusters.len();
+        let shaped_clusters_start = parts.shaped_clusters.len();
 
         // Push all characters.
-        let characters_start = self.characters.len();
+        let characters_start = parts.characters.len();
         for (((byte_offset, ch), info), style_index) in text[range.byte_range.clone()]
             .char_indices()
             .zip(&char_info[range.char_range.clone()])
             .zip(&char_style_indices[range.char_range.clone()])
         {
-            self.characters.push(Character {
+            parts.characters.push(Character {
                 text_byte_start: (range.byte_range.start + byte_offset) as u32,
                 style_index: *style_index,
                 whitespace: Whitespace::from_char(ch),
@@ -442,52 +470,52 @@ impl ShapedText {
         // a grapheme into two. Ideally, grapheme segmentation would be reset at item boundaries
         // instead, at which point this will always be true.
         if is_item_start && range.char_range.start == segment.range.char_range.start {
-            self.characters[characters_start].grapheme_start = true;
+            parts.characters[characters_start].grapheme_start = true;
         }
 
-        let glyphs_start = self.glyphs.len();
+        let glyphs_start = parts.glyphs.len();
         if segment.bidi_level.is_ltr() {
             process_shaped_clusters(
-                &mut self.shaped_clusters,
-                &mut self.glyphs,
+                &mut parts.shaped_clusters,
+                &mut parts.glyphs,
                 scale_factor,
                 glyph_infos.iter(),
                 glyph_positions.iter(),
-                &self.characters,
+                &parts.characters,
                 characters_start,
                 self.has_safe_to_concat_flags,
             );
         } else {
             process_shaped_clusters(
-                &mut self.shaped_clusters,
-                &mut self.glyphs,
+                &mut parts.shaped_clusters,
+                &mut parts.glyphs,
                 scale_factor,
                 glyph_infos.iter().rev(),
                 glyph_positions.iter().rev(),
-                &self.characters,
+                &parts.characters,
                 characters_start,
                 self.has_safe_to_concat_flags,
             );
             // Reverse each cluster's glyphs, such that they are in paint order.
             //
             // TODO: could this become a single `reverse` over the range?
-            for cluster in &self.shaped_clusters[shaped_clusters_start..] {
+            for cluster in &parts.shaped_clusters[shaped_clusters_start..] {
                 if cluster.glyph_len() > 1 {
                     let start = cluster.glyph_offset as usize;
-                    self.glyphs[start..start + cluster.glyph_len() as usize].reverse();
+                    parts.glyphs[start..start + cluster.glyph_len() as usize].reverse();
                 }
             }
         }
 
-        let shaped_clusters_range = shaped_clusters_start as u32..self.shaped_clusters.len() as u32;
+        let shaped_clusters_range = shaped_clusters_start as u32..parts.shaped_clusters.len() as u32;
 
-        self.runs.push(ShapedRun {
+        parts.runs.push(ShapedRun {
             range,
             font_size: options.font_size,
             font_index,
-            characters_range: characters_start as u32..self.characters.len() as u32,
+            characters_range: characters_start as u32..parts.characters.len() as u32,
             shaped_clusters_range,
-            glyphs_range: glyphs_start..self.glyphs.len(),
+            glyphs_range: glyphs_start..parts.glyphs.len(),
             normalized_coords_range,
             features_range,
             bidi_level: segment.bidi_level,
