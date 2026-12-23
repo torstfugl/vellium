@@ -853,6 +853,37 @@ fn removed_text_decorations_leave_the_text_in_blocks_that_have_their_own() {
     }
 }
 
+/// The lines of a block are not part of an inline element around the block,
+/// also where they hold a box generated for the block itself.
+#[test]
+fn generated_boxes_of_a_block_leave_out_the_inline_elements_around_it() {
+    let css = ".note::before { content: 'note: ' } .red { background: red }";
+    let pack = Fixture::new(css).pack();
+    let mut run = Run::new(&pack, 0);
+    let edits = &mut run.edits;
+    let around = edits.element(super::BODY, "span", &[("class", "red")]);
+    let block = edits.element(around, "div", &[("class", "note")]);
+    let inline = edits.element(super::BODY, "span", &[("class", "red note")]);
+    edits.text(inline, "text");
+    for class in ["red", ""] {
+        run.edits.attribute(around, "class", class);
+        run.update();
+        let tree = run.updated.snapshot().0;
+        let widths = |owner: u32, kind| {
+            let of = tree.nodes.values().filter(move |f| f.owner.raw() == owner);
+            of.filter(move |f| f.kind == kind)
+                .map(|f| f.border_box.size.width)
+                .collect::<Vec<_>>()
+        };
+        use vellium_types::fragment::FragmentKind::{Before, Box};
+        assert_eq!(widths(block, Before).len(), 1);
+        assert!(widths(around, Box).is_empty());
+        // An inline element does paint behind what is generated for it.
+        assert!(widths(inline, Box)[0] > widths(inline, Before)[0]);
+        assert_eq!(dump(tree), dump(run.reference.snapshot().0));
+    }
+}
+
 /// A selection that a pointer drags changes again and again while the rest of
 /// the document mostly stays as it is.
 #[test]
