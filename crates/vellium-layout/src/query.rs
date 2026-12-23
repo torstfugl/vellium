@@ -416,6 +416,24 @@ impl<'a> Geometry<'a> {
             .scroll
             .as_deref()
             .map_or(source.scrollable_overflow, |frame| frame.content);
+        // A scroll container can start at any edge, and what it cannot scroll
+        // to is left out already. For others only the direction counts.
+        let scrolls = source
+            .scroll
+            .as_deref()
+            .is_some_and(|frame| frame.scroll_x || frame.scroll_y);
+        let rtl = self
+            .document
+            .computed_style(owner)
+            .is_some_and(|css| *css.get_direction() == style::computed_values::direction::T::Rtl);
+        let before = |edge: f32, start: f32, counts| match counts {
+            true => (edge - start).max(0.0),
+            false => 0.0,
+        };
+        let left = before(client.origin.x, scroll.origin.x, scrolls || rtl);
+        let right = before(scroll.max_x(), client.max_x(), scrolls || !rtl);
+        let top = before(client.origin.y, scroll.origin.y, scrolls);
+        let bottom = before(scroll.max_y(), client.max_y(), true);
         let round = |value: f32| value.round() as i32;
         BoxMetrics {
             offset_parent,
@@ -440,18 +458,12 @@ impl<'a> Geometry<'a> {
             scroll_width: if inline {
                 0
             } else {
-                if self.document.computed_style(owner).is_some_and(|css| {
-                    *css.get_direction() == style::computed_values::direction::T::Rtl
-                }) {
-                    round((client.max_x() - scroll.origin.x).max(client.size.width))
-                } else {
-                    round((scroll.max_x() - client.origin.x).max(client.size.width))
-                }
+                round(left + client.size.width + right)
             },
             scroll_height: if inline {
                 0
             } else {
-                round((scroll.max_y() - client.origin.y).max(client.size.height))
+                round(top + client.size.height + bottom)
             },
         }
     }

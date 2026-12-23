@@ -223,6 +223,83 @@ fn empty_grid_tracks_count() {
     ]);
 }
 
+#[test]
+fn reversed_flex_containers_scroll_back_from_their_end() {
+    check(&[
+        (
+            &["display: flex; flex-direction: row-reverse", "width: 200px"],
+            [200, 45, 100, 45],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: column-reverse",
+                "height: 200px",
+            ],
+            [85, 200, 85, 60],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: row-reverse; direction: rtl",
+                "width: 200px",
+            ],
+            [200, 45, 100, 45],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: row-reverse; padding: 5px",
+                "width: 200px; margin: 4px",
+            ],
+            [218, 58, 95, 55],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: column-reverse; padding: 5px",
+                "height: 200px; margin: 4px",
+            ],
+            [95, 218, 95, 70],
+        ),
+        (
+            &["display: flex; flex-wrap: wrap-reverse", "height: 200px"],
+            [85, 200, 85, 60],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: row-reverse; justify-content: center",
+                "width: 200px",
+            ],
+            [150, 45, 100, 45],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: row-reverse; justify-content: flex-end",
+                "width: 200px",
+            ],
+            [100, 60, 100, 60],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: row-reverse; overflow: hidden",
+                "width: 200px",
+            ],
+            [200, 60, 100, 60],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: row-reverse; overflow: visible",
+                "width: 200px",
+            ],
+            [100, 60, 100, 60],
+        ),
+        (
+            &[
+                "display: flex; flex-direction: row-reverse",
+                "width: 200px; transform: translateX(-20px)",
+            ],
+            [220, 45, 100, 45],
+        ),
+    ]);
+}
+
 /// A long stack is laid out in segments, which add up their own boxes.
 #[test]
 fn long_stacks_count_margins_and_relative_boxes() {
