@@ -87,6 +87,8 @@ pub(crate) struct Piece {
     pub line: usize,
     /// From the left to the right border edge.
     pub x: [f32; 2],
+    /// The same without the spaces that hang past the end of the line.
+    pub kept: [f32; 2],
     pub y: [f32; 2],
     /// Whether the left and the right edge of the box are on this line.
     pub edges: [bool; 2],
@@ -261,14 +263,17 @@ impl BoxTree<'_> {
                     next = inline.relatives[relative].around;
                 }
             }
-            let mut visible = [start, start + metrics.advance];
-            if collapsible {
-                if layout.is_rtl() {
-                    visible[0] += metrics.hanging_advance;
-                } else {
-                    visible[1] -= metrics.hanging_advance;
-                }
+            let mut kept = [start, start + metrics.advance];
+            if layout.is_rtl() {
+                kept[0] += metrics.hanging_advance;
+            } else {
+                kept[1] -= metrics.hanging_advance;
             }
+            let visible = if collapsible {
+                kept
+            } else {
+                [start, start + metrics.advance]
+            };
             for item in line.items() {
                 let mut inside = None;
                 let (innermost, part) = match item {
@@ -360,6 +365,7 @@ impl BoxTree<'_> {
                 relative.pieces.push(Piece {
                     line: index,
                     x,
+                    kept: x.map(|x| x.max(kept[0]).min(kept[1])),
                     y,
                     edges: found.edges,
                 });
@@ -421,8 +427,8 @@ impl BoxTree<'_> {
                 let [padding, border] = relative.edges(basis, &calcs);
                 for piece in &relative.pieces {
                     reach = reach.union(Rect {
-                        left: offset.x + piece.x[0],
-                        right: offset.x + piece.x[1],
+                        left: offset.x + piece.kept[0],
+                        right: offset.x + piece.kept[1],
                         top: offset.y + piece.y[0] - padding.top - border.top,
                         bottom: offset.y + piece.y[1] + padding.bottom + border.bottom,
                     });

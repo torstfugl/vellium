@@ -715,3 +715,17 @@ fn a_margin_inside_a_relative_inline_box_is_part_of_it() {
         }
     }
 }
+
+#[test]
+fn preserved_spaces_at_a_wrap_do_not_scroll() {
+    assert_scroll_sizes(&[
+        (
+            r#"<div id="a" style="white-space: pre-wrap; width: 100px; overflow: auto"><span class="moved" style="top: 1px">alpha beta      gamma</span></div>"#,
+            [100, 48],
+        ),
+        (
+            r#"<div id="a" style="white-space: pre-wrap; width: 100px; overflow: auto"><span class="moved" style="left: 9px">alpha beta      gamma</span></div>"#,
+            [100, 48],
+        ),
+    ]);
+}
