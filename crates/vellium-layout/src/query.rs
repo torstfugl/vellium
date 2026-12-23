@@ -121,7 +121,19 @@ impl<'a> Geometry<'a> {
 
     /// A rectangle in the space of `fragment`, in the client's.
     pub fn client_rect(&self, fragment: &Fragment, rect: Rect) -> Rect {
-        self.document_rect(fragment, self.tree.resolve(fragment.id, rect))
+        let origin = self.space(fragment).offset(rect.origin);
+        self.document_rect(fragment, Rect { origin, ..rect })
+    }
+
+    /// Where the space of what is in a fragment starts in the document. Text
+    /// can sit right in a group, in the group's own space.
+    fn space(&self, fragment: &Fragment) -> Point {
+        let origin = self.tree.origin(fragment.id);
+        if fragment.kind == FragmentKind::Group {
+            FragmentTree::inside(origin, fragment)
+        } else {
+            origin
+        }
     }
 
     /// [`Self::client_rect`] for a rect already in the document's space.
@@ -153,7 +165,7 @@ impl<'a> Geometry<'a> {
     /// The projection on the fragment's own plane, including a 3D tilt.
     /// It maps from the space of the fragment's own geometry.
     pub(crate) fn client_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
-        let origin = self.tree.origin(fragment.id);
+        let origin = self.space(fragment);
         let m = self.document_plane(fragment);
         if origin == Point::default() {
             return m;

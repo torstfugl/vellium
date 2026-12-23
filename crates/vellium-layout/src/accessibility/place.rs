@@ -302,8 +302,7 @@ impl<'a> Places<'a> {
         let geometry = self.geometry;
         let shift = self.spaces[space].shift;
         let path = self.inside(fragment.id);
-        let start = self.own(fragment).start;
-        let mut rect = at(start, at(origin, rect));
+        let mut rect = at(path.start, at(origin, rect));
         if path.plain {
             return RunPlace {
                 bounds: ax_rect(rect) + (shift - path.shift),

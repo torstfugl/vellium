@@ -1559,3 +1559,45 @@ fn culled_paint_keeps_groups_whose_ink_reaches_the_view() {
         );
     }
 }
+
+/// Text right in a long stack is in a segment itself, with no block around
+/// it.
+#[test]
+fn text_between_the_blocks_of_a_long_stack_is_where_a_flat_layout_puts_it() {
+    let pack = Fixture::new("body { margin: 8px }").pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let stack = edits.element(super::BODY, "div", &[]);
+    let mut texts = Vec::new();
+    for index in 0..200 {
+        if index % 20 == 15 {
+            texts.push(edits.text(stack, "text in the stack"));
+        }
+        edits.element(stack, "div", &[("style", "height: 7px")]);
+    }
+    for &text in &texts {
+        let node = NodeId::from_raw(text);
+        engines.queries.push(Query::CaretRect(node, 4));
+        engines.queries.push(Query::TextRects {
+            node,
+            start_utf16: 0,
+            end_utf16: 7,
+        });
+    }
+    for y in 0..40 {
+        engines.queries.push(Query::CaretAtHit {
+            hit: NodeId::from_raw(stack),
+            point: Point {
+                x: 30.5,
+                y: y as f32 * 11.0 + 9.5,
+            },
+        });
+    }
+    engines.accessibility = Some(Default::default());
+    engines.check(&mut edits, &[stack], &[], &|| "built".into());
+    assert_eq!(engines.updated.layout_counts().stacks_segmented, 1);
+    let added = edits.create("div");
+    edits.attribute(added, "style", "height: 9px");
+    edits.insert(stack, added, texts[2]);
+    engines.check(&mut edits, &[stack], &[], &|| "an insert".into());
+}
