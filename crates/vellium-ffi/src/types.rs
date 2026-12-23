@@ -55,6 +55,8 @@ pub struct Options {
     pub resizable: u8,
     /// Take the keyboard on opening.
     pub activate: u8,
+    /// Open at once with this color, 0xRRGGBB, or -1 to wait for the page.
+    pub background: i32,
 }
 
 #[repr(C)]

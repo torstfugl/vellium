@@ -71,6 +71,10 @@ pub(crate) fn window(raw: &types::Options, text: OptionText) -> Result<EmbedOpti
         activate: raw.activate != 0,
         mode: mode(raw.mode)?,
         icon: text.icon.as_deref().map(icon).transpose()?,
+        background: u32::try_from(raw.background).ok().map(|color| {
+            let [_, r, g, b] = color.to_be_bytes();
+            [r, g, b]
+        }),
         data_directory: text.data_directory.map(PathBuf::from),
         inspector,
         test_control: text.test_control.map(PathBuf::from),

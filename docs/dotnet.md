@@ -69,6 +69,9 @@ A server's first answer is its slowest. If the app has the page's HTML at hand,
 pass it with `Load(url, html)` and the window does not wait for that answer.
 With `AssetRoot` it opens without a single request.
 
+The window waits until the page has drawn. On Windows, `WindowOptions.Background`
+opens it earlier, filled with one color.
+
 ## Memory on Windows
 
 The page uses less memory when the process runs on the segment heap. The

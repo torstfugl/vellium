@@ -3,6 +3,8 @@
 //! from any thread. Everything it asks for runs on the event loop, and so do
 //! its [`WindowEvents`].
 
+#[cfg(windows)]
+mod background;
 mod command;
 mod drag_regions;
 
@@ -92,6 +94,9 @@ pub struct EmbedOptions {
     pub activate: bool,
     pub mode: WindowMode,
     pub icon: Option<WindowIcon>,
+    /// Open the window as soon as it exists, filled with this red, green and
+    /// blue until the page has drawn. Only Windows does so.
+    pub background: Option<[u8; 3]>,
     /// Where the page's storage and script cache live.
     pub data_directory: Option<PathBuf>,
     /// Listen for Chrome DevTools on this loopback address.
@@ -206,6 +211,8 @@ impl EmbeddedWindow {
             events,
             options,
             primary: None,
+            #[cfg(windows)]
+            background: None,
             regions: Default::default(),
         };
         let result = run_window_detailed(
@@ -333,6 +340,8 @@ pub(crate) struct Embedded {
     events: Arc<dyn WindowEvents>,
     options: EmbedOptions,
     primary: Option<WindowAddress>,
+    #[cfg(windows)]
+    background: Option<background::Background>,
     regions: DragRegions,
 }
 
@@ -370,7 +379,7 @@ impl Embedded {
     }
 
     /// The primary window exists and is hidden.
-    pub(super) fn created(&mut self, address: WindowAddress, window: &Window) {
+    pub(super) fn created(&mut self, address: WindowAddress, window: &Arc<Window>) {
         self.primary = Some(address);
         if self.options.center {
             command::center(window);
@@ -383,13 +392,31 @@ impl Embedded {
         }
         *self.link.info.lock().unwrap() = Some(observe(window, self.options.activate));
         self.events.event(WindowEvent::Created);
+        #[cfg(windows)]
+        if let Some(color) = self.options.background
+            && self.options.mode != WindowMode::Minimized
+        {
+            let _show = vellium_gpu::StartupSpan::new("show-background");
+            // Without it the window waits for the page.
+            self.background = background::Background::show(window, color).ok();
+        }
+    }
+
+    /// Fills the window again after a change, until the page has drawn.
+    #[cfg(windows)]
+    pub(super) fn paint_background(&mut self) {
+        if let Some(background) = &mut self.background {
+            let _ = background.paint();
+        }
     }
 
     pub(super) fn is_primary(&self, address: WindowAddress) -> bool {
         self.primary == Some(address)
     }
 
-    pub(super) fn shown(&self) {
+    pub(super) fn shown(&mut self) {
+        #[cfg(windows)]
+        self.background.take();
         self.events.event(WindowEvent::Shown);
     }
 
@@ -399,6 +426,8 @@ impl Embedded {
 
     pub(super) fn closed(&mut self) {
         self.primary = None;
+        #[cfg(windows)]
+        self.background.take();
         self.link.disconnect();
         self.events.event(WindowEvent::Closed);
     }

@@ -73,6 +73,16 @@ public class WindowTests
         Assert.Equal(["closed", "run threw a handler failed"], lines.Where(line => !line.StartsWith("request ")).TakeLast(2));
     }
 
+    [WindowFact]
+    public async Task ABackgroundShowsBeforeThePage()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+        var (exitCode, lines) = await RunHostAsync("background");
+        Assert.Equal(0, exitCode);
+        Assert.Contains("background first=True", lines);
+    }
+
     private static async Task<(int ExitCode, string[] Lines)> RunHostAsync(string scenario)
     {
         var data = Directory.CreateTempSubdirectory("vellium-dotnet-");

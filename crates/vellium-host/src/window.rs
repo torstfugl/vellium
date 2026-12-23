@@ -1409,6 +1409,14 @@ impl ApplicationHandler<Event> for App {
             return;
         }
         self.serve_modal_loop();
+        #[cfg(windows)]
+        if matches!(
+            event,
+            WindowEvent::Resized(_) | WindowEvent::RedrawRequested
+        ) && let Some(embedded) = &mut self.embedded
+        {
+            embedded.paint_background();
+        }
         if let Some(window) = self.windows.by_native_id(id) {
             #[cfg(target_os = "macos")]
             let focused = matches!(event, WindowEvent::Focused(true)).then(|| window.address());
@@ -1611,7 +1619,7 @@ impl ApplicationHandler<Event> for App {
                 window.show();
                 if let Some(embedded) = self
                     .embedded
-                    .as_ref()
+                    .as_mut()
                     .filter(|embedded| embedded.is_primary(address))
                 {
                     embedded.shown();

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+using System.Runtime.InteropServices;
 using System.Drawing;
 
 namespace Vellium.TestHost;
@@ -74,4 +75,49 @@ internal static class Scenarios
             await Task.Delay(10);
         }
     }
+
+    internal static readonly Color Background = Color.FromArgb(10, 120, 200);
+
+    /// <summary>Looks at the window from outside until its background shows, then waits for the page.</summary>
+    internal static void ShowsBackground(VelliumWindow window)
+    {
+        var early = false;
+        window.Created += (_, _) =>
+        {
+            var handle = window.WindowHandle;
+            new Thread(() =>
+            {
+                while (!window.IsClosed && !Volatile.Read(ref early))
+                {
+                    if (IsWindowVisible(handle))
+                    {
+                        // The window has one device context, and painting fails while another thread uses it.
+                        Thread.Sleep(30);
+                        var device = GetDC(handle);
+                        // 0x00BBGGRR
+                        Volatile.Write(ref early, GetPixel(device, 100, 100) == 0xC8780A);
+                        ReleaseDC(handle, device);
+                    }
+                    Thread.Sleep(1);
+                }
+            }) { IsBackground = true }.Start();
+        };
+        window.Shown += (_, _) =>
+        {
+            Console.WriteLine($"background first={Volatile.Read(ref early)}");
+            window.Close();
+        };
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern nint GetDC(nint window);
+
+    [DllImport("user32.dll")]
+    private static extern int ReleaseDC(nint window, nint device);
+
+    [DllImport("gdi32.dll")]
+    private static extern uint GetPixel(nint device, int x, int y);
 }

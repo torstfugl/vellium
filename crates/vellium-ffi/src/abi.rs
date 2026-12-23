@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// Both sides check this before anything else.
-pub const ABI_VERSION: u32 = 2;
+pub const ABI_VERSION: u32 = 3;
 
 #[derive(Debug, Default)]
 pub struct Window(EmbeddedWindow);

@@ -26,6 +26,7 @@ internal static class Program
                 Size = new Size(640, 480),
                 Chromeless = true,
                 Activate = false,
+                Background = args[0] == "background" ? Scenarios.Background : null,
                 AppName = "VelliumTestHost",
                 DataDirectory = args[1],
                 AssetRoot = args[0] == "asset-root" ? PageRoot : null,
@@ -35,6 +36,7 @@ internal static class Program
             {
                 "lifecycle" or "asset-root" => Scenarios.Lifecycle,
                 "handler-throws" => Scenarios.HandlerThrows,
+                "background" => Scenarios.ShowsBackground,
                 _ => throw new ArgumentException($"Unknown scenario {args[0]}."),
             };
             scenario(window);

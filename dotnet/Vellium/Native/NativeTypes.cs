@@ -66,6 +66,7 @@ internal struct NativeOptions
     public byte Chromeless;
     public byte Resizable;
     public byte Activate;
+    public int Background;
 }
 
 [StructLayout(LayoutKind.Sequential)]

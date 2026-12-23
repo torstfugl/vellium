@@ -30,6 +30,12 @@ public sealed record WindowOptions
     /// <summary>The state the window opens in.</summary>
     public WindowState State { get; init; }
 
+    /// <summary>
+    /// Opens the window as soon as it exists, filled with this color until the page has drawn. Without one the window
+    /// waits for the page. Only Windows does so.
+    /// </summary>
+    public Color? Background { get; init; }
+
     /// <summary>A PNG or ICO file.</summary>
     public string? IconPath { get; init; }
 

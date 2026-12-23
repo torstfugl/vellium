@@ -186,6 +186,7 @@ public sealed unsafe partial class VelliumWindow : IDisposable
             Chromeless = ToByte(_options.Chromeless),
             Resizable = ToByte(_options.Resizable),
             Activate = ToByte(_options.Activate),
+            Background = _options.Background is { } color ? color.ToArgb() & 0xFFFFFF : -1,
         };
         var self = GCHandle.Alloc(this);
         NativeStatus status;
