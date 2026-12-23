@@ -300,7 +300,22 @@ impl Candidate {
         let layout = &node.layout;
         let port = layout.size - layout.border.sum_axes();
         let [taller, wider] = if measure {
-            self.overflows(tree, Size::default())
+            // Chromium counts a gutter without a scrollbar in it as room.
+            let empty = if self.stable && y.is_scrollable() {
+                let bar = y == Overflow::Scroll
+                    || y == Overflow::Auto && self.overflows(tree, Size::default())[0];
+                let gutters = node.gutter.left + node.gutter.right;
+                gutters - if bar { self.vertical } else { 0.0 }
+            } else {
+                0.0
+            };
+            self.overflows(
+                tree,
+                Size {
+                    width: empty.max(0.0),
+                    height: 0.0,
+                },
+            )
         } else {
             [false; 2]
         };

@@ -1051,3 +1051,42 @@ fn a_scroller_as_wide_as_its_scrollbars_leaves_the_page_its_own() {
     let gutter = tree.nodes[&tree.root].scroll.as_deref().unwrap().gutter;
     assert_eq!((gutter.right, gutter.bottom), (15.0, 0.0));
 }
+
+/// `scrollbar-gutter: stable` leaves room at the side, and content that ends
+/// there needs no scrollbar unless there is a vertical one in it. The sizes are
+/// Chromium's.
+#[test]
+fn content_that_ends_in_an_empty_gutter_needs_no_scrollbar() {
+    let pack = Fixture::new("body { margin: 0 }").pack();
+    for (gutter, size, expected) in [
+        ("stable", (95, 20), (85, 60)),
+        ("stable", (110, 20), (85, 45)),
+        ("stable", (80, 90), (85, 60)),
+        ("stable; direction: rtl", (95, 20), (85, 60)),
+        ("stable; direction: rtl", (110, 20), (85, 45)),
+        ("stable both-edges", (95, 20), (70, 60)),
+        ("stable both-edges", (110, 20), (70, 45)),
+        ("stable both-edges", (80, 90), (70, 60)),
+        ("stable both-edges; overflow-y: hidden", (95, 20), (70, 60)),
+        ("stable both-edges; overflow-y: scroll", (80, 20), (70, 60)),
+        ("stable both-edges; overflow-y: scroll", (95, 20), (70, 45)),
+    ] {
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let style =
+            format!("width: 100px; height: 60px; overflow: auto; scrollbar-gutter: {gutter}");
+        let port = edits.element(BODY, "div", &[("style", &style)]);
+        let style = format!("width: {}px; height: {}px", size.0, size.1);
+        edits.element(port, "div", &[("style", &style)]);
+        edits.flush(&mut [&mut engine]);
+        let query = Query::BoxMetrics(NodeId::from_raw(port));
+        let frame = input(ScrollbarTheme::Fluent);
+        let QueryValue::BoxMetrics(found) = engine.query(&frame, query).unwrap() else {
+            panic!()
+        };
+        let found = (found.client_width, found.client_height);
+        assert_eq!(found, expected, "{gutter}, {size:?}");
+    }
+}
