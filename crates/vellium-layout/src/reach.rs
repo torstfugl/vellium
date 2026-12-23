@@ -7,7 +7,9 @@
 //! an update touched and only as far up as something changes.
 use std::collections::{HashMap, HashSet};
 
-use taffy::{LayoutOutput, Point, Rect, ResolveOrZero, ScrollableOverflow, Size};
+use taffy::{
+    CollapsibleMarginSet, LayoutOutput, Point, Rect, ResolveOrZero, ScrollableOverflow, Size,
+};
 use vellium_types::fragment::FragmentKind;
 
 use crate::{
@@ -16,6 +18,43 @@ use crate::{
     stacks::{Segment, contribution, overflow_contribution},
     tree::{BoxNode, BoxTree, Content},
 };
+
+/// Where the boxes laid out so far on one level end.
+pub(crate) struct FlowEnd {
+    /// The end of the last one that margins do not collapse through.
+    pub edge: f32,
+    margins: CollapsibleMarginSet,
+}
+
+impl FlowEnd {
+    pub fn new(edge: f32) -> Self {
+        Self {
+            edge,
+            margins: CollapsibleMarginSet::ZERO,
+        }
+    }
+
+    /// Goes past a box that starts at `top`, and returns the end of its
+    /// margins with all that collapse with them.
+    fn pass(&mut self, node: &BoxNode, top: f32) -> f32 {
+        let height = node.layout.size.height;
+        let full = node.cache.full.as_ref().map(|full| &full.output);
+        let margins = full
+            .map_or(CollapsibleMarginSet::ZERO, |full| full.bottom_margin)
+            .collapse_with_margin(node.layout.margin.bottom);
+        if let Some(full) = full.filter(|full| full.margins_can_collapse_through) {
+            self.margins = self
+                .margins
+                .collapse_with_set(margins)
+                .collapse_with_set(full.top_margin)
+                .collapse_with_margin(node.layout.margin.top);
+            return self.edge + self.margins.resolve();
+        }
+        self.edge = top + height;
+        self.margins = margins;
+        self.edge + margins.resolve().max(-height)
+    }
+}
 
 /// The boxes with a transform.
 #[derive(Debug, Default)]
@@ -206,9 +245,10 @@ impl BoxTree<'_> {
         reversed: Point<bool>,
     ) -> Rect<f32> {
         let mut edges = NOTHING;
+        let mut end = FlowEnd::new(padding.top - origin.y);
         for &child in self.layout_children(id) {
             if self.in_flow(child) {
-                edges = edges.union(self.margin_box(child, id));
+                edges = edges.union(self.margin_box(child, id, &mut end));
             }
         }
         let edges = moved(edges, origin);
@@ -236,19 +276,14 @@ impl BoxTree<'_> {
     }
 
     /// The margin box of a box in `around` before it moves as a relative one, or
-    /// the furthest edges of those in a segment.
-    pub fn margin_box(&self, id: Id, around: Id) -> Rect<f32> {
+    /// the furthest edges of those in a segment. `end` is where the boxes
+    /// before it end.
+    pub fn margin_box(&self, id: Id, around: Id, end: &mut FlowEnd) -> Rect<f32> {
         let node = &self[id];
         let Size { width, height } = node.layout.size;
-        let mut margin = node.layout.margin;
-        // Margins can collapse in a block, and only negative ones count yet.
-        if matches!(
-            self[around].style.display,
-            taffy::Display::Block | taffy::Display::FlowRoot
-        ) {
-            margin = margin.map(|value| value.min(0.0));
-        }
+        let margin = node.layout.margin;
         let at = self.flow_origin(id, around);
+        let bottom = end.pass(node, at.y);
         if let Content::Segment(segment) = &node.content {
             return moved(segment.margins, at);
         }
@@ -256,12 +291,12 @@ impl BoxTree<'_> {
             left: at.x - margin.left.max(-width),
             right: at.x + width + margin.right.max(-width),
             top: at.y - margin.top.max(-height),
-            bottom: at.y + height + margin.bottom.max(-height),
+            bottom,
         }
     }
 
     /// Where a box in `around` is before it moves as a relative one.
-    pub fn flow_origin(&self, id: Id, around: Id) -> Point<f32> {
+    fn flow_origin(&self, id: Id, around: Id) -> Point<f32> {
         let node = &self[id];
         let basis = node
             .asked

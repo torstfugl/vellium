@@ -416,38 +416,6 @@ impl<'a> BoxTree<'a> {
         }
     }
 
-    pub fn overflow_rect(&self, id: Id) -> taffy::Rect<f32> {
-        let node = &self[id];
-        let layout = &node.layout;
-        let mut rect = node.reached_overflow();
-        if layout.padding.bottom > 0.0
-            && node
-                .css
-                .as_ref()
-                .is_some_and(|css| css.get_overflow_y().is_scrollable())
-            && matches!(node.content, Content::Container | Content::Table(_))
-        {
-            // Include end padding beyond in-flow margin boxes when Taffy's
-            // overflow result ends at the child.
-            for child in self.layout_children(id).iter().map(|&id| &self[id]) {
-                let end = match &child.content {
-                    Content::Segment(segment) => child.layout.location.y + segment.bottom,
-                    _ if !child.style.position.is_out_of_flow()
-                        && child.style.display != taffy::Display::None =>
-                    {
-                        let child = &child.layout;
-                        child.location.y + child.size.height + child.margin.bottom
-                    }
-                    _ => continue,
-                };
-                rect.bottom = rect
-                    .bottom
-                    .max(end + layout.padding.bottom - layout.border.top);
-            }
-        }
-        rect
-    }
-
     pub fn add(
         &mut self,
         owner: NodeId,

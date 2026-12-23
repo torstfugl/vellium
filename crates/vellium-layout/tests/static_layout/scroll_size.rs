@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! What boxes scroll, without transforms. The sizes are the ones Chromium gives.
+use vellium_layout::StaticDocument;
+use vellium_types::{engine::DocumentEngine, render::resource_channel};
+
 use super::{
-    Fixture,
+    BODY, Fixture,
     editor::Edits,
     query_tests::input,
     transform_overflow_tests::{CSS, page, sizes},
@@ -76,4 +79,117 @@ fn relative_boxes_count_where_they_were_too() {
             [200, 45, 100, 45],
         ),
     ]);
+}
+
+#[test]
+fn the_end_margins_of_boxes_count() {
+    check(&[
+        (
+            &["", "width: 200px; height: 100px; margin: 4px"],
+            [208, 108, 85, 45],
+        ),
+        (
+            &["padding: 5px", "width: 200px; height: 100px; margin: 4px"],
+            [218, 118, 95, 55],
+        ),
+        (
+            &["direction: rtl", "width: 200px; margin: 4px"],
+            [208, 48, 85, 45],
+        ),
+        (
+            &["display: flex", "width: 200px; margin: 4px"],
+            [208, 48, 85, 45],
+        ),
+        (
+            &["", "width: 200px; margin: 0 -10px 0 0"],
+            [200, 45, 100, 45],
+        ),
+        (
+            &["padding: 5px", "height: 80px; margin-bottom: -10px"],
+            [95, 85, 95, 70],
+        ),
+        (
+            &["", "height: auto", "height: 80px; margin-bottom: 4px"],
+            [85, 84, 85, 60],
+        ),
+        (
+            &[
+                "",
+                "height: 80px; margin-bottom: 20px",
+                "height: 90px; margin-bottom: 30px",
+            ],
+            [85, 100, 85, 60],
+        ),
+        (&["", "margin: 70px 0 0 0; height: 0"], [85, 70, 85, 60]),
+        (
+            &[
+                "",
+                "width: 200px; margin: 4px; transform: translateX(-20px)",
+            ],
+            [208, 48, 85, 45],
+        ),
+        (
+            &[
+                "",
+                "width: 90px; margin: 14px; transform: translate(30px, 40px)",
+            ],
+            [134, 94, 85, 45],
+        ),
+        (
+            &[
+                "padding: 6px",
+                "position: relative; left: 3px; top: 4px; width: 200px; height: 200px",
+            ],
+            [212, 212, 97, 57],
+        ),
+        (
+            &[
+                "",
+                "position: relative; left: -20px; top: -20px; width: 200px; height: 100px; margin: 4px",
+            ],
+            [208, 108, 85, 45],
+        ),
+    ]);
+}
+
+/// A long stack is laid out in segments, which add up their own boxes.
+#[test]
+fn long_stacks_count_margins_and_relative_boxes() {
+    let pack = Fixture::new(
+        "body { margin: 0 } #scroll { width: 100px; height: 60px; overflow: auto; padding: 5px }
+         #scroll > div { height: 10px }",
+    )
+    .pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let scroll = edits.element(BODY, "div", &[("id", "scroll")]);
+    let rows: Vec<_> = (0..200)
+        .map(|_| edits.element(scroll, "div", &[]))
+        .collect();
+    for (row, style, expected) in [
+        (0, "", [95, 2010, 95, 70]),
+        (199, "margin: 4px 0", [95, 2018, 95, 70]),
+        (150, "width: 200px; margin-right: 30px", [240, 2018, 95, 55]),
+        (
+            150,
+            "width: 200px; position: relative; left: -150px",
+            [210, 2018, 95, 55],
+        ),
+        (199, "position: relative; top: -300px", [210, 2010, 95, 55]),
+        (199, "height: 0; margin: 30px 0 40px", [210, 2040, 95, 55]),
+        (150, "margin-bottom: 700px", [95, 2740, 95, 70]),
+        (151, "margin-top: -690px", [95, 2220, 95, 70]),
+    ] {
+        edits.attribute(rows[row], "style", style);
+        edits.flush(&mut [&mut engine]);
+        assert_eq!(
+            sizes(&mut engine, &input(), scroll),
+            expected,
+            "{row} {style}"
+        );
+        let counts = engine.layout_counts();
+        assert_eq!(counts.stacks_rejected.iter().sum::<u64>(), 0, "{counts}");
+    }
 }

@@ -16,7 +16,7 @@ use vellium_types::fragment::FragmentKind;
 use crate::{
     Id,
     boxes::counts_items,
-    reach::scrolls,
+    reach::{FlowEnd, scrolls},
     splice,
     tree::{BoxTree, Content},
 };
@@ -67,8 +67,6 @@ pub(crate) struct Segment {
     /// The furthest edges of the items' margin boxes, before they move as
     /// relative ones. A scroll container pads past these.
     pub margins: Rect<f32>,
-    /// The furthest bottom margin edge of any item.
-    pub bottom: f32,
     /// The first item's margins collapse through it.
     leading: bool,
     /// A segment inside starts with such an item.
@@ -95,7 +93,6 @@ impl Default for Segment {
                 bottom: f32::INFINITY,
             },
             margins: far,
-            bottom: f32::NEG_INFINITY,
             leading: false,
             inner: false,
             negative: false,
@@ -243,17 +240,13 @@ impl BoxTree<'_> {
             return output;
         }
         let mut data = Segment::default();
-        let mut end = 0.0;
+        let mut end = FlowEnd::new(0.0);
         for (index, &item) in self[id].children.iter().enumerate() {
             let node = &self[item];
             let location = node.layout.location;
-            if !collapses_through(node) {
-                end = self.flow_origin(item, id).y + node.layout.size.height;
-            }
-            data.margins = data.margins.union(self.margin_box(item, id));
+            data.margins = data.margins.union(self.margin_box(item, id, &mut end));
             if let Content::Segment(inner) = &node.content {
                 data.add(location, inner.far, inner.near);
-                data.bottom = data.bottom.max(location.y + inner.bottom);
                 data.inner |= inner.inner || index > 0 && inner.leading;
                 data.negative |= inner.negative;
                 if index == 0 {
@@ -261,10 +254,6 @@ impl BoxTree<'_> {
                 }
                 continue;
             }
-            let layout = &node.layout;
-            data.bottom = data
-                .bottom
-                .max(location.y + layout.size.height + layout.margin.bottom);
             if index == 0 {
                 data.leading = collapses_through(node);
             }
@@ -272,7 +261,7 @@ impl BoxTree<'_> {
                 data.add(location, far, far);
             }
         }
-        data.negative |= end < 0.0;
+        data.negative |= end.edge < 0.0;
         self[id].content = Content::Segment(data);
         output
     }

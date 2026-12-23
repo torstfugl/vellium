@@ -75,7 +75,7 @@ impl Emitter<'_, '_> {
         let margin = edges(layout.margin);
         let scrollport = inset(rect, layout_border);
         let content_box = inset(scrollport, padding);
-        let overflow_rect = self.tree.overflow_rect(node);
+        let overflow_rect = self.tree[node].reached_overflow();
         let mut overflow = Rect::new(
             scrollport.origin.x + overflow_rect.left,
             scrollport.origin.y + overflow_rect.top,

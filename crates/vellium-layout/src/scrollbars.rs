@@ -398,7 +398,7 @@ impl Candidate {
     /// Whether the content is taller and wider than the box with this much
     /// more room.
     fn overflows(&self, tree: &BoxTree<'_>, room: Size) -> [bool; 2] {
-        let rect = tree.overflow_rect(self.id);
+        let rect = tree[self.id].reached_overflow();
         let layout = &tree[self.id].layout;
         let port = layout.size - layout.border.sum_axes();
         let over = |start: f32, end: f32, port: f32, room: f32| {
