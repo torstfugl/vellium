@@ -445,6 +445,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                 tokens.push(Token::Relative(mover.clone()));
                 self.movers.push(mover);
             }
+            tokens.push(Token::Open);
             let controls = bidi_controls(&style);
             if let Some((enter, _)) = controls {
                 tokens.push(Token::Bidi(enter));

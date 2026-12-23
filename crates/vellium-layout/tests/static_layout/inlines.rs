@@ -931,6 +931,74 @@ fn a_transformed_box_on_a_line_scrolls_to_where_it_shows() {
 }
 
 #[test]
+fn an_absolute_box_is_on_the_line_of_the_inline_box_it_starts() {
+    let on = r#"<i id="a" class="on" style="width: 6px; height: 5px"></i>"#;
+    let page = |inner: &str| format!(r#"<div style="width: 60px">{inner}</div>"#);
+    let lines = &[[0.0, 27.0, 40.0, 17.0], [0.0, 51.0, 17.8, 17.0]];
+    // The text of the inline box wraps, and the box in it goes along.
+    for before in [
+        "aaa bb ",
+        "aaa-bb-",
+        r#"aaa <b style="display: inline-block; width: 15px; height: 9px"></b>"#,
+    ] {
+        for inside in [
+            format!("{on}ccccc dd"),
+            format!("<b>{on}ccccc dd</b>"),
+            format!("<b>{on}</b>ccccc dd"),
+        ] {
+            let markup = page(&format!(
+                r#"{before}<span id="m" class="moved">{inside}</span>"#
+            ));
+            assert_boxes(&markup, &[("m", lines), ("a", &[[0.0, 24.0, 6.0, 5.0]])]);
+        }
+    }
+    // It stays behind text that no inline box starts after, without the space
+    // there.
+    let stays: &[Boxes<'_>] = &[
+        (
+            &format!(r#"aaa <span id="m" class="moved">bb {on}ccccc dd</span>"#),
+            &[("a", &[[48.93, 0.0, 6.0, 5.0]])],
+        ),
+        (
+            &format!(r#"aaa <span id="m" class="moved">bb {on}</span>ccccc dd"#),
+            &[
+                ("m", &[[31.14, 3.0, 17.8, 17.0]]),
+                ("a", &[[48.93, 0.0, 6.0, 5.0]]),
+            ],
+        ),
+        (
+            &format!("aaa bb {on}ccccc dd"),
+            &[("a", &[[48.93, 0.0, 6.0, 5.0]])],
+        ),
+    ];
+    for (inner, expected) in stays {
+        assert_boxes(&page(inner), expected);
+    }
+    // Against the start and the end of the inline box.
+    let corner = r#"<i id="a" class="on" style="top: 0; left: 0; width: 6px; height: 5px"></i>"#;
+    let markup = page(&format!(
+        r#"aaa bb <span class="moved">{corner}ccccc dd</span>"#
+    ));
+    assert_boxes(&markup, &[("a", &[[0.0, 27.0, 6.0, 5.0]])]);
+    // Its padding stays on the line before, which Chromium wraps too.
+    let markup = page(&format!(
+        r#"aaa bb <span class="moved" style="padding: 0 3px">{corner}ccccc dd</span>"#
+    ));
+    assert_boxes(&markup, &[("a", &[[0.0, 27.0, 6.0, 5.0]])]);
+}
+
+fn assert_boxes(markup: &str, expected: &[(&str, &[[f32; 4]])]) {
+    let mut fixture = sans_page("");
+    let built = build(&mut fixture, markup);
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+    let mut page = Page::open(&pack, built);
+    for (id, rects) in expected {
+        let found = page.rects(id);
+        assert!(close(&found, rects), "{id} in {markup}: {found:?}");
+    }
+}
+
+#[test]
 fn an_inline_box_is_drawn_without_its_transform() {
     let mut fixture = sans_page(
         "@keyframes turn { to { transform: rotate(90deg); opacity: 0.5 } }

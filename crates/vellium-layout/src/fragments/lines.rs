@@ -210,6 +210,10 @@ impl Emitter<'_, '_> {
                 }
             }
             for child in std::mem::take(&mut carried) {
+                let place = Rect::new(aligned_start, origin.y + metrics.baseline, 0.0, 0.0);
+                if let Some(ancestor) = self.around_on_line(child) {
+                    slices.text(self.document, ancestor, owner, place);
+                }
                 self.visit_in_relative(child, inline, &mut parts, on_line);
             }
             for item in line.items() {
@@ -218,8 +222,7 @@ impl Emitter<'_, '_> {
                         let child = Id::from(item.id as usize);
                         if item.kind == InlineBoxKind::OutOfFlow
                             && line_index + 1 < line_count
-                            && inline.relative_around(child).is_some()
-                            && inline.starts_next_line(&layout, &line, inline.place_of(child))
+                            && inline.starts_next_line(&line, child)
                         {
                             carried.push(child);
                             continue;
@@ -238,14 +241,7 @@ impl Emitter<'_, '_> {
                                 item.width,
                                 item.height,
                             );
-                            // A marker belongs to the list item around the line,
-                            // and generated content to its own element.
-                            let around = match data.kind {
-                                FragmentKind::Marker => None,
-                                FragmentKind::Before | FragmentKind::After => Some(data.owner),
-                                _ => self.document.flat_parent(data.owner),
-                            };
-                            if let Some(ancestor) = around {
+                            if let Some(ancestor) = self.around_on_line(child) {
                                 slices.text(self.document, ancestor, owner, child_rect);
                             }
                             self.visit_in_relative(child, inline, &mut parts, on_line);
@@ -704,6 +700,17 @@ impl Emitter<'_, '_> {
     }
 
     /// Visits a box on a line and adds it to the relative inline box it is in.
+    /// The element around a box on a line. A marker belongs to the list item
+    /// around the line, and generated content to its own element.
+    fn around_on_line(&self, child: Id) -> Option<NodeId> {
+        let data = &self.tree[child];
+        match data.kind {
+            FragmentKind::Marker => None,
+            FragmentKind::Before | FragmentKind::After => Some(data.owner),
+            _ => self.document.flat_parent(data.owner),
+        }
+    }
+
     fn visit_in_relative(
         &mut self,
         child: Id,

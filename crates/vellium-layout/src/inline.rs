@@ -46,6 +46,8 @@ pub(crate) enum Token {
         block: bool,
     },
     Bidi(&'static str),
+    /// The start of an inline box.
+    Open,
     /// What follows is in a relative inline box, up to `EndRelative`.
     Relative(Mover),
     EndRelative,
@@ -96,6 +98,9 @@ struct Object {
     kind: InlineBoxKind,
     /// The relative inline box around it.
     relative: Option<usize>,
+    /// Whether an inline box starts between the text or box before it and
+    /// this one, if it is out of flow.
+    opened: bool,
 }
 
 #[derive(Debug)]
@@ -113,7 +118,8 @@ pub(crate) struct Inline {
     in_relative: HashMap<NodeId, usize>,
     /// The relative inline boxes by their elements.
     owned: HashMap<NodeId, usize>,
-    /// Where the boxes are in `objects`, if there are relative inline boxes.
+    /// Where the boxes are in `objects`, if there are relative inline boxes or
+    /// out-of-flow ones.
     places: HashMap<Id, usize>,
     single_line: bool,
     is_control: bool,
@@ -324,8 +330,11 @@ impl Inline {
         let mut ahead_of_space = 0;
         let mut at_word_start = true;
         let mut relative = None;
+        // Whether an inline box starts after the last text or box.
+        let mut opened = false;
         for token in tokens {
             match token {
+                Token::Open => opened = true,
                 Token::Relative(mover) => {
                     let index = result.relatives.len();
                     result.owned.entry(mover.owner).or_insert(index);
@@ -383,10 +392,12 @@ impl Inline {
                             {
                                 space = Some((style_owner, css.clone(), source));
                                 ahead_of_space = 0;
+                                opened = false;
                             }
                             at_word_start = true;
                             continue;
                         }
+                        opened = false;
                         if ch == '\n' && collapse != Collapse::PreserveSpaces {
                             space = None;
                         } else if let Some((owner, css, source)) = space.take() {
@@ -418,6 +429,7 @@ impl Inline {
                 }
                 Token::Break { owner, css } => {
                     space = None;
+                    opened = false;
                     if let Some(relative) = relative {
                         result.in_relative.insert(owner, relative);
                     }
@@ -436,6 +448,7 @@ impl Inline {
                 Token::Bidi(control) => result.text_mut().push_str(control),
                 Token::Positioned { id, block } => {
                     result.push_object(id, InlineBoxKind::OutOfFlow, relative);
+                    result.objects.last_mut().expect("the new object").opened = opened;
                     if block {
                         result.block_positioned.push(id);
                         ahead_of_space = 0;
@@ -448,10 +461,12 @@ impl Inline {
                         result.push_space(ahead_of_space, owner, &css, source);
                     }
                     ahead_of_space = 0;
+                    opened = start;
                     result.push_object(id, InlineBoxKind::InFlow, relative);
                     result.text_mut().push('\u{fffc}');
                 }
                 Token::Box(id, replaced) => {
+                    opened = false;
                     if let Some((owner, css, source)) = space.take() {
                         result.push_space(ahead_of_space, owner, &css, source);
                     }
@@ -474,7 +489,8 @@ impl Inline {
                 }
             }
         }
-        if !result.relatives.is_empty() {
+        let out_of_flow = |object: &Object| object.kind == InlineBoxKind::OutOfFlow;
+        if !result.relatives.is_empty() || result.objects.iter().any(out_of_flow) {
             let objects = result.objects.iter().enumerate();
             result.places = objects.map(|(place, object)| (object.id, place)).collect();
         }
@@ -495,6 +511,7 @@ impl Inline {
             id,
             kind,
             relative,
+            opened: false,
         });
     }
 
@@ -640,19 +657,20 @@ impl Inline {
         self.owned.get(&owner).copied()
     }
 
-    /// Whether an out-of-flow box at `index` belongs to the line after `line`.
-    /// Parley leaves one that follows a wrapping space at the end of the
-    /// line, and Chromium puts it at the start of the next one.
-    pub(crate) fn starts_next_line(
-        &self,
-        layout: &TextLayout<TextBrush>,
-        line: &parley::Line<'_, TextBrush>,
-        index: usize,
-    ) -> bool {
-        !layout.is_rtl()
-            && line.break_reason() == parley::BreakReason::Regular
+    /// Whether an out-of-flow box belongs to the line after `line`. Parley
+    /// leaves one that is where the text wraps at the end of the line.
+    /// Chromium wraps ahead of an inline box that starts there, with what is
+    /// in it, and ahead of what follows a space with no room on the line.
+    pub(crate) fn starts_next_line(&self, line: &parley::Line<'_, TextBrush>, id: Id) -> bool {
+        let Some(&place) = self.places.get(&id) else {
+            return false;
+        };
+        let Object { index, opened, .. } = self.objects[place];
+        let metrics = line.metrics();
+        let room = metrics.inline_max_coord - metrics.inline_min_coord;
+        line.break_reason() == parley::BreakReason::Regular
             && index == line.text_range().end
-            && self.text[..index].ends_with(' ')
+            && (opened || self.text[..index].ends_with(' ') && metrics.advance > room + 0.01)
     }
 
     /// Where a box is in the text of a paragraph with relative inline boxes.
@@ -1172,11 +1190,26 @@ impl BoxTree<'_> {
                             }) {
                                 y = line.metrics().block_max_coord;
                             }
-                        } else if inline.starts_next_line(&layout, &line, index)
-                            && let Some(next) = layout.get(line_index + 1)
-                        {
-                            x = next.metrics().inline_min_coord + next.metrics().offset;
-                            y = next.metrics().block_min_coord;
+                        } else {
+                            let next = layout
+                                .get(line_index + 1)
+                                .filter(|_| inline.starts_next_line(&line, child));
+                            let metrics = next.as_ref().unwrap_or(&line).metrics();
+                            let start = metrics.inline_min_coord + metrics.offset;
+                            if next.is_some() {
+                                x = start
+                                    + if layout.is_rtl() {
+                                        metrics.advance
+                                    } else {
+                                        0.0
+                                    };
+                                y = metrics.block_min_coord;
+                            } else if !layout.is_rtl()
+                                && line.break_reason() == parley::BreakReason::Regular
+                            {
+                                // The space where the line wraps is not on it.
+                                x = x.min(start + metrics.advance - metrics.hanging_advance);
+                            }
                         }
                         if let Some(relative) = relative {
                             let offset = inline.relatives[relative].offset;

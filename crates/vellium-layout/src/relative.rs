@@ -92,6 +92,8 @@ pub(crate) struct Piece {
     pub y: [f32; 2],
     /// Whether the left and the right edge of the box are on this line.
     pub edges: [bool; 2],
+    /// Whether only edges are. Parley can wrap between them and the text.
+    pub bare: bool,
 }
 
 impl Relative {
@@ -118,7 +120,11 @@ impl Relative {
     /// The containing block for absolute boxes: from the start of the first
     /// piece to the end of the last one, inside the borders.
     fn area(&self, basis: Option<f32>, rtl: bool, calcs: &Calcs) -> Option<OofPositioningArea> {
-        let (first, last) = (self.pieces.first()?, self.pieces.last()?);
+        let mut full = self.pieces.iter().filter(|piece| !piece.bare);
+        let (first, last) = match full.next() {
+            Some(first) => (first, full.next_back().unwrap_or(first)),
+            None => (self.pieces.first()?, self.pieces.last()?),
+        };
         let [padding, border] = self.edges(basis, calcs);
         let inner = |piece: &Piece| {
             let [left, right] = piece.edges;
@@ -153,6 +159,8 @@ struct Found {
     /// The ascent and descent, once text of its own gave them.
     own: Option<[f32; 2]>,
     edges: [bool; 2],
+    /// Whether it has text or a box, in it or in a box in it.
+    full: bool,
 }
 
 impl Found {
@@ -291,6 +299,7 @@ impl BoxTree<'_> {
                                 x: Some([left, right.max(left)]),
                                 baseline: Some(run.baseline()),
                                 own: own.then_some([span.ascent, span.descent]),
+                                full: true,
                                 ..Found::default()
                             },
                         )
@@ -302,7 +311,7 @@ impl BoxTree<'_> {
                         };
                         let mut part = Found::default();
                         if item.kind == InlineBoxKind::OutOfFlow {
-                            if inline.starts_next_line(layout, &line, inline.place_of(child)) {
+                            if inline.starts_next_line(&line, child) {
                                 carried.push(innermost);
                                 continue;
                             }
@@ -310,6 +319,7 @@ impl BoxTree<'_> {
                         } else {
                             let x = [item.x, item.x + item.width];
                             part.x = Some(x);
+                            part.full = !matches!(self[child].content, Content::InlineEdge(_));
                             if let Content::InlineEdge(left) = self[child].content
                                 && self[child].owner == inline.relatives[innermost].mover.owner
                             {
@@ -333,6 +343,7 @@ impl BoxTree<'_> {
                         found.extend(x);
                     }
                     found.empty = found.empty.or(part.empty);
+                    found.full |= part.full;
                     if relative == innermost {
                         found.edges[0] |= part.edges[0];
                         found.edges[1] |= part.edges[1];
@@ -368,6 +379,7 @@ impl BoxTree<'_> {
                     kept: x.map(|x| x.max(kept[0]).min(kept[1])),
                     y,
                     edges: found.edges,
+                    bare: !found.full && found.empty.is_none(),
                 });
             }
         }
