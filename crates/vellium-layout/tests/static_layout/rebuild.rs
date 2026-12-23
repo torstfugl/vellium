@@ -1285,7 +1285,7 @@ fn boxes(side: &mut Side<'_>, frame: &FrameInput<'_>, model: &Model, all: &[u32]
     lines
 }
 
-fn paint(tree: &StaticDocument<'_>, cache: &mut ProjectionCache) -> Frame {
+pub(super) fn paint(tree: &StaticDocument<'_>, cache: &mut ProjectionCache) -> Frame {
     let (tree, mirror) = tree.snapshot();
     vellium_paint::build_window_frame_with_overlays(
         DocumentId::ROOT,
