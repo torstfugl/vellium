@@ -927,3 +927,69 @@ fn a_scroll_container_that_is_built_again_scrolls_with_the_document() {
     }
     assert_eq!(scene.client.patches, 41);
 }
+
+/// Slots decide where these are.
+#[test]
+fn a_slotted_child_that_comes_into_view_is_projected_again() {
+    let pack = Fixture::new(CSS).pack();
+    let mut light = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        let host = edits.element(super::BODY, "div", &[]);
+        light = edits.element(host, "p", &[]);
+        edits.text(light, "slotted");
+        let shadow = edits.attach_shadow(host);
+        let slot = edits.element(shadow, "slot", &[]);
+        edits.record(Opcode::AssignSlot, slot, light, 0);
+    });
+    for class in ["none", "", "none"] {
+        scene.edits.attribute(light, "class", class);
+        scene.update();
+    }
+    assert_eq!(scene.client.patches, 0);
+}
+
+/// The value of a field without a text of its own is in its node.
+#[test]
+fn a_value_without_a_text_is_projected_again() {
+    let pack = Fixture::new(CSS).pack();
+    for (tag, kind) in [("div", "range"), ("canvas", "text")] {
+        let mut field = 0;
+        let mut scene = Scene::new(&pack, |edits| {
+            let around = edits.element(super::BODY, tag, &[]);
+            field = edits.element(around, "input", &[("type", kind)]);
+        });
+        for (step, value) in ["20", "70"].into_iter().enumerate() {
+            let value = scene.edits.string(value);
+            scene.edits.record(Opcode::SetValue, field, value, 0);
+            if step == 1 {
+                scene.edits.element(super::BODY, "p", &[]);
+            }
+            scene.update();
+        }
+        assert_eq!(scene.client.patches, 0, "{kind} in {tag}");
+    }
+}
+
+/// Most of the scroll containers leave one by one, and one projection forgets
+/// their places.
+#[test]
+fn places_of_scroll_containers_that_went_are_projected_again() {
+    let pack = Fixture::new(CSS).pack();
+    let mut scrollers = Vec::new();
+    let mut scene = Scene::new(&pack, |edits| {
+        for seed in 0..500 {
+            let block = edits.element(super::BODY, "p", &[]);
+            edits.text(block, &sentence(seed, 3));
+        }
+        for seed in 0..100 {
+            let scroller = edits.element(super::BODY, "div", &[("class", "scroller")]);
+            edits.text(scroller, &sentence(seed, 90));
+            scrollers.push(scroller);
+        }
+    });
+    for &scroller in &scrollers[..90] {
+        scene.edits.remove(super::BODY, scroller);
+        scene.update();
+    }
+    assert_eq!(scene.client.patches, 89);
+}
