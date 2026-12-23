@@ -853,6 +853,24 @@ fn removed_text_decorations_leave_the_text_in_blocks_that_have_their_own() {
     }
 }
 
+/// A scrollbar changes sides with the direction and leaves no gutter behind.
+#[test]
+fn a_new_direction_moves_the_gutter_of_a_scrollbar() {
+    let css = ".port { overflow: scroll; height: 40px } .rtl { direction: rtl }
+        .both { scrollbar-gutter: stable both-edges }";
+    let pack = Fixture::new(css).pack();
+    let mut run = Run::new(&pack, 0);
+    let port = run.edits.element(super::BODY, "div", &[]);
+    run.edits.element(port, "p", &[]);
+    for class in ["port", "port rtl", "port", "port both", "port rtl", "port"] {
+        run.edits.attribute(port, "class", class);
+        run.update();
+        let [updated, reference] =
+            [&run.updated, &run.reference].map(|engine| dump(engine.snapshot().0));
+        assert_eq!(updated, reference, "{class}");
+    }
+}
+
 /// Measuring a table lays out its cells, and those on a baseline have to go
 /// back to it when the table itself stays as it is.
 #[test]

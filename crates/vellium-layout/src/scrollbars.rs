@@ -194,6 +194,10 @@ struct Candidate {
     overflow: [Overflow; 2],
 }
 
+fn is_rtl(node: &BoxNode) -> bool {
+    node.kind != vellium_types::fragment::FragmentKind::Viewport && node.style.direction.is_rtl()
+}
+
 impl Candidate {
     fn new(
         id: Id,
@@ -248,6 +252,17 @@ impl Candidate {
             })
     }
 
+    /// Whether the vertical gutters in `reserved` are where the box has them
+    /// now. A new direction moves them to the other side.
+    fn keeps_sides(&self, node: &BoxNode, reserved: Edges<f32>) -> bool {
+        let other = if is_rtl(node) {
+            reserved.right
+        } else {
+            reserved.left
+        };
+        self.both_edges || other == 0.0
+    }
+
     /// The gutters the box needs besides those in `reserved`.
     fn edges(
         &self,
@@ -270,8 +285,7 @@ impl Candidate {
             || measure
                 && x == Overflow::Auto
                 && (rect.left < -0.001 || rect.right > port.width + 0.001);
-        let rtl = node.kind != vellium_types::fragment::FragmentKind::Viewport
-            && node.style.direction.is_rtl();
+        let rtl = is_rtl(node);
         let mut edges = reserved;
         if vertical {
             if rtl || self.both_edges {
@@ -586,7 +600,7 @@ pub(crate) fn layout(
             continue;
         };
         let mut edges = bar.edges(tree, viewport, false, nothing);
-        if reserved != nothing && reserved != edges {
+        if reserved != nothing && reserved != edges && bar.keeps_sides(&tree[id], reserved) {
             edges = reserved;
         }
         if edges != nothing {
