@@ -400,9 +400,9 @@ impl<'a> BoxTree<'a> {
 
     /// Lays out a box that was built again. The boxes above it follow only
     /// as far as one of them answers its parent differently than before.
-    pub fn absorb(&mut self, id: Id) {
-        let mut placed_by = Vec::from_iter(self[id].containing);
-        let mut next = Some(id);
+    pub fn absorb(&mut self, rebuilt: Id) {
+        let mut placed_by = Vec::from_iter(self[rebuilt].containing);
+        let mut next = Some(rebuilt);
         while let Some(id) = next {
             let parent = self.boxes.layout_parent(id);
             let node = &mut self[id];
@@ -433,7 +433,9 @@ impl<'a> BoxTree<'a> {
             if !same {
                 placed_by.extend(self[id].containing);
             }
-            if same && placed_by.is_empty() {
+            // The box that places this one asks the same as its parent, so it
+            // has nothing new to learn from the same answers either.
+            if same && (placed_by.is_empty() || id == rebuilt) {
                 return;
             }
             next = parent;
