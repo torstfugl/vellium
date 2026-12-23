@@ -78,7 +78,11 @@ impl<'a, 'b: 'a, E: TElement + 'b> StateAndAttrInvalidationProcessor<'a, 'b, E> 
             selector_caches,
             VisitedHandlingMode::AllLinksVisitedAndUnvisited,
             shared_context.quirks_mode(),
-            NeedsSelectorFlags::No,
+            // An element can meet a selector here for the first time, after the
+            // ancestor filter or the rule map kept the two apart. A selector that
+            // does not match does not restyle the element, so note right here
+            // what in the tree the selector depends on.
+            NeedsSelectorFlags::Yes,
             MatchingForInvalidation::Yes,
         );
 

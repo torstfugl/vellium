@@ -1530,6 +1530,82 @@ fn class_changes_reach_has_selectors_that_were_rejected_without_a_search() {
     }
 }
 
+/// An element that a class change brought in reach of a selector without a
+/// match is restyled when a later edit of a child list completes the match.
+#[test]
+fn child_list_edits_reach_selectors_that_a_class_change_brought_in_reach() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    // 100 holds 101, and 101 holds 102. Each case gives a class to one of them,
+    // then empties 102 or puts 104 before an element, and looks at another.
+    let empty = record(Opcode::Remove, 102, 103, 0);
+    let before = |node| record(Opcode::Insert, node - 1, 104, node);
+    for (rule, changed, edit, styled) in [
+        (".d :empty { width: 20px }", 100, empty, 102),
+        (".x:empty { width: 20px }", 102, empty, 102),
+        (".d > div > :not(:empty) { width: 20px }", 100, empty, 102),
+        ("i + .x { width: 20px }", 102, before(102), 102),
+        ("i ~ .x { width: 20px }", 102, before(102), 102),
+        (".d i + .d { width: 20px }", 100, before(102), 102),
+        (".d i + div { width: 20px }", 100, before(102), 102),
+        (".d i ~ div { width: 20px }", 100, before(102), 102),
+        (".d i + div > div { width: 20px }", 100, before(101), 102),
+        (".d :first-child { width: 20px }", 100, before(102), 104),
+        (".d :last-child { width: 20px }", 100, before(102), 102),
+        (
+            "@scope (.d) { i + div { width: 20px } }",
+            100,
+            before(102),
+            102,
+        ),
+        ("@scope (.d) { :empty { width: 20px } }", 100, empty, 102),
+        (
+            "div { .d & + div, .d i + & { width: 20px } }",
+            100,
+            before(102),
+            102,
+        ),
+    ] {
+        let setup = [
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::DefineAtom, 14, 1, 1),
+            record(Opcode::CreateElement, 100, 6, 1),
+            record(Opcode::CreateElement, 101, 6, 1),
+            record(Opcode::CreateElement, 102, 6, 1),
+            record(Opcode::CreateElement, 103, 7, 1),
+            record(Opcode::CreateElement, 104, 14, 1),
+            record(Opcode::Insert, BODY, 100, CARD),
+            record(Opcode::Insert, 100, 101, 0),
+            record(Opcode::Insert, 101, 102, 0),
+            record(Opcode::Insert, 102, 103, 0),
+        ];
+        let batches = [
+            batch_bytes(&setup, &[rule, "i"]),
+            batch_bytes(&[record(Opcode::SetAttr, changed, CLASS, 0)], &["d x"]),
+            batch_bytes(&[edit], &[]),
+        ];
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        for batch in &batches {
+            document.apply_journal(&mut decoder, batch).unwrap();
+            cascade.update(&mut document, media.clone()).unwrap();
+        }
+        let (mut fresh, mut fresh_decoder, mut fresh_cascade) = load(&pack);
+        for batch in &batches {
+            fresh.apply_journal(&mut fresh_decoder, batch).unwrap();
+        }
+        fresh_cascade.update(&mut fresh, media.clone()).unwrap();
+        let value = |document: &Document| {
+            let style = document.computed_style(id(styled)).unwrap();
+            style.computed_value_to_string(style::properties::PropertyDeclarationId::Longhand(
+                style::properties::LonghandId::Width,
+            ))
+        };
+        assert_eq!(value(&document), value(&fresh), "{rule}");
+    }
+}
+
 /// Children get a new style from a changed parent only where a value they
 /// inherit changed.
 #[test]

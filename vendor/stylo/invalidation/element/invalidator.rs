@@ -12,7 +12,7 @@ use crate::invalidation::element::invalidation_map::{
     RelativeDependencyInvalidationKind, ScopeDependencyInvalidationKind,
 };
 use selectors::matching::matches_compound_selector_from;
-use selectors::matching::{CompoundSelectorMatchingResult, MatchingContext};
+use selectors::matching::{CompoundSelectorMatchingResult, ElementSelectorFlags, MatchingContext};
 use selectors::parser::{Combinator, Component, Selector, SelectorVisitor};
 use selectors::{OpaqueElement, SelectorImpl};
 use smallvec::{SmallVec, smallvec};
@@ -1213,6 +1213,40 @@ where
         (result, next_invalidations)
     }
 
+    /// Notes on the parent if the element matches a later compound of the
+    /// invalidation that sibling combinators join to its first one. An element
+    /// put before this one can then complete the match, and nothing else notes
+    /// that while the sibling is missing.
+    fn note_sibling_dependencies(&mut self, invalidation: &Invalidation<'b>) {
+        let element = self.element;
+        let selector = &invalidation.dependency.selector;
+        let context = self.processor.matching_context();
+        if !context.needs_selector_flags() {
+            return;
+        }
+        let mut offset = invalidation.offset;
+        loop {
+            let Some(length) = selector
+                .iter_raw_parse_order_from(offset)
+                .position(|component| component.is_combinator())
+            else {
+                return;
+            };
+            offset += length + 1;
+            if !selector.combinator_at_parse_order(offset - 1).is_sibling() {
+                return;
+            }
+            context.current_host = invalidation.host;
+            let result = context.nest_for_scope_condition(invalidation.scope, |context| {
+                matches_compound_selector_from(selector, offset, context, element)
+            });
+            if !matches!(result, CompoundSelectorMatchingResult::NotMatched) {
+                element.apply_selector_flags(ElementSelectorFlags::HAS_SLOW_SELECTOR_LATER_SIBLINGS);
+                return;
+            }
+        }
+    }
+
     /// Processes a given invalidation, potentially invalidating the style of
     /// the current element.
     ///
@@ -1230,6 +1264,12 @@ where
             "TreeStyleInvalidator::process_invalidation({:?}, {:?}, {:?})",
             self.element, invalidation, invalidation_kind
         );
+
+        // The siblings after an element have the same ancestors, so they were
+        // looked at when the invalidation came down to them.
+        if matches!(invalidation_kind, InvalidationKind::Descendant(_)) {
+            self.note_sibling_dependencies(invalidation);
+        }
 
         let matching_result = {
             let context = self.processor.matching_context();

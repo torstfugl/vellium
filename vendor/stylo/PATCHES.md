@@ -90,3 +90,21 @@ In `device/servo.rs`, `is_supported_mime_type` reports `image/avif` and
 an `image-set()` item guarded by `type("image/avif")` or
 `type("image/svg+xml")` must not be discarded during computed-value
 selection.
+
+## Note structural dependencies while invalidating
+
+Upstream candidate. Stylo notes on an element that its style depends on
+`:empty`, on its place or on its siblings when it matches the selector for a
+style. The ancestor filter and the rule map skip selectors that cannot match
+yet. When a class, attribute or state change then brings an element in reach
+of such a selector, only the invalidation looks at it, and a selector that
+still does not match left no note. With `.d :empty`, a class `d` on the body
+and then the removal of an element's only child left the old style.
+
+In `invalidation/element/state_and_attributes.rs`, the invalidation now asks
+for selector flags. In `invalidation/element/invalidator.rs`, an invalidation
+that comes down to an element also looks at the compounds behind sibling
+combinators, such as `.g` in `.d div + .g`, and notes the dependence on
+siblings where the element matches one. In
+`invalidation/element/element_wrapper.rs`, the old state of an element ignores
+the flags.

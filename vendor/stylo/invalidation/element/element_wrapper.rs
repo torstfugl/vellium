@@ -288,7 +288,7 @@ where
     }
 
     fn apply_selector_flags(&self, _flags: ElementSelectorFlags) {
-        debug_assert!(false, "Shouldn't need selector flags for invalidation");
+        // The comparison with the current element notes the flags.
     }
 
     fn match_pseudo_element(
