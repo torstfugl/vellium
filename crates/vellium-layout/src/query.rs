@@ -214,6 +214,20 @@ impl<'a> Geometry<'a> {
         )
     }
 
+    /// How much larger than its own size a box shows at its top left corner,
+    /// if a perspective makes that differ from one place to another or by how
+    /// near the box is.
+    pub(crate) fn perspective_scale(&self, fragment: &Fragment) -> Option<f32> {
+        let transform = self.client_transform(fragment);
+        if [transform.m14, transform.m24, transform.m44] == [0.0, 0.0, 1.0] {
+            return None;
+        }
+        let corner = self.tree.resolve(fragment.id, fragment.border_box).origin;
+        transform
+            .outer_transformed_rect(&euclid::rect(corner.x, corner.y, 1.0, 1.0))
+            .map(|unit| unit.size.width.max(unit.size.height))
+    }
+
     /// Maps from the document's space, so the boxes it reads are resolved.
     fn client_transform(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
         use euclid::default::Transform3D;

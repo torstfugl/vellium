@@ -106,7 +106,9 @@ fn a_box_keeps_its_depth_only_right_in_a_box_that_preserves_it() {
     let check = |styles: &[String], deep: bool| {
         let (rect, scale) = shown(styles);
         let width = if deep { 200.0 } else { 50.0 };
-        let expected = if deep { 1.0 } else { 0.5 };
+        // A perspective never makes the bitmaps smaller.
+        let whole = deep || styles.iter().any(|style| style.contains("perspective"));
+        let expected = if whole { 1.0 } else { 0.5 };
         assert!(
             (rect.size.width - width).abs() < 0.01,
             "{styles:?}: {rect:?}"

@@ -128,6 +128,7 @@ impl<'pack> Page<'pack> {
             "transform" => 1000,
             "will-change" => 1001,
             "display" => 1002,
+            "perspective" => 1003,
             _ => unreachable!("a property without an atom"),
         };
         let mut writer = BatchWriter::new();
@@ -490,6 +491,44 @@ fn transforms_multiply_in_3d_until_a_flat_box() {
     for ((styles, expected), text) in cases.iter().zip(texts) {
         let scales = page.scales(text);
         assert!(close(&scales, *expected), "{styles:?}: {scales:?}");
+    }
+}
+
+#[test]
+fn text_below_a_perspective_is_made_at_a_whole_scale() {
+    // The depth of a box in a perspective of 400px, and the scale at each dpr.
+    let cases = [
+        ("translateZ(-300px)", [1.0, 1.0]),
+        ("translateZ(0)", [1.0, 1.0]),
+        ("translateZ(100px)", [1.0, 4.0 / 3.0]),
+        ("translateZ(200px)", [2.0, 2.0]),
+        ("translateZ(250px)", [3.0, 8.0 / 3.0]),
+        // No depth, so nothing that the perspective changes.
+        ("scale(1.4)", [1.4, 1.4]),
+    ];
+    for (index, dpr) in [1.0, 1.5].into_iter().enumerate() {
+        let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
+        let scene = fixture.element(BODY, "div", &[("style", "perspective: 400px")]);
+        let texts = cases.map(|(transform, _)| {
+            let style = format!("transform: {transform}; transform-origin: 0 0");
+            let card = fixture.element(scene, "div", &[("style", &style)]);
+            fixture.text(card, "Near")
+        });
+        let pack = fixture.pack();
+        let mut page = Page::new(&pack, dpr);
+        for ((transform, expected), text) in cases.iter().zip(texts) {
+            let scales = page.scales(text);
+            assert!(
+                close(&scales, expected[index]),
+                "{transform} at {dpr}: {scales:?}"
+            );
+        }
+        page.style(scene, "perspective", "none");
+        page.show(1000);
+        assert_eq!(page.scales(texts[3]), [1.0]);
+        page.style(scene, "perspective", "400px");
+        page.show(2000);
+        assert!(close(&page.scales(texts[3]), 2.0));
     }
 }
 

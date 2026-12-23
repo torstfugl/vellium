@@ -16,7 +16,7 @@ use vellium_types::{
     render::FontInstanceId,
 };
 
-use crate::query::around;
+use crate::query::{Geometry, around};
 
 /// The largest font sizes, in device pixels, that a transform enlarges glyph
 /// bitmaps to, from the best down to those that take the least memory. Text
@@ -203,11 +203,15 @@ struct Space {
     flattens: bool,
     /// The scale of its text, which is 0 until it is first worked out.
     scale: f32,
+    /// The scale instead of that one, by a perspective that shows the space.
+    projected: Option<f32>,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct TextScales {
     spaces: FxHashMap<FragmentId, Space>,
+    /// The boxes with a perspective.
+    perspectives: FxHashSet<FragmentId>,
     /// The text fragments with a run at another scale than 1.
     scaled: FxHashSet<FragmentId>,
     near: Vec<Near>,
@@ -228,10 +232,16 @@ impl TextScales {
         for id in changed.removed {
             // What was below it can stay, in the space around it.
             stale |= self.spaces.remove(&id).is_some();
+            self.perspectives.remove(&id);
         }
         for id in changed.made.iter().chain(changed.animated) {
             let fragment = tree.nodes.get(id);
             let change = fragment.and_then(Change::of);
+            if fragment.is_some_and(|f| f.style.properties.perspective.is_some()) {
+                self.perspectives.insert(*id);
+            } else {
+                self.perspectives.remove(id);
+            }
             let (Some(fragment), Some(change)) = (fragment, change) else {
                 stale |= self.spaces.remove(id).is_some();
                 continue;
@@ -258,6 +268,21 @@ impl TextScales {
         }
     }
 
+    /// Works out the scales by perspective, which depend on where boxes are.
+    /// Chromium draws such a layer at a whole scale of device pixels, and at
+    /// least at its natural size.
+    pub fn project(&mut self, geometry: &Geometry<'_>, dpr: f32) {
+        for (id, space) in &mut self.spaces {
+            space.projected = None;
+            if !self.perspectives.is_empty()
+                && matches!(space.change, Change::Transform(_))
+                && let Some(scale) = geometry.perspective_scale(&geometry.tree.nodes[id])
+            {
+                space.projected = Some(((scale * dpr).round() / dpr).max(1.0));
+            }
+        }
+    }
+
     /// Finds the text that is on the screen or less than a screen away, below
     /// a transform that scales it. Tells whether it or a scale is another than
     /// the last time.
@@ -273,8 +298,9 @@ impl TextScales {
         let mut views = FxHashMap::with_capacity_and_hasher(self.spaces.len(), Default::default());
         let mut spaces = Vec::new();
         for (&id, space) in &self.spaces {
-            if space.scale != 1.0 {
-                spaces.push((id, self.view(tree, id, &mut views), space.scale));
+            let scale = space.projected.unwrap_or(space.scale);
+            if scale != 1.0 {
+                spaces.push((id, self.view(tree, id, &mut views), scale));
             }
         }
         let near: Vec<_> = spaces
@@ -525,6 +551,7 @@ impl Space {
             matrix: IDENTITY,
             flattens: true,
             scale: 0.0,
+            projected: None,
         }
     }
 }

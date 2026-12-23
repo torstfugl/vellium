@@ -577,6 +577,12 @@ impl<'pack> StaticDocument<'pack> {
                 removed: &mut changes.removed.iter().map(|fragment| fragment.id),
             },
         );
+        let geometry = Geometry {
+            document: &self.document,
+            tree: &self.snapshot,
+            index: &self.boxes,
+        };
+        self.text_scales.project(&geometry, dpr as f32);
         let moved = self.text_scales.find_near(&self.snapshot);
         // The glyphs of the same text can have changed.
         if !moved && changes.made.is_empty() && changes.shifted.is_empty() {
