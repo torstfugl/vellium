@@ -93,7 +93,7 @@ function setup(runtime = false) {
       return value.trim() === "bold 16px serif" ? value.trim() : null;
     },
     cssParseLetterSpacing(value) {
-      return value === " 5PX " ? "5px" : value === "0" ? "0px" : null;
+      return value === "5PX" ? "5px" : null;
     },
     canvasImageSize(id) {
       calls.push(["image size", id]);
@@ -237,7 +237,7 @@ test("letterSpacing is part of the state and goes with text and its measurement"
   assert.equal(ctx.letterSpacing, "0px");
   ctx.fillText("a", 0, 0);
   ctx.save();
-  ctx.letterSpacing = " 5PX ";
+  ctx.letterSpacing = "5PX";
   assert.equal(ctx.letterSpacing, "5px");
   ctx.letterSpacing = "wide";
   assert.equal(ctx.letterSpacing, "5px");
@@ -256,7 +256,7 @@ test("letterSpacing is part of the state and goes with text and its measurement"
   });
   assert.deepEqual(texts, ["", "5px"]);
 
-  ctx.letterSpacing = " 5PX ";
+  ctx.letterSpacing = "5PX";
   canvas.width = 10;
   assert.equal(ctx.letterSpacing, "0px");
 });

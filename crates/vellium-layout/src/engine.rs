@@ -1695,7 +1695,7 @@ impl DocumentEngine for StaticDocument<'_> {
     }
 
     fn parse_letter_spacing(&self, css: &[u16]) -> Option<Vec<u16>> {
-        self.cascade.canvas_letter_spacing(&self.document, css)
+        self.cascade.canvas_letter_spacing(css)
     }
 
     fn validate_filter(&self, text: &[u16]) -> bool {

@@ -596,9 +596,8 @@ impl<'a> Cascade<'a> {
         font: &str,
         letter_spacing: &str,
     ) -> Option<Arc<ComputedValues>> {
-        let spacing = self
-            .canvas_length(document, letter_spacing)
-            .map_or_else(|| "0px".into(), own_font_length);
+        let spacing =
+            canvas_length(letter_spacing).map_or_else(|| "0px".into(), |l| l.for_own_font());
         self.canvas_declarations(
             document,
             environment,
@@ -606,23 +605,17 @@ impl<'a> Cascade<'a> {
         )
     }
 
-    /// Parses and serializes the CSS length of a canvas's `letterSpacing`.
-    pub fn canvas_letter_spacing(&self, document: &Document, text: &[u16]) -> Option<Vec<u16>> {
-        let length = self.canvas_length(document, &String::from_utf16_lossy(text))?;
-        Some(length.to_css_string().encode_utf16().collect())
-    }
-
-    fn canvas_length(
-        &self,
-        document: &Document,
-        text: &str,
-    ) -> Option<style::values::specified::Length> {
-        use style::{parser::Parse, values::specified::Length};
-        let url = self.document_url.clone().into();
-        let context = author_context(&url, document);
-        Parser::new(text)
-            .parse_entirely(|input| Length::parse(&context, input))
-            .ok()
+    /// Parses a canvas's `letterSpacing` and writes it as Chromium does.
+    pub fn canvas_letter_spacing(&self, text: &[u16]) -> Option<Vec<u16>> {
+        let CanvasLength { value, unit } = canvas_length(&String::from_utf16_lossy(text))?;
+        // Six significant digits, and an exponent keeps all of them.
+        let digits = format!("{value:.5e}");
+        let (mantissa, exponent) = digits.split_once('e')?;
+        let number = match exponent.parse::<i32>().ok()? {
+            -6..=5 => digits.parse::<f64>().ok()?.to_string(),
+            exponent => format!("{mantissa}e{exponent:+}"),
+        };
+        Some(format!("{number}{unit}").encode_utf16().collect())
     }
 
     pub fn canvas_font_css(
@@ -1046,26 +1039,58 @@ fn author_context<'a>(
     )
 }
 
-/// Chromium resolves a canvas's letter spacing against its font alone. That
-/// font stands in for the root element's, and viewports, containers and lines
-/// have no size.
-fn own_font_length(length: style::values::specified::Length) -> String {
-    use style::values::specified::LengthPercentage;
-    let length = match LengthPercentage::from(length) {
-        LengthPercentage::Length(length) => length,
-        calc => return calc.to_css_string(),
+struct CanvasLength {
+    value: f32,
+    /// In lowercase.
+    unit: String,
+}
+
+/// Chromium takes a single dimension for a canvas's letter spacing, without
+/// space around it, and no math function.
+fn canvas_length(text: &str) -> Option<CanvasLength> {
+    let mut input = Parser::new(text);
+    let Ok(&cssparser::Token::Dimension {
+        value, ref unit, ..
+    }) = input.next_including_whitespace()
+    else {
+        return None;
     };
-    let unit = match length.unit() {
-        "rem" => "em",
-        "rex" => "ex",
-        "rch" => "ch",
-        "rcap" => "cap",
-        "ric" => "ic",
-        unit @ ("em" | "ex" | "ch" | "cap" | "ic") => unit,
-        unit @ ("px" | "in" | "cm" | "mm" | "q" | "pt" | "pc") => unit,
-        _ => return "0px".into(),
-    };
-    format!("{}{unit}", length.unitless_value())
+    let unit = unit.to_ascii_lowercase();
+    // Adding zero leaves no negative one.
+    let value = value.clamp(f32::MIN, f32::MAX) + 0.0;
+    let length = CanvasLength { value, unit };
+    (input.next_including_whitespace().is_err() && length.own_unit().is_some()).then_some(length)
+}
+
+impl CanvasLength {
+    /// Chromium resolves the spacing against the font of the canvas alone.
+    /// That font stands in for the root element's, and viewports, containers
+    /// and lines have no size, which gives an empty unit here. `None` if the
+    /// unit is not one of a length.
+    fn own_unit(&self) -> Option<&str> {
+        Some(match &*self.unit {
+            "rem" => "em",
+            "rex" => "ex",
+            "rch" => "ch",
+            "rcap" => "cap",
+            "ric" => "ic",
+            unit @ ("em" | "ex" | "ch" | "cap" | "ic") => unit,
+            unit @ ("px" | "in" | "cm" | "mm" | "q" | "pt" | "pc") => unit,
+            "lh" | "rlh" => "",
+            "cqw" | "cqh" | "cqi" | "cqb" | "cqmin" | "cqmax" => "",
+            unit => {
+                let side = unit.strip_prefix(['s', 'l', 'd']).unwrap_or(unit);
+                matches!(side, "vw" | "vh" | "vi" | "vb" | "vmin" | "vmax").then_some("")?
+            }
+        })
+    }
+
+    fn for_own_font(&self) -> String {
+        match self.own_unit() {
+            None | Some("") => "0px".into(),
+            Some(unit) => format!("{}{unit}", self.value),
+        }
+    }
 }
 
 /// Canvas stream colours are unpremultiplied, sRGB, and stored as RGBA8.
