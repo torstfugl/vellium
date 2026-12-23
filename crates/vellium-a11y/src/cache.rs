@@ -2,7 +2,10 @@
 //! Active-document semantic cache. Layout can move an element without changing
 //! its name or state. Reuse those properties while sampling fresh geometry.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashSet},
+};
 
 use style::{selector_parser::PseudoElement, values::specified::box_::Display};
 use vellium_mirror::{ChildChanges, Document};
@@ -20,7 +23,7 @@ use crate::{
     collections::Place,
     index::Index,
     is_field,
-    names::{Names, control_value, pseudo_text},
+    names::{Names, Owned, control_value, pseudo_text},
     roles,
     structure::{Made, Tree},
 };
@@ -31,8 +34,8 @@ pub struct ProjectionCache {
     styles: BTreeMap<NodeId, StyleInputs>,
     pub(crate) index: Index,
     pub(crate) tree: Tree,
-    /// Whether any node owns another through `aria-owns`.
-    pub(crate) owns: bool,
+    /// What `aria-owns` moved in the last projection.
+    pub(crate) owned: Owned,
     pub(crate) dirty: BTreeSet<NodeId>,
     /// The dirty nodes with more than a new text or field value.
     pub(crate) dirty_properties: BTreeSet<NodeId>,
@@ -180,7 +183,7 @@ impl ProjectionCache {
                 || !self.dirty.contains(&id) && self.names_from_content(doc, id)
         };
         // Owned content reaches a name from outside the element.
-        if self.owns && reached.iter().any(named) {
+        if !self.owned.children.is_empty() && reached.iter().any(named) {
             return Ok(None);
         }
         let dropped = self.rename(doc, reached, &mut edited);
@@ -210,7 +213,7 @@ impl ProjectionCache {
         edited: &mut Edited,
     ) -> Option<Vec<NodeId>> {
         let mut dropped = Vec::new();
-        let names = Names::new(doc, &self.index);
+        let names = Names::new(doc, &self.index, Cow::Borrowed(&self.owned));
         for id in reached {
             let Some(node) = self.properties.get_mut(&id) else {
                 continue;

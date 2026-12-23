@@ -3,7 +3,10 @@
 //! the document that were put in are built from nothing, and the nodes that
 //! read something of them or of what went are put together again.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+};
 
 use vellium_mirror::Document;
 use vellium_types::{
@@ -234,7 +237,7 @@ impl ProjectionCache {
         ids: impl IntoIterator<Item = NodeId>,
         fresh: &HashSet<NodeId>,
     ) -> Vec<Made> {
-        let names = Names::new(doc, &self.index);
+        let names = Names::new(doc, &self.index, Cow::Borrowed(&self.owned));
         let nodes = &self.tree.nodes;
         let resolve = |id: NodeId| nodes.get(&id).map(|kept| kept.ax);
         let mut hint_content = BTreeMap::new();
@@ -310,7 +313,7 @@ impl ProjectionCache {
         ids: &mut A11yNodeIds,
         base: &url::Url,
     ) -> Result<Option<Edited>, EngineError> {
-        if self.owns || self.tree.nodes.is_empty() {
+        if !self.owned.children.is_empty() || self.tree.nodes.is_empty() {
             return Ok(None);
         }
         let Some((roots, lists)) = self.changed_parts(doc) else {
@@ -404,7 +407,7 @@ impl ProjectionCache {
         }
 
         let is_fresh: HashSet<_> = fresh.iter().copied().collect();
-        let names = Names::new(doc, &self.index);
+        let names = Names::new(doc, &self.index, Cow::Borrowed(&self.owned));
         for &id in &fresh {
             if let Some(node) = self.properties.get_mut(&id) {
                 let (name, used_title) = names.name(id, node.role());

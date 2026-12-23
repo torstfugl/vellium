@@ -801,3 +801,28 @@ fn an_editor_that_comes_with_a_label_shows_its_text() {
     scene.edits.attribute(button, "aria-label", "Save");
     scene.update();
 }
+
+/// The text of an element can change while its name comes from another that
+/// owns a third.
+#[test]
+fn owned_content_stays_in_the_names_that_an_edit_reaches() {
+    let pack = Fixture::new(CSS).pack();
+    for reads in ["aria-describedby", "aria-labelledby"] {
+        let mut text = 0;
+        let mut scene = Scene::new(&pack, |edits| {
+            let owned = edits.element(super::BODY, "p", &[("id", "owned")]);
+            edits.text(owned, "owned");
+            let owner = edits.element(
+                super::BODY,
+                "div",
+                &[("id", "owner"), ("aria-owns", "owned")],
+            );
+            edits.text(owner, "read");
+            let reader = edits.element(super::BODY, "div", &[(reads, "owner")]);
+            text = edits.text(reader, "one");
+        });
+        scene.edits.set_text(text, "two");
+        scene.update();
+        assert_eq!(scene.client.patches, 1, "{reads}");
+    }
+}

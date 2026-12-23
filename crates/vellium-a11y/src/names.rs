@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 //! Name and description sources share ID lookup, but have different precedence.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use style::{
     selector_parser::PseudoElement,
@@ -19,12 +22,19 @@ use crate::{
     roles,
 };
 
+/// What `aria-owns` moves.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Owned {
+    /// The nodes that each owner takes, in order.
+    pub children: BTreeMap<NodeId, Vec<NodeId>>,
+    pub transferred: BTreeSet<NodeId>,
+}
+
 /// Reads names and descriptions through an [`Index`].
 pub(crate) struct Names<'a> {
     doc: &'a Document,
     index: &'a Index,
-    pub owned: BTreeMap<NodeId, Vec<NodeId>>,
-    pub transferred: BTreeSet<NodeId>,
+    pub owned: Cow<'a, Owned>,
 }
 
 pub(crate) fn normalize(value: &str) -> String {
@@ -69,13 +79,8 @@ pub(crate) fn pseudo_text(doc: &Document, id: NodeId, pseudo: PseudoElement) -> 
 }
 
 impl<'a> Names<'a> {
-    pub fn new(doc: &'a Document, index: &'a Index) -> Self {
-        Self {
-            doc,
-            index,
-            owned: BTreeMap::new(),
-            transferred: BTreeSet::new(),
-        }
+    pub fn new(doc: &'a Document, index: &'a Index, owned: Cow<'a, Owned>) -> Self {
+        Self { doc, index, owned }
     }
 
     pub(crate) fn by_id(&self, owner: NodeId, id: &str) -> Option<NodeId> {
@@ -275,7 +280,7 @@ impl<'a> Names<'a> {
             result.extend(pseudo_text(doc, id, PseudoElement::Before).encode_utf16());
             stack.push(Visit::Exit(id, block));
             let children = doc.flat_children(id);
-            if let Some(owned) = self.owned.get(&id) {
+            if let Some(owned) = self.owned.children.get(&id) {
                 // Inline text still shares its original formatting context after reparenting.
                 for (i, &child) in owned.iter().enumerate().rev() {
                     stack.push(Visit::Enter(child));
@@ -289,7 +294,7 @@ impl<'a> Names<'a> {
                 children
                     .iter()
                     .rev()
-                    .filter(|c| !self.transferred.contains(c))
+                    .filter(|c| !self.owned.transferred.contains(c))
                     .map(|&c| Visit::Enter(c)),
             );
         }

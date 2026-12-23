@@ -542,7 +542,7 @@ pub fn build(
     if cache.is_some() {
         index.note_all_reads(doc, exposed.keys().copied());
     }
-    let mut names = Names::new(doc, &index);
+    let mut names = Names::new(doc, &index, Default::default());
     let mut claimed = std::collections::BTreeSet::new();
     let mut appended = std::collections::BTreeMap::<usize, Vec<ax::NodeId>>::new();
     let mut order: Vec<_> = exposed
@@ -579,15 +579,13 @@ pub fn build(
                 continue;
             }
             claimed.insert(owned);
-            names.owned.entry(id).or_default().push(target);
-            names.transferred.insert(target);
+            let moved = names.owned.to_mut();
+            moved.children.entry(id).or_default().push(target);
+            moved.transferred.insert(target);
             appended.entry(old_parent).or_default();
             appended.entry(index).or_default().push(owned);
             parents.insert(owned, index);
         }
-    }
-    if let Some(cache) = cache.as_deref_mut() {
-        cache.owns = !names.owned.is_empty();
     }
     // Validate against the current parent graph above, then rewrite each original
     // sibling list once. Listed native children follow all unlisted children.
@@ -684,6 +682,7 @@ pub fn build(
             .ok()
     });
     if let Some(cache) = cache {
+        cache.owned = names.owned.into_owned();
         let dom = |index: usize| match index {
             0 => doc.root(),
             index => order[index - 1].1,
