@@ -19,6 +19,7 @@ use crate::{
     Css, Id,
     fragments::Placed,
     relative::{Mover, Relative},
+    sources::{Source, Sources},
     tree::{BoxTree, Content},
 };
 
@@ -81,15 +82,6 @@ struct Segment {
     css: Css,
 }
 
-/// The DOM text behind one character of the layout text. The byte offset
-/// is 32-bit because paragraphs keep their sources after layout for range
-/// and caret queries.
-#[derive(Debug)]
-pub(crate) struct Source {
-    pub byte: u32,
-    pub range: TextRange,
-}
-
 /// A box among the text.
 #[derive(Debug)]
 struct Object {
@@ -110,7 +102,7 @@ pub(crate) struct Inline {
     /// The text and its sources are shared with the paragraph's `Flow`.
     pub(crate) text: Rc<String>,
     segments: Rc<Vec<Segment>>,
-    sources: Rc<Vec<Source>>,
+    sources: Rc<Sources>,
     objects: Vec<Object>,
     /// The positioned boxes among `objects` that were block-level.
     block_positioned: Vec<Id>,
@@ -512,6 +504,10 @@ impl Inline {
             let places = objects.map(|(place, object)| (object.id, place)).collect();
             result.lookup.get_or_insert_default().places = places;
         }
+        result.text_mut().shrink_to_fit();
+        result.sources_mut().shrink_to_fit();
+        result.segments_mut().shrink_to_fit();
+        result.objects.shrink_to_fit();
         result
     }
 
@@ -519,8 +515,12 @@ impl Inline {
         Rc::get_mut(&mut self.text).expect("text of a paragraph being built")
     }
 
-    fn sources_mut(&mut self) -> &mut Vec<Source> {
+    fn sources_mut(&mut self) -> &mut Sources {
         Rc::get_mut(&mut self.sources).expect("sources of a paragraph being built")
+    }
+
+    fn segments_mut(&mut self) -> &mut Vec<Segment> {
+        Rc::get_mut(&mut self.segments).expect("segments of a paragraph being built")
     }
 
     fn push_object(&mut self, id: Id, kind: InlineBoxKind, relative: Option<usize>) {
@@ -564,13 +564,15 @@ impl Inline {
     fn push(&mut self, value: &str, owner: NodeId, css: &Css, source: TextRange) {
         let start = self.text.len();
         self.text_mut().push_str(value);
-        self.sources_mut()
-            .extend(value.char_indices().map(|(offset, _)| Source {
+        let sources = self.sources_mut();
+        for (offset, _) in value.char_indices() {
+            sources.push(Source {
                 byte: (start + offset) as u32,
                 range: source,
-            }));
+            });
+        }
         let end = self.text.len();
-        let segments = Rc::get_mut(&mut self.segments).expect("a paragraph being built");
+        let segments = self.segments_mut();
         if let Some(last) = segments.last_mut()
             && last.range.end == start
             && last.owner == owner
@@ -593,7 +595,7 @@ impl Inline {
     /// The layout text and its sources, with which queries map DOM text to
     /// the layout. Form control text maps to the control's value rather than
     /// to Text nodes, so it gives neither.
-    pub(crate) fn shared_sources(&self) -> Option<(Rc<String>, Rc<Vec<Source>>)> {
+    pub(crate) fn shared_sources(&self) -> Option<(Rc<String>, Rc<Sources>)> {
         (!self.is_control && !self.sources.is_empty())
             .then(|| (Rc::clone(&self.text), Rc::clone(&self.sources)))
     }
@@ -784,14 +786,10 @@ impl Inline {
     }
 
     pub(crate) fn ranges(&self, bytes: Range<usize>) -> Vec<TextRange> {
-        let start = self
-            .sources
-            .partition_point(|source| (source.byte as usize) < bytes.start);
-        let end = self
-            .sources
-            .partition_point(|source| (source.byte as usize) < bytes.end);
+        let start = self.sources.from_byte(bytes.start);
+        let end = self.sources.from_byte(bytes.end);
         let mut ranges: Vec<TextRange> = Vec::new();
-        for source in &self.sources[start..end] {
+        for source in self.sources.range(start..end) {
             let range = source.range;
             if let Some(last) = ranges.last_mut()
                 && last.node == range.node

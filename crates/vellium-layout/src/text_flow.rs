@@ -24,7 +24,10 @@ use vellium_types::{
     fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind},
 };
 
-use crate::{inline::Source, query::Geometry};
+use crate::{
+    query::Geometry,
+    sources::{Source, Sources},
+};
 
 /// A DOM position: a Text node and UTF-16 offset, or a node and child index.
 pub(crate) type Caret = (NodeId, u32);
@@ -45,7 +48,7 @@ pub(crate) struct Flow {
     pub moved: Rc<[Displaced]>,
     pub layout: Rc<Layout<TextBrush>>,
     pub text: Rc<String>,
-    pub sources: Rc<Vec<Source>>,
+    pub sources: Rc<Sources>,
     /// Collapsible white space: the space a soft wrap leaves at the end of
     /// a line takes no width, as Chromium removes it.
     pub collapsible: bool,
@@ -174,17 +177,12 @@ impl Flows {
             self.last
         });
         self.remove(id);
-        let mut start = 0;
-        for end in 1..=flow.sources.len() {
-            let node = flow.sources[start].range.node;
-            if end == flow.sources.len() || flow.sources[end].range.node != node {
-                // Nearly every node has its text in one place.
-                self.texts
-                    .entry(node)
-                    .or_insert_with(|| Vec::with_capacity(1))
-                    .push((id, start as u32..end as u32));
-                start = end;
-            }
+        for (node, sources) in flow.sources.nodes() {
+            // Nearly every node has its text in one place.
+            self.texts
+                .entry(node)
+                .or_insert_with(|| Vec::with_capacity(1))
+                .push((id, sources));
         }
         self.lines.extend(flow.lines.iter().map(|&line| (line, id)));
         self.flows.insert(id, flow);
@@ -206,12 +204,7 @@ impl Flows {
                 self.lines.remove(line);
             }
         }
-        let mut last = None;
-        for source in flow.sources.iter() {
-            let node = source.range.node;
-            if last.replace(node) == Some(node) {
-                continue;
-            }
+        for node in flow.texts() {
             if let Some(runs) = self.texts.get_mut(&node) {
                 runs.retain(|run| run.0 != id);
                 if runs.is_empty() {
@@ -263,7 +256,7 @@ impl Flows {
             let own = || {
                 group
                     .iter()
-                    .flat_map(|run| &flow.sources[run.1.start as usize..run.1.end as usize])
+                    .flat_map(|run| flow.sources.range(run.1.start as usize..run.1.end as usize))
             };
             let (Some(head), Some(tail)) = (own().next(), own().next_back()) else {
                 continue;
@@ -294,7 +287,7 @@ impl Flows {
     pub fn break_rect(&self, node: NodeId) -> Option<(FragmentId, Rect)> {
         let (flow, sources) = self.runs(node).first()?;
         let flow = &self.flows[flow];
-        let source = &flow.sources[sources.start as usize];
+        let source = flow.sources.get(sources.start as usize)?;
         Some((flow.fragment, flow.caret(source.byte as usize, false)?))
     }
 
@@ -347,20 +340,14 @@ struct Stop {
 impl Flow {
     /// The nodes its text is from, each once for a run of its sources.
     pub fn texts(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.sources
-            .chunk_by(|a, b| a.range.node == b.range.node)
-            .map(|sources| sources[0].range.node)
+        self.sources.nodes().map(|(node, _)| node)
     }
 
-    fn source(&self, byte: usize) -> Option<&Source> {
-        let index = self
-            .sources
-            .binary_search_by_key(&(byte as u32), |source| source.byte)
-            .ok()?;
-        self.sources.get(index)
+    fn source(&self, byte: usize) -> Option<Source> {
+        Some(self.sources.at_byte(byte)?.1)
     }
 
-    fn end_of(&self, source: &Source) -> usize {
+    fn end_of(&self, source: Source) -> usize {
         let byte = source.byte as usize;
         byte + self.text[byte..].chars().next().map_or(0, char::len_utf8)
     }
@@ -548,9 +535,7 @@ impl Flow {
     }
 
     fn before(&self, document: &Document, bytes: &Range<usize>) -> Option<Caret> {
-        let index = self
-            .sources
-            .partition_point(|source| (source.byte as usize) < bytes.start);
+        let index = self.sources.from_byte(bytes.start);
         let source = self
             .sources
             .get(index)
@@ -559,11 +544,10 @@ impl Flow {
     }
 
     fn after(&self, document: &Document, bytes: &Range<usize>) -> Option<Caret> {
-        let end = self
+        let last = self.sources.from_byte(bytes.end).checked_sub(1)?;
+        let source = self
             .sources
-            .partition_point(|source| (source.byte as usize) < bytes.end);
-        let source = self.sources[..end]
-            .last()
+            .get(last)
             .filter(|source| source.byte as usize >= bytes.start)?;
         position(document, source, true)
     }
@@ -612,7 +596,7 @@ impl Vertical {
     }
 }
 
-fn position(document: &Document, source: &Source, after: bool) -> Option<Caret> {
+fn position(document: &Document, source: Source, after: bool) -> Option<Caret> {
     let range = source.range;
     if document.is_text(range.node) {
         Some((

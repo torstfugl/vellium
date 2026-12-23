@@ -19,6 +19,7 @@ mod results;
 mod script_animations;
 mod scroll;
 mod scrollbars;
+mod sources;
 mod splice;
 mod stacks;
 mod svg;

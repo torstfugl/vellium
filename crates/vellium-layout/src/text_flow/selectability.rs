@@ -174,11 +174,15 @@ impl LayoutEngine {
                     }
                     for (flow, run) in self.out.flows.runs(node) {
                         let flow = &self.out.flows.flows[flow];
-                        let sources = &flow.sources[run.start as usize..run.end as usize];
+                        let source = |index: u32| {
+                            flow.sources
+                                .get(index as usize)
+                                .expect("a source of the text")
+                        };
                         if first.is_none() {
-                            first = super::position(document, &sources[0], false);
+                            first = super::position(document, source(run.start), false);
                         }
-                        last = super::position(document, sources.last().unwrap(), true);
+                        last = super::position(document, source(run.end - 1), true);
                     }
                 });
                 Some(SelectionUnit {

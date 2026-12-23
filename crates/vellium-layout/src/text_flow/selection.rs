@@ -212,7 +212,7 @@ impl Flows {
         let nodes: BTreeSet<_> = paragraphs
             .iter()
             .filter_map(|id| self.flows.get(id))
-            .flat_map(|flow| flow.sources.iter().map(|source| source.range.node))
+            .flat_map(Flow::texts)
             .collect();
         for node in nodes {
             if let Some(covered) = covered(document, node, &lo, &hi)
@@ -251,18 +251,19 @@ impl Flows {
     ) {
         for (id, run) in self.runs(node) {
             let flow = &self.flows[id];
-            let sources = &flow.sources[run.start as usize..run.end as usize];
-            let first =
-                sources.partition_point(|s| !whole_element && s.range.end_utf16 <= range.start);
-            let last =
-                sources.partition_point(|s| whole_element || s.range.start_utf16 < range.end);
+            let sources = &flow.sources;
+            let run = run.start as usize..run.end as usize;
+            let first = sources.partition(run.clone(), |s| {
+                !whole_element && s.range.end_utf16 <= range.start
+            });
+            let last = sources.partition(run, |s| whole_element || s.range.start_utf16 < range.end);
             if first >= last || (!whole_element && range.is_empty()) {
                 continue;
             }
             // Layout-only markers can interrupt a run of the same source node.
-            let mut start = sources[first].byte as usize;
+            let mut start = sources.get(first).map_or(0, |source| source.byte as usize);
             let mut end = start;
-            for source in &sources[first..last] {
+            for source in sources.range(first..last) {
                 if source.byte as usize != end {
                     out.push(flow.selection_span(*id, node, start..end));
                     start = source.byte as usize;
@@ -295,14 +296,24 @@ impl Flows {
             iter.next()
         } {
             let flow = &self.flows[index];
-            let sources = &flow.sources[run.start as usize..run.end as usize];
-            let byte = if upstream {
-                let end = sources.partition_point(|s| s.range.start_utf16 < offset);
-                end.checked_sub(1).map(|i| flow.end_of(&sources[i]))
+            let sources = &flow.sources;
+            let run = run.start as usize..run.end as usize;
+            let source = if upstream {
+                let end = sources.partition(run.clone(), |s| s.range.start_utf16 < offset);
+                end.checked_sub(1)
             } else {
-                let i = sources.partition_point(|s| s.range.end_utf16 <= offset);
-                sources.get(i).map(|s| s.byte as usize)
+                Some(sources.partition(run.clone(), |s| s.range.end_utf16 <= offset))
             };
+            let source = source
+                .filter(|i| run.contains(i))
+                .and_then(|i| sources.get(i));
+            let byte = source.map(|source| {
+                if upstream {
+                    flow.end_of(source)
+                } else {
+                    source.byte as usize
+                }
+            });
             if let Some(rect) =
                 byte.and_then(|byte| flow.caret(flow.past_edges(byte, edges, upstream), upstream))
             {
@@ -414,7 +425,7 @@ impl Flows {
                 } else if !self.runs(leaf).is_empty() {
                     let (flow, run) = self.runs(leaf).first()?;
                     let flow = &self.flows[flow];
-                    let source = &flow.sources[run.start as usize];
+                    let source = flow.sources.get(run.start as usize)?;
                     let byte = if before {
                         flow.end_of(source)
                     } else {

@@ -682,11 +682,7 @@ pub(crate) fn attach(
             placement,
         };
         runs.extend(p.runs(places, |bytes| {
-            let i = flow
-                .sources
-                .binary_search_by_key(&bytes.start, |s| s.byte as usize)
-                .ok()?;
-            let first = &flow.sources[i];
+            let (i, first) = flow.sources.at_byte(bytes.start)?;
             if !geometry.document.is_text(first.range.node)
                 || first.range.start_utf16 == first.range.end_utf16
             {
@@ -694,7 +690,7 @@ pub(crate) fn attach(
             }
             let mut end_offset = first.range.end_utf16;
             let mut end = bytes.end;
-            for s in &flow.sources[i + 1..] {
+            for s in flow.sources.range(i + 1..flow.sources.len()) {
                 if s.byte as usize >= bytes.end {
                     break;
                 }

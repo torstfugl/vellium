@@ -24,8 +24,8 @@ use super::{
 };
 use crate::{
     LayoutEngine,
-    inline::Source,
     query::Geometry,
+    sources::Sources,
     text_flow::{Displaced, FlowId},
 };
 
@@ -39,7 +39,7 @@ pub(crate) struct PlacedRun {
 /// The runs a paragraph gave, and what it gave them from.
 struct Paragraph {
     layout: Rc<Layout<TextBrush>>,
-    sources: Rc<Vec<Source>>,
+    sources: Rc<Sources>,
     moved: Rc<[Displaced]>,
     runs: Vec<PlacedRun>,
 }
