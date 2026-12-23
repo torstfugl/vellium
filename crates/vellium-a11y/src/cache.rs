@@ -75,6 +75,12 @@ pub struct Edited {
 struct StyleInputs {
     display: Option<Display>,
     invisible: bool,
+    /// Most elements generate nothing.
+    generated: Option<Box<Generated>>,
+}
+
+#[derive(Debug, PartialEq)]
+struct Generated {
     before: String,
     after: String,
     /// The marker style of a list item.
@@ -135,17 +141,22 @@ impl ProjectionCache {
 
     pub(crate) fn sample_style(&mut self, doc: &Document, id: NodeId) {
         let css = doc.computed_style(id);
-        let next = StyleInputs {
-            display: css.as_ref().map(|s| *s.get_display()),
-            invisible: css.as_ref().is_some_and(|s| {
-                *s.get_visibility() != style::computed_values::visibility::T::Visible
-            }),
+        let generated = Generated {
             before: pseudo_text(doc, id, PseudoElement::Before),
             after: pseudo_text(doc, id, PseudoElement::After),
             marker: css
                 .as_ref()
                 .filter(|s| s.get_display().is_list_item())
                 .map(|s| s.get_list_style_type().clone()),
+        };
+        let nothing =
+            generated.before.is_empty() && generated.after.is_empty() && generated.marker.is_none();
+        let next = StyleInputs {
+            display: css.as_ref().map(|s| *s.get_display()),
+            invisible: css.as_ref().is_some_and(|s| {
+                *s.get_visibility() != style::computed_values::visibility::T::Visible
+            }),
+            generated: (!nothing).then(|| Box::new(generated)),
         };
         if self.styles.get(&id) != Some(&next) {
             self.styles.insert(id, next);

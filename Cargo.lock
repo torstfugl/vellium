@@ -6827,6 +6827,7 @@ dependencies = [
  "accesskit",
  "accesskit_consumer",
  "crc32fast",
+ "rustc-hash 2.1.3",
  "vellium-native",
 ]
 

@@ -8,6 +8,8 @@ use std::sync::{Arc, Weak};
 pub use accesskit;
 use accesskit::{ActionRequest, NodeId, TreeId, TreeUpdate};
 
+use rustc_hash::FxHashMap;
+
 use crate::{DocumentId, DocumentNode};
 
 /// A queued action does not keep its native session alive. The window owns
@@ -168,7 +170,7 @@ impl A11yPatch {
 /// the mirror node's slot *and* generation. Synthetic nodes share the same
 /// AccessKit ID space. Text run indices are local to their owner; retire a run
 /// when its mapping to source offsets becomes incompatible with pending actions.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum A11yNode {
     Window,
     Dom(DocumentNode),
@@ -197,24 +199,71 @@ impl A11yNode {
 #[derive(Debug, Default)]
 pub struct A11yNodeIds {
     last: u64,
-    forward: BTreeMap<A11yNode, NodeId>,
-    reverse: BTreeMap<NodeId, A11yNode>,
-    // The displayed string and real DOM caret stops define endpoint identity.
-    text: BTreeMap<NodeId, (Box<str>, Box<[u32]>)>,
+    forward: FxHashMap<A11yNode, NodeId>,
+    reverse: FxHashMap<NodeId, (A11yNode, Option<Box<RunText>>)>,
+}
+
+/// The displayed string and real DOM caret stops of a text run, which define
+/// endpoint identity.
+#[derive(Debug, PartialEq)]
+struct RunText {
+    value: Box<str>,
+    stops: Stops,
+}
+
+#[derive(Debug, PartialEq)]
+enum Stops {
+    /// Each is one after the last, as in most text.
+    Every {
+        first: u32,
+        count: usize,
+    },
+    Listed(Box<[u32]>),
+}
+
+impl Stops {
+    fn new(offsets: &[u32]) -> Self {
+        let first = offsets.first().copied().unwrap_or_default();
+        let every = Self::Every {
+            first,
+            count: offsets.len(),
+        };
+        if every.are(offsets) {
+            every
+        } else {
+            Self::Listed(offsets.into())
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<u32> {
+        match self {
+            Self::Every { first, count } => (index < *count).then(|| first + index as u32),
+            Self::Listed(stops) => stops.get(index).copied(),
+        }
+    }
+
+    fn are(&self, offsets: &[u32]) -> bool {
+        match self {
+            Self::Every { first, count } => {
+                offsets.len() == *count && offsets.iter().copied().eq((*first..).take(*count))
+            }
+            Self::Listed(stops) => **stops == *offsets,
+        }
+    }
 }
 
 impl A11yNodeIds {
     /// Get a stable ID for an exposed node. Exhaustion fails without reusing or
     /// wrapping an ID. Zero is never allocated.
     pub fn id_for(&mut self, node: A11yNode) -> Option<NodeId> {
-        use std::collections::btree_map::Entry;
+        use std::collections::hash_map::Entry;
         match self.forward.entry(node) {
             Entry::Occupied(entry) => Some(*entry.get()),
             Entry::Vacant(entry) => {
                 self.last = self.last.checked_add(1)?;
                 let id = NodeId(self.last);
                 entry.insert(id);
-                self.reverse.insert(id, node);
+                self.reverse.insert(id, (node, None));
                 Some(id)
             }
         }
@@ -230,19 +279,24 @@ impl A11yNodeIds {
         offsets: &[u32],
     ) -> Option<NodeId> {
         let key = A11yNode::TextRun { owner, index };
-        if let Some(id) = self.forward.get(&key)
-            && self
-                .text
-                .get(id)
-                .is_some_and(|(s, stops)| &**s != value || &**stops != offsets)
+        if let Some(text) = self.forward.get(&key).and_then(|id| self.text(*id))
+            && !(*text.value == *value && text.stops.are(offsets))
         {
             self.retire(key);
         }
         let id = self.id_for(key)?;
-        self.text
-            .entry(id)
-            .or_insert_with(|| (value.into(), offsets.into()));
+        let (_, text) = self.reverse.get_mut(&id)?;
+        text.get_or_insert_with(|| {
+            Box::new(RunText {
+                value: value.into(),
+                stops: Stops::new(offsets),
+            })
+        });
         Some(id)
+    }
+
+    fn text(&self, id: NodeId) -> Option<&RunText> {
+        self.reverse.get(&id)?.1.as_deref()
     }
 
     pub fn finish_text_runs(&mut self, owner: DocumentNode, count: usize) {
@@ -262,12 +316,9 @@ impl A11yNodeIds {
         position: accesskit::TextPosition,
     ) -> Option<u32> {
         match self.reverse.get(&position.node)? {
-            A11yNode::TextRun { owner: field, .. } if *field == owner => self
-                .text
-                .get(&position.node)?
-                .1
-                .get(position.character_index)
-                .copied(),
+            (A11yNode::TextRun { owner: field, .. }, Some(text)) if *field == owner => {
+                text.stops.get(position.character_index)
+            }
             _ => None,
         }
     }
@@ -277,9 +328,9 @@ impl A11yNodeIds {
     pub fn same_text_run(&self, id: NodeId, current: &Self) -> bool {
         self.reverse
             .get(&id)
-            .and_then(|key| current.forward.get(key))
-            .and_then(|id| current.text.get(id))
-            .is_some_and(|candidate| self.text.get(&id) == Some(candidate))
+            .and_then(|(key, _)| current.forward.get(key))
+            .and_then(|id| current.text(*id))
+            .is_some_and(|candidate| self.text(id) == Some(candidate))
     }
 
     /// Look up an action target or selection endpoint in the active tree.
@@ -288,13 +339,12 @@ impl A11yNodeIds {
         if tree != TreeId::ROOT {
             return None;
         }
-        self.reverse.get(&id).copied()
+        self.reverse.get(&id).map(|&(node, _)| node)
     }
 
     pub fn retire(&mut self, node: A11yNode) {
         if let Some(id) = self.forward.remove(&node) {
             self.reverse.remove(&id);
-            self.text.remove(&id);
         }
     }
 
@@ -304,7 +354,6 @@ impl A11yNodeIds {
         self.forward.retain(|node, id| {
             if node.document() == Some(document) {
                 self.reverse.remove(id);
-                self.text.remove(id);
                 false
             } else {
                 true
@@ -315,7 +364,6 @@ impl A11yNodeIds {
     pub fn clear(&mut self) {
         self.forward.clear();
         self.reverse.clear();
-        self.text.clear();
     }
 }
 
