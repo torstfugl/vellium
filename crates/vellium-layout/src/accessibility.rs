@@ -29,8 +29,8 @@ mod place;
 mod view;
 use patch::PlacedRun;
 pub(crate) use patch::Projection;
+use place::Mover;
 pub(crate) use place::Places;
-use place::{Scroller, scrolls};
 
 #[derive(Default)]
 pub(crate) struct Tracking {
@@ -75,10 +75,9 @@ impl Stages {
 pub(crate) struct Placement {
     /// Each after the one around it. One that is gone leaves its place, as
     /// the nodes know their spaces by index.
-    scrollers: Vec<Option<Scroller>>,
-    /// The spaces of the exposed DOM nodes, by index into the scroll
-    /// containers: the one inside a scroll container for its own node, as its
-    /// transform moves its bounds too.
+    movers: Vec<Option<Mover>>,
+    /// The spaces of the exposed DOM nodes, by index into the movers: the one
+    /// inside a mover for its own node, as its transform moves its bounds too.
     nodes: HashMap<NodeId, u32>,
 }
 
@@ -316,45 +315,60 @@ impl Paragraph<'_> {
 
 impl Placement {
     pub fn places<'a>(&self, geometry: &'a Geometry<'a>) -> Places<'a> {
-        Places::new(geometry, &self.scrollers)
+        Places::new(geometry, &self.movers)
     }
 
-    /// The scroll container that a node owns.
-    fn scroller(&self, owner: NodeId) -> Option<&Scroller> {
-        self.scrollers
+    /// The box of a node that moves what is in it.
+    fn mover(&self, owner: NodeId) -> Option<&Mover> {
+        self.movers
             .get(self.space_of(owner)?)?
             .as_ref()
-            .filter(|scroller| scroller.owner == owner)
+            .filter(|mover| mover.owner == owner)
     }
 
     /// Adds a DOM node in the space `outer`, and a space for what is in it if
-    /// it scrolls. Returns the space inside.
-    fn add(&mut self, geometry: &Geometry<'_>, owner: NodeId, outer: usize) -> usize {
+    /// it moves that. Returns the space inside.
+    fn add(
+        &mut self,
+        geometry: &Geometry<'_>,
+        owner: NodeId,
+        outer: usize,
+        parts: &crate::table::Parts,
+    ) -> usize {
         let mut space = outer;
-        if let Some(fragment) = geometry.boxes(owner).find(|f| scrolls(f).is_some()) {
-            space = self.scrollers.len();
-            self.scrollers.push(Some(Scroller {
-                owner,
-                fragment: fragment.id,
-                outer,
-            }));
+        if let Some(mover) = Mover::of(geometry, owner, outer, parts) {
+            space = self.movers.len();
+            self.movers.push(Some(mover));
         }
         self.nodes.insert(owner, space as u32);
         space
     }
 
     fn remove(&mut self, owner: NodeId) {
-        if self.scroller(owner).is_some() {
+        if self.mover(owner).is_some() {
             let space = self.nodes[&owner] as usize;
-            self.scrollers[space] = None;
+            self.movers[space] = None;
         }
         self.nodes.remove(&owner);
     }
 
-    /// Whether most of the scroll containers are gone.
+    /// Notes the transforms of the movers, and returns the owners of those with
+    /// another one than the last time.
+    fn follow(&mut self, places: &Places<'_>) -> Vec<NodeId> {
+        let mut changed = Vec::new();
+        for (space, mover) in self.movers.iter_mut().enumerate() {
+            let Some(mover) = mover else { continue };
+            let transform = places.transform(space);
+            if std::mem::replace(&mut mover.placed, transform) != transform {
+                changed.push(mover.owner);
+            }
+        }
+        changed
+    }
+
+    /// Whether most of the movers are gone.
     fn is_sparse(&self) -> bool {
-        self.scrollers.len() > 64
-            && self.scrollers.iter().flatten().count() < self.scrollers.len() / 2
+        self.movers.len() > 64 && self.movers.iter().flatten().count() < self.movers.len() / 2
     }
 
     fn space_of(&self, owner: NodeId) -> Option<usize> {
@@ -370,13 +384,20 @@ impl Placement {
     }
 
     /// Gives every node of a tree its space, from the document's down.
-    pub fn of(tree: &AccessibleDocument, ids: &A11yNodeIds, geometry: &Geometry<'_>) -> Self {
+    pub fn of(
+        tree: &AccessibleDocument,
+        ids: &A11yNodeIds,
+        geometry: &Geometry<'_>,
+        parts: &crate::table::Parts,
+    ) -> Self {
         let index: HashMap<_, _> = tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
         let mut placement = Self {
-            scrollers: vec![Some(Scroller {
+            movers: vec![Some(Mover {
                 owner: geometry.document.root(),
                 fragment: geometry.tree.root,
                 outer: 0,
+                resizes: false,
+                placed: None,
             })],
             nodes: HashMap::with_capacity(tree.nodes.len()),
         };
@@ -388,7 +409,7 @@ impl Placement {
                 if id == tree.root {
                     placement.nodes.insert(owner, 0);
                 } else {
-                    space = placement.add(geometry, owner, outer);
+                    space = placement.add(geometry, owner, outer, parts);
                 }
             }
             pending.extend(index[&id].children().iter().map(|&child| (child, space)));
@@ -441,7 +462,7 @@ pub(crate) fn attach(
         }
         let space = space_of(target.node);
         node.set_bounds(places.element(space, target.node, &layout.out.table_parts));
-        if placement.scroller(target.node).is_some() {
+        if placement.mover(target.node).is_some() {
             match places.transform(space) {
                 Some(transform) => node.set_transform(transform),
                 None => node.clear_transform(),

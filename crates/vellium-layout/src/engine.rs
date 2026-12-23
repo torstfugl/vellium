@@ -105,7 +105,12 @@ impl<'pack> StaticDocument<'pack> {
             cache,
         )?;
         stages.end("semantics");
-        let placement = crate::accessibility::Placement::of(&tree, ids, &geometry);
+        let placement = crate::accessibility::Placement::of(
+            &tree,
+            ids,
+            &geometry,
+            &self.layout.out.table_parts,
+        );
         stages.end("spaces");
         let attached = crate::accessibility::attach(
             &mut tree,

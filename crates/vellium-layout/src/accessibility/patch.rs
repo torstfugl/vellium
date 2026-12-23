@@ -19,7 +19,7 @@ use vellium_types::{
 
 use super::{
     Attached, Part as TreePart, Placement, Stages, attach, marker_text,
-    place::{Places, bends, scrolls},
+    place::{Places, bends, resizes, scrolls},
     view::View,
 };
 use crate::{
@@ -45,7 +45,7 @@ struct Paragraph {
 }
 
 /// A node whose bounds follow something other than its own fragment and the
-/// scroll container it is in, so every change can move it.
+/// mover it is in, so every change can move it.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum Part {
     Element(NodeId),
@@ -63,6 +63,7 @@ struct Generated {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Role {
     bends: bool,
+    resizes: bool,
     scrolls: bool,
     position: Option<PositionKind>,
 }
@@ -72,6 +73,7 @@ impl Role {
         let position = fragment.style.stacking.position;
         Self {
             bends: bends(fragment),
+            resizes: resizes(fragment),
             scrolls: scrolls(fragment).is_some(),
             position: matches!(position, PositionKind::Absolute | PositionKind::Fixed)
                 .then_some(position),
@@ -89,8 +91,8 @@ pub(crate) struct Projection {
     /// boxes.
     removed: HashMap<FragmentId, (NodeId, bool)>,
     placement: Placement,
-    /// The nodes that are made again from their last version: the scroll
-    /// containers and the text fields.
+    /// The nodes that are made again from their last version: the movers and
+    /// the text fields.
     nodes: HashMap<NodeId, ax::Node>,
     paragraphs: HashMap<FlowId, Paragraph>,
     /// The markers and pseudo-elements by the elements that own them.
@@ -180,11 +182,12 @@ impl Projection {
             table_parts: layout.out.table_parts.keys().copied().collect(),
             unsteady: BTreeSet::new(),
         };
-        let mut places = Places::new(geometry, &projection.placement.scrollers);
+        let mut places = projection.placement.places(geometry);
+        projection.placement.follow(&places);
         for (id, node) in &tree.nodes {
             if let Some(A11yNode::Dom(owner)) = ids.resolve(ax::TreeId::ROOT, *id) {
                 let owner = owner.node;
-                if projection.placement.scroller(owner).is_some() || is_field(node) {
+                if projection.placement.mover(owner).is_some() || is_field(node) {
                     projection.nodes.insert(owner, node.clone());
                 }
                 if !geometry.document.is_text(owner) {
@@ -249,10 +252,12 @@ impl Projection {
     ) -> ax::Rect {
         let space = self.placement.nodes[&owner] as usize;
         // A scroll container's node moves with it, but is in the one around.
-        let around = self.placement.scroller(owner).map_or(space, |s| s.outer);
+        let mover = self.placement.mover(owner);
+        let around = mover.map_or(space, |mover| mover.outer);
         let parts = &layout.out.table_parts;
-        let steady =
-            owner == places.geometry.document.root() || places.steady_element(around, owner, parts);
+        let steady = owner == places.geometry.document.root()
+            || mover.is_some() && places.resizes(space)
+            || places.steady_element(around, owner, parts);
         self.unsteady(Part::Element(owner), steady);
         places.element(space, owner, parts)
     }
@@ -420,8 +425,6 @@ impl Projection {
             moved.elements.extend(self.table_parts.iter().filter(gone));
             self.table_parts = parts.keys().copied().collect();
         }
-        moved.elements.sort_unstable();
-        moved.elements.dedup();
         Some(moved)
     }
 
@@ -525,11 +528,16 @@ impl Projection {
         for made in edited.made.iter().filter(|made| made.fresh) {
             self.forget(made.id, &mut old_runs);
             let outer = self.placement.nodes[&made.parent] as usize;
-            self.placement.add(geometry, made.id, outer);
+            self.placement
+                .add(geometry, made.id, outer, &layout.out.table_parts);
         }
         let Some(mut moved) = self.moved(geometry, layout, &edited.rebuilt) else {
             return Ok(None);
         };
+        let places = &mut self.placement.places(geometry);
+        moved.elements.extend(self.placement.follow(places));
+        moved.elements.sort_unstable();
+        moved.elements.dedup();
         let mut made: HashSet<_> = edited.made.iter().map(|made| made.id).collect();
         for &owner in &moved.owners {
             if self.placement.nodes.contains_key(&owner) && made.insert(owner) {
@@ -565,7 +573,6 @@ impl Projection {
             return Ok(None);
         }
 
-        let places = &mut Places::new(geometry, &self.placement.scrollers);
         let is_text = |id: &NodeId| document.is_text(*id);
         // A paragraph can stay while a text in it is no longer exposed.
         let gone = edited.gone.iter().map(|(id, _)| *id);
@@ -582,7 +589,10 @@ impl Projection {
                     .iter()
                     .map(|m| m.by)
                     .eq(new.moved.iter().map(|m| m.by))
-                && places.plain(new.fragment)
+                && old.runs.iter().all(|run| {
+                    let space = self.placement.space_of(run.owner);
+                    space.is_some_and(|space| places.plain(space, new.fragment))
+                })
             {
                 shifted.push(id);
                 continue;
@@ -669,7 +679,7 @@ impl Projection {
             let Some(A11yNode::Dom(owner)) = ids.resolve(ax::TreeId::ROOT, *id) else {
                 continue;
             };
-            if self.placement.scroller(owner.node).is_some() || is_field(node) {
+            if self.placement.mover(owner.node).is_some() || is_field(node) {
                 self.nodes.insert(owner.node, node.clone());
             } else if node.children().is_empty() {
                 ids.finish_text_runs(owner, 0);

@@ -334,10 +334,10 @@ impl View {
         let plane = self.plane;
         let Size { width, height } = places.geometry.viewport().border_box.size;
         let view = plane.transform_rect_bbox(ax::Rect::new(0.0, 0.0, width.into(), height.into()));
-        let depth = |shown: &Shown| {
-            let bounds = shown.bounds - places.shift(shown.space);
-            overlap(plane.transform_rect_bbox(bounds), view)
-        };
+        let mut spaces = places.clients();
+        spaces.iter_mut().for_each(|space| *space = plane * *space);
+        let depth =
+            |shown: &Shown| overlap(spaces[shown.space].transform_rect_bbox(shown.bounds), view);
         let mut nudged = HashSet::new();
         let mut before = f64::NEG_INFINITY;
         let place = |index: usize| self.order.get(index).map(|&slot| &self.shown[slot]);

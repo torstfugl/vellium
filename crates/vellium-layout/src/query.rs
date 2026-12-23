@@ -9,7 +9,7 @@ use vellium_types::{
     engine::BoxMetrics,
     fragment::{
         DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, GeometryBox, Position2D,
-        PositionKind, PropertyValues, Transform,
+        PositionKind, PropertyValues,
     },
 };
 
@@ -154,8 +154,19 @@ impl<'a> Geometry<'a> {
 
     /// A rectangle in the space of `fragment`, in the client's.
     pub fn client_rect(&self, fragment: &Fragment, rect: Rect) -> Rect {
+        self.rect_within(fragment, rect, None)
+    }
+
+    /// [`Self::client_rect`] for what shows in the box `within`, before its
+    /// transform, or in the client without one.
+    pub(crate) fn rect_within(
+        &self,
+        fragment: &Fragment,
+        rect: Rect,
+        within: Option<FragmentId>,
+    ) -> Rect {
         let origin = self.space(fragment).offset(rect.origin);
-        self.document_rect(fragment, Rect { origin, ..rect })
+        self.document_rect(fragment, Rect { origin, ..rect }, within)
     }
 
     /// Where the space of what is in a fragment starts in the document. Text
@@ -169,15 +180,20 @@ impl<'a> Geometry<'a> {
         }
     }
 
-    /// [`Self::client_rect`] for a rect already in the document's space.
-    pub(crate) fn document_rect(&self, fragment: &Fragment, rect: Rect) -> Rect {
+    /// [`Self::rect_within`] for a rect already in the document's space.
+    pub(crate) fn document_rect(
+        &self,
+        fragment: &Fragment,
+        rect: Rect,
+        within: Option<FragmentId>,
+    ) -> Rect {
         let rect = euclid::rect(
             rect.origin.x,
             rect.origin.y,
             rect.size.width,
             rect.size.height,
         );
-        self.client_transform(fragment)
+        self.transform_within(fragment, within)
             .outer_transformed_rect(&rect)
             .map_or(Rect::default(), |r| {
                 Rect::new(r.origin.x, r.origin.y, r.size.width, r.size.height)
@@ -199,16 +215,21 @@ impl<'a> Geometry<'a> {
     /// It maps from the space of the fragment's own geometry.
     pub(crate) fn client_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
         let origin = self.space(fragment);
-        let m = self.document_plane(fragment);
+        let m = self.document_plane(fragment, None);
         if origin == Point::default() {
             return m;
         }
         euclid::default::Transform3D::translation(origin.x, origin.y, 0.0).then(&m)
     }
 
-    /// [`Self::client_plane`] for points already in the document's space.
-    pub(crate) fn document_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
-        let m = self.client_transform(fragment);
+    /// [`Self::client_plane`] for points already in the document's space, to
+    /// the box `within` as in [`Self::rect_within`].
+    pub(crate) fn document_plane(
+        &self,
+        fragment: &Fragment,
+        within: Option<FragmentId>,
+    ) -> euclid::default::Transform3D<f32> {
+        let m = self.transform_within(fragment, within);
         euclid::default::Transform3D::new(
             m.m11, m.m12, 0.0, m.m14, m.m21, m.m22, 0.0, m.m24, 0.0, 0.0, 1.0, 0.0, m.m41, m.m42,
             0.0, m.m44,
@@ -219,7 +240,7 @@ impl<'a> Geometry<'a> {
     /// if a perspective makes that differ from one place to another or by how
     /// near the box is.
     pub(crate) fn perspective_scale(&self, fragment: &Fragment) -> Option<f32> {
-        let transform = self.client_transform(fragment);
+        let transform = self.transform_within(fragment, None);
         if [transform.m14, transform.m24, transform.m44] == [0.0, 0.0, 1.0] {
             return None;
         }
@@ -229,8 +250,13 @@ impl<'a> Geometry<'a> {
             .map(|unit| unit.size.width.max(unit.size.height))
     }
 
-    /// Maps from the document's space, so the boxes it reads are resolved.
-    fn client_transform(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {
+    /// Maps from the document's space, so the boxes it reads are resolved, to
+    /// the client or to the box `within`, before its transform.
+    fn transform_within(
+        &self,
+        fragment: &Fragment,
+        within: Option<FragmentId>,
+    ) -> euclid::default::Transform3D<f32> {
         use euclid::default::Transform3D;
         let mut transform = Transform3D::<f32>::identity();
         let flatten = |transform: &mut Transform3D<f32>| {
@@ -268,34 +294,15 @@ impl<'a> Geometry<'a> {
                     }
                 }
             }
-            if item.style.stacking.display != DisplayKind::Inline || item.kind.is_replaced() {
+            if within == Some(item.id) {
+                break;
+            }
+            if takes_transform(item) {
                 let props = &item.style.properties;
                 let reference = self.tree.resolve(item.id, transform_reference_box(item));
                 let origin = reference_point(reference, props.transform_origin);
                 let shift = euclid::vec3(origin.x, origin.y, props.transform_origin_z);
-                let mut local = Transform3D::identity();
-                // CSS multiplies the transform list in declaration order.
-                for operation in props.transform.iter().rev() {
-                    let operation = match *operation {
-                        Transform::Translate { xy, z } => {
-                            let p = reference_point(
-                                Rect {
-                                    origin: Point::default(),
-                                    size: reference.size,
-                                },
-                                xy,
-                            );
-                            Transform3D::translation(p.x, p.y, z)
-                        }
-                        Transform::Matrix(m) => Transform3D::from_arrays(m),
-                        Transform::Rotate { .. }
-                        | Transform::Scale { .. }
-                        | Transform::Skew { .. } => {
-                            Transform3D::from_arrays(operation.matrix(reference.size))
-                        }
-                    };
-                    local = local.then(&operation);
-                }
+                let local = own_transform(item);
                 transform = transform
                     .then_translate(-shift)
                     .then(&local)
@@ -616,6 +623,22 @@ fn sticky_axis(
         position = position.max(port + lead);
     }
     position.clamp(min.min(start), (max - length).max(start)) - start
+}
+
+/// Whether the transform of a fragment's style applies to it.
+pub(crate) fn takes_transform(fragment: &Fragment) -> bool {
+    fragment.style.stacking.display != DisplayKind::Inline || fragment.kind.is_replaced()
+}
+
+/// The transform of a fragment's style, from its transform origin.
+pub(crate) fn own_transform(fragment: &Fragment) -> euclid::default::Transform3D<f32> {
+    use euclid::default::Transform3D;
+    let size = transform_reference_box(fragment).size;
+    // CSS multiplies the transform list in declaration order.
+    let operations = fragment.style.properties.transform.iter().rev();
+    operations.fold(Transform3D::identity(), |local, operation| {
+        local.then(&Transform3D::from_arrays(operation.matrix(size)))
+    })
 }
 
 pub(crate) fn transform_reference_box(fragment: &Fragment) -> Rect {

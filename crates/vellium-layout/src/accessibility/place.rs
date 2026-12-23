@@ -1,57 +1,111 @@
 // SPDX-License-Identifier: MIT
 //! Where the nodes of the accessibility tree are. A node that owns a scroll
-//! container moves its subtree by a transform, so the bounds below it stay
-//! as they are while it scrolls.
-use std::collections::HashMap;
-
+//! container or a box that CSS moves and scales moves its subtree by a
+//! transform, so the bounds below it stay as they are while that changes.
+use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_types::{
     NodeId, Point, Rect,
     a11y::accesskit as ax,
-    fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind},
+    fragment::{Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind},
 };
 
-use crate::query::{Geometry, bounding};
+use crate::query::{
+    Geometry, bounding, own_transform, reference_point, takes_transform, transform_reference_box,
+};
 
-/// A scroll container with a node of its own. The first is the viewport,
-/// whose node is the document's.
+/// A box with a node of its own that moves what is in it, by its scroll offset
+/// or its transform. The first is the viewport, whose node is the document's.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Scroller {
+pub(crate) struct Mover {
     pub owner: NodeId,
     pub fragment: FragmentId,
-    /// The scroll container around its node, itself for the viewport.
+    /// The mover around its node, itself for the viewport.
     pub outer: usize,
+    /// Whether it has a transform that [`resizes`].
+    pub resizes: bool,
+    /// The transform its node was last given.
+    pub placed: Option<ax::Affine>,
 }
 
-/// How a fragment's geometry reaches the client: moved by the scroll offsets
-/// above it, or in a way that only its transform tells.
+impl Mover {
+    /// The mover in the boxes of an element, if there is one.
+    pub fn of(
+        geometry: &Geometry<'_>,
+        owner: NodeId,
+        outer: usize,
+        parts: &crate::table::Parts,
+    ) -> Option<Self> {
+        let mover = |fragment: &Fragment, resizes| Self {
+            owner,
+            fragment: fragment.id,
+            outer,
+            resizes,
+            placed: None,
+        };
+        let mut boxes = geometry.boxes(owner);
+        if let (Some(only), None) = (boxes.next(), boxes.next())
+            && resizes(only)
+            && !parts.contains_key(&owner)
+        {
+            return Some(mover(only, true));
+        }
+        let scroller = geometry.boxes(owner).find(|f| scrolls(f).is_some());
+        scroller.map(|fragment| mover(fragment, false))
+    }
+}
+
+/// How a fragment's geometry reaches the box it is in that resizes, or the
+/// client without one: moved by the scroll offsets between, or in a way that
+/// only its transform tells.
 #[derive(Clone, Copy, Debug)]
 struct Path {
     /// The origin of the space it is in, from the groups above it.
     start: Point,
+    /// The innermost box around it that resizes.
+    base: Option<FragmentId>,
     plain: bool,
     shift: ax::Vec2,
-    scroller: Option<FragmentId>,
+    /// The innermost box around it that moves it.
+    mover: Option<FragmentId>,
 }
 
 const START: Path = Path {
     start: Point { x: 0.0, y: 0.0 },
+    base: None,
     plain: true,
     shift: ax::Vec2::ZERO,
-    scroller: None,
+    mover: None,
 };
 
-struct Space {
-    fragment: FragmentId,
-    plain: bool,
-    /// What the transforms from here to the document's node take away.
+/// A box that resizes, with only scroll offsets between it and its base.
+#[derive(Clone, Copy, Debug)]
+struct Base {
+    around: Option<FragmentId>,
+    /// The scroll offsets between.
     shift: ax::Vec2,
-    outer: ax::Vec2,
+    own: ax::Affine,
+    /// From inside the box to the client.
+    client: ax::Affine,
 }
 
-/// Places geometry in the spaces of the scroll containers, as they are now.
+/// The space inside a mover.
+#[derive(Clone, Copy)]
+struct Space {
+    fragment: FragmentId,
+    base: Option<FragmentId>,
+    plain: bool,
+    /// From the inside of the base to this space.
+    shift: ax::Vec2,
+    outer: usize,
+}
+
+/// Places geometry in the spaces of the movers, as they are now.
 pub(crate) struct Places<'a> {
     pub geometry: &'a Geometry<'a>,
-    paths: HashMap<FragmentId, Path>,
+    /// The boxes with a node that resize.
+    resizing: FxHashSet<FragmentId>,
+    paths: FxHashMap<FragmentId, Path>,
+    bases: FxHashMap<FragmentId, Base>,
     spaces: Vec<Space>,
 }
 
@@ -85,11 +139,43 @@ pub(super) fn scrolls(fragment: &Fragment) -> Option<&vellium_types::fragment::S
 /// offset.
 pub(super) fn bends(fragment: &Fragment) -> bool {
     let properties = &fragment.style.properties;
-    let transforms =
-        fragment.style.stacking.display != DisplayKind::Inline || fragment.kind.is_replaced();
-    transforms && !properties.transform.is_empty()
+    takes_transform(fragment) && !properties.transform.is_empty()
         || properties.perspective.is_some_and(|depth| depth > 0.0)
         || fragment.sticky.is_some()
+}
+
+/// Whether all that a box does to what is in it, besides scrolling, is to move
+/// and scale it along the axes. That keeps the bounds of a rect exact.
+pub(super) fn resizes(fragment: &Fragment) -> bool {
+    let properties = &fragment.style.properties;
+    if properties.transform.is_empty()
+        || !takes_transform(fragment)
+        || properties.has_depth_inside()
+        || fragment.sticky.is_some()
+    {
+        return false;
+    }
+    let m = own_transform(fragment);
+    let others = [
+        m.m12, m.m13, m.m14, m.m21, m.m23, m.m24, m.m31, m.m32, m.m34, m.m43,
+    ];
+    others == [0.0; 10]
+        && m.m44 == 1.0
+        && [m.m11, m.m22]
+            .iter()
+            .all(|n| n.is_finite() && n.abs() > 1e-6)
+        && [m.m41, m.m42].iter().all(|n| n.is_finite())
+}
+
+/// The transform of a box that [`resizes`], in a space that starts at `start`.
+fn resize(fragment: &Fragment, start: Point) -> ax::Affine {
+    let m = own_transform(fragment);
+    let reference = at(start, transform_reference_box(fragment));
+    let origin = reference_point(reference, fragment.style.properties.transform_origin);
+    let [x, y] = [m.m11, m.m22].map(f64::from);
+    let from = |origin: f32, scale: f64, by: f32| f64::from(origin) * (1.0 - scale) + f64::from(by);
+    let by = [from(origin.x, x, m.m41), from(origin.y, y, m.m42)];
+    ax::Affine::new([x, 0.0, 0.0, y, by[0], by[1]])
 }
 
 fn ax_rect(rect: Rect) -> ax::Rect {
@@ -115,62 +201,99 @@ fn offset(fragment: &Fragment) -> ax::Vec2 {
 }
 
 impl<'a> Places<'a> {
-    /// Leaves out the scroll containers that are gone.
-    pub fn new(geometry: &'a Geometry<'a>, scrollers: &[Option<Scroller>]) -> Self {
+    /// Leaves out the movers that are gone.
+    pub fn new(geometry: &'a Geometry<'a>, movers: &[Option<Mover>]) -> Self {
+        let resizing = movers.iter().flatten().filter(|mover| mover.resizes);
         let mut places = Self {
             geometry,
-            paths: HashMap::new(),
-            spaces: Vec::with_capacity(scrollers.len()),
+            resizing: resizing.map(|mover| mover.fragment).collect(),
+            paths: FxHashMap::default(),
+            bases: FxHashMap::default(),
+            spaces: Vec::with_capacity(movers.len()),
         };
-        for scroller in scrollers {
-            match scroller {
-                Some(scroller) => places.add(scroller),
-                None => places.spaces.push(Space {
+        for mover in movers {
+            let space = match mover {
+                Some(mover) => places.space(mover),
+                None => Space {
                     fragment: FragmentId(0),
+                    base: None,
                     plain: true,
                     shift: ax::Vec2::ZERO,
-                    outer: ax::Vec2::ZERO,
-                }),
-            }
+                    outer: 0,
+                },
+            };
+            places.spaces.push(space);
         }
         places
     }
 
-    /// Adds the space inside a scroll container, after the one around it.
-    fn add(&mut self, scroller: &Scroller) {
-        let fragment = &self.geometry.tree.nodes[&scroller.fragment];
-        let outer = self
-            .spaces
-            .get(scroller.outer)
-            .map_or(ax::Vec2::ZERO, |space| space.shift);
-        let plain = self.own(fragment).plain;
+    /// The space inside a mover, once the one around it is known.
+    fn space(&mut self, mover: &Mover) -> Space {
+        let fragment = &self.geometry.tree.nodes[&mover.fragment];
+        let Path { base, plain, .. } = self.own(fragment);
         // The offsets of the boxes above a plain one end here, so that a
         // scroll of one of them leaves the nodes in this one alone.
         let shift = if plain {
             self.inside(fragment.id).shift
         } else {
-            outer + offset(fragment)
+            let outer = self.spaces.get(mover.outer);
+            let outer = outer.filter(|outer| outer.base == base);
+            outer.map_or(ax::Vec2::ZERO, |outer| outer.shift) + offset(fragment)
         };
-        self.spaces.push(Space {
+        Space {
             fragment: fragment.id,
+            base,
             plain,
             shift,
-            outer,
-        });
+            outer: mover.outer,
+        }
     }
 
     /// The transform of the node that owns a space.
     pub fn transform(&self, space: usize) -> Option<ax::Affine> {
-        let Space { shift, outer, .. } = self.spaces[space];
-        (shift != outer).then(|| ax::Affine::translate(outer - shift))
+        let inner = self.spaces[space];
+        let (base, shift) = match space {
+            0 => (None, ax::Vec2::ZERO),
+            _ => {
+                let outer = self.spaces[inner.outer];
+                (outer.base, outer.shift)
+            }
+        };
+        let translate = ax::Affine::translate;
+        let transform = if inner.base == base {
+            translate(shift - inner.shift)
+        } else {
+            // Without a detour by the client, a node keeps its transform to
+            // the last bit when one above it gets another.
+            let own = inner.base.map(|id| self.bases[&id]);
+            match own.filter(|own| own.around == base) {
+                Some(own) => translate(shift - own.shift) * own.own * translate(-inner.shift),
+                None => translate(shift) * self.between(inner.base, base) * translate(-inner.shift),
+            }
+        };
+        (transform != ax::Affine::IDENTITY).then_some(transform)
     }
 
-    /// From a space to the client.
-    pub fn shift(&self, space: usize) -> ax::Vec2 {
-        self.spaces[space].shift
+    /// From each space to the client.
+    pub fn clients(&self) -> Vec<ax::Affine> {
+        let client = |space: &Space| self.client(space.base) * ax::Affine::translate(-space.shift);
+        self.spaces.iter().map(client).collect()
     }
 
-    fn through(&self, around: Path, fragment: &Fragment) -> Path {
+    /// From inside a base to the client.
+    fn client(&self, base: Option<FragmentId>) -> ax::Affine {
+        base.map_or(ax::Affine::IDENTITY, |id| self.bases[&id].client)
+    }
+
+    /// From inside one base to another.
+    fn between(&self, from: Option<FragmentId>, to: Option<FragmentId>) -> ax::Affine {
+        if from == to {
+            return ax::Affine::IDENTITY;
+        }
+        self.client(to).inverse() * self.client(from)
+    }
+
+    fn through(&mut self, around: Path, fragment: &Fragment) -> Path {
         let fixed = fragment.style.stacking.position == PositionKind::Fixed
             && fragment.containing_block == Some(self.geometry.tree.root);
         let around = if fixed {
@@ -181,6 +304,24 @@ impl<'a> Places<'a> {
         } else {
             around
         };
+        if around.plain && self.resizing.contains(&fragment.id) {
+            if !self.bases.contains_key(&fragment.id) {
+                let own = resize(fragment, around.start);
+                let base = Base {
+                    around: around.base,
+                    shift: around.shift,
+                    own,
+                    client: self.client(around.base) * ax::Affine::translate(-around.shift) * own,
+                };
+                self.bases.insert(fragment.id, base);
+            }
+            return Path {
+                start: around.start,
+                base: Some(fragment.id),
+                mover: Some(fragment.id),
+                ..START
+            };
+        }
         Path {
             plain: around.plain && !bends(fragment),
             ..around
@@ -210,7 +351,7 @@ impl<'a> Places<'a> {
             }
             if scrolls(fragment).is_some() {
                 path.shift += offset(fragment);
-                path.scroller = Some(fragment.id);
+                path.mover = Some(fragment.id);
             }
             self.paths.insert(fragment.id, path);
         }
@@ -223,13 +364,15 @@ impl<'a> Places<'a> {
         self.through(around, fragment)
     }
 
-    /// Whether what is in a fragment is only moved by scroll offsets.
-    pub fn plain(&mut self, fragment: FragmentId) -> bool {
-        self.inside(fragment).plain
+    /// Whether only scroll offsets are between `space` and what is in a
+    /// fragment.
+    pub fn plain(&mut self, space: usize, fragment: FragmentId) -> bool {
+        let path = self.inside(fragment);
+        path.plain && path.base == self.spaces[space].base
     }
 
-    /// Whether bounds in `space` stay the same when anything scrolls, for
-    /// the box of a fragment or what is `inside` it.
+    /// Whether bounds in `space` stay the same when anything scrolls or gets
+    /// another transform, for the box of a fragment or what is `inside` it.
     pub fn steady(&mut self, space: usize, fragment: &Fragment, inside: bool) -> bool {
         let path = if inside {
             self.inside(fragment.id)
@@ -237,7 +380,12 @@ impl<'a> Places<'a> {
             self.own(fragment)
         };
         let space = &self.spaces[space];
-        path.plain && space.plain && path.scroller == Some(space.fragment)
+        path.plain && space.plain && path.base == space.base && path.mover == Some(space.fragment)
+    }
+
+    /// Whether a space is that of a box that resizes. Its node is in it too.
+    pub fn resizes(&self, space: usize) -> bool {
+        self.spaces[space].base == Some(self.spaces[space].fragment)
     }
 
     /// [`Self::steady`] for the boxes of an element.
@@ -275,20 +423,31 @@ impl<'a> Places<'a> {
     /// at its start without any.
     pub fn rects(&mut self, space: usize, rects: &[(&Fragment, Rect)]) -> ax::Rect {
         let geometry = self.geometry;
-        let shift = self.spaces[space].shift;
+        let Space { base, shift, .. } = self.spaces[space];
         let paths: Vec<_> = rects.iter().map(|(f, _)| self.own(f)).collect();
-        match paths.first() {
-            None => ax::Rect::ZERO,
-            Some(first) if paths.iter().all(|p| p.plain && p.shift == first.shift) => {
-                let placed = |(path, (_, rect)): (&Path, &(_, Rect))| at(path.start, *rect);
-                ax_rect(bounding(paths.iter().zip(rects).map(placed))) + (shift - first.shift)
-            }
-            _ => {
-                ax_rect(bounding(
-                    rects.iter().map(|(f, r)| geometry.client_rect(f, *r)),
-                )) + shift
-            }
+        let Some(first) = paths.first() else {
+            return ax::Rect::ZERO;
+        };
+        let same = |p: &Path| p.plain && p.base == base && p.shift == first.shift;
+        let placed = paths.iter().zip(rects);
+        if paths.iter().all(same) {
+            let placed = placed.map(|(path, (_, rect))| at(path.start, *rect));
+            return ax_rect(bounding(placed)) + (shift - first.shift);
         }
+        let placed: Vec<_> = placed
+            .map(|(path, &(fragment, rect))| {
+                let rect = if path.plain {
+                    ax_rect(at(path.start, rect)) - path.shift
+                } else {
+                    ax_rect(geometry.rect_within(fragment, rect, path.base))
+                };
+                let to = self.between(path.base, base);
+                to.transform_rect_bbox(rect)
+            })
+            .collect();
+        // As in `bounding`, one without an area counts only by itself.
+        let areas = placed.iter().copied().filter(|rect| !rect.is_empty());
+        areas.reduce(|a, b| a.union(b)).unwrap_or(placed[0]) + shift
     }
 
     /// Places a run of the text in a fragment, from where the text starts.
@@ -300,38 +459,46 @@ impl<'a> Places<'a> {
         rect: Rect,
     ) -> RunPlace {
         let geometry = self.geometry;
-        let shift = self.spaces[space].shift;
+        let Space { base, shift, .. } = self.spaces[space];
         let path = self.inside(fragment.id);
         let mut rect = at(path.start, at(origin, rect));
-        if path.plain {
+        if path.plain && path.base == base {
             return RunPlace {
                 bounds: ax_rect(rect) + (shift - path.shift),
                 transform: None,
                 scale: 1.0,
             };
         }
-        if let Some(scroll) = scrolls(fragment) {
-            rect.origin.x -= scroll.offset.x;
-            rect.origin.y -= scroll.offset.y;
-        }
-        let m = geometry.document_plane(fragment);
-        if m.m14 == 0. && m.m24 == 0. && m.m44 > 0. {
-            let transform = ax::Affine::translate(shift)
-                * ax::Affine::new(
+        let to = ax::Affine::translate(shift) * self.between(path.base, base);
+        let own = if path.plain {
+            Some(ax::Affine::translate(-path.shift))
+        } else {
+            if let Some(scroll) = scrolls(fragment) {
+                rect.origin.x -= scroll.offset.x;
+                rect.origin.y -= scroll.offset.y;
+            }
+            let m = geometry.document_plane(fragment, path.base);
+            (m.m14 == 0. && m.m24 == 0. && m.m44 > 0.).then(|| {
+                ax::Affine::new(
                     [m.m11, m.m12, m.m21, m.m22, m.m41, m.m42].map(|n| f64::from(n / m.m44)),
-                );
+                )
+            })
+        };
+        if let Some(own) = own {
+            let transform = to * own;
             return RunPlace {
                 bounds: ax_rect(rect),
                 transform: (transform != ax::Affine::IDENTITY).then_some(transform),
                 scale: 1.0,
             };
         }
-        let bounds = geometry.document_rect(fragment, rect);
+        let bounds = geometry.document_rect(fragment, rect, path.base);
+        let bounds = to.transform_rect_bbox(ax_rect(bounds));
         RunPlace {
-            bounds: ax_rect(bounds) + shift,
+            bounds,
             transform: None,
             scale: if rect.size.width > 0. {
-                bounds.size.width / rect.size.width
+                (bounds.width() / f64::from(rect.size.width)) as f32
             } else {
                 1.
             },
