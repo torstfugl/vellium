@@ -776,3 +776,28 @@ fn a_released_host_takes_its_shadow_tree_with_it() {
     scene.update();
     assert_eq!(scene.client.patches, 2);
 }
+
+/// Only an `input` or a `textarea` has a value of its own.
+#[test]
+fn an_editor_that_comes_with_a_label_shows_its_text() {
+    let pack = Fixture::new(CSS).pack();
+    let mut button = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        button = edits.element(super::BODY, "button", &[]);
+    });
+    let editor = scene.edits.element(
+        super::BODY,
+        "div",
+        &[
+            ("role", "textbox"),
+            ("contenteditable", "true"),
+            ("aria-label", "Note"),
+        ],
+    );
+    let block = scene.edits.element(editor, "p", &[]);
+    scene.edits.text(block, "my text");
+    scene.update();
+    assert_eq!(scene.client.patches, 1);
+    scene.edits.attribute(button, "aria-label", "Save");
+    scene.update();
+}

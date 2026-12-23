@@ -19,6 +19,7 @@ use vellium_types::{
 use crate::{
     collections::Place,
     index::Index,
+    is_field,
     names::{Names, control_value, pseudo_text},
     roles,
     structure::{Made, Tree},
@@ -265,7 +266,9 @@ impl ProjectionCache {
     /// Settles what [`Self::edited`] gave, once the nodes have it.
     pub fn settle(&mut self, doc: &Document) {
         for id in std::mem::take(&mut self.dirty) {
-            if let Some(field) = self.properties.get_mut(&id)
+            // Any other element with such a role shows its text instead.
+            if is_field(doc, id)
+                && let Some(field) = self.properties.get_mut(&id)
                 && roles::is_text_input(field.role())
             {
                 field.set_value(control_value(doc, id));
