@@ -345,10 +345,11 @@ impl View {
 mod tests {
     use super::*;
 
-    /// A tree of containers and other nodes, by child lists. Each node keeps
-    /// its role.
+    /// A tree of containers and other nodes, by child lists.
     struct Model {
         random: u64,
+        /// The nodes that are the other kind than their number says.
+        turned: HashSet<usize>,
         children: Vec<Vec<usize>>,
     }
 
@@ -372,7 +373,8 @@ mod tests {
         }
 
         fn node(&self, id: usize) -> (ax::NodeId, ax::Node) {
-            let role = [ax::Role::GenericContainer, ax::Role::Button][usize::from(id % 3 == 1)];
+            let role = [ax::Role::GenericContainer, ax::Role::Button]
+                [usize::from((id % 3 == 1) != self.turned.contains(&id))];
             let mut node = ax::Node::new(role);
             node.set_bounds(ax::Rect::ZERO);
             let children = self.children[id].iter();
@@ -409,11 +411,24 @@ mod tests {
         for seed in 1..60 {
             let mut model = Model {
                 random: seed,
+                turned: HashSet::new(),
                 children: vec![Vec::new()],
             };
             let mut view = arranged(&[model.node(0)]);
             for _ in 0..80 {
                 let mut changed = HashSet::new();
+                let all = model.inside(0);
+                let turned = all[model.below(all.len())];
+                if turned != 0 {
+                    if !model.turned.remove(&turned) {
+                        model.turned.insert(turned);
+                    }
+                    changed.extend(
+                        all.iter()
+                            .filter(|&&id| model.children[id].contains(&turned)),
+                    );
+                    changed.extend(model.inside(turned));
+                }
                 for _ in 0..=model.below(4) {
                     let all = model.inside(0);
                     let mut moved = all[model.below(all.len())];

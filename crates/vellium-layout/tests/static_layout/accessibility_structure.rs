@@ -599,6 +599,11 @@ fn roles_that_need_a_context_match_in_any_order_of_ids() {
         scene.edits.attribute(option, "role", "option");
         scene.edits.insert(item, option, 0);
         assert_eq!(scene.pass_through(list, item, 0), 3, "an item in a listbox");
+        // Now the item is in the tree before its option.
+        scene.edits.remove(item, option);
+        scene.edits.insert(list, item, 0);
+        scene.update();
+        assert_eq!(scene.pass_through(item, option, 0), 3, "an option");
     }
 }
 
@@ -649,4 +654,51 @@ fn what_was_in_a_released_element_goes_with_it() {
     scene.edits.record(Opcode::Release, block, 0, 0);
     scene.update();
     assert_eq!(scene.client.patches, 1);
+}
+
+/// Items with a position of their own stay as they are when one comes before
+/// them, apart from their markers.
+#[test]
+fn markers_count_items_that_keep_their_position() {
+    let pack = Fixture::new(CSS).pack();
+    let [mut list, mut first] = [0; 2];
+    let mut scene = Scene::new(&pack, |edits| {
+        list = edits.element(super::BODY, "ol", &[]);
+        first = edits.element(list, "li", &[("aria-posinset", "7")]);
+        edits.text(first, "one");
+        let second = edits.element(list, "li", &[("aria-posinset", "8")]);
+        edits.text(second, "two");
+    });
+    let item = scene.edits.create("li");
+    assert_eq!(scene.pass_through(list, item, first), 3);
+}
+
+/// A box can come to scroll with another container and stay in its place.
+#[test]
+fn a_long_box_follows_its_containing_block() {
+    let pack = Fixture::new(
+        "body { margin: 0; font: 15px/20px sans-serif }
+         #scroll { height: 200px; overflow: auto } #tall { height: 9000px }
+         #out { position: absolute } .around { position: relative }",
+    )
+    .pack();
+    let [mut scroll, mut wrapper] = [0; 2];
+    let mut scene = Scene::new(&pack, |edits| {
+        scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
+        wrapper = edits.element(scroll, "div", &[]);
+        let out = edits.element(wrapper, "div", &[("id", "out")]);
+        for seed in 0..600 {
+            let block = edits.element(out, "p", &[]);
+            edits.text(block, &sentence(seed, 3));
+        }
+        edits.element(wrapper, "div", &[("id", "tall")]);
+    });
+    for y in [0.0_f32, 90.0] {
+        scene.edits.record(Opcode::ScrollTo, scroll, 0, y.to_bits());
+        scene.update();
+        for class in ["around", ""] {
+            scene.edits.attribute(wrapper, "class", class);
+            scene.update();
+        }
+    }
 }
