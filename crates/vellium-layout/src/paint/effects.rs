@@ -21,7 +21,7 @@ use vellium_types::{
 };
 
 use super::{color, length_percentage, position2d};
-use style::values::animated::ToAnimatedValue;
+use style::values::{animated::ToAnimatedValue, specified::box_::WillChangeBits};
 
 pub(super) fn project(
     css: &ComputedValues,
@@ -61,6 +61,10 @@ pub(super) fn project(
         },
         perspective_origin: position2d(&geometry.perspective_origin),
         preserve_3d: geometry.transform_style == TransformStyle::Preserve3d,
+        will_change_transform: geometry
+            .will_change
+            .bits
+            .contains(WillChangeBits::TRANSFORM),
         clip: super::shapes::clip(css.get_clip_path(), border, padding, content),
         opacity: effects.opacity,
         filters: filters(&effects.filter.0, css.get_color()),

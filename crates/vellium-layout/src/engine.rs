@@ -65,6 +65,7 @@ pub struct StaticDocument<'pack> {
     measure_timings: bool,
     full_layout: bool,
     motion: crate::motion::Published,
+    text_scales: crate::text_scale::TextScales,
     detached: BTreeMap<u32, Document>,
     next_detached: u32,
 }
@@ -190,6 +191,7 @@ impl<'pack> StaticDocument<'pack> {
             measure_timings,
             full_layout: std::env::var_os("VELLIUM_FULL_LAYOUT").is_some_and(|value| value == "1"),
             motion: Default::default(),
+            text_scales: Default::default(),
             detached: BTreeMap::new(),
             next_detached: 1,
             snapshot: crate::empty_fragments(),
@@ -504,10 +506,17 @@ impl<'pack> StaticDocument<'pack> {
 
     /// Passes the fragments that the last layout changed on to everything
     /// that follows them.
-    fn publish_fragments(&mut self, dpr: f64, origin: Instant) -> Result<(), EngineError> {
+    fn publish_fragments(
+        &mut self,
+        dpr: f64,
+        origin: Instant,
+        now: Instant,
+    ) -> Result<(), EngineError> {
         let changes = self.layout.out.take_changes();
-        self.motion
-            .publish(&mut self.snapshot, &self.document, &self.cascade, origin);
+        let animated =
+            self.motion
+                .publish(&mut self.snapshot, &self.document, &self.cascade, origin);
+        let rescaled = self.scale_text(&changes, &animated, dpr, now)?;
         if let Some(cache) = &mut self.accessibility
             && let Some(projection) = &mut cache.projection
         {
@@ -526,6 +535,7 @@ impl<'pack> StaticDocument<'pack> {
             .made
             .iter()
             .chain(&below)
+            .chain(&rescaled)
             .filter_map(|id| Some((snapshot.nodes.get(id)?, snapshot.origin(*id))));
         self.uploads
             .prepare(fragments, &mut self.layout, self.cascade.resources(), dpr)?;
@@ -533,6 +543,54 @@ impl<'pack> StaticDocument<'pack> {
             .update(&self.snapshot, &changes, &self.layout.out.anonymous);
         self.scroll.reindex(&self.snapshot, &changes);
         Ok(())
+    }
+
+    /// Gives text the scale of its transforms and frees the bitmaps of scales
+    /// that no text has any more. Returns the text whose scale changed.
+    fn scale_text(
+        &mut self,
+        changes: &crate::fragments::Changes,
+        animated: &[vellium_types::fragment::FragmentId],
+        dpr: f64,
+        now: Instant,
+    ) -> Result<Vec<vellium_types::fragment::FragmentId>, EngineError> {
+        let fonts = &self.layout.fonts;
+        let size = |font| {
+            fonts
+                .instance(font)
+                .map_or(1.0, |font| font.size * dpr as f32)
+        };
+        let mut texts = self.text_scales.update(
+            &mut self.snapshot,
+            crate::text_scale::Changed {
+                made: &changes.made,
+                animated,
+                removed: &mut changes.removed.iter().map(|fragment| fragment.id),
+            },
+            &size,
+            now,
+        );
+        let snapshot = &self.snapshot;
+        let placed = |id| Some((snapshot.nodes.get(&id)?, snapshot.origin(id)));
+        let new = texts.iter().chain(&changes.made).copied();
+        let exceeds =
+            !self.text_scales.is_idle() && self.uploads.exceeds(new.filter_map(placed), fonts, dpr);
+        if self.text_scales.take_unswept() || exceeds {
+            let mut max_size = crate::text_scale::MAX_SIZE;
+            loop {
+                texts.extend(self.text_scales.limit(&mut self.snapshot, max_size, &size));
+                let snapshot = &self.snapshot;
+                let scaled = self
+                    .text_scales
+                    .scaled()
+                    .filter_map(|id| Some((snapshot.nodes.get(&id)?, snapshot.origin(id))));
+                if self.uploads.fit(scaled, fonts, dpr)? || max_size == 0.0 {
+                    break;
+                }
+                max_size = if max_size > 32.0 { max_size / 2.0 } else { 0.0 };
+            }
+        }
+        Ok(texts)
     }
 
     /// Lays the whole document out on every update, to compare with what
@@ -938,6 +996,10 @@ impl DocumentEngine for StaticDocument<'_> {
         if only_fields && self.edited_textareas.is_empty() {
             // A scroll alone keeps the generation, so a painter moves the
             // scroll nodes of what it built instead of building again.
+            if self.text_scales.settles(input.tick.vsync) {
+                self.publish_fragments(viewport.scale, origin, input.tick.vsync)?;
+                self.repaint = true;
+            }
             if self.apply_scroll_commands(input, false) {
                 self.snapshot.scroll_revision = self.snapshot.scroll_revision.wrapping_add(1);
             }
@@ -984,7 +1046,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.snapshot.nodes.len()
             );
         }
-        self.publish_fragments(viewport.scale, origin)?;
+        self.publish_fragments(viewport.scale, origin, input.tick.vsync)?;
         if let Some(caret) = &mut self.snapshot.caret {
             caret.edit_revision = self.caret_edit_revision;
         }
@@ -1506,7 +1568,7 @@ impl DocumentEngine for StaticDocument<'_> {
     }
 
     fn has_running_animations(&self) -> bool {
-        self.document.has_running_animations()
+        self.document.has_running_animations() || self.text_scales.moving()
     }
 
     fn take_animation_events(&mut self) -> Vec<AnimationEvent> {

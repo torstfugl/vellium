@@ -42,6 +42,7 @@ mod paint;
 mod table;
 mod taffy_tree;
 mod text_flow;
+mod text_scale;
 mod tree;
 mod update;
 pub use text_flow::movement::EditingPlatform;

@@ -14,7 +14,7 @@ use vellium_paint::{
 use vellium_types::{
     Point, Rect, Size,
     fragment::{BackgroundImage, FragmentId},
-    render::{ResourceKey, Viewport},
+    render::{GlyphKey, ResourceKey, Viewport},
 };
 
 use super::{
@@ -505,27 +505,68 @@ impl Prepared {
                 Primitive::GlyphRun(run) => {
                     let world = scene.matrices[props.transform.0 as usize];
                     let [nudge_x, nudge_y] = pixel_nudge(world, scale);
+                    let unscaled = GlyphKey::units(viewport.scale);
                     for &(key, position) in run.glyphs.iter() {
                         let resource =
-                            resources.get(item.document, ResourceKey::Glyph(key), prefix)?;
+                            match resources.get(item.document, ResourceKey::Glyph(key), prefix) {
+                                Ok(resource) => resource,
+                                // A drag image can outlive the bitmaps of the
+                                // text it was taken from.
+                                Err(_) if prefix < resources.floor() => continue,
+                                Err(error) => return Err(error),
+                            };
                         let Some(placed) = resource.levels.first() else {
                             continue;
                         };
                         let [bx, by] = resource.bearing.map(|v| v as f32);
                         let [x, y, w, h] = placed.rect.map(|p| p as f32);
                         let [anchor_x, anchor_y] = key.device_origin(position);
-                        let dst = Rect::new(
-                            (anchor_x + bx + nudge_x) / scale,
-                            (anchor_y - by + nudge_y) / scale,
-                            w / scale,
-                            h / scale,
-                        );
-                        draw.flags[2] = if resource.coverage { 5 } else { 4 };
                         draw.flags[3] = 1;
+                        let mut turned = None;
+                        let dst = if key.scale == unscaled {
+                            Rect::new(
+                                (anchor_x + bx + nudge_x) / scale,
+                                (anchor_y - by + nudge_y) / scale,
+                                w / scale,
+                                h / scale,
+                            )
+                        } else {
+                            let raster = key.raster_scale();
+                            if let Some(grid) = PixelGrid::new(world, scale, raster) {
+                                draw.flags[3] = 0;
+                                let [x, y] = grid.place(key, position);
+                                grid.rect(x + bx, y - by, w, h)
+                            } else {
+                                let snapped = GlyphKey::snap(position, f64::from(raster));
+                                let [x, y] = key.device_origin(snapped);
+                                let [x, y] = [x + bx, y - by];
+                                // Fade the border out over a texel more, which
+                                // the sampler fills with the outermost ones.
+                                let rim = Rect::new(x - 1.0, y - 1.0, w + 2.0, h + 2.0);
+                                let to_space = |r: Rect| {
+                                    Rect::new(
+                                        r.origin.x / raster,
+                                        r.origin.y / raster,
+                                        r.size.width / raster,
+                                        r.size.height / raster,
+                                    )
+                                };
+                                turned = Some(to_space(rim));
+                                to_space(Rect::new(x, y, w, h))
+                            }
+                        };
+                        draw.flags[2] = if resource.coverage { 5 } else { 4 };
                         draw.bounds = rect(dst);
                         draw.shape = draw.bounds;
                         draw.texels = [x, y, w, h];
                         draw.sample_rect = draw.texels;
+                        if let Some(rim) = turned {
+                            let [x, y, w, h] = draw.texels;
+                            draw.bounds = rect(rim);
+                            draw.tile = draw.bounds;
+                            draw.period = [0.0, 0.0, 1.0, 0.0];
+                            draw.sample_rect = [x - 1.0, y - 1.0, w + 2.0, h + 2.0];
+                        }
                         draw.colors[0] = srgb(run.color);
                         let texture = scene.bind_texture(&placed.view);
                         scene.push(draw, props.effect, texture, scissor);
@@ -722,6 +763,47 @@ fn pixel_nudge(world: Matrix, scale: f32) -> [f32; 2] {
         let offset = world[3][axis] * scale;
         (offset + 0.5).floor() - offset
     })
+}
+
+/// The device pixels under a space whose transform shows bitmaps made at
+/// another scale than the layout's at just their size.
+struct PixelGrid {
+    /// Device pixels per unit of the space.
+    scale: [f32; 2],
+    offset: [f32; 2],
+}
+
+impl PixelGrid {
+    fn new(world: Matrix, scale: f32, raster: f32) -> Option<Self> {
+        let flat = [world[0][1], world[1][0], world[0][3], world[1][3]] == [0.0; 4];
+        let sizes = [world[0][0] * scale, world[1][1] * scale];
+        let fits = |size: f32| (size / raster - 1.0).abs() < 1.0 / 256.0;
+        (flat && world[3][3] == 1.0 && sizes.into_iter().all(fits)).then_some(Self {
+            scale: sizes,
+            offset: [world[3][0] * scale, world[3][1] * scale],
+        })
+    }
+
+    /// The device pixel to anchor a glyph's bitmap at. It is the one nearest
+    /// to the glyph's place less the part of a pixel the bitmap has in it.
+    fn place(&self, key: GlyphKey, position: Point) -> [f32; 2] {
+        let place = [position.x, position.y];
+        [0, 1].map(|axis| {
+            let device = place[axis] * self.scale[axis] + self.offset[axis];
+            (device - f32::from(key.phase[axis]) * 0.25 + 0.5).floor()
+        })
+    }
+
+    /// A rectangle of device pixels, in the space.
+    fn rect(&self, x: f32, y: f32, width: f32, height: f32) -> Rect {
+        let [sx, sy] = self.scale;
+        Rect::new(
+            (x - self.offset[0]) / sx,
+            (y - self.offset[1]) / sy,
+            width / sx,
+            height / sy,
+        )
+    }
 }
 
 fn snap_rect(rect: Rect, scale: f32) -> Rect {

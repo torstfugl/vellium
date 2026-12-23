@@ -49,14 +49,14 @@ pub(crate) struct Published(BTreeSet<FragmentId>);
 
 impl Published {
     /// Writes the running animations into the fragments that show them, and
-    /// takes those that ended back out.
+    /// takes those that ended back out. Returns the fragments of both.
     pub fn publish(
         &mut self,
         tree: &mut FragmentTree,
         document: &Document,
         cascade: &Cascade<'_>,
         origin: Instant,
-    ) {
+    ) -> Vec<FragmentId> {
         let mut animated = BTreeSet::new();
         let mut changed = Vec::new();
         if document.has_running_animations() {
@@ -93,7 +93,9 @@ impl Published {
         // one that stops may have none to clear.
         changed.extend(self.0.symmetric_difference(&animated));
         crate::fragments::ink::refresh(&mut tree.nodes, &changed);
+        let touched = self.0.union(&animated).copied().collect();
         self.0 = animated;
+        touched
     }
 }
 

@@ -770,6 +770,7 @@ fn content(
         css::FragmentContent::Text(runs) => input::FragmentContent::Text(
             runs.iter()
                 .map(|run| {
+                    let dpr = dpr * f64::from(run.scale);
                     let decoration = |span: &css::DecorationSpan| {
                         let x = span.x.map(|x| origin.x + x);
                         (
@@ -782,11 +783,13 @@ fn content(
                             .glyphs
                             .iter()
                             .map(|glyph| {
-                                let position = GlyphKey::snap(origin.offset(glyph.position), dpr);
-                                (
-                                    GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr),
-                                    position,
-                                )
+                                let raw = origin.offset(glyph.position);
+                                let position = GlyphKey::snap(raw, dpr);
+                                let key =
+                                    GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr);
+                                // The pixels under scaled text are only known
+                                // with its whole transform.
+                                (key, if run.scale == 1.0 { position } else { raw })
                             })
                             .collect(),
                         under_and_overlines: run

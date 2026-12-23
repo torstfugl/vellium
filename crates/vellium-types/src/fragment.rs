@@ -532,6 +532,9 @@ pub struct TextRange {
 #[derive(Clone, Debug)]
 pub struct PositionedRun {
     pub font: FontInstanceId,
+    /// How much larger than the layout its glyph bitmaps are made, for the
+    /// transforms above it.
+    pub scale: f32,
     /// CSS y in the fragment's space.
     pub baseline: f32,
     pub bidi_level: u8,
@@ -1272,6 +1275,7 @@ pub struct PropertyValues {
     pub perspective: Option<f32>,
     pub perspective_origin: Position2D,
     pub preserve_3d: bool,
+    pub will_change_transform: bool,
     pub clip: Option<Clip>,
     pub opacity: f32,
     pub filters: Box<[Filter]>,
@@ -1298,6 +1302,7 @@ impl Default for PropertyValues {
             perspective: None,
             perspective_origin: origin,
             preserve_3d: false,
+            will_change_transform: false,
             clip: None,
             opacity: 1.0,
             filters: Box::default(),

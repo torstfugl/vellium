@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":560,"height":330,"dpr":1,"maxChannelDelta":12,"maxDiffRatio":0.045} -->
+<!doctype html>
+<meta charset="utf-8">
+<title>Text below transforms that scale it</title>
+<style>
+  @font-face { font-family: Sans; src: url("../_assets/fonts/LiberationSans-Regular.woff2"); }
+  body { margin: 0; font: 16px/20px Sans; }
+  div { position: absolute; transform-origin: 0 0; white-space: nowrap; }
+</style>
+<div style="left: 10px; top: 6px">Plain text at its own size</div>
+<div style="left: 10px; top: 30px; transform: scale(2)">Scaled by two</div>
+<div style="left: 10px; top: 76px; scale: 3">By three</div>
+<div style="left: 10px; top: 144px; transform: scale(0.5)">Half the size of the text above it</div>
+<div style="left: 10px; top: 164px; transform: scale(1.37)">An uneven scale of 1.37</div>
+<div style="left: 10px; top: 200px; transform: scale(1.5)">
+  <div style="transform: scale(2)">Nested</div>
+</div>
+<div style="left: 300px; top: 30px; transform: translate(0.4px, 0.7px) scale(2)">Off the grid</div>
+<div style="left: 300px; top: 80px; transform: scale(2); will-change: transform">Hinted</div>
+<div style="left: 300px; top: 130px; transform: scale(2, 3)">Stretched</div>
+<div style="left: 300px; top: 200px; transform: rotate(12deg) scale(2)">Turned</div>
+<div style="left: 10px; top: 270px; font-size: 24px; transform: scale(2)">Larger text</div>

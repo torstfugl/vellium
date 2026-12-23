@@ -392,6 +392,7 @@ impl Emitter<'_, '_> {
                         }
                         let positioned = PositionedRun {
                             font,
+                            scale: 1.0,
                             baseline,
                             bidi_level: u8::from(run.is_rtl()),
                             glyphs: glyphs.into_boxed_slice(),
@@ -507,6 +508,7 @@ impl Emitter<'_, '_> {
                         .collect();
                     let painted = PositionedRun {
                         font,
+                        scale: 1.0,
                         baseline,
                         bidi_level: u8::from(run.is_rtl()),
                         glyphs,

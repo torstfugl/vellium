@@ -1654,6 +1654,7 @@ mod groups {
         );
         text.content = css::FragmentContent::Text(std::boxed::Box::new([css::PositionedRun {
             font: FontInstanceId(7),
+            scale: 1.0,
             baseline: at.y + 12.890625,
             bidi_level: 0,
             glyphs: std::boxed::Box::new([css::PositionedGlyph {
@@ -2162,6 +2163,7 @@ mod groups {
     fn run_of(glyphs: usize, at: Point) -> css::FragmentContent {
         css::FragmentContent::Text(std::boxed::Box::new([css::PositionedRun {
             font: FontInstanceId(7),
+            scale: 1.0,
             baseline: at.y + 14.0,
             bidi_level: 0,
             glyphs: (0..glyphs)

@@ -58,6 +58,8 @@ mod splice_tests;
 mod stack_tests;
 #[path = "static_layout/tables.rs"]
 mod table_tests;
+#[path = "static_layout/text_scale.rs"]
+mod text_scale_tests;
 #[path = "static_layout/web_animations.rs"]
 mod web_animation_tests;
 

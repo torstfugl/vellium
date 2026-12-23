@@ -321,6 +321,8 @@ pub struct ImageQuad {
 #[derive(Clone, Debug)]
 pub struct GlyphRun {
     pub color: PaintColor,
+    /// The positions are snapped for the layout's own scale, and not for any
+    /// other that a key has.
     pub glyphs: Arc<[(GlyphKey, Point)]>,
 }
 

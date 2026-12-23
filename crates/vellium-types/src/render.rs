@@ -318,10 +318,15 @@ pub struct GlyphKey {
 }
 
 impl GlyphKey {
+    /// [`Self::scale`] for glyphs at `dpr` device pixels per CSS pixel.
+    pub fn units(dpr: f64) -> u32 {
+        ((dpr * 1024.0).round() as u32).max(1)
+    }
+
     /// Raster DPR in units of 1/1024. The phase is one of four bins per axis
     /// within the containing device pixel, including at negative positions.
     pub fn for_position(font: FontInstanceId, glyph_id: u32, point: Point, dpr: f64) -> Self {
-        let scale = ((dpr * 1024.0).round() as u32).max(1);
+        let scale = Self::units(dpr);
         let phase = [point.x, point.y].map(|coordinate| {
             let device = f64::from(coordinate) * f64::from(scale) / 1024.0;
             ((device - device.floor()) * 4.0) as u8
@@ -339,7 +344,7 @@ impl GlyphKey {
     /// whole device pixel across it, in CSS pixels. Snapping an already
     /// snapped point changes nothing.
     pub fn snap(point: Point, dpr: f64) -> Point {
-        let scale = f64::from(((dpr * 1024.0).round() as u32).max(1)) / 1024.0;
+        let scale = f64::from(Self::units(dpr)) / 1024.0;
         // Bias a converted coordinate only when it falls just below the
         // raster bin boundary after narrowing to f32.
         let to_css = |device: f64| {
@@ -439,9 +444,16 @@ pub enum ResourceUpdate {
 
 impl ResourceUpdate {
     /// Whether the update can change a frame that is already drawn. A new
-    /// glyph can't, because only frames sent after it use it.
+    /// glyph can't, because only frames sent after it use it, nor can freeing
+    /// one that they no longer use.
     pub fn changes_drawn_frames(&self) -> bool {
-        !matches!(self, Self::PutGlyph { .. })
+        !matches!(
+            self,
+            Self::PutGlyph { .. }
+                | Self::Free {
+                    key: ResourceKey::Glyph(_)
+                }
+        )
     }
 }
 

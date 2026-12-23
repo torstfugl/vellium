@@ -160,6 +160,10 @@ impl Resources {
         self.changed
     }
 
+    pub fn floor(&self) -> ResourceSeq {
+        self.floor
+    }
+
     pub fn texture_bytes(&self) -> u64 {
         let atlases: u64 = self
             .pages
@@ -456,6 +460,15 @@ impl Resources {
                 return Ok(());
             }
         };
+        if let (ResourceKey::Glyph(_), Some(resource)) =
+            (key, self.entries.get_mut(&(document, key)))
+            && resource.freed.is_some()
+        {
+            // A key names the same bitmap for good.
+            resource.freed = None;
+            self.watermark = seq;
+            return Ok(());
+        }
         if self.entries.contains_key(&(document, key)) {
             return Err(format!("duplicate immutable render resource {key:?}").into());
         }

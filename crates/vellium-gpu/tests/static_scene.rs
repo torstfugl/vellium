@@ -389,6 +389,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
     run.kind = FragmentKind::Text;
     run.content = FragmentContent::Text(Box::new([PositionedRun {
         font: glyph.font,
+        scale: 1.0,
         baseline: 8.0,
         bidi_level: 0,
         source_ranges: Box::new([]),
@@ -619,6 +620,7 @@ fn glyph_coverage_correction_depends_on_text_color() {
         fragment.kind = FragmentKind::Text;
         fragment.content = FragmentContent::Text(Box::new([PositionedRun {
             font,
+            scale: 1.0,
             baseline: 2.0,
             bidi_level: 0,
             source_ranges: Box::new([]),
@@ -693,6 +695,7 @@ fn glyphs_and_pattern_tiles_stay_on_whole_pixels_in_a_moved_space() {
         fragment.kind = FragmentKind::Text;
         fragment.content = FragmentContent::Text(Box::new([PositionedRun {
             font,
+            scale: 1.0,
             baseline: 2.0,
             bidi_level: 0,
             source_ranges: Box::new([]),
@@ -2520,6 +2523,7 @@ fn text_shadows_use_glyph_coverage_and_draw_the_first_shadow_on_top() {
     let font = FontInstanceId(1);
     fragment.content = FragmentContent::Text(Box::new([PositionedRun {
         font,
+        scale: 1.0,
         baseline: 8.0,
         bidi_level: 0,
         source_ranges: Box::new([]),
@@ -2548,6 +2552,115 @@ fn text_shadows_use_glyph_coverage_and_draw_the_first_shadow_on_top() {
     assert_eq!(rgba.at(5, 6), WHITE);
     assert_eq!(rgba.at(14, 10), RED);
     assert_eq!(rgba.at(16, 10), WHITE);
+}
+
+#[test]
+fn glyphs_made_for_a_transform_land_on_whole_pixels_and_can_be_sent_again() {
+    let Some(mut gpu) = gpu() else { return };
+    let font = FontInstanceId(1);
+    let at = point(6.1, 7.0);
+    // A checkerboard shows any blending between texels.
+    let texels = [255, 0, 255, 0, 255, 0, 255, 0, 255];
+    let scene = |dpr: f64, scale: f32, transform: Transform| {
+        let mut scene = Scene::new([60, 60], dpr, PaintValues::default());
+        let mut style = PaintValues::default();
+        style.properties.transform = Box::new([transform]);
+        let rect = Rect::new(2.3, 1.7, 14.0, 14.0);
+        let parent = scene.add(ROOT, rect, style).id;
+        let text = scene.add(parent, rect, PaintValues::default());
+        text.kind = FragmentKind::Text;
+        text.content = FragmentContent::Text(Box::new([PositionedRun {
+            font,
+            scale,
+            baseline: at.y,
+            bidi_level: 0,
+            source_ranges: Box::new([]),
+            decoration_spans: Box::new([]),
+            glyphs: Box::new([PositionedGlyph {
+                glyph_id: 1,
+                position: at,
+                cluster: 0,
+            }]),
+        }]));
+        scene
+    };
+    let (sender, receiver) = resource_channel();
+    let put = |dpr: f64| {
+        let position = GlyphKey::snap(at, dpr);
+        let key = GlyphKey::for_position(font, 1, position, dpr);
+        let bitmap = Bitmap {
+            size: [3, 3],
+            stride: 3,
+            format: BitmapFormat::R8Coverage,
+            pixels: texels.into(),
+        };
+        let bearing = [0, 3];
+        let update = ResourceUpdate::PutGlyph {
+            key,
+            bitmap,
+            bearing,
+        };
+        (key, sender.send(update).unwrap())
+    };
+    for (dpr, scale) in [(1.0, 2.0), (1.5, 2.0), (1.25, 1.3), (1.0, 0.7)] {
+        let scaled = Transform::Scale {
+            x: scale,
+            y: scale,
+            z: 1.0,
+        };
+        let (_, prefix) = put(dpr * f64::from(scale));
+        gpu.drain_resources(&receiver).unwrap();
+        let rgba = scene(dpr, scale, scaled).render(&mut gpu, prefix).unwrap();
+        let ink: Vec<_> = (0..60)
+            .flat_map(|y| (0..60).map(move |x| (x, y)))
+            .filter(|&(x, y)| rgba.at(x, y) != WHITE)
+            .collect();
+        let (left, top) = ink[0];
+        let expected = [(0, 0), (2, 0), (1, 1), (0, 2), (2, 2)];
+        assert_eq!(
+            ink,
+            expected.map(|(x, y)| (left + x, top + y)),
+            "{dpr} {scale}"
+        );
+        for (x, y) in ink {
+            assert_eq!(rgba.at(x, y), [0, 0, 0, 255], "{dpr} {scale}");
+        }
+    }
+
+    // A turned bitmap has no pixels to land on, so it is blended.
+    let turned = Transform::Matrix([
+        [1.6, 1.2, 0.0, 0.0],
+        [-1.2, 1.6, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    let turned = scene(1.0, 2.0, turned);
+    let prefix = sender.watermark();
+    let before = turned.render(&mut gpu, prefix).unwrap();
+    let grey = |rgba: &Pixels| {
+        (0..60 * 60)
+            .filter(|i| (1..255).contains(&rgba.at(i % 60, i / 60)[0]))
+            .count()
+    };
+    assert!(grey(&before) > 4);
+
+    // A zoom back can want a bitmap that was freed but is still there.
+    let key = ResourceKey::Glyph(GlyphKey::for_position(
+        font,
+        1,
+        GlyphKey::snap(at, 2.0),
+        2.0,
+    ));
+    sender.send(ResourceUpdate::Free { key }).unwrap();
+    let (_, again) = put(2.0);
+    gpu.drain_resources(&receiver).unwrap();
+    gpu.retire_resources(again).unwrap();
+    let after = turned.render(&mut gpu, again).unwrap();
+    assert_eq!(after.data, before.data);
+    let freed = sender.send(ResourceUpdate::Free { key }).unwrap();
+    gpu.drain_resources(&receiver).unwrap();
+    gpu.retire_resources(freed).unwrap();
+    assert!(turned.render(&mut gpu, freed).is_err());
 }
 
 #[test]
@@ -3332,6 +3445,7 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
                     item.kind = FragmentKind::Text;
                     item.content = FragmentContent::Text(Box::new([PositionedRun {
                         font,
+                        scale: 1.0,
                         baseline: y + 12.0,
                         bidi_level: 0,
                         source_ranges: Box::new([]),
@@ -3543,6 +3657,7 @@ fn random_changes(gpu: &mut StaticRenderer, scale: f64) {
                     item.border_box.size.width = 8.0 * glyphs.len() as f32;
                     *runs = Box::new([PositionedRun {
                         font,
+                        scale: 1.0,
                         baseline: at.y + 12.0,
                         bidi_level: 0,
                         source_ranges: Box::new([]),
