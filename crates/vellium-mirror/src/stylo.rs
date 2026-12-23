@@ -13,6 +13,7 @@ use selectors::sink::Push;
 use selectors::{Element as SelectorElement, OpaqueElement};
 use style::CaseSensitivityExt as _;
 use style::attr::{AttrIdentifier, AttrValue as SnapshotAttr};
+use style::computed_value_flags::ComputedValueFlags;
 use style::context::{
     QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters, SharedStyleContext,
     StyleContext,
@@ -1131,7 +1132,7 @@ struct RecalcStyle<'a>(
     SharedStyleContext<'a>,
     &'a AtomicUsize,
     Option<&'a std::sync::Mutex<Vec<NodeId>>>,
-    &'a std::sync::Mutex<Vec<NodeId>>,
+    &'a std::sync::Mutex<Vec<(NodeId, bool)>>,
 );
 
 /// Makes `same_values` from a comparison for each part of a style, and lists
@@ -1251,7 +1252,14 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 // parent changes. The old style shows that nothing came of it.
                 data.styles = before;
             } else {
-                self.3.lock().unwrap().push(element.0.id);
+                let decorated = |styles: &style::data::ElementStyles| {
+                    styles.get_primary().is_some_and(|css| {
+                        css.flags
+                            .contains(ComputedValueFlags::HAS_TEXT_DECORATION_LINES)
+                    })
+                };
+                let decorated = decorated(&before) || decorated(&data.styles);
+                self.3.lock().unwrap().push((id, decorated));
             }
             element.0.dirty_descendants.set(false);
         }
@@ -1559,9 +1567,12 @@ impl Document {
         self.restyled_elements = visited.load(Ordering::Relaxed);
         // Marks on elements the traversal did not reach stay, without a list.
         self.dirty_children.get_mut().clear();
-        self.layout_changes
-            .styles
-            .extend(changed.into_inner().unwrap());
+        for (id, decorated) in changed.into_inner().unwrap() {
+            self.layout_changes.styles.insert(id);
+            if decorated {
+                self.layout_changes.decorated.insert(id);
+            }
+        }
         let animated = self.advance_animations(true);
         if let (Some(tracking), Some(restyled)) = (&mut self.accessibility, restyled) {
             tracking

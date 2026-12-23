@@ -105,6 +105,9 @@ pub struct LayoutChanges {
     pub children: BTreeMap<NodeId, ChildChanges>,
     /// Elements whose computed or generated-content styles changed.
     pub styles: BTreeSet<NodeId>,
+    /// Those of them with lines on their text, from themselves or an element
+    /// around them, before or after the change.
+    pub decorated: BTreeSet<NodeId>,
     /// Elements taken from one parent and put in another.
     pub moved: BTreeSet<NodeId>,
 }

@@ -10,7 +10,6 @@ use std::{
     rc::Rc,
 };
 
-use style::computed_value_flags::ComputedValueFlags;
 use vellium_mirror::{ChildChanges, Document, LayoutChanges};
 use vellium_style::Cascade;
 use vellium_types::{NodeId, Size, fragment::FragmentTree};
@@ -83,11 +82,10 @@ impl LayoutEngine {
                     splices: HashMap::new(),
                     rejected: Default::default(),
                     seen: HashSet::new(),
-                    redecorated: Vec::new(),
                 };
                 let keeps = dirty.collect(changes);
                 tree.counts.splices_rejected = dirty.rejected;
-                keeps.then_some((dirty.units, dirty.splices, dirty.redecorated))
+                keeps.then_some((dirty.units, dirty.splices, changes))
             }
             _ => None,
         };
@@ -107,12 +105,11 @@ impl LayoutEngine {
         };
         let full = dirty.is_none();
         let root = match (dirty, kept_root) {
-            (Some((units, splices, redecorated)), Some(root)) => {
+            (Some((units, splices, changes)), Some(root)) => {
                 update.rebuild(&mut tree, &units, splices);
-                for node in redecorated {
-                    if let Some(id) = box_around(document, &update.principals, node) {
-                        mark_subtree_stale(&mut tree.boxes, id);
-                    }
+                // Decorations reach text from wherever it is now.
+                for &node in changes.decorated.iter().chain(&changes.moved) {
+                    mark_text_stale(document, &update.principals, &mut tree.boxes, node);
                 }
                 root
             }
@@ -210,14 +207,22 @@ impl LayoutEngine {
     }
 }
 
-/// The box of the nearest element at or above a node that has one.
-fn box_around(document: &Document, principals: &Principals, node: NodeId) -> Option<Id> {
-    std::iter::successors(Some(node), |&node| {
-        document
-            .flat_parent(node)
-            .or_else(|| document.shadow_host(node))
-    })
-    .find_map(|node| principals.get(&node).copied())
+/// Marks all boxes in an element. One without a box of its own, such as a
+/// wrapper with `display: contents`, stands for those of the elements in it.
+fn mark_text_stale(
+    document: &Document,
+    principals: &Principals,
+    boxes: &mut Boxes,
+    element: NodeId,
+) {
+    let mut pending = vec![element];
+    while let Some(node) = pending.pop() {
+        if let Some(&id) = principals.get(&node) {
+            mark_subtree_stale(boxes, id);
+        } else {
+            pending.extend_from_slice(&document.flat_children(node));
+        }
+    }
 }
 
 fn mark_subtree_stale(boxes: &mut Boxes, id: Id) {
@@ -243,8 +248,6 @@ struct Dirty<'a, 'c> {
     /// Child list changes that build a long stack again, by reason.
     rejected: [u64; SpliceFallback::ALL.len()],
     seen: HashSet<NodeId>,
-    /// Elements that changed the decorations of all text inside them.
-    redecorated: Vec<NodeId>,
 }
 
 impl<'c> Dirty<'_, 'c> {
@@ -299,10 +302,6 @@ impl<'c> Dirty<'_, 'c> {
                 }
             }
         }
-        for &node in &changes.moved {
-            // Decorations reach text from wherever it is now.
-            self.redecorated.push(node);
-        }
         let planned = self.splices.len();
         self.splices.retain(|node, _| !self.units.contains(node));
         self.rejected[SpliceFallback::ParentChanged as usize] +=
@@ -347,12 +346,6 @@ impl<'c> Dirty<'_, 'c> {
             if !self.is_spliced(node) {
                 self.mark_parent(node);
             }
-        }
-        if css.is_some_and(|css| {
-            css.flags
-                .contains(ComputedValueFlags::HAS_TEXT_DECORATION_LINES)
-        }) {
-            self.redecorated.push(node);
         }
     }
 

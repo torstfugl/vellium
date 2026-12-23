@@ -29,7 +29,7 @@ const CSS: &str = "
     .absolute { position: absolute; right: 5px; top: 3px } .fixed { position: fixed; left: 9px; top: 12% }
     .sticky { position: sticky; top: 10% } .relative { position: relative; top: 4px }
     .shift { transform: translateX(7px) } .first { order: -1 }
-    .underline { text-decoration: underline } .red { color: red } .big { font-size: 19.5px }
+    .underline { text-decoration: underline } .struck { text-decoration: line-through } .red { color: red } .big { font-size: 19.5px }
     .narrow { width: 61.8% } .calc { width: calc(100% - 33px) } .scroller { max-height: 70px; overflow: auto }
     .clip { overflow: hidden } .tall { min-height: 90px } .center { text-align: center }
     .bottom { vertical-align: bottom } .contain { contain: strict; height: 40px }
@@ -45,7 +45,7 @@ const CSS: &str = "
     .slim::-webkit-scrollbar-thumb { background: red }
 ";
 
-const CLASSES: [&str; 43] = [
+const CLASSES: [&str; 44] = [
     "active",
     "wide",
     "hidden",
@@ -62,6 +62,7 @@ const CLASSES: [&str; 43] = [
     "shift",
     "first",
     "underline",
+    "struck",
     "red",
     "big",
     "narrow",
@@ -785,6 +786,71 @@ fn rules_for_placeholders_and_scrollbars_reach_the_fragments() {
         "{wrong:?} of {:?}",
         [input, area, port, list, outer]
     );
+}
+
+/// Text in a block with lines of its own loses those of an element around it,
+/// also when that element has no box, and no other element is emitted again.
+#[test]
+fn removed_text_decorations_leave_the_text_in_blocks_that_have_their_own() {
+    use vellium_types::fragment::DecorationKind::{LineThrough, Underline};
+    let css = "
+        .done { text-decoration: line-through } .title { text-decoration: underline }
+        .contents { display: contents } .hidden { display: none } .other { color: red }";
+    let pack = Fixture::new(css).pack();
+    for (tag, class, lines) in [
+        ("div", "", &[Underline, LineThrough][..]),
+        ("span", "", &[Underline, LineThrough]),
+        // Lines come from boxes, and this one has none.
+        ("div", "contents", &[Underline]),
+        ("div", "hidden", &[]),
+    ] {
+        let mut run = Run::new(&pack, 0);
+        let edits = &mut run.edits;
+        for index in 0..100 {
+            let other = edits.element(super::BODY, "div", &[]);
+            let other = edits.element(other, "p", &[]);
+            edits.text(other, &sentence(index, 4));
+        }
+        let outer = edits.element(super::BODY, "div", &[("class", "contents")]);
+        let done = format!("{class} done");
+        let wrapper = edits.element(outer, tag, &[("class", &done)]);
+        let inner = edits.element(wrapper, "span", &[]);
+        let title = edits.element(inner, "p", &[("class", "title")]);
+        let text = edits.text(title, "Write tests");
+        let kinds = |run: &Run| {
+            let nodes = &run.updated.snapshot().0.nodes;
+            let runs = nodes.values().filter(|node| node.owner.raw() == text);
+            runs.flat_map(|node| match &node.content {
+                FragmentContent::Text(runs) => runs.to_vec(),
+                _ => Vec::new(),
+            })
+            .flat_map(|run| run.decoration_spans.into_vec())
+            .map(|span| span.kind)
+            .collect::<Vec<_>>()
+        };
+        run.update();
+        assert_eq!(kinds(&run), lines, "{tag} {class}");
+        let mut visited = Vec::new();
+        for class_now in [class, &done, class, &format!("{class} other")] {
+            run.edits.attribute(wrapper, "class", class_now);
+            run.update();
+            let own = usize::from(class != "hidden");
+            let expected = if class_now == done {
+                lines
+            } else {
+                &lines[..own]
+            };
+            assert_eq!(kinds(&run), expected, "{tag} {class_now}");
+            assert_eq!(
+                dump(run.updated.snapshot().0),
+                dump(run.reference.snapshot().0)
+            );
+            visited.push(run.updated.layout_counts().boxes_visited);
+        }
+        // As many as for a color, which reaches no other element.
+        assert_eq!(visited, [visited[3]; 4], "{tag} {class}");
+        assert!(visited[3] < 150, "{visited:?}");
+    }
 }
 
 /// A selection that a pointer drags changes again and again while the rest of
