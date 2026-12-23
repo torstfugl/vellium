@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Transformed boxes make the boxes around them scroll</title>
+    <style>
+      body { margin: 0; padding: 10px; background: #fff }
+      .ports { display: flex; flex-wrap: wrap; gap: 12px }
+      .port { flex: none; width: 110px; height: 80px; overflow: auto; background: #eee }
+      .port > div, .in { width: 40px; height: 40px; background: #48c }
+      .bar { padding: 3px; background: #fc8; color: transparent }
+      .line { position: relative; width: 60px; font-size: 0 }
+      .line u { display: inline-block; width: 36px; height: 16px; background: #9c6 }
+      .line b { position: relative }
+      .line i { position: absolute; top: 0; left: 0; width: 8px; height: 8px; background: #c33 }
+    </style>
+  </head>
+  <body>
+    <div class="ports">
+      <div class="port"><div style="transform: scale(5)"></div></div>
+      <div class="port"><div style="transform: translate(90px, 70px)"></div></div>
+      <div class="port"><div style="translate: 90px 0"></div></div>
+      <div class="port"><div style="transform: translateY(-30px)"></div></div>
+      <div class="port" style="padding: 8px"><div style="width: 160px; transform: translateX(-200px)"></div></div>
+      <div class="port" style="display: flex"><div style="flex: none; transform: scale(6, 1)"></div></div>
+      <div class="port" style="direction: rtl"><div style="transform: scale(6, 5)"></div></div>
+      <div class="port"><div style="transform: rotate(45deg)"><p class="in" style="margin: 0; transform: translateX(60px)"></p></div></div>
+    </div>
+    <p style="margin: 12px 0">
+      <span class="bar" style="transform: translate(60px, 40px)">text</span>
+    </p>
+    <div class="line"><u></u><b><i></i><u style="background: #69c"></u></b></div>
+  </body>
+</html>
