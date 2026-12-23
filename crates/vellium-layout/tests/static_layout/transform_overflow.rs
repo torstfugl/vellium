@@ -253,6 +253,35 @@ fn two_scrollbars_that_only_cover_each_other_stay_until_a_layout() {
     }
 }
 
+/// Beside the horizontal scrollbar the content is too tall, but it no longer
+/// needs that one.
+#[test]
+fn a_scrollbar_does_not_give_way_to_one_that_only_it_needs() {
+    let pack = Fixture::new(CSS).pack();
+    for (direction, from, wide, to, expected) in [
+        ("ltr", "90px, 0", true, "0, 10px", [100, 60, 100, 60]),
+        ("ltr", "0, 90px", false, "55px, 0", [100, 60, 100, 60]),
+        ("ltr", "90px, 0", true, "0, 30px", [85, 70, 85, 60]),
+        ("rtl", "-90px, 0", true, "0, 10px", [100, 60, 100, 60]),
+        ("rtl", "0, 90px", false, "-55px, 0", [100, 60, 100, 60]),
+    ] {
+        let mut edits = Edits::new();
+        let direction = format!("direction: {direction}");
+        let moved = format!("transform: translate({from})");
+        let (mut engine, nodes) = page(&pack, &mut edits, &[&direction, &moved]);
+        let before = if wide {
+            [130, 45, 100, 45]
+        } else {
+            [85, 130, 85, 60]
+        };
+        assert_eq!(sizes(&mut engine, &input(), nodes[0]), before);
+        edits.inline_style(nodes[1], "transform", &format!("translate({to})"));
+        edits.flush(&mut [&mut engine]);
+        let found = sizes(&mut engine, &input(), nodes[0]);
+        assert_eq!(found, expected, "{direction}, {from} to {to}");
+    }
+}
+
 #[test]
 fn an_animated_transform_changes_the_scroll_size_without_a_layout_of_the_page() {
     let pack = Fixture::new(

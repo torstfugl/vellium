@@ -730,7 +730,15 @@ pub(crate) fn layout(
             } else {
                 // As in Chromium, a transform alone does not make both go.
                 let measure = !tree[id].emission.stale || !bar.fits_without_both(tree);
-                bar.edges(tree, viewport, measure, [false; 2])
+                let edges = bar.edges(tree, viewport, measure, [false; 2]);
+                let differs = axes(edges) == had.map(|had| !had);
+                // One scrollbar in place of the other can be there only for
+                // the one that goes, so measure without both.
+                if differs && had != [false; 2] {
+                    bar.edges(tree, viewport, false, [false; 2])
+                } else {
+                    edges
+                }
             };
             let grows = axes(edges).iter().zip(had).any(|(&has, had)| has && !had);
             let narrows = axes(edges) == had && edges != full;
