@@ -1201,6 +1201,20 @@ fn edited_boxes_have_the_scrollbars_of_new_ones() {
                 ),
             ],
         ),
+        // Each scrollbar is only there for the other one.
+        (
+            "width: 174px; height: 103px",
+            &[
+                (
+                    "width: 71px; height: 110px; scrollbar-gutter: stable",
+                    [174, 103, 56, 95],
+                ),
+                (
+                    "width: 177.55px; height: 110px; scrollbar-gutter: stable",
+                    [174, 110, 163, 110],
+                ),
+            ],
+        ),
     ];
     let pack = Fixture::new("body { margin: 0 } #port { width: 100px; overflow: auto }").pack();
     let frame = input(ScrollbarTheme::Fluent);

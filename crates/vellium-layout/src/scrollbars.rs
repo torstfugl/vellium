@@ -411,7 +411,7 @@ impl Candidate {
     /// where they are. Each is only there for the other one then.
     fn fits_without_both(&self, tree: &BoxTree<'_>) -> bool {
         let node = &tree[self.id];
-        if axes(node.gutter) != [true; 2] || self.overflow != [Overflow::Auto; 2] || self.stable {
+        if axes(node.gutter) != [true; 2] || self.overflow != [Overflow::Auto; 2] {
             return false;
         }
         // Chromium compares whole pixels when it adds one, but not here.
