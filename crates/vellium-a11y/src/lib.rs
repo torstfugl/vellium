@@ -223,6 +223,14 @@ fn properties(
     node
 }
 
+/// Whether an element around a node has `display: none`.
+fn is_in_hidden(doc: &Document, id: NodeId) -> bool {
+    std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)).any(|n| {
+        doc.computed_style(n)
+            .is_some_and(|s| s.get_display().is_none())
+    })
+}
+
 /// Whether an element shows its value and none of its children.
 fn is_field(doc: &Document, id: NodeId) -> bool {
     matches!(doc.html_element(id), Some("textarea" | "input"))
@@ -441,14 +449,7 @@ pub fn build(
     let mut nodes = vec![(root, web_area(&title))];
     let mut exposed = std::collections::BTreeMap::new();
     let roots = match modal {
-        Some(id)
-            if std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)).any(|n| {
-                doc.computed_style(n)
-                    .is_some_and(|s| s.get_display().is_none())
-            }) =>
-        {
-            vec![]
-        }
+        Some(id) if is_in_hidden(doc, id) => vec![],
         Some(id) => vec![id],
         None => doc.flat_children(doc.root()).into_owned(),
     };

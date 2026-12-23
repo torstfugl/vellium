@@ -312,7 +312,10 @@ impl Page {
             .filter(|id| self.children.contains_key(id) && !taken.contains(id))
             .filter(|id| !matches!(&*self.edits.tags[id], "input" | "img"))
             .collect();
-        open.extend(self.shadow.iter().map(|shadow| shadow.inside));
+        // A host cannot go into its own shadow tree.
+        let shadow = self.shadow.iter();
+        let shadow = shadow.filter(|shadow| !taken.contains(&shadow.host));
+        open.extend(shadow.map(|shadow| shadow.inside));
         // Most changes are in the longest list, as in an app.
         open.extend(std::iter::repeat_n(self.root, open.len() / 2));
         let parent = random.pick(&open);
@@ -462,10 +465,17 @@ fn run(seed: u64) -> (usize, usize) {
 
 #[test]
 fn nodes_that_come_go_and_move_match_a_new_projection() {
-    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..20".into());
-    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let seeds: Vec<u64> = match std::env::var("VELLIUM_LAYOUT_SEEDS") {
+        Ok(seeds) => {
+            let (from, to) = seeds.split_once("..").expect("a range of seeds");
+            (from.parse().unwrap()..to.parse().unwrap()).collect()
+        }
+        // The last three have a hidden modal dialog, a text that is no longer
+        // exposed in a paragraph that stays, and a name from a hidden element.
+        Err(_) => (0..20).chain([112, 320, 464]).collect(),
+    };
     let (mut patches, mut steps) = (0, 0);
-    for seed in from.parse().unwrap()..to.parse().unwrap() {
+    for seed in seeds {
         let (patched, of) = run(seed);
         (patches, steps) = (patches + patched, steps + of);
     }
@@ -629,6 +639,18 @@ fn what_reaches_the_whole_document_is_projected_again() {
         .edits
         .record(Opcode::SetState, dialog, topmost, topmost);
     assert_eq!(scene.pass_through(body, dialog, owned), 0, "a modal dialog");
+    // Where the dialog cannot show, nothing in the document does.
+    let hidden = scene
+        .edits
+        .element(body, "div", &[("style", "display: none")]);
+    scene.edits.insert(hidden, dialog, 0);
+    scene.update();
+    let inside = scene.edits.create("p");
+    let text = scene.edits.create_text("in the dialog");
+    scene.edits.insert(inside, text, 0);
+    scene.pass_through(dialog, inside, 0);
+    scene.edits.remove(hidden, dialog);
+    scene.update();
     let title = scene.edits.create("title");
     let text = scene.edits.create_text("a title");
     scene.edits.insert(title, text, 0);

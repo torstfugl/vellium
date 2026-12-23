@@ -536,7 +536,9 @@ impl Projection {
 
         let places = &mut Places::new(geometry, &self.placement.scrollers);
         let is_text = |id: &NodeId| document.is_text(*id);
-        texts.extend(made.iter().copied().filter(is_text));
+        // A paragraph can stay while a text in it is no longer exposed.
+        let gone = edited.gone.iter().map(|(id, _)| *id);
+        texts.extend(made.iter().copied().chain(gone).filter(is_text));
         let mut shifted = Vec::new();
         for &id in &moved.paragraphs {
             let old = self.paragraphs.get(&id);

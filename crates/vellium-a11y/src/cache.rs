@@ -103,8 +103,30 @@ impl ProjectionCache {
         self.styles_initialized = true;
         for id in std::mem::take(&mut self.restyled) {
             self.sample_style(doc, id);
+            let css = doc.computed_style(id);
+            if css.is_some_and(|css| css.get_display().is_none()) {
+                self.drop_styles_in(doc, id);
+            }
         }
         initial
+    }
+
+    /// Stylo drops the styles in a hidden element without a visit to what is
+    /// in it, and a name can still come from there.
+    fn drop_styles_in(&mut self, doc: &Document, hidden: NodeId) {
+        let mut pending = vec![hidden];
+        while let Some(id) = pending.pop() {
+            let children = doc.children(id).unwrap_or_default().iter().copied();
+            for child in children.chain(doc.shadow_root(id)) {
+                let dropped = doc.computed_style(child).is_none();
+                if dropped && self.styles.remove(&child).is_some() {
+                    self.styled.insert(hidden);
+                    pending.push(child);
+                } else if doc.shadow_host(child).is_some() {
+                    pending.push(child);
+                }
+            }
+        }
     }
 
     pub(crate) fn sample_style(&mut self, doc: &Document, id: NodeId) {

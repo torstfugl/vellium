@@ -20,7 +20,7 @@ use crate::{
     collections::{self, Place, is_list, is_table, is_transparent},
     drop_role, excluded, in_context,
     index::{Index, Reached},
-    is_field,
+    is_field, is_in_hidden,
     names::Names,
     needs_context, properties, relate, roles, select_of, text, visible, web_area,
 };
@@ -313,7 +313,10 @@ impl ProjectionCache {
         if changed.copied().any(|id| stays(&id))
             || self.tree.focused != doc.focused()
             || self.tree.focused.is_some_and(|id| !stays(&id))
-            || self.tree.modal.is_some_and(|id| !stays(&id))
+            || self
+                .tree
+                .modal
+                .is_some_and(|id| !stays(&id) || is_in_hidden(doc, id))
         {
             return Ok(None);
         }
