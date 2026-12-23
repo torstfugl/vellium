@@ -797,6 +797,11 @@ fn a_point_where_moved_text_is_clipped_does_not_find_it() {
     );
     let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
     let mut page = Page::open(&pack, built);
+    // Windows keeps the horizontal position below a line, which is also where
+    // the moved text is.
+    page.engine = page
+        .engine
+        .with_editing_platform(vellium_layout::EditingPlatform::Unix);
     let text = NodeId::from_raw(page.texts[0]);
     let point = Point { x: 20.0, y: 30.0 };
     assert!(!page.hits(point.x, point.y).contains(&page.ids["m"]));

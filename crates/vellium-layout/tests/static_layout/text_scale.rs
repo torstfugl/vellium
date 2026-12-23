@@ -269,8 +269,9 @@ fn text_far_from_the_screen_keeps_its_own_size_until_it_comes_near() {
     );
     let canvas = fixture.element(BODY, "div", &[("style", "transform: scale(2)")]);
     let height = VIEWPORT.height as u32;
-    let cards = [0, 1, 2, 3].map(|index| {
-        let style = format!("transform: translate(0, {}px)", index * height);
+    let cards = [0, 1, 2, 3].map(|index: u32| {
+        let top = (index * height).saturating_sub(10);
+        let style = format!("transform: translate(0, {top}px)");
         let card = fixture.element(canvas, "div", &[("class", "card"), ("style", &style)]);
         fixture.text(card, "card")
     });
@@ -286,7 +287,7 @@ fn text_far_from_the_screen_keeps_its_own_size_until_it_comes_near() {
     let pack = fixture.pack();
     let mut page = Page::new(&pack, 1.0);
     let scales = |page: &Page, texts: [u32; 4]| texts.map(|text| page.scales(text)[0]);
-    // The second is at two screens down.
+    // The second is just less than two screens down.
     assert_eq!(scales(&page, cards), [2.0, 2.0, 1.0, 1.0]);
     assert_eq!(scales(&page, scrolled), [3.0, 1.0, 1.0, 1.0]);
 
