@@ -101,6 +101,8 @@ struct Object {
     /// Whether an inline box starts between the text or box before it and
     /// this one, if it is out of flow.
     opened: bool,
+    /// For the edge of an inline box, whether the box starts there.
+    edge: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -463,6 +465,7 @@ impl Inline {
                     ahead_of_space = 0;
                     opened = start;
                     result.push_object(id, InlineBoxKind::InFlow, relative);
+                    result.objects.last_mut().expect("the new object").edge = Some(start);
                     result.text_mut().push('\u{fffc}');
                 }
                 Token::Box(id, replaced) => {
@@ -512,6 +515,7 @@ impl Inline {
             kind,
             relative,
             opened: false,
+            edge: None,
         });
     }
 
@@ -1037,7 +1041,17 @@ impl BoxTree<'_> {
                             *css.get_unicode_bidi(),
                         ),
                     };
+                    let edges: Vec<_> = inline
+                        .objects
+                        .iter()
+                        .filter_map(|object| Some((object.index, object.edge?)))
+                        .collect();
                     let mut shape = |style: &ShapingStyle| {
+                        let wraps =
+                            vellium_text::wraps_at_edges(&inline.text, &edges, &style.spans);
+                        let wrap = move |context: parley::LineBreakContext| {
+                            wraps.get(&context.byte).copied()
+                        };
                         let mut builder = fonts.layout.style_run_builder(
                             &mut fonts.context,
                             &inline.text,
@@ -1046,6 +1060,9 @@ impl BoxTree<'_> {
                         );
                         let default = builder.push_style(style.defaults.clone());
                         builder.set_base_direction(style.direction);
+                        if !edges.is_empty() {
+                            builder.set_line_break_override(Some(&wrap));
+                        }
                         let mut cursor = 0;
                         for (range, style) in &style.spans {
                             if cursor < range.start {

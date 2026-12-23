@@ -12,6 +12,7 @@ publish.workspace = true
 vellium-assets = { path = "../vellium-assets", version = "=0.6.1" }
 vellium-types.workspace = true
 parley.workspace = true
+parley_engine = "=0.13.0"
 stylo.workspace = true
 skrifa = "=0.44.0"
 swash = "=0.2.10"

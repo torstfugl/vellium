@@ -980,11 +980,74 @@ fn an_absolute_box_is_on_the_line_of_the_inline_box_it_starts() {
         r#"aaa bb <span class="moved">{corner}ccccc dd</span>"#
     ));
     assert_boxes(&markup, &[("a", &[[0.0, 27.0, 6.0, 5.0]])]);
-    // Its padding stays on the line before, which Chromium wraps too.
+    // Its padding is on the line of what is in it.
     let markup = page(&format!(
         r#"aaa bb <span class="moved" style="padding: 0 3px">{corner}ccccc dd</span>"#
     ));
     assert_boxes(&markup, &[("a", &[[0.0, 27.0, 6.0, 5.0]])]);
+    let markup = page(&format!(
+        r#"aaa bb <span class="moved" style="padding: 0 3px">{on}ccccc dd</span>"#
+    ));
+    assert_boxes(&markup, &[("a", &[[3.0, 24.0, 6.0, 5.0]])]);
+}
+
+#[test]
+fn lines_wrap_outside_the_edges_of_an_inline_box() {
+    type Case = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        [f32; 2],
+    );
+    let cases: &[(Case, &[[f32; 4]])] = &[
+        (
+            ("aaa bb ", "padding: 0 3px", "ccccc", " dd", [60.0, 72.0]),
+            &[[0.0, 27.0, 46.0, 17.0]],
+        ),
+        // The line wraps before the text that the box continues.
+        (
+            ("aa bb", "padding: 0 9px", "cc", "", [60.0, 48.0]),
+            &[[17.8, 27.0, 34.0, 17.0]],
+        ),
+        (
+            ("aa bb ", "padding: 0 9px", "cc", "ddd e", [60.0, 72.0]),
+            &[[0.0, 27.0, 34.0, 17.0]],
+        ),
+        (
+            ("aa ", "margin: 0 9px", "bbb", "c d", [60.0, 72.0]),
+            &[[9.0, 27.0, 26.7, 17.0]],
+        ),
+        (
+            (
+                "aa ",
+                "border: 6px solid; white-space: nowrap",
+                "bb cc",
+                " d",
+                [60.0, 72.0],
+            ),
+            &[[0.0, 21.0, 50.25, 29.0]],
+        ),
+        (
+            ("", "padding: 0 9px", "aaaaa", " b", [60.0, 48.0]),
+            &[[0.0, 3.0, 62.5, 17.0]],
+        ),
+        // The narrowest width has the edges too.
+        (
+            ("aa ", "padding: 0 9px", "bb", " c", [35.8, 72.0]),
+            &[[0.0, 27.0, 35.8, 17.0]],
+        ),
+    ];
+    for &((before, style, inside, after, [width, height]), lines) in cases {
+        let size = if width == 60.0 { "60px" } else { "min-content" };
+        let markup = format!(
+            r#"<div id="d" style="width: {size}">{before}<b id="m" style="font-weight: normal; {style}">{inside}</b>{after}</div>"#
+        );
+        assert_boxes(
+            &markup,
+            &[("d", &[[0.0, 0.0, width, height]]), ("m", lines)],
+        );
+    }
 }
 
 fn assert_boxes(markup: &str, expected: &[(&str, &[[f32; 4]])]) {

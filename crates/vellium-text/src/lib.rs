@@ -4,6 +4,7 @@
 mod css;
 mod document_fonts;
 mod editing;
+mod line_breaks;
 mod measure;
 mod metrics;
 mod outline;
@@ -14,6 +15,7 @@ pub use css::{
 };
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
 pub use editing::{EditText, TextPositions};
+pub use line_breaks::wraps_at_edges;
 pub use measure::{CanvasAlign, CanvasBaseline, CanvasRun, CanvasText, ControlMetrics};
 pub use metrics::FontMetricsSource;
 pub use raster::GlyphRasterizer;
