@@ -788,6 +788,41 @@ fn rules_for_placeholders_and_scrollbars_reach_the_fragments() {
     );
 }
 
+/// Nested flex boxes ask for more sizes than a box keeps, and the parent of
+/// both places of a moved text still adds up the right widths.
+#[test]
+fn text_that_moves_between_flex_items_counts_in_one_of_them() {
+    let css = "html, .flex { display: inline-flex } .faded { opacity: 0.5 }";
+    let pack = Fixture::new(css).pack();
+    let mut updated = super::accessibility::engine(&pack);
+    let mut reference = super::accessibility::engine(&pack).with_full_layout(true);
+    let mut edits = Edits::new();
+    let flex = [("class", "flex")];
+    let outer = edits.element(super::BODY, "div", &flex);
+    let row = edits.element(outer, "div", &flex);
+    let from = edits.element(row, "div", &flex);
+    let wrapper = edits.element(from, "div", &flex);
+    let long = edits.element(wrapper, "div", &flex);
+    edits.text(long, &sentence(3, 20));
+    let item = edits.element(row, "div", &[]);
+    let to = edits.element(item, "div", &flex);
+    edits.text(outer, "of in note");
+    let moved = edits.text(from, "a");
+    for step in 0..3 {
+        if step == 1 {
+            edits.attribute(row, "class", "flex faded");
+        } else if step == 2 {
+            edits.remove(from, moved);
+            edits.insert(to, moved, 0);
+        }
+        edits.flush(&mut [&mut updated, &mut reference]);
+        updated.update_layout(&input()).unwrap();
+        reference.update_layout(&input()).unwrap();
+        let [updated, reference] = [&updated, &reference].map(|engine| dump(engine.snapshot().0));
+        assert_eq!(updated, reference, "step {step}");
+    }
+}
+
 /// Text in a block with lines of its own loses those of an element around it,
 /// also when that element has no box, and no other element is emitted again.
 #[test]

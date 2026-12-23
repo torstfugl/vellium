@@ -353,6 +353,7 @@ impl<'a> BoxTree<'a> {
             // without that height, to measure it, and only the last is kept.
             let mut same = !std::mem::take(&mut node.restyled)
                 && !node.escapes.percent
+                && !old.forgot
                 && old.full.is_some()
                 && parent.is_none_or(|id| !matches!(self[id].content, Content::Table(_)));
             for answer in old.sizes.iter().chain(old.full.as_deref()) {

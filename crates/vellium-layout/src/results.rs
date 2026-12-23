@@ -13,6 +13,9 @@ pub(crate) struct Results {
     pub full: Option<Box<Answer>>,
     /// The sizes asked for, oldest first.
     pub sizes: Vec<Answer>,
+    /// Whether an older size made room for a newer one. The parent can still
+    /// go by it, so equal answers do not show that nothing changed.
+    pub forgot: bool,
 }
 
 /// A question the parent asked, and what the box answered.
@@ -63,6 +66,7 @@ impl Results {
             RunMode::ComputeSize => {
                 if self.sizes.len() == SIZES {
                     self.sizes.remove(0);
+                    self.forgot = true;
                 }
                 self.sizes.push(answer);
             }
@@ -71,8 +75,7 @@ impl Results {
     }
 
     pub fn clear(&mut self) {
-        self.full = None;
-        self.sizes.clear();
+        *self = Self::default();
     }
 }
 
