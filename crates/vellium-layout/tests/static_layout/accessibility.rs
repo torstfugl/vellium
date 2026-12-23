@@ -591,3 +591,22 @@ fn an_edit_sends_the_text_and_what_moved() {
     // The heading and the two fields it names.
     assert!(titled <= 6, "{titled} nodes");
 }
+
+/// A field that is sized as if it were empty has no text laid out.
+#[test]
+fn a_field_that_loses_or_gets_its_text_layout_is_projected_again() {
+    let pack = Fixture::new(".sized { contain: strict }").pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    let field = edits.element(super::BODY, "textarea", &[]);
+    let value = edits.string("some text");
+    edits.record(Opcode::SetValue, field, value, 0);
+    let mut client = Client::new();
+    for class in ["", "sized", "", "sized"] {
+        edits.attribute(field, "class", class);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        client.update(&mut engine);
+        client.check(&mut engine, &edits);
+    }
+}

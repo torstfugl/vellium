@@ -540,6 +540,18 @@ impl Projection {
         moved.elements.retain(|owner| !fields.contains(owner));
         moved.elements.extend(fields);
         moved.elements.retain(|owner| !made.contains(owner));
+        // A field that is sized without its content has no text laid out, and
+        // its node shows none.
+        let shows_text = |owner: &NodeId| {
+            layout.out.editing.contains_key(owner)
+                && crate::controls::accessible_text(document, *owner).is_some()
+        };
+        if moved.elements.iter().any(|owner| {
+            self.placement.nodes.contains_key(owner)
+                && self.nodes.get(owner).is_some_and(is_field) != shows_text(owner)
+        }) {
+            return Ok(None);
+        }
 
         let places = &mut Places::new(geometry, &self.placement.scrollers);
         let is_text = |id: &NodeId| document.is_text(*id);
