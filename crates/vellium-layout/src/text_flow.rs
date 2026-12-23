@@ -178,9 +178,10 @@ impl Flows {
         for end in 1..=flow.sources.len() {
             let node = flow.sources[start].range.node;
             if end == flow.sources.len() || flow.sources[end].range.node != node {
+                // Nearly every node has its text in one place.
                 self.texts
                     .entry(node)
-                    .or_default()
+                    .or_insert_with(|| Vec::with_capacity(1))
                     .push((id, start as u32..end as u32));
                 start = end;
             }

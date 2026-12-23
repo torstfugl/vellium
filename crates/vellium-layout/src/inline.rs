@@ -109,25 +109,20 @@ struct Object {
 pub(crate) struct Inline {
     /// The text and its sources are shared with the paragraph's `Flow`.
     pub(crate) text: Rc<String>,
-    segments: Vec<Segment>,
+    segments: Rc<Vec<Segment>>,
     sources: Rc<Vec<Source>>,
     objects: Vec<Object>,
     /// The positioned boxes among `objects` that were block-level.
     block_positioned: Vec<Id>,
     /// The relative inline boxes, outer ones first.
     pub(crate) relatives: Vec<Relative>,
-    /// The elements with text in a relative inline box, with the innermost.
-    in_relative: HashMap<NodeId, usize>,
-    /// The relative inline boxes by their elements.
-    owned: HashMap<NodeId, usize>,
-    /// Where the boxes are in `objects`, if there are relative inline boxes or
-    /// out-of-flow ones.
-    places: HashMap<Id, usize>,
+    /// There if it has relative inline boxes or out-of-flow ones.
+    lookup: Option<Box<Lookup>>,
     single_line: bool,
     is_control: bool,
     pub(crate) layout: Option<Rc<TextLayout<TextBrush>>>,
     unbroken: Option<Shaped>,
-    pub(crate) overflow_marker: Option<OverflowMarker>,
+    pub(crate) overflow_marker: Option<Box<OverflowMarker>>,
     /// How far the paragraph reaches without the boxes on its lines.
     pub(crate) plain_reach: Rect<f32>,
     /// The width that percentages in it resolve against.
@@ -138,6 +133,17 @@ pub(crate) struct Inline {
     /// Those of them that the box around the paragraph lists as children.
     pub(crate) tops: Box<[vellium_types::fragment::FragmentId]>,
     pub(crate) flow: Option<crate::text_flow::FlowId>,
+}
+
+/// Finds what is in a paragraph with relative inline boxes or out-of-flow ones.
+#[derive(Debug, Default)]
+struct Lookup {
+    /// The elements with text in a relative inline box, with the innermost.
+    in_relative: HashMap<NodeId, usize>,
+    /// The relative inline boxes by their elements.
+    owned: HashMap<NodeId, usize>,
+    /// Where the boxes are in `objects`.
+    places: HashMap<Id, usize>,
 }
 
 /// A paragraph shaped around inline boxes of these sizes.
@@ -221,9 +227,9 @@ struct CachedLines {
 
 #[derive(Debug)]
 struct LineVariant {
-    text: String,
+    text: Rc<String>,
     css: Css,
-    segments: Vec<Segment>,
+    segments: Rc<Vec<Segment>>,
     single_line: bool,
     space: AvailableSpace,
     basis: Option<f32>,
@@ -259,9 +265,9 @@ impl LineCache {
                 && entry.basis == basis
                 && entry.single_line == inline.single_line
                 && style::servo_arc::Arc::ptr_eq(&entry.css, css)
-                && entry.text == *inline.text
+                && entry.text == inline.text
                 && entry.segments.len() == inline.segments.len()
-                && entry.segments.iter().zip(&inline.segments).all(|(a, b)| {
+                && entry.segments.iter().zip(&*inline.segments).all(|(a, b)| {
                     a.range == b.range
                         && a.owner == b.owner
                         && style::servo_arc::Arc::ptr_eq(&a.css, &b.css)
@@ -277,10 +283,12 @@ impl LineCache {
         if lines.variants.len() == 3 {
             lines.variants.remove(0);
         }
+        // Most paragraphs have one or two.
+        lines.variants.reserve_exact(1);
         lines.variants.push(LineVariant {
-            text: inline.text.as_ref().clone(),
+            text: Rc::clone(&inline.text),
             css: css.clone(),
-            segments: inline.segments.clone(),
+            segments: Rc::clone(&inline.segments),
             single_line: inline.single_line,
             space,
             basis,
@@ -311,14 +319,12 @@ impl Inline {
     fn build(tokens: Vec<Token>, single_line: bool, is_control: bool) -> Self {
         let mut result = Self {
             text: Rc::default(),
-            segments: Vec::new(),
+            segments: Rc::default(),
             sources: Rc::default(),
             objects: Vec::new(),
             block_positioned: Vec::new(),
             relatives: Vec::new(),
-            in_relative: HashMap::new(),
-            owned: HashMap::new(),
-            places: HashMap::new(),
+            lookup: None,
             single_line,
             is_control,
             layout: None,
@@ -344,7 +350,8 @@ impl Inline {
                 Token::Open => opened = true,
                 Token::Relative(mover) => {
                     let index = result.relatives.len();
-                    result.owned.entry(mover.owner).or_insert(index);
+                    let owned = &mut result.lookup.get_or_insert_default().owned;
+                    owned.entry(mover.owner).or_insert(index);
                     result.relatives.push(Relative::new(mover, relative));
                     relative = Some(index);
                 }
@@ -358,7 +365,8 @@ impl Inline {
                     units,
                 } => {
                     if let Some(relative) = relative {
-                        result.in_relative.insert(style_owner, relative);
+                        let lookup = result.lookup.get_or_insert_default();
+                        lookup.in_relative.insert(style_owner, relative);
                     }
                     use style::computed_values::white_space_collapse::T as Collapse;
                     let collapse = if single_line {
@@ -438,7 +446,8 @@ impl Inline {
                     space = None;
                     opened = false;
                     if let Some(relative) = relative {
-                        result.in_relative.insert(owner, relative);
+                        let lookup = result.lookup.get_or_insert_default();
+                        lookup.in_relative.insert(owner, relative);
                     }
                     result.push(
                         "\n",
@@ -500,7 +509,8 @@ impl Inline {
         let out_of_flow = |object: &Object| object.kind == InlineBoxKind::OutOfFlow;
         if !result.relatives.is_empty() || result.objects.iter().any(out_of_flow) {
             let objects = result.objects.iter().enumerate();
-            result.places = objects.map(|(place, object)| (object.id, place)).collect();
+            let places = objects.map(|(place, object)| (object.id, place)).collect();
+            result.lookup.get_or_insert_default().places = places;
         }
         result
     }
@@ -559,15 +569,17 @@ impl Inline {
                 byte: (start + offset) as u32,
                 range: source,
             }));
-        if let Some(last) = self.segments.last_mut()
+        let end = self.text.len();
+        let segments = Rc::get_mut(&mut self.segments).expect("a paragraph being built");
+        if let Some(last) = segments.last_mut()
             && last.range.end == start
             && last.owner == owner
             && style::servo_arc::Arc::ptr_eq(&last.css, css)
         {
-            last.range.end = self.text.len();
+            last.range.end = end;
         } else {
-            self.segments.push(Segment {
-                range: start..self.text.len(),
+            segments.push(Segment {
+                range: start..end,
                 owner,
                 css: css.clone(),
             });
@@ -699,17 +711,18 @@ impl Inline {
 
     /// The innermost relative inline box around the text of an element.
     pub(crate) fn relative_of(&self, style_owner: NodeId) -> Option<usize> {
-        self.in_relative.get(&style_owner).copied()
+        let lookup = self.lookup.as_ref()?;
+        lookup.in_relative.get(&style_owner).copied()
     }
 
     /// The innermost relative inline box around a box in the paragraph.
     pub(crate) fn relative_around(&self, id: Id) -> Option<usize> {
-        self.objects[*self.places.get(&id)?].relative
+        self.objects[self.place(id)?].relative
     }
 
     /// The relative inline box of an element itself.
     pub(crate) fn relative_owned_by(&self, owner: NodeId) -> Option<usize> {
-        self.owned.get(&owner).copied()
+        self.lookup.as_ref()?.owned.get(&owner).copied()
     }
 
     /// Whether an out-of-flow box belongs to the line after `line`. Parley
@@ -717,7 +730,7 @@ impl Inline {
     /// Chromium wraps ahead of an inline box that starts there, with what is
     /// in it, and ahead of what follows a space with no room on the line.
     pub(crate) fn starts_next_line(&self, line: &parley::Line<'_, TextBrush>, id: Id) -> bool {
-        let Some(&place) = self.places.get(&id) else {
+        let Some(place) = self.place(id) else {
             return false;
         };
         let Object { index, opened, .. } = self.objects[place];
@@ -730,8 +743,12 @@ impl Inline {
 
     /// Where a box is in the text of a paragraph with relative inline boxes.
     pub(crate) fn place_of(&self, id: Id) -> usize {
-        let place = self.places.get(&id);
-        place.map_or(0, |&place| self.objects[place].index)
+        self.place(id).map_or(0, |place| self.objects[place].index)
+    }
+
+    /// Where a box is in `objects`, if the paragraph looks that up.
+    fn place(&self, id: Id) -> Option<usize> {
+        self.lookup.as_ref()?.places.get(&id).copied()
     }
 
     /// The text and boxes from `bytes` that are in a relative inline box, with
@@ -1417,10 +1434,10 @@ impl BoxTree<'_> {
                     builder.push_style_run(style, ..);
                     let mut marker = builder.build(marker);
                     marker.break_all_lines(None);
-                    inline.overflow_marker = Some(OverflowMarker {
+                    inline.overflow_marker = Some(Box::new(OverflowMarker {
                         width,
                         layout: marker,
-                    });
+                    }));
                 }
             }
             // The final lines can be broken again, so they also keep the shaping.

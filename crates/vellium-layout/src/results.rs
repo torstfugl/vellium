@@ -68,6 +68,8 @@ impl Results {
                     self.sizes.remove(0);
                     self.forgot = true;
                 }
+                // Most boxes have one or two.
+                self.sizes.reserve_exact(1);
                 self.sizes.push(answer);
             }
             RunMode::PerformHiddenLayout => {}

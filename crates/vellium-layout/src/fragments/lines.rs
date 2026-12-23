@@ -618,6 +618,7 @@ impl Emitter<'_, '_> {
             fragments.push(self.put(fragment, &mut placed, top));
             line_ids.push(line_id);
         }
+        placed.shrink_to_fit();
         inline.placed = placed;
         inline.tops = fragments.into_boxed_slice();
         let origin = Point {
