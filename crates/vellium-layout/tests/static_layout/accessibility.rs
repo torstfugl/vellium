@@ -58,6 +58,8 @@ pub(super) struct Page {
     /// A button that can own an element, and that element.
     owner: u32,
     owned: u32,
+    /// A relative inline box, with text in an element inside it.
+    raised: u32,
     /// The texts in all of these.
     texts: Vec<u32>,
 }
@@ -102,6 +104,11 @@ impl Page {
             texts.push(edits.text(option, &sentence(seed, 2)));
             options.push(option);
         }
+        let line = edits.element(tail, "p", &[]);
+        texts.push(edits.text(line, "on the line "));
+        let raised = edits.element(line, "span", &[("style", "position: relative")]);
+        let inside = edits.element(raised, "b", &[]);
+        texts.push(edits.text(inside, "raised"));
         let popover = edits.element(tail, "div", &[("id", "panel"), ("popover", "auto")]);
         texts.push(edits.text(popover, "a popover"));
         let fixed = edits.element(page, "div", &[("id", "fixed")]);
@@ -122,6 +129,7 @@ impl Page {
             options,
             owner,
             owned,
+            raised,
             texts,
         }
     }
@@ -130,7 +138,12 @@ impl Page {
         let index = random.below(self.blocks.len());
         let (block, text) = self.blocks[index];
         let edits = &mut self.edits;
-        match random.below(20) {
+        match random.below(21) {
+            20 => {
+                let style = format!("position: relative; top: {}%", random.below(300));
+                edits.attribute(self.raised, "style", &format!("{style}; left: 3px"));
+                format!("style of {} = {style}", self.raised)
+            }
             15 => {
                 let x = random.below(600) as f32 * -0.75;
                 edits.record(Opcode::ScrollTo, self.wide, x.to_bits(), 0);

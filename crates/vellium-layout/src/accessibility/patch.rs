@@ -22,7 +22,12 @@ use super::{
     place::{Places, bends, scrolls},
     view::View,
 };
-use crate::{LayoutEngine, inline::Source, query::Geometry, text_flow::FlowId};
+use crate::{
+    LayoutEngine,
+    inline::Source,
+    query::Geometry,
+    text_flow::{Displaced, FlowId},
+};
 
 /// A run of a paragraph's text, placed from the paragraph's origin.
 pub(crate) struct PlacedRun {
@@ -35,6 +40,7 @@ pub(crate) struct PlacedRun {
 struct Paragraph {
     layout: Rc<Layout<TextBrush>>,
     sources: Rc<Vec<Source>>,
+    moved: Rc<[Displaced]>,
     runs: Vec<PlacedRun>,
 }
 
@@ -292,6 +298,7 @@ impl Projection {
                 Paragraph {
                     layout: Rc::clone(&flow.layout),
                     sources: Rc::clone(&flow.sources),
+                    moved: Rc::clone(&flow.moved),
                     runs,
                 },
             );
@@ -546,6 +553,11 @@ impl Projection {
             if let (Some(old), Some(new)) = (old, new)
                 && Rc::ptr_eq(&old.layout, &new.layout)
                 && Rc::ptr_eq(&old.sources, &new.sources)
+                && old
+                    .moved
+                    .iter()
+                    .map(|m| m.by)
+                    .eq(new.moved.iter().map(|m| m.by))
                 && places.plain(new.fragment)
             {
                 shifted.push(id);

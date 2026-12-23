@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Boxes on lines, with the numbers the pinned Chromium gives.
-use super::*;
+use std::collections::HashMap;
+
+use vellium_types::{
+    Point,
+    engine::{Query, QueryValue},
+};
+
+use super::{editor::Edits, query_tests::input, *};
 
 /// The tag and style of an element.
 type Element<'a> = (&'a str, &'a str);
@@ -155,4 +162,359 @@ fn percentages_in_a_table_cell_need_a_height_on_the_cell_or_the_table() {
         let found = height_inside(&outer, "div", style);
         assert_eq!(found, expected, "{outer:?} {style}");
     }
+}
+
+const SANS: &[u8] = include_bytes!(
+    "../../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2"
+);
+
+/// Adds elements from markup whose attributes are all in double quotes.
+/// Returns the elements by their `id`, and the Text nodes in order.
+fn build(fixture: &mut Fixture, mut markup: &str) -> (HashMap<String, u32>, Vec<u32>) {
+    let mut ids = HashMap::new();
+    let mut texts = Vec::new();
+    let mut open = vec![BODY];
+    while !markup.is_empty() {
+        let parent = *open.last().unwrap();
+        if let Some(rest) = markup.strip_prefix("</") {
+            open.pop();
+            markup = rest.split_once('>').unwrap().1;
+        } else if let Some(rest) = markup.strip_prefix('<') {
+            let (tag, rest) = rest.split_once('>').unwrap();
+            let (name, attributes) = tag.split_once(' ').unwrap_or((tag, ""));
+            let attributes: Vec<_> = attributes
+                .split_terminator('"')
+                .collect::<Vec<_>>()
+                .chunks(2)
+                .map(|pair| (pair[0].trim().trim_end_matches('='), pair[1]))
+                .collect();
+            let element = fixture.element(parent, name, &attributes);
+            if let Some((_, id)) = attributes.iter().find(|(name, _)| *name == "id") {
+                ids.insert((*id).to_owned(), element);
+            }
+            open.push(element);
+            markup = rest;
+        } else {
+            let end = markup.find('<').unwrap_or(markup.len());
+            texts.push(fixture.text(parent, &markup[..end]));
+            markup = &markup[end..];
+        }
+    }
+    (ids, texts)
+}
+
+fn sans_page(extra: &str) -> Fixture {
+    Fixture::new(&format!(
+        "@font-face {{ font-family: Sans; src: url(/sans.woff2) }}
+         body {{ margin: 0; font: 16px/24px Sans }}
+         .on {{ position: absolute }} .moved {{ position: relative }}
+         sup {{ font-size: 75%; line-height: 0; position: relative; vertical-align: baseline;
+               top: -.5em }} {extra}"
+    ))
+}
+
+struct Page<'a> {
+    engine: StaticDocument<'a>,
+    ids: HashMap<String, u32>,
+    texts: Vec<u32>,
+    _updates: std::sync::mpsc::Receiver<vellium_types::render::ResourceMessage>,
+}
+
+impl<'a> Page<'a> {
+    fn open(pack: &'a Pack, (ids, texts): (HashMap<String, u32>, Vec<u32>)) -> Self {
+        let (send, updates) = vellium_types::render::resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(pack, url, send).unwrap();
+        engine.update_layout(&input()).unwrap();
+        Self {
+            engine,
+            ids,
+            texts,
+            _updates: updates,
+        }
+    }
+
+    fn query(&mut self, query: Query<'_>) -> QueryValue {
+        self.engine.query(&input(), query).unwrap()
+    }
+
+    fn rects(&mut self, id: &str) -> Vec<Rect> {
+        let node = NodeId::from_raw(self.ids[id]);
+        match self.query(Query::ClientRects(node)) {
+            QueryValue::Rects(rects) => rects,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn text_rects(&mut self, text: usize) -> Vec<Rect> {
+        let node = NodeId::from_raw(self.texts[text]);
+        let query = Query::TextRects {
+            node,
+            start_utf16: 0,
+            end_utf16: 100,
+        };
+        match self.query(query) {
+            QueryValue::Rects(rects) => rects,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn hits(&self, x: f32, y: f32) -> Vec<u32> {
+        let (tree, mirror) = self.engine.snapshot();
+        let (hit, properties) = vellium_paint::build_hit_test(tree, mirror, 1.0).unwrap();
+        let hits = vellium_paint::hit_test_tree_all(&hit, &properties, Point { x, y });
+        hits.into_iter().map(NodeId::raw).collect()
+    }
+}
+
+fn close(found: &[Rect], expected: &[[f32; 4]]) -> bool {
+    // Chromium's lengths are in 64ths of a pixel, for each character too.
+    found.len() == expected.len()
+        && found.iter().zip(expected).all(|(rect, [x, y, w, h])| {
+            [
+                rect.origin.x - x,
+                rect.origin.y - y,
+                rect.size.width - w,
+                rect.size.height - h,
+            ]
+            .iter()
+            .all(|apart| apart.abs() < 0.1)
+        })
+}
+
+/// Markup, and the client rects of elements in it.
+type Boxes<'a> = (&'a str, &'a [(&'a str, &'a [[f32; 4]])]);
+
+#[test]
+fn relative_inline_boxes_move_and_contain_what_is_in_them() {
+    let cases: &[Boxes<'_>] = &[
+        (
+            r#"<div>x<sup id="m">2</sup> y</div>"#,
+            &[("m", &[[8.0, 0.0, 6.69, 14.0]])],
+        ),
+        // Over several lines, with an absolute box at the end of the last.
+        (
+            r#"<div style="width: 90px">aaa <span id="m" class="moved" style="top: 4px; left: 3px; padding: 0 4px; border: 1px solid">bbb ccc ddd eee fff<i id="a" class="on" style="left: 0; bottom: 0; width: 6px; height: 5px"></i></span> d</div>"#,
+            &[
+                (
+                    "m",
+                    &[
+                        [34.14, 6.0, 31.7, 19.0],
+                        [3.0, 30.0, 86.28, 19.0],
+                        [3.0, 54.0, 17.77, 19.0],
+                    ],
+                ),
+                ("a", &[[35.14, 67.0, 6.0, 5.0]]),
+            ],
+        ),
+        // Offsets add up, and move boxes on the line too.
+        (
+            r#"<div>aaa <span id="m" class="moved" style="left: 3px; top: 4px">b<span id="n" class="moved" style="left: 5px; top: -10px">cc<i id="a" class="on" style="inset: 0"></i></span>d<b id="o" style="display: inline-block; width: 9px; height: 9px"></b></span> d</div>"#,
+            &[
+                ("m", &[[34.14, 7.0, 42.81, 17.0]]),
+                ("n", &[[48.05, -3.0, 16.0, 17.0]]),
+                ("a", &[[48.05, -3.0, 16.0, 17.0]]),
+                ("o", &[[67.95, 12.0, 9.0, 9.0]]),
+            ],
+        ),
+        // `right` wins in a right-to-left block.
+        (
+            r#"<div style="direction: rtl; width: 300px">aaa <span id="m" class="moved" style="left: 10px; right: 30px">bbb<i id="a" class="on" style="right: 2px; top: 1px; width: 5px; height: 3px"></i></span></div>"#,
+            &[
+                ("m", &[[243.3, 3.0, 26.7, 17.0]]),
+                ("a", &[[263.0, 4.0, 5.0, 3.0]]),
+            ],
+        ),
+        // A percentage of the height needs a definite one.
+        (
+            r#"<div style="height: 100px; width: 600px">aaa <span id="m" class="moved" style="left: 10%; top: 10%">bbb</span></div>"#,
+            &[("m", &[[91.14, 13.0, 26.7, 17.0]])],
+        ),
+        (
+            r#"<div style="width: 600px">aaa <span id="m" class="moved" style="left: 10%; top: 10%">bbb</span></div>"#,
+            &[("m", &[[91.14, 3.0, 26.7, 17.0]])],
+        ),
+        // The containing block is inside the border.
+        (
+            r#"<div>a <span id="m" class="moved" style="padding: 3px 7px; border: 2px solid; margin: 0 5px">bc<i id="a" class="on" style="inset: 0"></i></span> d</div>"#,
+            &[
+                ("m", &[[18.34, -2.0, 34.91, 27.0]]),
+                ("a", &[[20.34, 0.0, 30.91, 23.0]]),
+            ],
+        ),
+        // It has the height of the inline box's own font.
+        (
+            r#"<div>a <span id="m" class="moved" style="font-size: 12px">b<b style="font: 30px/24px Sans">C</b><i id="a" class="on" style="inset: 0"></i></span></div>"#,
+            &[("a", &[[13.34, 11.0, 28.36, 14.0]])],
+        ),
+        // Inline boxes with nothing in the flow.
+        (
+            r#"<div>a <span id="m" class="moved"><i id="a" class="on" style="inset: 0"></i></span> d</div>"#,
+            &[("a", &[[13.34, 3.0, 0.0, 17.0]])],
+        ),
+        (
+            r#"<div id="d"><span id="m" class="moved"><b id="a" class="on" style="display: block; left: 0; top: 100%; width: 20px; height: 6px"></b></span></div>"#,
+            &[
+                ("a", &[[0.0, 0.0, 20.0, 6.0]]),
+                ("d", &[[0.0, 0.0, 640.0, 0.0]]),
+            ],
+        ),
+        (
+            r#"<div style="width: 60px">foo bar <span id="m" class="moved" style="top: 4px"><i id="a" class="on" style="width: 4px; height: 4px"></i></span>bazzz</div>"#,
+            &[
+                ("m", &[[0.0, 31.0, 0.0, 17.0]]),
+                ("a", &[[0.0, 28.0, 4.0, 4.0]]),
+            ],
+        ),
+        // A block inside moves as well.
+        (
+            r#"<div style="width: 300px">a <span id="m" class="moved" style="left: 3px; top: 4px">b<b id="o" style="display: block">block</b>c</span></div>"#,
+            &[("o", &[[3.0, 28.0, 300.0, 24.0]])],
+        ),
+        // An absolute pseudo-element leaves the text around it on its line.
+        (
+            r#"<div id="d">foo <a id="m" class="moved after">link</a> baz</div>"#,
+            &[
+                ("m", &[[26.69, 3.0, 24.02, 17.0]]),
+                ("d", &[[0.0, 0.0, 640.0, 24.0]]),
+            ],
+        ),
+    ];
+    for (markup, expected) in cases {
+        let mut fixture = sans_page(
+            ".after::after { content: ''; position: absolute; inset: 0; background: red }",
+        );
+        let built = build(&mut fixture, markup);
+        let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+        let mut page = Page::open(&pack, built);
+        for (id, rects) in *expected {
+            let found = page.rects(id);
+            assert!(close(&found, rects), "{markup}\n{id}: {found:?}");
+        }
+    }
+}
+
+#[test]
+fn text_in_a_relative_inline_box_is_found_where_it_is_painted() {
+    let mut fixture = sans_page("");
+    let built = build(
+        &mut fixture,
+        r#"<div>x<sup id="m" style="top: 40px; left: 60px">23</sup> y</div>"#,
+    );
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+    let mut page = Page::open(&pack, built);
+    let (sup, text) = (page.ids["m"], NodeId::from_raw(page.texts[1]));
+    assert!(close(&page.text_rects(1), &[[68.0, 46.0, 13.35, 14.0]]));
+    assert!(close(&page.text_rects(2), &[[21.34, 3.0, 12.45, 17.0]]));
+    assert_eq!(page.hits(70.0, 50.0)[0], sup);
+    assert_ne!(page.hits(10.0, 10.0)[0], sup);
+    for (x, offset) in [(69.0, 0), (75.5, 1), (80.5, 2)] {
+        let query = Query::CaretAtHit {
+            hit: NodeId::from_raw(sup),
+            point: Point { x, y: 50.0 },
+        };
+        let caret = page.query(query);
+        assert!(
+            matches!(caret, QueryValue::Caret(Some(found)) if found == (text, offset)),
+            "{x}: {caret:?}"
+        );
+    }
+    let QueryValue::Rect(caret) = page.query(Query::CaretRect(text, 1)) else {
+        panic!("a caret rect")
+    };
+    assert!((caret.origin.x - 74.68).abs() < 0.1 && caret.origin.y == 46.0);
+
+    let mut ids = vellium_types::a11y::A11yNodeIds::default();
+    let exposed = page
+        .engine
+        .project_accessibility(
+            vellium_types::DocumentId::ROOT,
+            &mut ids,
+            Default::default(),
+        )
+        .unwrap();
+    let run = exposed
+        .nodes
+        .iter()
+        .find(|(_, node)| node.value() == Some("23") && !node.character_lengths().is_empty())
+        .and_then(|(_, node)| node.bounds())
+        .expect("a text run");
+    assert!((run.x0 - 68.0).abs() < 0.1 && run.y0 > 40.0, "{run:?}");
+
+    // A selection is painted under the moved text, in the same box.
+    let mut edits = Edits::new();
+    edits.select((text.raw(), 0), (text.raw(), 1));
+    edits.flush(&mut [&mut page.engine]);
+    page.engine.update_layout(&input()).unwrap();
+    let tree = page.engine.snapshot().0;
+    let highlight = tree
+        .nodes
+        .values()
+        .find(|fragment| matches!(fragment.content, FragmentContent::EditingRect(_)))
+        .expect("a painted selection");
+    assert!(close(&[highlight.border_box], &[[68.0, 46.0, 6.67, 14.0]]));
+    assert_eq!(tree.nodes[&highlight.parent.unwrap()].owner.raw(), sup);
+}
+
+#[test]
+fn relative_inline_boxes_stack_with_what_is_in_them() {
+    let page = |style: &str| {
+        let mut fixture = sans_page("");
+        let markup = format!(
+            r#"<div>foo <a id="m" class="moved" style="{style}">bar<i id="a" class="on" style="inset: 0; z-index: -1"></i></a><b id="n" class="moved" style="left: -20px">qux</b></div>"#
+        );
+        let built = build(&mut fixture, &markup);
+        (fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]), built)
+    };
+    let order = |style| {
+        let (pack, built) = page(style);
+        let page = Page::open(&pack, built);
+        let names = |node| page.ids.iter().find(|(_, id)| **id == node);
+        let hits = page.hits(40.0, 12.0);
+        let names: String = hits
+            .into_iter()
+            .filter_map(|node| Some(names(node)?.0.as_str()))
+            .collect();
+        names
+    };
+    // The later box is on top until a level puts the first one there. The
+    // level also makes it hold the one below it, under its own background.
+    assert_eq!(order(""), "nma");
+    assert_eq!(order("z-index: 1"), "man");
+    assert_eq!(order("z-index: -1"), "nma");
+}
+
+#[test]
+fn an_underline_stays_with_the_element_it_is_from() {
+    let mut fixture = sans_page("");
+    let built = build(
+        &mut fixture,
+        r#"<div style="text-decoration: underline line-through">x<b class="moved" style="top: 9px; text-decoration: underline">y</b></div>"#,
+    );
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+    let page = Page::open(&pack, built);
+    let tree = page.engine.snapshot().0;
+    let lines = |text: u32| {
+        let fragment = tree
+            .nodes
+            .values()
+            .find(|fragment| fragment.owner.raw() == text)
+            .unwrap();
+        let FragmentContent::Text(runs) = &fragment.content else {
+            panic!("text")
+        };
+        let spans = runs[0].decoration_spans.iter();
+        spans.map(|span| (span.kind, span.y)).collect::<Vec<_>>()
+    };
+    let [(_, under), (_, through)] = lines(page.texts[0])[..] else {
+        panic!("two lines")
+    };
+    assert_eq!(
+        lines(page.texts[1]),
+        [
+            (DecorationKind::Underline, under + 9.0),
+            (DecorationKind::Underline, under),
+            (DecorationKind::LineThrough, through + 9.0),
+        ]
+    );
 }

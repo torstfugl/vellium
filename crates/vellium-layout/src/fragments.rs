@@ -282,18 +282,25 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let node = &self.tree[id];
         let containing = node.containing;
         let from = containing.map_or(around.origin, |block| self.tree[block].emission.origin);
+        let moved_by = self.tree.moved_by(id);
         let origin = Point {
-            x: from.x + node.layout.location.x,
-            y: from.y + node.layout.location.y,
+            x: from.x + node.layout.location.x + moved_by.x,
+            y: from.y + node.layout.location.y + moved_by.y,
         };
-        // A line has no fragment yet while its boxes are visited.
+        // A line and the inline boxes on it have no fragments yet while their
+        // boxes are visited, and the ids can still have those of another box.
+        let on_line = node
+            .parent
+            .is_some_and(|parent| self.tree[parent].kind == FragmentKind::Line);
         let parent = around
             .fragment
+            .filter(|_| !on_line)
             .and_then(|parent| self.fragments.nodes.get(&parent));
         let context = Context {
             parent: around.fragment,
             containing: containing
                 .and_then(|block| self.tree[block].emission.fragment)
+                .or(node.containing_inline)
                 .or(match parent {
                     Some(group) if group.kind == FragmentKind::Group => group.containing_block,
                     _ => around.fragment,
@@ -415,7 +422,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 .expect("visited parent")
                 .children = children.into_boxed_slice();
         }
-        // A box placed from here can sit below one the walk passed over.
+        self.visit_hoisted(id, origin);
+    }
+
+    /// Visits the boxes placed from `id`, at `origin`, that sit below one the
+    /// walk passed over.
+    fn visit_hoisted(&mut self, id: Id, origin: Point) {
         for index in 0..self.tree[id].hoisted.len() {
             let child = self.tree[id].hoisted[index];
             let Some(node) = self.tree.boxes.get(child) else {

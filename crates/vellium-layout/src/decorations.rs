@@ -19,6 +19,8 @@ use vellium_types::{
 
 use crate::paint;
 
+/// The lines on a run of text. `underline_shift` gives how far the underline
+/// of an ancestor is from where the text puts it.
 pub(crate) fn spans(
     document: &Document,
     first_ancestor: Option<NodeId>,
@@ -26,6 +28,7 @@ pub(crate) fn spans(
     run: &GlyphRun<'_, TextBrush>,
     x: [f32; 2],
     baseline: f32,
+    underline_shift: impl Fn(NodeId) -> f32,
 ) -> Box<[DecorationSpan]> {
     if x[0] >= x[1]
         || !css
@@ -35,7 +38,7 @@ pub(crate) fn spans(
         return Box::default();
     }
     let mut result = Vec::new();
-    append(&mut result, css, run, x, baseline);
+    append(&mut result, css, run, x, baseline, 0.0);
     if propagates_into(css) {
         let mut parent = first_ancestor;
         while let Some(node) = parent {
@@ -48,7 +51,7 @@ pub(crate) fn spans(
             {
                 break;
             }
-            append(&mut result, &css, run, x, baseline);
+            append(&mut result, &css, run, x, baseline, underline_shift(node));
             if !propagates_into(&css) {
                 break;
             }
@@ -99,6 +102,7 @@ fn append(
     glyphs: &GlyphRun<'_, TextBrush>,
     x: [f32; 2],
     baseline: f32,
+    underline_shift: f32,
 ) {
     let lines = *css.get_text_decoration_line();
     if !lines.intersects(
@@ -128,7 +132,7 @@ fn append(
         (
             TextDecorationLine::UNDERLINE,
             DecorationKind::Underline,
-            underline_offset,
+            underline_offset + underline_shift,
             metrics.underline_size,
         ),
         (

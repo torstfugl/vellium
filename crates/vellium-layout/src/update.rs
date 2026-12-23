@@ -509,6 +509,8 @@ impl Update<'_> {
             // Until it is laid out, the box stands for the old one.
             let cache = std::mem::take(&mut old.cache);
             let (layout, baselines, containing) = (old.layout, old.baselines, old.containing);
+            let containing_inline = old.containing_inline;
+            let movers = std::mem::take(&mut old.movers);
             let viewport_source =
                 matches!(self.document.html_element(owner), Some("html" | "body"));
             let overflow = old.style.overflow;
@@ -521,6 +523,7 @@ impl Update<'_> {
             node.layout = layout;
             node.baselines = baselines;
             node.containing = containing;
+            node.containing_inline = containing_inline;
             node.segment = segment;
             node.stack = stack;
             node.held = held;
@@ -528,6 +531,10 @@ impl Update<'_> {
             if viewport_source && used_overflow.is_some() {
                 node.used_overflow = used_overflow;
                 node.style.overflow = overflow;
+            }
+            if !movers.is_empty() {
+                node.claims.absolute = true;
+                node.movers = movers;
             }
             self.adopt(tree, id);
             self.discard(tree, new);

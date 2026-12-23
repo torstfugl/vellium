@@ -38,6 +38,9 @@ enum Entry {
 #[derive(Debug, Default)]
 struct Context {
     root: usize,
+    /// The root is an inline box, whose background is part of its line and
+    /// so above the boxes with a negative level.
+    inline_root: bool,
     negative: Vec<(i32, usize)>,
     blocks: Vec<Entry>,
     floats: Vec<Entry>,
@@ -50,9 +53,14 @@ struct Context {
 impl Context {
     fn emit(contexts: &[Self], index: usize, emit: &mut impl FnMut(usize, Phase)) {
         let context = &contexts[index];
-        emit(context.root, Phase::Decoration);
+        if !context.inline_root {
+            emit(context.root, Phase::Decoration);
+        }
         for &(_, index) in &context.negative {
             Self::emit(contexts, index, emit);
+        }
+        if context.inline_root {
+            emit(context.root, Phase::Decoration);
         }
         Self::emit_entries(contexts, &context.blocks, emit);
         Self::emit_entries(contexts, &context.floats, emit);
@@ -117,6 +125,7 @@ pub(crate) fn paint_order(
             let inner = contexts.len();
             contexts.push(Context {
                 root: index,
+                inline_root: fragment.kind == FragmentKind::Box && style.display == Display::Inline,
                 ..Context::default()
             });
             if id != root {

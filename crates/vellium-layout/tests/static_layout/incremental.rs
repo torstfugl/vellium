@@ -37,13 +37,15 @@ const CSS: &str = "
     .even > :nth-child(2n) { padding-left: 9px } .paint { background: #fed; outline: 1px solid red }
     .decimal { list-style-type: decimal }
     .fill { display: inline-flex; height: 100% } .half { display: inline-block; height: 50% }
-    .fixed-height { height: 61px }
+    .fixed-height { height: 61px } .rtl { direction: rtl }
+    .raised { position: relative; top: -.5em; left: 3% }
+    .lowered { position: relative; bottom: 10%; right: 6px; z-index: 1; padding: 0 3px }
     .hint::placeholder, .hint ::placeholder { color: green; font-size: 11px }
     .slim::-webkit-scrollbar, .slim ::-webkit-scrollbar { width: 5px; height: 4px }
     .slim::-webkit-scrollbar-thumb { background: red }
 ";
 
-const CLASSES: [&str; 40] = [
+const CLASSES: [&str; 43] = [
     "active",
     "wide",
     "hidden",
@@ -78,6 +80,9 @@ const CLASSES: [&str; 40] = [
     "fill",
     "half",
     "fixed-height",
+    "rtl",
+    "raised",
+    "lowered",
     "hint",
     "slim",
     "scroller slim",
@@ -123,7 +128,10 @@ impl Model {
             .map(|&child| self.markup(child))
             .collect();
         let class = self.classes.get(&node).copied().unwrap_or_default();
-        format!("<{} {node} .{class}>{inside}</> ", self.tags[&node])
+        format!(
+            "<{} {node} .{class}>{inside}</> ",
+            self.tags.get(&node).map_or("", String::as_str)
+        )
     }
 
     fn attached(&self, root: u32) -> (Vec<u32>, Vec<u32>) {
@@ -189,6 +197,31 @@ impl<'a> Run<'a> {
             editor,
             log: Vec::new(),
         }
+    }
+
+    fn add(&mut self, parent: u32, tag: &str) -> u32 {
+        let node = self.edits.create(tag);
+        self.log.push(format!("{tag} {node} in {parent}"));
+        self.model.tags.insert(node, tag.to_owned());
+        self.model.children.insert(node, Vec::new());
+        self.edits.insert(parent, node, 0);
+        self.model.insert(parent, node, 0);
+        node
+    }
+
+    fn add_text(&mut self, parent: u32, value: &str) {
+        let node = self.edits.create_text(value);
+        self.log
+            .push(format!("text {node} in {parent} = {value:?}"));
+        self.model.texts.insert(node, value.to_owned());
+        self.edits.insert(parent, node, 0);
+        self.model.insert(parent, node, 0);
+    }
+
+    fn class(&mut self, node: u32, class: &'static str) {
+        self.log.push(format!("class {node} = {class}"));
+        self.edits.attribute(node, "class", class);
+        self.model.classes.insert(node, class);
     }
 
     fn highlight(&mut self, ranges: &str) {
@@ -598,6 +631,103 @@ fn seeds(usual: &str) -> std::ops::Range<u64> {
 fn random_edits_update_layout_to_what_a_full_layout_gives() {
     for seed in seeds("0..12") {
         run(seed);
+    }
+}
+
+/// Relative inline boxes in each other, with what they move and contain.
+#[test]
+fn random_edits_to_relative_inline_boxes_match_a_full_layout() {
+    const LINES: &str = "
+        #lines { width: 210px; position: relative } #lines.wide { width: 330px; height: 90px }
+        #lines.reversed { direction: rtl; text-align: justify }
+        .up { position: relative; top: -.5em } .left { position: relative; left: -7%; bottom: 20% }
+        .level { position: relative; z-index: 1; right: 4px; border: 1px solid; padding: 0 2% }
+        .behind { position: relative; z-index: -1; background: #dfe; top: 3px }
+        .corner { position: absolute; right: 0; bottom: -2px; width: 40%; height: 5px }
+        .menu { position: absolute; top: 100%; display: block } .pinned { position: fixed; top: 9px }
+        .atom { display: inline-block; padding: 2px } .full { display: inline-flex; height: 100% }
+        .block { display: block; margin: 2px 0 } .mark::after { content: ''; position: absolute;
+            inset: 1px; background: #fde } .lined { text-decoration: underline } .plain { top: 9px }
+        .embed { unicode-bidi: isolate; direction: rtl }";
+    const KINDS: [&str; 17] = [
+        "up",
+        "left",
+        "level",
+        "behind",
+        "corner",
+        "menu",
+        "pinned",
+        "atom",
+        "atom up",
+        "full",
+        "block",
+        "block left",
+        "up mark",
+        "lined",
+        "plain",
+        "embed up",
+        "",
+    ];
+    let pack = Fixture::new(&format!("{}{LINES}", editor::CSS)).pack();
+    for seed in seeds("0..8") {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let mut run = Run::new(&pack, 0);
+        let lines = run.add(run.editor.scroll, "p");
+        run.edits.attribute(lines, "id", "lines");
+        for step in 0..60 {
+            for _ in 0..=random.below(3) {
+                let (elements, texts) = run.model.attached(lines);
+                let element = random.pick(&elements);
+                match random.below(9) {
+                    0 | 1 => {
+                        let node = run.add(element, "span");
+                        let class = random.pick(&KINDS);
+                        run.class(node, class);
+                        let value = sentence(random.below(1000), random.below(6));
+                        run.add_text(node, &value);
+                    }
+                    2 if elements.len() > 3 && element != lines => {
+                        run.log.push(format!("remove {element}"));
+                        let parent = run.model.remove(element);
+                        run.edits.remove(parent, element);
+                    }
+                    3 => {
+                        let value = sentence(random.below(1000), random.below(9));
+                        run.add_text(element, &value);
+                    }
+                    4 => {
+                        let class = random.pick(&["", "wide", "reversed", "wide reversed"]);
+                        run.class(lines, class);
+                    }
+                    5 if !texts.is_empty() => {
+                        let ends = [(); 2].map(|()| {
+                            let text = random.pick(&texts);
+                            let len = run.model.texts[&text].encode_utf16().count();
+                            (text, random.below(len + 1) as u32)
+                        });
+                        run.log.push(format!("select {ends:?}"));
+                        run.edits.select(ends[0], ends[1]);
+                    }
+                    6 if !texts.is_empty() => {
+                        let text = random.pick(&texts);
+                        let value = sentence(random.below(1000), random.below(9));
+                        run.log.push(format!("text {text} = {value:?}"));
+                        run.edits.set_text(text, &value);
+                        run.model.texts.insert(text, value);
+                    }
+                    _ if element != lines => {
+                        let class = random.pick(&KINDS);
+                        run.class(element, class);
+                    }
+                    _ => {}
+                }
+            }
+            run.update();
+            if let Err(difference) = run.compare(&mut random) {
+                let log = run.log.join("\n");
+                panic!("seed {seed}, step {step}: {difference}\n{log}");
+            }
+        }
     }
 }
 

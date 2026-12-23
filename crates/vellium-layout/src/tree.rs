@@ -17,6 +17,7 @@ use crate::{
     Css, Id, LayoutCounts, controls, css,
     css::Calcs,
     inline::{Inline, LineCache},
+    relative::Mover,
     results::{Question, Results},
     splice,
     stacks::{self, Escapes, Held, Stack},
@@ -67,6 +68,14 @@ pub(crate) struct BoxNode {
     pub escapes: Escapes,
     /// The box that placed this one, when that is not its parent.
     pub containing: Option<Id>,
+    /// The fragment of the relative inline box that `containing`, a
+    /// paragraph, placed this one against.
+    pub containing_inline: Option<FragmentId>,
+    /// The relative inline boxes around a block-level box, outer ones first.
+    /// They move it after layout.
+    pub movers: Box<[Mover]>,
+    /// Whether one of the children has any.
+    pub moves_children: bool,
     pub layout: Layout,
     pub scrollbars: Option<std::sync::Arc<ScrollbarAppearance>>,
     pub used_overflow: Option<[css::stylo::Overflow; 2]>,
@@ -424,6 +433,9 @@ impl<'a> BoxTree<'a> {
             held: None,
             escapes: Escapes::default(),
             containing: None,
+            containing_inline: None,
+            movers: Box::default(),
+            moves_children: false,
             layout: Layout::new(),
             used_overflow: None,
             scrollbars: None,

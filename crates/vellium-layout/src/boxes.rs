@@ -18,6 +18,7 @@ use vellium_types::{NodeId, Size, fragment::FragmentKind};
 use crate::{
     Css, Id,
     inline::{Inline, Token},
+    relative::Mover,
     tree::{BoxTree, Content, Replacement},
 };
 
@@ -35,6 +36,8 @@ pub(crate) struct Builder<'a, 'b> {
     ordinals: HashMap<NodeId, HashMap<NodeId, i32>>,
     /// Outside list markers on their way to the first line of a block.
     markers: Vec<Id>,
+    /// The relative inline boxes around what is being built, in its block.
+    movers: Vec<Mover>,
 }
 
 impl<'a, 'b> Builder<'a, 'b> {
@@ -55,6 +58,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             dirty,
             ordinals: HashMap::new(),
             markers: Vec::new(),
+            movers: Vec::new(),
         }
     }
 
@@ -131,6 +135,13 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     fn new_box(&mut self, owner: NodeId, css: Css) -> Id {
+        let movers = std::mem::take(&mut self.movers);
+        let id = self.new_box_inside(owner, css);
+        self.movers = movers;
+        id
+    }
+
+    fn new_box_inside(&mut self, owner: NodeId, css: Css) -> Id {
         let mut style = Rc::get_mut(&mut self.tree.calcs)
             .expect("styles are projected before layout")
             .style(&css);
@@ -359,12 +370,9 @@ impl<'a, 'b> Builder<'a, 'b> {
                 style::computed_values::position::T::Absolute
                     | style::computed_values::position::T::Fixed
             )
-            && (style.get_box().original_display.outside() == DisplayOutside::Inline
-                || tokens.iter().any(Token::is_content))
+            && self.stays_on_line(&style, tokens)
         {
-            // A block-level box among inline content stays in its line, so
-            // the text around it does not break.
-            let block = style.get_box().original_display.outside() != DisplayOutside::Inline;
+            let block = was_block(&style);
             let id = self.make_box(owner, style);
             tokens.push(Token::Positioned { id, block });
         } else if flex_grid || display.outside() != DisplayOutside::Inline {
@@ -379,6 +387,9 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.flush_parent_inline(parent, tokens);
             let child = self.make_box(owner, style);
             self.fit_into(child, parent);
+            let movers = if in_flow { &*self.movers } else { &[] };
+            self.tree.move_with(child, movers);
+            self.tree[parent].moves_children |= !movers.is_empty();
             // A replaced box or a table has no line to hang them on.
             if !self.markers.is_empty() {
                 tokens.extend(self.markers.drain(..).map(|id| Token::Box(id, None)));
@@ -395,6 +406,16 @@ impl<'a, 'b> Builder<'a, 'b> {
             let child = self.make_box(owner, style);
             tokens.push(Token::Box(child, self.is_replaced(owner).then_some(owner)));
         } else {
+            let relative =
+                style.get_box().position == style::computed_values::position::T::Relative;
+            if relative {
+                let taffy = Rc::get_mut(&mut self.tree.calcs)
+                    .expect("styles are projected before layout")
+                    .style(&style);
+                let mover = Mover::new(owner, style.clone(), taffy);
+                tokens.push(Token::Relative(mover.clone()));
+                self.movers.push(mover);
+            }
             let controls = bidi_controls(&style);
             if let Some((enter, _)) = controls {
                 tokens.push(Token::Bidi(enter));
@@ -416,7 +437,18 @@ impl<'a, 'b> Builder<'a, 'b> {
             if let Some((_, exit)) = controls {
                 tokens.push(Token::Bidi(exit));
             }
+            if relative {
+                self.movers.pop();
+                tokens.push(Token::EndRelative);
+            }
         }
+    }
+
+    /// Whether an absolutely positioned box is part of the line it is on. A
+    /// block-level one among inline content is, so that the text around it
+    /// does not break, as is one that a relative inline box can contain.
+    fn stays_on_line(&self, css: &Css, tokens: &[Token]) -> bool {
+        !was_block(css) || !self.movers.is_empty() || tokens.iter().any(Token::is_content)
     }
 
     /// Form controls are atomic, but normal grid alignment stretches them
@@ -492,7 +524,13 @@ impl<'a, 'b> Builder<'a, 'b> {
             _ => unreachable!("generated content slot"),
         };
         let child = self.generated_box(owner, kind, &css, &text);
-        if blockified || css.get_display().outside() != DisplayOutside::Inline {
+        if !blockified
+            && css.get_box().position.is_absolutely_positioned()
+            && self.stays_on_line(&css, tokens)
+        {
+            let block = was_block(&css);
+            tokens.push(Token::Positioned { id: child, block });
+        } else if blockified || css.get_display().outside() != DisplayOutside::Inline {
             self.flush_parent_inline(parent, tokens);
             self.tree[parent].children.push(child);
         } else {
@@ -501,6 +539,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     fn generated_box(&mut self, owner: NodeId, kind: FragmentKind, css: &Css, text: &str) -> Id {
+        let movers = std::mem::take(&mut self.movers);
         let style = Rc::get_mut(&mut self.tree.calcs)
             .expect("projection precedes layout")
             .style(css);
@@ -516,6 +555,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             }];
             self.flush_inline(id, owner, css, &mut tokens);
         }
+        self.movers = movers;
         id
     }
 
@@ -580,6 +620,8 @@ impl<'a, 'b> Builder<'a, 'b> {
             return;
         }
         let inline = Inline::new(std::mem::take(tokens));
+        // Relative inline boxes go on after the block that ends this line.
+        tokens.extend(self.movers.iter().cloned().map(Token::Relative));
         if inline.is_empty() {
             return;
         }
@@ -630,11 +672,15 @@ impl<'a, 'b> Builder<'a, 'b> {
             Content::Container,
         );
         self.tree[table].anonymous = true;
+        let movers = std::mem::take(&mut self.movers);
         self.make_table(table, owner, run);
+        self.movers = movers;
         if inline {
             tokens.push(Token::Box(table, None));
         } else {
             self.flush_parent_inline(parent, tokens);
+            self.tree.move_with(table, &self.movers);
+            self.tree[parent].moves_children |= !self.movers.is_empty();
             self.tree[parent].children.push(table);
         }
     }
@@ -1107,6 +1153,11 @@ fn cell_align(css: &Css) -> crate::table::Align {
         }
         _ => Align::Baseline,
     }
+}
+
+/// Whether a box was block-level before its position made it so.
+fn was_block(css: &Css) -> bool {
+    css.get_box().original_display.outside() != DisplayOutside::Inline
 }
 
 fn bidi_controls(css: &Css) -> Option<(&'static str, &'static str)> {

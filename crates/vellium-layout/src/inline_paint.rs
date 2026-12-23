@@ -8,7 +8,7 @@ use vellium_types::{
     fragment::{Edges, PaintValues},
 };
 
-use crate::{Css, paint};
+use crate::{Css, paint, relative::Piece};
 
 #[derive(Default)]
 pub(crate) struct Slices(Vec<Slice>);
@@ -53,6 +53,22 @@ impl Slices {
             slice.y[0] = slice.y[0].min(rect.origin.y);
             slice.y[1] = slice.y[1].max(rect.max_y());
         });
+    }
+
+    /// Gives a relative inline box the place that layout found for it, also
+    /// where it holds nothing that takes space.
+    pub fn place(&mut self, owner: NodeId, css: &Css, piece: &Piece) {
+        let slice = Slice {
+            owner,
+            css: css.clone(),
+            x: piece.x,
+            y: piece.y,
+            edges: piece.edges,
+        };
+        match self.0.iter_mut().find(|slice| slice.owner == owner) {
+            Some(old) => *old = slice,
+            None => self.0.push(slice),
+        }
     }
 
     fn include(

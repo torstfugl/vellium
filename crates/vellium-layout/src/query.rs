@@ -294,9 +294,14 @@ impl<'a> Geometry<'a> {
             offset_parent
                 .and_then(|id| self.boxes(id).next())
                 .map_or(Point::default(), |f| {
-                    self.tree
-                        .resolve(f.id, inset(f.border_box, f.border))
-                        .origin
+                    // An inline element has no client area to leave its
+                    // border out of.
+                    let border = if is_inline_slice(f) {
+                        Default::default()
+                    } else {
+                        f.border
+                    };
+                    self.tree.resolve(f.id, inset(f.border_box, border)).origin
                 });
         let top_left = self.tree.resolve(first.id, first.border_box).origin;
         let inline =
@@ -373,6 +378,29 @@ impl<'a> Geometry<'a> {
                 round((scroll.max_y() - client.origin.y).max(client.size.height))
             },
         }
+    }
+
+    /// The containing block that a relative inline box makes of its pieces, of
+    /// which `piece` is one.
+    fn inline_area(&self, piece: &Fragment) -> Rect {
+        let rtl = piece
+            .containing_block
+            .and_then(|id| self.tree.nodes.get(&id))
+            .and_then(|block| self.document.computed_style(block.owner))
+            .is_some_and(|css| *css.get_direction() == style::computed_values::direction::T::Rtl);
+        let inner = |piece: &Fragment| {
+            self.tree
+                .resolve(piece.id, inset(piece.border_box, piece.border))
+        };
+        let first = self.boxes(piece.owner).next().map_or(inner(piece), inner);
+        let last = self.boxes(piece.owner).last().map_or(inner(piece), inner);
+        let (start, end) = if rtl { (last, first) } else { (first, last) };
+        Rect::new(
+            start.origin.x,
+            first.origin.y,
+            (end.max_x() - start.origin.x).max(0.0),
+            (last.max_y() - first.origin.y).max(0.0),
+        )
     }
 
     fn offset_parent(&self, owner: NodeId, first: &Fragment) -> Option<NodeId> {
@@ -780,10 +808,15 @@ fn used_value(
                 .ancestors(fragment)
                 .find(|f| matches!(f.kind, FragmentKind::Box | FragmentKind::Viewport))
         })?;
-    let padding_box = geometry
-        .tree
-        .resolve(containing.id, usable_padding_box(containing));
-    let content_box = inset(padding_box, containing.padding);
+    let (padding_box, content_box) = if is_inline_slice(containing) {
+        let area = geometry.inline_area(containing);
+        (area, area)
+    } else {
+        let padding_box = geometry
+            .tree
+            .resolve(containing.id, usable_padding_box(containing));
+        (padding_box, inset(padding_box, containing.padding))
+    };
     let content_width = CSSPixelLength::new(content_box.size.width);
     let value = match property {
         Transform => {

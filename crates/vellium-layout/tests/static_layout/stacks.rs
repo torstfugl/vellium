@@ -767,6 +767,18 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         "a percentage on a line",
         Some(StackFallback::PercentUnderDefinite),
     );
+    // So does a relative inline box there.
+    edits.attribute(line, "style", "position: relative; top: 5px");
+    edits.text(line, "moved");
+    expect(&mut engines, &mut edits, scroll, "a moved text", None);
+    edits.attribute(line, "style", "position: relative; top: 5%");
+    expect(
+        &mut engines,
+        &mut edits,
+        scroll,
+        "a moved text by a percentage",
+        Some(StackFallback::PercentUnderDefinite),
+    );
     edits.remove(scroll, line);
     expect(&mut engines, &mut edits, scroll, "without the line", None);
     // A child that places such a box itself keeps it in its group's space.
@@ -799,6 +811,47 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         "table",
         Some(StackFallback::ExcludedKind),
     );
+}
+
+/// Blocks in a relative inline box move with it, also in segments, and reach
+/// further into the scroll container's overflow.
+#[test]
+fn a_relative_inline_box_around_a_long_stack_moves_it() {
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
+    let around = edits.element(scroll, "span", &[]);
+    let mut texts = Vec::new();
+    for seed in 0..140 {
+        let block = edits.element(around, "div", &[]);
+        texts.push(edits.text(block, &sentence(seed, 5)));
+    }
+    let mut heights = Vec::new();
+    for (step, style) in [
+        "position: relative",
+        "position: relative; top: 30px; left: 7px",
+        "position: relative; top: 30px; left: 7px",
+        "",
+        "position: relative; top: 30px",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        edits.attribute(around, "style", style);
+        edits.set_text(texts[70], &sentence(step, 6));
+        engines.check(&mut edits, &[scroll], &[], &|| format!("{step} {style}"));
+        let counts = engines.updated.layout_counts();
+        assert_eq!(counts.stacks_rejected.iter().sum::<u64>(), 0, "{counts}");
+        let metrics = Query::BoxMetrics(NodeId::from_raw(scroll));
+        let QueryValue::BoxMetrics(metrics) = engines.updated.query(&input(), metrics).unwrap()
+        else {
+            panic!("box metrics")
+        };
+        heights.push(metrics.scroll_height);
+    }
+    let still = heights[0];
+    assert_eq!(heights, [still, still + 30, still + 30, still, still + 30]);
 }
 
 /// A stack that falls back keeps its flat layout through edits that leave its

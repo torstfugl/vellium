@@ -41,12 +41,31 @@ pub(crate) struct Flow {
     pub origin: Point,
     /// The painted line fragments, in order.
     pub lines: Box<[FragmentId]>,
+    /// What relative inline boxes move.
+    pub moved: Rc<[Displaced]>,
     pub layout: Rc<Layout<TextBrush>>,
     pub text: Rc<String>,
     pub sources: Rc<Vec<Source>>,
     /// Collapsible white space: the space a soft wrap leaves at the end of
     /// a line takes no width, as Chromium removes it.
     pub collapsible: bool,
+}
+
+/// Text or a box on a line that a relative inline box moves.
+#[derive(Debug)]
+pub(crate) struct Displaced {
+    pub line: usize,
+    pub bytes: Range<usize>,
+    pub by: Point,
+    /// The relative inline box's fragment on the line.
+    pub fragment: FragmentId,
+}
+
+/// What moves the text at `byte` of a line.
+pub(crate) fn moved_at(moved: &[Displaced], line: usize, byte: usize) -> Option<&Displaced> {
+    moved
+        .iter()
+        .find(|moved| moved.line == line && moved.bytes.contains(&byte))
 }
 
 pub(crate) type FlowId = u32;
@@ -313,6 +332,10 @@ enum StopKind {
 struct Stop {
     bytes: Range<usize>,
     x: Range<f32>,
+    /// How far down a relative inline box moves it.
+    down: f32,
+    /// The fragment that paints it, unless that is the line's own.
+    inside: Option<FragmentId>,
     rtl: bool,
     style: u16,
     kind: StopKind,
@@ -343,7 +366,7 @@ impl Flow {
         self.layout.lines().take(self.lines.len())
     }
 
-    fn stops(&self, line: &Line<'_, TextBrush>) -> Vec<Stop> {
+    fn stops(&self, index: usize, line: &Line<'_, TextBrush>) -> Vec<Stop> {
         let metrics = line.metrics();
         let range = line.text_range();
         let hang = if metrics.hanging_advance > 0.0 {
@@ -386,9 +409,13 @@ impl Flow {
                 } else {
                     x..x + advance
                 };
+                let moved = moved_at(&self.moved, index, bytes.start);
+                let by = moved.map_or(Point::default(), |moved| moved.by);
                 stops.push(Stop {
                     bytes,
-                    x: span,
+                    x: span.start + by.x..span.end + by.x,
+                    down: by.y,
+                    inside: moved.map(|moved| moved.fragment),
                     rtl: cluster.is_rtl(),
                     style: cluster.style_index(),
                     kind,
@@ -400,30 +427,33 @@ impl Flow {
     }
 
     fn pieces(&self, bytes: Range<usize>, object: bool, push: &mut impl FnMut(FragmentId, Rect)) {
-        for (line, &id) in self.painted_lines().zip(&self.lines) {
-            let mut push = |rect: Rect| push(id, self.place(rect));
+        for (index, (line, &id)) in self.painted_lines().zip(&self.lines).enumerate() {
+            let mut push = |inside: Option<FragmentId>, rect: Rect| {
+                push(inside.unwrap_or(id), self.place(rect));
+            };
             let range = line.text_range();
             if range.end <= bytes.start || range.start >= bytes.end {
                 continue;
             }
             let vertical = Vertical::new(&line);
-            let mut piece: Option<(Rect, bool, StopKind)> = None;
-            for stop in self.stops(&line) {
+            let mut piece: Option<(Rect, bool, StopKind, Option<FragmentId>)> = None;
+            for stop in self.stops(index, &line) {
                 let selected = (matches!(stop.kind, StopKind::Text | StopKind::Hanging)
                     || object && stop.kind == StopKind::Object)
                     && bytes.contains(&stop.bytes.start);
                 if !selected {
-                    if let Some((rect, _, _)) = piece.take() {
-                        push(rect);
+                    if let Some((rect, _, _, inside)) = piece.take() {
+                        push(inside, rect);
                     }
                     continue;
                 }
-                let (top, height) = vertical.of(stop.style);
+                let (top, height) = vertical.of(&stop);
                 match &mut piece {
                     // Chromium keeps one text box per style and bidi run, and
                     // a preserved hanging space in a box of its own.
-                    Some((rect, rtl, kind))
+                    Some((rect, rtl, kind, inside))
                         if *rtl == stop.rtl
+                            && *inside == stop.inside
                             && rect.origin.y == top
                             && rect.size.height == height
                             && (rect.max_x() - stop.x.start).abs() < 0.01
@@ -432,19 +462,20 @@ impl Flow {
                         rect.size.width = stop.x.end - rect.origin.x;
                     }
                     _ => {
-                        if let Some((rect, _, _)) = piece.take() {
-                            push(rect);
+                        if let Some((rect, _, _, inside)) = piece.take() {
+                            push(inside, rect);
                         }
                         piece = Some((
                             Rect::new(stop.x.start, top, stop.x.end - stop.x.start, height),
                             stop.rtl,
                             stop.kind,
+                            stop.inside,
                         ));
                     }
                 }
             }
-            if let Some((rect, _, _)) = piece {
-                push(rect);
+            if let Some((rect, _, _, inside)) = piece {
+                push(inside, rect);
             }
         }
     }
@@ -452,7 +483,7 @@ impl Flow {
     /// The zero-width caret rect at a byte position, attached to the
     /// character after it, or to the one before it when `upstream`.
     fn caret(&self, byte: usize, upstream: bool) -> Option<Rect> {
-        for line in self.painted_lines() {
+        for (index, line) in self.painted_lines().enumerate() {
             let range = line.text_range();
             let inside = if upstream {
                 range.start < byte && byte <= range.end
@@ -462,7 +493,7 @@ impl Flow {
             if !inside {
                 continue;
             }
-            let Some(stop) = self.stops(&line).into_iter().find(|stop| {
+            let Some(stop) = self.stops(index, &line).into_iter().find(|stop| {
                 if upstream {
                     stop.bytes.start < byte && byte <= stop.bytes.end
                 } else {
@@ -471,7 +502,7 @@ impl Flow {
             }) else {
                 continue;
             };
-            let (top, height) = Vertical::new(&line).of(stop.style);
+            let (top, height) = Vertical::new(&line).of(&stop);
             let x = if upstream != stop.rtl {
                 stop.x.end
             } else {
@@ -568,11 +599,13 @@ impl Vertical {
         }
     }
 
-    fn of(&self, style: u16) -> (f32, f32) {
-        self.styles
+    fn of(&self, stop: &Stop) -> (f32, f32) {
+        let (top, height) = self
+            .styles
             .iter()
-            .find(|entry| entry.0 == style)
-            .map_or(self.fallback, |entry| (entry.1, entry.2))
+            .find(|entry| entry.0 == stop.style)
+            .map_or(self.fallback, |entry| (entry.1, entry.2));
+        (top + stop.down, height)
     }
 }
 
@@ -674,7 +707,11 @@ impl<'a> Finder<'a, '_> {
             // A decorated inline element: the paragraph its line belongs to.
             if fragment.kind == FragmentKind::Box
                 && fragment.style.stacking.display == DisplayKind::Inline
-                && let Some(flow) = fragment.parent.and_then(|line| self.flows.line_flow(line))
+                && let Some(flow) = self
+                    .geometry
+                    .ancestors(fragment)
+                    .find(|around| around.kind == FragmentKind::Line)
+                    .and_then(|line| self.flows.line_flow(line.id))
             {
                 return self.in_flow(flow);
             }
@@ -826,6 +863,22 @@ impl<'a> Finder<'a, '_> {
         let point = self.content_point(container)?;
         let x = point.x - flow.origin.x;
         let y = point.y - flow.origin.y;
+        // Displaced text is where it is painted, and not on its line.
+        for (index, line) in flow.painted_lines().enumerate() {
+            if !flow.moved.iter().any(|moved| moved.line == index) {
+                continue;
+            }
+            let vertical = Vertical::new(&line);
+            let hit = flow.stops(index, &line).into_iter().find(|stop| {
+                let (top, height) = vertical.of(stop);
+                stop.inside.is_some() && stop.x.contains(&x) && (top..top + height).contains(&y)
+            });
+            if let Some(hit) = hit
+                && let [target] = &self.targets(flow, index, &[hit])[..]
+            {
+                return self.on_target(flow, target, x);
+            }
+        }
         let mut before = None;
         let mut after = None;
         for (index, line) in flow.painted_lines().enumerate() {
@@ -884,13 +937,23 @@ impl<'a> Finder<'a, '_> {
     fn atomic(&self, flow: &Flow, line: &'a Fragment, stop: &Stop) -> Option<&'a Fragment> {
         let start = flow.origin.x + stop.x.start;
         let end = flow.origin.x + stop.x.end;
-        line.children.iter().find_map(|id| {
-            let child = self.geometry.tree.nodes.get(id)?;
+        let nodes = &self.geometry.tree.nodes;
+        let mut pending: Vec<_> = line.children.iter().rev().collect();
+        std::iter::from_fn(|| {
+            let child = nodes.get(pending.pop()?)?;
+            if child.kind == FragmentKind::Box
+                && child.style.stacking.display == DisplayKind::Inline
+            {
+                pending.extend(child.children.iter().rev());
+            }
+            Some(child)
+        })
+        .find(|child| {
             let atomic = child.kind.is_replaced()
                 || (child.kind == FragmentKind::Box
                     && child.style.stacking.display != DisplayKind::Inline);
             let center = child.border_box.origin.x + child.border_box.size.width / 2.0;
-            (atomic && start <= center && center <= end).then_some(child)
+            atomic && start <= center && center <= end
         })
     }
 
@@ -901,25 +964,22 @@ impl<'a> Finder<'a, '_> {
         line: &Line<'_, TextBrush>,
         x: f32,
     ) -> Option<Caret> {
-        let stops = flow.stops(line);
+        let stops = flow.stops(index, line);
         let targets = self.targets(flow, index, &stops);
-        let (Some(first), Some(last)) = (targets.first(), targets.last()) else {
+        if targets.is_empty() {
             return self.line_edge(flow, index, false);
-        };
+        }
         if let Some(target) = targets
             .iter()
             .find(|target| target.x.start <= x && x < target.x.end)
         {
-            return match target.atomic {
-                Some(fragment) => self.in_box(fragment),
-                None => self.edge(flow, target, x < (target.x.start + target.x.end) / 2.0),
-            };
+            return self.on_target(flow, target, x);
         }
         let rtl = flow.layout.is_rtl();
-        if x < first.x.start {
+        if targets.iter().all(|target| x < target.x.start) {
             return self.line_edge(flow, index, rtl);
         }
-        if x >= last.x.end {
+        if targets.iter().all(|target| x >= target.x.end) {
             return self.line_edge(flow, index, !rtl);
         }
         // Between targets the caret goes to the next one in line direction.
@@ -929,6 +989,13 @@ impl<'a> Finder<'a, '_> {
         } else {
             let target = targets.iter().find(|target| target.x.start >= x)?;
             self.edge(flow, target, true)
+        }
+    }
+
+    fn on_target(&self, flow: &'a Flow, target: &Target<'a>, x: f32) -> Option<Caret> {
+        match target.atomic {
+            Some(fragment) => self.in_box(fragment),
+            None => self.edge(flow, target, x < (target.x.start + target.x.end) / 2.0),
         }
     }
 
@@ -946,7 +1013,7 @@ impl<'a> Finder<'a, '_> {
     /// and a removed hanging space.
     fn line_edge(&self, flow: &'a Flow, index: usize, end: bool) -> Option<Caret> {
         let line = flow.layout.get(index)?;
-        let stops = flow.stops(&line);
+        let stops = flow.stops(index, &line);
         let targets = self.targets(flow, index, &stops);
         let target = if end {
             targets.iter().max_by_key(|target| target.bytes.start)

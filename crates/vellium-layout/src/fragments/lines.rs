@@ -3,7 +3,7 @@ use std::{collections::HashMap, rc::Rc, sync::Arc};
 
 use parley::{InlineBoxKind, PositionedLayoutItem};
 use vellium_types::{
-    Point, Rect,
+    NodeId, Point, Rect,
     fragment::{
         DecorationKind, DecorationSpan, DecorationStyle, Fragment, FragmentContent, FragmentId,
         FragmentKind, PaintValues, PositionedGlyph, PositionedRun, TextRange,
@@ -14,9 +14,10 @@ use super::{Around, Emitter, caret, highlight, simple_fragment};
 use crate::{
     Id, decorations, editing,
     inline::Inline,
-    inline_paint::Slices,
+    inline_paint::{PaintedSlice, Slices},
     paint,
-    text_flow::Flow,
+    relative::Piece,
+    text_flow::{Displaced, Flow},
     tree::{Content, Context, Emission},
 };
 
@@ -100,6 +101,7 @@ impl Emitter<'_, '_> {
         }
         fragments.extend(&inline.tops);
         self.tree[node].content = Content::Inline(inline);
+        self.visit_hoisted(node, origin);
     }
 
     fn emit_lines(&mut self, node: Id, inline: &mut Inline, place: Point, around: Around) {
@@ -153,6 +155,13 @@ impl Emitter<'_, '_> {
         }
         let mut last_paint: Option<(&crate::Css, Arc<PaintValues>)> = None;
         let mut line_ids = Vec::new();
+        let mut moved = Vec::new();
+        for relative in &inline.relatives {
+            for &child in &relative.placed {
+                self.tree[child].containing_inline = None;
+            }
+        }
+        let mut carried = Vec::new();
         let line_count = inline.line_count(&layout);
         for (line_index, line) in layout.lines().take(line_count).enumerate() {
             let metrics = line.metrics();
@@ -163,7 +172,7 @@ impl Emitter<'_, '_> {
                 metrics.line_height,
             );
             let line_id = self.out.ids.next(owner, FragmentKind::Line);
-            let mut children = Vec::new();
+            let mut parts = Parts::new(line_id, inline);
             let mut glyph_cursor = HashMap::new();
             let mut slices = Slices::default();
             let parent_kind = self.fragments.nodes[&parent].kind;
@@ -186,10 +195,21 @@ impl Emitter<'_, '_> {
                         decoration_extent[1].min(origin.x + marker.width - marker.layout.width());
                 }
             }
+            for child in std::mem::take(&mut carried) {
+                self.visit_in_relative(child, inline, &mut parts, on_line);
+            }
             for item in line.items() {
                 match item {
                     PositionedLayoutItem::InlineBox(item) => {
                         let child = Id::from(item.id as usize);
+                        if item.kind == InlineBoxKind::OutOfFlow
+                            && line_index + 1 < line_count
+                            && inline.relative_around(child).is_some()
+                            && inline.starts_next_line(&layout, &line, inline.place_of(child))
+                        {
+                            carried.push(child);
+                            continue;
+                        }
                         let data = &self.tree[child];
                         if let Content::InlineEdge(left) = data.content {
                             let margin = data.layout.margin;
@@ -204,13 +224,17 @@ impl Emitter<'_, '_> {
                                 item.width,
                                 item.height,
                             );
-                            // A marker belongs to the list item around the line.
-                            if data.kind != FragmentKind::Marker
-                                && let Some(ancestor) = self.document.flat_parent(data.owner)
-                            {
+                            // A marker belongs to the list item around the line,
+                            // and generated content to its own element.
+                            let around = match data.kind {
+                                FragmentKind::Marker => None,
+                                FragmentKind::Before | FragmentKind::After => Some(data.owner),
+                                _ => self.document.flat_parent(data.owner),
+                            };
+                            if let Some(ancestor) = around {
                                 slices.text(self.document, ancestor, owner, child_rect);
                             }
-                            children.push(self.visit(child, on_line(line_id)));
+                            self.visit_in_relative(child, inline, &mut parts, on_line);
                         }
                     }
                     PositionedLayoutItem::GlyphRun(item) => {
@@ -315,6 +339,18 @@ impl Emitter<'_, '_> {
                             }
                             None => self.empty_paint.clone(),
                         };
+                        let relative = inline.relative_of(style_owner);
+                        let around = self.relative_box(&mut parts, inline, relative);
+                        let offset = relative
+                            .map_or(Point::default(), |index| inline.relatives[index].offset);
+                        // The underline of an element stays with it where
+                        // text inside it moves away.
+                        let underline_shift = |node| {
+                            let around = relative
+                                .and_then(|_| self.relative_of_slice(inline, node, owner))
+                                .map_or(0.0, |index| inline.relatives[index].offset.y);
+                            around - offset.y
+                        };
                         let mut decoration_spans = css.map_or_else(Box::default, |css| {
                             decorations::spans(
                                 self.document,
@@ -330,6 +366,7 @@ impl Emitter<'_, '_> {
                                     text_box.max_x().min(decoration_extent[1]),
                                 ],
                                 baseline,
+                                underline_shift,
                             )
                         });
                         if !preedit.is_empty() {
@@ -377,31 +414,34 @@ impl Emitter<'_, '_> {
                                     };
                                     (Arc::new(selection_paint), run)
                                 });
+                        let place = first_byte.unwrap_or_default();
                         let text_id = self.out.ids.next(text_owner, FragmentKind::Text);
                         let mut text = simple_fragment(
                             text_id,
                             text_owner,
                             FragmentKind::Text,
-                            line_id,
+                            around,
                             text_box,
                             baseline,
                             paint,
                         );
                         text.content = FragmentContent::Text(Box::new([positioned]));
-                        children.push(self.put(text, &mut placed, top));
+                        let id = self.put(shifted(text, offset), &mut placed, top);
+                        parts.push(relative, place, id);
                         if let Some((paint, run)) = selection_run {
                             let text_id = self.out.ids.next(text_owner, FragmentKind::Text);
                             let mut text = simple_fragment(
                                 text_id,
                                 text_owner,
                                 FragmentKind::Text,
-                                line_id,
+                                around,
                                 text_box,
                                 baseline,
                                 paint,
                             );
                             text.content = FragmentContent::Text(Box::new([run]));
-                            children.push(self.put(text, &mut placed, top));
+                            let id = self.put(shifted(text, offset), &mut placed, top);
+                            parts.push(relative, place, id);
                         }
                     }
                 }
@@ -417,7 +457,8 @@ impl Emitter<'_, '_> {
                     if let PositionedLayoutItem::InlineBox(item) = item
                         && item.kind == InlineBoxKind::OutOfFlow
                     {
-                        children.push(self.visit(Id::from(item.id as usize), on_line(line_id)));
+                        let child = Id::from(item.id as usize);
+                        self.visit_in_relative(child, inline, &mut parts, on_line);
                     }
                 }
             }
@@ -497,26 +538,75 @@ impl Emitter<'_, '_> {
                         paint,
                     );
                     fragment.content = FragmentContent::Text(Box::new([painted]));
-                    children.push(self.put(fragment, &mut placed, top));
+                    let id = self.put(fragment, &mut placed, top);
+                    parts.push(None, usize::MAX, id);
                 }
             }
-            let mut decorated = Vec::new();
-            for slice in slices.finish(containing_rect.size.width, self.resources, self.images) {
-                let id = self.out.ids.next(slice.owner, FragmentKind::Box);
-                let mut fragment = simple_fragment(
-                    id,
-                    slice.owner,
-                    FragmentKind::Box,
-                    line_id,
-                    slice.rect,
-                    origin.y + metrics.baseline,
-                    Arc::new(slice.style),
-                );
-                fragment.padding = slice.padding;
-                fragment.border = slice.border;
-                decorated.push(self.put(fragment, &mut placed, top));
+            for (index, relative) in inline.relatives.iter().enumerate() {
+                // What comes after a final line break is on a line of its own
+                // that is not painted, and goes with the last one.
+                let last = line_index + 1 == line_count;
+                let piece = relative.pieces.iter().find(|piece| {
+                    piece.line == line_index
+                        || last && piece.line > line_index && parts.boxes[index].is_some()
+                });
+                if let Some(piece) = piece {
+                    self.relative_box(&mut parts, inline, Some(index));
+                    let piece = Piece {
+                        x: piece.x.map(|x| origin.x + x),
+                        y: piece.y.map(|y| origin.y + y),
+                        ..*piece
+                    };
+                    slices.place(relative.mover.owner, &relative.mover.css, &piece);
+                }
             }
-            decorated.append(&mut children);
+            let mut boxes = Vec::new();
+            boxes.resize_with(inline.relatives.len(), || None);
+            let baseline = origin.y + metrics.baseline;
+            for slice in slices.finish(containing_rect.size.width, self.resources, self.images) {
+                let own = inline.relative_owned_by(slice.owner);
+                if let Some(relative) = own {
+                    boxes[relative] = Some(slice);
+                    continue;
+                }
+                let relative = self.relative_of_slice(inline, slice.owner, owner);
+                let around = self.relative_box(&mut parts, inline, relative);
+                let id = self.out.ids.next(slice.owner, FragmentKind::Box);
+                let offset =
+                    relative.map_or(Point::default(), |index| inline.relatives[index].offset);
+                let fragment = slice_fragment(slice, id, around, baseline);
+                let id = self.put(shifted(fragment, offset), &mut placed, top);
+                parts.slices[relative.map_or(0, |index| index + 1)].push(id);
+            }
+            // Inner boxes first, since those around them list them.
+            for (index, relative) in inline.relatives.iter().enumerate().rev() {
+                let (Some(id), Some(mut slice)) = (parts.boxes[index], boxes[index].take()) else {
+                    continue;
+                };
+                // Transforms do not apply to an inline box.
+                let properties = &mut slice.style.properties;
+                properties.transform = Default::default();
+                properties.perspective = None;
+                properties.preserve_3d = false;
+                let around = relative
+                    .around
+                    .and_then(|around| parts.boxes[around])
+                    .unwrap_or(line_id);
+                let mut fragment = slice_fragment(slice, id, around, baseline);
+                fragment.containing_block = Some(parent);
+                let (place, children) = parts.take(index + 1);
+                fragment.children = children;
+                let id = self.put(shifted(fragment, relative.offset), &mut placed, top);
+                parts.push(relative.around, place, id);
+            }
+            for (bytes, relative) in inline.moved(line.text_range()) {
+                moved.push(Displaced {
+                    line: line_index,
+                    bytes,
+                    by: inline.relatives[relative].offset,
+                    fragment: parts.boxes[relative].unwrap_or(line_id),
+                });
+            }
             let mut fragment = simple_fragment(
                 line_id,
                 owner,
@@ -526,7 +616,7 @@ impl Emitter<'_, '_> {
                 origin.y + metrics.baseline,
                 self.empty_paint.clone(),
             );
-            fragment.children = decorated.into_boxed_slice();
+            fragment.children = parts.take(0).1;
             fragments.push(self.put(fragment, &mut placed, top));
             line_ids.push(line_id);
         }
@@ -559,6 +649,7 @@ impl Emitter<'_, '_> {
                     fragment: parent,
                     origin,
                     lines: line_ids.into_boxed_slice(),
+                    moved: moved.into(),
                     layout,
                     text,
                     sources,
@@ -598,6 +689,60 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// Visits a box on a line and adds it to the relative inline box it is in.
+    fn visit_in_relative(
+        &mut self,
+        child: Id,
+        inline: &Inline,
+        parts: &mut Parts,
+        on_line: impl Fn(FragmentId) -> Around,
+    ) {
+        let relative = inline.relative_around(child);
+        let around = self.relative_box(parts, inline, relative);
+        let id = self.visit(child, on_line(around));
+        parts.push(relative, inline.place_of(child), id);
+    }
+
+    /// The fragment that holds what a line has of a relative inline box, or
+    /// the line's own.
+    fn relative_box(
+        &mut self,
+        parts: &mut Parts,
+        inline: &Inline,
+        relative: Option<usize>,
+    ) -> FragmentId {
+        let Some(index) = relative else {
+            return parts.line;
+        };
+        if let Some(id) = parts.boxes[index] {
+            return id;
+        }
+        let relative = &inline.relatives[index];
+        self.relative_box(parts, inline, relative.around);
+        let id = self.out.ids.next(relative.mover.owner, FragmentKind::Box);
+        parts.boxes[index] = Some(id);
+        for &child in &relative.placed {
+            // The first of its fragments stands for all of them.
+            self.tree[child].containing_inline.get_or_insert(id);
+        }
+        id
+    }
+
+    /// The innermost relative inline box around an inline element.
+    fn relative_of_slice(
+        &self,
+        inline: &Inline,
+        owner: NodeId,
+        container: NodeId,
+    ) -> Option<usize> {
+        if inline.relatives.is_empty() {
+            return None;
+        }
+        std::iter::successors(Some(owner), |&node| self.document.flat_parent(node))
+            .take_while(|&node| node != container)
+            .find_map(|node| inline.relative_owned_by(node))
+    }
+
     /// Adds a fragment laid out from the paragraph's top to the tree.
     fn put(&mut self, mut fragment: Fragment, placed: &mut Vec<Placed>, top: f32) -> FragmentId {
         let place = Placed::of(&fragment);
@@ -607,6 +752,76 @@ impl Emitter<'_, '_> {
         self.insert(fragment);
         id
     }
+}
+
+/// The children of a line's fragment and of the relative inline boxes on it.
+struct Parts {
+    line: FragmentId,
+    /// The fragments of the relative inline boxes, where they are on the line.
+    boxes: Vec<Option<FragmentId>>,
+    /// The inline boxes painted below the rest: the line's own first, then
+    /// those of each relative inline box.
+    slices: Vec<Vec<FragmentId>>,
+    /// The rest, each with its place in the text.
+    children: Vec<Vec<(usize, FragmentId)>>,
+}
+
+impl Parts {
+    fn new(line: FragmentId, inline: &Inline) -> Self {
+        let count = inline.relatives.len();
+        Self {
+            line,
+            boxes: vec![None; count],
+            slices: vec![Vec::new(); count + 1],
+            children: vec![Vec::new(); count + 1],
+        }
+    }
+
+    fn push(&mut self, relative: Option<usize>, place: usize, id: FragmentId) {
+        self.children[relative.map_or(0, |index| index + 1)].push((place, id));
+    }
+
+    /// The children at `index` in paint order, with the first one's place.
+    fn take(&mut self, index: usize) -> (usize, Box<[FragmentId]>) {
+        let mut children = std::mem::take(&mut self.children[index]);
+        if !self.boxes.is_empty() {
+            // Positioned boxes are painted in document order, which can
+            // differ from the order on the line.
+            children.sort_by_key(|&(place, _)| place);
+        }
+        let place = children.first().map_or(0, |&(place, _)| place);
+        let mut ids = std::mem::take(&mut self.slices[index]);
+        ids.extend(children.into_iter().map(|(_, id)| id));
+        (place, ids.into_boxed_slice())
+    }
+}
+
+fn shifted(fragment: Fragment, by: Point) -> Fragment {
+    if by == Point::default() {
+        fragment
+    } else {
+        fragment.moved(by)
+    }
+}
+
+fn slice_fragment(
+    slice: PaintedSlice,
+    id: FragmentId,
+    parent: FragmentId,
+    baseline: f32,
+) -> Fragment {
+    let mut fragment = simple_fragment(
+        id,
+        slice.owner,
+        FragmentKind::Box,
+        parent,
+        slice.rect,
+        baseline,
+        Arc::new(slice.style),
+    );
+    fragment.padding = slice.padding;
+    fragment.border = slice.border;
+    fragment
 }
 
 /// Where a paragraph's fragment sits below the paragraph's top. Moving the

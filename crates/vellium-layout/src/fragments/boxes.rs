@@ -5,14 +5,15 @@ use style::values::specified::box_::Overflow;
 use vellium_types::{
     Point, Rect, Size,
     fragment::{
-        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues, ScrollFrame,
-        StickyConstraints,
+        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues, PositionKind,
+        ScrollFrame, StickyConstraints,
     },
 };
 
 use super::{Emitter, edges, inset};
 use crate::{
     Id, editing, paint,
+    relative::Mover,
     tree::{Content, Context, Replacement},
 };
 
@@ -212,6 +213,10 @@ impl Emitter<'_, '_> {
                 style.box_paint.scrollbars = data.scrollbars.clone();
                 if let Some(overflow) = data.used_overflow {
                     style.box_paint.overflow = overflow.map(paint::overflow);
+                }
+                if !data.movers.is_empty() && style.stacking.position == PositionKind::Static {
+                    style.stacking.position = PositionKind::Relative;
+                    style.stacking.z_index = data.movers.iter().rev().find_map(Mover::z_index);
                 }
                 style.stacking.flex_or_grid_item = context.flex_or_grid_item;
                 style.box_paint.background_propagated = self.out.propagation == Some(node);

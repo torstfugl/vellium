@@ -933,25 +933,39 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
         placed_absolute: inner.placed_absolute || out_of_flow && !fixed,
         placed_fixed: inner.placed_fixed || fixed,
         percent: match node.content {
-            Content::Inline(_) => node.children.iter().any(|&id| tree[id].escapes.percent),
-            _ => takes_percent_of_height(style),
+            Content::Inline(ref inline) => {
+                node.children.iter().any(|&id| tree[id].escapes.percent)
+                    || inline
+                        .relatives
+                        .iter()
+                        .any(|relative| relative.mover.takes_percent_of_height())
+            }
+            _ => {
+                takes_percent_of_height(style)
+                    || node
+                        .movers
+                        .iter()
+                        .any(|mover| mover.takes_percent_of_height())
+            }
         },
         solid: solid(tree, id),
     }
 }
 
 fn takes_percent_of_height(style: &taffy::Style<style::Atom>) -> bool {
-    use taffy::style::{ExpandedDimension, ExpandedLengthPercentageAuto as Expanded};
-    let percent = |value: taffy::LengthPercentageAuto| {
-        !matches!(value.expand(), Expanded::Length(_) | Expanded::Auto)
-    };
+    use taffy::style::ExpandedDimension;
     !matches!(
         style.size.height.expand(),
         ExpandedDimension::Length(_) | ExpandedDimension::Auto
-    ) || percent(style.min_size.height)
-        || percent(style.max_size.height)
-        || percent(style.inset.top)
-        || percent(style.inset.bottom)
+    ) || is_percent(style.min_size.height)
+        || is_percent(style.max_size.height)
+        || is_percent(style.inset.top)
+        || is_percent(style.inset.bottom)
+}
+
+pub(crate) fn is_percent(value: taffy::LengthPercentageAuto) -> bool {
+    use taffy::style::ExpandedLengthPercentageAuto as Expanded;
+    !matches!(value.expand(), Expanded::Length(_) | Expanded::Auto)
 }
 
 /// Whether margins surely do not collapse through a box, as Taffy decides

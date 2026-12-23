@@ -6,7 +6,7 @@ use style::values::{computed::TextTransform, generics::text::GenericTextIndent};
 use taffy::prelude::TaffyAuto;
 use taffy::{
     AvailableSpace, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, OofCandidates,
-    ResolveOrZero, RunMode, Size,
+    Rect, ResolveOrZero, RunMode, Size,
 };
 use vellium_text::{EditText, TextBrush, TextPositions};
 use vellium_types::{NodeId, fragment::TextRange};
@@ -14,6 +14,7 @@ use vellium_types::{NodeId, fragment::TextRange};
 use crate::{
     Css, Id,
     fragments::Placed,
+    relative::{Mover, Relative},
     tree::{BoxTree, Content},
 };
 
@@ -41,6 +42,9 @@ pub(crate) enum Token {
         block: bool,
     },
     Bidi(&'static str),
+    /// What follows is in a relative inline box, up to `EndRelative`.
+    Relative(Mover),
+    EndRelative,
 }
 
 impl Token {
@@ -80,15 +84,29 @@ pub(crate) struct Source {
     pub range: TextRange,
 }
 
+/// A box among the text.
+#[derive(Debug)]
+struct Object {
+    index: usize,
+    id: Id,
+    kind: InlineBoxKind,
+    /// The relative inline box around it.
+    relative: Option<usize>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Inline {
     /// The text and its sources are shared with the paragraph's `Flow`.
-    text: Rc<String>,
+    pub(crate) text: Rc<String>,
     segments: Vec<Segment>,
     sources: Rc<Vec<Source>>,
-    objects: Vec<(usize, Id, InlineBoxKind)>,
+    objects: Vec<Object>,
     /// The positioned boxes among `objects` that were block-level.
     block_positioned: Vec<Id>,
+    /// The relative inline boxes, outer ones first.
+    pub(crate) relatives: Vec<Relative>,
+    /// The elements with text in a relative inline box, with the innermost.
+    in_relative: HashMap<NodeId, usize>,
     single_line: bool,
     is_control: bool,
     pub(crate) layout: Option<Rc<TextLayout<TextBrush>>>,
@@ -272,6 +290,8 @@ impl Inline {
             sources: Rc::default(),
             objects: Vec::new(),
             block_positioned: Vec::new(),
+            relatives: Vec::new(),
+            in_relative: HashMap::new(),
             single_line,
             is_control,
             layout: None,
@@ -287,14 +307,25 @@ impl Inline {
         // move after it if it survives collapsing.
         let mut ahead_of_space = 0;
         let mut at_word_start = true;
+        let mut relative = None;
         for token in tokens {
             match token {
+                Token::Relative(mover) => {
+                    result.relatives.push(Relative::new(mover, relative));
+                    relative = Some(result.relatives.len() - 1);
+                }
+                Token::EndRelative => {
+                    relative = relative.and_then(|inner: usize| result.relatives[inner].around);
+                }
                 Token::Text {
                     owner,
                     style_owner,
                     css,
                     units,
                 } => {
+                    if let Some(relative) = relative {
+                        result.in_relative.insert(style_owner, relative);
+                    }
                     use style::computed_values::white_space_collapse::T as Collapse;
                     let collapse = if single_line {
                         Collapse::PreserveSpaces
@@ -369,6 +400,9 @@ impl Inline {
                 }
                 Token::Break { owner, css } => {
                     space = None;
+                    if let Some(relative) = relative {
+                        result.in_relative.insert(owner, relative);
+                    }
                     result.push(
                         "\n",
                         owner,
@@ -383,9 +417,7 @@ impl Inline {
                 }
                 Token::Bidi(control) => result.text_mut().push_str(control),
                 Token::Positioned { id, block } => {
-                    result
-                        .objects
-                        .push((result.text.len(), id, InlineBoxKind::OutOfFlow));
+                    result.push_object(id, InlineBoxKind::OutOfFlow, relative);
                     if block {
                         result.block_positioned.push(id);
                         ahead_of_space = 0;
@@ -398,9 +430,7 @@ impl Inline {
                         result.push_space(ahead_of_space, owner, &css, source);
                     }
                     ahead_of_space = 0;
-                    result
-                        .objects
-                        .push((result.text.len(), id, InlineBoxKind::InFlow));
+                    result.push_object(id, InlineBoxKind::InFlow, relative);
                     result.text_mut().push('\u{fffc}');
                 }
                 Token::Box(id, replaced) => {
@@ -420,7 +450,7 @@ impl Inline {
                             },
                         });
                     }
-                    result.objects.push((index, id, InlineBoxKind::InFlow));
+                    result.push_object(id, InlineBoxKind::InFlow, relative);
                     result.text_mut().push('\u{fffc}');
                     at_word_start = true;
                 }
@@ -437,13 +467,22 @@ impl Inline {
         Rc::get_mut(&mut self.sources).expect("sources of a paragraph being built")
     }
 
+    fn push_object(&mut self, id: Id, kind: InlineBoxKind, relative: Option<usize>) {
+        self.objects.push(Object {
+            index: self.text.len(),
+            id,
+            kind,
+            relative,
+        });
+    }
+
     /// Adds a collapsed space. The last `ahead` objects, positioned boxes
     /// that came after it in the document, move behind it.
     fn push_space(&mut self, ahead: usize, owner: NodeId, css: &Css, source: TextRange) {
         let from = self.objects.len() - ahead;
         self.push(" ", owner, css, source);
         for object in &mut self.objects[from..] {
-            object.0 = self.text.len();
+            object.index = self.text.len();
         }
     }
 
@@ -454,8 +493,10 @@ impl Inline {
             return false;
         };
         before.char_indices().any(|(offset, c)| match c {
-            '\u{fffc}' => self.objects.iter().any(|&(at, id, kind)| {
-                at == start + offset && kind == InlineBoxKind::InFlow && on_line(id)
+            '\u{fffc}' => self.objects.iter().any(|object| {
+                object.index == start + offset
+                    && object.kind == InlineBoxKind::InFlow
+                    && on_line(object.id)
             }),
             '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => false,
             _ => true,
@@ -559,7 +600,76 @@ impl Inline {
     }
 
     pub(crate) fn boxes(&self) -> impl Iterator<Item = Id> + '_ {
-        self.objects.iter().map(|&(_, id, _)| id)
+        self.objects.iter().map(|object| object.id)
+    }
+
+    /// The innermost relative inline box around the text of an element.
+    pub(crate) fn relative_of(&self, style_owner: NodeId) -> Option<usize> {
+        self.in_relative.get(&style_owner).copied()
+    }
+
+    /// The innermost relative inline box around a box in the paragraph.
+    pub(crate) fn relative_around(&self, id: Id) -> Option<usize> {
+        self.objects.iter().find(|object| object.id == id)?.relative
+    }
+
+    /// The relative inline box of an element itself.
+    pub(crate) fn relative_owned_by(&self, owner: NodeId) -> Option<usize> {
+        self.relatives
+            .iter()
+            .position(|relative| relative.mover.owner == owner)
+    }
+
+    /// Whether an out-of-flow box at `index` belongs to the line after `line`.
+    /// Parley leaves one that follows a wrapping space at the end of the
+    /// line, and Chromium puts it at the start of the next one.
+    pub(crate) fn starts_next_line(
+        &self,
+        layout: &TextLayout<TextBrush>,
+        line: &parley::Line<'_, TextBrush>,
+        index: usize,
+    ) -> bool {
+        !layout.is_rtl()
+            && line.break_reason() == parley::BreakReason::Regular
+            && index == line.text_range().end
+            && self.text[..index].ends_with(' ')
+    }
+
+    /// Where a box is in the text.
+    pub(crate) fn place_of(&self, id: Id) -> usize {
+        let object = self.objects.iter().find(|object| object.id == id);
+        object.map_or(0, |object| object.index)
+    }
+
+    /// The text and boxes from `bytes` that are in a relative inline box, with
+    /// the innermost one.
+    pub(crate) fn moved(
+        &self,
+        bytes: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
+        let limit = bytes.clone();
+        let texts = self
+            .segments
+            .iter()
+            .filter_map(|segment| Some((segment.range.clone(), self.relative_of(segment.owner)?)));
+        let boxes = self
+            .objects
+            .iter()
+            .filter(|object| object.kind == InlineBoxKind::InFlow)
+            .filter_map(|object| {
+                let end = object.index + '\u{fffc}'.len_utf8();
+                Some((object.index..end, object.relative?))
+            });
+        texts
+            .chain(boxes)
+            .filter(move |_| !self.relatives.is_empty())
+            .map(move |(range, relative)| {
+                (
+                    range.start.max(limit.start)..range.end.min(limit.end),
+                    relative,
+                )
+            })
+            .filter(|(range, _)| !range.is_empty())
     }
 
     pub(crate) fn ranges(&self, bytes: Range<usize>) -> Vec<TextRange> {
@@ -591,6 +701,7 @@ impl BoxTree<'_> {
         let calcs = Rc::clone(&self.calcs);
         let mut baselines = Baselines::NONE;
         let mut out_of_flow = OofCandidates::NONE;
+        let mut reach = None;
         let mut output = taffy::compute_leaf_layout(
             input,
             &style,
@@ -599,11 +710,19 @@ impl BoxTree<'_> {
                 let result = self.format_lines(id, input, available);
                 baselines = result.baselines;
                 out_of_flow = result.out_of_flow;
+                reach = result.reach;
                 result.size
             },
         );
         output.baselines = baselines;
         output.oof_candidates = out_of_flow;
+        if let Some(reach) = reach {
+            let overflow = output.scrollable_overflow_rect;
+            output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+                overflow.rect().union(reach),
+                overflow.is_reversed(),
+            );
+        }
         output
     }
 
@@ -626,7 +745,13 @@ impl BoxTree<'_> {
             height: input.parent_size.height,
         };
         let mut objects = Vec::with_capacity(inline.objects.len());
-        for &(index, child, kind) in &inline.objects {
+        for &Object {
+            index,
+            id: child,
+            kind,
+            ..
+        } in &inline.objects
+        {
             if kind == InlineBoxKind::OutOfFlow {
                 objects.push((
                     InlineBox {
@@ -785,7 +910,7 @@ impl BoxTree<'_> {
             ));
         }
         let single_line = inline.single_line;
-        let text_style = |style_owner, css| {
+        let text_style = |style_owner, css: &Css| {
             let mut style = vellium_text::style(style_owner, css);
             if single_line {
                 style.text_wrap_mode = parley::TextWrapMode::NoWrap;
@@ -933,11 +1058,25 @@ impl BoxTree<'_> {
             last: last.as_ref().map(|line| line.metrics().baseline),
         };
         let mut out_of_flow = OofCandidates::NONE;
+        let mut reach = None;
         if input.run_mode == RunMode::PerformLayout {
+            let rtl = self[id].style.direction.is_rtl();
+            for index in 0..inline.relatives.len() {
+                let relative = &inline.relatives[index];
+                let around = relative
+                    .around
+                    .map(|around| inline.relatives[around].offset);
+                inline.relatives[index].offset = around
+                    .unwrap_or_default()
+                    .offset(relative.mover.offset(block, rtl, &self.calcs));
+            }
+            let mut moved_reach = Rect::ZERO;
+            let mut in_relatives = Vec::new();
             let mut layouts: HashMap<_, _> = objects
                 .into_iter()
-                .map(|(object, layout, candidates, correction)| {
-                    (object.id, (layout, candidates, correction))
+                .zip(&inline.objects)
+                .map(|((object, layout, candidates, correction), source)| {
+                    (object.id, (layout, candidates, correction, source.relative))
                 })
                 .collect();
             for (line_index, line) in layout.lines().enumerate() {
@@ -959,8 +1098,9 @@ impl BoxTree<'_> {
                         let index = inline
                             .objects
                             .iter()
-                            .find(|object| object.1 == child)
-                            .map_or(0, |object| object.0);
+                            .find(|object| object.id == child)
+                            .map_or(0, |object| object.index);
+                        let relative = layouts.get(&item.id).and_then(|object| object.3);
                         // A box that was block-level starts at the line's
                         // start edge, below any content ahead of it, without
                         // breaking the text around it.
@@ -976,19 +1116,18 @@ impl BoxTree<'_> {
                             }) {
                                 y = line.metrics().block_max_coord;
                             }
-                        } else if !layout.is_rtl()
-                            && line.break_reason() == parley::BreakReason::Regular
-                            && index == line.text_range().end
-                            && inline.text[..index].ends_with(' ')
+                        } else if inline.starts_next_line(&layout, &line, index)
                             && let Some(next) = layout.get(line_index + 1)
                         {
-                            // Parley leaves a box that follows a wrapping
-                            // space at the end of the line; Chromium puts it
-                            // at the start of the next one.
                             x = next.metrics().inline_min_coord + next.metrics().offset;
                             y = next.metrics().block_min_coord;
                         }
-                        out_of_flow.push(OofCandidate {
+                        if let Some(relative) = relative {
+                            let offset = inline.relatives[relative].offset;
+                            x += offset.x;
+                            y += offset.y;
+                        }
+                        let candidate = OofCandidate {
                             node: child,
                             order: 0,
                             position,
@@ -996,14 +1135,18 @@ impl BoxTree<'_> {
                                 x: AxisStaticPosition::from_edge(x, side),
                                 y: AxisStaticPosition::from_edge(y, AxisStaticEdge::Start),
                             },
-                        });
+                        };
+                        match relative {
+                            Some(relative) => in_relatives.push((relative, candidate)),
+                            None => out_of_flow.push(candidate),
+                        }
                         continue;
                     }
                     let child = Id::from(item.id as usize);
-                    let (mut layout, mut candidates, correction) =
+                    let (mut layout, mut candidates, correction, relative) =
                         layouts.remove(&item.id).expect("inline object placed once");
                     layout.location.x = if self[child].marker_outside {
-                        if self[id].style.direction.is_rtl() {
+                        if rtl {
                             item.x + layout.margin.right
                         } else {
                             item.x - layout.size.width - layout.margin.right
@@ -1014,18 +1157,41 @@ impl BoxTree<'_> {
                     layout.location.y = item.y + layout.margin.top + correction;
                     // Relative positioning moves an atomic inline after the
                     // line is laid out, as it moves a block.
-                    let relative = crate::relative_offset(
-                        &self[child].style,
-                        block,
-                        self[id].style.direction.is_rtl(),
-                        &self.calcs,
-                    );
-                    layout.location.x += relative.x;
-                    layout.location.y += relative.y;
+                    let own = crate::relative_offset(&self[child].style, block, rtl, &self.calcs);
+                    layout.location.x += own.x;
+                    layout.location.y += own.y;
+                    let Some(relative) = relative else {
+                        candidates.translate(layout.location);
+                        out_of_flow.append(&mut candidates);
+                        self[child].layout = layout;
+                        continue;
+                    };
+                    let offset = inline.relatives[relative].offset;
+                    if offset != vellium_types::Point::default() {
+                        layout.location.x += offset.x;
+                        layout.location.y += offset.y;
+                        moved_reach = moved_reach.union(Rect {
+                            left: layout.location.x,
+                            right: layout.location.x + layout.size.width,
+                            top: layout.location.y,
+                            bottom: layout.location.y + layout.size.height,
+                        });
+                    }
                     candidates.translate(layout.location);
-                    out_of_flow.append(&mut candidates);
+                    in_relatives.extend(candidates.iter().map(|&inner| (relative, inner)));
                     self[child].layout = layout;
                 }
+            }
+            if !inline.relatives.is_empty() {
+                let placed = self.place_in_relatives(
+                    id,
+                    &mut inline,
+                    &layout,
+                    in_relatives,
+                    &mut out_of_flow,
+                    basis,
+                );
+                reach = Some(moved_reach.union(placed));
             }
         }
         let mut measured_width = layout.width();
@@ -1094,6 +1260,7 @@ impl BoxTree<'_> {
             size,
             baselines,
             out_of_flow,
+            reach,
         }
     }
 }
@@ -1102,6 +1269,8 @@ struct InlineOutput {
     size: Size<f32>,
     baselines: Baselines,
     out_of_flow: OofCandidates,
+    /// How far what relative inline boxes move or place reaches.
+    reach: Option<Rect<f32>>,
 }
 
 #[cfg(test)]

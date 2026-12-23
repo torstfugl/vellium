@@ -18,7 +18,11 @@ use vellium_types::{
     fragment::{Fragment, FragmentId},
 };
 
-use crate::{LayoutEngine, controls, query::Geometry, text_flow::FlowId};
+use crate::{
+    LayoutEngine, controls,
+    query::Geometry,
+    text_flow::{Displaced, FlowId},
+};
 
 mod patch;
 mod place;
@@ -133,6 +137,10 @@ struct Paragraph<'a> {
     origin: Point,
     fragment: &'a Fragment,
     flow: Option<FlowId>,
+    /// What relative inline boxes move.
+    moved: &'a [Displaced],
+    /// How many lines the paragraphs before it have.
+    line_base: usize,
     nodes: &'a HashMap<NodeId, Exposed>,
 }
 
@@ -141,7 +149,6 @@ impl Paragraph<'_> {
     fn runs(
         &self,
         places: &mut Places<'_>,
-        line_base: usize,
         source: impl Fn(Range<usize>) -> Option<(NodeId, Range<u32>, usize)>,
     ) -> Vec<Run> {
         let mut runs = Vec::new();
@@ -195,7 +202,7 @@ impl Paragraph<'_> {
                             runs.extend(self.finish(
                                 places,
                                 &pending,
-                                line_base + line_index,
+                                line_index,
                                 shaped.is_rtl(),
                                 metrics,
                             ));
@@ -227,7 +234,7 @@ impl Paragraph<'_> {
                     runs.extend(self.finish(
                         places,
                         &pending,
-                        line_base + line_index,
+                        line_index,
                         shaped.is_rtl(),
                         metrics,
                     ));
@@ -275,9 +282,11 @@ impl Paragraph<'_> {
             });
             widths.push(u.width);
         }
+        let by = crate::text_flow::moved_at(self.moved, line, first.bytes.start)
+            .map_or(Point::default(), |moved| moved.by);
         let rect = Rect::new(
-            left,
-            metrics.content_block_min_coord,
+            by.x + left,
+            by.y + metrics.content_block_min_coord,
             right - left,
             metrics.content_block_max_coord - metrics.content_block_min_coord,
         );
@@ -306,7 +315,7 @@ impl Paragraph<'_> {
             node,
             offsets,
             bytes,
-            line,
+            line: self.line_base + line,
             visual_x: left,
         })
     }
@@ -598,9 +607,11 @@ pub(crate) fn attach(
             origin: field.origin,
             fragment,
             flow: None,
+            moved: &[],
+            line_base,
             nodes,
         };
-        let mut field_runs = p.runs(places, line_base, |bytes| {
+        let mut field_runs = p.runs(places, |bytes| {
             Some((
                 owner,
                 field.positions.source_at_byte(bytes.start)
@@ -657,9 +668,11 @@ pub(crate) fn attach(
             origin: flow.origin,
             fragment,
             flow: Some(id),
+            moved: &flow.moved,
+            line_base,
             nodes,
         };
-        runs.extend(p.runs(places, line_base, |bytes| {
+        runs.extend(p.runs(places, |bytes| {
             let i = flow
                 .sources
                 .binary_search_by_key(&bytes.start, |s| s.byte as usize)

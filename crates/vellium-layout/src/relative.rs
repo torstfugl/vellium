@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: MIT
+//! Inline boxes with `position: relative` that are not atomic, such as the
+//! `<sup>` of most CSS resets. Lines are laid out as if they were static.
+//! What is inside one then moves by its offset, and the absolute boxes in it
+//! are placed against it.
+use std::rc::Rc;
+
+use parley::{InlineBoxKind, Layout as TextLayout, PositionedLayoutItem};
+use taffy::{
+    ContainingBlockClaims, LayoutContainingBlock, OofCandidate, OofCandidates, OofPositioningArea,
+    Point, Rect, ResolveOrZero, Size,
+};
+use vellium_text::TextBrush;
+use vellium_types::NodeId;
+
+use crate::{
+    Css, Id,
+    css::Calcs,
+    inline::Inline,
+    tree::{BoxTree, Content},
+};
+
+/// The element of a relative inline box, with the style that moves it.
+#[derive(Clone, Debug)]
+pub(crate) struct Mover {
+    pub owner: NodeId,
+    pub css: Css,
+    style: Rc<taffy::Style<style::Atom>>,
+}
+
+impl PartialEq for Mover {
+    fn eq(&self, other: &Self) -> bool {
+        self.owner == other.owner && style::servo_arc::Arc::ptr_eq(&self.css, &other.css)
+    }
+}
+
+impl Mover {
+    pub fn new(owner: NodeId, css: Css, style: taffy::Style<style::Atom>) -> Self {
+        Self {
+            owner,
+            css,
+            style: Rc::new(style),
+        }
+    }
+
+    /// The offset in a containing block of the size `basis`.
+    pub fn offset(
+        &self,
+        basis: Size<Option<f32>>,
+        rtl: bool,
+        calcs: &Calcs,
+    ) -> vellium_types::Point {
+        let Point { x, y } = crate::relative_offset(&self.style, basis, rtl, calcs);
+        vellium_types::Point { x, y }
+    }
+
+    pub fn takes_percent_of_height(&self) -> bool {
+        let inset = self.style.inset;
+        crate::stacks::is_percent(inset.top) || crate::stacks::is_percent(inset.bottom)
+    }
+
+    pub fn z_index(&self) -> Option<i32> {
+        match self.css.get_position().z_index {
+            style::values::computed::ZIndex::Integer(index) => Some(index),
+            style::values::computed::ZIndex::Auto => None,
+        }
+    }
+}
+
+/// A relative inline box in the paragraph that holds it.
+#[derive(Debug)]
+pub(crate) struct Relative {
+    pub mover: Mover,
+    /// The relative inline box around it, which comes before it.
+    pub around: Option<usize>,
+    /// How far it moves, with those around it.
+    pub offset: vellium_types::Point,
+    pub pieces: Vec<Piece>,
+    /// The out-of-flow boxes it places.
+    pub placed: Vec<Id>,
+}
+
+/// The content box of an inline box on one line, before it moves.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Piece {
+    pub line: usize,
+    /// From the left to the right border edge.
+    pub x: [f32; 2],
+    pub y: [f32; 2],
+    /// Whether the left and the right edge of the box are on this line.
+    pub edges: [bool; 2],
+}
+
+impl Relative {
+    pub fn new(mover: Mover, around: Option<usize>) -> Self {
+        Self {
+            mover,
+            around,
+            offset: Default::default(),
+            pieces: Vec::new(),
+            placed: Vec::new(),
+        }
+    }
+
+    /// The containing block for absolute boxes: from the start of the first
+    /// piece to the end of the last one, inside the borders.
+    fn area(&self, basis: Option<f32>, rtl: bool, calcs: &Calcs) -> Option<OofPositioningArea> {
+        let (first, last) = (self.pieces.first()?, self.pieces.last()?);
+        let resolve = |calc, basis| calcs.resolve(calc, basis);
+        let padding = self.mover.style.padding.resolve_or_zero(basis, resolve);
+        let border = self.mover.style.border.resolve_or_zero(basis, resolve);
+        let inner = |piece: &Piece| {
+            let [left, right] = piece.edges;
+            [
+                piece.x[0] + if left { border.left } else { 0.0 },
+                piece.x[1] - if right { border.right } else { 0.0 },
+            ]
+        };
+        let (start, end) = if rtl { (last, first) } else { (first, last) };
+        let (left, right) = (inner(start)[0], inner(end)[1]);
+        let (top, bottom) = (first.y[0] - padding.top, last.y[1] + padding.bottom);
+        Some(OofPositioningArea {
+            size: Size {
+                width: (right - left).max(0.0),
+                height: (bottom - top).max(0.0),
+            },
+            offset: Point {
+                x: self.offset.x + left,
+                y: self.offset.y + top,
+            },
+        })
+    }
+}
+
+/// What a line has of a relative inline box.
+#[derive(Clone, Default)]
+struct Found {
+    x: Option<[f32; 2]>,
+    /// The place of an out-of-flow box, for an inline box with nothing else.
+    empty: Option<f32>,
+    baseline: Option<f32>,
+    /// The ascent and descent, once text of its own gave them.
+    own: Option<[f32; 2]>,
+    edges: [bool; 2],
+}
+
+impl Found {
+    fn extend(&mut self, [start, end]: [f32; 2]) {
+        let x = self.x.unwrap_or([start, end]);
+        self.x = Some([x[0].min(start), x[1].max(end)]);
+    }
+}
+
+impl BoxTree<'_> {
+    /// Has relative inline boxes move a block-level box inside them, which
+    /// then places absolute boxes in it as they would.
+    pub fn move_with(&mut self, id: Id, movers: &[Mover]) {
+        let node = &mut self[id];
+        if *node.movers == *movers {
+            return;
+        }
+        node.movers = movers.into();
+        node.claims = crate::css::containing_block_claims(
+            node.css.as_ref().expect("a block-level box's style"),
+        );
+        node.claims.absolute |= !movers.is_empty();
+        node.cache.clear();
+        self.boxes.mark_stale(id);
+    }
+
+    /// How far the relative inline boxes around a block-level box move it.
+    pub fn moved_by(&self, id: Id) -> vellium_types::Point {
+        let node = &self[id];
+        let mut offset = vellium_types::Point::default();
+        if node.movers.is_empty() {
+            return offset;
+        }
+        let basis = node
+            .asked
+            .map_or(Size::NONE, |asked| asked.input.parent_size);
+        let rtl = node
+            .parent
+            .is_some_and(|parent| self[parent].style.direction.is_rtl());
+        for mover in &node.movers {
+            offset = offset.offset(mover.offset(basis, rtl, &self.calcs));
+        }
+        offset
+    }
+
+    /// Adds the blocks that relative inline boxes move to what `id` scrolls.
+    pub fn reach_moved_children(
+        &self,
+        id: Id,
+        basis: Option<f32>,
+        output: &mut taffy::LayoutOutput,
+    ) {
+        if !self[id].moves_children {
+            return;
+        }
+        let border = self[id]
+            .style
+            .border
+            .resolve_or_zero(basis, |calc, basis| self.calcs.resolve(calc, basis));
+        let mut overflow = output.scrollable_overflow_rect.rect();
+        for &child in &self[id].children {
+            if self[child].movers.is_empty() {
+                continue;
+            }
+            let layout = &self[child].layout;
+            let by = self.moved_by(child);
+            let mut left = layout.location.x + by.x - border.left;
+            let mut top = layout.location.y + by.y - border.top;
+            let segments = std::iter::successors(self[child].segment, |&id| self[id].segment);
+            for segment in segments {
+                left += self[segment].layout.location.x;
+                top += self[segment].layout.location.y;
+            }
+            overflow = overflow.union(Rect {
+                left,
+                right: left + layout.size.width,
+                top,
+                bottom: top + layout.size.height,
+            });
+        }
+        output.scrollable_overflow_rect =
+            taffy::ScrollableOverflow::new(overflow, output.scrollable_overflow_rect.is_reversed());
+    }
+
+    /// Finds the relative inline boxes on the lines of a paragraph.
+    fn find_relatives(
+        &mut self,
+        id: Id,
+        inline: &mut Inline,
+        layout: &TextLayout<TextBrush>,
+        collapsible: bool,
+    ) {
+        let container = self[id].owner;
+        let mut found = vec![Found::default(); inline.relatives.len()];
+        for relative in &mut inline.relatives {
+            relative.pieces.clear();
+        }
+        let mut carried: Vec<usize> = Vec::new();
+        for (index, line) in layout.lines().enumerate() {
+            found.fill(Found::default());
+            let metrics = line.metrics();
+            // The space a soft wrap removes is not in the box.
+            let start = metrics.inline_min_coord + metrics.offset;
+            for relative in carried.drain(..) {
+                let mut next = Some(relative);
+                while let Some(relative) = next {
+                    found[relative].empty = Some(start);
+                    next = inline.relatives[relative].around;
+                }
+            }
+            let mut visible = [start, start + metrics.advance];
+            if collapsible {
+                if layout.is_rtl() {
+                    visible[0] += metrics.hanging_advance;
+                } else {
+                    visible[1] -= metrics.hanging_advance;
+                }
+            }
+            for item in line.items() {
+                let (innermost, part) = match item {
+                    PositionedLayoutItem::GlyphRun(run) => {
+                        let owner = inline.style_owner(run.style().brush.0, container);
+                        let Some(innermost) = inline.relative_of(owner) else {
+                            continue;
+                        };
+                        let span = run.span_metrics();
+                        let left = run.offset().max(visible[0]);
+                        let right = (run.offset() + run.advance()).min(visible[1]);
+                        let own = inline.relatives[innermost].mover.owner == owner;
+                        (
+                            innermost,
+                            Found {
+                                x: Some([left, right.max(left)]),
+                                baseline: Some(run.baseline()),
+                                own: own.then_some([span.ascent, span.descent]),
+                                ..Found::default()
+                            },
+                        )
+                    }
+                    PositionedLayoutItem::InlineBox(item) => {
+                        let child = Id::from(item.id as usize);
+                        let Some(innermost) = inline.relative_around(child) else {
+                            continue;
+                        };
+                        let mut part = Found::default();
+                        let mut x = [item.x, item.x + item.width];
+                        if item.kind == InlineBoxKind::OutOfFlow {
+                            if inline.starts_next_line(layout, &line, inline.place_of(child)) {
+                                carried.push(innermost);
+                                continue;
+                            }
+                            part.empty = Some(item.x);
+                        } else {
+                            if let Content::InlineEdge(left) = self[child].content {
+                                let margin = self[child].layout.margin;
+                                if left {
+                                    x[0] += margin.left;
+                                } else {
+                                    x[1] -= margin.right;
+                                }
+                                if self[child].owner == inline.relatives[innermost].mover.owner {
+                                    part.edges[usize::from(!left)] = true;
+                                }
+                            }
+                            part.x = Some(x);
+                        }
+                        (innermost, part)
+                    }
+                };
+                let mut next = Some(innermost);
+                while let Some(relative) = next {
+                    let found = &mut found[relative];
+                    if let Some(x) = part.x {
+                        found.extend(x);
+                    }
+                    found.empty = found.empty.or(part.empty);
+                    if relative == innermost {
+                        found.edges[0] |= part.edges[0];
+                        found.edges[1] |= part.edges[1];
+                    }
+                    if relative == innermost && part.own.is_some() {
+                        found.own = part.own;
+                        found.baseline = part.baseline;
+                    } else if found.own.is_none() {
+                        found.baseline = found.baseline.or(part.baseline);
+                    }
+                    next = inline.relatives[relative].around;
+                }
+            }
+            for (relative, found) in inline.relatives.iter_mut().zip(&found) {
+                let Some(x) = found.x.or(found.empty.map(|x| [x, x])) else {
+                    continue;
+                };
+                let y = if inline.text.is_empty() {
+                    // Nothing on the line gives it a height.
+                    [metrics.block_min_coord; 2]
+                } else {
+                    let [ascent, descent] = match found.own {
+                        Some(own) => own,
+                        None => self.strut(&relative.mover.css),
+                    };
+                    let baseline = found.baseline.unwrap_or(metrics.baseline);
+                    [baseline - ascent, baseline + descent]
+                };
+                relative.pieces.push(Piece {
+                    line: index,
+                    x,
+                    y,
+                    edges: found.edges,
+                });
+            }
+        }
+    }
+
+    /// The ascent and descent of an inline box with this style.
+    fn strut(&mut self, css: &Css) -> [f32; 2] {
+        const TEXT: &str = " ";
+        let fonts = &mut self.fonts;
+        let style = fonts.with_web_fonts(TEXT, vellium_text::style(NodeId::NONE, css));
+        let mut builder = fonts
+            .layout
+            .style_run_builder(&mut fonts.context, TEXT, 1.0, true);
+        let style = builder.push_style(style);
+        builder.push_style_run(style, ..);
+        let mut layout = builder.build(TEXT);
+        layout.break_all_lines(None);
+        let run = layout.lines().next().and_then(|line| {
+            line.items().find_map(|item| match item {
+                PositionedLayoutItem::GlyphRun(run) => Some(run.span_metrics()),
+                PositionedLayoutItem::InlineBox(_) => None,
+            })
+        });
+        run.map_or([0.0; 2], |span| [span.ascent, span.descent])
+    }
+
+    /// Lays out the absolute boxes that the relative inline boxes of a
+    /// paragraph contain. `waiting` has the out-of-flow boxes in each one,
+    /// and `rest` gets those that it does not place. Returns how far the moved
+    /// and the placed boxes reach.
+    pub fn place_in_relatives(
+        &mut self,
+        id: Id,
+        inline: &mut Inline,
+        layout: &TextLayout<TextBrush>,
+        mut waiting: Vec<(usize, OofCandidate)>,
+        rest: &mut OofCandidates,
+        basis: Option<f32>,
+    ) -> Rect<f32> {
+        use style::computed_values::white_space_collapse::T as Collapse;
+        let collapsible = self[id].css.as_ref().is_some_and(|css| {
+            matches!(
+                css.get_inherited_text().white_space_collapse,
+                Collapse::Collapse | Collapse::PreserveBreaks
+            )
+        });
+        self.find_relatives(id, inline, layout, collapsible);
+        self.clear_hoisted_children(id);
+        let calcs = Rc::clone(&self.calcs);
+        let rtl = self[id].style.direction.is_rtl();
+        let mut reach = Rect::ZERO;
+        for index in (0..inline.relatives.len()).rev() {
+            let relative = &mut inline.relatives[index];
+            relative.placed.clear();
+            let offset = relative.offset;
+            if offset != vellium_types::Point::default() {
+                for piece in &relative.pieces {
+                    reach = reach.union(Rect {
+                        left: offset.x + piece.x[0],
+                        right: offset.x + piece.x[1],
+                        top: offset.y + piece.y[0],
+                        bottom: offset.y + piece.y[1],
+                    });
+                }
+            }
+            let own: Vec<_> = waiting
+                .extract_if(.., |(relative, _)| *relative == index)
+                .map(|(_, candidate)| candidate)
+                .collect();
+            let Some(area) = relative
+                .area(basis, rtl, &calcs)
+                .filter(|_| !own.is_empty())
+            else {
+                continue;
+            };
+            let result = taffy::compute_oof_layout_for_area(
+                self,
+                id,
+                &own,
+                area,
+                relative.mover.style.direction,
+                ContainingBlockClaims {
+                    absolute: true,
+                    fixed: false,
+                },
+            );
+            let placed = result.scrollable_overflow_rect;
+            reach = reach.union(Rect {
+                left: area.offset.x + placed.left,
+                right: area.offset.x + placed.right,
+                top: area.offset.y + placed.top,
+                bottom: area.offset.y + placed.bottom,
+            });
+            self.add_hoisted_children(id, &result.hoisted);
+            for &candidate in result.unclaimed.iter() {
+                match relative.around {
+                    Some(around) => waiting.push((around, candidate)),
+                    None => rest.push(candidate),
+                }
+            }
+            relative.placed = result.hoisted;
+        }
+        reach
+    }
+}

@@ -28,7 +28,7 @@ impl OnLine {
         let mut stops = Vec::new();
         for (index, (&id, line)) in flow.lines.iter().zip(flow.layout.lines()).enumerate() {
             let y = flow.origin.y + line.metrics().baseline;
-            let mut line_stops = flow.stops(&line);
+            let mut line_stops = flow.stops(index, &line);
             line_stops.sort_by_key(|stop| stop.bytes.start);
             let mut after_end = vec![false; line_stops.len()];
             let mut trailing = index + 1 == flow.lines.len();

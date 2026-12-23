@@ -12,6 +12,7 @@ mod highlights;
 mod html_fragment;
 mod image_loads;
 mod query;
+mod relative;
 mod resources;
 mod results;
 mod script_animations;

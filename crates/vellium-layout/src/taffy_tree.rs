@@ -283,6 +283,7 @@ impl BoxTree<'_> {
             Content::Segment(_) => tree.compute_segment(id, input, block),
         };
         if input.run_mode == taffy::RunMode::PerformLayout {
+            tree.reach_moved_children(id, input.parent_size.width, &mut output);
             if tree[id].kind == FragmentKind::Viewport {
                 position_viewport_boxes(tree, id, &mut output);
             } else {
@@ -429,6 +430,7 @@ impl LayoutContainingBlock for BoxTree<'_> {
     fn add_hoisted_children(&mut self, id: Id, children: &[Id]) {
         for &child in children {
             self[child].containing = Some(id);
+            self[child].containing_inline = None;
         }
         self[id].hoisted.extend_from_slice(children);
     }
