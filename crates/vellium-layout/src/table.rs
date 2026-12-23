@@ -486,7 +486,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             },
         );
         let content = if definite {
-            filled_height(tree, child, measure)
+            filled_height(tree, child, measure, size)
         } else {
             measure.content
         };
@@ -997,7 +997,7 @@ fn grow(heights: &mut [f32], amount: f32) {
 
 /// The height of a laid out cell's content with the cell's own edges. It
 /// differs from the measured one when a percentage of the cell is in it.
-fn filled_height(tree: &BoxTree<'_>, cell: Id, measure: &Measure) -> f32 {
+fn filled_height(tree: &BoxTree<'_>, cell: Id, measure: &Measure, size: Size<f32>) -> f32 {
     let node = &tree[cell];
     let in_flow = || {
         let children = node.children.iter().map(|&child| &tree[child]);
@@ -1006,9 +1006,23 @@ fn filled_height(tree: &BoxTree<'_>, cell: Id, measure: &Measure) -> f32 {
     if !in_flow().any(|child| child.escapes.percent) {
         return measure.content;
     }
+    let resolve = |handle, basis| tree.calcs.resolve(handle, basis);
+    let padding = node
+        .style
+        .padding
+        .resolve_or_zero(Some(size.width), resolve);
+    let border = node.style.border.resolve_or_zero(Some(size.width), resolve);
+    let basis = Size {
+        width: size.width - padding.left - padding.right - border.left - border.right,
+        height: size.height - padding.top - padding.bottom - border.top - border.bottom,
+    };
     let bottom = in_flow()
         .map(|child| {
-            child.layout.location.y + child.layout.size.height + child.layout.margin.bottom
+            // Where it is without its relative offset.
+            let moved = crate::relative_offset(&child.style, basis.map(Some), false, &tree.calcs);
+            child.layout.location.y - moved.y
+                + child.layout.size.height
+                + child.layout.margin.bottom
         })
         .fold(0.0, f32::max);
     bottom - node.content_offset + measure.end

@@ -561,3 +561,36 @@ fn the_edges_of_a_relative_inline_box_move_once() {
         ),
     ]);
 }
+
+/// Checks the client rects of the element `i`.
+fn assert_rects(cases: &[(&str, [f32; 4])]) {
+    for (markup, expected) in cases {
+        let mut fixture = sans_page("table { border-spacing: 0 } td { padding: 0 }");
+        let built = build(&mut fixture, markup);
+        let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+        let found = Page::open(&pack, built).rects("i");
+        assert!(close(&found, &[*expected]), "{markup}: {found:?}");
+    }
+}
+
+#[test]
+fn a_cell_aligns_a_relative_block_where_it_would_be_static() {
+    assert_rects(&[
+        (
+            r#"<table style="height: 100px"><tr><td><div id="i" class="moved" style="top: 50%">x</div></td></tr></table>"#,
+            [0.0, 88.0, 8.0, 24.0],
+        ),
+        (
+            r#"<table><tr><td style="height: 100px"><div id="i" class="moved" style="top: 50%">x</div></td></tr></table>"#,
+            [0.0, 88.0, 8.0, 24.0],
+        ),
+        (
+            r#"<table><tr><td style="height: 100px; vertical-align: bottom"><div id="i" class="moved" style="top: -20%">x</div></td></tr></table>"#,
+            [0.0, 56.0, 8.0, 24.0],
+        ),
+        (
+            r#"<table style="height: 100px"><tr><td><div id="i" class="moved" style="bottom: 10%; height: 50%">x</div></td></tr></table>"#,
+            [0.0, 15.0, 8.0, 50.0],
+        ),
+    ]);
+}
