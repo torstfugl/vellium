@@ -215,6 +215,23 @@ fn a_new_transform_changes_what_the_boxes_around_it_scroll() {
 }
 
 #[test]
+fn two_scrollbars_that_only_cover_each_other_stay_until_a_layout() {
+    let pack = Fixture::new(CSS).pack();
+    let mut edits = Edits::new();
+    let (mut engine, nodes) = page(&pack, &mut edits, &["", "", ""]);
+    for (node, property, value, expected) in [
+        (2, "transform", "translate(80px, 40px)", [120, 80, 85, 45]),
+        (2, "transform", "translate(50px, 10px)", [90, 50, 85, 45]),
+        (1, "padding-right", "1px", [100, 60, 100, 60]),
+    ] {
+        edits.inline_style(nodes[node], property, value);
+        edits.flush(&mut [&mut engine]);
+        let found = sizes(&mut engine, &input(), nodes[0]);
+        assert_eq!(found, expected, "{property}: {value}");
+    }
+}
+
+#[test]
 fn an_animated_transform_changes_the_scroll_size_without_a_layout_of_the_page() {
     let pack = Fixture::new(
         "body { margin: 0 } #box { width: 100px; height: 60px; overflow: auto }

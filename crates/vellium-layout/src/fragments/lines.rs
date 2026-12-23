@@ -699,7 +699,6 @@ impl Emitter<'_, '_> {
         }
     }
 
-    /// Visits a box on a line and adds it to the relative inline box it is in.
     /// The element around a box on a line. A marker belongs to the list item
     /// around the line, and generated content to its own element.
     fn around_on_line(&self, child: Id) -> Option<NodeId> {
@@ -711,6 +710,7 @@ impl Emitter<'_, '_> {
         }
     }
 
+    /// Visits a box on a line and adds it to the relative inline box it is in.
     fn visit_in_relative(
         &mut self,
         child: Id,

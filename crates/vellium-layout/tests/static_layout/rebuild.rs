@@ -685,8 +685,20 @@ fn overflows(
             _ if computed(name, ["display"; 2])[0].ends_with("table") => [false; 2],
             _ => computed(name, OVERFLOW).map(|value| value == "auto"),
         };
+        // What a transform moves out by less than half a pixel does not count.
+        let rounded = [
+            content.size.width.round() > port.size.width.round(),
+            content.size.height.round() > port.size.height.round(),
+        ];
         for axis in 0..2 {
-            let scrolls = auto[axis];
+            let scrolls = auto[axis]
+                && (rounded[axis]
+                    || !over[axis]
+                    || !model.nodes.iter().any(|(&name, node)| {
+                        matches!(node.kind, Kind::Element(_))
+                            && model.connected(name)
+                            && computed(name, ["transform"; 2])[0] != "none"
+                    }));
             let room = [port.size.height, port.size.width][axis] > 0.0;
             if has[axis] && !new[axis] && !over[axis] || scrolls && room && over[axis] && !has[axis]
             {

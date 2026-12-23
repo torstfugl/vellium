@@ -708,7 +708,8 @@ pub(crate) fn layout(
             } else if grown.contains(&id) {
                 bar.edges(tree, viewport, true, had)
             } else {
-                let measure = !bar.fits_without_both(tree);
+                // As in Chromium, a transform alone does not make both go.
+                let measure = !tree[id].emission.stale || !bar.fits_without_both(tree);
                 bar.edges(tree, viewport, measure, [false; 2])
             };
             let grows = axes(edges).iter().zip(had).any(|(&has, had)| has && !had);
