@@ -632,3 +632,21 @@ fn what_reaches_the_whole_document_is_projected_again() {
     scene.edits.attribute(base, "href", "https://other.test/");
     assert!(scene.pass_through(body, base, owned) < 3, "a base address");
 }
+
+/// Releasing a parent breaks its link to the children, which can be released
+/// later.
+#[test]
+fn what_was_in_a_released_element_goes_with_it() {
+    let pack = Fixture::new(CSS).pack();
+    let mut block = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        block = edits.element(super::BODY, "div", &[]);
+        let named = edits.element(block, "p", &[("id", "name")]);
+        edits.text(named, "a name");
+        edits.element(super::BODY, "button", &[("aria-labelledby", "name")]);
+    });
+    scene.edits.remove(super::BODY, block);
+    scene.edits.record(Opcode::Release, block, 0, 0);
+    scene.update();
+    assert_eq!(scene.client.patches, 1);
+}
