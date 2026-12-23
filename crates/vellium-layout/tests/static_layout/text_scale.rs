@@ -312,6 +312,30 @@ fn text_far_from_the_screen_keeps_its_own_size_until_it_comes_near() {
 }
 
 #[test]
+fn text_far_down_a_long_document_gets_its_scale_on_the_screen() {
+    let mut fixture = Fixture::new(
+        "body { margin: 0; font: 16px monospace } div { transform-origin: 0 0; height: 20px }",
+    );
+    let canvas = fixture.element(BODY, "div", &[("style", "transform: scale(2)")]);
+    let rows: Vec<_> = (0..400)
+        .map(|_| {
+            let row = fixture.element(canvas, "div", &[]);
+            fixture.text(row, "row")
+        })
+        .collect();
+    let pack = fixture.pack();
+    let mut page = Page::new(&pack, 1.0);
+    page.style(canvas, "transform", "translate(0, -8000px) scale(2)");
+    page.show(16);
+    // The screen starts with row 200.
+    assert_eq!(page.scales(rows[0])[0], 1.0);
+    let shown = (VIEWPORT.height / 40.0) as usize;
+    for (index, &row) in rows.iter().enumerate().skip(200).take(shown) {
+        assert_eq!(page.scales(row)[0], 2.0, "row {index}");
+    }
+}
+
+#[test]
 fn bitmaps_go_with_the_text_that_used_them() {
     let mut fixture =
         Fixture::new("div { transform-origin: 0 0 } body { margin: 0; font: 40px monospace }");

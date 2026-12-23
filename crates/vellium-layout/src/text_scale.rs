@@ -519,13 +519,13 @@ impl TextScales {
                 found(id, origin);
             }
             if fragment.kind == FragmentKind::Group {
+                origin = FragmentTree::inside(origin, fragment);
                 if fragment
                     .ink_overflow()
                     .is_some_and(|ink| !shows(inner, origin, ink))
                 {
                     continue;
                 }
-                origin = FragmentTree::inside(origin, fragment);
             }
             if fragment.style.properties.perspective.is_some() {
                 inner = None;
