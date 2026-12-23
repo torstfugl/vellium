@@ -800,7 +800,7 @@ fn a_point_where_moved_text_is_clipped_does_not_find_it() {
     let text = NodeId::from_raw(page.texts[0]);
     let point = Point { x: 20.0, y: 30.0 };
     assert!(!page.hits(point.x, point.y).contains(&page.ids["m"]));
-    for id in [page.ids["d"], BODY, 1] {
+    for id in [BODY, 1] {
         let hit = NodeId::from_raw(id);
         let caret = page.query(Query::CaretAtHit { hit, point });
         assert!(

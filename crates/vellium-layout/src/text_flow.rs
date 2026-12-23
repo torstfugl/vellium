@@ -863,11 +863,10 @@ impl<'a> Finder<'a, '_> {
     }
 
     /// Whether the hit is in the element of a fragment.
-    fn hits(&self, fragment: FragmentId) -> bool {
-        let owner = self.geometry.tree.nodes.get(&fragment).map(|f| f.owner);
+    fn hits(&self, fragment: &Fragment) -> bool {
         let document = self.document();
         std::iter::successors(Some(self.hit), |&node| document.flat_parent(node))
-            .any(|node| Some(node) == owner)
+            .any(|node| node == fragment.owner)
     }
 
     fn in_flow(&self, flow: &'a Flow) -> Option<Caret> {
@@ -875,20 +874,19 @@ impl<'a> Finder<'a, '_> {
         let point = self.content_point(container)?;
         let x = point.x - flow.origin.x;
         let y = point.y - flow.origin.y;
-        // Displaced text is where it is painted, and not on its line. Where it
-        // is clipped or covered, the hit is outside its inline box.
+        // Displaced text is where it is painted, and not on its line. A hit
+        // outside the box around the paragraph does not reach it there.
+        let within = !flow.moved.is_empty() && self.hits(container);
         for moved in flow.moved.chunk_by(|a, b| a.line == b.line) {
-            if !moved.iter().any(|moved| self.hits(moved.fragment)) {
-                continue;
+            if !within {
+                break;
             }
             let index = moved[0].line;
             let line = flow.layout.get(index)?;
             let vertical = Vertical::new(&line);
             let hit = flow.stops(index, &line).into_iter().find(|stop| {
                 let (top, height) = vertical.of(stop);
-                stop.inside.is_some_and(|inside| self.hits(inside))
-                    && stop.x.contains(&x)
-                    && (top..top + height).contains(&y)
+                stop.inside.is_some() && stop.x.contains(&x) && (top..top + height).contains(&y)
             });
             if let Some(hit) = hit
                 && let [target] = &self.targets(flow, index, &[hit])[..]
