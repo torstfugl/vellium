@@ -16,7 +16,7 @@ use vellium_types::NodeId;
 use crate::{
     Css, Id,
     css::Calcs,
-    inline::{Inline, Reach},
+    inline::Inline,
     tree::{BoxTree, Content},
 };
 
@@ -396,8 +396,8 @@ impl BoxTree<'_> {
 
     /// Lays out the absolute boxes that the relative inline boxes of a
     /// paragraph contain. `waiting` has the out-of-flow boxes in each one,
-    /// and `rest` gets those that it does not place. Adds the moved and the
-    /// placed boxes to `reach`.
+    /// and `rest` gets those that it does not place. Returns how far the moved
+    /// and the placed boxes reach.
     pub fn place_in_relatives(
         &mut self,
         id: Id,
@@ -405,9 +405,9 @@ impl BoxTree<'_> {
         layout: &TextLayout<TextBrush>,
         mut waiting: BTreeMap<usize, Vec<OofCandidate>>,
         rest: &mut OofCandidates,
-        reach: &mut Reach,
         basis: Option<f32>,
-    ) {
+    ) -> Rect<f32> {
+        let mut reach = self.reach(id, basis);
         use style::computed_values::white_space_collapse::T as Collapse;
         let collapsible = self[id].css.as_ref().is_some_and(|css| {
             matches!(
@@ -467,5 +467,6 @@ impl BoxTree<'_> {
             }
             relative.placed = result.hoisted;
         }
+        reach.rect
     }
 }
