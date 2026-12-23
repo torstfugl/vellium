@@ -1235,3 +1235,26 @@ fn edited_boxes_have_the_scrollbars_of_new_ones() {
         }
     }
 }
+
+/// A box as wide as the one around it, which gets narrower than a scrollbar.
+#[test]
+fn a_scrollbar_gets_as_narrow_as_an_edited_box() {
+    let pack = Fixture::new("body { margin: 0 }").pack();
+    let frame = input(ScrollbarTheme::Fluent);
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let outer = edits.element(BODY, "div", &[]);
+    let middle = edits.element(outer, "div", &[("style", "overflow: scroll")]);
+    let style = "height: 38px; overflow: auto; padding: 2.7px";
+    let inner = edits.element(middle, "div", &[("style", style)]);
+    edits.element(inner, "div", &[("style", "width: 85px; height: 152px")]);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&frame).unwrap();
+    edits.inline_style(inner, "width", "100%");
+    edits.inline_style(outer, "width", "26.45px");
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&frame).unwrap();
+    assert_eq!(sizes(&mut engine, &frame, middle), [17, 43, 11, 43]);
+}

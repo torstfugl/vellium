@@ -363,10 +363,11 @@ impl Candidate {
         } else {
             taffy::Size::ZERO
         };
-        // A flexible item may receive more space than its specified size.
+        // A flexible item may receive more space than its specified size. What
+        // is left of a box that its scrollbars fill can be a rounding error.
         let content = port - layout.padding.sum_axes();
         let allocated = |free, reserved| {
-            if measure && free > 0.0 {
+            if measure && free > 0.001 {
                 free + reserved
             } else {
                 0.0
