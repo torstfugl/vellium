@@ -797,7 +797,10 @@ impl PixelGrid {
         let places = [(first.x, snapped.x), (first.y, snapped.y)];
         let shift = [0, 1].map(|axis| {
             let (place, snapped) = places[axis];
-            (place * sizes[axis] + offset[axis] - snapped * raster + 0.5).floor()
+            // The snapped place is on a quarter pixel but for its rounding,
+            // which would move a baseline between two pixels up.
+            let snapped = (snapped * raster * 4.0).round() / 4.0;
+            (place * sizes[axis] + offset[axis] - snapped + 0.5).floor()
         });
         Some(Self {
             scale: sizes,

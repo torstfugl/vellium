@@ -2799,6 +2799,62 @@ fn letters_of_scaled_text_keep_their_places_to_each_other_while_it_pans() {
     }
 }
 
+/// Chromium rounds a baseline between two device pixels down the page.
+#[test]
+fn scaled_text_between_two_pixels_goes_to_the_lower_one() {
+    let Some(mut gpu) = gpu() else { return };
+    let font = FontInstanceId(1);
+    let (sender, receiver) = resource_channel();
+    for scale in [0.5_f32, 1.5, 2.5] {
+        let units = GlyphKey::units(f64::from(scale));
+        let key = GlyphKey::at_unsnapped(font, 1, Point::default(), units);
+        sender
+            .send(ResourceUpdate::PutGlyph {
+                key,
+                bitmap: Bitmap {
+                    size: [1, 1],
+                    stride: 1,
+                    format: BitmapFormat::R8Coverage,
+                    pixels: [255].into(),
+                },
+                bearing: [0, 0],
+            })
+            .unwrap();
+        let mut scene = Scene::new([8, 130], 1.0, PaintValues::default());
+        let mut style = PaintValues::default();
+        style.properties.transform = Box::new([crate::scale(scale, scale)]);
+        style.properties.transform_origin = position(0.0, 0.0);
+        let rect = Rect::new(0.0, 0.0, 8.0, 50.0);
+        let parent = scene.add(ROOT, rect, style).id;
+        let baselines: Vec<_> = (1..50).step_by(4).map(|y| y as f32).collect();
+        for &baseline in &baselines {
+            let text = scene.add(parent, rect, PaintValues::default());
+            text.kind = FragmentKind::Text;
+            text.content = FragmentContent::Text(Box::new([PositionedRun {
+                font,
+                scale,
+                baseline,
+                bidi_level: 0,
+                source_ranges: Box::new([]),
+                decoration_spans: Box::new([]),
+                glyphs: Box::new([PositionedGlyph {
+                    glyph_id: 1,
+                    position: point(0.0, baseline),
+                    cluster: 0,
+                }]),
+            }]));
+        }
+        gpu.drain_resources(&receiver).unwrap();
+        let rgba = scene.render(&mut gpu, sender.watermark()).unwrap();
+        let ink: Vec<_> = (0..130).filter(|&y| rgba.at(0, y) != WHITE).collect();
+        let expected: Vec<_> = baselines
+            .iter()
+            .map(|y| (y * scale + 0.5).floor() as usize)
+            .collect();
+        assert_eq!(ink, expected, "{scale}");
+    }
+}
+
 #[test]
 fn a_frame_is_submitted_only_after_the_previous_frame_finishes_on_the_gpu() {
     use std::sync::atomic::{AtomicBool, Ordering};
