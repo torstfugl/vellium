@@ -684,3 +684,34 @@ fn a_table_no_taller_than_its_rows_gives_no_height_to_percentages() {
         ),
     ]);
 }
+
+#[test]
+fn a_margin_inside_a_relative_inline_box_is_part_of_it() {
+    let cases: &[Boxes<'_>] = &[
+        (
+            r#"<div><span id="m" class="moved"><i id="a" class="on" style="left: 0; width: 5px; height: 5px"></i><b style="margin: 0 5px; font-weight: 400">zeta</b>be</span></div>"#,
+            &[
+                ("m", &[[0.0, 3.0, 58.05, 17.0]]),
+                ("a", &[[0.0, 0.0, 5.0, 5.0]]),
+            ],
+        ),
+        (
+            r#"<div><span id="m" class="moved"><span id="n" class="moved" style="margin: 0 5px">zeta</span><i id="a" class="on" style="inset: 0"></i></span></div>"#,
+            &[
+                ("m", &[[0.0, 3.0, 40.25, 17.0]]),
+                ("n", &[[5.0, 3.0, 30.25, 17.0]]),
+                ("a", &[[0.0, 3.0, 40.25, 17.0]]),
+            ],
+        ),
+    ];
+    for (markup, expected) in cases {
+        let mut fixture = sans_page("");
+        let built = build(&mut fixture, markup);
+        let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+        let mut page = Page::open(&pack, built);
+        for (id, rects) in *expected {
+            let found = page.rects(id);
+            assert!(close(&found, rects), "{markup}\n{id}: {found:?}");
+        }
+    }
+}

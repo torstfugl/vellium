@@ -270,6 +270,7 @@ impl BoxTree<'_> {
                 }
             }
             for item in line.items() {
+                let mut inside = None;
                 let (innermost, part) = match item {
                     PositionedLayoutItem::GlyphRun(run) => {
                         let owner = inline.style_owner(run.style().brush.0, container);
@@ -296,7 +297,6 @@ impl BoxTree<'_> {
                             continue;
                         };
                         let mut part = Found::default();
-                        let mut x = [item.x, item.x + item.width];
                         if item.kind == InlineBoxKind::OutOfFlow {
                             if inline.starts_next_line(layout, &line, inline.place_of(child)) {
                                 carried.push(innermost);
@@ -304,18 +304,20 @@ impl BoxTree<'_> {
                             }
                             part.empty = Some(item.x);
                         } else {
-                            if let Content::InlineEdge(left) = self[child].content {
-                                let margin = self[child].layout.margin;
-                                if left {
-                                    x[0] += margin.left;
-                                } else {
-                                    x[1] -= margin.right;
-                                }
-                                if self[child].owner == inline.relatives[innermost].mover.owner {
-                                    part.edges[usize::from(!left)] = true;
-                                }
-                            }
+                            let x = [item.x, item.x + item.width];
                             part.x = Some(x);
+                            if let Content::InlineEdge(left) = self[child].content
+                                && self[child].owner == inline.relatives[innermost].mover.owner
+                            {
+                                part.edges[usize::from(!left)] = true;
+                                // Its margin is in the boxes around it only.
+                                let margin = self[child].layout.margin;
+                                inside = Some(if left {
+                                    [x[0] + margin.left, x[1]]
+                                } else {
+                                    [x[0], x[1] - margin.right]
+                                });
+                            }
                         }
                         (innermost, part)
                     }
@@ -323,7 +325,7 @@ impl BoxTree<'_> {
                 let mut next = Some(innermost);
                 while let Some(relative) = next {
                     let found = &mut found[relative];
-                    if let Some(x) = part.x {
+                    if let Some(x) = inside.take().or(part.x) {
                         found.extend(x);
                     }
                     found.empty = found.empty.or(part.empty);
