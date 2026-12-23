@@ -139,6 +139,17 @@ impl NodeRef<'_> {
         }
     }
 
+    fn add_hint(self, hint: RestyleHint) {
+        if self.0.has_data.get() {
+            self.0.style.borrow_mut().hint.insert(hint);
+        }
+        self.mark_ancestors_dirty();
+    }
+
+    fn flags(self) -> ElementSelectorFlags {
+        ElementSelectorFlags::from_bits_retain(self.0.selector_flags.get())
+    }
+
     /// Notes on the parent that one of its children anchors a relative
     /// selector.
     fn note_anchor(self) {
@@ -1455,8 +1466,9 @@ impl Document {
                 ua_or_user: &guard,
             };
             let sheet_changes = stylist.flush(&guards);
+            self.restyle_relocated(relocated);
             if !reset {
-                self.invalidate_structure(stylist, structural_edits, relocated);
+                self.invalidate_structure(stylist, structural_edits);
             }
             for id in animation_targets {
                 if let Some(node) = self.node(id).filter(|node| node.has_data.get()) {
@@ -1599,8 +1611,44 @@ impl Document {
                 node.children
                     .iter()
                     .chain(&node.shadow_root)
+                    .chain(self.assigned_nodes(node.id).iter())
                     .filter_map(|&id| self.node(id)),
             );
+        }
+    }
+
+    /// Whether a traversal gets to an element: it is in the flat tree, in an
+    /// element that is displayed. Others have no style to bring up to date.
+    fn is_displayed_inside(&self, element: NodeRef<'_>) -> bool {
+        let id = element.0.id;
+        let Some(parent) = self.flat_parent(id).and_then(|parent| self.node(parent)) else {
+            return false;
+        };
+        // A slot or a host that is not its own parent renders it.
+        let rendered = element.0.parent != Some(parent.id)
+            || parent.shadow_root.is_none() && self.assigned_nodes(parent.id).is_empty();
+        let hidden = || !parent.has_data.get() || parent.style.borrow().styles.is_display_none();
+        rendered && (parent.element().is_none() || !hidden())
+    }
+
+    /// Restyles the elements that have a new place in the document or the flat
+    /// tree, and drops the styles of those that are no longer displayed.
+    fn restyle_relocated(&self, relocated: impl IntoIterator<Item = NodeId>) {
+        for id in relocated {
+            if let Some(element) = self
+                .node(id)
+                .map(NodeRef)
+                .and_then(|node| node.as_element())
+            {
+                if element.flags().intersects(ANCHORS) {
+                    element.note_anchor();
+                }
+                if element.is_in_document() && self.is_displayed_inside(element) {
+                    element.add_hint(RestyleHint::restyle_subtree());
+                } else {
+                    self.clear_styles(element.0);
+                }
+            }
         }
     }
 
@@ -1610,34 +1658,10 @@ impl Document {
         &self,
         stylist: &Stylist,
         edits: impl IntoIterator<Item = (NodeId, StructuralEdit)>,
-        relocated: impl IntoIterator<Item = NodeId>,
     ) {
-        let hint = |element: NodeRef<'_>, hint| {
-            if element.0.has_data.get() {
-                element.0.style.borrow_mut().hint.insert(hint);
-            }
-            element.mark_ancestors_dirty();
-        };
-        let flags = |element: NodeRef<'_>| {
-            ElementSelectorFlags::from_bits_retain(element.0.selector_flags.get())
-        };
+        let hint = |element: NodeRef<'_>, hint| element.add_hint(hint);
+        let flags = |element: NodeRef<'_>| element.flags();
         let subtree = RestyleHint::restyle_subtree();
-        for id in relocated {
-            if let Some(element) = self
-                .node(id)
-                .map(NodeRef)
-                .and_then(|node| node.as_element())
-            {
-                if flags(element).intersects(ANCHORS) {
-                    element.note_anchor();
-                }
-                if element.is_in_document() {
-                    hint(element, subtree);
-                } else {
-                    self.clear_styles(element.0);
-                }
-            }
-        }
         let mut ancestor_walked = std::collections::HashSet::new();
         let mut preceding_walked = std::collections::HashSet::new();
         let mut anchors_checked = std::collections::HashSet::new();

@@ -836,6 +836,8 @@ impl Changes<'_> {
                     return Err(invalid);
                 }
                 self.create(id, NodeKind::ShadowRoot { host })?;
+                let children = self.node(host)?.children.clone();
+                self.relocated.extend(children);
                 self.node_mut(host)?.shadow_root = Some(id);
                 // The host now renders its shadow tree in place of its children.
                 self.relocated.insert(host);
@@ -846,7 +848,11 @@ impl Changes<'_> {
                     return Err(invalid);
                 }
                 if b == 0 {
+                    // Without assigned nodes the slot renders its children.
+                    let children = self.node(id)?.children.clone();
+                    self.relocated.extend(children);
                     for slotted in std::mem::take(&mut self.node_mut(id)?.list) {
+                        self.relocated.insert(slotted);
                         let node = self.node_mut(slotted)?;
                         if node.assigned_slot == Some(id) {
                             node.assigned_slot = None;
@@ -868,6 +874,7 @@ impl Changes<'_> {
                         self.node_mut(slotted)?.assigned_slot = Some(id);
                         self.node_mut(id)?.list.push(slotted);
                     }
+                    self.relocated.insert(slotted);
                     self.mark_dirty(slotted)?;
                 }
                 // Assigned nodes inherit from the slot, so restyle what it renders.

@@ -1629,3 +1629,101 @@ fn changes_in_a_hidden_element_reach_has_selectors() {
         assert_eq!(width(&document, 100), 21.0, "{edit:?}");
     }
 }
+
+/// An element that stops being displayed by a move of its own or of a slot
+/// loses its style, and a class it gets meanwhile counts when it is back.
+#[test]
+fn elements_that_leave_the_flat_tree_or_go_into_hidden_ones_lose_their_styles() {
+    const SHEET: u32 = 900;
+    const HOST: u32 = 100;
+    const LIGHT: u32 = 101;
+    const HIDDEN: u32 = 102;
+    const ROOT: u32 = 103;
+    const SLOT: u32 = 104;
+    const FALLBACK: u32 = 105;
+    const WRAPPER: u32 = 106;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let mut update = |records: &[Record], strings: &[&str], shown: &[u32], gone: &[u32]| {
+        document
+            .apply_journal(&mut decoder, &batch_bytes(records, strings))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        for &node in shown {
+            assert!(document.computed_style(id(node)).is_some(), "{node} shows");
+        }
+        for &node in gone {
+            assert!(document.computed_style(id(node)).is_none(), "{node} hides");
+        }
+        document
+            .computed_style(id(LIGHT))
+            .map(|_| width(&document, LIGHT))
+    };
+    let setup = [
+        record(Opcode::DefineAtom, 14, 3, 1),
+        record(Opcode::CreateSheet, SHEET, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, SHEET, 0),
+        record(Opcode::SheetInsert, SHEET, 0, 0),
+        record(Opcode::SheetInsert, SHEET, 1, 1),
+        record(Opcode::SheetInsert, SHEET, 2, 2),
+        record(Opcode::CreateElement, HOST, 6, 1),
+        record(Opcode::CreateElement, LIGHT, 6, 1),
+        record(Opcode::SetAttr, LIGHT, CLASS, 5),
+        record(Opcode::CreateElement, HIDDEN, 6, 1),
+        record(Opcode::SetAttr, HIDDEN, CLASS, 4),
+        record(Opcode::Insert, HOST, LIGHT, 0),
+        record(Opcode::Insert, BODY, HOST, CARD),
+        record(Opcode::Insert, BODY, HIDDEN, CARD),
+    ];
+    let strings = [
+        ".one { width: 1px }",
+        ".two { width: 2px }",
+        ".hidden { display: none }",
+        "slot",
+        "hidden",
+        "two",
+    ];
+    assert_eq!(update(&setup, &strings, &[LIGHT], &[]), Some(2.0));
+
+    let attach = [
+        record(Opcode::AttachShadow, ROOT, HOST, 0),
+        record(Opcode::CreateElement, SLOT, 14, 1),
+        record(Opcode::CreateElement, FALLBACK, 6, 1),
+        record(Opcode::Insert, SLOT, FALLBACK, 0),
+        record(Opcode::CreateElement, WRAPPER, 6, 1),
+        record(Opcode::Insert, WRAPPER, SLOT, 0),
+        record(Opcode::Insert, ROOT, WRAPPER, 0),
+    ];
+    update(&attach, &[], &[FALLBACK], &[LIGHT]);
+    let assign = [
+        record(Opcode::SetAttr, LIGHT, CLASS, 0),
+        record(Opcode::AssignSlot, SLOT, 0, 0),
+        record(Opcode::AssignSlot, SLOT, LIGHT, 0),
+    ];
+    assert_eq!(update(&assign, &["one"], &[LIGHT], &[FALLBACK]), Some(1.0));
+    let clear = [record(Opcode::AssignSlot, SLOT, 0, 0)];
+    update(&clear, &[], &[FALLBACK], &[LIGHT]);
+    let two = [record(Opcode::SetAttr, LIGHT, CLASS, 0)];
+    update(&two, &["two"], &[], &[LIGHT]);
+    let assign = [
+        record(Opcode::AssignSlot, SLOT, 0, 0),
+        record(Opcode::AssignSlot, SLOT, LIGHT, 0),
+    ];
+    assert_eq!(update(&assign, &[], &[LIGHT], &[FALLBACK]), Some(2.0));
+
+    // A slot that is no longer in the flat tree takes what it shows along.
+    let cover = [record(Opcode::AttachShadow, 107, WRAPPER, 0)];
+    update(&cover, &[], &[WRAPPER], &[SLOT, LIGHT]);
+
+    let hide = [
+        record(Opcode::AssignSlot, SLOT, 0, 0),
+        record(Opcode::Remove, HOST, LIGHT, 0),
+        record(Opcode::Insert, HIDDEN, LIGHT, 0),
+    ];
+    update(&hide, &[], &[], &[LIGHT]);
+    let one = [record(Opcode::SetAttr, LIGHT, CLASS, 0)];
+    update(&one, &["one"], &[], &[LIGHT]);
+    let show = [record(Opcode::SetAttr, HIDDEN, CLASS, 0)];
+    assert_eq!(update(&show, &[""], &[LIGHT], &[]), Some(1.0));
+}
