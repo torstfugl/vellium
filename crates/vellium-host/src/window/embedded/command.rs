@@ -157,6 +157,11 @@ impl App {
                 WindowMode::Normal => window.set_maximized(false),
             },
             Command::Drag => begin_drag(&window),
+            Command::Resize(_)
+                if !can_resize(
+                    window.is_resizable(),
+                    window.is_maximized() || window.fullscreen().is_some(),
+                ) => {}
             Command::Resize(edge) => {
                 if let Err(error) = window.drag_resize_window(edge) {
                     eprintln!("vellium: could not resize the window: {error}");
@@ -258,5 +263,24 @@ fn off_loop(work: impl FnOnce() + Send + 'static) {
         .spawn(work)
     {
         eprintln!("vellium: could not open a dialog: {error}");
+    }
+}
+
+/// Whether the user can resize a window by an edge. Windows ignores the
+/// request otherwise, and winit then waits for the end of a resize that never
+/// began and refuses every later drag.
+fn can_resize(resizable: bool, fills_the_screen: bool) -> bool {
+    resizable && !fills_the_screen
+}
+
+#[cfg(test)]
+mod tests {
+    use super::can_resize;
+
+    #[test]
+    fn only_a_resizable_window_in_its_normal_state_is_resized_by_an_edge() {
+        assert!(can_resize(true, false));
+        assert!(!can_resize(true, true));
+        assert!(!can_resize(false, false));
     }
 }
