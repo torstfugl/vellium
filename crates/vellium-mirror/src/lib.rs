@@ -112,7 +112,7 @@ pub struct LayoutChanges {
 /// The elements and Text nodes put into and taken out of a child list. One
 /// that moved within the list is in both sets, and one put in and taken out
 /// again since layout last read the document is in neither.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ChildChanges {
     pub inserted: BTreeSet<NodeId>,
     pub removed: BTreeSet<NodeId>,
@@ -130,7 +130,7 @@ impl ChildChanges {
     }
 
     /// Adds what a later batch changed.
-    fn extend(&mut self, later: Self) {
+    pub fn extend(&mut self, later: Self) {
         for child in later.removed {
             self.remove(child);
         }
@@ -152,13 +152,36 @@ pub struct StyleSources {
 #[derive(Debug, Default)]
 pub struct AccessibilityChanges {
     pub nodes: BTreeSet<NodeId>,
+    /// Those of `nodes` with a new state or an attribute that only its node
+    /// reads.
+    pub properties: BTreeSet<NodeId>,
+    /// Elements with a new attribute, shadow root or slotted node that other
+    /// nodes can read.
+    pub links: BTreeSet<NodeId>,
+    /// Nodes whose child list changed.
+    pub children: BTreeMap<NodeId, ChildChanges>,
     pub restyled: BTreeSet<NodeId>,
     pub released: BTreeSet<NodeId>,
     pub rebuild_scope: bool,
-    /// Whether a state or an attribute changed that only its node reads.
-    pub properties: bool,
     pub pending: bool,
 }
+
+impl AccessibilityChanges {
+    /// Adds what a later batch changed.
+    pub fn extend(&mut self, later: Self) {
+        self.nodes.extend(later.nodes);
+        self.properties.extend(later.properties);
+        self.links.extend(later.links);
+        for (parent, change) in later.children {
+            self.children.entry(parent).or_default().extend(change);
+        }
+        self.restyled.extend(later.restyled);
+        self.released.extend(later.released);
+        self.rebuild_scope |= later.rebuild_scope;
+        self.pending |= later.pending;
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ScrollCommand {
     To(NodeId, vellium_types::Point),

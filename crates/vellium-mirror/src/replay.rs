@@ -136,7 +136,23 @@ impl Document {
             changes.apply(record, &string)?;
             if let Some(ax) = &mut accessibility {
                 match record.op {
-                    Opcode::Listeners | Opcode::CanvasSubmit | Opcode::DefineAtom => {}
+                    Opcode::Listeners
+                    | Opcode::CanvasSubmit
+                    | Opcode::DefineAtom
+                    | Opcode::CreateElement
+                    | Opcode::CreateText
+                    | Opcode::CreateNode
+                    | Opcode::CreateSheet
+                    | Opcode::Release => {}
+                    Opcode::Insert | Opcode::Remove => ax.pending = true,
+                    Opcode::AttachShadow => {
+                        ax.links.insert(NodeId::from_raw(record.b));
+                        ax.pending = true;
+                    }
+                    Opcode::AssignSlot => {
+                        ax.links.insert(NodeId::from_raw(record.a));
+                        ax.pending = true;
+                    }
                     // Only styles read these.
                     Opcode::SetState if record.c & !INTERACTION == 0 => ax.pending = true,
                     Opcode::SetValue
@@ -144,8 +160,11 @@ impl Document {
                     | Opcode::SetState
                     | Opcode::SetSelection
                     | Opcode::SetPreedit => {
-                        ax.nodes.insert(NodeId::from_raw(record.a));
-                        ax.properties |= record.op == Opcode::SetState;
+                        let id = NodeId::from_raw(record.a);
+                        ax.nodes.insert(id);
+                        if record.op == Opcode::SetState {
+                            ax.properties.insert(id);
+                        }
                         ax.pending = true;
                     }
                     Opcode::SetAttr | Opcode::RemoveAttr => {
@@ -177,9 +196,9 @@ impl Document {
                             // Only styles read these.
                         } else if local {
                             ax.nodes.insert(NodeId::from_raw(record.a));
-                            ax.properties = true;
+                            ax.properties.insert(NodeId::from_raw(record.a));
                         } else {
-                            ax.rebuild_scope = true;
+                            ax.links.insert(NodeId::from_raw(record.a));
                         }
                         ax.pending = true;
                     }
@@ -191,7 +210,7 @@ impl Document {
                     | Opcode::DocumentSelection
                     | Opcode::FontFace
                     | Opcode::CanvasSize => ax.pending = true,
-                    _ => {
+                    Opcode::Focus => {
                         ax.rebuild_scope = true;
                         ax.pending = true;
                     }
@@ -231,13 +250,15 @@ impl Document {
             relocated,
             ..
         } = changes;
-        if let (Some(accumulated), Some(batch)) = (&mut self.accessibility, accessibility) {
-            let accumulated = &mut accumulated.changes;
-            accumulated.nodes.extend(batch.nodes);
-            accumulated.released.extend(released.iter().copied());
-            accumulated.rebuild_scope |= batch.rebuild_scope;
-            accumulated.pending |= batch.pending;
-            accumulated.properties |= batch.properties;
+        if let (Some(accumulated), Some(mut batch)) = (&mut self.accessibility, accessibility) {
+            batch.children.clone_from(&children);
+            batch.released.extend(&released);
+            // Releasing the focused element takes the focus from it.
+            if focused != self.focused {
+                batch.rebuild_scope = true;
+                batch.pending = true;
+            }
+            accumulated.changes.extend(batch);
         }
         self.batch_rendered = !sheets.is_empty()
             || selection != self.document_selection
@@ -1265,6 +1286,7 @@ impl Changes<'_> {
             node.parent = None;
             node.prev = None;
             node.next = None;
+            self.children.entry(id).or_default().remove(child);
         }
         let slot = id
             .generation()
@@ -1391,7 +1413,10 @@ mod tests {
             ],
         )
         .unwrap();
-        doc.take_accessibility_changes();
+        let dirt = doc.take_accessibility_changes().unwrap();
+        assert!(dirt.pending && !dirt.rebuild_scope);
+        let inserted = &dirt.children[&NodeId::from_raw(ROOT)].inserted;
+        assert_eq!(*inserted, BTreeSet::from([NodeId::from_raw(CHILD)]));
         let mut writer = BatchWriter::new();
         writer
             .record(Opcode::SetAttr, 0, CHILD, 2, "active")

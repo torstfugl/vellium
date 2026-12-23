@@ -57,13 +57,14 @@ struct StyleInputs {
 impl ProjectionCache {
     pub fn apply_changes(&mut self, changes: vellium_mirror::AccessibilityChanges) {
         self.dirty.extend(changes.nodes);
-        self.properties_dirty |= changes.properties;
+        self.properties_dirty |= !changes.properties.is_empty();
         self.restyled.extend(changes.restyled);
         for id in changes.released {
             self.styles.remove(&id);
             self.restyled.remove(&id);
         }
-        self.rescan |= changes.rebuild_scope;
+        self.rescan |=
+            changes.rebuild_scope || !changes.links.is_empty() || !changes.children.is_empty();
         self.pending |= changes.pending;
     }
 
