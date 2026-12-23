@@ -729,3 +729,27 @@ fn preserved_spaces_at_a_wrap_do_not_scroll() {
         ),
     ]);
 }
+
+#[test]
+fn offsets_in_a_relative_inline_box_are_percentages_of_the_block() {
+    let mut fixture = sans_page("");
+    let built = build(
+        &mut fixture,
+        r#"<div style="width: 500px"><span class="moved">xx<b id="b" class="moved" style="display: inline-block; left: 10%; padding-right: 1%">y</b></span></div>"#,
+    );
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+    let mut page = Page::open(&pack, built);
+    let node = NodeId::from_raw(page.ids["b"]);
+    for (property, expected) in [("left", "50px"), ("padding-right", "5px")] {
+        let query = Query::ComputedStyle {
+            node,
+            pseudo: None,
+            property,
+        };
+        let found = page.query(query);
+        assert!(
+            matches!(&found, QueryValue::String(value) if value == expected),
+            "{property}: {found:?}"
+        );
+    }
+}

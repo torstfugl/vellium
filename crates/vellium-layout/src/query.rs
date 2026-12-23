@@ -812,13 +812,17 @@ fn used_value(
     use style::{properties::LonghandId::*, values::computed::CSSPixelLength};
     use style_traits::ToCss;
     let box_rect = geometry.tree.resolve(fragment.id, fragment.border_box);
+    // A relative inline box contains only the absolute boxes in it.
+    let absolute = css.get_box().position == CssPosition::Absolute;
     let containing = fragment
         .containing_block
         .and_then(|id| geometry.tree.nodes.get(&id))
+        .filter(|containing| absolute || !is_inline_slice(containing))
         .or_else(|| {
-            geometry
-                .ancestors(fragment)
-                .find(|f| matches!(f.kind, FragmentKind::Box | FragmentKind::Viewport))
+            geometry.ancestors(fragment).find(|f| {
+                matches!(f.kind, FragmentKind::Box | FragmentKind::Viewport)
+                    && (absolute || !is_inline_slice(f))
+            })
         })?;
     let (padding_box, content_box) = if is_inline_slice(containing) {
         let area = geometry.inline_area(containing);
