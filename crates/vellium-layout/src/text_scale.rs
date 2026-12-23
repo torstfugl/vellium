@@ -201,11 +201,12 @@ impl TextScales {
         now: Instant,
     ) -> Vec<FragmentId> {
         let mut dropped = Vec::new();
+        let mut stale = self.settles(now);
         for id in changed.removed {
             self.scaled.remove(&id);
-            self.spaces.remove(&id);
+            // What was below it can stay, in the space around it.
+            stale |= self.spaces.remove(&id).is_some();
         }
-        let mut stale = self.settles(now);
         for id in changed.made.iter().chain(changed.animated) {
             let fragment = tree.nodes.get(id);
             let change = fragment.and_then(Change::of);

@@ -438,3 +438,25 @@ fn transforms_multiply_in_3d_until_a_flat_box() {
         assert!(close(&scales, *expected), "{styles:?}: {scales:?}");
     }
 }
+
+#[test]
+fn a_box_that_loses_its_transform_box_rescales_what_is_below() {
+    let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
+    let outer = fixture.element(BODY, "div", &[("style", "transform: scale(0.25)")]);
+    let inner = fixture.element(outer, "div", &[("style", "transform: translate(5px, 5px)")]);
+    let text = fixture.text(inner, "Text");
+    let pack = fixture.pack();
+    let mut page = Page::new(&pack, 1.0);
+    let mut writer = BatchWriter::new();
+    let kind = AtomKind::CssProperty as u32;
+    writer
+        .record(Opcode::DefineAtom, 0, 1100, "display", kind)
+        .unwrap();
+    writer
+        .record(Opcode::SetStyle, 0, outer, 1100, "contents")
+        .unwrap();
+    apply(&mut page.engine, &mut page.journal, writer);
+    page.show(1000);
+    page.show(2000);
+    assert!(close(&page.scales(text), 1.0));
+}
