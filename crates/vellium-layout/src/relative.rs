@@ -3,7 +3,7 @@
 //! `<sup>` of most CSS resets. Lines are laid out as if they were static.
 //! What is inside one then moves by its offset, and the absolute boxes in it
 //! are placed against it.
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
 use parley::{InlineBoxKind, Layout as TextLayout, PositionedLayoutItem};
 use taffy::{
@@ -246,20 +246,19 @@ impl BoxTree<'_> {
         collapsible: bool,
     ) {
         let container = self[id].owner;
-        let mut found = vec![Found::default(); inline.relatives.len()];
+        let mut found = BTreeMap::<usize, Found>::new();
         for relative in &mut inline.relatives {
             relative.pieces.clear();
         }
         let mut carried: Vec<usize> = Vec::new();
         for (index, line) in layout.lines().enumerate() {
-            found.fill(Found::default());
             let metrics = line.metrics();
             // The space a soft wrap removes is not in the box.
             let start = metrics.inline_min_coord + metrics.offset;
             for relative in carried.drain(..) {
                 let mut next = Some(relative);
                 while let Some(relative) = next {
-                    found[relative].empty = Some(start);
+                    found.entry(relative).or_default().empty = Some(start);
                     next = inline.relatives[relative].around;
                 }
             }
@@ -329,7 +328,7 @@ impl BoxTree<'_> {
                 };
                 let mut next = Some(innermost);
                 while let Some(relative) = next {
-                    let found = &mut found[relative];
+                    let found = found.entry(relative).or_default();
                     if let Some(x) = inside.take().or(part.x) {
                         found.extend(x);
                     }
@@ -347,7 +346,8 @@ impl BoxTree<'_> {
                     next = inline.relatives[relative].around;
                 }
             }
-            for (relative, found) in inline.relatives.iter_mut().zip(&found) {
+            for (relative, found) in std::mem::take(&mut found) {
+                let relative = &mut inline.relatives[relative];
                 let Some(x) = found.x.or(found.empty.map(|x| [x, x])) else {
                     continue;
                 };
@@ -403,7 +403,7 @@ impl BoxTree<'_> {
         id: Id,
         inline: &mut Inline,
         layout: &TextLayout<TextBrush>,
-        mut waiting: Vec<(usize, OofCandidate)>,
+        mut waiting: BTreeMap<usize, Vec<OofCandidate>>,
         rest: &mut OofCandidates,
         basis: Option<f32>,
     ) -> Rect<f32> {
@@ -434,14 +434,10 @@ impl BoxTree<'_> {
                     });
                 }
             }
-            let own: Vec<_> = waiting
-                .extract_if(.., |(relative, _)| *relative == index)
-                .map(|(_, candidate)| candidate)
-                .collect();
-            let Some(area) = relative
-                .area(basis, rtl, &calcs)
-                .filter(|_| !own.is_empty())
-            else {
+            let Some(own) = waiting.remove(&index) else {
+                continue;
+            };
+            let Some(area) = relative.area(basis, rtl, &calcs) else {
                 continue;
             };
             let result = taffy::compute_oof_layout_for_area(
@@ -465,7 +461,7 @@ impl BoxTree<'_> {
             self.add_hoisted_children(id, &result.hoisted);
             for &candidate in result.unclaimed.iter() {
                 match relative.around {
-                    Some(around) => waiting.push((around, candidate)),
+                    Some(around) => waiting.entry(around).or_default().push(candidate),
                     None => rest.push(candidate),
                 }
             }

@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
-use std::{collections::HashMap, rc::Rc, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    rc::Rc,
+    sync::Arc,
+};
 
 use parley::{InlineBoxKind, PositionedLayoutItem};
 use vellium_types::{
@@ -163,6 +167,16 @@ impl Emitter<'_, '_> {
         }
         let mut carried = Vec::new();
         let line_count = inline.line_count(&layout);
+        // The pieces of the relative inline boxes, by the line that shows them.
+        let mut pieces = Vec::new();
+        for (index, relative) in inline.relatives.iter().enumerate() {
+            let places = relative.pieces.iter().enumerate();
+            pieces.extend(places.map(|(place, piece)| (piece.line, index, place)));
+        }
+        pieces.sort_unstable_by_key(|&(line, index, place)| {
+            (line.min(line_count.saturating_sub(1)), index, place)
+        });
+        let mut next_piece = 0;
         for (line_index, line) in layout.lines().take(line_count).enumerate() {
             let metrics = line.metrics();
             let line_box = Rect::new(
@@ -172,7 +186,7 @@ impl Emitter<'_, '_> {
                 metrics.line_height,
             );
             let line_id = self.out.ids.next(owner, FragmentKind::Line);
-            let mut parts = Parts::new(line_id, inline);
+            let mut parts = Parts::new(line_id);
             let mut glyph_cursor = HashMap::new();
             let mut slices = Slices::default();
             let parent_kind = self.fragments.nodes[&parent].kind;
@@ -544,31 +558,36 @@ impl Emitter<'_, '_> {
                     parts.push(None, usize::MAX, id);
                 }
             }
-            for (index, relative) in inline.relatives.iter().enumerate() {
-                // What comes after a final line break is on a line of its own
-                // that is not painted, and goes with the last one.
-                let last = line_index + 1 == line_count;
-                let piece = relative.pieces.iter().find(|piece| {
-                    piece.line == line_index
-                        || last && piece.line > line_index && parts.boxes[index].is_some()
-                });
-                if let Some(piece) = piece {
-                    self.relative_box(&mut parts, inline, Some(index));
-                    let piece = Piece {
-                        x: piece.x.map(|x| origin.x + x),
-                        y: piece.y.map(|y| origin.y + y),
-                        ..*piece
-                    };
-                    slices.place(relative.mover.owner, &relative.mover.css, &piece);
+            // What comes after a final line break is on a line of its own that
+            // is not painted, and goes with the last one.
+            let last = line_index + 1 == line_count;
+            while let Some(&(line, index, place)) = pieces.get(next_piece)
+                && (line == line_index || last)
+            {
+                next_piece += 1;
+                if line > line_index && !parts.relatives.contains_key(&index) {
+                    continue;
                 }
+                // The first of them stands for the others.
+                while last && pieces.get(next_piece).is_some_and(|piece| piece.1 == index) {
+                    next_piece += 1;
+                }
+                self.relative_box(&mut parts, inline, Some(index));
+                let relative = &inline.relatives[index];
+                let piece = relative.pieces[place];
+                let piece = Piece {
+                    x: piece.x.map(|x| origin.x + x),
+                    y: piece.y.map(|y| origin.y + y),
+                    ..piece
+                };
+                slices.place(relative.mover.owner, &relative.mover.css, &piece);
             }
-            let mut boxes = Vec::new();
-            boxes.resize_with(inline.relatives.len(), || None);
+            let mut boxes = HashMap::new();
             let baseline = origin.y + metrics.baseline;
             for slice in slices.finish(containing_rect.size.width, self.resources, self.images) {
                 let own = inline.relative_owned_by(slice.owner);
                 if let Some(relative) = own {
-                    boxes[relative] = Some(slice);
+                    boxes.insert(relative, slice);
                     continue;
                 }
                 let relative = self.relative_of_slice(inline, slice.owner, owner);
@@ -578,11 +597,19 @@ impl Emitter<'_, '_> {
                     relative.map_or(Point::default(), |index| inline.relatives[index].offset);
                 let fragment = slice_fragment(slice, id, around, baseline);
                 let id = self.put(shifted(fragment, offset), &mut placed, top);
-                parts.slices[relative.map_or(0, |index| index + 1)].push(id);
+                parts.of(relative).slices.push(id);
+            }
+            for (bytes, relative) in inline.moved(line.text_range()) {
+                moved.push(Displaced {
+                    line: line_index,
+                    bytes,
+                    by: inline.relatives[relative].offset,
+                    fragment: parts.id(Some(relative)).unwrap_or(line_id),
+                });
             }
             // Inner boxes first, since those around them list them.
-            for (index, relative) in inline.relatives.iter().enumerate().rev() {
-                let (Some(id), Some(mut slice)) = (parts.boxes[index], boxes[index].take()) else {
+            while let Some((index, part)) = parts.relatives.pop_last() {
+                let Some(mut slice) = boxes.remove(&index) else {
                     continue;
                 };
                 // Transforms do not apply to an inline box.
@@ -590,24 +617,14 @@ impl Emitter<'_, '_> {
                 properties.transform = Default::default();
                 properties.perspective = None;
                 properties.preserve_3d = false;
-                let around = relative
-                    .around
-                    .and_then(|around| parts.boxes[around])
-                    .unwrap_or(line_id);
-                let mut fragment = slice_fragment(slice, id, around, baseline);
+                let relative = &inline.relatives[index];
+                let around = parts.id(relative.around).unwrap_or(line_id);
+                let mut fragment = slice_fragment(slice, part.id, around, baseline);
                 fragment.containing_block = Some(parent);
-                let (place, children) = parts.take(index + 1);
+                let (place, children) = part.children(true);
                 fragment.children = children;
                 let id = self.put(shifted(fragment, relative.offset), &mut placed, top);
                 parts.push(relative.around, place, id);
-            }
-            for (bytes, relative) in inline.moved(line.text_range()) {
-                moved.push(Displaced {
-                    line: line_index,
-                    bytes,
-                    by: inline.relatives[relative].offset,
-                    fragment: parts.boxes[relative].unwrap_or(line_id),
-                });
             }
             let mut fragment = simple_fragment(
                 line_id,
@@ -618,7 +635,7 @@ impl Emitter<'_, '_> {
                 origin.y + metrics.baseline,
                 self.empty_paint.clone(),
             );
-            fragment.children = parts.take(0).1;
+            fragment.children = parts.line.children(!inline.relatives.is_empty()).1;
             fragments.push(self.put(fragment, &mut placed, top));
             line_ids.push(line_id);
         }
@@ -714,15 +731,15 @@ impl Emitter<'_, '_> {
         relative: Option<usize>,
     ) -> FragmentId {
         let Some(index) = relative else {
-            return parts.line;
+            return parts.line.id;
         };
-        if let Some(id) = parts.boxes[index] {
+        if let Some(id) = parts.id(relative) {
             return id;
         }
         let relative = &inline.relatives[index];
         self.relative_box(parts, inline, relative.around);
         let id = self.out.ids.next(relative.mover.owner, FragmentKind::Box);
-        parts.boxes[index] = Some(id);
+        parts.relatives.insert(index, Part::new(id));
         for &child in &relative.placed {
             // The first of its fragments stands for all of them.
             self.tree[child].containing_inline.get_or_insert(id);
@@ -756,44 +773,64 @@ impl Emitter<'_, '_> {
     }
 }
 
-/// The children of a line's fragment and of the relative inline boxes on it.
+/// The fragments of a line and of the relative inline boxes on it.
 struct Parts {
-    line: FragmentId,
-    /// The fragments of the relative inline boxes, where they are on the line.
-    boxes: Vec<Option<FragmentId>>,
-    /// The inline boxes painted below the rest: the line's own first, then
-    /// those of each relative inline box.
-    slices: Vec<Vec<FragmentId>>,
+    line: Part,
+    relatives: BTreeMap<usize, Part>,
+}
+
+/// A fragment that is being made, with its children.
+struct Part {
+    id: FragmentId,
+    /// The inline boxes painted below the rest.
+    slices: Vec<FragmentId>,
     /// The rest, each with its place in the text.
-    children: Vec<Vec<(usize, FragmentId)>>,
+    rest: Vec<(usize, FragmentId)>,
 }
 
 impl Parts {
-    fn new(line: FragmentId, inline: &Inline) -> Self {
-        let count = inline.relatives.len();
+    fn new(line: FragmentId) -> Self {
         Self {
-            line,
-            boxes: vec![None; count],
-            slices: vec![Vec::new(); count + 1],
-            children: vec![Vec::new(); count + 1],
+            line: Part::new(line),
+            relatives: BTreeMap::new(),
         }
+    }
+
+    fn id(&self, relative: Option<usize>) -> Option<FragmentId> {
+        Some(self.relatives.get(&relative?)?.id)
+    }
+
+    /// A relative inline box that has its fragment, or the line.
+    fn of(&mut self, relative: Option<usize>) -> &mut Part {
+        relative
+            .and_then(|index| self.relatives.get_mut(&index))
+            .unwrap_or(&mut self.line)
     }
 
     fn push(&mut self, relative: Option<usize>, place: usize, id: FragmentId) {
-        self.children[relative.map_or(0, |index| index + 1)].push((place, id));
+        self.of(relative).rest.push((place, id));
+    }
+}
+
+impl Part {
+    fn new(id: FragmentId) -> Self {
+        Self {
+            id,
+            slices: Vec::new(),
+            rest: Vec::new(),
+        }
     }
 
-    /// The children at `index` in paint order, with the first one's place.
-    fn take(&mut self, index: usize) -> (usize, Box<[FragmentId]>) {
-        let mut children = std::mem::take(&mut self.children[index]);
-        if !self.boxes.is_empty() {
-            // Positioned boxes are painted in document order, which can
-            // differ from the order on the line.
-            children.sort_by_key(|&(place, _)| place);
+    /// The children in paint order, with the first one's place. Positioned
+    /// boxes are painted in document order, which can differ from the order
+    /// on the line.
+    fn children(mut self, positioned: bool) -> (usize, Box<[FragmentId]>) {
+        if positioned {
+            self.rest.sort_by_key(|&(place, _)| place);
         }
-        let place = children.first().map_or(0, |&(place, _)| place);
-        let mut ids = std::mem::take(&mut self.slices[index]);
-        ids.extend(children.into_iter().map(|(_, id)| id));
+        let place = self.rest.first().map_or(0, |&(place, _)| place);
+        let mut ids = self.slices;
+        ids.extend(self.rest.into_iter().map(|(_, id)| id));
         (place, ids.into_boxed_slice())
     }
 }

@@ -41,7 +41,7 @@ pub(crate) struct Flow {
     pub origin: Point,
     /// The painted line fragments, in order.
     pub lines: Box<[FragmentId]>,
-    /// What relative inline boxes move.
+    /// What relative inline boxes move, in the order of the text.
     pub moved: Rc<[Displaced]>,
     pub layout: Rc<Layout<TextBrush>>,
     pub text: Rc<String>,
@@ -63,9 +63,10 @@ pub(crate) struct Displaced {
 
 /// What moves the text at `byte` of a line.
 pub(crate) fn moved_at(moved: &[Displaced], line: usize, byte: usize) -> Option<&Displaced> {
-    moved
-        .iter()
-        .find(|moved| moved.line == line && moved.bytes.contains(&byte))
+    let after = moved.partition_point(|moved| (moved.line, moved.bytes.start) <= (line, byte));
+    moved[..after]
+        .last()
+        .filter(|moved| moved.line == line && moved.bytes.contains(&byte))
 }
 
 pub(crate) type FlowId = u32;

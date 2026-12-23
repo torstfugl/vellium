@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: MIT
-use std::{collections::HashMap, ops::Range, rc::Rc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    rc::Rc,
+};
 
 use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout};
 use style::values::{computed::TextTransform, generics::text::GenericTextIndent};
@@ -107,6 +111,10 @@ pub(crate) struct Inline {
     pub(crate) relatives: Vec<Relative>,
     /// The elements with text in a relative inline box, with the innermost.
     in_relative: HashMap<NodeId, usize>,
+    /// The relative inline boxes by their elements.
+    owned: HashMap<NodeId, usize>,
+    /// Where the boxes are in `objects`, if there are relative inline boxes.
+    places: HashMap<Id, usize>,
     single_line: bool,
     is_control: bool,
     pub(crate) layout: Option<Rc<TextLayout<TextBrush>>>,
@@ -292,6 +300,8 @@ impl Inline {
             block_positioned: Vec::new(),
             relatives: Vec::new(),
             in_relative: HashMap::new(),
+            owned: HashMap::new(),
+            places: HashMap::new(),
             single_line,
             is_control,
             layout: None,
@@ -311,8 +321,10 @@ impl Inline {
         for token in tokens {
             match token {
                 Token::Relative(mover) => {
+                    let index = result.relatives.len();
+                    result.owned.entry(mover.owner).or_insert(index);
                     result.relatives.push(Relative::new(mover, relative));
-                    relative = Some(result.relatives.len() - 1);
+                    relative = Some(index);
                 }
                 Token::EndRelative => {
                     relative = relative.and_then(|inner: usize| result.relatives[inner].around);
@@ -455,6 +467,10 @@ impl Inline {
                     at_word_start = true;
                 }
             }
+        }
+        if !result.relatives.is_empty() {
+            let objects = result.objects.iter().enumerate();
+            result.places = objects.map(|(place, object)| (object.id, place)).collect();
         }
         result
     }
@@ -610,14 +626,12 @@ impl Inline {
 
     /// The innermost relative inline box around a box in the paragraph.
     pub(crate) fn relative_around(&self, id: Id) -> Option<usize> {
-        self.objects.iter().find(|object| object.id == id)?.relative
+        self.objects[*self.places.get(&id)?].relative
     }
 
     /// The relative inline box of an element itself.
     pub(crate) fn relative_owned_by(&self, owner: NodeId) -> Option<usize> {
-        self.relatives
-            .iter()
-            .position(|relative| relative.mover.owner == owner)
+        self.owned.get(&owner).copied()
     }
 
     /// Whether an out-of-flow box at `index` belongs to the line after `line`.
@@ -635,41 +649,42 @@ impl Inline {
             && self.text[..index].ends_with(' ')
     }
 
-    /// Where a box is in the text.
+    /// Where a box is in the text of a paragraph with relative inline boxes.
     pub(crate) fn place_of(&self, id: Id) -> usize {
-        let object = self.objects.iter().find(|object| object.id == id);
-        object.map_or(0, |object| object.index)
+        let place = self.places.get(&id);
+        place.map_or(0, |&place| self.objects[place].index)
     }
 
     /// The text and boxes from `bytes` that are in a relative inline box, with
-    /// the innermost one.
-    pub(crate) fn moved(
-        &self,
-        bytes: Range<usize>,
-    ) -> impl Iterator<Item = (Range<usize>, usize)> + '_ {
-        let limit = bytes.clone();
-        let texts = self
+    /// the innermost one, in the order of the text.
+    pub(crate) fn moved(&self, bytes: Range<usize>) -> Vec<(Range<usize>, usize)> {
+        if self.relatives.is_empty() {
+            return Vec::new();
+        }
+        let first = self
             .segments
+            .partition_point(|segment| segment.range.end <= bytes.start);
+        let texts = self.segments[first..]
             .iter()
-            .filter_map(|segment| Some((segment.range.clone(), self.relative_of(segment.owner)?)));
-        let boxes = self
+            .take_while(|segment| segment.range.start < bytes.end)
+            .filter_map(|segment| {
+                let range = segment.range.start.max(bytes.start)..segment.range.end.min(bytes.end);
+                Some((range, self.relative_of(segment.owner)?))
+            });
+        let first = self
             .objects
+            .partition_point(|object| object.index < bytes.start);
+        let boxes = self.objects[first..]
             .iter()
+            .take_while(|object| object.index < bytes.end)
             .filter(|object| object.kind == InlineBoxKind::InFlow)
             .filter_map(|object| {
                 let end = object.index + '\u{fffc}'.len_utf8();
                 Some((object.index..end, object.relative?))
             });
-        texts
-            .chain(boxes)
-            .filter(move |_| !self.relatives.is_empty())
-            .map(move |(range, relative)| {
-                (
-                    range.start.max(limit.start)..range.end.min(limit.end),
-                    relative,
-                )
-            })
-            .filter(|(range, _)| !range.is_empty())
+        let mut moved: Vec<_> = texts.chain(boxes).collect();
+        moved.sort_unstable_by_key(|(range, _)| range.start);
+        moved
     }
 
     pub(crate) fn ranges(&self, bytes: Range<usize>) -> Vec<TextRange> {
@@ -1071,12 +1086,12 @@ impl BoxTree<'_> {
                     .offset(relative.mover.offset(block, rtl, &self.calcs));
             }
             let mut moved_reach = Rect::ZERO;
-            let mut in_relatives = Vec::new();
+            let mut in_relatives = BTreeMap::<usize, Vec<_>>::new();
             let mut layouts: HashMap<_, _> = objects
                 .into_iter()
                 .zip(&inline.objects)
                 .map(|((object, layout, candidates, correction), source)| {
-                    (object.id, (layout, candidates, correction, source.relative))
+                    (object.id, (layout, candidates, correction, source))
                 })
                 .collect();
             for (line_index, line) in layout.lines().enumerate() {
@@ -1095,12 +1110,8 @@ impl BoxTree<'_> {
                         };
                         let mut x = item.x;
                         let mut y = line.metrics().block_min_coord;
-                        let index = inline
-                            .objects
-                            .iter()
-                            .find(|object| object.id == child)
-                            .map_or(0, |object| object.index);
-                        let relative = layouts.get(&item.id).and_then(|object| object.3);
+                        let source = layouts[&item.id].3;
+                        let (index, relative) = (source.index, source.relative);
                         // A box that was block-level starts at the line's
                         // start edge, below any content ahead of it, without
                         // breaking the text around it.
@@ -1137,13 +1148,15 @@ impl BoxTree<'_> {
                             },
                         };
                         match relative {
-                            Some(relative) => in_relatives.push((relative, candidate)),
+                            Some(relative) => {
+                                in_relatives.entry(relative).or_default().push(candidate);
+                            }
                             None => out_of_flow.push(candidate),
                         }
                         continue;
                     }
                     let child = Id::from(item.id as usize);
-                    let (mut layout, mut candidates, correction, relative) =
+                    let (mut layout, mut candidates, correction, source) =
                         layouts.remove(&item.id).expect("inline object placed once");
                     layout.location.x = if self[child].marker_outside {
                         if rtl {
@@ -1166,7 +1179,7 @@ impl BoxTree<'_> {
                     let own = crate::relative_offset(&self[child].style, block, rtl, &self.calcs);
                     layout.location.x += own.x;
                     layout.location.y += own.y;
-                    let Some(relative) = relative else {
+                    let Some(relative) = source.relative else {
                         candidates.translate(layout.location);
                         out_of_flow.append(&mut candidates);
                         self[child].layout = layout;
@@ -1184,7 +1197,10 @@ impl BoxTree<'_> {
                         });
                     }
                     candidates.translate(layout.location);
-                    in_relatives.extend(candidates.iter().map(|&inner| (relative, inner)));
+                    if !candidates.is_empty() {
+                        let waiting = in_relatives.entry(relative).or_default();
+                        waiting.extend(candidates.iter().copied());
+                    }
                     self[child].layout = layout;
                 }
             }

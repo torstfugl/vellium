@@ -753,3 +753,37 @@ fn offsets_in_a_relative_inline_box_are_percentages_of_the_block() {
         );
     }
 }
+
+/// The least time that a change of the first text takes in a paragraph with
+/// `count` elements of this style.
+fn typing_time(count: usize, style: &str) -> std::time::Duration {
+    let mut fixture = sans_page("");
+    let built = build(&mut fixture, r#"<div id="d">word </div>"#);
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+    let mut page = Page::open(&pack, built);
+    let (paragraph, text) = (page.ids["d"], page.texts[0]);
+    let mut edits = Edits::new();
+    for _ in 0..count {
+        let element = edits.element(paragraph, "s", &[("style", style)]);
+        edits.text(element, "2");
+        edits.text(paragraph, " word ");
+    }
+    edits.flush(&mut [&mut page.engine]);
+    page.engine.update_layout(&input()).unwrap();
+    let run = |run: usize| {
+        edits.set_text(text, &format!("word{} ", "x".repeat(run % 2 + 1)));
+        let start = std::time::Instant::now();
+        edits.flush(&mut [&mut page.engine]);
+        page.engine.update_layout(&input()).unwrap();
+        start.elapsed()
+    };
+    (0..5).map(run).min().unwrap()
+}
+
+#[test]
+fn typing_among_many_relative_inline_boxes_costs_about_what_static_ones_do() {
+    const STYLE: &str = "font-size: 75%; line-height: 0; top: -.5em";
+    let moved = typing_time(8000, &format!("{STYLE}; position: relative"));
+    let still = typing_time(8000, STYLE);
+    assert!(moved < still * 3, "relative {moved:?}, static {still:?}");
+}
