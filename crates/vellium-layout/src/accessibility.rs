@@ -76,17 +76,10 @@ pub(crate) struct Placement {
     /// Each after the one around it. One that is gone leaves its place, as
     /// the nodes know their spaces by index.
     scrollers: Vec<Option<Scroller>>,
-    /// The exposed DOM nodes.
-    nodes: HashMap<NodeId, Exposed>,
-}
-
-#[derive(Clone, Copy)]
-struct Exposed {
-    id: ax::NodeId,
-    /// Its space, an index into the scroll containers: the one inside a
-    /// scroll container for its own node, as its transform moves its bounds
-    /// too.
-    space: usize,
+    /// The spaces of the exposed DOM nodes, by index into the scroll
+    /// containers: the one inside a scroll container for its own node, as its
+    /// transform moves its bounds too.
+    nodes: HashMap<NodeId, u32>,
 }
 
 /// What a projection got from the layout.
@@ -141,7 +134,7 @@ struct Paragraph<'a> {
     moved: &'a [Displaced],
     /// How many lines the paragraphs before it have.
     line_base: usize,
-    nodes: &'a HashMap<NodeId, Exposed>,
+    placement: &'a Placement,
 }
 
 impl Paragraph<'_> {
@@ -252,7 +245,7 @@ impl Paragraph<'_> {
         rtl: bool,
         metrics: &parley::layout::LineMetrics,
     ) -> Option<Run> {
-        let space = self.nodes.get(&units[0].0)?.space;
+        let space = self.placement.space_of(units[0].0)?;
         let first = &units[0].1;
         let left = units.iter().map(|(_, u)| u.x).fold(f32::INFINITY, f32::min);
         let right = units
@@ -329,20 +322,14 @@ impl Placement {
     /// The scroll container that a node owns.
     fn scroller(&self, owner: NodeId) -> Option<&Scroller> {
         self.scrollers
-            .get(self.nodes.get(&owner)?.space)?
+            .get(self.space_of(owner)?)?
             .as_ref()
             .filter(|scroller| scroller.owner == owner)
     }
 
     /// Adds a DOM node in the space `outer`, and a space for what is in it if
     /// it scrolls. Returns the space inside.
-    fn add(
-        &mut self,
-        geometry: &Geometry<'_>,
-        owner: NodeId,
-        id: ax::NodeId,
-        outer: usize,
-    ) -> usize {
+    fn add(&mut self, geometry: &Geometry<'_>, owner: NodeId, outer: usize) -> usize {
         let mut space = outer;
         if let Some(fragment) = geometry.boxes(owner).find(|f| scrolls(f).is_some()) {
             space = self.scrollers.len();
@@ -352,13 +339,13 @@ impl Placement {
                 outer,
             }));
         }
-        self.nodes.insert(owner, Exposed { id, space });
+        self.nodes.insert(owner, space as u32);
         space
     }
 
     fn remove(&mut self, owner: NodeId) {
         if self.scroller(owner).is_some() {
-            let space = self.nodes[&owner].space;
+            let space = self.nodes[&owner] as usize;
             self.scrollers[space] = None;
         }
         self.nodes.remove(&owner);
@@ -370,10 +357,14 @@ impl Placement {
             && self.scrollers.iter().flatten().count() < self.scrollers.len() / 2
     }
 
+    fn space_of(&self, owner: NodeId) -> Option<usize> {
+        self.nodes.get(&owner).map(|&space| space as usize)
+    }
+
     /// The space of a DOM node, and of what is in it.
     pub fn space(&self, ids: &A11yNodeIds, id: ax::NodeId) -> Option<usize> {
         match ids.resolve(ax::TreeId::ROOT, id)? {
-            A11yNode::Dom(owner) => Some(self.nodes.get(&owner.node)?.space),
+            A11yNode::Dom(owner) => self.space_of(owner.node),
             _ => None,
         }
     }
@@ -395,9 +386,9 @@ impl Placement {
             if let Some(A11yNode::Dom(owner)) = ids.resolve(ax::TreeId::ROOT, id) {
                 let owner = owner.node;
                 if id == tree.root {
-                    placement.nodes.insert(owner, Exposed { id, space });
+                    placement.nodes.insert(owner, 0);
                 } else {
-                    space = placement.add(geometry, owner, id, outer);
+                    space = placement.add(geometry, owner, outer);
                 }
             }
             pending.extend(index[&id].children().iter().map(|&child| (child, space)));
@@ -437,7 +428,7 @@ pub(crate) fn attach(
 ) -> Result<Attached, EngineError> {
     let geometry = places.geometry;
     let mut attached = Attached::default();
-    let nodes = &placement.nodes;
+    let space_of = |owner| placement.nodes[&owner] as usize;
     let mut owners = BTreeMap::new();
     for (i, (ax, node)) in tree.nodes.iter_mut().enumerate() {
         let Some(A11yNode::Dom(target)) = ids.resolve(ax::TreeId::ROOT, *ax) else {
@@ -448,7 +439,7 @@ pub(crate) fn attach(
             node.add_action(ax::Action::ScrollIntoView);
             node.add_action(ax::Action::ScrollToPoint);
         }
-        let space = nodes[&target.node].space;
+        let space = space_of(target.node);
         node.set_bounds(places.element(space, target.node, &layout.out.table_parts));
         if placement.scroller(target.node).is_some() {
             match places.transform(space) {
@@ -576,10 +567,7 @@ pub(crate) fn attach(
         }
         let mut node = ax::Node::new(role);
         node.set_value(text);
-        node.set_bounds(places.rects(
-            nodes[&fragment.owner].space,
-            &[(fragment, fragment.border_box)],
-        ));
+        node.set_bounds(places.rects(space_of(fragment.owner), &[(fragment, fragment.border_box)]));
         tree.nodes.push((id, node));
     }
     attached.numbered.extend(ordinals.into_keys());
@@ -609,7 +597,7 @@ pub(crate) fn attach(
             flow: None,
             moved: &[],
             line_base,
-            nodes,
+            placement,
         };
         let mut field_runs = p.runs(places, |bytes| {
             Some((
@@ -627,7 +615,7 @@ pub(crate) fn attach(
             node.set_character_lengths(Vec::new());
             let end = field.positions.source_at_byte(text.len());
             let rect = field.caret(end);
-            let place = places.run(nodes[&owner].space, fragment, Point::default(), rect);
+            let place = places.run(space_of(owner), fragment, Point::default(), rect);
             node.set_bounds(place.bounds);
             if let Some(transform) = place.transform {
                 node.set_transform(transform);
@@ -670,7 +658,7 @@ pub(crate) fn attach(
             flow: Some(id),
             moved: &flow.moved,
             line_base,
-            nodes,
+            placement,
         };
         runs.extend(p.runs(places, |bytes| {
             let i = flow

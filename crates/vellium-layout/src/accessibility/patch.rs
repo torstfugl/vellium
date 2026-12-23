@@ -18,7 +18,7 @@ use vellium_types::{
 };
 
 use super::{
-    Attached, Exposed, Part as TreePart, Placement, Stages, attach, marker_text,
+    Attached, Part as TreePart, Placement, Stages, attach, marker_text,
     place::{Places, bends, scrolls},
     view::View,
 };
@@ -241,7 +241,7 @@ impl Projection {
         owner: NodeId,
         layout: &LayoutEngine,
     ) -> ax::Rect {
-        let space = self.placement.nodes[&owner].space;
+        let space = self.placement.nodes[&owner] as usize;
         // A scroll container's node moves with it, but is in the one around.
         let around = self.placement.scroller(owner).map_or(space, |s| s.outer);
         let parts = &layout.out.table_parts;
@@ -269,7 +269,7 @@ impl Projection {
     ) {
         for (id, fragment, text) in generated {
             let fragment = &places.geometry.tree.nodes[&fragment];
-            let space = self.placement.nodes[&fragment.owner].space;
+            let space = self.placement.nodes[&fragment.owner] as usize;
             self.settle_generated(places, fragment, space);
             let known = self.generated.get_mut(&fragment.owner);
             let known = known
@@ -289,9 +289,9 @@ impl Projection {
         for (id, runs) in runs {
             let flow = layout.out.flows.get(id).expect("a paragraph with runs");
             let fragment = &places.geometry.tree.nodes[&flow.fragment];
-            let steady = runs
-                .iter()
-                .all(|run| places.steady(self.placement.nodes[&run.owner].space, fragment, true));
+            let steady = runs.iter().all(|run| {
+                places.steady(self.placement.nodes[&run.owner] as usize, fragment, true)
+            });
             self.unsteady(Part::Paragraph(id), steady);
             self.paragraphs.insert(
                 id,
@@ -463,7 +463,7 @@ impl Projection {
                 let id = *id;
                 let mut node = ax::Node::new(ax::Role::ListMarker);
                 node.set_value(text);
-                let space = self.placement.nodes[&item].space;
+                let space = self.placement.nodes[&item] as usize;
                 node.set_bounds(self.settle_generated(places, fragment, space));
                 nodes.push((id, node));
             }
@@ -518,8 +518,8 @@ impl Projection {
         }
         for made in edited.made.iter().filter(|made| made.fresh) {
             self.forget(made.id, &mut old_runs);
-            let outer = self.placement.nodes[&made.parent].space;
-            self.placement.add(geometry, made.id, made.ax, outer);
+            let outer = self.placement.nodes[&made.parent] as usize;
+            self.placement.add(geometry, made.id, outer);
         }
         let Some(mut moved) = self.moved(geometry, layout, &edited.rebuilt) else {
             return Ok(None);
@@ -610,7 +610,7 @@ impl Projection {
             if let Some(node) = self.nodes.get_mut(&owner) {
                 set_name(node, &name, &description);
             }
-            if let Some(&Exposed { id, .. }) = self.placement.nodes.get(&owner) {
+            if let Some(id) = semantics.id(owner) {
                 patch.names.push((id, name, description));
             }
         }
@@ -628,7 +628,7 @@ impl Projection {
             tree.nodes.push((made.ax, made.node));
         }
         for &owner in &moved.elements {
-            let Some(&Exposed { id, .. }) = self.placement.nodes.get(&owner) else {
+            let Some(id) = semantics.id(owner) else {
                 continue;
             };
             let bounds = self.settle_element(places, owner, layout);
@@ -642,7 +642,7 @@ impl Projection {
             }
         }
         for &text in &texts {
-            if let Some(&Exposed { id, .. }) = self.placement.nodes.get(&text) {
+            if let Some(id) = semantics.id(text) {
                 let node = vellium_a11y::text(document, text).expect("a text with a node");
                 tree.nodes.push((id, node));
             }
@@ -692,7 +692,8 @@ impl Projection {
             let runs = &self.paragraphs[&id].runs;
             for runs in runs.chunk_by(|a, b| a.owner == b.owner) {
                 let owner = runs[0].owner;
-                let Exposed { id: node, space } = self.placement.nodes[&owner];
+                let node = semantics.id(owner).expect("a text with runs");
+                let space = self.placement.nodes[&owner] as usize;
                 let mut bounds: Option<ax::Rect> = None;
                 for run in runs {
                     let rect = places.run(space, fragment, flow.origin, run.rect).bounds;
@@ -724,7 +725,7 @@ impl Projection {
             let known = self.generated.get(&fragment.owner);
             let known = known.into_iter().flatten().find(|g| g.fragment == id);
             if let Some(&(node, _)) = known.and_then(|g| g.node.as_ref()) {
-                let space = self.placement.nodes[&fragment.owner].space;
+                let space = self.placement.nodes[&fragment.owner] as usize;
                 let bounds = self.settle_generated(places, fragment, space);
                 patch.bounds.push((node, bounds));
             }

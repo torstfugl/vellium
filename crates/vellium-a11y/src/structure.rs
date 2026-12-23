@@ -117,7 +117,15 @@ impl Tree {
                 },
             );
         }
+        // Most have one child, and a list grows to four at first.
+        for kept in tree.nodes.values_mut() {
+            kept.children.shrink_to_fit();
+        }
         tree
+    }
+
+    pub fn id(&self, id: NodeId) -> Option<ax::NodeId> {
+        self.nodes.get(&id).map(|kept| kept.ax)
     }
 
     pub fn role(&self, id: NodeId) -> Option<Role> {

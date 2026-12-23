@@ -153,6 +153,11 @@ impl ProjectionCache {
         }
     }
 
+    /// The ID of a node of the last projection.
+    pub fn id(&self, id: NodeId) -> Option<ax::NodeId> {
+        self.tree.id(id)
+    }
+
     /// What the changes since the last call reach, or `None` to ask for a new
     /// projection.
     pub fn edited(
