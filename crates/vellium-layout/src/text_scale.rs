@@ -350,6 +350,11 @@ impl TextScales {
         changes
     }
 
+    /// Makes the next [`Self::find_near`] walk through all of the text.
+    pub fn forget_units(&mut self) {
+        self.units.clear();
+    }
+
     /// What [`Self::find_near`] found.
     pub fn near(&self) -> &[Near] {
         &self.near

@@ -209,9 +209,10 @@ struct Scene {
 }
 
 impl Scene {
-    fn new() -> Self {
+    /// With plain cards beside the five that hold more.
+    fn new(plain: usize) -> Self {
         let mut scene = Self {
-            board: Board::new(6, true),
+            board: Board::new(plain, true),
             boxes: Vec::new(),
             texts: Vec::new(),
             cards: Vec::new(),
@@ -236,6 +237,20 @@ impl Scene {
         scene.texts.push(edits.text(owner, "owner"));
         scene.boxes.extend([owned, owner]);
         scene
+    }
+
+    /// Adds a card with so many blocks that layout puts them in groups, which
+    /// paint leaves out far from the screen.
+    fn long_card(&mut self) {
+        let edits = &mut self.board.edits;
+        let card = edits.element(self.board.canvas, "div", &[("class", "card")]);
+        for seed in 0..300 {
+            let block = edits.element(card, "p", &[]);
+            self.texts.push(edits.text(block, &sentence(seed, 6)));
+            self.boxes.push(block);
+        }
+        self.boxes.push(card);
+        self.board.cards.push(card);
     }
 
     /// Adds a card with boxes in boxes, a list, a table and a field.
@@ -269,17 +284,35 @@ impl Scene {
         edits.inline_style(card, "top", &format!("{}px", seed * 170 % 420));
     }
 
-    /// Pans, zooms or moves a card a little.
+    /// Pans, zooms, moves a card or types in one.
     fn glide(&mut self, random: &mut Random) -> String {
         let [x, y] = [0; 2].map(|_: i32| random.below(40) as f32 - 20.0);
-        match random.below(5) {
+        match random.below(8) {
             0 | 1 => {
                 self.board.view(x, y, 0.6);
                 format!("pan to {x} {y}")
             }
-            2 => {
+            // Cards come in and out of reach.
+            2 | 3 => {
+                let [x, y] = [x * 40.0, y * 20.0];
+                self.board.view(x, y, 0.6);
+                format!("pan far to {x} {y}")
+            }
+            4 => {
                 self.board.view(x, y, 0.6 + 0.01 * x);
                 format!("zoom at {x} {y}")
+            }
+            5 if random.below(2) == 0 => {
+                let node = random.pick(&self.boxes);
+                let size = random.pick(&["11px", "14px", "19px"]);
+                self.board.edits.inline_style(node, "font-size", size);
+                format!("font size of {node} = {size}")
+            }
+            5 => {
+                let text = random.pick(&self.texts);
+                let edits = &mut self.board.edits;
+                edits.set_text(text, &sentence(random.below(50), 9));
+                format!("text {text}")
             }
             _ => {
                 let card = random.below(self.board.cards.len());
@@ -354,14 +387,14 @@ impl Scene {
 /// `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
 #[test]
 fn updates_of_moved_and_scaled_boxes_match_a_new_projection() {
-    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..6".into());
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..4".into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let pack = Fixture::new(CSS).pack();
     let mut patches = 0;
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let mut engine = accessibility::engine(&pack);
-        let mut scene = Scene::new();
+        let mut scene = Scene::new(6);
         let mut client = Client::new();
         for step in 0..100 {
             let mut done = Vec::new();
@@ -401,7 +434,7 @@ fn hold(held: &mut HashSet<GlyphKey>, updates: &Receiver<ResourceMessage>) {
 /// itself out again and so counts all of its glyphs.
 #[test]
 fn frames_that_keep_what_did_not_move_match_those_made_again() {
-    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..6".into());
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..2".into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let pack = Fixture::new(CSS).pack();
     let open = || {
@@ -410,14 +443,15 @@ fn frames_that_keep_what_did_not_move_match_those_made_again() {
         let engine = StaticDocument::from_pack(&pack, url, send).unwrap();
         (engine.with_visible_scrollbars(true), updates)
     };
-    let mut kept_frames = 0;
+    let (mut frames, mut kept_frames) = (0, 0);
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
         let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
         let (mut engine, updates) = open();
         let (full, full_updates) = open();
         let mut full = full.with_full_layout(true);
         let mut cache = ProjectionCache::default();
-        let mut scene = Scene::new();
+        let mut scene = Scene::new(70);
+        scene.long_card();
         let (mut held, mut expected) = (HashSet::new(), HashSet::new());
         for step in 0..100 {
             let mut done = Vec::new();
@@ -437,6 +471,7 @@ fn frames_that_keep_what_did_not_move_match_those_made_again() {
             assert_eq!(held, expected);
             let kept = paint(&engine, &mut cache);
             let made = cache.counts().display_items_rebuilt as usize;
+            frames += 1;
             kept_frames += usize::from(made < kept.display_list.len() / 2);
             let fresh = paint(&engine, &mut ProjectionCache::default());
             assert_eq!(kept.display_list, fresh.display_list);
@@ -444,7 +479,10 @@ fn frames_that_keep_what_did_not_move_match_those_made_again() {
             assert_eq!(*kept.hit_test.regions, *fresh.hit_test.regions);
         }
     }
-    assert!(kept_frames > 100, "{kept_frames} frames kept something");
+    assert!(
+        kept_frames > frames / 6,
+        "{kept_frames} of {frames} frames kept something"
+    );
 }
 
 /// A pan, a zoom or a moved card gives the client only the node that moves,

@@ -588,6 +588,9 @@ impl<'pack> StaticDocument<'pack> {
             index: &self.boxes,
         };
         self.text_scales.project(&geometry, dpr as f32);
+        if self.full_layout {
+            self.text_scales.forget_units();
+        }
         let mut near = self.text_scales.find_near(&self.snapshot);
         // The glyphs of the same text can have changed.
         let same = || {
@@ -609,9 +612,10 @@ impl<'pack> StaticDocument<'pack> {
                 .map_or(1.0, |font| font.size * dpr as f32)
         };
         let snapshot = &mut self.snapshot;
-        if self
-            .uploads
-            .refit(&mut near, &changes.made, snapshot, fonts, dpr)?
+        if !self.full_layout
+            && self
+                .uploads
+                .refit(&mut near, &changes.made, snapshot, fonts, dpr)?
         {
             return Ok(self.text_scales.assign_changed(snapshot, &near, &size));
         }
