@@ -2,14 +2,18 @@
 //! A canvas of cards under a transform that pans and zooms, as in a
 //! whiteboard. For what a frame costs, run
 //! `cargo test --release -p vellium-layout --test static_layout canvas_cost -- --ignored --nocapture`.
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    sync::mpsc::Receiver,
+    time::{Duration, Instant},
+};
 
 use vellium_layout::StaticDocument;
 use vellium_paint::ProjectionCache;
 use vellium_types::{
     engine::DocumentEngine,
     journal::{ElementState, Opcode},
-    render::resource_channel,
+    render::{GlyphKey, ResourceKey, ResourceMessage, ResourceUpdate, resource_channel},
 };
 
 use super::{
@@ -265,6 +269,27 @@ impl Scene {
         edits.inline_style(card, "top", &format!("{}px", seed * 170 % 420));
     }
 
+    /// Pans, zooms or moves a card a little.
+    fn glide(&mut self, random: &mut Random) -> String {
+        let [x, y] = [0; 2].map(|_: i32| random.below(40) as f32 - 20.0);
+        match random.below(5) {
+            0 | 1 => {
+                self.board.view(x, y, 0.6);
+                format!("pan to {x} {y}")
+            }
+            2 => {
+                self.board.view(x, y, 0.6 + 0.01 * x);
+                format!("zoom at {x} {y}")
+            }
+            _ => {
+                let card = random.below(self.board.cards.len());
+                let [x, y] = [x * 9.0 + 200.0, y * 9.0 + 200.0];
+                self.board.place(card, x, y);
+                format!("card {card} to {x} {y}")
+            }
+        }
+    }
+
     fn step(&mut self, random: &mut Random) -> String {
         let canvas = self.board.canvas;
         let node = random.pick(&self.boxes);
@@ -354,6 +379,72 @@ fn updates_of_moved_and_scaled_boxes_match_a_new_projection() {
         patches += client.patches;
     }
     assert!(patches > 100, "{patches} patches");
+}
+
+/// The bitmaps of scaled glyphs that a renderer holds after more updates.
+fn hold(held: &mut HashSet<GlyphKey>, updates: &Receiver<ResourceMessage>) {
+    for message in updates.try_iter() {
+        match message.update {
+            ResourceUpdate::PutGlyph { key, .. } if key.scale != GlyphKey::units(1.0) => {
+                assert!(held.insert(key), "{key:?} is made twice");
+            }
+            ResourceUpdate::Free {
+                key: ResourceKey::Glyph(key),
+            } => assert!(held.remove(&key), "{key:?} is freed twice"),
+            _ => {}
+        }
+    }
+}
+
+/// Follows a canvas with what the last frame kept, and compares each frame
+/// with one that is painted from nothing and with a document that lays all of
+/// itself out again and so counts all of its glyphs.
+#[test]
+fn frames_that_keep_what_did_not_move_match_those_made_again() {
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..6".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let pack = Fixture::new(CSS).pack();
+    let open = || {
+        let (send, updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        (engine.with_visible_scrollbars(true), updates)
+    };
+    let mut kept_frames = 0;
+    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let (mut engine, updates) = open();
+        let (full, full_updates) = open();
+        let mut full = full.with_full_layout(true);
+        let mut cache = ProjectionCache::default();
+        let mut scene = Scene::new();
+        let (mut held, mut expected) = (HashSet::new(), HashSet::new());
+        for step in 0..100 {
+            let mut done = Vec::new();
+            if step > 0 {
+                done.push(if random.below(3) == 0 {
+                    scene.step(&mut random)
+                } else {
+                    scene.glide(&mut random)
+                });
+            }
+            eprintln!("seed {seed}, step {step}: {}", done.join(", "));
+            scene.board.edits.flush(&mut [&mut engine, &mut full]);
+            engine.update_layout(&input()).unwrap();
+            full.update_layout(&input()).unwrap();
+            hold(&mut held, &updates);
+            hold(&mut expected, &full_updates);
+            assert_eq!(held, expected);
+            let kept = paint(&engine, &mut cache);
+            let made = cache.counts().display_items_rebuilt as usize;
+            kept_frames += usize::from(made < kept.display_list.len() / 2);
+            let fresh = paint(&engine, &mut ProjectionCache::default());
+            assert_eq!(kept.display_list, fresh.display_list);
+            assert_eq!(kept.property_trees, fresh.property_trees);
+            assert_eq!(*kept.hit_test.regions, *fresh.hit_test.regions);
+        }
+    }
+    assert!(kept_frames > 100, "{kept_frames} frames kept something");
 }
 
 /// A pan, a zoom or a moved card gives the client only the node that moves,

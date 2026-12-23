@@ -526,6 +526,19 @@ pub(crate) fn culled(
     misses(ink, scroll.reach(covers)).then_some((id, covers))
 }
 
+/// The transform origin of a fragment in the space around it.
+fn transform_origin(fragment: &Fragment) -> [f32; 3] {
+    let Point { x, y } = fragment.border_box.origin;
+    let [left, top, z] = fragment.style.transform_origin;
+    [left + x, top + y, z]
+}
+
+/// The transform of a fragment in the space around it.
+pub(crate) fn own_transform(fragment: &Fragment) -> Matrix {
+    let own = fragment.style.transform.unwrap_or(IDENTITY);
+    with_origin(own, transform_origin(fragment))
+}
+
 #[derive(Debug)]
 pub(crate) struct PropertyBuilder {
     pub document: DocumentId,
@@ -678,16 +691,13 @@ impl PropertyBuilder {
         if style.top_layer.is_some() {
             decoration = self.viewport;
         }
-        let mut origin = style.transform_origin;
-        origin[0] += fragment.border_box.origin.x;
-        origin[1] += fragment.border_box.origin.y;
         let animated_transform = style.animations.iter().any(affects_transform);
         if style.transform.is_some()
             || animated_transform
             || fragment.sticky.is_some()
             || style.preserve_3d
         {
-            let local = with_origin(style.transform.unwrap_or(IDENTITY), origin);
+            let local = own_transform(fragment);
             decoration.transform = self.transform(TransformNode {
                 fragment: Some(fragment.id),
                 parent: decoration.transform,
@@ -736,7 +746,7 @@ impl PropertyBuilder {
         if !style.animations.is_empty() {
             self.animations.push(AnimationTarget::new(
                 style,
-                origin,
+                transform_origin(fragment),
                 animated_transform.then(|| {
                     (
                         decoration.transform,

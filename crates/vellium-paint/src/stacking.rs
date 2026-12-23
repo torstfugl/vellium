@@ -26,6 +26,8 @@ pub(crate) struct PaintFragment {
     pub content: PropertyRefs,
     /// Where the space of its geometry starts, in the document's.
     pub origin: Point,
+    /// The space around it, in which it was not [`crate::properties::culled`].
+    pub space: crate::TransformId,
     /// It added no property nodes.
     pub plain: bool,
 }

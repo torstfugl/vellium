@@ -11,7 +11,7 @@ use crate::{
     DisplayItem, Frame, HitRegion, ImageSource, Primitive, ScrollId,
     frame::{Source, emit, hit_target},
     input::*,
-    properties::{PropertyBuilder, ScrollAhead, TransformId, culled},
+    properties::{PropertyBuilder, ScrollAhead, TransformId, culled, own_transform},
     stacking::{PaintFragment, Phase},
 };
 
@@ -52,8 +52,10 @@ pub(crate) struct Step {
 
 impl Walk {
     /// The next frame, if all that differs from `last` is what the fragments
-    /// among `changed`, or any without it, draw. `same_paths` says that no node has other event
-    /// parents or listeners than before. `None` leaves the walk unusable.
+    /// among `changed`, or any without it, draw, the transforms they have and
+    /// how much there is to scroll in them. `same_paths` says that no node has
+    /// other event parents or listeners than before. `None` leaves the walk
+    /// unusable.
     pub fn repaint(
         &mut self,
         last: &Frame,
@@ -62,13 +64,15 @@ impl Walk {
         (mirror, same_paths): (&dyn MirrorRead, bool),
         resource_updates: ResourceSeq,
     ) -> Option<(Frame, crate::PaintCounts)> {
-        let may_differ = |id| changed.is_none_or(|changed| changed.contains(id));
+        let may_differ = |id: &FragmentId| changed.is_none_or(|changed| changed.contains(id));
         // A change elsewhere is below a skipped fragment, or its parent
         // changed too.
         let mut again = Vec::new();
+        let mut grown = Vec::new();
+        let mut rescrolled = false;
         let trees = &last.property_trees;
-        let nodes = (&*trees.transforms, &*trees.scrolls, &*trees.animations);
-        let screen = self.fragments.first()?.fragment.border_box;
+        let mut transforms = None;
+        let mut scrolls = trees.scrolls.clone();
         for (index, paint) in self.fragments.iter_mut().enumerate() {
             if !may_differ(&paint.id) {
                 continue;
@@ -80,30 +84,65 @@ impl Walk {
             if !redraws_alone(paint, &fragment) {
                 return None;
             }
-            let space = (paint.decoration.transform, TransformId(0));
-            if fragment.ink_overflow != paint.fragment.ink_overflow
-                && fragment
-                    .ink_overflow
-                    .is_some_and(|ink| culled(nodes, space, ink, screen, &self.ahead).is_some())
+            if fragment.style.transform != paint.fragment.style.transform
+                || fragment.style.transform_origin != paint.fragment.style.transform_origin
             {
-                return None;
+                let transforms = transforms.get_or_insert_with(|| trees.transforms.to_vec());
+                let node = &mut transforms[paint.decoration.transform.0 as usize];
+                node.local = own_transform(&fragment);
+            }
+            if let (Some(old), Some(new)) = (&paint.fragment.scroll, &fragment.scroll)
+                && old.content != new.content
+                && (new.scroll_x || new.scroll_y)
+            {
+                scrolls[paint.content.scroll.0 as usize].overflow = new.content;
+                rescrolled = true;
+            }
+            if fragment.ink_overflow != paint.fragment.ink_overflow {
+                grown.push(index);
             }
             paint.fragment = fragment;
             again.push(index as u32);
         }
-        for skipped in self
-            .skipped
-            .iter()
-            .filter(|skipped| may_differ(&skipped.id))
-        {
+        let screen = self.fragments.first()?.fragment.border_box;
+        let moved = transforms.is_some() || rescrolled;
+        let transforms = transforms.map_or_else(|| trees.transforms.clone(), Arc::from);
+        if moved {
+            // That can bring anything in or out of reach.
+            grown = (0..self.fragments.len()).collect();
+            for scroll in &mut scrolls {
+                scroll.covers = None;
+            }
+        }
+        for index in grown {
+            let paint = &self.fragments[index];
+            let ink = paint.fragment.ink_overflow;
+            let nodes = (&*transforms, &*scrolls, &*trees.animations);
+            if ink.is_some_and(|ink| {
+                culled(nodes, (paint.space, TransformId(0)), ink, screen, &self.ahead).is_some()
+            }) {
+                return None;
+            }
+        }
+        for skipped in &self.skipped {
+            let changed = may_differ(&skipped.id);
+            if !changed && !moved {
+                continue;
+            }
             let fragment = tree.fragment(skipped.id, skipped.origin)?;
             let boxless = fragment.style.display == Display::None;
             let space = (skipped.space, TransformId(0));
+            let nodes = (&*transforms, &*scrolls, &*trees.animations);
             let by = fragment
                 .ink_overflow
                 .filter(|_| !boxless)
                 .and_then(|ink| culled(nodes, space, ink, screen, &self.ahead))
-                .map(|(scroll, _)| scroll);
+                .map(|(scroll, covers)| {
+                    if scroll != ScrollId(0) {
+                        scrolls[scroll.0 as usize].covers = Some(covers);
+                    }
+                    scroll
+                });
             if by != skipped.by || boxless != skipped.by.is_none() {
                 return None;
             }
@@ -158,6 +197,8 @@ impl Walk {
         }
         let mut frame = last.clone();
         frame.display_list = Arc::new(items);
+        frame.property_trees.transforms = transforms;
+        frame.property_trees.scrolls = scrolls;
         frame.hit_test.regions = regions.into();
         frame.resource_updates = resource_updates;
         frame.damage = crate::Damage::Full;
@@ -204,12 +245,38 @@ fn redraws_alone(paint: &PaintFragment, new: &Fragment) -> bool {
         && *padding == old.padding
         && *border == old.border
         && *margin == old.margin
-        && *scroll == old.scroll
+        && same_scroll(old.scroll.as_deref(), scroll.as_deref())
         && *sticky == old.sticky
         && draws_plainly(content)
         && draws_plainly(&old.content)
         && style.text_shadows.is_empty()
-        && *style == old.style
+        && (*style == old.style || only_moves(&old.style, style))
+}
+
+/// Whether two scroll frames differ at most in how much they hold.
+fn same_scroll(old: Option<&ScrollFrame>, new: Option<&ScrollFrame>) -> bool {
+    match (old, new) {
+        (Some(old), Some(new)) => {
+            let content = old.content;
+            *old == ScrollFrame { content, ..*new }
+        }
+        _ => old.is_none() && new.is_none(),
+    }
+}
+
+/// Whether two styles differ only in where the transform moves the box, which
+/// has one before and after.
+fn only_moves(old: &PaintValues, new: &PaintValues) -> bool {
+    old.transform.is_some()
+        && new.transform.is_some()
+        && new.animations.is_empty()
+        && *old
+            == PaintValues {
+                transform: old.transform,
+                transform_origin: old.transform_origin,
+                transform_reference: old.transform_reference,
+                ..new.clone()
+            }
 }
 
 /// The item in a frame with the resources of `updates`, which a canvas names.

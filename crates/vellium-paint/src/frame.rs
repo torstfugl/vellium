@@ -757,6 +757,7 @@ fn prepare(
             decoration,
             content,
             origin,
+            space: inherited.transform,
             plain: properties.node_count() == nodes,
         });
     }

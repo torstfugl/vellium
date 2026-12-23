@@ -114,7 +114,7 @@ pub enum BoxArea {
     Text,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundLayer {
     pub area: BoxArea,
     pub origin: Rect,
@@ -127,7 +127,7 @@ pub struct Outline {
     pub offset: f32,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PaintValues {
     pub scrollbars: Option<Arc<vellium_types::fragment::ScrollbarAppearance>>,
     pub resize_grip: Option<ResizeGrip>,
