@@ -820,7 +820,7 @@ fn collapses_through(node: &crate::tree::BoxNode) -> bool {
 
 /// The edges a box adds to its scroll container's overflow, from its
 /// border box origin, as Taffy has them. A box with no extent adds none.
-fn overflow_contribution(node: &crate::tree::BoxNode) -> Option<Rect<f32>> {
+pub(crate) fn overflow_contribution(node: &crate::tree::BoxNode) -> Option<Rect<f32>> {
     let layout = &node.layout;
     let style = &node.style;
     let overflow = style.overflow;

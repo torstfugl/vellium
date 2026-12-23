@@ -809,3 +809,34 @@ fn a_point_where_moved_text_is_clipped_does_not_find_it() {
         );
     }
 }
+
+#[test]
+fn what_sticks_out_of_a_box_on_a_line_scrolls_the_block_around_it() {
+    assert_scroll_sizes(&[
+        (
+            r#"<div id="a"><span class="moved" style="display: inline-block; top: 9px">eps</span></div>"#,
+            [640, 33],
+        ),
+        (
+            r#"<div id="a"><span style="display: inline-block"><span class="moved" style="top: 15px">eps</span></span></div>"#,
+            [640, 35],
+        ),
+        (
+            r#"<div id="a"><span class="moved" style="display: inline-block">eps<i class="on" style="top: 40px; height: 20px">x</i></span></div>"#,
+            [640, 64],
+        ),
+        (
+            r#"<div id="a"><span style="display: inline-block; height: 10px; width: 10px; vertical-align: top"><b style="display: block; height: 50px; width: 700px"></b></span></div>"#,
+            [700, 50],
+        ),
+        (
+            r#"<div id="a"><span style="display: inline-flex; height: 10px; width: 10px; vertical-align: top"><b style="height: 50px; width: 700px; flex: none"></b></span></div>"#,
+            [700, 50],
+        ),
+        // What a box clips goes no further.
+        (
+            r#"<div id="a"><span style="display: inline-block; height: 10px; width: 10px; vertical-align: top; overflow: hidden"><b style="display: block; height: 50px; width: 700px"></b></span></div>"#,
+            [640, 24],
+        ),
+    ]);
+}

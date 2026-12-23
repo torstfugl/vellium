@@ -1085,7 +1085,7 @@ impl BoxTree<'_> {
                     .unwrap_or_default()
                     .offset(relative.mover.offset(block, rtl, &self.calcs));
             }
-            let mut moved_reach = Rect::ZERO;
+            let mut boxes_reach = Rect::ZERO;
             let mut in_relatives = BTreeMap::<usize, Vec<_>>::new();
             let mut layouts: HashMap<_, _> = objects
                 .into_iter()
@@ -1177,33 +1177,35 @@ impl BoxTree<'_> {
                     // Relative positioning moves an atomic inline after the
                     // line is laid out, as it moves a block.
                     let own = crate::relative_offset(&self[child].style, block, rtl, &self.calcs);
-                    layout.location.x += own.x;
-                    layout.location.y += own.y;
-                    let Some(relative) = source.relative else {
-                        candidates.translate(layout.location);
-                        out_of_flow.append(&mut candidates);
-                        self[child].layout = layout;
-                        continue;
-                    };
-                    let offset = inline.relatives[relative].offset;
-                    if offset != vellium_types::Point::default() {
-                        layout.location.x += offset.x;
-                        layout.location.y += offset.y;
-                        moved_reach = moved_reach.union(Rect {
-                            left: layout.location.x,
-                            right: layout.location.x + layout.size.width,
-                            top: layout.location.y,
-                            bottom: layout.location.y + layout.size.height,
+                    let offset = source
+                        .relative
+                        .map(|relative| inline.relatives[relative].offset)
+                        .unwrap_or_default();
+                    layout.location.x += own.x + offset.x;
+                    layout.location.y += own.y + offset.y;
+                    self[child].layout = layout;
+                    if !self[child].marker_outside
+                        && let Some(reach) = crate::stacks::overflow_contribution(&self[child])
+                    {
+                        boxes_reach = boxes_reach.union(Rect {
+                            left: layout.location.x + reach.left,
+                            right: layout.location.x + reach.right,
+                            top: layout.location.y + reach.top,
+                            bottom: layout.location.y + reach.bottom,
                         });
                     }
                     candidates.translate(layout.location);
+                    let Some(relative) = source.relative else {
+                        out_of_flow.append(&mut candidates);
+                        continue;
+                    };
                     if !candidates.is_empty() {
                         let waiting = in_relatives.entry(relative).or_default();
                         waiting.extend(candidates.iter().copied());
                     }
-                    self[child].layout = layout;
                 }
             }
+            reach = Some(boxes_reach);
             if !inline.relatives.is_empty() {
                 let placed = self.place_in_relatives(
                     id,
@@ -1213,7 +1215,7 @@ impl BoxTree<'_> {
                     &mut out_of_flow,
                     basis,
                 );
-                reach = Some(moved_reach.union(placed));
+                reach = Some(boxes_reach.union(placed));
             }
         }
         let mut measured_width = layout.width();
