@@ -15,6 +15,7 @@ use vellium_types::{
 };
 
 use crate::{
+    index::Index,
     names::{Names, control_value, pseudo_text},
     roles,
 };
@@ -23,7 +24,7 @@ use crate::{
 pub struct ProjectionCache {
     pub(crate) properties: BTreeMap<NodeId, Node>,
     styles: BTreeMap<NodeId, StyleInputs>,
-    pub(crate) dependents: BTreeMap<NodeId, BTreeSet<NodeId>>,
+    pub(crate) index: Index,
     /// Whether any node owns another through `aria-owns`.
     pub(crate) owns: bool,
     dirty: BTreeSet<NodeId>,
@@ -114,7 +115,7 @@ impl ProjectionCache {
         };
         let reached = self.reached(doc);
         let named = |&id: &NodeId| {
-            self.dependents.contains_key(&id)
+            self.index.readers(id).next().is_some()
                 || !self.dirty.contains(&id) && self.names_from_content(doc, id)
         };
         if !reached.iter().any(named) {
@@ -124,7 +125,7 @@ impl ProjectionCache {
         if self.owns || reached.iter().any(|&id| self.in_context(doc, id)) {
             return None;
         }
-        let names = Names::index(doc, true, |_| {});
+        let names = Names::new(doc, &self.index);
         for id in reached {
             let Some(node) = self.properties.get_mut(&id) else {
                 continue;
@@ -166,7 +167,7 @@ impl ProjectionCache {
         while let Some(id) = pending.pop() {
             if reached.insert(id) {
                 pending.extend(doc.flat_parent(id));
-                pending.extend(self.dependents.get(&id).into_iter().flatten());
+                pending.extend(self.index.readers(id));
             }
         }
         reached
@@ -185,7 +186,6 @@ impl ProjectionCache {
     pub fn invalidate(&mut self, doc: &Document) {
         if self.rescan {
             self.properties.clear();
-            self.dependents.clear();
         } else {
             for id in self.reached(doc) {
                 self.properties.remove(&id);

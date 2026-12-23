@@ -13,24 +13,25 @@ use style::{
 use vellium_mirror::Document;
 use vellium_types::{NodeId, a11y::accesskit::Role};
 
-use crate::{excluded, roles};
+use crate::{
+    excluded,
+    index::{Index, scope},
+    roles,
+};
 
+/// Reads names and descriptions through an [`Index`].
 pub(crate) struct Names<'a> {
     doc: &'a Document,
-    ids: BTreeMap<NodeId, BTreeMap<&'a str, NodeId>>,
-    labels: BTreeMap<NodeId, Vec<NodeId>>,
-    pub base_href: Option<&'a str>,
+    index: &'a Index,
     pub owned: BTreeMap<NodeId, Vec<NodeId>>,
     pub transferred: BTreeSet<NodeId>,
-    pub title: String,
-    pub modal: Option<NodeId>,
 }
 
 pub(crate) fn normalize(value: &str) -> String {
     value.split_ascii_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn labelable(doc: &Document, id: NodeId) -> bool {
+pub(crate) fn labelable(doc: &Document, id: NodeId) -> bool {
     match doc.html_element(id) {
         Some("input") => !doc
             .attribute_str(id, "type")
@@ -67,131 +68,18 @@ pub(crate) fn pseudo_text(doc: &Document, id: NodeId, pseudo: PseudoElement) -> 
         .collect()
 }
 
-// Sparse candidates arrive in mirror-ID order. Resolve ambiguities with one
-// preorder walk, including each connected shadow tree in its own DOM order.
-fn tree_ranks(doc: &Document) -> BTreeMap<NodeId, usize> {
-    let mut ranks = BTreeMap::new();
-    let mut pending = vec![doc.root()];
-    while let Some(id) = pending.pop() {
-        ranks.insert(id, ranks.len());
-        pending.extend(doc.children(id).unwrap_or_default().iter().rev().copied());
-        pending.extend(doc.shadow_root(id));
-    }
-    ranks
-}
-
 impl<'a> Names<'a> {
-    pub fn index(doc: &'a Document, sparse: bool, mut visit: impl FnMut(NodeId)) -> Self {
-        let mut index = Self {
+    pub fn new(doc: &'a Document, index: &'a Index) -> Self {
+        Self {
             doc,
-            ids: BTreeMap::new(),
-            labels: BTreeMap::new(),
-            base_href: None,
+            index,
             owned: BTreeMap::new(),
             transferred: BTreeSet::new(),
-            title: String::new(),
-            modal: None,
-        };
-        let ranks = std::cell::OnceCell::new();
-        let rank = |id: &NodeId| ranks.get_or_init(|| tree_ranks(doc))[id];
-        let mut labels = Vec::new();
-        let mut head_candidates = Vec::new();
-
-        let mut record = |id, scope| {
-            if let Some(value) = doc.attribute_str(id, "id").filter(|s| !s.is_empty()) {
-                let ids = index.ids.entry(scope).or_default();
-                ids.entry(value)
-                    .and_modify(|existing| {
-                        if sparse && rank(&id) < rank(existing) {
-                            *existing = id;
-                        }
-                    })
-                    .or_insert(id);
-            }
-            match doc.html_element(id) {
-                Some("base") if scope == doc.root() && doc.attribute_str(id, "href").is_some() => {
-                    head_candidates.push(id)
-                }
-                Some("label") => labels.push(id),
-                Some("title") if scope == doc.root() => head_candidates.push(id),
-                Some("dialog")
-                    if doc.control_state(id).bits()
-                        & vellium_types::journal::ElementState::TOPMOST_MODAL.bits()
-                        != 0 =>
-                {
-                    index.modal = Some(id)
-                }
-                _ => {}
-            }
-        };
-        if let Some(candidates) = doc.accessibility_name_candidates().filter(|_| sparse) {
-            for &id in candidates {
-                if doc.is_connected(id) {
-                    record(id, doc.containing_shadow_root(id).unwrap_or(doc.root()));
-                }
-            }
-        } else {
-            let mut stack = vec![(doc.root(), doc.root())];
-            while let Some((id, scope)) = stack.pop() {
-                visit(id);
-                record(id, scope);
-                stack.extend(
-                    doc.children(id)
-                        .unwrap_or_default()
-                        .iter()
-                        .rev()
-                        .map(|&c| (c, scope)),
-                );
-                if let Some(shadow) = doc.shadow_root(id) {
-                    stack.push((shadow, shadow));
-                }
-            }
         }
-        if sparse && head_candidates.len() > 1 {
-            head_candidates.sort_by_cached_key(rank);
-        }
-        index.base_href = head_candidates
-            .iter()
-            .copied()
-            .find(|&id| doc.html_element(id) == Some("base"))
-            .and_then(|id| doc.attribute_str(id, "href"));
-        index.title = head_candidates
-            .into_iter()
-            .filter(|&id| doc.html_element(id) == Some("title"))
-            .map(|id| normalize(&raw_text(doc, id)))
-            .find(|s| !s.is_empty())
-            .unwrap_or_default();
-        for label in labels {
-            let control = if let Some(target) = doc.attribute_str(label, "for") {
-                index.by_id(label, target).filter(|&id| labelable(doc, id))
-            } else {
-                let mut nodes = doc.children(label).unwrap_or_default().to_vec();
-                nodes.reverse();
-                std::iter::from_fn(|| {
-                    let id = nodes.pop()?;
-                    nodes.extend(doc.children(id).unwrap_or_default().iter().rev().copied());
-                    Some(id)
-                })
-                .find(|&id| labelable(doc, id))
-            };
-            if let Some(control) = control {
-                index.labels.entry(control).or_default().push(label);
-            }
-        }
-        if sparse {
-            for labels in index.labels.values_mut().filter(|ids| ids.len() > 1) {
-                labels.sort_by_cached_key(rank);
-            }
-        }
-        index
     }
 
     pub(crate) fn by_id(&self, owner: NodeId, id: &str) -> Option<NodeId> {
-        let scope = self
-            .doc
-            .containing_shadow_root(owner)
-            .unwrap_or(self.doc.root());
-        self.ids.get(&scope)?.get(id).copied()
+        self.index.by_id(scope(self.doc, owner), id)
     }
 
     pub fn targets(&self, owner: NodeId, attr: &str) -> Vec<NodeId> {
@@ -204,7 +92,7 @@ impl<'a> Names<'a> {
     }
 
     pub fn labels(&self, id: NodeId) -> &[NodeId] {
-        self.labels.get(&id).map_or(&[], Vec::as_slice)
+        self.index.labels(id)
     }
 
     fn hidden(&self, id: NodeId) -> bool {
@@ -427,7 +315,8 @@ impl<'a> Names<'a> {
         if let Some(v) = attr("aria-label").filter(|v| !v.trim().is_empty()) {
             return (normalize(v), false);
         }
-        if let Some(labels) = self.labels.get(&id) {
+        let labels = self.labels(id);
+        if !labels.is_empty() {
             let label = normalize(
                 &labels
                     .iter()
@@ -524,7 +413,7 @@ impl<'a> Names<'a> {
     }
 }
 
-fn raw_text(doc: &Document, id: NodeId) -> String {
+pub(crate) fn raw_text(doc: &Document, id: NodeId) -> String {
     let mut out = Vec::new();
     let mut stack = vec![id];
     while let Some(id) = stack.pop() {

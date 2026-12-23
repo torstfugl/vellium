@@ -3,6 +3,7 @@
 
 mod cache;
 mod collections;
+mod index;
 pub use cache::{Edited, ProjectionCache};
 /// Accessible alternative for a generated CSS box in the finalized layout.
 pub fn generated_text(doc: &Document, id: NodeId, before: bool) -> String {
@@ -21,6 +22,7 @@ mod names;
 mod popover;
 mod properties;
 mod roles;
+use index::Index;
 use names::Names;
 
 use vellium_mirror::Document;
@@ -416,7 +418,7 @@ pub fn build(
         .as_deref_mut()
         .is_some_and(|cache| cache.refresh_styles(doc));
     let sparse = cache.is_some() && !initial;
-    let mut names = Names::index(doc, sparse, |id| {
+    let mut index = Index::of(doc, sparse, |id| {
         if initial && let Some(cache) = cache.as_deref_mut() {
             cache.sample_style(doc, id);
         }
@@ -430,11 +432,13 @@ pub fn build(
             start.elapsed().as_micros()
         );
     }
-    let effective_base = names.base_href.and_then(|href| base.join(href).ok());
+    let effective_base = index.base_href(doc).and_then(|href| base.join(href).ok());
     let base = effective_base.as_ref().unwrap_or(base);
-    let mut nodes = vec![(root, web_area(&names.title))];
+    let modal = index.modal(doc);
+    let title = index.title(doc);
+    let mut nodes = vec![(root, web_area(&title))];
     let mut exposed = std::collections::BTreeMap::new();
-    let roots = match names.modal {
+    let roots = match modal {
         Some(id)
             if std::iter::successors(doc.flat_parent(id), |&n| doc.flat_parent(n)).any(|n| {
                 doc.computed_style(n)
@@ -446,8 +450,7 @@ pub fn build(
         Some(id) => vec![id],
         None => doc.flat_children(doc.root()).into_owned(),
     };
-    let modal_disabled = names
-        .modal
+    let modal_disabled = modal
         .and_then(|id| {
             std::iter::successors(doc.flat_parent(id), |&p| doc.flat_parent(p))
                 .find_map(|id| aria_disabled(doc, id))
@@ -533,6 +536,10 @@ pub fn build(
         .enumerate()
         .flat_map(|(index, (_, node))| node.children().iter().map(move |&child| (child, index)))
         .collect();
+    if cache.is_some() {
+        index.note_all_reads(doc, exposed.keys().copied());
+    }
+    let mut names = Names::new(doc, &index);
     let mut claimed = std::collections::BTreeSet::new();
     let mut appended = std::collections::BTreeMap::<usize, Vec<ax::NodeId>>::new();
     let mut order: Vec<_> = exposed
@@ -615,16 +622,6 @@ pub fn build(
             if !description.is_empty() {
                 cached.set_description(description);
             }
-            for source in names
-                .labels(id)
-                .iter()
-                .copied()
-                .chain(names.targets(id, "aria-labelledby"))
-                .chain(names.targets(id, "aria-describedby"))
-                .chain(names.owned.get(&id).into_iter().flatten().copied())
-            {
-                cache.dependents.entry(source).or_default().insert(id);
-            }
         }
     }
     // Native selects expose their displayed option label, including the
@@ -683,6 +680,9 @@ pub fn build(
             .parse()
             .ok()
     });
+    if let Some(cache) = cache {
+        cache.index = index;
+    }
     Ok(AccessibleDocument {
         root,
         focus,
