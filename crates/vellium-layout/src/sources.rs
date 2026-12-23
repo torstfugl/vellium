@@ -109,7 +109,7 @@ impl Sources {
     }
 
     /// The first source at `byte` of the text or after it.
-    pub fn from_byte(&self, byte: usize) -> usize {
+    pub fn at_or_after(&self, byte: usize) -> usize {
         let after = self
             .runs
             .partition_point(|run| (run.first.byte as usize) < byte);
@@ -151,7 +151,7 @@ impl Sources {
 
     /// The source of the character that starts at `byte`.
     pub fn at_byte(&self, byte: usize) -> Option<(usize, Source)> {
-        let index = self.from_byte(byte);
+        let index = self.at_or_after(byte);
         let source = self.get(index)?;
         (source.byte as usize == byte).then_some((index, source))
     }
@@ -268,7 +268,7 @@ mod tests {
             }
             for byte in 0..list.last().map_or(3, |last| last.byte as usize + 6) {
                 let index = list.partition_point(|source| (source.byte as usize) < byte);
-                assert_eq!(runs.from_byte(byte), index);
+                assert_eq!(runs.at_or_after(byte), index);
                 let source = list
                     .get(index)
                     .filter(|source| source.byte as usize == byte);

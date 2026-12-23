@@ -535,7 +535,7 @@ impl Flow {
     }
 
     fn before(&self, document: &Document, bytes: &Range<usize>) -> Option<Caret> {
-        let index = self.sources.from_byte(bytes.start);
+        let index = self.sources.at_or_after(bytes.start);
         let source = self
             .sources
             .get(index)
@@ -544,7 +544,7 @@ impl Flow {
     }
 
     fn after(&self, document: &Document, bytes: &Range<usize>) -> Option<Caret> {
-        let last = self.sources.from_byte(bytes.end).checked_sub(1)?;
+        let last = self.sources.at_or_after(bytes.end).checked_sub(1)?;
         let source = self
             .sources
             .get(last)
