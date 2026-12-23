@@ -131,6 +131,28 @@ impl Sum {
         }
     }
 
+    /// What a scroll container with this much room scrolls to.
+    fn scrolled(&self, size: Size<f32>) -> Rect<f32> {
+        let (rect, limits) = (self.rect, self.limits);
+        let rect = Rect {
+            left: rect.left.max(limits.left),
+            right: rect.right.min(limits.right),
+            top: rect.top.max(limits.top),
+            bottom: rect.bottom.min(limits.bottom),
+        };
+        let all = rect.union(Rect {
+            right: size.width,
+            bottom: size.height,
+            ..Rect::ZERO
+        });
+        // Boxes with no height do not make one with none scroll sideways.
+        if all.right > all.left && all.bottom > all.top {
+            rect
+        } else {
+            Rect::ZERO
+        }
+    }
+
     /// Adds the boxes of a segment without transforms, if all are in reach.
     fn add_segment(&mut self, segment: &Segment, at: Point<f32>) -> bool {
         if !self.reaches(moved(segment.near, at)) {
@@ -172,16 +194,6 @@ fn reachable(size: Size<f32>, reversed: Point<bool>) -> Rect<f32> {
     limits
 }
 
-/// The part of `rect` within these limits.
-fn within(rect: Rect<f32>, limits: Rect<f32>) -> Rect<f32> {
-    Rect {
-        left: rect.left.max(limits.left),
-        right: rect.right.min(limits.right),
-        top: rect.top.max(limits.top),
-        bottom: rect.bottom.min(limits.bottom),
-    }
-}
-
 pub(crate) fn scrolls(style: &taffy::Style<style::Atom>) -> bool {
     style.overflow.x.is_scroll_container() || style.overflow.y.is_scroll_container()
 }
@@ -213,10 +225,9 @@ impl BoxTree<'_> {
             y: -border.top,
         };
         let flow = self.flow(id, origin, size, padding, reversed);
-        let limits = reachable(size, reversed);
         let mut sum = Sum {
             rect: flow,
-            limits,
+            limits: reachable(size, reversed),
             scrolls: true,
             transforms: false,
         };
@@ -225,8 +236,7 @@ impl BoxTree<'_> {
                 self.add_reach(child, origin, &mut sum);
             }
         }
-        output.scrollable_overflow_rect =
-            ScrollableOverflow::new(within(sum.rect, limits), reversed);
+        output.scrollable_overflow_rect = ScrollableOverflow::new(sum.scrolled(size), reversed);
         self[id].flow = flow;
     }
 
@@ -486,7 +496,7 @@ impl BoxTree<'_> {
             self.add_reach(child, origin, &mut sum);
         }
         reach.rect = match scrolls {
-            true => within(sum.rect, sum.limits),
+            true => sum.scrolled(size),
             false => sum.rect,
         };
         Some(reach)

@@ -153,6 +153,22 @@ fn the_end_margins_of_boxes_count() {
 }
 
 #[test]
+fn boxes_with_no_height_need_room_to_scroll_to() {
+    check(&[
+        (&["height: 0", "width: 200px; height: 0"], [100, 0, 100, 0]),
+        (
+            &["height: 0", "width: 200px; height: 20px"],
+            [200, 20, 85, 0],
+        ),
+        (&["", "width: 200px; height: 0"], [200, 45, 100, 45]),
+        (
+            &["width: 0; overflow: hidden", "width: 200px; height: 0"],
+            [200, 60, 0, 60],
+        ),
+    ]);
+}
+
+#[test]
 fn empty_grid_tracks_count() {
     check(&[
         (
