@@ -8,6 +8,9 @@ pub fn initialize_v8() {
     static INIT: Once = Once::new();
     INIT.call_once(|| {
         v8::V8::set_flags_from_string("--expose-gc");
+        // A compile job on another thread holds on to the objects it looks at,
+        // so what `gc()` frees would depend on how far such a job is.
+        v8::V8::set_flags_from_string("--no-concurrent-recompilation");
         v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
         v8::V8::initialize();
     });
