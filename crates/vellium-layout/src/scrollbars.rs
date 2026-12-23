@@ -676,6 +676,8 @@ pub(crate) fn layout(
         let edges = bar.edges(tree, viewport, false, kept.copied().unwrap_or_default());
         if edges != Edges::default() {
             bar.apply(tree, edges);
+            // The box around it holds its borders, whatever size it answers.
+            tree[id].restyled = true;
         }
         bars.0.insert(id, bar);
     }

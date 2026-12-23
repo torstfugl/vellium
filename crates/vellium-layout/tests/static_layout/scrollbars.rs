@@ -3,6 +3,7 @@ use super::{
     BODY, Fixture,
     editor::{Edits, sentence},
     find,
+    transform_overflow_tests::sizes,
 };
 use std::{collections::HashMap, time::Instant};
 use vellium_layout::StaticDocument;
@@ -1171,5 +1172,52 @@ fn both_scrollbars_stay_for_a_fraction_of_a_pixel() {
         };
         let found = (found.client_width, found.client_height);
         assert_eq!(found, expected, "{style}, {content:?}");
+    }
+}
+
+/// The scroll and client size of a box, after each of its styles in turn. The
+/// numbers are Chromium's, which are the same for a new page with that style.
+#[test]
+fn edited_boxes_have_the_scrollbars_of_new_ones() {
+    type Steps = &'static [(&'static str, [i32; 4])];
+    let cases: &[(&str, Steps)] = &[
+        // An empty flex container answers its parent as before.
+        (
+            "",
+            &[
+                ("display: flex; height: 60px", [100, 60, 100, 60]),
+                (
+                    "display: flex; height: 60px; scrollbar-gutter: stable",
+                    [85, 60, 85, 60],
+                ),
+                (
+                    "display: flex; height: 60px; scrollbar-gutter: stable both-edges",
+                    [70, 60, 70, 60],
+                ),
+                ("display: flex; height: 60px", [100, 60, 100, 60]),
+                (
+                    "display: flex; height: 60px; overflow: scroll",
+                    [85, 45, 85, 45],
+                ),
+            ],
+        ),
+    ];
+    let pack = Fixture::new("body { margin: 0 } #port { width: 100px; overflow: auto }").pack();
+    let frame = input(ScrollbarTheme::Fluent);
+    for (child, steps) in cases {
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let port = edits.element(BODY, "div", &[("id", "port")]);
+        if !child.is_empty() {
+            edits.element(port, "div", &[("style", child)]);
+        }
+        for (style, expected) in *steps {
+            edits.attribute(port, "style", style);
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&frame).unwrap();
+            assert_eq!(sizes(&mut engine, &frame, port), *expected, "{style}");
+        }
     }
 }
