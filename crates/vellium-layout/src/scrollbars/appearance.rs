@@ -24,7 +24,7 @@ pub(super) fn resolve(
 ) -> Option<ScrollbarAppearance> {
     let node = &tree[bar.id];
     let port = node.layout.size - node.layout.border.sum_axes();
-    let rect = tree[bar.id].reached_overflow();
+    let rect = tree[bar.id].scrolled_overflow();
     let needed = [
         rect.left < -0.001 || rect.right > port.width + 0.001,
         rect.top < -0.001 || rect.bottom > port.height + 0.001,

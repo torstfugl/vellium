@@ -300,6 +300,41 @@ fn reversed_flex_containers_scroll_back_from_their_end() {
     ]);
 }
 
+#[test]
+fn less_than_half_a_pixel_does_not_scroll() {
+    check(&[
+        (&["", "width: 100.4px"], [100, 60, 100, 60]),
+        (&["", "height: 60.49px"], [100, 60, 100, 60]),
+        (&["", "width: 100.5px"], [101, 45, 100, 45]),
+        (&["", "height: 60.6px"], [85, 61, 85, 60]),
+        (&["width: 100.3px", "width: 100.6px"], [101, 45, 100, 45]),
+        (&["width: 100.5px", "width: 101px"], [101, 60, 101, 60]),
+        (
+            &["margin-left: 0.5px", "width: 100.4px"],
+            [100, 60, 100, 60],
+        ),
+        (
+            &[
+                "position: relative",
+                "position: absolute; top: 0; left: 0; width: 100.4px",
+            ],
+            [100, 60, 100, 60],
+        ),
+        (&["direction: rtl", "width: 100.4px"], [100, 60, 100, 60]),
+        (
+            &[
+                "display: flex; flex-direction: column-reverse",
+                "height: 60.4px",
+            ],
+            [100, 60, 100, 60],
+        ),
+        (
+            &["overflow: hidden", "width: 100.4px; height: 60.4px"],
+            [100, 60, 100, 60],
+        ),
+    ]);
+}
+
 /// A long stack is laid out in segments, which add up their own boxes.
 #[test]
 fn long_stacks_count_margins_and_relative_boxes() {

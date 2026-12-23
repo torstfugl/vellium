@@ -29,7 +29,7 @@ use vellium_types::{
 use crate::{
     Id,
     css::stylo::{CSSPixelLength, FlexBasis, MaxSize, Overflow, Size as CssSize},
-    tree::{BoxNode, BoxTree, Content},
+    tree::{BoxNode, BoxTree, Content, exceeds},
 };
 
 fn constrained_size(
@@ -401,18 +401,9 @@ impl Candidate {
         let rect = tree[self.id].reached_overflow();
         let layout = &tree[self.id].layout;
         let port = layout.size - layout.border.sum_axes();
-        let over = |start: f32, end: f32, port: f32, room: f32| {
-            let content = end.max(port) - start.min(0.0);
-            if tree[self.id].reach.is_some() {
-                // Transforms often end within a pixel, which Chromium rounds off.
-                content.round() > (port + room).round()
-            } else {
-                content > port + room + 0.001
-            }
-        };
         [
-            over(rect.top, rect.bottom, port.height, room.height),
-            over(rect.left, rect.right, port.width, room.width),
+            exceeds(rect.top, rect.bottom, port.height, room.height),
+            exceeds(rect.left, rect.right, port.width, room.width),
         ]
     }
 

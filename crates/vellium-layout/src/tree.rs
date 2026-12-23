@@ -18,7 +18,7 @@ use crate::{
     Css, Id, LayoutCounts, controls, css,
     css::Calcs,
     inline::{Inline, LineCache},
-    reach::{Reach, Transformed},
+    reach::{Reach, Transformed, scrolls},
     relative::Mover,
     results::{Question, Results},
     splice,
@@ -282,6 +282,12 @@ impl IndexMut<Id> for Boxes {
     }
 }
 
+/// Whether content from `start` to `end` is larger than a box with this much
+/// room and more. Chromium compares whole pixels.
+pub(crate) fn exceeds(start: f32, end: f32, port: f32, room: f32) -> bool {
+    (end.max(port) - start.min(0.0)).round() > (port + room).round()
+}
+
 impl BoxNode {
     /// The scrollable overflow, with the transforms in the box.
     pub fn reached_overflow(&self) -> taffy::Rect<f32> {
@@ -289,6 +295,24 @@ impl BoxNode {
             Some(reach) => reach.rect,
             None => self.layout.scrollable_overflow_rect.rect(),
         }
+    }
+
+    /// How far the box scrolls. As in Chromium, less than half a pixel past an
+    /// edge is nothing to scroll to.
+    pub fn scrolled_overflow(&self) -> taffy::Rect<f32> {
+        let mut rect = self.reached_overflow();
+        if scrolls(&self.style) {
+            let port = self.layout.size - self.layout.border.sum_axes();
+            if !exceeds(rect.left, rect.right, port.width, 0.0) {
+                rect.left = rect.left.max(0.0);
+                rect.right = rect.right.min(port.width);
+            }
+            if !exceeds(rect.top, rect.bottom, port.height, 0.0) {
+                rect.top = rect.top.max(0.0);
+                rect.bottom = rect.bottom.min(port.height);
+            }
+        }
+        rect
     }
 
     /// Whether this is an inline `::before` or `::after`, which transforms do
