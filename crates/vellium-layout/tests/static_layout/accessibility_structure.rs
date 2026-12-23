@@ -826,3 +826,30 @@ fn owned_content_stays_in_the_names_that_an_edit_reaches() {
         assert_eq!(scene.client.patches, 1, "{reads}");
     }
 }
+
+/// A scroll container that is built again in its place still moves with the
+/// document.
+#[test]
+fn a_scroll_container_that_is_built_again_scrolls_with_the_document() {
+    let pack = Fixture::new(CSS).pack();
+    let [mut scroller, mut next] = [0; 2];
+    let mut scene = Scene::new(&pack, |edits| {
+        let [_, _, third, fourth] = ["", "", "scroller", ""].map(|class| {
+            let attributes = [("role", "group"), ("class", class)];
+            let block = edits.element(super::BODY, "div", &attributes);
+            edits.text(block, &sentence(3, 90));
+            block
+        });
+        [scroller, next] = [third, fourth];
+        edits.element(super::BODY, "div", &[("style", "height: 2000px")]);
+    });
+    scene.edits.remove(super::BODY, scroller);
+    scene.edits.insert(super::BODY, scroller, next);
+    scene.update();
+    for y in 0..40_u8 {
+        let y = f32::from(y) * 10.0;
+        scene.edits.record(Opcode::ScrollTo, 1, 0, y.to_bits());
+        scene.update();
+    }
+    assert_eq!(scene.client.patches, 41);
+}

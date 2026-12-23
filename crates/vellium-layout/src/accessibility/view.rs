@@ -125,6 +125,7 @@ impl View {
                 a == b
                     && new.get(a).is_none_or(|node| {
                         (node.role() == ax::Role::GenericContainer) == self.open.contains_key(a)
+                            && space_of(**a).is_none_or(|space| self.space(a) == Some(space))
                     })
             };
             let start = old.iter().zip(new_children).take_while(same).count();
@@ -169,6 +170,13 @@ impl View {
                 self.order.splice(at..at, slots);
             }
         }
+    }
+
+    /// The space of a node in the reading order or a container in it. A
+    /// scroll container that was built again has another one.
+    fn space(&self, id: &ax::NodeId) -> Option<usize> {
+        let shown = self.index.get(id).map(|&slot| self.shown[slot].space);
+        shown.or_else(|| self.open.get(id).map(|open| open.space))
     }
 
     /// Makes places for nodes in a container, and returns them in order.
