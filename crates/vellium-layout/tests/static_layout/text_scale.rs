@@ -495,17 +495,27 @@ fn transforms_multiply_in_3d_until_a_flat_box() {
 
 #[test]
 fn a_box_that_loses_its_transform_box_rescales_what_is_below() {
-    let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
-    let outer = fixture.element(BODY, "div", &[("style", "transform: scale(0.25)")]);
-    let inner = fixture.element(outer, "div", &[("style", "transform: translate(5px, 5px)")]);
-    let text = fixture.text(inner, "Text");
-    let plain = fixture.element(outer, "div", &[]);
-    let plain = fixture.text(plain, "Text");
-    let pack = fixture.pack();
-    let mut page = Page::new(&pack, 1.0);
-    page.style(outer, "display", "contents");
-    page.show(1000);
-    assert_eq!([page.scales(text), page.scales(plain)], [[1.0], [1.0]]);
+    // Transforms apply to neither.
+    for display in ["contents", "inline"] {
+        let mut fixture = Fixture::new("body { margin: 0; font: 16px monospace }");
+        let outer = "transform: scale(0.25); transform-style: preserve-3d";
+        let outer = fixture.element(BODY, "div", &[("style", outer)]);
+        let own = fixture.text(outer, "Text");
+        let inner = fixture.element(outer, "div", &[("style", "transform: translate(5px, 5px)")]);
+        let text = fixture.text(inner, "Text");
+        let deep = fixture.element(outer, "div", &[("style", "transform-style: preserve-3d")]);
+        let deep = fixture.text(deep, "Text");
+        let plain = fixture.element(outer, "div", &[]);
+        let plain = fixture.text(plain, "Text");
+        let pack = fixture.pack();
+        let mut page = Page::new(&pack, 1.0);
+        assert!(close(&page.scales(text), 0.25));
+        page.style(outer, "display", display);
+        page.show(1000);
+        for text in [own, text, deep, plain] {
+            assert_eq!(page.scales(text), [1.0], "{display}");
+        }
+    }
 }
 
 #[test]

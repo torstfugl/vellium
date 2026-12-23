@@ -10,8 +10,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_types::{
     Point, Rect, Size,
     fragment::{
-        AnimatedValue, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree,
-        PositionKind, Transform,
+        AnimatedValue, DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind,
+        FragmentTree, PositionKind, Transform,
     },
     render::FontInstanceId,
 };
@@ -157,6 +157,10 @@ enum Change {
 
 impl Change {
     fn of(fragment: &Fragment) -> Option<Self> {
+        let display = fragment.style.stacking.display;
+        if display == DisplayKind::Inline && !fragment.kind.is_replaced() {
+            return None;
+        }
         let properties = &fragment.style.properties;
         let keyframes: Box<[Linear]> = properties
             .animations
