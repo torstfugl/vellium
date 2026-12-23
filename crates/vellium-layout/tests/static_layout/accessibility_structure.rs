@@ -757,3 +757,22 @@ fn what_goes_below_a_light_child_without_a_slot_is_not_exposed() {
     scene.edits.insert(inside, text, 0);
     assert_eq!(scene.pass_through(light, inside, 0), 3);
 }
+
+/// A host and its shadow root are released in either order.
+#[test]
+fn a_released_host_takes_its_shadow_tree_with_it() {
+    let pack = Fixture::new(CSS).pack();
+    let [mut host, mut shadow] = [0; 2];
+    let mut scene = Scene::new(&pack, |edits| {
+        host = edits.element(super::BODY, "div", &[]);
+        shadow = edits.attach_shadow(host);
+        let inside = edits.element(shadow, "p", &[]);
+        edits.text(inside, "in the shadow tree");
+    });
+    scene.edits.remove(super::BODY, host);
+    scene.edits.record(Opcode::Release, host, 0, 0);
+    scene.update();
+    scene.edits.record(Opcode::Release, shadow, 0, 0);
+    scene.update();
+    assert_eq!(scene.client.patches, 2);
+}

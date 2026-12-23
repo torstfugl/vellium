@@ -1254,6 +1254,7 @@ impl Changes<'_> {
         // A detached parent can be finalized before its children. Break the
         // mirror's links without acknowledging ids JS did not release.
         let children = node.children.clone();
+        let shadow_root = node.shadow_root;
         let template_content = node.template_content;
         let template = match node.kind {
             NodeKind::Fragment { template } => template,
@@ -1296,6 +1297,10 @@ impl Changes<'_> {
             node.prev = None;
             node.next = None;
             self.children.entry(id).or_default().remove(child);
+        }
+        // Nothing leads from a released host to its shadow tree.
+        if let Some(root) = shadow_root {
+            self.children.entry(id).or_default().remove(root);
         }
         let slot = id
             .generation()
