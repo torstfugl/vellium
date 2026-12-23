@@ -10,7 +10,7 @@ use accesskit_consumer::{
 };
 use vellium_layout::StaticDocument;
 use vellium_types::{
-    DocumentId,
+    DocumentId, Size,
     a11y::{A11yNode, A11yNodeIds, A11yPatch, AccessibleDocument, accesskit as ax},
     engine::{DocumentEngine, Query, QueryValue},
     journal::{ElementState, Opcode},
@@ -275,8 +275,16 @@ fn exposed(state: &TreeState) -> HashMap<ax::NodeId, FilterResult> {
     results
 }
 
+fn view(engine: &StaticDocument<'_>) -> Size {
+    let tree = engine.snapshot().0;
+    tree.nodes[&tree.root].border_box.size
+}
+
 /// What stays when a document is placed in a view.
-fn in_view(document: AccessibleDocument) -> (ax::NodeId, ax::NodeId, Vec<(ax::NodeId, ax::Node)>) {
+fn in_view(
+    document: AccessibleDocument,
+    view: Size,
+) -> (ax::NodeId, ax::NodeId, Vec<(ax::NodeId, ax::Node)>) {
     let AccessibleDocument {
         root,
         focus,
@@ -284,15 +292,14 @@ fn in_view(document: AccessibleDocument) -> (ax::NodeId, ax::NodeId, Vec<(ax::No
         ..
     } = document;
     for (_, node) in nodes.iter_mut().filter(|(id, _)| *id == root) {
-        place_root(node);
+        place_root(node, view);
     }
     (root, focus.unwrap_or(root), nodes)
 }
 
-fn place_root(node: &mut ax::Node) {
+fn place_root(node: &mut ax::Node, view: Size) {
     let scroll = node.transform().copied().unwrap_or_default();
-    let (width, height) = (super::VIEWPORT.width, super::VIEWPORT.height);
-    let view = ax::Rect::new(0.0, 0.0, width.into(), height.into());
+    let view = ax::Rect::new(0.0, 0.0, view.width.into(), view.height.into());
     node.set_bounds(scroll.inverse().transform_rect_bbox(view));
     node.set_clips_children();
 }
@@ -321,12 +328,12 @@ impl Client {
     /// The nodes that changed in the document, and whether a patch gave them.
     pub fn take(&mut self, engine: &mut StaticDocument<'_>) -> (Vec<(ax::NodeId, ax::Node)>, bool) {
         if let Some(patch) = engine.accessibility_patch(&mut self.ids).unwrap() {
-            return (self.patch(patch), true);
+            return (self.patch(patch, view(engine)), true);
         }
         let document = engine
             .project_accessibility(DocumentId::ROOT, &mut self.ids, Default::default())
             .unwrap();
-        let (root, focus, nodes) = in_view(document);
+        let (root, focus, nodes) = in_view(document, view(engine));
         let mut next = BTreeMap::new();
         let mut changed = Vec::new();
         for (id, node) in nodes {
@@ -340,9 +347,14 @@ impl Client {
         (changed, false)
     }
 
-    fn patch(&mut self, mut patch: A11yPatch) -> Vec<(ax::NodeId, ax::Node)> {
+    /// What the client shows, once it was given something.
+    pub fn tree(&self) -> Option<&TreeState> {
+        self.tree.as_ref().map(Tree::state)
+    }
+
+    fn patch(&mut self, mut patch: A11yPatch, view: Size) -> Vec<(ax::NodeId, ax::Node)> {
         for (_, node) in patch.nodes.iter_mut().filter(|(id, _)| *id == self.root) {
-            place_root(node);
+            place_root(node, view);
         }
         patch.apply(&mut self.nodes)
     }
@@ -389,7 +401,7 @@ impl Client {
         let fresh = engine
             .accessibility_document(DocumentId::ROOT, &mut self.ids)
             .unwrap();
-        let (root, focus, nodes) = in_view(fresh);
+        let (root, focus, nodes) = in_view(fresh, view(engine));
         let count = nodes.len();
         let fresh = Tree::new(
             ax::TreeUpdate {
@@ -400,17 +412,7 @@ impl Client {
             },
             false,
         );
-        let tree = self.tree.as_ref().unwrap().state();
-        let list = |state| {
-            let mut list = Vec::new();
-            walk(state, &mut |node| {
-                let mut data = node.data().clone();
-                data.clear_bounds();
-                data.clear_transform();
-                list.push((node.locate().0, data, node.bounding_box()));
-            });
-            list
-        };
+        let tree = self.tree().unwrap();
         let (actual, expected) = (list(tree), list(fresh.state()));
         assert_eq!(actual.len(), count);
         assert_eq!(expected.len(), count);
@@ -459,7 +461,20 @@ impl Client {
     }
 }
 
-fn near(a: Option<ax::Rect>, b: Option<ax::Rect>, limit: f64) -> bool {
+/// The nodes of a tree in order, each with its place in the view instead of
+/// its bounds and transform.
+pub(super) fn list(state: &TreeState) -> Vec<(ax::NodeId, ax::Node, Option<ax::Rect>)> {
+    let mut list = Vec::new();
+    walk(state, &mut |node| {
+        let mut data = node.data().clone();
+        data.clear_bounds();
+        data.clear_transform();
+        list.push((node.locate().0, data, node.bounding_box()));
+    });
+    list
+}
+
+pub(super) fn near(a: Option<ax::Rect>, b: Option<ax::Rect>, limit: f64) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => [a.x0 - b.x0, a.y0 - b.y0, a.x1 - b.x1, a.y1 - b.y1]
             .iter()

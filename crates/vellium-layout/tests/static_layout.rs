@@ -48,6 +48,8 @@ mod inline_tests;
 mod popover_tests;
 #[path = "static_layout/queries.rs"]
 mod query_tests;
+#[path = "static_layout/rebuild.rs"]
+mod rebuild_tests;
 #[path = "static_layout/scrollbars.rs"]
 mod scrollbar_tests;
 #[path = "static_layout/shadow.rs"]

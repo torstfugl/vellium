@@ -199,6 +199,18 @@ impl Edits {
         self.record(Opcode::SetAttr, node, name, value);
     }
 
+    pub fn remove_attribute(&mut self, node: u32, name: &str) {
+        let name = self.atom(AtomKind::Attribute, name);
+        self.record(Opcode::RemoveAttr, node, name, 0);
+    }
+
+    /// Sets one property as `style.setProperty` does. An empty value removes it.
+    pub fn inline_style(&mut self, node: u32, property: &str, value: &str) {
+        let property = self.atom(AtomKind::CssProperty, property);
+        let value = self.string(value);
+        self.record(Opcode::SetStyle, node, property, value);
+    }
+
     pub fn set_text(&mut self, node: u32, value: &str) {
         let value = self.string(value);
         self.record(Opcode::SetText, node, value, 0);

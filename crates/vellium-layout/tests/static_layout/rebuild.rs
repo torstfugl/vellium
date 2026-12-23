@@ -1,0 +1,2056 @@
+// SPDX-License-Identifier: MIT
+//! Random edits give a document the styles, boxes, picture, hit regions,
+//! query results and accessibility tree of a document built from nothing in
+//! the state they end in.
+//!
+//! `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few. A
+//! failure is reduced to a few edits before it is reported.
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write,
+    panic::{AssertUnwindSafe, catch_unwind},
+    time::{Duration, Instant},
+};
+
+use vellium_assets::Pack;
+use vellium_layout::StaticDocument;
+use vellium_paint::{ClipShape, Frame, ProjectionCache, PropertyRefs, SelectionPaint};
+use vellium_types::{
+    DocumentId, NodeId, Point, Rect, Size,
+    a11y::accesskit::TreeId,
+    engine::{DocumentEngine, FrameInput, Pseudo, Query, SelectMode},
+    fragment::{FragmentKind, FragmentTree},
+    journal::{ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, Opcode},
+    render::ResourceSeq,
+};
+
+use super::{
+    Fixture,
+    accessibility::{self, Client},
+    editor::{Edits, sentence},
+    incremental::{Random, dump_resolved},
+    query_tests::input,
+    stack_tests::within,
+};
+
+const DOCUMENT: u32 = 1;
+/// The first name of a node that a test creates. Those of the pack are ids.
+const FIRST: u32 = 100;
+
+/// An edit. Nodes have names that both documents map to ids of their own, and
+/// an edit that no longer applies does nothing, so any of them can be left out.
+#[derive(Clone, Debug, PartialEq)]
+enum Op {
+    Element(u32, &'static str),
+    Text(u32, String),
+    /// Puts or moves a node into a parent, before a child or at the end.
+    Insert(u32, u32, u32),
+    Remove(u32),
+    /// Frees a detached node and all in it, so that its ids are used again.
+    Release(u32),
+    SetText(u32, String),
+    Attribute(u32, &'static str, Option<String>),
+    Style(u32, &'static str, &'static str),
+    State(u32, bool, ElementState),
+    Value(u32, String),
+    Listeners(u32, u32),
+    Shadow(u32, u32),
+    /// Inserts a rule: a sheet, an index, what it is in, a selector and
+    /// declarations.
+    Rule(usize, usize, &'static str, String, Vec<Declaration>),
+    DropRule(usize, usize),
+    Adopt(u32, Vec<usize>),
+    Scroll(u32, f32, f32),
+    Focus(u32, bool),
+    Resize(f32, f32),
+    /// Reads that make the engine update part of what is pending.
+    ReadStyle(u32),
+    ReadBox(u32),
+    Select(String),
+    /// Draws, and updates the painter and the accessibility client or not.
+    Frame(bool, bool),
+}
+
+type Declaration = (&'static str, &'static str);
+
+const SHEETS: usize = 3;
+
+/// The accessibility actions of a box that has a way to scroll.
+const SCROLLS: [&str; 5] = [
+    "ScrollDown",
+    "ScrollLeft",
+    "ScrollRight",
+    "ScrollUp",
+    "SetScrollOffset",
+];
+
+const TAGS: [&str; 30] = [
+    "div", "div", "div", "div", "div", "p", "p", "span", "span", "span", "b", "ul", "ol", "li",
+    "li", "li", "table", "tbody", "tr", "td", "td", "button", "input", "textarea", "br", "h2",
+    "style", "slot", "slot", "a",
+];
+
+const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
+
+const DECLARATIONS: [Declaration; 124] = [
+    ("display", "block"),
+    ("display", "inline"),
+    ("display", "inline-block"),
+    ("display", "flex"),
+    ("display", "inline-flex"),
+    ("display", "grid"),
+    ("display", "table"),
+    ("display", "table-row"),
+    ("display", "table-cell"),
+    ("display", "list-item"),
+    ("display", "flow-root"),
+    ("display", "none"),
+    ("display", "none"),
+    ("display", "contents"),
+    ("display", "contents"),
+    ("float", "left"),
+    ("float", "right"),
+    ("float", "none"),
+    ("clear", "both"),
+    ("position", "static"),
+    ("position", "relative"),
+    ("position", "sticky"),
+    ("position", "sticky"),
+    ("position", "absolute"),
+    ("position", "absolute"),
+    ("position", "fixed"),
+    ("top", "0"),
+    ("top", "7px"),
+    ("top", "10%"),
+    ("bottom", "3px"),
+    ("left", "5px"),
+    ("left", "20%"),
+    ("right", "4px"),
+    ("width", "90px"),
+    ("width", "50%"),
+    ("width", "min-content"),
+    ("width", "calc(100% - 13px)"),
+    ("height", "30px"),
+    ("height", "60px"),
+    ("height", "50%"),
+    ("height", "20vh"),
+    ("min-height", "25px"),
+    ("max-height", "50px"),
+    ("max-width", "70px"),
+    ("box-sizing", "border-box"),
+    ("margin", "8px"),
+    ("margin", "0 auto"),
+    ("margin-top", "-6px"),
+    ("margin-bottom", "12px"),
+    ("margin-left", "10%"),
+    ("padding", "5px"),
+    ("padding-left", "9px"),
+    ("padding-top", "5%"),
+    ("border", "1px solid red"),
+    ("border-left", "3px dashed currentcolor"),
+    ("border-radius", "6px"),
+    ("border-collapse", "collapse"),
+    ("overflow", "auto"),
+    ("overflow", "auto"),
+    ("overflow", "scroll"),
+    ("overflow", "hidden"),
+    ("overflow", "clip"),
+    ("overflow-y", "auto"),
+    ("transform", "translate(7px, 3px)"),
+    ("transform", "rotate(9deg)"),
+    ("transform", "scale(0.5)"),
+    ("transform", "none"),
+    ("perspective", "300px"),
+    ("opacity", "0"),
+    ("opacity", "0.5"),
+    ("opacity", "1"),
+    ("filter", "blur(2px)"),
+    ("isolation", "isolate"),
+    ("z-index", "1"),
+    ("z-index", "-1"),
+    ("z-index", "0"),
+    ("order", "-1"),
+    ("order", "2"),
+    ("flex", "1"),
+    ("flex", "none"),
+    ("flex-direction", "column"),
+    ("flex-direction", "row-reverse"),
+    ("flex-wrap", "wrap"),
+    ("gap", "4px"),
+    ("grid-template-columns", "40px 1fr"),
+    ("grid-template-columns", "repeat(3, auto)"),
+    ("grid-column", "span 2"),
+    ("align-items", "center"),
+    ("align-self", "flex-end"),
+    ("justify-content", "space-between"),
+    ("color", "green"),
+    ("color", "var(--x, blue)"),
+    ("--x", "purple"),
+    ("--x", "orange"),
+    ("background-color", "#fed"),
+    ("background-color", "var(--x)"),
+    ("outline", "2px solid blue"),
+    ("box-shadow", "1px 2px 3px black"),
+    ("font-size", "11px"),
+    ("font-size", "1.4em"),
+    ("font-weight", "bold"),
+    ("font-family", "monospace"),
+    ("line-height", "2"),
+    ("letter-spacing", "2px"),
+    ("text-align", "center"),
+    ("text-align", "right"),
+    ("text-indent", "12px"),
+    ("text-decoration", "underline"),
+    ("text-transform", "uppercase"),
+    ("vertical-align", "middle"),
+    ("vertical-align", "top"),
+    ("white-space", "nowrap"),
+    ("white-space", "pre-wrap"),
+    ("direction", "rtl"),
+    ("visibility", "hidden"),
+    ("visibility", "visible"),
+    ("pointer-events", "none"),
+    ("cursor", "pointer"),
+    ("list-style-type", "decimal"),
+    ("list-style-position", "inside"),
+    ("list-style-type", "none"),
+    ("contain", "strict"),
+    ("aspect-ratio", "2"),
+    ("content", "'gen '"),
+];
+
+const PSEUDOS: [&str; 6] = [
+    "::before",
+    "::before",
+    "::after",
+    "::after",
+    "::marker",
+    "::placeholder",
+];
+
+const COMPOUNDS: [&str; 33] = [
+    ".a",
+    ".b",
+    ".c",
+    ".d",
+    ".e",
+    ".f",
+    ".g",
+    ".h",
+    "div",
+    "p",
+    "span",
+    "li",
+    "#i1",
+    "[title]",
+    ":hover",
+    ":focus",
+    ":nth-child(2n + 1)",
+    ":nth-child(3)",
+    ":nth-last-child(2)",
+    ":nth-of-type(2n)",
+    ":first-child",
+    ":last-child",
+    ":only-child",
+    ":empty",
+    ":not(.a)",
+    ":not(:has(.b))",
+    ":has(.b)",
+    ":has(> .c)",
+    ":has(+ .d)",
+    ":has(~ .e)",
+    ":has(:hover)",
+    ":is(.a, .f)",
+    ":where(.g)",
+];
+
+const SHADOW_SELECTORS: [&str; 6] = [
+    ":host",
+    ":host(.a)",
+    ":host(:hover) .b",
+    "::slotted(.c)",
+    "::slotted(:nth-child(2n))",
+    "slot",
+];
+
+/// What a computed style is compared by, apart from what the fragments show.
+const PROPERTIES: [&str; 40] = [
+    "display",
+    "position",
+    "float",
+    "top",
+    "left",
+    "width",
+    "height",
+    "min-height",
+    "max-height",
+    "margin-top",
+    "margin-left",
+    "padding-left",
+    "padding-top",
+    "border-left-width",
+    "border-top-color",
+    "overflow-x",
+    "overflow-y",
+    "transform",
+    "opacity",
+    "z-index",
+    "order",
+    "flex-grow",
+    "flex-direction",
+    "row-gap",
+    "grid-template-columns",
+    "align-items",
+    "justify-content",
+    "color",
+    "--x",
+    "background-color",
+    "font-size",
+    "font-weight",
+    "line-height",
+    "text-align",
+    "vertical-align",
+    "white-space",
+    "direction",
+    "visibility",
+    "list-style-type",
+    "content",
+];
+
+#[derive(Clone, Debug)]
+enum Kind {
+    Element(&'static str),
+    Text(String),
+    Shadow(u32),
+}
+
+/// The state of one node in the test's own copy of the document.
+#[derive(Clone, Debug)]
+struct Node {
+    kind: Kind,
+    parent: Option<u32>,
+    children: Vec<u32>,
+    attributes: Vec<(&'static str, String)>,
+    style: Vec<(&'static str, &'static str)>,
+    state: u32,
+    mask: u32,
+    value: Option<String>,
+    listeners: u32,
+    shadow: Option<u32>,
+    adopted: Vec<usize>,
+    /// The slottables that the engine was last told a slot has.
+    assigned: Vec<u32>,
+}
+
+impl Node {
+    fn new(kind: Kind) -> Self {
+        Self {
+            kind,
+            parent: None,
+            children: Vec::new(),
+            attributes: Vec::new(),
+            style: Vec::new(),
+            state: 0,
+            mask: 0,
+            value: None,
+            listeners: 0,
+            shadow: None,
+            adopted: Vec::new(),
+            assigned: Vec::new(),
+        }
+    }
+
+    fn attribute(&self, name: &str) -> Option<&str> {
+        self.attributes
+            .iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.as_str())
+    }
+
+    /// Whether a page puts children into it.
+    fn holds_children(&self) -> bool {
+        !matches!(
+            self.kind,
+            Kind::Text(_) | Kind::Element("input" | "textarea" | "br" | "style")
+        )
+    }
+}
+
+/// An engine with the ids it has for the names of nodes.
+struct Side<'a> {
+    engine: StaticDocument<'a>,
+    edits: Edits,
+    ids: HashMap<u32, u32>,
+    names: HashMap<u32, u32>,
+    sheets: [u32; SHEETS],
+    client: Client,
+}
+
+impl<'a> Side<'a> {
+    fn new(pack: &'a Pack) -> Self {
+        let pack_ids: HashMap<u32, u32> = [DOCUMENT, super::HTML, super::BODY]
+            .map(|id| (id, id))
+            .into();
+        let mut edits = Edits::new();
+        let sheets = std::array::from_fn(|_| edits.create_sheet("none {}"));
+        Self {
+            engine: accessibility::engine(pack),
+            edits,
+            names: pack_ids.clone(),
+            ids: pack_ids,
+            sheets,
+            client: Client::new(),
+        }
+    }
+
+    fn named(&mut self, name: u32, id: u32) {
+        self.ids.insert(name, id);
+        self.names.insert(id, name);
+    }
+
+    fn id(&self, name: u32) -> NodeId {
+        NodeId::from_raw(self.ids[&name])
+    }
+
+    fn create(&mut self, name: u32, node: &Node) {
+        let id = match &node.kind {
+            Kind::Element(tag) => self.edits.create(tag),
+            Kind::Text(text) => self.edits.create_text(text),
+            Kind::Shadow(host) => self.edits.attach_shadow(self.ids[host]),
+        };
+        self.named(name, id);
+    }
+
+    fn record(&mut self, op: Opcode, name: u32, b: u32, c: u32) {
+        self.edits.record(op, self.ids[&name], b, c);
+    }
+
+    /// `Edits` keeps its own tree only for nodes inserted with its helper,
+    /// which would free what has moved elsewhere.
+    fn insert(&mut self, parent: u32, node: u32, before: u32) {
+        let before = self.ids.get(&before).copied().unwrap_or_default();
+        self.record(Opcode::Insert, parent, self.ids[&node], before);
+    }
+
+    fn style(&mut self, name: u32, property: &str, value: &str) {
+        self.edits.inline_style(self.ids[&name], property, value);
+    }
+
+    fn adopt(&mut self, scope: u32, sheets: &[usize]) {
+        self.record(Opcode::AdoptSheet, scope, 0, 0);
+        for &sheet in sheets {
+            self.record(Opcode::AdoptSheet, scope, self.sheets[sheet], 0);
+        }
+    }
+
+    fn assign(&mut self, slot: u32, nodes: &[u32]) {
+        self.record(Opcode::AssignSlot, slot, 0, 0);
+        for node in nodes {
+            self.record(Opcode::AssignSlot, slot, self.ids[node], 0);
+        }
+    }
+
+    fn rule(&mut self, sheet: usize, index: usize, rule: &str) {
+        let rule = self.edits.string(rule);
+        // The first rule is the one the sheet was made with.
+        let index = index as u32 + 1;
+        self.edits
+            .record(Opcode::SheetInsert, self.sheets[sheet], index, rule);
+    }
+
+    fn flush(&mut self) {
+        self.edits.flush(&mut [&mut self.engine]);
+    }
+
+    /// A debug text with the ids of nodes replaced by their names.
+    fn name(&self, text: &str) -> String {
+        renamed(text, "NodeId(", |id| match self.names.get(&(id as u32)) {
+            Some(name) => format!("{name}"),
+            None => format!("unknown {id}"),
+        })
+    }
+}
+
+/// A text with the number after each `marker` replaced.
+fn renamed(text: &str, marker: &str, mut name: impl FnMut(u64) -> String) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(marker) {
+        let (before, after) = rest.split_at(at + marker.len());
+        out += before;
+        let end = after
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after.len());
+        match after[..end].parse() {
+            Ok(number) => out += &name(number),
+            Err(_) => out += &after[..end],
+        }
+        rest = &after[end..];
+    }
+    out + rest
+}
+
+/// The test's own copy of the document.
+#[derive(Clone)]
+struct Model {
+    nodes: BTreeMap<u32, Node>,
+    sheets: [Vec<String>; SHEETS],
+    focused: Option<u32>,
+    size: Size,
+}
+
+fn css(within: &str, selector: &str, declarations: &[Declaration]) -> String {
+    let mut rule = format!("{selector} {{");
+    for (name, value) in declarations {
+        write!(rule, " {name}: {value};").unwrap();
+    }
+    rule += " }";
+    if within.is_empty() {
+        rule
+    } else {
+        format!("{within} {{ {rule} }}")
+    }
+}
+
+impl Model {
+    fn new() -> Self {
+        let mut nodes = BTreeMap::new();
+        nodes.insert(DOCUMENT, Node::new(Kind::Element("#document")));
+        nodes.insert(super::HTML, Node::new(Kind::Element("html")));
+        nodes.insert(super::BODY, Node::new(Kind::Element("body")));
+        for (parent, child) in [(DOCUMENT, super::HTML), (super::HTML, super::BODY)] {
+            nodes.get_mut(&parent).unwrap().children.push(child);
+            nodes.get_mut(&child).unwrap().parent = Some(parent);
+        }
+        nodes.get_mut(&DOCUMENT).unwrap().adopted = vec![0, 1];
+        Self {
+            nodes,
+            sheets: Default::default(),
+            focused: None,
+            size: super::VIEWPORT,
+        }
+    }
+
+    fn up(&self, node: u32) -> impl Iterator<Item = u32> {
+        std::iter::successors(Some(node), |node| match self.nodes[node] {
+            Node {
+                kind: Kind::Shadow(host),
+                ..
+            } => Some(host),
+            Node { parent, .. } => parent,
+        })
+    }
+
+    fn connected(&self, node: u32) -> bool {
+        self.up(node).last() == Some(DOCUMENT)
+    }
+
+    /// The nodes from one down, with shadow trees before the children.
+    fn below(&self, node: u32) -> Vec<u32> {
+        let mut all = Vec::new();
+        let mut pending = vec![node];
+        while let Some(node) = pending.pop() {
+            all.push(node);
+            pending.extend(self.nodes[&node].children.iter().rev());
+            pending.extend(self.nodes[&node].shadow);
+        }
+        all
+    }
+
+    fn all(&self) -> Vec<u32> {
+        self.below(super::HTML)
+    }
+
+    /// Slot assignment, which vellium-dom does. Gives the slots that changed.
+    fn assign(&mut self) -> Vec<(u32, Vec<u32>)> {
+        let mut assigned = BTreeMap::<u32, Vec<u32>>::new();
+        for (&root, node) in &self.nodes {
+            let Kind::Shadow(host) = node.kind else {
+                continue;
+            };
+            let mut slots = Vec::new();
+            let mut pending = vec![root];
+            while let Some(name) = pending.pop() {
+                let node = &self.nodes[&name];
+                if matches!(node.kind, Kind::Element("slot")) {
+                    slots.push((node.attribute("name").unwrap_or_default(), name));
+                }
+                pending.extend(node.children.iter().rev());
+            }
+            for &child in &self.nodes[&host].children {
+                let wanted = self.nodes[&child].attribute("slot").unwrap_or_default();
+                if let Some((_, slot)) = slots.iter().find(|(name, _)| *name == wanted) {
+                    assigned.entry(*slot).or_default().push(child);
+                }
+            }
+        }
+        let mut changes = Vec::new();
+        for (&name, node) in &mut self.nodes {
+            let now = assigned.remove(&name).unwrap_or_default();
+            if node.assigned != now {
+                node.assigned.clone_from(&now);
+                changes.push((name, now));
+            }
+        }
+        changes
+    }
+
+    /// Applies an edit here and records it for a document. Returns false if it
+    /// does nothing.
+    fn apply(&mut self, op: &Op, side: &mut Side<'_>) -> bool {
+        match op {
+            Op::Element(name, tag) => {
+                let node = Node::new(Kind::Element(tag));
+                side.create(*name, &node);
+                self.nodes.insert(*name, node);
+            }
+            Op::Text(name, text) => {
+                let node = Node::new(Kind::Text(text.clone()));
+                side.create(*name, &node);
+                self.nodes.insert(*name, node);
+            }
+            &Op::Shadow(name, host) => {
+                let Some(node) = self.nodes.get(&host) else {
+                    return false;
+                };
+                if node.shadow.is_some()
+                    || !matches!(
+                        node.kind,
+                        Kind::Element("div" | "p" | "span" | "h2" | "body")
+                    )
+                {
+                    return false;
+                }
+                let shadow = Node::new(Kind::Shadow(host));
+                side.create(name, &shadow);
+                self.nodes.insert(name, shadow);
+                self.nodes.get_mut(&host).unwrap().shadow = Some(name);
+            }
+            &Op::Insert(parent, node, before) => {
+                let fits = |name| self.nodes.contains_key(&name);
+                if !fits(parent)
+                    || !fits(node)
+                    || node < FIRST
+                    || matches!(self.nodes[&node].kind, Kind::Shadow(_))
+                    || parent == DOCUMENT
+                    || !self.nodes[&parent].holds_children()
+                        && !(matches!(self.nodes[&parent].kind, Kind::Element("style"))
+                            && matches!(self.nodes[&node].kind, Kind::Text(_)))
+                    || self.up(parent).any(|above| above == node)
+                    || before == node
+                {
+                    return false;
+                }
+                self.take_out(node, side);
+                let list = &mut self.nodes.get_mut(&parent).unwrap().children;
+                let index = list.iter().position(|&child| child == before);
+                let before = if index.is_some() { before } else { 0 };
+                list.insert(index.unwrap_or(list.len()), node);
+                self.nodes.get_mut(&node).unwrap().parent = Some(parent);
+                side.insert(parent, node, before);
+            }
+            Op::Remove(node) => {
+                if *node < FIRST || !self.nodes.contains_key(node) {
+                    return false;
+                }
+                return self.take_out(*node, side);
+            }
+            Op::Release(node) => {
+                if *node < FIRST
+                    || self.nodes.get(node).is_none_or(|node| {
+                        node.parent.is_some() || matches!(node.kind, Kind::Shadow(_))
+                    })
+                {
+                    return false;
+                }
+                for (slot, nodes) in self.assign() {
+                    side.assign(slot, &nodes);
+                }
+                let inside = self.below(*node);
+                for node in inside {
+                    self.nodes.remove(&node);
+                    let id = side.ids.remove(&node).unwrap();
+                    side.names.remove(&id);
+                    side.edits.release(id);
+                }
+            }
+            Op::SetText(name, text) => {
+                let Some(Node {
+                    kind: Kind::Text(old),
+                    ..
+                }) = self.nodes.get_mut(name)
+                else {
+                    return false;
+                };
+                old.clone_from(text);
+                side.edits.set_text(side.ids[name], text);
+            }
+            Op::Attribute(name, key, value) => {
+                let Some(node) = self.element(*name) else {
+                    return false;
+                };
+                let old = node.attributes.iter().position(|(name, _)| name == key);
+                match (value, old) {
+                    (Some(value), Some(old)) => node.attributes[old].1.clone_from(value),
+                    (Some(value), None) => node.attributes.push((*key, value.clone())),
+                    (None, Some(old)) => {
+                        node.attributes.remove(old);
+                    }
+                    (None, None) => return false,
+                }
+                if *key == "style" {
+                    node.style.clear();
+                }
+                let id = side.ids[name];
+                match value {
+                    Some(value) => side.edits.attribute(id, key, value),
+                    None => side.edits.remove_attribute(id, key),
+                }
+            }
+            Op::Style(name, property, value) => {
+                let Some(node) = self.element(*name) else {
+                    return false;
+                };
+                node.style.retain(|(name, _)| name != property);
+                node.style.push((*property, *value));
+                side.style(*name, property, value);
+            }
+            &Op::State(name, on, state) => {
+                let Some(node) = self.element(name) else {
+                    return false;
+                };
+                let bits = if on { state.bits() } else { 0 };
+                node.state = node.state & !state.bits() | bits;
+                node.mask |= state.bits();
+                side.record(Opcode::SetState, name, bits, state.bits());
+            }
+            Op::Value(name, value) => {
+                let Some(node) = self.element(*name) else {
+                    return false;
+                };
+                if !matches!(node.kind, Kind::Element("input" | "textarea")) {
+                    return false;
+                }
+                node.value = Some(value.clone());
+                let value = side.edits.string(value);
+                side.record(Opcode::SetValue, *name, value, 0);
+            }
+            &Op::Listeners(name, bits) => {
+                let Some(node) = self.nodes.get_mut(&name) else {
+                    return false;
+                };
+                node.listeners = bits;
+                side.record(Opcode::Listeners, name, bits, 0);
+            }
+            Op::Rule(sheet, index, within, selector, declarations) => {
+                let rules = &mut self.sheets[*sheet];
+                let index = (*index).min(rules.len());
+                let rule = css(within, selector, declarations);
+                side.rule(*sheet, index, &rule);
+                rules.insert(index, rule);
+            }
+            &Op::DropRule(sheet, index) => {
+                if index >= self.sheets[sheet].len() {
+                    return false;
+                }
+                self.sheets[sheet].remove(index);
+                side.edits
+                    .record(Opcode::SheetDelete, side.sheets[sheet], index as u32 + 1, 0);
+            }
+            Op::Adopt(scope, sheets) => {
+                match self.nodes.get_mut(scope) {
+                    Some(node) if *scope == DOCUMENT || matches!(node.kind, Kind::Shadow(_)) => {
+                        node.adopted.clone_from(sheets);
+                    }
+                    _ => return false,
+                }
+                side.adopt(*scope, sheets);
+            }
+            &Op::Scroll(name, x, y) => {
+                if self.element(name).is_none() {
+                    return false;
+                }
+                side.record(Opcode::ScrollTo, name, x.to_bits(), y.to_bits());
+            }
+            &Op::Focus(name, scrolls) => {
+                if self.element(name).is_none() || !self.connected(name) {
+                    return false;
+                }
+                self.blur(side);
+                self.focused = Some(name);
+                self.apply(&Op::State(name, true, ElementState::FOCUS), side);
+                let flags = if scrolls { 0 } else { FOCUS_PREVENT_SCROLL };
+                side.record(Opcode::Focus, name, flags, 0);
+            }
+            &Op::Resize(width, height) => self.size = Size { width, height },
+            Op::ReadStyle(_) | Op::ReadBox(_) | Op::Select(_) | Op::Frame(..) => {}
+        }
+        true
+    }
+
+    fn element(&mut self, name: u32) -> Option<&mut Node> {
+        self.nodes
+            .get_mut(&name)
+            .filter(|node| name != DOCUMENT && matches!(node.kind, Kind::Element(_)))
+    }
+
+    fn blur(&mut self, side: &mut Side<'_>) {
+        if let Some(name) = self.focused.take() {
+            self.apply(&Op::State(name, false, ElementState::FOCUS), side);
+            side.record(Opcode::Focus, name, FOCUS_BLUR, 0);
+        }
+    }
+
+    fn take_out(&mut self, node: u32, side: &mut Side<'_>) -> bool {
+        let Some(parent) = self.nodes[&node].parent else {
+            return false;
+        };
+        if self
+            .focused
+            .is_some_and(|focused| self.up(focused).any(|above| above == node))
+        {
+            self.blur(side);
+        }
+        let list = &mut self.nodes.get_mut(&parent).unwrap().children;
+        list.retain(|&child| child != node);
+        self.nodes.get_mut(&node).unwrap().parent = None;
+        side.record(Opcode::Remove, parent, side.ids[&node], 0);
+        true
+    }
+
+    /// Records this state for a new document.
+    fn build(&self, side: &mut Side<'_>) {
+        for (sheet, rules) in self.sheets.iter().enumerate() {
+            for (index, rule) in rules.iter().enumerate() {
+                side.rule(sheet, index, rule);
+            }
+        }
+        side.adopt(DOCUMENT, &self.nodes[&DOCUMENT].adopted);
+        let all = self.all();
+        for &name in &all {
+            let node = &self.nodes[&name];
+            if name >= FIRST {
+                side.create(name, node);
+            }
+            for (key, value) in &node.attributes {
+                side.edits.attribute(side.ids[&name], key, value);
+            }
+            for (property, value) in &node.style {
+                side.style(name, property, value);
+            }
+            if node.mask != 0 {
+                side.record(Opcode::SetState, name, node.state, node.mask);
+            }
+            if let Some(value) = &node.value {
+                let value = side.edits.string(value);
+                side.record(Opcode::SetValue, name, value, 0);
+            }
+            if node.listeners != 0 {
+                side.record(Opcode::Listeners, name, node.listeners, 0);
+            }
+            if let (Some(parent), true) = (node.parent, name >= FIRST) {
+                side.insert(parent, name, 0);
+            }
+            if !node.adopted.is_empty() {
+                side.adopt(name, &node.adopted);
+            }
+        }
+        let document = self.nodes[&DOCUMENT].listeners;
+        side.record(Opcode::Listeners, DOCUMENT, document, 0);
+        for &name in &all {
+            if !self.nodes[&name].assigned.is_empty() {
+                side.assign(name, &self.nodes[&name].assigned);
+            }
+        }
+        if let Some(focused) = self.focused {
+            side.record(Opcode::Focus, focused, FOCUS_PREVENT_SCROLL, 0);
+        }
+    }
+
+    fn input(&self) -> FrameInput<'static> {
+        let mut frame = input();
+        let viewport = &mut frame.tick.viewport;
+        viewport.css = self.size;
+        viewport.device = [self.size.width as u32, self.size.height as u32];
+        frame
+    }
+}
+
+/// What went wrong, with the kind of output it is in.
+#[derive(Debug)]
+struct Failure(&'static str, String);
+
+/// How often the fast paths ran, so that a test can tell that it tests them.
+#[derive(Clone, Copy, Debug, Default)]
+struct Paths {
+    frames: usize,
+    repainted: usize,
+    patched: usize,
+    spliced: u64,
+    /// Updates that laid out fewer boxes than there are.
+    partial: usize,
+}
+
+/// Where the first difference is between two lists of lines.
+fn differs(kind: &'static str, a: &[String], b: &[String], limit: f64) -> Result<(), Failure> {
+    let pairs = a.iter().zip(b);
+    let found = pairs
+        .enumerate()
+        .find(|(_, (a, b))| a != b && !(limit > 0.0 && within(a, b, limit)));
+    if let Some((line, (a, b))) = found {
+        let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+        let part = |text: &str| {
+            let bytes = text.as_bytes();
+            let from = same.saturating_sub(160).min(bytes.len());
+            let to = (same + 160).min(bytes.len());
+            let start = String::from_utf8_lossy(&bytes[..bytes.len().min(70)]);
+            format!("{start} … {}", String::from_utf8_lossy(&bytes[from..to]))
+        };
+        let text = format!("line {line}\n  edited {}\n  built  {}", part(a), part(b));
+        return Err(Failure(kind, text));
+    }
+    if a.len() != b.len() {
+        let extra = a.get(b.len()).or(b.get(a.len())).unwrap();
+        let extra: String = extra.chars().take(300).collect();
+        let text = format!("{} lines, not {}: {extra}", a.len(), b.len());
+        return Err(Failure(kind, text));
+    }
+    Ok(())
+}
+
+fn styles(side: &mut Side<'_>, frame: &FrameInput<'_>, nodes: &[(u32, bool)]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for &(name, control) in nodes {
+        let node = side.id(name);
+        for pseudo in [
+            None,
+            Some(Pseudo::Before),
+            Some(Pseudo::After),
+            Some(Pseudo::Marker),
+            Some(Pseudo::Placeholder),
+        ] {
+            let properties = match pseudo {
+                None => &PROPERTIES[..],
+                Some(Pseudo::Placeholder) if !control => continue,
+                Some(_) => &["display", "content", "color", "font-size", "width"],
+            };
+            let mut line = format!("{name} {pseudo:?}");
+            for property in properties {
+                let query = Query::ComputedStyle {
+                    node,
+                    pseudo,
+                    property,
+                };
+                let value = side.engine.query(frame, query);
+                write!(line, " {property}: {value:?}").unwrap();
+            }
+            lines.push(line);
+        }
+    }
+    lines
+}
+
+fn selected(
+    side: &mut Side<'_>,
+    frame: &FrameInput<'_>,
+    scopes: &[u32],
+    selectors: &[String],
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for &scope in scopes {
+        for selector in selectors {
+            for mode in [
+                SelectMode::All,
+                SelectMode::First,
+                SelectMode::Match,
+                SelectMode::Closest,
+            ] {
+                let query = Query::Selector {
+                    scope: side.id(scope),
+                    selector,
+                    mode,
+                };
+                let found = side.engine.query(frame, query);
+                lines.push(format!(
+                    "{scope} {mode:?} {selector}: {}",
+                    side.name(&format!("{found:?}"))
+                ));
+            }
+        }
+    }
+    lines
+}
+
+fn fragments(side: &Side<'_>) -> Vec<String> {
+    let text = dump_resolved(side.engine.snapshot().0);
+    text.lines()
+        .map(|line| {
+            let (owner, rest) = line.split_once(' ').unwrap();
+            // The painter alone reads how far a scroll container has moved,
+            // which is a sum over all scrolls.
+            let rest = match (rest.find("moved: "), rest.find("scrollport: ")) {
+                (Some(from), Some(to)) if from < to => {
+                    format!("{}{}", &rest[..from], &rest[to..])
+                }
+                _ => rest.to_owned(),
+            };
+            side.name(&format!("NodeId({owner}) {rest}"))
+        })
+        .collect()
+}
+
+fn boxes(side: &mut Side<'_>, frame: &FrameInput<'_>, model: &Model, all: &[u32]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for &name in all {
+        let node = side.id(name);
+        let queries = match &model.nodes[&name].kind {
+            Kind::Text(text) => {
+                let end = text.encode_utf16().count() as u32;
+                vec![
+                    Query::TextRects {
+                        node,
+                        start_utf16: 0,
+                        end_utf16: end,
+                    },
+                    Query::CaretRect(node, end / 2),
+                ]
+            }
+            Kind::Element(_) => vec![
+                Query::ClientRects(node),
+                Query::BoundingRect(node),
+                Query::BoxMetrics(node),
+                Query::Scrollport(node),
+            ],
+            Kind::Shadow(_) => continue,
+        };
+        for query in queries {
+            let line = format!("{query:?}: {:?}", side.engine.query(frame, query));
+            lines.push(side.name(&line));
+        }
+    }
+    lines
+}
+
+fn paint(tree: &StaticDocument<'_>, cache: &mut ProjectionCache) -> Frame {
+    let (tree, mirror) = tree.snapshot();
+    vellium_paint::build_window_frame_with_overlays(
+        DocumentId::ROOT,
+        tree,
+        mirror,
+        ResourceSeq(0),
+        1.0,
+        Default::default(),
+        SelectionPaint {
+            focus: Default::default(),
+            caret_visible: true,
+        },
+        vellium_types::render::DebugOverlays::NONE,
+        cache,
+    )
+    .unwrap()
+}
+
+/// What a frame draws in the viewport and what a pointer can hit there, with
+/// the transforms, clips and effects of each resolved. Paint leaves out groups
+/// that are far from the view, so the property nodes have no names in common
+/// and what is clipped away does not count.
+fn picture(side: &Side<'_>, frame: &Frame, size: Size) -> [Vec<String>; 2] {
+    let trees = &frame.property_trees;
+    let matrices = vellium_paint::world_transforms(trees);
+    let owner = |id: usize| format!("{:?}", trees.scrolls[id].owner);
+    let clips = |mut id: vellium_paint::ClipId| {
+        let mut text = String::new();
+        while id.0 != 0 {
+            let clip = &trees.clips[id.0 as usize];
+            if let Some(shape) = &clip.shape {
+                write!(text, " {shape:?} at {:?}", matrices[clip.space.0 as usize]).unwrap();
+            }
+            id = clip.parent;
+        }
+        text
+    };
+    let context = |props: PropertyRefs| {
+        let mut text = format!(
+            "at {:?} clip{} scroll {}",
+            matrices[props.transform.0 as usize],
+            clips(props.clip),
+            owner(props.scroll.0 as usize)
+        );
+        let mut id = props.effect;
+        while id.0 != 0 {
+            let effect = &trees.effects[id.0 as usize];
+            write!(
+                text,
+                " effect {} {:?} {:?} {:?} {} {:?} at {:?} clip{}",
+                effect.opacity,
+                effect.filters,
+                effect.backdrop,
+                effect.blend,
+                effect.isolated,
+                effect.bounds,
+                matrices[effect.space.0 as usize],
+                clips(effect.clip)
+            )
+            .unwrap();
+            id = effect.parent;
+        }
+        text
+    };
+    // Whether a box is in the viewport and in all the clips around it.
+    let shows = |rect: Rect, props: PropertyRefs| {
+        let place = |rect, space: vellium_paint::TransformId| {
+            vellium_paint::project_bounds(rect, matrices[space.0 as usize])
+        };
+        let Some(rect) = place(rect, props.transform) else {
+            return true;
+        };
+        let mut view = [0.0, 0.0, size.width, size.height];
+        let mut id = props.clip;
+        while id.0 != 0 {
+            let clip = &trees.clips[id.0 as usize];
+            let (shape, axes) = match &clip.shape {
+                Some(ClipShape::Rect(rect)) => (Some(*rect), [true; 2]),
+                Some(ClipShape::RoundedRect(shape)) => (Some(shape.rect), [true; 2]),
+                Some(ClipShape::AxisAligned { rect, axes }) => (Some(*rect), *axes),
+                Some(ClipShape::Path(..)) | None => (None, [false; 2]),
+            };
+            if let Some(clip) = shape.and_then(|rect| place(rect, clip.space)) {
+                let edges = [clip.origin.x, clip.origin.y, clip.max_x(), clip.max_y()];
+                for axis in [0, 1].into_iter().filter(|&axis| axes[axis]) {
+                    view[axis] = edges[axis].max(view[axis]);
+                    view[axis + 2] = edges[axis + 2].min(view[axis + 2]);
+                }
+            }
+            id = clip.parent;
+        }
+        rect.origin.x < view[2]
+            && rect.origin.y < view[3]
+            && rect.max_x() > view[0]
+            && rect.max_y() > view[1]
+    };
+    let viewport = vellium_types::render::Viewport {
+        css: size,
+        device: [size.width as u32, size.height as u32],
+        scale: 1.0,
+        epoch: 1,
+    };
+    let area = [0, 0, viewport.device[0], viewport.device[1]];
+    let order = fragment_order(side.engine.snapshot().0);
+    let mut fonts = Vec::new();
+    let visible = vellium_paint::visible_items(frame, &matrices, viewport, area);
+    let items = frame.display_list.iter().zip(visible);
+    let items = items.filter(|(item, visible)| *visible && shows(item.bounds, item.properties));
+    let items = items.map(|(item, _)| {
+        let text = format!(
+            "{:?} {:?} {:?} {}",
+            item.id,
+            item.bounds,
+            item.primitive,
+            context(item.properties)
+        );
+        let text = renamed(&text, "FragmentId(", |id| {
+            format!("{:?}", order.get(&id).copied())
+        });
+        let text = renamed(&text, "ScrollId(", |id| owner(id as usize));
+        let text = renamed(&text, "FontInstanceId(", |id| {
+            let known = fonts.iter().position(|&font| font == id);
+            let index = known.unwrap_or_else(|| {
+                fonts.push(id);
+                fonts.len() - 1
+            });
+            index.to_string()
+        });
+        side.name(&text)
+    });
+    let items = items.collect();
+    let regions = frame.hit_test.regions.iter().filter(|region| {
+        let world = matrices[region.props.transform.0 as usize];
+        vellium_paint::reaches(region.shape.rect, world, viewport, area)
+            && shows(region.shape.rect, region.props)
+    });
+    let regions = regions.map(|region| {
+        side.name(&format!(
+            "{:?} {:?} {:?} {} {:?} inside {} bar {:?} {}",
+            region.target,
+            region.shape,
+            region.cursor,
+            region.pointer_events,
+            region.listeners,
+            owner(region.scroll.0 as usize),
+            region.scrollbar,
+            context(region.props)
+        ))
+    });
+    [items, regions.collect()]
+}
+
+/// The place of each fragment among those that `dump_resolved` lists.
+fn fragment_order(tree: &FragmentTree) -> HashMap<u64, usize> {
+    let mut order = HashMap::new();
+    let mut pending = vec![tree.root];
+    while let Some(id) = pending.pop() {
+        let fragment = &tree.nodes[&id];
+        if fragment.kind != FragmentKind::Group {
+            order.insert(id.0, order.len());
+        }
+        pending.extend(fragment.children.iter().rev());
+    }
+    order
+}
+
+fn hits(side: &Side<'_>, frame: &Frame, points: &[Point]) -> Vec<String> {
+    points
+        .iter()
+        .map(|&point| {
+            let hits =
+                vellium_paint::hit_test_tree_all(&frame.hit_test, &frame.property_trees, point);
+            side.name(&format!("{point:?}: {hits:?}"))
+        })
+        .collect()
+}
+
+fn accessible(
+    side: &Side<'_>,
+) -> (
+    Vec<String>,
+    Vec<Option<vellium_types::a11y::accesskit::Rect>>,
+) {
+    let state = side.client.tree().unwrap();
+    let id = |id: u64| {
+        let id = vellium_types::a11y::accesskit::NodeId(id);
+        format!("{:?}", side.client.ids.resolve(TreeId::ROOT, id))
+    };
+    let mut lines = vec![renamed(
+        &format!("focus {:?}", state.focus_id_in_tree()),
+        "#",
+        id,
+    )];
+    let mut bounds = vec![None];
+    for (node, data, rect) in accessibility::list(state) {
+        lines.push(renamed(&format!("{node:?} {data:?}"), "#", id));
+        bounds.push(rect);
+    }
+    let lines = lines.iter().map(|line| side.name(line)).collect();
+    (lines, bounds)
+}
+
+/// Runs edits on a document and compares each frame from the op `from` on with
+/// a new document. Sets `at` to the op it is at.
+fn run(
+    pack: &Pack,
+    ops: &[Op],
+    from: usize,
+    at: &mut usize,
+    paths: &mut Paths,
+) -> Result<(), Failure> {
+    let mut edited = Side::new(pack);
+    let mut model = Model::new();
+    edited.adopt(DOCUMENT, &[0, 1]);
+    let mut cache = ProjectionCache::default();
+    // Reads come from the edits, so that a reduced list reads the same.
+    let mut random = Random(0x9e37_79b9);
+    for (index, op) in ops.iter().enumerate() {
+        *at = index;
+        if !model.apply(op, &mut edited) {
+            continue;
+        }
+        let frame = model.input();
+        let send = |model: &mut Model, edited: &mut Side<'_>| {
+            for (slot, nodes) in model.assign() {
+                edited.assign(slot, &nodes);
+            }
+            edited.flush();
+        };
+        match op {
+            Op::ReadStyle(name) if model.element(*name).is_some() => {
+                send(&mut model, &mut edited);
+                let query = Query::ComputedStyle {
+                    node: edited.id(*name),
+                    pseudo: None,
+                    property: "color",
+                };
+                edited.engine.query(&frame, query).unwrap();
+            }
+            Op::ReadBox(name) if model.element(*name).is_some() => {
+                send(&mut model, &mut edited);
+                let query = Query::BoundingRect(edited.id(*name));
+                edited.engine.query(&frame, query).unwrap();
+            }
+            Op::Select(selector) => {
+                send(&mut model, &mut edited);
+                let query = Query::Selector {
+                    scope: edited.id(DOCUMENT),
+                    selector,
+                    mode: SelectMode::All,
+                };
+                edited.engine.query(&frame, query).unwrap();
+            }
+            &Op::Frame(paints, accessible) => {
+                send(&mut model, &mut edited);
+                edited.engine.update_layout(&frame).unwrap();
+                if index < from {
+                    if paints {
+                        paint(&edited.engine, &mut cache);
+                    }
+                    if accessible {
+                        edited.client.update(&mut edited.engine);
+                    }
+                    continue;
+                }
+                let caches = (&mut cache, paints, accessible);
+                compare(pack, &model, &mut edited, caches, &mut random, paths)?;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn compare<'a>(
+    pack: &'a Pack,
+    model: &Model,
+    edited: &mut Side<'a>,
+    (cache, paints, accessibility): (&mut ProjectionCache, bool, bool),
+    random: &mut Random,
+    paths: &mut Paths,
+) -> Result<(), Failure> {
+    let frame = model.input();
+    let mut built = Side::new(pack);
+    model.build(&mut built);
+    built.flush();
+    built.engine.update_layout(&frame).unwrap();
+    // Scrolling is state that no edit describes, since a layout can limit it.
+    // A box generated for an element that scrolls can report for it too, with
+    // no offset, so those go first.
+    let mut scrollers = edited.engine.scroll_offsets();
+    scrollers.sort_by_key(|scroller| scroller.offset != Point::default());
+    for scroller in scrollers {
+        if let Some(name) = edited.names.get(&scroller.owner.raw())
+            && let Some(&id) = built.ids.get(name)
+        {
+            let Point { x, y } = scroller.offset;
+            let edits = &mut built.edits;
+            edits.record(Opcode::ScrollTo, id, x.to_bits(), y.to_bits());
+        }
+    }
+    built.flush();
+    built.engine.update_layout(&frame).unwrap();
+
+    let counts = edited.engine.layout_counts();
+    paths.frames += 1;
+    paths.spliced += counts.stacks_spliced;
+    let total = edited.engine.snapshot().0.nodes.len() as u64;
+    paths.partial += usize::from(counts.boxes_visited * 2 < total);
+
+    let all = model.all();
+    let elements: Vec<(u32, bool)> = all
+        .iter()
+        .filter_map(|&name| match model.nodes[&name].kind {
+            Kind::Element(tag) => Some((name, matches!(tag, "input" | "textarea"))),
+            _ => None,
+        })
+        .collect();
+    // A stack that has segments keeps them for longer than a new one gets
+    // them, and their places round differently.
+    let limit = if model
+        .nodes
+        .values()
+        .any(|node| node.children.len() + node.assigned.len() >= 64)
+    {
+        1.0 / 32.0
+    } else {
+        0.0
+    };
+    let mut sides = [&mut *edited, &mut built];
+    let mut check = |kind, limit, of: &mut dyn FnMut(&mut Side<'a>) -> Vec<String>| {
+        let [a, b] = sides.each_mut().map(|side| of(side));
+        differs(kind, &a, &b, limit)
+    };
+    check("styles", limit, &mut |side| styles(side, &frame, &elements))?;
+    let scopes = [DOCUMENT, random.pick(&all), random.pick(&all)].map(|name| {
+        match model.nodes[&name].kind {
+            Kind::Text(_) => super::BODY,
+            _ => name,
+        }
+    });
+    let selectors: Vec<_> = (0..6).map(|_| selector(random)).collect();
+    check("selectors", 0.0, &mut |side| {
+        selected(side, &frame, &scopes, &selectors)
+    })?;
+    check("fragments", limit, &mut |side| fragments(side))?;
+    let metrics = if limit > 0.0 { 1.0 } else { 0.0 };
+    check("boxes", metrics, &mut |side| {
+        boxes(side, &frame, model, &all)
+    })?;
+    if paints {
+        let kept = paint(&edited.engine, cache);
+        let built_items = cache.counts().display_items_rebuilt as usize;
+        paths.repainted += usize::from(built_items < kept.display_list.len());
+        let fresh = paint(&edited.engine, &mut ProjectionCache::default());
+        if kept.display_list != fresh.display_list
+            || kept.property_trees != fresh.property_trees
+            || kept.hit_test.regions != fresh.hit_test.regions
+        {
+            let lines = |frame: &Frame| {
+                let list = frame.display_list.iter().map(|item| format!("{item:?}"));
+                let regions = frame.hit_test.regions.iter();
+                list.chain(regions.map(|region| format!("{region:?}")))
+                    .chain([format!("{:?}", frame.property_trees)])
+                    .collect::<Vec<_>>()
+            };
+            differs("kept paint", &lines(&kept), &lines(&fresh), 0.0)?;
+        }
+        let other = paint(&built.engine, &mut ProjectionCache::default());
+        let [items, regions] = picture(edited, &kept, model.size);
+        let [built_items, built_regions] = picture(&built, &other, model.size);
+        differs("items", &items, &built_items, limit)?;
+        differs("regions", &regions, &built_regions, limit)?;
+        let points: Vec<_> = (0..12)
+            .map(|_| Point {
+                x: random.below(model.size.width as usize) as f32 + 0.3,
+                y: random.below(model.size.height as usize) as f32 + 0.3,
+            })
+            .collect();
+        differs(
+            "hits",
+            &hits(edited, &kept, &points),
+            &hits(&built, &other, &points),
+            limit,
+        )?;
+    }
+    if accessibility {
+        let patches = edited.client.patches;
+        edited.client.update(&mut edited.engine);
+        paths.patched += edited.client.patches - patches;
+        built.client.update(&mut built.engine);
+        let ((a, at), (b, expected)) = (accessible(edited), accessible(&built));
+        // The rounding can leave a field a tiny way to scroll.
+        let rounded = |lines: &[String]| {
+            let mut lines = lines.to_vec();
+            for line in lines.iter_mut().filter(|_| limit > 0.0) {
+                for action in SCROLLS {
+                    *line = line.replace(&format!("{action}, "), "");
+                }
+            }
+            lines
+        };
+        differs("accessibility", &rounded(&a), &rounded(&b), limit)?;
+        let limit = limit.max(1e-4);
+        for ((node, at), expected) in a.iter().zip(at).zip(expected) {
+            if !accessibility::near(at, expected, limit) {
+                let text = format!("{node}\n  edited {at:?}\n  built  {expected:?}");
+                return Err(Failure("accessible bounds", text));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn compound(random: &mut Random) -> String {
+    let mut text = random.pick(&COMPOUNDS).to_owned();
+    if random.below(4) == 0 {
+        let more = random.pick(&COMPOUNDS);
+        // A tag comes first.
+        if more.starts_with(|c: char| c.is_ascii_lowercase()) {
+            if !text.starts_with(|c: char| c.is_ascii_lowercase()) {
+                text = format!("{more}{text}");
+            }
+        } else {
+            text += more;
+        }
+    }
+    text
+}
+
+fn selector(random: &mut Random) -> String {
+    let mut text = compound(random);
+    while random.below(5) < 2 {
+        text += random.pick(&[" ", " ", " > ", " + ", " ~ "]);
+        text += &compound(random);
+    }
+    text
+}
+
+/// Makes up edits, following their effect in a model of its own.
+struct Author<'a> {
+    random: Random,
+    model: Model,
+    /// Takes the records of the model's edits, which nobody reads.
+    side: Side<'a>,
+    ops: Vec<Op>,
+    next: u32,
+    /// A child list long enough for segments, which many edits go to.
+    stack: Option<u32>,
+}
+
+impl Author<'_> {
+    fn push(&mut self, op: Op) {
+        if self.model.apply(&op, &mut self.side) {
+            self.ops.push(op);
+        }
+    }
+
+    fn name(&mut self) -> u32 {
+        self.next += 1;
+        self.next
+    }
+
+    /// A connected node that can have children.
+    fn parent(&mut self) -> u32 {
+        if let Some(stack) = self.stack
+            && self.model.nodes.contains_key(&stack)
+            && self.model.connected(stack)
+            && self.random.below(2) == 0
+        {
+            return stack;
+        }
+        let mut parents = self.model.all();
+        parents.retain(|name| *name != super::HTML && self.model.nodes[name].holds_children());
+        self.random.pick(&parents)
+    }
+
+    fn element(&mut self) -> u32 {
+        let mut elements = self.model.all();
+        elements.retain(|name| matches!(self.model.nodes[name].kind, Kind::Element(_)));
+        self.random.pick(&elements)
+    }
+
+    /// A child of a parent to insert before, or none.
+    fn before(&mut self, parent: u32) -> u32 {
+        let children = &self.model.nodes[&parent].children;
+        let at = self.random.below(children.len() + 1);
+        children.get(at).copied().unwrap_or(0)
+    }
+
+    fn classes(&mut self) -> String {
+        (0..self.random.below(4))
+            .map(|_| self.random.pick(&CLASSES))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn words(&mut self) -> String {
+        match self.random.below(8) {
+            0 => String::new(),
+            1 => " ".into(),
+            2 => "a".into(),
+            _ => {
+                let words = 1 + self.random.below(9);
+                sentence(self.random.below(100), words)
+            }
+        }
+    }
+
+    fn declarations(&mut self) -> Vec<Declaration> {
+        (0..=self.random.below(3))
+            .map(|_| self.random.pick(&DECLARATIONS))
+            .collect()
+    }
+
+    fn rule(&mut self) -> (&'static str, String, Vec<Declaration>) {
+        let random = &mut self.random;
+        let within = match random.below(12) {
+            0 => "@media (min-width: 600px)",
+            1 => "@media (max-height: 400px)",
+            2 => "@layer one",
+            _ => "",
+        };
+        let mut selector = selector(random);
+        let mut declarations = self.declarations();
+        if self.random.below(5) == 0 {
+            let pseudo = self.random.pick(&PSEUDOS);
+            selector += pseudo;
+            if matches!(pseudo, "::before" | "::after") {
+                declarations.push(("content", self.random.pick(&["'gen '", "''", "'x'"])));
+            }
+        }
+        (within, selector, declarations)
+    }
+
+    fn create(&mut self) -> u32 {
+        let name = self.name();
+        if self.random.below(4) == 0 {
+            let words = self.words();
+            self.push(Op::Text(name, words));
+            return name;
+        }
+        let tag = self.random.pick(&TAGS);
+        self.push(Op::Element(name, tag));
+        if self.random.below(3) != 0 {
+            let classes = self.classes();
+            self.push(Op::Attribute(name, "class", Some(classes)));
+        }
+        let text = match tag {
+            "style" => {
+                let (within, selector, declarations) = self.rule();
+                Some(css(within, &selector, &declarations))
+            }
+            "input" | "textarea" => {
+                if self.random.below(2) == 0 {
+                    let words = self.words();
+                    self.push(Op::Attribute(name, "placeholder", Some(words)));
+                }
+                None
+            }
+            "br" => None,
+            "slot" => {
+                if self.random.below(3) == 0 {
+                    self.push(Op::Attribute(name, "name", Some("s".into())));
+                }
+                None
+            }
+            _ => (self.random.below(3) == 0).then(|| self.words()),
+        };
+        if let Some(text) = text {
+            let inside = self.name();
+            self.push(Op::Text(inside, text));
+            self.push(Op::Insert(name, inside, 0));
+        }
+        name
+    }
+
+    fn sheet_rule(&mut self) {
+        let sheet = self.random.below(SHEETS);
+        let (within, mut selector, declarations) = self.rule();
+        if sheet == SHEETS - 1 && self.random.below(2) == 0 {
+            selector = self.random.pick(&SHADOW_SELECTORS).into();
+        }
+        let index = self.random.below(self.model.sheets[sheet].len() + 1);
+        self.push(Op::Rule(sheet, index, within, selector, declarations));
+    }
+
+    fn shadow(&mut self) {
+        let (name, host) = (self.name(), self.element());
+        self.push(Op::Shadow(name, host));
+        if !self.model.nodes.contains_key(&name) {
+            return;
+        }
+        let sheets = [vec![2], vec![0, 2], vec![2, 1], vec![]];
+        let sheets = sheets[self.random.below(4)].clone();
+        self.push(Op::Adopt(name, sheets));
+        for _ in 0..=self.random.below(3) {
+            let node = self.create();
+            self.push(Op::Insert(name, node, 0));
+        }
+        let slot = self.name();
+        self.push(Op::Element(slot, "slot"));
+        let mut parents = self.model.below(name);
+        parents.retain(|name| self.model.nodes[name].holds_children());
+        let parent = self.random.pick(&parents);
+        self.push(Op::Insert(parent, slot, 0));
+    }
+
+    /// Makes a page. Many rules restyle or rebuild most of it in every edit,
+    /// so some pages have few.
+    fn page(&mut self, few_rules: bool, long: bool) {
+        let rules = if few_rules {
+            self.random.below(3)
+        } else {
+            3 + self.random.below(12)
+        };
+        for _ in 0..rules {
+            self.sheet_rule();
+        }
+        if long {
+            let stack = self.name();
+            self.push(Op::Element(stack, "div"));
+            self.push(Op::Insert(super::BODY, stack, 0));
+            self.stack = Some(stack);
+            for _ in 0..120 + self.random.below(60) {
+                let (block, text) = (self.name(), self.name());
+                self.push(Op::Element(block, "div"));
+                if self.random.below(6) == 0 {
+                    let classes = self.classes();
+                    self.push(Op::Attribute(block, "class", Some(classes)));
+                }
+                let words = self.words();
+                self.push(Op::Text(text, words));
+                self.push(Op::Insert(block, text, 0));
+                self.push(Op::Insert(stack, block, 0));
+            }
+        }
+        for _ in 0..4 + self.random.below(22) {
+            let (node, parent) = (self.create(), self.parent());
+            self.push(Op::Insert(parent, node, 0));
+        }
+        if self.random.below(3) == 0 {
+            self.shadow();
+        }
+        self.push(Op::Frame(true, true));
+    }
+
+    fn edit(&mut self) {
+        let element = self.element();
+        match self.random.below(40) {
+            0..=4 => {
+                let (node, parent) = (self.create(), self.parent());
+                let before = self.before(parent);
+                self.push(Op::Insert(parent, node, before));
+            }
+            5..=7 => {
+                let mut nodes = self.model.all();
+                nodes.retain(|&name| name >= FIRST);
+                if !nodes.is_empty() {
+                    let node = self.random.pick(&nodes);
+                    self.push(Op::Remove(node));
+                    if self.random.below(3) == 0 {
+                        self.push(Op::Release(node));
+                    }
+                }
+            }
+            8 => {
+                // Puts back what was taken out, or frees it.
+                let mut nodes: Vec<_> = self.model.nodes.keys().copied().collect();
+                nodes.retain(|&name| {
+                    let node = &self.model.nodes[&name];
+                    name >= FIRST && node.parent.is_none() && !matches!(node.kind, Kind::Shadow(_))
+                });
+                if !nodes.is_empty() {
+                    let (node, parent) = (self.random.pick(&nodes), self.parent());
+                    let before = self.before(parent);
+                    self.push(Op::Insert(parent, node, before));
+                }
+            }
+            9..=11 => {
+                // Moves a range, within its parent or to another.
+                let from = self.parent();
+                let children = self.model.nodes[&from].children.clone();
+                if !children.is_empty() {
+                    let start = self.random.below(children.len());
+                    let count = 1 + self.random.below(4);
+                    let to = if self.random.below(2) == 0 {
+                        from
+                    } else {
+                        self.parent()
+                    };
+                    let before = self.before(to);
+                    for &node in children.iter().skip(start).take(count) {
+                        self.push(Op::Insert(to, node, before));
+                    }
+                }
+            }
+            12 => {
+                let parent = self.parent();
+                let children = self.model.nodes[&parent].children.clone();
+                if !children.is_empty() {
+                    let start = self.random.below(children.len());
+                    let count = 1 + self.random.below(5);
+                    for &node in children.iter().skip(start).take(count) {
+                        self.push(Op::Remove(node));
+                    }
+                }
+            }
+            13..=17 => {
+                let mut texts = self.model.all();
+                texts.retain(|name| matches!(self.model.nodes[name].kind, Kind::Text(_)));
+                if !texts.is_empty() {
+                    let text = self.random.pick(&texts);
+                    let parent = self.model.nodes[&text].parent.unwrap();
+                    let value = match self.model.nodes[&parent].kind {
+                        Kind::Element("style") => {
+                            let (within, selector, declarations) = self.rule();
+                            css(within, &selector, &declarations)
+                        }
+                        _ => self.words(),
+                    };
+                    self.push(Op::SetText(text, value));
+                }
+            }
+            18..=22 => {
+                let classes = self.classes();
+                self.push(Op::Attribute(element, "class", Some(classes)));
+            }
+            23 | 24 => {
+                let (name, value) = self.random.pick(&[
+                    ("id", "i1"),
+                    ("id", "i2"),
+                    ("title", "x"),
+                    ("hidden", ""),
+                    ("start", "7"),
+                    ("value", "3"),
+                    ("colspan", "2"),
+                    ("rowspan", "2"),
+                    ("placeholder", "hint"),
+                    ("dir", "rtl"),
+                    ("dir", "auto"),
+                    ("aria-label", "name"),
+                    ("aria-labelledby", "i1"),
+                    ("aria-describedby", "i2"),
+                    ("aria-hidden", "true"),
+                    ("aria-owns", "i2"),
+                    ("role", "list"),
+                    ("role", "button"),
+                    ("role", "presentation"),
+                    ("tabindex", "0"),
+                    ("slot", "s"),
+                    ("name", "s"),
+                    ("contenteditable", "true"),
+                ]);
+                // An input takes its value from the attribute only until the
+                // page sets one, which the model does not follow.
+                let tag = &self.model.nodes[&element].kind;
+                if name != "value" || matches!(tag, Kind::Element("li")) {
+                    let value = (self.random.below(3) != 0).then(|| value.to_owned());
+                    self.push(Op::Attribute(element, name, value));
+                }
+            }
+            25..=28 => {
+                let (name, value) = self.random.pick(&DECLARATIONS);
+                let value = if self.random.below(4) == 0 { "" } else { value };
+                self.push(Op::Style(element, name, value));
+            }
+            29 | 30 => {
+                if self.random.below(3) == 0 {
+                    let sheet = self.random.below(SHEETS);
+                    let index = self.random.below(self.model.sheets[sheet].len() + 1);
+                    self.push(Op::DropRule(sheet, index));
+                } else {
+                    self.sheet_rule();
+                }
+            }
+            31..=33 => {
+                let mut scrollers = vec![element, DOCUMENT + 1];
+                scrollers.extend(self.model.focused);
+                let scroller = self.random.pick(&scrollers);
+                let y = self.random.below(300) as f32 * 0.75;
+                let x = self.random.below(3) as f32 * 11.0;
+                self.push(Op::Scroll(scroller, x, y));
+            }
+            34 | 35 => {
+                // The pointer is in a chain of elements.
+                let on = self.random.below(3) != 0;
+                let chain: Vec<_> = self.model.up(element).collect();
+                for name in chain {
+                    self.push(Op::State(name, on, ElementState::HOVER));
+                }
+            }
+            36 => {
+                let scrolls = self.random.below(4) == 0;
+                self.push(Op::Focus(element, scrolls));
+            }
+            37 => match self.random.below(4) {
+                0 => self.shadow(),
+                1 => {
+                    let sheets = [vec![0], vec![1, 0], vec![0, 1], vec![2, 0]];
+                    let sheets = sheets[self.random.below(4)].clone();
+                    self.push(Op::Adopt(DOCUMENT, sheets));
+                }
+                2 => {
+                    let bits = self.random.below(4) as u32;
+                    self.push(Op::Listeners(element, bits));
+                }
+                _ => {
+                    let width = 380.0 + self.random.below(300) as f32;
+                    let height = self.random.pick(&[300.0, 480.0, 410.0]);
+                    self.push(Op::Resize(width, height));
+                }
+            },
+            38 => {
+                let words = self.words();
+                self.push(Op::Value(element, words));
+            }
+            _ => {
+                let state = self
+                    .random
+                    .pick(&[ElementState::CHECKED, ElementState::DISABLED]);
+                let on = self.random.below(2) == 0;
+                self.push(Op::State(element, on, state));
+            }
+        }
+        match self.random.below(30) {
+            0 => self.push(Op::ReadStyle(element)),
+            1 => self.push(Op::ReadBox(element)),
+            2 => {
+                let selector = selector(&mut self.random);
+                self.push(Op::Select(selector));
+            }
+            _ => {}
+        }
+    }
+}
+
+const STEPS: usize = 16;
+
+fn write(pack: &Pack, seed: u64) -> Vec<Op> {
+    let mut author = Author {
+        random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
+        model: Model::new(),
+        side: Side::new(pack),
+        ops: Vec::new(),
+        next: FIRST,
+        stack: None,
+    };
+    author.page(seed.is_multiple_of(3), seed % 8 == 6);
+    for _ in 0..STEPS {
+        let edits = if author.random.below(2) == 0 {
+            1
+        } else {
+            2 + author.random.below(5)
+        };
+        for _ in 0..edits {
+            author.edit();
+        }
+        // vellium-dom assigns slots as it goes, and the author has none to tell.
+        author.model.assign();
+        let [paints, accessible] = [(); 2].map(|()| author.random.below(4) != 0);
+        author.push(Op::Frame(paints, accessible));
+    }
+    author.ops
+}
+
+/// Runs edits and tells how and where they fail, if they do.
+fn outcome(pack: &Pack, ops: &[Op], from: usize, paths: &mut Paths) -> Option<(Failure, usize)> {
+    let mut at = 0;
+    let failure = match catch_unwind(AssertUnwindSafe(|| run(pack, ops, from, &mut at, paths))) {
+        Ok(result) => result.err(),
+        Err(panic) => {
+            let text = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()));
+            Some(Failure("panic", text.unwrap_or_default()))
+        }
+    };
+    failure.map(|failure| (failure, at))
+}
+
+/// Simpler edits to try in the place of one.
+fn simpler(op: &Op) -> Vec<Op> {
+    let shorter = |text: &str| {
+        let words: Vec<_> = text.split(' ').collect();
+        let half = words[..words.len() / 2].join(" ");
+        ["a".to_owned(), half]
+            .into_iter()
+            .filter(|new| new.len() < text.len())
+            .collect::<Vec<_>>()
+    };
+    match op {
+        Op::Element(name, tag) if !matches!(*tag, "div" | "slot" | "style") => {
+            vec![Op::Element(*name, "div")]
+        }
+        Op::Text(name, text) if !text.contains('{') => shorter(text)
+            .into_iter()
+            .map(|text| Op::Text(*name, text))
+            .collect(),
+        Op::SetText(name, text) if !text.contains('{') => shorter(text)
+            .into_iter()
+            .map(|text| Op::SetText(*name, text))
+            .collect(),
+        Op::Attribute(name, "class", Some(value)) => {
+            let classes: Vec<_> = value.split(' ').collect();
+            let without = |at: usize| {
+                let mut classes = classes.clone();
+                classes.remove(at);
+                Op::Attribute(*name, "class", Some(classes.join(" ")))
+            };
+            (0..classes.len())
+                .filter(|_| !value.is_empty())
+                .map(without)
+                .collect()
+        }
+        Op::Rule(sheet, index, within, selector, declarations) => {
+            let rule = |within: &'static str, selector: &str, declarations: Vec<Declaration>| {
+                Op::Rule(*sheet, *index, within, selector.to_owned(), declarations)
+            };
+            let mut all = Vec::new();
+            if !within.is_empty() {
+                all.push(rule("", selector, declarations.clone()));
+            }
+            if declarations.len() > 1 {
+                for at in 0..declarations.len() {
+                    let mut declarations = declarations.clone();
+                    declarations.remove(at);
+                    all.push(rule(within, selector, declarations));
+                }
+            }
+            for combinator in [" > ", " + ", " ~ ", " "] {
+                if let Some((_, rest)) = selector.split_once(combinator)
+                    && !selector.contains('(')
+                {
+                    all.push(rule(within, rest, declarations.clone()));
+                }
+            }
+            all
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Leaves out and simplifies edits as long as the same kind of output is wrong.
+fn reduce(pack: &Pack, mut ops: Vec<Op>, (failure, at): (Failure, usize)) -> (Vec<Op>, Failure) {
+    let end = Instant::now() + Duration::from_secs(60);
+    ops.truncate(at + 1);
+    let (mut ops, mut failure) = (ops, failure);
+    let fails = |ops: &[Op], kind| {
+        let last = ops.len().saturating_sub(1);
+        outcome(pack, ops, last, &mut Paths::default())
+            .map(|(failure, _)| failure)
+            .filter(|failure| failure.0 == kind)
+    };
+    loop {
+        let before = ops.clone();
+        let mut size = ops.len().div_ceil(2);
+        while size > 0 {
+            let mut at = 0;
+            while at < ops.len() && Instant::now() < end {
+                let mut fewer = ops.clone();
+                fewer.drain(at..(at + size).min(ops.len()));
+                match fails(&fewer, failure.0) {
+                    Some(found) => (ops, failure) = (fewer, found),
+                    None => at += size,
+                }
+            }
+            size /= 2;
+        }
+        for at in 0..ops.len() {
+            for op in simpler(&ops[at]) {
+                let mut changed = ops.clone();
+                changed[at] = op;
+                if Instant::now() < end
+                    && let Some(found) = fails(&changed, failure.0)
+                {
+                    (ops, failure) = (changed, found);
+                    break;
+                }
+            }
+        }
+        if ops == before || Instant::now() >= end {
+            return (ops, failure);
+        }
+    }
+}
+
+fn report(ops: &[Op], Failure(kind, text): &Failure) -> String {
+    let ops: String = ops.iter().map(|op| format!("  {op:?}\n")).collect();
+    format!("{kind}: {text}\n{ops}")
+}
+
+#[test]
+fn random_edits_give_what_a_new_document_gives() {
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS");
+    let usual = seeds.is_err();
+    let seeds = seeds.unwrap_or_else(|_| "5..9".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let pack = Fixture::new("").pack();
+    let mut paths = Paths::default();
+    let mut failures = Vec::new();
+    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+        let ops = write(&pack, seed);
+        if let Some(failure) = outcome(&pack, &ops, 0, &mut paths) {
+            let (ops, failure) = reduce(&pack, ops, failure);
+            eprintln!("seed {seed}, {}", report(&ops, &failure));
+            failures.push(seed);
+        }
+    }
+    eprintln!("{paths:?}");
+    assert!(failures.is_empty(), "seeds {failures:?} differ");
+    let Paths {
+        frames,
+        partial,
+        spliced,
+        repainted,
+        patched,
+    } = paths;
+    let ran = partial > frames / 2 && spliced > 0 && repainted > 5 && patched > 5;
+    assert!(ran || !usual, "{paths:?}");
+}

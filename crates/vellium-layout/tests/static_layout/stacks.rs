@@ -242,7 +242,7 @@ fn close(a: &str, b: &str) -> bool {
 }
 
 /// Whether two texts are the same but for numbers within `limit`.
-fn within(a: &str, b: &str, limit: f64) -> bool {
+pub(super) fn within(a: &str, b: &str, limit: f64) -> bool {
     fn tokens(text: &str) -> Vec<(bool, &str)> {
         let bytes = text.as_bytes();
         let mut tokens = Vec::new();
