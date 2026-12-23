@@ -840,3 +840,26 @@ fn what_sticks_out_of_a_box_on_a_line_scrolls_the_block_around_it() {
         ),
     ]);
 }
+
+#[test]
+fn a_cell_shorter_than_its_row_gives_the_height_of_the_table_to_percentages() {
+    assert_rects(&[
+        (
+            r#"<table style="height: 20px"><tr><td><div id="i" style="height: 50%">a</div></td><td>a<br></br>b</td></tr></table>"#,
+            [0.0, 12.0, 8.91, 24.0],
+        ),
+        (
+            r#"<table style="height: 20px"><tr><td><div id="i" style="height: 50%">a</div></td><td>a</td></tr></table>"#,
+            [0.0, 0.0, 8.91, 24.0],
+        ),
+        // Without a height on the table it stays indefinite.
+        (
+            r#"<table><tr><td><div id="i" style="height: 25%">a</div></td><td>a<br></br>b</td></tr></table>"#,
+            [0.0, 12.0, 8.91, 24.0],
+        ),
+        (
+            r#"<table style="height: 20px"><tr><td><div id="i" style="height: 25%">a</div></td><td>a<br></br>b</td></tr></table>"#,
+            [0.0, 18.0, 8.91, 12.0],
+        ),
+    ]);
+}

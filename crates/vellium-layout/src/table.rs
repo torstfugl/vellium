@@ -410,9 +410,6 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             .maybe_clamp(min_height, max_height)
             .max(content_height)
     });
-    // Percentages in the cells resolve against the height of a table that is
-    // taller than its rows, as in Chromium.
-    let definite_height = definite_height && height > content_height;
     // A taller table gives the extra height to its rows.
     grow(&mut heights, height - content_height);
 
@@ -469,7 +466,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         };
         let y = tops[cell.row];
         let size = Size { width, height };
-        let definite = definite_height || cell.size.height.maybe_resolve(None, resolve).is_some();
+        // Percentages in a cell resolve against a height set on it, or on the
+        // table where the cell is taller than its content, as in Chromium.
+        let definite = definite_height && height > measure.content + 0.01
+            || cell.size.height.maybe_resolve(None, resolve).is_some();
         let mut output = tree.compute_child_layout(
             child,
             LayoutInput {
