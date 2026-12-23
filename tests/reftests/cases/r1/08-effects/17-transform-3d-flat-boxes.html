@@ -1,0 +1,35 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":560,"height":420,"dpr":1,"maxChannelDelta":8,"maxDiffRatio":0.02} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>3D transforms in boxes that are flat and boxes that preserve depth</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; }
+    body { display: grid; grid-template-columns: repeat(4, 120px); gap: 20px; padding: 10px; }
+    .cell { height: 80px; background: #e5e7eb; }
+    .turn { width: 120px; height: 80px; transform: rotateY(65deg); }
+    .deep { transform-style: preserve-3d; }
+    .back { width: 120px; height: 80px; transform: rotateY(-65deg); background: #0ea5e9; }
+    .scene { perspective: 200px; padding: 20px; }
+    .near { width: 50px; height: 25px; transform: translateZ(70px); background: #10b981; }
+    .card { width: 90px; height: 60px; background: #6366f1; }
+  </style>
+</head>
+<body>
+  <div class="cell"><div class="turn"><div class="back"></div></div></div>
+  <div class="cell"><div class="turn deep"><div class="back"></div></div></div>
+  <div class="cell"><div class="turn deep"><div><div class="back"></div></div></div></div>
+  <div class="cell"><div class="turn deep"><div class="deep"><div class="back"></div></div></div></div>
+  <div class="cell"><div class="turn deep" style="overflow: hidden"><div class="back"></div></div></div>
+  <div class="cell"><div class="turn deep" style="opacity: 0.8"><div class="back"></div></div></div>
+  <div class="cell"><div class="turn deep" style="isolation: isolate"><div class="back"></div></div></div>
+  <div class="cell"><div class="turn deep"><div style="display: contents"><div class="back"></div></div></div></div>
+  <div class="cell scene"><div class="near"></div></div>
+  <div class="cell scene"><div><div class="near"></div></div></div>
+  <div class="cell scene"><div class="deep"><div class="near"></div></div></div>
+  <div class="cell scene deep"><div class="card" style="transform: rotateY(40deg)"><div class="near"></div></div></div>
+</body>
+</html>
