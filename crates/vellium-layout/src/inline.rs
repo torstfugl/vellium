@@ -621,6 +621,10 @@ impl BoxTree<'_> {
         let owner = self[id].owner;
         let width = available.width.into_option();
         let basis = width.or(input.parent_size.width);
+        let block = Size {
+            width: basis,
+            height: input.parent_size.height,
+        };
         let mut objects = Vec::with_capacity(inline.objects.len());
         for &(index, child, kind) in &inline.objects {
             if kind == InlineBoxKind::OutOfFlow {
@@ -682,10 +686,7 @@ impl BoxTree<'_> {
             };
             let mut constraints = LayoutInput {
                 run_mode: RunMode::ComputeSize,
-                parent_size: Size {
-                    width: basis,
-                    height: None,
-                },
+                parent_size: block,
                 available_space: available,
                 ..LayoutInput::HIDDEN
             };
@@ -1015,10 +1016,7 @@ impl BoxTree<'_> {
                     // line is laid out, as it moves a block.
                     let relative = crate::relative_offset(
                         &self[child].style,
-                        Size {
-                            width: basis,
-                            height: None,
-                        },
+                        block,
                         self[id].style.direction.is_rtl(),
                         &self.calcs,
                     );

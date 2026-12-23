@@ -42,6 +42,8 @@ mod highlight_tests;
 mod image_tests;
 #[path = "static_layout/incremental.rs"]
 mod incremental;
+#[path = "static_layout/inlines.rs"]
+mod inline_tests;
 #[path = "static_layout/popover.rs"]
 mod popover_tests;
 #[path = "static_layout/queries.rs"]

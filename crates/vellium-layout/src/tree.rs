@@ -331,7 +331,10 @@ impl<'a> BoxTree<'a> {
             let node = &mut self[id];
             let old = std::mem::take(&mut node.cache);
             // A table moves the contents of its cells after laying them out.
+            // A box that takes a percentage of the height was also laid out
+            // without that height, to measure it, and only the last is kept.
             let mut same = !std::mem::take(&mut node.restyled)
+                && !node.escapes.percent
                 && old.full.is_some()
                 && parent.is_none_or(|id| !matches!(self[id].content, Content::Table(_)));
             for answer in old.sizes.iter().chain(old.full.as_deref()) {

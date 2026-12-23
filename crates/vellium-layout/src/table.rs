@@ -213,6 +213,11 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             .then(|| style.size.height.maybe_resolve(parent.height, resolve))
             .flatten(),
     );
+    let definite_height = style
+        .size
+        .height
+        .maybe_resolve(parent.height, resolve)
+        .is_some();
     let min_height = height_of(style.min_size.height.maybe_resolve(parent.height, resolve));
     let max_height = height_of(style.max_size.height.maybe_resolve(parent.height, resolve));
     let rtl = style.direction.is_rtl();
@@ -461,6 +466,9 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         };
         let y = tops[cell.row];
         let size = Size { width, height };
+        // Only a height set on the cell or the table is one that percentages
+        // in the cell resolve against, as in Chromium.
+        let definite = definite_height || cell.size.height.maybe_resolve(None, resolve).is_some();
         let mut output = tree.compute_child_layout(
             child,
             LayoutInput {
@@ -470,18 +478,23 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
                 known_dimensions: size.map(Some),
                 known_dimensions_are_definite: Size {
                     width: true,
-                    height: true,
+                    height: definite,
                 },
                 parent_size: size.map(Some),
                 available_space: size.map(AvailableSpace::Definite),
                 vertical_margins_are_collapsible: Line::FALSE,
             },
         );
+        let content = if definite {
+            filled_height(tree, child, measure)
+        } else {
+            measure.content
+        };
         let offset = match cell.align {
             Align::Top => 0.0,
             // Chromium halves the free space in 1/64 px layout units.
-            Align::Middle => ((height - measure.content) * 32.0).floor().max(0.0) / 64.0,
-            Align::Bottom => (height - measure.content).max(0.0),
+            Align::Middle => ((height - content) * 32.0).floor().max(0.0) / 64.0,
+            Align::Bottom => (height - content).max(0.0),
             Align::Baseline => row_baselines[cell.row]
                 .map_or(0.0, |baseline| (baseline - measure.baseline).max(0.0)),
         };
@@ -980,6 +993,25 @@ fn share(values: &mut [f32], weights: &[f32], amount: f32) {
 fn grow(heights: &mut [f32], amount: f32) {
     let weights = heights.to_vec();
     share(heights, &weights, amount);
+}
+
+/// The height of a laid out cell's content with the cell's own edges. It
+/// differs from the measured one when a percentage of the cell is in it.
+fn filled_height(tree: &BoxTree<'_>, cell: Id, measure: &Measure) -> f32 {
+    let node = &tree[cell];
+    let in_flow = || {
+        let children = node.children.iter().map(|&child| &tree[child]);
+        children.filter(|child| !child.style.position.is_out_of_flow())
+    };
+    if !in_flow().any(|child| child.escapes.percent) {
+        return measure.content;
+    }
+    let bottom = in_flow()
+        .map(|child| {
+            child.layout.location.y + child.layout.size.height + child.layout.margin.bottom
+        })
+        .fold(0.0, f32::max);
+    bottom - node.content_offset + measure.end
 }
 
 /// Moves a cell's in-flow content down to its alignment offset. A cached

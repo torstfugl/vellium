@@ -166,9 +166,12 @@ impl BoxTree<'_> {
     fn compute(
         &mut self,
         id: Id,
-        input: LayoutInput,
+        mut input: LayoutInput,
         block: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
+        if fits_content_height(&self[id].style) {
+            input.known_dimensions_are_definite.height = false;
+        }
         let question = Question {
             input,
             in_block: block.is_some(),
@@ -497,6 +500,25 @@ impl LayoutGridContainer for BoxTree<'_> {
     fn set_detailed_grid_info(&mut self, id: Id, info: taffy::DetailedGridInfo<Atom>) {
         self[id].details = DetailedLayoutInfo::Grid(Box::new(info));
     }
+}
+
+/// Whether an out-of-flow box is as tall as its content. Taffy lays it out at
+/// that height as if it were definite.
+fn fits_content_height(style: &CssStyle) -> bool {
+    use taffy::style::{AlignItemsKeyword as Align, ExpandedDimension as Expanded};
+    let stretches = || {
+        !style.inset.top.is_auto()
+            && !style.inset.bottom.is_auto()
+            && style
+                .align_self
+                .is_none_or(|align| matches!(align.keyword, Align::Normal | Align::Stretch))
+    };
+    style.position.is_out_of_flow()
+        && style.aspect_ratio.is_none()
+        && match style.size.height.expand() {
+            Expanded::Auto => !stretches(),
+            _ => style.size.height.is_sizing_keyword() && !style.size.height.is_stretch(),
+        }
 }
 
 /// Places the out-of-flow boxes the viewport claims. Absolute boxes with no

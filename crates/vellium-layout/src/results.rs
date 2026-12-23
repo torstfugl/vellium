@@ -49,7 +49,7 @@ impl Results {
                     let known = &answer.question.input;
                     same_constraints(known, input)
                         && (known.axis == RequestedAxis::Both || known.axis == input.axis)
-                        && known.parent_size.width == input.parent_size.width
+                        && known.parent_size == input.parent_size
                 })
                 .map(|answer| answer.output.clone()),
             RunMode::PerformHiddenLayout => None,

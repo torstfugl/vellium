@@ -752,6 +752,23 @@ fn stacks_fall_back_for_what_segments_cannot_hold() {
         let counts = expect(&mut engines, &mut edits, scroll, &style, None);
         assert_eq!(counts.stacks_segmented, 1, "{style}");
     }
+    // A box on a line of the stack itself takes percentages of its height.
+    let line = edits.element(
+        scroll,
+        "span",
+        &[("style", "display: inline-block; height: 9px")],
+    );
+    expect(&mut engines, &mut edits, scroll, "a line", None);
+    edits.attribute(line, "style", "display: inline-block; height: 50%");
+    expect(
+        &mut engines,
+        &mut edits,
+        scroll,
+        "a percentage on a line",
+        Some(StackFallback::PercentUnderDefinite),
+    );
+    edits.remove(scroll, line);
+    expect(&mut engines, &mut edits, scroll, "without the line", None);
     // A child that places such a box itself keeps it in its group's space.
     edits.attribute(nodes[40], "style", "position: relative");
     let span = edits.element(

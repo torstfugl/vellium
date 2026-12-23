@@ -36,12 +36,14 @@ const CSS: &str = "
     .before::before { content: 'note: '; color: green } .after::after { content: ''; display: block; height: 5px }
     .even > :nth-child(2n) { padding-left: 9px } .paint { background: #fed; outline: 1px solid red }
     .decimal { list-style-type: decimal }
+    .fill { display: inline-flex; height: 100% } .half { display: inline-block; height: 50% }
+    .fixed-height { height: 61px }
     .hint::placeholder, .hint ::placeholder { color: green; font-size: 11px }
     .slim::-webkit-scrollbar, .slim ::-webkit-scrollbar { width: 5px; height: 4px }
     .slim::-webkit-scrollbar-thumb { background: red }
 ";
 
-const CLASSES: [&str; 37] = [
+const CLASSES: [&str; 40] = [
     "active",
     "wide",
     "hidden",
@@ -73,6 +75,9 @@ const CLASSES: [&str; 37] = [
     "even",
     "paint",
     "decimal",
+    "fill",
+    "half",
+    "fixed-height",
     "hint",
     "slim",
     "scroller slim",

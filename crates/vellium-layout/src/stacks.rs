@@ -126,6 +126,9 @@ pub(crate) struct Escapes {
     /// position in a segment's space would move with the segment.
     placed_absolute: bool,
     placed_fixed: bool,
+    /// The height around the box can decide its height or place, or those of
+    /// a box on one of its lines.
+    pub percent: bool,
     /// Margins surely do not collapse through the box, as far as its style
     /// and boxes tell. A segment never starts with a box that is not.
     solid: bool,
@@ -877,37 +880,18 @@ fn stack_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
 /// Why a child cannot sit in a segment.
 fn child_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
     let node = &tree[id];
-    let style = &node.style;
     if !matches!(
-        style.position,
+        node.style.position,
         taffy::Position::Static | taffy::Position::Relative
     ) {
         return Some(StackFallback::ChildPosition);
     }
+    let escapes = node.escapes;
     // A segment's height is not definite, so these would resolve against
     // nothing where the stack's height can be definite.
-    let percent = |value: taffy::style::ExpandedLengthPercentageAuto| {
-        !matches!(
-            value,
-            taffy::style::ExpandedLengthPercentageAuto::Length(_)
-                | taffy::style::ExpandedLengthPercentageAuto::Auto
-        )
-    };
-    let size = |value: taffy::Dimension| {
-        !matches!(
-            value.expand(),
-            taffy::style::ExpandedDimension::Length(_) | taffy::style::ExpandedDimension::Auto
-        )
-    };
-    if size(style.size.height)
-        || percent(style.min_size.height.expand())
-        || percent(style.max_size.height.expand())
-        || percent(style.inset.top.expand())
-        || percent(style.inset.bottom.expand())
-    {
+    if escapes.percent {
         return Some(StackFallback::PercentUnderDefinite);
     }
-    let escapes = node.escapes;
     if escapes.sticky {
         return Some(StackFallback::SubtreeSticky);
     }
@@ -948,8 +932,26 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
         fixed: inner.fixed || at_static_position && fixed,
         placed_absolute: inner.placed_absolute || out_of_flow && !fixed,
         placed_fixed: inner.placed_fixed || fixed,
+        percent: match node.content {
+            Content::Inline(_) => node.children.iter().any(|&id| tree[id].escapes.percent),
+            _ => takes_percent_of_height(style),
+        },
         solid: solid(tree, id),
     }
+}
+
+fn takes_percent_of_height(style: &taffy::Style<style::Atom>) -> bool {
+    use taffy::style::{ExpandedDimension, ExpandedLengthPercentageAuto as Expanded};
+    let percent = |value: taffy::LengthPercentageAuto| {
+        !matches!(value.expand(), Expanded::Length(_) | Expanded::Auto)
+    };
+    !matches!(
+        style.size.height.expand(),
+        ExpandedDimension::Length(_) | ExpandedDimension::Auto
+    ) || percent(style.min_size.height)
+        || percent(style.max_size.height)
+        || percent(style.inset.top)
+        || percent(style.inset.bottom)
 }
 
 /// Whether margins surely do not collapse through a box, as Taffy decides
