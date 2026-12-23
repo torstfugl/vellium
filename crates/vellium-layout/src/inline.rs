@@ -1221,8 +1221,17 @@ impl BoxTree<'_> {
                     layout.location.y += own.y + offset.y;
                     self[child].layout = layout;
                     if !self[child].marker_outside
-                        && let Some(reach) = crate::stacks::overflow_contribution(&self[child])
+                        && let Some(mut reach) = crate::stacks::overflow_contribution(&self[child])
                     {
+                        if let Some(css) = self[child].css.as_ref()
+                            && !self[child].is_generated_inline()
+                        {
+                            let border = vellium_types::Size {
+                                width: layout.size.width,
+                                height: layout.size.height,
+                            };
+                            reach = crate::paint::effects::transformed(css, border, reach);
+                        }
                         boxes_reach.add(Rect {
                             left: layout.location.x + reach.left,
                             right: layout.location.x + reach.right,

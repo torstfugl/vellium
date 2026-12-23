@@ -5,6 +5,7 @@ use std::{
     rc::Rc,
 };
 
+use style::values::specified::box_::{DisplayInside, DisplayOutside};
 use taffy::{Baselines, ContainingBlockClaims, DetailedLayoutInfo, Layout};
 use vellium_assets::{Image, IntrinsicSize};
 use vellium_text::Fonts;
@@ -271,6 +272,17 @@ impl IndexMut<Id> for Boxes {
 }
 
 impl BoxNode {
+    /// Whether this is an inline `::before` or `::after`, which transforms do
+    /// not apply to.
+    pub fn is_generated_inline(&self) -> bool {
+        matches!(self.kind, FragmentKind::Before | FragmentKind::After)
+            && self.css.as_ref().is_some_and(|css| {
+                let display = css.get_display();
+                display.outside() == DisplayOutside::Inline
+                    && display.inside() == DisplayInside::Flow
+            })
+    }
+
     /// The baseline that aligns the box as an inline-block: the last line
     /// box's for a block container, which tables do not give it, and the
     /// first baseline for other boxes that have no last one.

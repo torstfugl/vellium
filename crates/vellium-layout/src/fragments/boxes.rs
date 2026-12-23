@@ -5,8 +5,8 @@ use style::values::specified::box_::Overflow;
 use vellium_types::{
     Point, Rect, Size,
     fragment::{
-        DisplayKind, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues,
-        PositionKind, ResizeGrip, ScrollFrame, StickyConstraints,
+        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues, PositionKind,
+        ResizeGrip, ScrollFrame, StickyConstraints,
     },
 };
 
@@ -227,9 +227,7 @@ impl Emitter<'_, '_> {
                     })
                 });
                 style.properties.in_inline = data.in_inline;
-                if matches!(kind, FragmentKind::Before | FragmentKind::After)
-                    && style.stacking.display == DisplayKind::Inline
-                {
+                if data.is_generated_inline() {
                     untransformed(&mut style.properties);
                 }
                 style.box_paint.scrollbars = data.scrollbars.clone();

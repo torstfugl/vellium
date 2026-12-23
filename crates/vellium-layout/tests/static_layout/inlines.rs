@@ -524,7 +524,7 @@ type Scrolled<'a> = (&'a str, [i32; 2]);
 
 fn assert_scroll_sizes(cases: &[Scrolled<'_>]) {
     for (markup, expected) in cases {
-        let mut fixture = sans_page("");
+        let mut fixture = sans_page(".made::after { content: 'x'; transform: translateY(90px) }");
         let built = build(&mut fixture, markup);
         let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
         let mut page = Page::open(&pack, built);
@@ -884,4 +884,42 @@ fn a_box_out_of_reach_of_scrolling_does_not_make_it_scroll() {
             [200, 24],
         ),
     ]);
+}
+
+#[test]
+fn a_transformed_box_on_a_line_scrolls_to_where_it_shows() {
+    let page = |outer: &str, own: &str, inner: &str| {
+        format!(
+            r#"<div id="a" style="overflow: auto; width: 100px; height: 60px"><span class="moved" style="{outer}"><span style="display: inline-block; width: 40px; height: 40px; vertical-align: top; {own}">{inner}</span></span></div>"#
+        )
+    };
+    let wide = r#"<div style="width: 130px; height: 10px"></div>"#;
+    let own = [
+        ("top: 50%; transform: translateY(-50%)", "x", [100, 60]),
+        ("top: 30px; transform: scale(0.5)", "x", [100, 60]),
+        ("top: 30px; transform: rotate(180deg)", "x", [85, 70]),
+        ("top: 30px; transform: scale(3)", "x", [85, 110]),
+        ("transform: translateY(40px)", "x", [85, 80]),
+        ("transform: scale(0.5)", wide, [100, 60]),
+        ("", wide, [130, 45]),
+    ];
+    let mut cases: Vec<_> = own
+        .iter()
+        .map(|(own, inner, size)| {
+            let own = format!("position: relative; {own}");
+            (page("", &own, inner), *size)
+        })
+        .collect();
+    cases.push((page("top: 30px", "transform: scale(0.5)", "x"), [100, 60]));
+    // A transform does not apply to an inline box.
+    cases.push((
+        r#"<div id="a" class="made" style="overflow: auto; width: 100px; height: 60px"></div>"#
+            .into(),
+        [100, 60],
+    ));
+    let cases: Vec<_> = cases
+        .iter()
+        .map(|(markup, size)| (markup.as_str(), *size))
+        .collect();
+    assert_scroll_sizes(&cases);
 }

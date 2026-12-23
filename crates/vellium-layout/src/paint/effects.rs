@@ -24,15 +24,9 @@ use vellium_types::{
 use super::{color, length_percentage, position2d};
 use style::values::{animated::ToAnimatedValue, specified::box_::WillChangeBits};
 
-pub(super) fn project(
-    css: &ComputedValues,
-    border: Size,
-    padding: Size,
-    content: Size,
-) -> PropertyValues {
+/// The transform that the properties of a box with this border box add up to.
+fn own_transform(css: &ComputedValues, border: Size) -> Box<[Transform]> {
     let geometry = css.get_box();
-    let effects = css.get_effects();
-    let origin = &geometry.transform_origin;
     let mut operations = Vec::new();
     match &geometry.translate {
         Translate::None => {}
@@ -47,9 +41,68 @@ pub(super) fn project(
         operations.push(Op::Scale3D(x, y, z));
     }
     operations.extend(geometry.transform.0.iter().cloned());
-    let transform = transform(&operations, border).unwrap_or_default();
+    transform(&operations, border).unwrap_or_default()
+}
+
+/// Where the transform of a box shows an area of it. Both start at its border
+/// box. An area that reaches behind the viewer stays as it is.
+pub(crate) fn transformed(
+    css: &ComputedValues,
+    border: Size,
+    area: taffy::Rect<f32>,
+) -> taffy::Rect<f32> {
+    let transforms = own_transform(css, border);
+    let [transform] = &*transforms else {
+        return area;
+    };
+    let matrix = transform.matrix(border);
+    let origin = &css.get_box().transform_origin;
+    let of = |length: &CssLengthPercentage, basis| length.resolve(CSSPixelLength::new(basis)).px();
+    let (x, y) = (
+        of(&origin.horizontal, border.width),
+        of(&origin.vertical, border.height),
+    );
+    let z = origin.depth.px();
+    let corners = [
+        (area.left, area.top),
+        (area.right, area.top),
+        (area.left, area.bottom),
+        (area.right, area.bottom),
+    ];
+    let shown = corners.map(|(left, top)| {
+        let point = [left - x, top - y, -z, 1.0];
+        let [a, b, w] = [0, 1, 3].map(|to| {
+            (0..4)
+                .map(|from| point[from] * matrix[from][to])
+                .sum::<f32>()
+        });
+        (w > 0.0).then_some([a / w + x, b / w + y])
+    });
+    let [Some(a), Some(b), Some(c), Some(d)] = shown else {
+        return area;
+    };
+    let edge = |axis: usize, pick: fn(f32, f32) -> f32| {
+        pick(pick(a[axis], b[axis]), pick(c[axis], d[axis]))
+    };
+    taffy::Rect {
+        left: edge(0, f32::min),
+        right: edge(0, f32::max),
+        top: edge(1, f32::min),
+        bottom: edge(1, f32::max),
+    }
+}
+
+pub(super) fn project(
+    css: &ComputedValues,
+    border: Size,
+    padding: Size,
+    content: Size,
+) -> PropertyValues {
+    let geometry = css.get_box();
+    let effects = css.get_effects();
+    let origin = &geometry.transform_origin;
     PropertyValues {
-        transform,
+        transform: own_transform(css, border),
         transform_origin: Position2D {
             x: length_percentage(&origin.horizontal),
             y: length_percentage(&origin.vertical),
