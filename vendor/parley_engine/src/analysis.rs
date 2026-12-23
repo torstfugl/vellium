@@ -805,6 +805,7 @@ pub(crate) fn analyze_text(
                     before_before: prev_prev_char,
                     before: prev,
                     after: ch,
+                    byte: byte_pos,
                 });
                 if let Some(forced) = forced {
                     opportunity = forced;
@@ -974,6 +975,7 @@ fn mark_inline_objects(
                     before_before,
                     before,
                     after,
+                    byte,
                 })
             });
             let is_break_anywhere = {

@@ -9,3 +9,8 @@ shaped runs and primary-font metrics for spans with no shaped run.
 
 The adjustment follows Chromium 159.0.8154.6's `AscentDescentWithHacks`
 in `third_party/blink/renderer/platform/fonts/font_metrics.cc`.
+
+`LineBreakContext` also has the byte offset of the potential break. Vellium
+marks the edges of padded inline boxes with inline objects, and lines may not
+wrap between such an edge and what is in the box. The characters around it do
+not tell an edge from an atomic box.

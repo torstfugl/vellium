@@ -15,6 +15,8 @@ pub struct LineBreakContext {
     pub before: char,
     /// The code point after the potential break.
     pub after: char,
+    /// The byte offset of the potential break in the text.
+    pub byte: usize,
 }
 
 /// Line break opportunity override.
@@ -329,6 +331,7 @@ mod tests {
             before_before,
             before,
             after,
+            byte: 0,
         }
     }
 
