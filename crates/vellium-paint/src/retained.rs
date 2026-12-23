@@ -101,8 +101,15 @@ impl Walk {
             if fragment.ink_overflow != paint.fragment.ink_overflow {
                 grown.push(index);
             }
+            // A new transform or more to scroll changes no item.
+            let draws = |f: &Fragment| !matches!(f.content, FragmentContent::None);
+            if fragment.border_box != paint.fragment.border_box
+                || draws(&fragment)
+                || draws(&paint.fragment)
+            {
+                again.push(index as u32);
+            }
             paint.fragment = fragment;
-            again.push(index as u32);
         }
         let screen = self.fragments.first()?.fragment.border_box;
         let moved = transforms.is_some() || rescrolled;
@@ -119,7 +126,14 @@ impl Walk {
             let ink = paint.fragment.ink_overflow;
             let nodes = (&*transforms, &*scrolls, &*trees.animations);
             if ink.is_some_and(|ink| {
-                culled(nodes, (paint.space, TransformId(0)), ink, screen, &self.ahead).is_some()
+                culled(
+                    nodes,
+                    (paint.space, TransformId(0)),
+                    ink,
+                    screen,
+                    &self.ahead,
+                )
+                .is_some()
             }) {
                 return None;
             }
@@ -146,6 +160,22 @@ impl Walk {
             if by != skipped.by || boxless != skipped.by.is_none() {
                 return None;
             }
+        }
+        let mut frame = last.clone();
+        frame.property_trees.transforms = transforms;
+        frame.property_trees.scrolls = scrolls;
+        frame.resource_updates = resource_updates;
+        frame.damage = crate::Damage::Full;
+        let versioned = |item: &DisplayItem| {
+            matches!(&item.primitive, Primitive::Image(image)
+                if matches!(image.source, ImageSource::Canvas { .. }))
+        };
+        if again.is_empty()
+            && same_paths
+            && (last.resource_updates == resource_updates
+                || !last.display_list.iter().any(versioned))
+        {
+            return Some((frame, crate::PaintCounts::default()));
         }
         let mut properties = PropertyBuilder::new();
         properties.document = self.document;
@@ -195,13 +225,8 @@ impl Walk {
                 });
             }
         }
-        let mut frame = last.clone();
         frame.display_list = Arc::new(items);
-        frame.property_trees.transforms = transforms;
-        frame.property_trees.scrolls = scrolls;
         frame.hit_test.regions = regions.into();
-        frame.resource_updates = resource_updates;
-        frame.damage = crate::Damage::Full;
         Some((frame, counts))
     }
 }
