@@ -16,6 +16,7 @@ use vellium_types::fragment::FragmentKind;
 use crate::{
     Id,
     boxes::counts_items,
+    reach::scrolls,
     splice,
     tree::{BoxTree, Content},
 };
@@ -63,9 +64,9 @@ pub(crate) struct Segment {
     /// The nearest of the same edges. An item wholly before the start of a
     /// scroll container adds nothing.
     pub near: Rect<f32>,
-    /// The furthest border edges, moved by negative margins, that a scroll
-    /// container pads past.
-    pub padded: Rect<f32>,
+    /// The furthest edges of the items' margin boxes, before they move as
+    /// relative ones. A scroll container pads past these.
+    pub margins: Rect<f32>,
     /// The furthest bottom margin edge of any item.
     pub bottom: f32,
     /// The first item's margins collapse through it.
@@ -93,7 +94,7 @@ impl Default for Segment {
                 top: 0.0,
                 bottom: f32::INFINITY,
             },
-            padded: far,
+            margins: far,
             bottom: f32::NEG_INFINITY,
             leading: false,
             inner: false,
@@ -103,8 +104,8 @@ impl Default for Segment {
 }
 
 impl Segment {
-    /// Adds an item's edges, `at` an offset.
-    fn add(&mut self, at: taffy::Point<f32>, far: Rect<f32>, near: Rect<f32>, padded: Rect<f32>) {
+    /// Adds an item's overflow edges, `at` an offset.
+    fn add(&mut self, at: taffy::Point<f32>, far: Rect<f32>, near: Rect<f32>) {
         let (x, y) = (at.x, at.y);
         self.far.left = self.far.left.min(x + far.left);
         self.far.right = self.far.right.max(x + far.right);
@@ -112,9 +113,6 @@ impl Segment {
         self.near.left = self.near.left.max(x + near.left);
         self.near.right = self.near.right.min(x + near.right);
         self.near.bottom = self.near.bottom.min(y + near.bottom);
-        self.padded.left = self.padded.left.min(x + padded.left);
-        self.padded.right = self.padded.right.max(x + padded.right);
-        self.padded.bottom = self.padded.bottom.max(y + padded.bottom);
     }
 }
 
@@ -221,9 +219,7 @@ impl BoxTree<'_> {
         let reason = if differs {
             Some(StackFallback::CollapseCase)
         } else {
-            self.scroll_overflow(id, input, &top, &mut output)
-                .err()
-                .map(|()| StackFallback::UnreachableChild)
+            (!self.reaches_all(id, input, &top, &output)).then_some(StackFallback::UnreachableChild)
         };
         if let Some(reason) = reason {
             self.flatten(id, reason);
@@ -254,8 +250,9 @@ impl BoxTree<'_> {
             if !collapses_through(node) {
                 end = self.flow_origin(item, id).y + node.layout.size.height;
             }
+            data.margins = data.margins.union(self.margin_box(item, id));
             if let Content::Segment(inner) = &node.content {
-                data.add(location, inner.far, inner.near, inner.padded);
+                data.add(location, inner.far, inner.near);
                 data.bottom = data.bottom.max(location.y + inner.bottom);
                 data.inner |= inner.inner || index > 0 && inner.leading;
                 data.negative |= inner.negative;
@@ -272,14 +269,7 @@ impl BoxTree<'_> {
                 data.leading = collapses_through(node);
             }
             if let Some(far) = overflow_contribution(node) {
-                let margin = layout.margin.map(|value| value.min(0.0));
-                let padded = Rect {
-                    left: -margin.left,
-                    right: layout.size.width + margin.right,
-                    top: 0.0,
-                    bottom: layout.size.height + margin.bottom,
-                };
-                data.add(location, far, far, padded);
+                data.add(location, far, far);
             }
         }
         data.negative |= end < 0.0;
@@ -287,40 +277,17 @@ impl BoxTree<'_> {
         output
     }
 
-    /// Where a box in `around` is before it moves as a relative one.
-    fn flow_origin(&self, id: Id, around: Id) -> taffy::Point<f32> {
-        let node = &self[id];
-        let basis = node
-            .asked
-            .map_or(taffy::Size::NONE, |asked| asked.input.parent_size);
-        let rtl = self[around].style.direction.is_rtl();
-        let by = crate::relative_offset(&node.style, basis, rtl, &self.calcs);
-        taffy::Point {
-            x: node.layout.location.x - by.x,
-            y: node.layout.location.y - by.y,
-        }
-    }
-
-    /// Sets a scroll container's overflow to what its children would give
-    /// it flat. Taffy adds each child's overflow apart and pads past it, and
-    /// would pad past the segments' own boxes. Fails where a child is wholly
-    /// out of reach, which Taffy would leave out.
-    fn scroll_overflow(
-        &self,
-        id: Id,
-        input: LayoutInput,
-        top: &[Id],
-        output: &mut LayoutOutput,
-    ) -> Result<(), ()> {
+    /// Whether a scroll container can reach all its items. Those out of reach
+    /// add nothing to what it scrolls, and a segment adds up all it has.
+    fn reaches_all(&self, id: Id, input: LayoutInput, top: &[Id], output: &LayoutOutput) -> bool {
         let style = &self[id].style;
-        if !(style.overflow.x.is_scroll_container() || style.overflow.y.is_scroll_container()) {
-            return Ok(());
+        if !scrolls(style) {
+            return true;
         }
         let basis = input.parent_size.width;
         let calc = |handle, basis| self.calcs.resolve(handle, basis);
         let padding = style.padding.resolve_or_zero(basis, calc);
         let border = style.border.resolve_or_zero(basis, calc);
-        let reversed = output.scrollable_overflow_rect.is_reversed();
         let mut data = Segment::default();
         for &segment in top {
             let Content::Segment(inner) = &self[segment].content else {
@@ -332,38 +299,16 @@ impl BoxTree<'_> {
                 x: padding.left,
                 y: self[segment].layout.location.y - border.top,
             };
-            data.add(at, inner.far, inner.near, inner.padded);
+            data.add(at, inner.far, inner.near);
         }
         // The width Taffy checks a child's start against.
         let width = self[top[0]].layout.size.width + padding.left + padding.right;
-        let out_of_reach = if reversed.x {
-            data.near.left >= width
+        let in_reach = if output.scrollable_overflow_rect.is_reversed().x {
+            data.near.left < width
         } else {
-            data.near.right <= 0.0
+            data.near.right > 0.0
         };
-        if out_of_reach || data.near.bottom <= 0.0 {
-            return Err(());
-        }
-        let mut rect = output.scrollable_overflow_rect.rect();
-        if reversed.x {
-            rect.left = rect
-                .left
-                .min(data.far.left)
-                .min(data.padded.left - padding.left);
-        } else {
-            rect.right = padding
-                .right
-                .max(data.far.right)
-                .max(data.padded.right + padding.right)
-                .max(0.0);
-        }
-        rect.bottom = padding
-            .bottom
-            .max(data.far.bottom)
-            .max(data.padded.bottom + padding.bottom)
-            .max(0.0);
-        output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(rect, reversed);
-        Ok(())
+        in_reach && data.near.bottom > 0.0
     }
 
     /// Lays a stack's children out flat again.

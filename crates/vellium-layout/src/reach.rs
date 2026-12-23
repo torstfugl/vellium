@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: MIT
-//! What transformed boxes add to the scroll size of the boxes around them.
-//! Taffy lays boxes out without their transforms. Where there are some, this
-//! adds up again how far the boxes around them reach, from the boxes that an
-//! update touched and only as far up as something changes.
+//! How far boxes scroll. Taffy counts a relative box only where it moves to,
+//! so what a scroll container has in it is added up here after its layout.
+//!
+//! Taffy also lays boxes out without their transforms. Where there are some,
+//! this adds up again how far the boxes around them reach, from the boxes that
+//! an update touched and only as far up as something changes.
 use std::collections::{HashMap, HashSet};
 
-use taffy::{Point, Rect};
+use taffy::{LayoutOutput, Point, Rect, ResolveOrZero, ScrollableOverflow, Size};
 use vellium_types::fragment::FragmentKind;
 
 use crate::{
     Id,
     paint::effects,
-    stacks::{Segment, collapses_through, contribution, overflow_contribution},
+    stacks::{Segment, contribution, overflow_contribution},
     tree::{BoxNode, BoxTree, Content},
 };
 
@@ -46,8 +48,8 @@ pub(crate) struct Reach {
     pub rect: Rect<f32>,
     /// The part from what transforms do not change.
     plain: Rect<f32>,
-    /// The boxes they do change, and whether each is in the flow.
-    changing: Vec<(Id, bool)>,
+    /// The boxes they do change.
+    changing: Vec<Id>,
 }
 
 /// Transforms do not apply to lines, segments and inline boxes.
@@ -68,11 +70,10 @@ struct Sum {
     rect: Rect<f32>,
     /// What has nothing inside these is where the box cannot scroll to.
     limits: Rect<f32>,
-    /// The padding that a scroll container has past the boxes in it.
-    padding: Option<Rect<f32>>,
-    /// The axes in which the box scrolls back from its end.
-    reversed: Point<bool>,
-    rtl: bool,
+    /// Whether the box is a scroll container.
+    scrolls: bool,
+    /// Whether boxes count where their transforms show them.
+    transforms: bool,
 }
 
 impl Sum {
@@ -92,52 +93,57 @@ impl Sum {
 
     /// Adds the boxes of a segment without transforms, if all are in reach.
     fn add_segment(&mut self, segment: &Segment, at: Point<f32>) -> bool {
-        let Some(padding) = self.padding else {
-            return false;
-        };
         if !self.reaches(moved(segment.near, at)) {
             return false;
         }
-        let (far, padded) = (moved(segment.far, at), moved(segment.padded, at));
-        if self.reversed.x {
-            let left = far.left.min(padded.left - padding.left);
-            self.rect.left = self.rect.left.min(left);
-        } else {
-            let right = far.right.max(padded.right + padding.right);
-            self.rect.right = self.rect.right.max(right);
-        }
-        let bottom = far.bottom.max(padded.bottom + padding.bottom);
-        self.rect.bottom = self.rect.bottom.max(bottom);
+        self.rect = self.rect.union(moved(segment.far, at));
         true
     }
+}
 
-    /// Pads past the margin box of a box, `at` where it is in the flow.
-    fn pad(&mut self, node: &BoxNode, at: Point<f32>, in_block: bool) {
-        let Some(padding) = self.padding else {
-            return;
-        };
-        let size = node.layout.size;
-        let mut margin = node.layout.margin;
-        // Without transforms, Taffy leaves out the margins that make a block
-        // larger. Those that collapse through one are not at its edges.
-        if in_block && (node.shown.is_none() || collapses_through(node)) {
-            margin = margin.map(|value| value.min(0.0));
-        }
-        if self.reversed.x {
-            let left = at.x - padding.left - margin.left;
-            self.rect.left = self.rect.left.min(left);
-        } else {
-            let right = at.x + size.width + padding.right + margin.right;
-            self.rect.right = self.rect.right.max(right);
-        }
-        if self.reversed.y {
-            let top = at.y - padding.top - margin.top;
-            self.rect.top = self.rect.top.min(top);
-        } else {
-            let bottom = at.y + size.height + padding.bottom + margin.bottom;
-            self.rect.bottom = self.rect.bottom.max(bottom);
-        }
+const NOTHING: Rect<f32> = Rect {
+    left: f32::INFINITY,
+    right: f32::NEG_INFINITY,
+    top: f32::INFINITY,
+    bottom: f32::NEG_INFINITY,
+};
+
+const EVERYWHERE: Rect<f32> = Rect {
+    left: f32::NEG_INFINITY,
+    right: f32::INFINITY,
+    top: f32::NEG_INFINITY,
+    bottom: f32::INFINITY,
+};
+
+/// Where a scroll container with this much room inside its borders can scroll
+/// to, `reversed` in the axes in which it scrolls back from its end.
+fn reachable(size: Size<f32>, reversed: Point<bool>) -> Rect<f32> {
+    let mut limits = EVERYWHERE;
+    if reversed.x {
+        limits.right = size.width;
+    } else {
+        limits.left = 0.0;
     }
+    if reversed.y {
+        limits.bottom = size.height;
+    } else {
+        limits.top = 0.0;
+    }
+    limits
+}
+
+/// The part of `rect` within these limits.
+fn within(rect: Rect<f32>, limits: Rect<f32>) -> Rect<f32> {
+    Rect {
+        left: rect.left.max(limits.left),
+        right: rect.right.min(limits.right),
+        top: rect.top.max(limits.top),
+        bottom: rect.bottom.min(limits.bottom),
+    }
+}
+
+pub(crate) fn scrolls(style: &taffy::Style<style::Atom>) -> bool {
+    style.overflow.x.is_scroll_container() || style.overflow.y.is_scroll_container()
 }
 
 fn moved(rect: Rect<f32>, by: Point<f32>) -> Rect<f32> {
@@ -150,6 +156,124 @@ fn moved(rect: Rect<f32>, by: Point<f32>) -> Rect<f32> {
 }
 
 impl BoxTree<'_> {
+    /// Sets how far a scroll container scrolls, right after its layout. This
+    /// leaves out transforms and the boxes that are not in the flow.
+    pub fn measure_scrolled(&mut self, id: Id, basis: Option<f32>, output: &mut LayoutOutput) {
+        let style = &self[id].style;
+        if !scrolls(style) {
+            return;
+        }
+        let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+        let padding = style.padding.resolve_or_zero(basis, resolve);
+        let border = style.border.resolve_or_zero(basis, resolve);
+        let size = (output.size - border.sum_axes()).map(|size| size.max(0.0));
+        let reversed = output.scrollable_overflow_rect.is_reversed();
+        let origin = Point {
+            x: -border.left,
+            y: -border.top,
+        };
+        let flow = self.flow(id, origin, size, padding, reversed);
+        let limits = reachable(size, reversed);
+        let mut sum = Sum {
+            rect: flow,
+            limits,
+            scrolls: true,
+            transforms: false,
+        };
+        for &child in self.layout_children(id) {
+            if self.in_flow(child) {
+                self.add_reach(child, origin, &mut sum);
+            }
+        }
+        output.scrollable_overflow_rect =
+            ScrollableOverflow::new(within(sum.rect, limits), reversed);
+        self[id].flow = flow;
+    }
+
+    fn in_flow(&self, id: Id) -> bool {
+        let style = &self[id].style;
+        !style.position.is_out_of_flow() && style.display != taffy::Display::None
+    }
+
+    /// How far the margin boxes in a scroll container reach, with its padding
+    /// after them.
+    fn flow(
+        &self,
+        id: Id,
+        origin: Point<f32>,
+        size: Size<f32>,
+        padding: Rect<f32>,
+        reversed: Point<bool>,
+    ) -> Rect<f32> {
+        let mut edges = NOTHING;
+        for &child in self.layout_children(id) {
+            if self.in_flow(child) {
+                edges = edges.union(self.margin_box(child, id));
+            }
+        }
+        let edges = moved(edges, origin);
+        let mut rect = Rect {
+            bottom: padding.bottom,
+            ..Rect::ZERO
+        };
+        if self[id].style.direction.is_rtl() {
+            rect.left = (size.width - padding.left).min(0.0);
+            rect.right = size.width;
+        } else {
+            rect.right = padding.right;
+        }
+        if reversed.x {
+            rect.left = rect.left.min(edges.left - padding.left);
+        } else {
+            rect.right = rect.right.max(edges.right + padding.right);
+        }
+        if reversed.y {
+            rect.top = rect.top.min(edges.top - padding.top);
+        } else {
+            rect.bottom = rect.bottom.max(edges.bottom + padding.bottom);
+        }
+        rect
+    }
+
+    /// The margin box of a box in `around` before it moves as a relative one, or
+    /// the furthest edges of those in a segment.
+    pub fn margin_box(&self, id: Id, around: Id) -> Rect<f32> {
+        let node = &self[id];
+        let Size { width, height } = node.layout.size;
+        let mut margin = node.layout.margin;
+        // Margins can collapse in a block, and only negative ones count yet.
+        if matches!(
+            self[around].style.display,
+            taffy::Display::Block | taffy::Display::FlowRoot
+        ) {
+            margin = margin.map(|value| value.min(0.0));
+        }
+        let at = self.flow_origin(id, around);
+        if let Content::Segment(segment) = &node.content {
+            return moved(segment.margins, at);
+        }
+        Rect {
+            left: at.x - margin.left.max(-width),
+            right: at.x + width + margin.right.max(-width),
+            top: at.y - margin.top.max(-height),
+            bottom: at.y + height + margin.bottom.max(-height),
+        }
+    }
+
+    /// Where a box in `around` is before it moves as a relative one.
+    pub fn flow_origin(&self, id: Id, around: Id) -> Point<f32> {
+        let node = &self[id];
+        let basis = node
+            .asked
+            .map_or(Size::NONE, |asked| asked.input.parent_size);
+        let rtl = self[around].style.direction.is_rtl();
+        let by = crate::relative_offset(&node.style, basis, rtl, &self.calcs);
+        Point {
+            x: node.layout.location.x - by.x,
+            y: node.layout.location.y - by.y,
+        }
+    }
+
     /// Brings the reach of the boxes that this update touched up to date.
     pub fn follow_transforms(&mut self, root: Id) {
         let any = !self.transformed.boxes.is_empty();
@@ -241,38 +365,23 @@ impl BoxTree<'_> {
     /// `known` is the last answer, if the same boxes still make a difference.
     fn reach_with_transforms(&self, id: Id, known: Option<Box<Reach>>) -> Option<Box<Reach>> {
         let node = &self[id];
-        let in_flow = |child: Id| {
-            let style = &self[child].style;
-            !style.position.is_out_of_flow() && style.display != taffy::Display::None
-        };
         let on_level = self.layout_children(id).iter().copied();
         let all = || {
-            let in_flow = on_level.clone().filter(|&child| in_flow(child));
-            let placed = self.placed_in(id).map(|child| (child, false));
-            in_flow.map(|child| (child, true)).chain(placed)
+            let in_flow = on_level.clone().filter(|&child| self.in_flow(child));
+            in_flow.chain(self.placed_in(id))
         };
-        if known.is_none() && !all().any(|(child, _)| self[child].shown.is_some()) {
+        if known.is_none() && !all().any(|child| self[child].shown.is_some()) {
             return None;
         }
         let layout = &node.layout;
-        let overflow = node.style.overflow;
-        let scrolls = overflow.x.is_scroll_container() || overflow.y.is_scroll_container();
+        let scrolls = scrolls(&node.style);
         let rtl = node.style.direction.is_rtl();
-        let reversed = layout.scrollable_overflow_rect.is_reversed();
-        let port = layout.size - layout.border.sum_axes();
-        let (width, height) = (port.width.max(0.0), port.height.max(0.0));
-        let everywhere = Rect {
-            left: f32::NEG_INFINITY,
-            right: f32::INFINITY,
-            top: f32::NEG_INFINITY,
-            bottom: f32::INFINITY,
-        };
+        let size = (layout.size - layout.border.sum_axes()).map(|size| size.max(0.0));
         let mut sum = Sum {
             rect: Rect::ZERO,
-            limits: everywhere,
-            padding: None,
-            reversed,
-            rtl,
+            limits: EVERYWHERE,
+            scrolls: false,
+            transforms: true,
         };
         let mut origin = Point {
             x: -layout.border.left,
@@ -286,61 +395,31 @@ impl BoxTree<'_> {
                 sum.limits.right = right;
             }
             Content::Segment(_) => {
-                sum.rect = Rect {
-                    left: f32::INFINITY,
-                    right: f32::NEG_INFINITY,
-                    top: f32::INFINITY,
-                    bottom: f32::NEG_INFINITY,
-                };
+                sum.rect = NOTHING;
                 origin = Point::ZERO;
             }
             Content::Container | Content::Table(_) => {
                 if scrolls {
-                    if reversed.x {
-                        sum.limits.right = width;
-                    } else {
-                        sum.limits.left = 0.0;
-                    }
-                    if reversed.y {
-                        sum.limits.bottom = height;
-                    } else {
-                        sum.limits.top = 0.0;
-                    }
+                    sum.limits = reachable(size, layout.scrollable_overflow_rect.is_reversed());
                 }
                 if matches!(node.content, Content::Container) {
-                    let padding = layout.padding;
-                    if rtl {
-                        sum.rect.right = width;
-                    }
+                    sum.scrolls = scrolls;
                     if scrolls {
-                        sum.padding = Some(padding);
-                        sum.rect.bottom = padding.bottom;
-                        if rtl {
-                            sum.rect.left = (width - padding.left).min(0.0);
-                        } else {
-                            sum.rect.right = padding.right;
-                        }
+                        sum.rect = node.flow;
+                    } else if rtl {
+                        sum.rect.right = size.width;
                     }
                 }
             }
             Content::Replaced(..) | Content::Control(_) | Content::InlineEdge(_) => return None,
         }
-        let in_block = matches!(
-            node.style.display,
-            taffy::Display::Block | taffy::Display::FlowRoot
-        );
-        let padding = sum.padding;
-        let add = |sum: &mut Sum, child, in_flow| {
-            sum.padding = padding.filter(|_| in_flow);
-            self.add_reach(child, origin, in_block, sum);
-        };
         let mut reach = known.unwrap_or_else(|| {
             let mut changing = Vec::new();
-            for (child, in_flow) in all() {
+            for child in all() {
                 if self[child].shown.is_some() {
-                    changing.push((child, in_flow));
+                    changing.push(child);
                 } else {
-                    add(&mut sum, child, in_flow);
+                    self.add_reach(child, origin, &mut sum);
                 }
             }
             Box::new(Reach {
@@ -350,28 +429,18 @@ impl BoxTree<'_> {
             })
         });
         sum.rect = reach.plain;
-        for &(child, in_flow) in &reach.changing {
-            add(&mut sum, child, in_flow);
+        for &child in &reach.changing {
+            self.add_reach(child, origin, &mut sum);
         }
-        let mut rect = sum.rect;
-        if scrolls {
-            if reversed.y {
-                rect.bottom = rect.bottom.min(height);
-            } else {
-                rect.top = 0.0;
-            }
-            if reversed.x {
-                rect.right = rect.right.min(width);
-            } else {
-                rect.left = 0.0;
-            }
-        }
-        reach.rect = rect;
+        reach.rect = match scrolls {
+            true => within(sum.rect, sum.limits),
+            false => sum.rect,
+        };
         Some(reach)
     }
 
     /// Adds the area of a box that is `origin` away from its border box.
-    fn add_reach(&self, id: Id, origin: Point<f32>, in_block: bool, sum: &mut Sum) {
+    fn add_reach(&self, id: Id, origin: Point<f32>, sum: &mut Sum) {
         let node = &self[id];
         let at = Point {
             x: origin.x + node.layout.location.x,
@@ -380,31 +449,19 @@ impl BoxTree<'_> {
         if matches!(node.content, Content::InlineEdge(_)) || node.marker_outside {
             return;
         }
+        let shown = node.shown.filter(|_| sum.transforms);
         if let Content::Segment(segment) = &node.content
-            && sum.padding.is_some()
+            && sum.scrolls
         {
             // What a scroll container cannot reach is up to each box.
-            if node.shown.is_some() || !sum.add_segment(segment, at) {
+            if shown.is_some() || !sum.add_segment(segment, at) {
                 for &child in &node.children {
-                    self.add_reach(child, at, in_block, sum);
+                    self.add_reach(child, at, sum);
                 }
             }
             return;
         }
-        let plain = overflow_contribution(node);
-        let mut flow = at;
-        if node.shown.is_some() && node.style.position == taffy::Position::Relative {
-            let basis = node
-                .asked
-                .map_or(taffy::Size::NONE, |asked| asked.input.parent_size);
-            let by = crate::relative_offset(&node.style, basis, sum.rtl, &self.calcs);
-            flow.x -= by.x;
-            flow.y -= by.y;
-        }
-        if node.shown.is_some() || plain.is_some_and(|plain| sum.reaches(moved(plain, at))) {
-            sum.pad(node, flow, in_block);
-        }
-        let Some(area) = node.shown.or(plain) else {
+        let Some(area) = shown.or_else(|| overflow_contribution(node)) else {
             return;
         };
         sum.add(moved(area, at));

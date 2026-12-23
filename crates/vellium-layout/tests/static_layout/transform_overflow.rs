@@ -15,7 +15,11 @@ use vellium_types::{
 use super::{BODY, Fixture, editor::Edits, query_tests::input};
 
 /// The scroll size and then the client size of an element.
-fn sizes(engine: &mut StaticDocument<'_>, frame: &FrameInput<'_>, node: u32) -> [i32; 4] {
+pub(super) fn sizes(
+    engine: &mut StaticDocument<'_>,
+    frame: &FrameInput<'_>,
+    node: u32,
+) -> [i32; 4] {
     let query = Query::BoxMetrics(NodeId::from_raw(node));
     let QueryValue::BoxMetrics(found) = engine.query(frame, query).unwrap() else {
         panic!("box metrics")
@@ -30,7 +34,11 @@ fn sizes(engine: &mut StaticDocument<'_>, frame: &FrameInput<'_>, node: u32) -> 
 
 /// A page with boxes in each other, the first one 100 by 60 pixels with
 /// `overflow: auto`. Returns the boxes.
-fn page<'a>(pack: &'a Pack, edits: &mut Edits, styles: &[&str]) -> (StaticDocument<'a>, Vec<u32>) {
+pub(super) fn page<'a>(
+    pack: &'a Pack,
+    edits: &mut Edits,
+    styles: &[&str],
+) -> (StaticDocument<'a>, Vec<u32>) {
     let (send, _) = resource_channel();
     let url = "https://app.test/index.html".parse().unwrap();
     let mut engine = StaticDocument::from_pack(pack, url, send).unwrap();
@@ -53,7 +61,7 @@ fn page<'a>(pack: &'a Pack, edits: &mut Edits, styles: &[&str]) -> (StaticDocume
     (engine, nodes)
 }
 
-const CSS: &str = "body { margin: 0 }";
+pub(super) const CSS: &str = "body { margin: 0 }";
 
 #[test]
 fn boxes_scroll_to_where_transformed_ones_show() {

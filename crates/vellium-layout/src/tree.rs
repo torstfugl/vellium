@@ -80,6 +80,8 @@ pub(crate) struct BoxNode {
     /// Whether one of the children has any.
     pub moves_children: bool,
     pub layout: Layout,
+    /// How far the margin boxes in a scroll container reach, with its padding.
+    pub flow: taffy::Rect<f32>,
     /// What the box scrolls with the transforms in it, where that is not the
     /// overflow in `layout`.
     pub reach: Option<Box<Reach>>,
@@ -480,6 +482,7 @@ impl<'a> BoxTree<'a> {
             movers: Box::default(),
             moves_children: false,
             layout: Layout::new(),
+            flow: taffy::Rect::ZERO,
             reach: None,
             shown: None,
             used_overflow: None,
