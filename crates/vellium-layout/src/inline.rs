@@ -710,7 +710,43 @@ impl Inline {
     }
 }
 
+/// How far the boxes of a paragraph reach.
+pub(crate) struct Reach {
+    rect: Rect<f32>,
+    /// What ends before the first or starts after the last of these is where
+    /// the box around the paragraph cannot scroll to.
+    limits: [f32; 2],
+}
+
+impl Reach {
+    pub fn add(&mut self, rect: Rect<f32>) {
+        if rect.right > self.limits[0] && rect.left < self.limits[1] {
+            self.rect = self.rect.union(rect);
+        }
+    }
+}
+
 impl BoxTree<'_> {
+    fn reach(&self, id: Id, basis: Option<f32>) -> Reach {
+        let mut limits = [f32::NEG_INFINITY, f32::INFINITY];
+        if let Some(parent) = self[id].parent {
+            let style = &self[parent].style;
+            if style.overflow.x.is_scroll_container() || style.overflow.y.is_scroll_container() {
+                let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+                let padding = style.padding.resolve_or_zero(basis, resolve);
+                if !style.direction.is_rtl() {
+                    limits[0] = -padding.left;
+                } else if let Some(width) = basis {
+                    limits[1] = width + padding.right;
+                }
+            }
+        }
+        Reach {
+            rect: Rect::ZERO,
+            limits,
+        }
+    }
+
     pub(crate) fn inline_layout(&mut self, id: Id, input: LayoutInput) -> LayoutOutput {
         let style = self[id].style.clone();
         let calcs = Rc::clone(&self.calcs);
@@ -1085,7 +1121,7 @@ impl BoxTree<'_> {
                     .unwrap_or_default()
                     .offset(relative.mover.offset(block, rtl, &self.calcs));
             }
-            let mut boxes_reach = Rect::ZERO;
+            let mut boxes_reach = self.reach(id, basis);
             let mut in_relatives = BTreeMap::<usize, Vec<_>>::new();
             let mut layouts: HashMap<_, _> = objects
                 .into_iter()
@@ -1187,7 +1223,7 @@ impl BoxTree<'_> {
                     if !self[child].marker_outside
                         && let Some(reach) = crate::stacks::overflow_contribution(&self[child])
                     {
-                        boxes_reach = boxes_reach.union(Rect {
+                        boxes_reach.add(Rect {
                             left: layout.location.x + reach.left,
                             right: layout.location.x + reach.right,
                             top: layout.location.y + reach.top,
@@ -1205,18 +1241,18 @@ impl BoxTree<'_> {
                     }
                 }
             }
-            reach = Some(boxes_reach);
             if !inline.relatives.is_empty() {
-                let placed = self.place_in_relatives(
+                self.place_in_relatives(
                     id,
                     &mut inline,
                     &layout,
                     in_relatives,
                     &mut out_of_flow,
+                    &mut boxes_reach,
                     basis,
                 );
-                reach = Some(boxes_reach.union(placed));
             }
+            reach = Some(boxes_reach.rect);
         }
         let mut measured_width = layout.width();
         if available.width == AvailableSpace::MaxContent

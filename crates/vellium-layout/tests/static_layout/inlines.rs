@@ -863,3 +863,25 @@ fn a_cell_shorter_than_its_row_gives_the_height_of_the_table_to_percentages() {
         ),
     ]);
 }
+
+#[test]
+fn a_box_out_of_reach_of_scrolling_does_not_make_it_scroll() {
+    assert_scroll_sizes(&[
+        (
+            r#"<div id="a" style="overflow: auto; width: 200px"><span class="moved" style="display: inline-block; top: 19px; right: 36px">eps</span></div>"#,
+            [200, 24],
+        ),
+        (
+            r#"<div id="a" style="overflow: auto; width: 200px"><span class="moved" style="top: 19px; right: 36px">eps</span></div>"#,
+            [200, 24],
+        ),
+        (
+            r#"<div id="a" style="overflow: auto; width: 200px; padding: 0 15px"><span class="moved" style="display: inline-block; top: 19px; right: 36px">eps</span></div>"#,
+            [215, 43],
+        ),
+        (
+            r#"<div id="a" style="overflow: auto; width: 200px; direction: rtl"><span class="moved" style="display: inline-block; top: 19px; left: 36px">eps</span></div>"#,
+            [200, 24],
+        ),
+    ]);
+}
