@@ -14,7 +14,7 @@ use vellium_types::{
     },
 };
 
-use super::{Around, Emitter, caret, highlight, simple_fragment, untransformed};
+use super::{Around, Emitter, caret, highlight, simple_fragment};
 use crate::{
     Id, decorations, editing,
     inline::Inline,
@@ -609,10 +609,9 @@ impl Emitter<'_, '_> {
             }
             // Inner boxes first, since those around them list them.
             while let Some((index, part)) = parts.relatives.pop_last() {
-                let Some(mut slice) = boxes.remove(&index) else {
+                let Some(slice) = boxes.remove(&index) else {
                     continue;
                 };
-                untransformed(&mut slice.style.properties);
                 let relative = &inline.relatives[index];
                 let around = parts.id(relative.around).unwrap_or(line_id);
                 let mut fragment = slice_fragment(slice, part.id, around, baseline);

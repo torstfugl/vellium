@@ -190,6 +190,7 @@ impl Slices {
                     padding_size,
                     content_size,
                 );
+                crate::fragments::untransformed(&mut style.properties);
                 if !left {
                     style.box_paint.radii[0] = Default::default();
                     style.box_paint.radii[3] = Default::default();

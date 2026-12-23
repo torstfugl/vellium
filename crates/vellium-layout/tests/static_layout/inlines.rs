@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use vellium_types::{
     Point,
     engine::{Query, QueryValue},
+    fragment::AnimatedValue,
 };
 
 use super::{editor::Edits, query_tests::input, *};
@@ -927,4 +928,39 @@ fn a_transformed_box_on_a_line_scrolls_to_where_it_shows() {
         .map(|(markup, size)| (markup.as_str(), *size))
         .collect();
     assert_scroll_sizes(&cases);
+}
+
+#[test]
+fn an_inline_box_is_drawn_without_its_transform() {
+    let mut fixture = sans_page(
+        "@keyframes turn { to { transform: rotate(90deg); opacity: 0.5 } }
+         span { background: red }",
+    );
+    let built = build(
+        &mut fixture,
+        r#"<div>x <span id="a" style="transform: translate(50px, 40px)">one</span>
+           <span id="b" class="moved" style="scale: 2">two</span>
+           <span id="c" style="animation: turn 9s infinite">three</span>
+           <span id="d" style="display: inline-block; scale: 2">four</span></div>"#,
+    );
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+    let page = Page::open(&pack, built);
+    let (tree, _) = page.engine.snapshot();
+    let properties = |id: &str| {
+        let owner = page.ids[id];
+        &super::find(tree, owner).style.properties
+    };
+    for id in ["a", "b", "c"] {
+        assert!(properties(id).transform.is_empty(), "{id}");
+    }
+    assert!(!properties("d").transform.is_empty());
+    let animations: Vec<_> = properties("c")
+        .animations
+        .iter()
+        .map(|animation| &animation.keyframes[1].value)
+        .collect();
+    assert!(
+        matches!(&*animations, [AnimatedValue::Opacity(_)]),
+        "{animations:?}"
+    );
 }

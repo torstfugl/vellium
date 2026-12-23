@@ -686,7 +686,7 @@ fn lays_out_items(fragment: &Fragment) -> bool {
 }
 
 /// Transforms do not apply to an inline box.
-fn untransformed(properties: &mut PropertyValues) {
+pub(crate) fn untransformed(properties: &mut PropertyValues) {
     properties.transform = Default::default();
     properties.perspective = None;
     properties.preserve_3d = false;

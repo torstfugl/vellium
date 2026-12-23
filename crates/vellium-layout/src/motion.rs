@@ -30,8 +30,8 @@ use vellium_style::Cascade;
 use vellium_types::{
     NodeId, Size,
     fragment::{
-        AnimationDirection, AnimationFill, AnimationKeyframe, CompositorAnimation, Easing,
-        Fragment, FragmentId, FragmentKind, FragmentTree,
+        AnimationDirection, AnimationFill, AnimationKeyframe, CompositorAnimation, DisplayKind,
+        Easing, Fragment, FragmentId, FragmentKind, FragmentTree,
     },
 };
 
@@ -117,6 +117,9 @@ fn animations(
         _ => return None,
     };
     let owner = fragment.owner;
+    // A transform does not apply to an inline box, animated or not.
+    let inline =
+        fragment.style.stacking.display == DisplayKind::Inline && !fragment.kind.is_replaced();
     let descriptors = document
         .with_animation_set(owner, pseudo, |set| {
             let css = match pseudo {
@@ -134,6 +137,7 @@ fn animations(
             Some(
                 PROPERTIES
                     .into_iter()
+                    .filter(|&property| !(inline && property == LonghandId::Transform))
                     .filter_map(|property| {
                         if let Some(transition) = set.transitions.iter().rev().find(|transition| {
                             transition.property_animation.property_id()
