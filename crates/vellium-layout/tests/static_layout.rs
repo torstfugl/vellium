@@ -22,6 +22,8 @@ use vellium_types::{
 
 #[path = "static_layout/accessibility.rs"]
 mod accessibility;
+#[path = "static_layout/accessibility_cost.rs"]
+mod accessibility_cost;
 #[path = "static_layout/canvas_fonts.rs"]
 mod canvas_font_tests;
 #[path = "static_layout/clip_only.rs"]

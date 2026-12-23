@@ -47,7 +47,7 @@ const CSS: &str = "
 pub(super) struct Page {
     pub edits: Edits,
     pub scroll: u32,
-    stack: u32,
+    pub stack: u32,
     pub blocks: Vec<(u32, u32)>,
     /// Boxes that scroll, in no order.
     scrollers: Vec<u32>,
@@ -295,9 +295,15 @@ impl Client {
     /// Takes what changed in the document and returns how many nodes it was
     /// given.
     pub fn update(&mut self, engine: &mut StaticDocument<'_>) -> usize {
+        let (changed, patched) = self.take(engine);
+        self.patches += usize::from(patched);
+        self.apply(changed)
+    }
+
+    /// The nodes that changed in the document, and whether a patch gave them.
+    pub fn take(&mut self, engine: &mut StaticDocument<'_>) -> (Vec<(ax::NodeId, ax::Node)>, bool) {
         if let Some(patch) = engine.accessibility_patch(&mut self.ids).unwrap() {
-            self.patches += 1;
-            return self.patch(patch);
+            return (self.patch(patch), true);
         }
         let document = engine
             .project_accessibility(DocumentId::ROOT, &mut self.ids, Default::default())
@@ -313,15 +319,14 @@ impl Client {
         }
         self.nodes = next;
         (self.root, self.focus) = (root, focus);
-        self.apply(changed)
+        (changed, false)
     }
 
-    fn patch(&mut self, mut patch: A11yPatch) -> usize {
+    fn patch(&mut self, mut patch: A11yPatch) -> Vec<(ax::NodeId, ax::Node)> {
         for (_, node) in patch.nodes.iter_mut().filter(|(id, _)| *id == self.root) {
             place_root(node);
         }
-        let changed = patch.apply(&mut self.nodes);
-        self.apply(changed)
+        patch.apply(&mut self.nodes)
     }
 
     fn apply(&mut self, nodes: Vec<(ax::NodeId, ax::Node)>) -> usize {

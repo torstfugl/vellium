@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
+    time::Instant,
 };
 
 use parley::Layout;
@@ -32,6 +33,36 @@ pub(crate) struct Tracking {
     /// The last projection, while patches can follow it.
     pub projection: Option<Projection>,
     pub view: view::View,
+}
+
+/// The time each stage of an update took, for `VELLIUM_ENGINE_TIMINGS`.
+#[derive(Default)]
+pub(crate) struct Stages {
+    last: Option<Instant>,
+    line: String,
+}
+
+impl Stages {
+    pub fn new(measure: bool) -> Self {
+        Self {
+            last: measure.then(Instant::now),
+            line: String::new(),
+        }
+    }
+
+    pub fn end(&mut self, stage: &str) {
+        if let Some(last) = &mut self.last {
+            let now = Instant::now();
+            let time = (now - std::mem::replace(last, now)).as_micros();
+            self.line.push_str(&format!(" {stage}_us={time}"));
+        }
+    }
+
+    pub fn print(&self, update: &str, nodes: usize) {
+        if self.last.is_some() {
+            eprintln!("vellium-accessibility {update}{} nodes={nodes}", self.line);
+        }
+    }
 }
 
 /// The spaces the bounds of a projection are in.

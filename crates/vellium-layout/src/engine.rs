@@ -84,6 +84,7 @@ impl<'pack> StaticDocument<'pack> {
         id: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
         cache: Option<&mut vellium_a11y::ProjectionCache>,
+        stages: &mut crate::accessibility::Stages,
     ) -> Result<
         (
             vellium_types::a11y::AccessibleDocument,
@@ -102,7 +103,9 @@ impl<'pack> StaticDocument<'pack> {
                 .unwrap_or(self.cascade.resources().document_url),
             cache,
         )?;
+        stages.end("semantics");
         let placement = crate::accessibility::Placement::of(&tree, ids, &geometry);
+        stages.end("spaces");
         let attached = crate::accessibility::attach(
             &mut tree,
             id,
@@ -112,6 +115,7 @@ impl<'pack> StaticDocument<'pack> {
             &self.layout,
             None,
         )?;
+        stages.end("text_and_bounds");
         Ok((tree, placement, attached))
     }
 
@@ -1026,7 +1030,7 @@ impl DocumentEngine for StaticDocument<'_> {
         id: vellium_types::DocumentId,
         ids: &mut vellium_types::a11y::A11yNodeIds,
     ) -> Result<vellium_types::a11y::AccessibleDocument, EngineError> {
-        let (mut tree, ..) = self.build_accessibility(id, ids, None)?;
+        let (mut tree, ..) = self.build_accessibility(id, ids, None, &mut Default::default())?;
         tree.nodes.sort_unstable_by_key(|p| p.0);
         Ok(tree)
     }
@@ -1060,14 +1064,16 @@ impl DocumentEngine for StaticDocument<'_> {
             .take_accessibility_changes()
             .unwrap_or_default();
         cache.semantics.apply_changes(changes);
+        let mut stages = crate::accessibility::Stages::new(self.measure_timings);
         let (mut tree, placement, attached) =
-            self.build_accessibility(id, ids, Some(&mut cache.semantics))?;
+            self.build_accessibility(id, ids, Some(&mut cache.semantics), &mut stages)?;
         let geometry = self.geometry();
         cache
             .view
             .project(&mut tree, plane, &placement.places(&geometry), |node| {
                 placement.space(ids, node)
             });
+        stages.end("view");
         cache.projection = Some(crate::accessibility::Projection::new(
             id,
             &tree,
@@ -1078,6 +1084,8 @@ impl DocumentEngine for StaticDocument<'_> {
             &self.layout,
         ));
         tree.nodes.sort_unstable_by_key(|p| p.0);
+        stages.end("keep");
+        stages.print("projection", tree.nodes.len());
         self.accessibility = Some(cache);
         Ok(tree)
     }
