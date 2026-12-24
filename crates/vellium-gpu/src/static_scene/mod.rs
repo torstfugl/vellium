@@ -807,17 +807,11 @@ impl StaticRenderer {
             .take()
             .filter(|cache| cache.viewport == viewport)
             .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
-        let mut updates = cache.updates(frame, self.resources.changed());
+        let updates = cache.updates(frame, self.resources.changed());
         let changed = updates.iter().any(|update| *update != Update::Keep);
-        // A scroll can move an effect's items without its clip.
         let shifts = updates
             .iter()
             .any(|update| matches!(update, Update::Shift { .. }));
-        if shifts && vellium_paint::shows_effects(&frame.frame, viewport) {
-            for (update, tile) in updates.iter_mut().zip(&cache.tiles) {
-                *update = Update::Rasterize(tile.area);
-            }
-        }
         self.debug_tiles = if frame
             .debug
             .as_deref()

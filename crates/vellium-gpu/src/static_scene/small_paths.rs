@@ -39,21 +39,22 @@ pub(super) struct SmallPaths {
     copies: Vec<([u32; 2], [u32; 2], [u32; 2])>,
     /// The last frame's atlas and what is in it.
     atlas: Option<(wgpu::Texture, Placement)>,
+    /// Where Vello's sprites are in the list of that atlas.
+    large: FxHashMap<Key, Vec<usize>>,
     over_budget: bool,
 }
 
 #[derive(Default, PartialEq)]
 struct Placement {
     small: Vec<Placed>,
-    /// Vello's sprites, with the matrix and the size they were drawn with.
+    /// Vello's sprites.
     large: Vec<Large>,
 }
 
 #[derive(PartialEq)]
 struct Large {
+    key: Key,
     shape: Shape,
-    matrix: Affine,
-    size: [u32; 2],
     at: [u32; 2],
 }
 
@@ -91,6 +92,12 @@ impl Shape {
             Source::Clip(path, rule) => Self::Clip(Arc::clone(path), rule),
             Source::Item(item) => Self::Item(item.clone()),
         }
+    }
+
+    fn key(&self, matrix: Affine, size: [u32; 2]) -> Key {
+        // Adding zero makes the two zeros one.
+        let matrix = matrix.as_coeffs().map(|value| (value + 0.0).to_bits());
+        (self.path_hash(), matrix, size)
     }
 
     /// Layout makes a path again when its element moves, so the same icon can
@@ -173,12 +180,7 @@ impl SmallPaths {
             return false;
         }
         let shape = Shape::new(source);
-        let key = (
-            shape.path_hash(),
-            matrix.as_coeffs().map(f64::to_bits),
-            size,
-        );
-        let same_place = self.sprites.entry(key).or_default();
+        let same_place = self.sprites.entry(shape.key(matrix, size)).or_default();
         let index = same_place
             .iter()
             .position(|sprite| sprite.shape == shape)
@@ -211,20 +213,15 @@ impl SmallPaths {
         size: [u32; 2],
         at: [u32; 2],
     ) -> bool {
-        let sprite = Large {
-            shape: Shape::new(source),
-            matrix,
-            size,
-            at,
-        };
-        let same = |last: &&Large| {
-            last.size == size && last.matrix == matrix && last.shape == sprite.shape
-        };
-        let last = self.atlas.as_ref().map(|(_, placed)| &placed.large);
-        let kept = last
-            .and_then(|last| last.iter().find(same))
-            .map(|last| last.at);
-        self.placed.large.push(sprite);
+        let shape = Shape::new(source);
+        let key = shape.key(matrix, size);
+        let kept = self.atlas.as_ref().and_then(|(_, last)| {
+            let mut same_place = self.large.get(&key)?.iter().map(|&at| &last.large[at]);
+            same_place
+                .find(|sprite| sprite.shape == shape)
+                .map(|sprite| sprite.at)
+        });
+        self.placed.large.push(Large { key, shape, at });
         self.copies.extend(kept.map(|from| (from, at, size)));
         kept.is_some()
     }
@@ -301,6 +298,10 @@ impl SmallPaths {
         }
         if !copies.is_empty() || !placed.small.is_empty() {
             queue.submit([encoder.finish()]);
+        }
+        self.large.clear();
+        for (index, sprite) in placed.large.iter().enumerate() {
+            self.large.entry(sprite.key).or_default().push(index);
         }
         self.atlas = Some((atlas, placed));
         self.forget_unused();

@@ -4598,3 +4598,74 @@ fn a_large_clip_path_keeps_its_pixels_while_another_changes() {
         previous = next;
     }
 }
+
+fn striped_scroller(scene: &mut Scene, parent: FragmentId, rect: Rect, content: f32) -> FragmentId {
+    let mut style = PaintValues::default();
+    style.box_paint.overflow = [Overflow::Hidden, Overflow::Auto];
+    let node = scene.add(parent, rect, style);
+    node.scroll = Some(Box::new(ScrollFrame {
+        owner: node.owner,
+        offset: Point::default(),
+        generation: 0,
+        moved: Default::default(),
+        scrollport: rect,
+        content: Rect::new(rect.origin.x, rect.origin.y, rect.size.width, content),
+        gutter: Default::default(),
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    }));
+    let id = node.id;
+    for row in 0..20 {
+        let shade = if row % 2 == 0 {
+            color(0.9, 0.0, 0.0)
+        } else {
+            color(0.0, 0.0, 0.9)
+        };
+        scene.add(
+            id,
+            Rect::new(
+                rect.origin.x,
+                rect.origin.y + 60.0 * row as f32,
+                rect.size.width,
+                60.0,
+            ),
+            solid(shade),
+        );
+    }
+    id
+}
+
+/// The scroller is in one tile, so no tile's pixels move. The blur shows it in
+/// the tiles beside that one.
+#[test]
+fn a_small_scroller_shows_in_the_blurs_around_it() {
+    let Some(mut gpu) = gpu() else { return };
+    let place = Rect::new(40.0, 200.0, 300.0, 300.0);
+    for inside in [false, true] {
+        let mut scene = Scene::new([1100, 800], 1.0, solid(color(0.9, 0.9, 0.9)));
+        let mut parent = ROOT;
+        if inside {
+            let mut style = PaintValues::default();
+            style.properties.filters = Box::new([Filter::Blur(8.0)]);
+            parent = scene.add(ROOT, place, style).id;
+        }
+        striped_scroller(&mut scene, parent, place, 1200.0);
+        if !inside {
+            let mut style = solid(PaintColor::srgb(1.0, 1.0, 1.0, 0.3));
+            style.properties.backdrop_filters = Box::new([Filter::Blur(20.0)]);
+            scene.add(ROOT, Rect::new(0.0, 514.0, 1100.0, 60.0), style);
+        }
+        let mut frame = scene.commit(ResourceSeq(0));
+        assert_tiles_equal(&mut gpu, &frame);
+        for step in 1..4 {
+            let scroll = &mut frame.frame.property_trees.scrolls[1];
+            scroll.initial_offset.y = 30.0 * step as f32;
+            scroll.generation = step;
+            scroll.moved.y = 30.0;
+            frame.id = FrameId(step + 1);
+            assert_tiles_equal(&mut gpu, &frame);
+        }
+    }
+}

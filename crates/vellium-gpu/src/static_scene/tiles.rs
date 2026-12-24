@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use vellium_paint::{
     ClipId, ClipShape, CommittedFrame, Damage, EffectId, Matrix, Primitive, ScrollId, ScrollNode,
-    TransformId, chrome_damage, drawn_damage, project_bounds, world_transforms,
+    TransformId, chrome_damage, drawn_damage, project_bounds, shows_effects, world_transforms,
 };
 use vellium_types::{
     Rect, Size,
@@ -153,6 +153,11 @@ impl TileCache {
             return self.damaged(&damage);
         }
         if let Some(motion) = scroll_motion(old, frame) {
+            // An effect can show what moved in tiles that the scroller is not
+            // in, and a scroll can move its items without its clip.
+            if shows_effects(b, frame.viewport) {
+                return self.all();
+            }
             return self
                 .tiles
                 .iter()
