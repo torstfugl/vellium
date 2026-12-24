@@ -378,3 +378,77 @@ fn padded_inline_boxes_count_in_what_scrolls() {
         ),
     ]);
 }
+
+#[test]
+fn text_that_wraps_takes_the_width_it_could_have() {
+    check(&[
+        (
+            r#"<div style="width: 100px"><div style="width: fit-content">aaaa bbbbb cccccc dd</div></div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+            ],
+        ),
+        (
+            r#"<div style="width: 100px; display: flex; flex-direction: column; align-items: center"><div>aaaa bbbbb cccccc dd</div></div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+            ],
+        ),
+        (
+            r#"<div style="width: 100px; display: flex; flex-direction: column; align-items: center"><div style="display: flex">aaaa bbbbb cccccc dd</div></div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+            ],
+        ),
+        (
+            r#"<div style="width: 100px; display: flex; flex-direction: column; align-items: center"><div style="display: flex; gap: 4px"><i>aaaa</i><b style="font-weight: 400">bbbbb cccccc dd</b></div></div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 60.0], [100, 60, 100, 60]),
+                ([0.0, 0.0, 100.0, 60.0], [100, 60, 100, 60]),
+                ([0.0, 0.0, 33.38, 60.0], [33, 60, 33, 60]),
+                ([37.38, 0.0, 62.63, 60.0], [63, 60, 63, 60]),
+            ],
+        ),
+        (
+            r#"<div style="width: 100px; display: flex; flex-direction: column; align-items: center"><div style="display: grid; grid-template-columns: auto 1fr"><i>aaaa</i><i>bbbbb cccccc dd</i></div></div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+                ([0.0, 0.0, 33.38, 40.0], [33, 40, 33, 40]),
+                ([33.38, 0.0, 66.63, 40.0], [67, 40, 67, 40]),
+            ],
+        ),
+        (
+            r#"<div style="width: 30px; display: flex; flex-direction: column; align-items: flex-start"><div>aaaa bbbbb cc</div></div>"#,
+            &[
+                ([0.0, 0.0, 30.0, 60.0], [30, 60, 42, 60]),
+                ([0.0, 0.0, 41.7, 60.0], [42, 60, 42, 60]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn percentages_in_a_box_as_wide_as_its_content_use_that_width() {
+    check(&[
+        (
+            r#"<div style="display: grid; justify-items: center"><div><div style="width: 50%">aa bb</div>cc dd ee</div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 60.0], [640, 60, 640, 60]),
+                ([291.64, 0.0, 56.72, 60.0], [57, 60, 57, 60]),
+                ([291.64, 0.0, 28.36, 40.0], [28, 40, 28, 40]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column; align-items: center"><div><div style="width: 50%">aa bb</div>cc dd ee</div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 60.0], [640, 60, 640, 60]),
+                ([291.64, 0.0, 56.72, 60.0], [57, 60, 57, 60]),
+                ([291.64, 0.0, 28.36, 40.0], [28, 40, 28, 40]),
+            ],
+        ),
+    ]);
+}

@@ -1107,6 +1107,8 @@ impl BoxTree<'_> {
                 correction,
             ));
         }
+        // Whether the text can choose its width, up to the space there is.
+        let open = input.known_dimensions.width.is_none();
         let single_line = inline.single_line;
         let text_style = |style_owner, css: &Css| {
             let mut style = vellium_text::style(style_owner, css);
@@ -1244,6 +1246,10 @@ impl BoxTree<'_> {
                 );
                 let limit = match available.width {
                     AvailableSpace::Definite(value) => {
+                        let value = match open {
+                            true => value.max(layout.calculate_content_widths().min),
+                            false => value,
+                        };
                         // A box made to fit this content gets its width back
                         // through sums that each round. Chromium keeps
                         // widths in 64ths of a pixel, where they are equal.
@@ -1464,6 +1470,14 @@ impl BoxTree<'_> {
             reach = Some(boxes_reach.rect);
         }
         let mut measured_width = inline.width(&layout);
+        if open
+            && let AvailableSpace::Definite(available) = available.width
+            && layout.calculate_content_widths().max > available
+        {
+            // Text that wraps takes all the width it could have, however
+            // short its lines are.
+            measured_width = measured_width.max(available);
+        }
         if available.width == AvailableSpace::MaxContent
             && css.get_display().inside() == style::values::specified::box_::DisplayInside::Flex
             && measured_width > 0.0

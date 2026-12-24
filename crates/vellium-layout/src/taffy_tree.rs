@@ -242,6 +242,17 @@ impl BoxTree<'_> {
             // overflow it.
             input.known_dimensions = known;
         }
+        if block.is_none()
+            && let Some(width) = tree.fit_content_width(id, &input)
+        {
+            if input.run_mode == taffy::RunMode::ComputeSize
+                && input.axis == taffy::RequestedAxis::Horizontal
+            {
+                return LayoutOutput::from_outer_size(Size { width, height: 0.0 });
+            }
+            input.known_dimensions.width = Some(width);
+            input.known_dimensions_are_definite.width = true;
+        }
         let mut output = match &tree[id].content {
             Content::Inline(_) => tree.inline_layout(id, input),
             Content::Part(_) => unreachable!("a table lays out its rows"),
@@ -296,7 +307,7 @@ impl BoxTree<'_> {
             Content::Control(_) => crate::controls::compute(tree, id, input),
             Content::Table(_) => crate::table::compute(tree, id, input),
             Content::Container => match display {
-                Display::Flex => tree.compute_flex(id, input),
+                Display::Flex => taffy::compute_flexbox_layout(tree, id, input),
                 Display::Grid => taffy::compute_grid_layout(tree, id, input),
                 _ => tree.compute_stack(id, input, block),
             },
@@ -368,54 +379,47 @@ impl BoxTree<'_> {
         })
     }
 
-    fn compute_flex(&mut self, id: Id, input: LayoutInput) -> LayoutOutput {
-        use taffy::{AvailableSpace, RunMode, SizingMode};
+    /// The `fit-content` width of a container whose parent leaves the width
+    /// open and has only so much space. Taffy lays the contents out in that
+    /// space instead, which gives the width of the widest line, or of content
+    /// that did not shrink.
+    fn fit_content_width(&mut self, id: Id, input: &LayoutInput) -> Option<f32> {
+        use taffy::{AvailableSpace, RequestedAxis, RunMode, SizingMode};
 
-        let result = taffy::compute_flexbox_layout(self, id, input);
-        let style = &self[id].style;
-        if !style.position.is_out_of_flow()
-            || !style.size.width.is_auto()
-            || input.sizing_mode != SizingMode::ContentSize
-            || input.run_mode != RunMode::ComputeSize
-            || input.known_dimensions.width.is_some()
-        {
-            return result;
-        }
         let AvailableSpace::Definite(available) = input.available_space.width else {
-            return result;
+            return None;
         };
-        if result.size.width <= available {
-            return result;
+        let node = &self[id];
+        if input.known_dimensions.width.is_some()
+            || !matches!(node.content, Content::Container)
+            || node.kind == FragmentKind::Viewport
+        {
+            return None;
         }
-        // An auto-width out-of-flow flex box uses fit-content sizing when
-        // its insets leave an automatic side. Taffy's definite-space
-        // flex pass can keep the unwrapped preferred width in this case.
-        let min = taffy::compute_flexbox_layout(
-            self,
-            id,
-            LayoutInput {
+        let size = node.style.size.width;
+        if input.sizing_mode == SizingMode::InherentSize && !size.is_auto() {
+            return None;
+        }
+        let mut measure = |width| {
+            let question = LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                axis: RequestedAxis::Horizontal,
                 available_space: Size {
-                    width: AvailableSpace::MinContent,
+                    width,
                     ..input.available_space
                 },
-                ..input
-            },
-        );
-        let width = min.size.width.max(available);
-        if width >= result.size.width {
-            return result;
+                ..*input
+            };
+            self.compute(id, question, None).size.width
+        };
+        if size == Dimension::min_content() {
+            return Some(measure(AvailableSpace::MinContent));
         }
-        taffy::compute_flexbox_layout(
-            self,
-            id,
-            LayoutInput {
-                known_dimensions: Size {
-                    width: Some(width),
-                    ..input.known_dimensions
-                },
-                ..input
-            },
-        )
+        let max = measure(AvailableSpace::MaxContent);
+        if max <= available || size == Dimension::max_content() {
+            return Some(max);
+        }
+        Some(measure(AvailableSpace::MinContent).max(available).min(max))
     }
 }
 
