@@ -295,24 +295,28 @@ impl BoxTree<'_> {
                     })
                 };
                 let [min, max] = [limit(style.min_size), limit(style.max_size)];
-                taffy::compute_leaf_layout(input, style, resolve, |_, available| {
-                    let known = Size {
-                        width: constrained
-                            .width
-                            .and_then(|_| available.width.into_option()),
-                        height: constrained
-                            .height
-                            .and_then(|_| available.height.into_option()),
-                    };
-                    // A ratio-only inline SVG has no intrinsic contribution
-                    // when its percentage width is unresolved.
-                    if has_only_svg_ratio && known == Size::NONE {
-                        Size::ZERO
-                    } else {
-                        let size = crate::replaced_size(intrinsic, known);
-                        crate::limited_size(size, known == Size::NONE, min, max)
-                    }
-                })
+                let mut output =
+                    taffy::compute_leaf_layout(input, style, resolve, |_, available| {
+                        let known = Size {
+                            width: constrained
+                                .width
+                                .and_then(|_| available.width.into_option()),
+                            height: constrained
+                                .height
+                                .and_then(|_| available.height.into_option()),
+                        };
+                        // A ratio-only inline SVG has no intrinsic contribution
+                        // when its percentage width is unresolved.
+                        if has_only_svg_ratio && known == Size::NONE {
+                            Size::ZERO
+                        } else {
+                            let size = crate::replaced_size(intrinsic, known);
+                            crate::limited_size(size, known == Size::NONE, min, max)
+                        }
+                    });
+                // The content is as large as its box, whatever its own size.
+                output.scrollable_overflow_rect = taffy::ScrollableOverflow::ZERO;
+                output
             }
             Content::Control(_) => crate::controls::compute(tree, id, input),
             Content::Table(_) => crate::table::compute(tree, id, input),

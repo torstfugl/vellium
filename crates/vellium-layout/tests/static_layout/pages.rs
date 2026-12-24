@@ -1638,3 +1638,23 @@ fn text_from_the_right_scrolls_to_the_left() {
         ),
     ]);
 }
+
+#[test]
+fn a_box_with_a_natural_size_does_not_scroll_to_it() {
+    check(&[
+        (
+            r#"<div style="overflow: auto; width: 200px"><canvas style="width: 120px; aspect-ratio: 4; overflow: auto; display: block"></canvas></div>"#,
+            &[
+                ([0.0, 0.0, 200.0, 30.0], [200, 30, 200, 30]),
+                ([0.0, 0.0, 120.0, 30.0], [120, 30, 120, 30]),
+            ],
+        ),
+        (
+            r#"<div style="overflow: auto; width: 200px; height: 30px"><canvas style="width: 120px; aspect-ratio: 4; display: block"></canvas></div>"#,
+            &[
+                ([0.0, 0.0, 200.0, 30.0], [200, 30, 200, 30]),
+                ([0.0, 0.0, 120.0, 30.0], [120, 30, 120, 30]),
+            ],
+        ),
+    ]);
+}
