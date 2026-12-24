@@ -1309,3 +1309,66 @@ fn percentages_of_cells_are_of_the_row() {
         ),
     ]);
 }
+
+#[test]
+fn rows_scroll_to_what_sticks_out_of_their_cells() {
+    check(&[
+        (
+            r#"<table style="width: 50px; border-spacing: 3px; table-layout: fixed"><tbody><tr><td style="padding: 0; height: 20px"><div style="width: 120px; height: 39px; margin-bottom: -20px"></div></td></tr><tr><td>x</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 50.0, 51.0], [50, 51, 123, 51]),
+                ([3.0, 3.0, 44.0, 45.0], [44, 45, 120, 45]),
+                ([3.0, 3.0, 44.0, 20.0], [44, 20, 120, 40]),
+                ([3.0, 3.0, 44.0, 20.0], [44, 20, 120, 40]),
+                ([3.0, 3.5, 120.0, 39.0], [120, 39, 120, 39]),
+                ([3.0, 26.0, 44.0, 22.0], [44, 22, 44, 22]),
+                ([3.0, 26.0, 44.0, 22.0], [44, 22, 44, 22]),
+            ],
+        ),
+        (
+            r#"<table style="width: 50px; border-spacing: 3px; table-layout: fixed"><tbody><tr style="position: relative"><td style="padding: 0; height: 20px"><div style="width: 120px; height: 39px; margin-bottom: -20px"></div></td></tr><tr><td>x</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 50.0, 51.0], [50, 51, 123, 51]),
+                ([3.0, 3.0, 44.0, 45.0], [44, 45, 120, 45]),
+                ([3.0, 3.0, 44.0, 20.0], [44, 20, 120, 40]),
+                ([3.0, 3.0, 44.0, 20.0], [44, 20, 120, 40]),
+                ([3.0, 3.5, 120.0, 39.0], [120, 39, 120, 39]),
+                ([3.0, 26.0, 44.0, 22.0], [44, 22, 44, 22]),
+                ([3.0, 26.0, 44.0, 22.0], [44, 22, 44, 22]),
+            ],
+        ),
+        (
+            r#"<table style="width: 50px; border-spacing: 3px; table-layout: fixed"><tbody><tr><td style="padding: 0; height: 20px; overflow: hidden"><div style="width: 120px; height: 39px"></div></td></tr><tr><td style="position: relative; left: 30px">x</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 50.0, 70.0], [50, 70, 77, 70]),
+                ([3.0, 3.0, 44.0, 64.0], [44, 64, 74, 64]),
+                ([3.0, 3.0, 44.0, 39.0], [44, 39, 44, 39]),
+                ([3.0, 3.0, 44.0, 39.0], [44, 39, 120, 39]),
+                ([3.0, 3.0, 120.0, 39.0], [120, 39, 120, 39]),
+                ([3.0, 45.0, 44.0, 22.0], [44, 22, 74, 22]),
+                ([33.0, 45.0, 44.0, 22.0], [44, 22, 44, 22]),
+            ],
+        ),
+        (
+            r#"<table style="width: 50px; border-spacing: 3px; table-layout: fixed"><tbody><tr><td rowspan="2" style="padding: 0"><div style="width: 20px; height: 60px"></div></td><td>x</td></tr><tr><td>y</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 50.0, 66.0], [50, 66, 50, 66]),
+                ([3.0, 3.0, 44.0, 60.0], [44, 60, 44, 60]),
+                ([3.0, 3.0, 44.0, 28.5], [44, 29, 44, 60]),
+                ([3.0, 3.0, 20.5, 60.0], [21, 60, 21, 60]),
+                ([3.0, 3.0, 20.0, 60.0], [20, 60, 20, 60]),
+                ([26.5, 3.0, 20.5, 28.5], [21, 29, 21, 29]),
+                ([3.0, 34.5, 44.0, 28.5], [44, 29, 44, 29]),
+                ([26.5, 34.5, 20.5, 28.5], [21, 29, 21, 29]),
+            ],
+        ),
+        (
+            r#"<div style="display: table; width: 50px; table-layout: fixed"><div style="display: table-row"><div style="width: 120px; height: 9px"></div></div></div>"#,
+            &[
+                ([0.0, 0.0, 50.0, 9.0], [50, 9, 120, 9]),
+                ([0.0, 0.0, 50.0, 9.0], [50, 9, 120, 9]),
+                ([0.0, 0.0, 120.0, 9.0], [120, 9, 120, 9]),
+            ],
+        ),
+    ]);
+}

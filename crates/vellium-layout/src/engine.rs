@@ -372,7 +372,7 @@ impl<'pack> StaticDocument<'pack> {
         let &(around, rect) = self.layout.out.table_parts.get(&owner)?;
         let mut style = PaintValues::default();
         style.stacking.display = DisplayKind::Block;
-        Some(crate::fragments::simple_fragment(
+        let mut part = crate::fragments::simple_fragment(
             around,
             owner,
             FragmentKind::Box,
@@ -380,7 +380,9 @@ impl<'pack> StaticDocument<'pack> {
             rect,
             0.0,
             style.into(),
-        ))
+        );
+        part.scrollable_overflow = self.geometry().part_overflow(owner, around, rect);
+        Some(part)
     }
 
     fn geometry(&self) -> Geometry<'_> {

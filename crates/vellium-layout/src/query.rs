@@ -17,7 +17,10 @@ use vellium_types::{
     },
 };
 
-use crate::fragments::{Changes, inset};
+use crate::{
+    fragments::{Changes, inset},
+    text_flow::union,
+};
 
 /// The box fragments of each element in tree order, leaving out `anonymous`
 /// boxes, which layout generates for no element of their own.
@@ -183,6 +186,36 @@ impl<'a> Geometry<'a> {
             .into_iter()
             .flatten()
             .map(|id| &nodes[id])
+    }
+
+    /// How far a table row or row group without a box reaches with the cells in
+    /// it. `around` is the fragment it is in, and `rect` its place there.
+    pub fn part_overflow(&self, owner: NodeId, around: FragmentId, rect: Rect) -> Rect {
+        let mut all = rect;
+        let mut add = |cell: &Fragment| {
+            all = union(all, cell.border_box);
+            if cell.scroll.is_none() {
+                all = union(all, cell.scrollable_overflow);
+            }
+        };
+        let mut pending = vec![owner];
+        while let Some(part) = pending.pop() {
+            for &child in &*self.document.flat_children(part) {
+                let mut boxes = self.boxes(child).peekable();
+                if boxes.peek().is_none() {
+                    pending.push(child);
+                }
+                boxes.for_each(&mut add);
+            }
+            // A cell around loose content is right in the box around the part.
+            let around = self.tree.nodes.get(&around);
+            let children = around.map_or(&[][..], |around| &around.children);
+            let children = children.iter().filter_map(|id| self.tree.nodes.get(id));
+            children
+                .filter(|child| child.owner == part)
+                .for_each(&mut add);
+        }
+        all
     }
 
     /// The areas an element covers, each with a fragment in whose space it is.
