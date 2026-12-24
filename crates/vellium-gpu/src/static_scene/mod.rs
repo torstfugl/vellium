@@ -24,7 +24,8 @@ use std::{
 };
 
 use vellium_paint::{
-    CommittedFrame, DRAG_IMAGE_ALPHA, DragOverlay, EffectId, EffectNode, Matrix, world_transforms,
+    CommittedFrame, DRAG_IMAGE_ALPHA, DragOverlay, EffectId, EffectNode, Frame, Matrix,
+    world_transforms,
 };
 use vellium_types::{
     NodeId,
@@ -41,7 +42,7 @@ use self::{
     regions::{Regions, backdrop_sources, grown, parts},
     resources::Resources,
     targets::{Target, Targets},
-    tiles::{PixelRect, TEXTURE_BUDGET, TileCache, Update, intersection, union},
+    tiles::{Below, PixelRect, TEXTURE_BUDGET, TileCache, Update, intersection, union},
 };
 use crate::{
     AdapterPreference, BackendKind, Error, FailureStage, GpuSelectionConfig, GraphicsError,
@@ -462,11 +463,13 @@ impl StaticRenderer {
             target,
             encoder,
             background,
+            None,
         )
     }
 
     /// Draws some areas of a frame, which share no pixel. The target starts out
     /// as `load` says, and in a part of the window those areas start out white.
+    /// With `kept` come the frame before this one and what is kept from it.
     fn paint(
         &mut self,
         frame: &CommittedFrame,
@@ -474,11 +477,41 @@ impl StaticRenderer {
         target: &Target,
         encoder: &mut wgpu::CommandEncoder,
         load: wgpu::LoadOp<wgpu::Color>,
+        kept: Option<(&Frame, &mut Option<Below>)>,
     ) -> Result<(), Error> {
         let viewport = frame.viewport;
         let partial = areas != [whole_window(frame)];
         let matrices = world_transforms(&frame.frame.property_trees);
-        let regions = Regions::new(frame, &matrices, areas.clone());
+        let mut regions = Regions::new(frame, &matrices, areas.clone(), None);
+        let mut below = None;
+        if let Some((previous, kept)) = kept {
+            let cover = regions
+                .cover
+                .filter(|&id| vellium_paint::same_below(previous, &frame.frame, id));
+            if kept.as_ref().map(|kept| kept.id) != cover {
+                *kept = None;
+            }
+            if let Some(id) = cover {
+                let at = id.0 as usize;
+                let needed = &regions.outside[at];
+                let backdrop = regions.backdrops[at].into_iter();
+                let shows = backdrop.flat_map(|area| parts(needed, area)).next();
+                let kept = kept.get_or_insert_with(|| Below {
+                    id,
+                    target: Target::new(&self.device, viewport.device),
+                    areas: Vec::new(),
+                });
+                if shows.is_some() {
+                    let ready = kept.has(needed);
+                    if ready {
+                        regions = Regions::new(frame, &matrices, areas.clone(), Some(id));
+                    } else {
+                        kept.add(needed);
+                    }
+                    below = Some((&*kept, ready));
+                }
+            }
+        }
         let mut data = self.prepare(frame, matrices, &regions)?;
         if partial {
             data.start_white(viewport);
@@ -504,6 +537,7 @@ impl StaticRenderer {
             nodes: &frame.frame.property_trees.effects,
             data: &data,
             regions: &regions,
+            below,
             size: viewport.device,
             scale,
         };
@@ -511,9 +545,7 @@ impl StaticRenderer {
         let window = whole_window(frame);
         passes.group(EffectId(0), drawn, window, &data.batches, load);
         if let Some(beside) = beside {
-            for area in areas {
-                tiles::copy(encoder, &beside, [area[0], area[1]], target, area);
-            }
+            copy_areas(encoder, &beside, target, &areas);
         }
         Ok(())
     }
@@ -571,7 +603,7 @@ impl StaticRenderer {
         }
         if overdraw {
             let matrices = world_transforms(&frame.frame.property_trees);
-            let regions = Regions::new(frame, &matrices, vec![whole_window(frame)]);
+            let regions = Regions::new(frame, &matrices, vec![whole_window(frame)], None);
             let data = self.prepare(frame, matrices, &regions)?;
             if !data.instances.is_empty() {
                 let overdraw = self
@@ -593,7 +625,14 @@ impl StaticRenderer {
         for list in &lists {
             let overlay = self.targets.layer(&self.device, size);
             let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-            self.paint(list, vec![whole_window(list)], &overlay, encoder, clear)?;
+            self.paint(
+                list,
+                vec![whole_window(list)],
+                &overlay,
+                encoder,
+                clear,
+                None,
+            )?;
             self.effects.draw_in(
                 &self.device,
                 encoder,
@@ -677,7 +716,7 @@ impl StaticRenderer {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let areas = vec![whole_window(&drag_frame)];
-        self.paint(&drag_frame, areas, &target, &mut encoder, clear)?;
+        self.paint(&drag_frame, areas, &target, &mut encoder, clear, None)?;
         self.submit_frame(encoder)?;
         self.drag_cache = Some(CachedDragImage {
             id: overlay.image.id,
@@ -747,7 +786,9 @@ impl StaticRenderer {
         self.validate_frame(frame)?;
         let [width, height] = viewport.device.map(u64::from);
         let cache_bytes = width * height * 8;
-        if cache_bytes > TEXTURE_BUDGET.saturating_sub(self.resources.texture_bytes()) {
+        let room = TEXTURE_BUDGET.saturating_sub(self.resources.texture_bytes());
+        let keeps_below = width * height * 12 <= room;
+        if cache_bytes > room {
             self.tiles = None;
             self.tile_stats = TileStats::default();
             return self.render(frame);
@@ -799,12 +840,17 @@ impl StaticRenderer {
         if changed && cache.tiles.iter().zip(&updates).all(whole) {
             let mut encoder = self.device.create_command_encoder(&Default::default());
             self.draw_scene(frame, &cache.scene, &mut encoder)?;
+            cache.below = None;
             self.submit_frame(encoder)?;
         } else if changed {
             let mut areas = Vec::new();
             let mut encoder = self.device.create_command_encoder(&Default::default());
             // Copies from the old scene complete before anything is put back
             // into it, including when the scroll shift overlaps.
+            // A scroll moves the pixels without a look at what is kept.
+            if shifts || !keeps_below {
+                cache.below = None;
+            }
             for (tile, update) in cache.tiles.iter_mut().zip(&updates) {
                 match *update {
                     Update::Keep => stats.reused += 1,
@@ -834,7 +880,15 @@ impl StaticRenderer {
             }
             if !areas.is_empty() {
                 let areas = tiles::joined(areas);
-                self.paint(frame, areas, &cache.scene, &mut encoder, wgpu::LoadOp::Load)?;
+                let kept = cache.previous.as_ref().filter(|_| keeps_below);
+                self.paint(
+                    frame,
+                    areas,
+                    &cache.scene,
+                    &mut encoder,
+                    wgpu::LoadOp::Load,
+                    kept.map(|previous| (&previous.frame, &mut cache.below)),
+                )?;
             }
             self.submit_frame(encoder)?;
         } else {
@@ -1184,6 +1238,13 @@ impl BoundRaster<'_> {
     }
 }
 
+/// Copy areas between two targets of the window's size.
+fn copy_areas(encoder: &mut wgpu::CommandEncoder, from: &Target, to: &Target, areas: &[PixelRect]) {
+    for &area in areas {
+        tiles::copy(encoder, from, [area[0], area[1]], to, area);
+    }
+}
+
 struct Passes<'a> {
     device: &'a wgpu::Device,
     encoder: &'a mut wgpu::CommandEncoder,
@@ -1193,6 +1254,9 @@ struct Passes<'a> {
     nodes: &'a [EffectNode],
     data: &'a Prepared,
     regions: &'a Regions,
+    /// What is kept of the scene under a group, and whether it has all that is
+    /// needed. If not, this draw adds that.
+    below: Option<(&'a Below, bool)>,
     size: [u32; 2],
     scale: f32,
 }
@@ -1211,6 +1275,13 @@ impl Passes<'_> {
         let regions = self.regions;
         let within = |areas: &[PixelRect]| parts(areas, limit).collect::<Vec<_>>();
         let mut areas = within(&regions.inside[group.0 as usize]);
+        if let Some((below, true)) = self.below
+            && group == EffectId(0)
+        {
+            copy_areas(self.encoder, &below.target, target, &areas);
+            let under = |batch: &&Batch| self.child_of(group, batch.effect) != Some(below.id);
+            batches = &batches[batches.iter().take_while(under).count()..];
+        }
         let mut round = Round::default();
         while let Some(first) = batches.first() {
             let count;
@@ -1395,7 +1466,12 @@ impl Passes<'_> {
         let effect = &self.nodes[id.0 as usize];
         let masks = self.data.masks[id.0 as usize];
         let window = [0, 0, self.size[0], self.size[1]];
-        if let Some((index, backdrop)) = masks.backdrop.zip(self.regions.backdrops[id.0 as usize]) {
+        let below = self.below.filter(|(below, _)| below.id == id);
+        let known = below.is_some_and(|(_, ready)| ready);
+        if !known
+            && let Some((index, backdrop)) =
+                masks.backdrop.zip(self.regions.backdrops[id.0 as usize])
+        {
             let shown: Vec<_> = parts(around, backdrop).collect();
             if !shown.is_empty() {
                 let areas = backdrop_sources(&shown, &effect.backdrop, self.scale, window);
@@ -1420,6 +1496,9 @@ impl Passes<'_> {
                 );
                 self.composite(parent, &bind, false, &shown);
             }
+        }
+        if let Some((below, false)) = below {
+            copy_areas(self.encoder, parent, &below.target, around);
         }
         let Some(ink) = self.ink(id, batches) else {
             return;

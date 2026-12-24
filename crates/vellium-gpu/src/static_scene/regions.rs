@@ -26,12 +26,21 @@ pub(super) struct Regions {
     pub backdrops: Vec<Option<PixelRect>>,
     /// How far its own filters spread its pixels.
     pub spread: Vec<[u32; 4]>,
+    /// The last group right in the scene whose backdrop filter shows in most of
+    /// the window, such as a dialog over a blurred page.
+    pub cover: Option<EffectId>,
 }
 
 impl Regions {
     /// `areas` share no pixel. More than those are drawn when a backdrop filter
-    /// needs what is around them.
-    pub fn new(frame: &CommittedFrame, matrices: &[Matrix], areas: Vec<PixelRect>) -> Self {
+    /// needs what is around them. Nothing is needed of what is drawn before the
+    /// group `from` and its backdrop filter.
+    pub fn new(
+        frame: &CommittedFrame,
+        matrices: &[Matrix],
+        areas: Vec<PixelRect>,
+        from: Option<EffectId>,
+    ) -> Self {
         let trees = &frame.frame.property_trees;
         let effects = &trees.effects;
         let window = whole_window(frame);
@@ -42,6 +51,7 @@ impl Regions {
             clips: vec![Some(window); effects.len()],
             backdrops: vec![None; effects.len()],
             spread: vec![[0; 4]; effects.len()],
+            cover: None,
         };
         regions.inside[0] = areas;
         if effects.len() == 1 {
@@ -83,6 +93,12 @@ impl Regions {
         for (id, _) in order {
             children[effects[id.0 as usize].parent.0 as usize].push(id.0 as usize);
         }
+        let size = |[_, _, width, height]: PixelRect| u64::from(width) * u64::from(height);
+        let covers = |&&child: &&usize| {
+            regions.backdrops[child].is_some_and(|area| size(area) > size(window) / 2)
+        };
+        let cover = children[0].iter().rev().find(covers);
+        regions.cover = cover.map(|&child| EffectId(child as u32));
         // Parents come before their children in the tree.
         for (group, children) in children.iter().enumerate() {
             let mut needed = std::mem::take(&mut regions.inside[group]);
@@ -94,6 +110,9 @@ impl Regions {
                     .collect();
                 regions.inside[child] = sources(&shown, regions.spread[child], window);
                 regions.outside[child].clone_from(&needed);
+                if from == Some(EffectId(child as u32)) {
+                    break;
+                }
                 if let Some(backdrop) = regions.backdrops[child] {
                     let shown: Vec<_> = parts(&needed, backdrop).collect();
                     needed.extend(backdrop_sources(&shown, &effect.backdrop, scale, window));

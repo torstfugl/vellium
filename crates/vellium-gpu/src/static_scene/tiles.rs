@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use vellium_paint::{
-    ClipId, ClipShape, CommittedFrame, Damage, Matrix, Primitive, ScrollId, ScrollNode,
+    ClipId, ClipShape, CommittedFrame, Damage, EffectId, Matrix, Primitive, ScrollId, ScrollNode,
     TransformId, chrome_damage, drawn_damage, project_bounds, world_transforms,
 };
 use vellium_types::{
@@ -29,6 +29,35 @@ pub(super) struct TileCache {
     pub tiles: Vec<Tile>,
     pub previous: Option<CommittedFrame>,
     pub viewport: Viewport,
+    pub below: Option<Below>,
+}
+
+/// The scene right after a backdrop filter that covers most of it, for changes
+/// to what is over that. It holds only areas that were drawn before.
+pub(super) struct Below {
+    pub id: EffectId,
+    pub target: Target,
+    pub areas: Vec<PixelRect>,
+}
+
+impl Below {
+    const MAX_AREAS: usize = 16;
+
+    pub fn has(&self, areas: &[PixelRect]) -> bool {
+        let known = |&area| {
+            let mut areas = self.areas.iter();
+            areas.any(|&known| intersection(known, area) == Some(area))
+        };
+        areas.iter().all(known)
+    }
+
+    pub fn add(&mut self, areas: &[PixelRect]) {
+        self.areas
+            .retain(|&known| !areas.iter().any(|&area| union(known, area) == area));
+        self.areas.extend(areas);
+        let extra = self.areas.len().saturating_sub(Self::MAX_AREAS);
+        self.areas.drain(..extra);
+    }
 }
 
 pub(super) struct Tile {
@@ -79,6 +108,7 @@ impl TileCache {
             tiles,
             previous: None,
             viewport,
+            below: None,
         }
     }
 
@@ -87,6 +117,7 @@ impl TileCache {
         for tile in &mut self.tiles {
             tile.target = None;
         }
+        self.below = None;
     }
 
     fn all(&self) -> Vec<Update> {

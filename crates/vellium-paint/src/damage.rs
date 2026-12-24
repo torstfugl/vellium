@@ -9,10 +9,11 @@ use vellium_types::{
 };
 
 use crate::{
-    CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, PropertyRefs, PropertyTrees,
+    CommittedFrame, Damage, DisplayItem, EffectId, Frame, Matrix, Primitive, PropertyRefs,
+    PropertyTrees,
     hit::world_transforms,
     planes, planes_of,
-    spread::{Change, spread},
+    spread::{Change, effect_order, spread},
 };
 
 /// What draws somewhere else or in another way though its item is the same.
@@ -259,6 +260,32 @@ fn change(
         effect: item.properties.effect,
         area: area.intersection(&window)?,
     })
+}
+
+/// Whether all that is drawn before an effect group is the same in two frames,
+/// and its backdrop filter too.
+pub fn same_below(old: &Frame, next: &Frame, id: EffectId) -> bool {
+    let trees = [&old.property_trees, &next.property_trees];
+    let same_trees = trees[0] == trees[1];
+    if same_trees && Arc::ptr_eq(&old.display_list, &next.display_list) {
+        return true;
+    }
+    // A box further up can change the order of those below in its context.
+    if !planes(&trees[1].transforms).is_empty() {
+        return false;
+    }
+    let order = effect_order(next).unwrap_or_default();
+    let Some(&(_, first)) = order.iter().find(|(effect, _)| *effect == id) else {
+        return false;
+    };
+    // The first item of the group tells whether the group itself changed.
+    let below = &next.display_list[..=first];
+    if old.display_list.get(..=first) != Some(below) {
+        return false;
+    }
+    same_trees
+        || Moved::between(trees[0], trees[1], &world_transforms(trees[1]))
+            .is_some_and(|moved| !below.iter().any(|item| moved.has(item.properties)))
 }
 
 /// The damage of items that draw differently though nothing in the frame's

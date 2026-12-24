@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, sync::Arc};
 
-use super::tiles::{self, PixelRect};
+use super::tiles::PixelRect;
 use crate::{SCENE_FORMAT, extent};
 
 #[derive(Clone, Debug)]
@@ -149,10 +149,7 @@ impl Target {
         areas: &[PixelRect],
     ) -> Self {
         let target = targets.layer(device, [self.texture.width(), self.texture.height()]);
-        for &area in areas {
-            let [x, y, ..] = area;
-            tiles::copy(encoder, self, [x, y], &target, area);
-        }
+        super::copy_areas(encoder, self, &target, areas);
         target
     }
 }

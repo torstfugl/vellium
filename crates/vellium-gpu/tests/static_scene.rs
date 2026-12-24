@@ -2292,7 +2292,18 @@ fn random_changes_among_effects_match_a_full_draw() {
         let mut scene = Scene::new([700, 300], scale, solid(color(0.9, 0.9, 0.9)));
         let [width, height] = [700.0 / scale as f32, 300.0 / scale as f32];
         let mut ids = vec![ROOT];
-        for _ in 0..8 + random(16) as u32 {
+        // In every third scene the later boxes are over a blurred page, and
+        // most changes are to them.
+        let covered = seed % 3 == 0;
+        let mut first = 1;
+        for index in 0..8 + random(16) as usize {
+            if covered && index == 6 {
+                let mut style = solid(PaintColor::srgb(0.2, 0.3, 0.4, 0.3));
+                style.properties.backdrop_filters = random_filters(&mut random);
+                first = ids.len();
+                let window = Rect::new(0.0, 0.0, width, height);
+                ids.push(scene.add(ROOT, window, style).id);
+            }
             let mut style = solid(color(random(255) / 255.0, random(255) / 255.0, 0.3));
             style.art.background_color.alpha = [1.0, 1.0, 0.5, 0.0][random(4) as usize];
             style.box_paint.radii = [position(random(6) / 10.0, random(6) / 10.0); 4];
@@ -2342,7 +2353,12 @@ fn random_changes_among_effects_match_a_full_draw() {
                 random((width * most) as u32) + 1.0,
                 random((height * most) as u32) + 1.0,
             );
-            let parent = ids[random(ids.len() as u32) as usize];
+            let parents = if covered && index >= 6 {
+                &ids[first..]
+            } else {
+                &ids
+            };
+            let parent = parents[random(parents.len() as u32) as usize];
             let id = if random(5) == 0.0 {
                 clip_box(&mut scene, parent, rect, style)
             } else {
@@ -2354,8 +2370,12 @@ fn random_changes_among_effects_match_a_full_draw() {
         if let Some(differences) = tile_differences(&mut gpu, &previous) {
             panic!("seed {seed}: {differences}");
         }
+        let mut id = ids[ids.len() - 1];
         for step in 2..8 {
-            let id = ids[random(ids.len() as u32 - 1) as usize + 1];
+            if random(2) == 0.0 {
+                let first = if random(4) == 0.0 { 1 } else { first };
+                id = ids[first + random((ids.len() - first) as u32) as usize];
+            }
             let node = scene.tree.nodes.get_mut(&id).unwrap();
             let style = Arc::make_mut(&mut node.style);
             match random(8) as u32 {
@@ -2393,6 +2413,69 @@ fn random_changes_among_effects_match_a_full_draw() {
         }
     }
     assert!(partial > drawn / 3, "{partial} of {drawn} drawn in part");
+}
+
+/// A change in a dialog takes the blurred page from the frame before, so every
+/// change to that page has to show under the same place of the dialog.
+#[test]
+fn a_dialog_over_a_blurred_page_shows_what_changes_under_it() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
+    let place = Rect::new(500.0, 300.0, 60.0, 40.0);
+    let under = scene.add(ROOT, place, solid(color(1.0, 0.0, 0.0))).id;
+    let mut style = solid(color(0.0, 0.0, 1.0));
+    style.properties.opacity = 0.5;
+    let faded = scene.add(ROOT, place, style).id;
+    let mut style = solid(PaintColor::srgb(1.0, 1.0, 1.0, 0.2));
+    style.properties.backdrop_filters = Box::new([Filter::Blur(6.0)]);
+    let cover = scene
+        .add(ROOT, Rect::new(0.0, 0.0, 1100.0, 650.0), style)
+        .id;
+    let mut style = solid(color(0.0, 0.0, 0.0));
+    style.properties.opacity = 0.5;
+    let button = scene.add(cover, place, style).id;
+    let mut previous = scene.commit(ResourceSeq(0));
+    assert_tiles_equal(&mut gpu, &previous);
+    let shade = |values: &mut PaintValues, step: u32| {
+        values.art.background_color = color(step as f32 / 20.0, 1.0, 0.0);
+    };
+    let fade = |values: &mut PaintValues, step: u32| {
+        values.properties.opacity = step as f32 / 20.0;
+    };
+    let blur = |values: &mut PaintValues, step: u32| {
+        values.properties.backdrop_filters = Box::new([Filter::Blur(step as f32)]);
+    };
+    type Change<'a> = &'a dyn Fn(&mut PaintValues, u32);
+    let changes: [(_, Change<'_>); 17] = [
+        (button, &shade),
+        (button, &shade),
+        (under, &shade),
+        (under, &shade),
+        (button, &fade),
+        (button, &shade),
+        (faded, &fade),
+        (faded, &fade),
+        (button, &shade),
+        (button, &fade),
+        (cover, &blur),
+        (cover, &blur),
+        (button, &shade),
+        (button, &shade),
+        (cover, &shade),
+        (button, &shade),
+        (button, &shade),
+    ];
+    for (step, (id, change)) in (2..).zip(changes) {
+        let style = &mut scene.tree.nodes.get_mut(&id).unwrap().style;
+        change(Arc::make_mut(style), step);
+        let mut next = scene.commit(ResourceSeq(0));
+        next.id = FrameId(step.into());
+        next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
+        if let Some(differences) = tile_differences(&mut gpu, &next) {
+            panic!("frame {step}: {differences}");
+        }
+        previous = next;
+    }
 }
 
 /// Boxes that turn and move in depth, in contexts of their own and in each
