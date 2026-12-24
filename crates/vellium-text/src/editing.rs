@@ -233,6 +233,11 @@ impl TextPositions {
             (metrics.block_min_coord + metrics.block_max_coord) / 2.0
         };
         let bytes = line.text_range();
+        let line_end = {
+            let metrics = line.metrics();
+            let shown = metrics.offset + metrics.advance - metrics.hanging_advance;
+            metrics.inline_max_coord.max(metrics.inline_min_coord + shown)
+        };
         let line = match by {
             LineMove::Up => index.checked_sub(1),
             LineMove::Down => Some(index + 1),
@@ -250,7 +255,11 @@ impl TextPositions {
                 return (self.value_caret(layout, end), None);
             }
         };
-        let x = x_hint.unwrap_or_else(|| cursor.geometry(layout, 0.0).x0 as f32);
+        // Chromium goes by the left edge of the caret, in whole pixels. The caret
+        // stays in the box after a space that hangs over its edge.
+        let end = f64::from(line_end);
+        let x = x_hint
+            .unwrap_or_else(|| (cursor.geometry(layout, 0.0).x0.min(end) - 0.5).round() as f32);
         let to = match line.and_then(|line| layout.get(line)) {
             Some(line) => self.value_caret(layout, Cursor::from_point(layout, x, middle(&line))),
             None => self.edge(by == LineMove::Down),
