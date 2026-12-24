@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT
 //! Sticky boxes, and offsets with them. The numbers are Chromium's.
+use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId,
-    engine::{BoxMetrics, Query, QueryValue},
+    engine::{BoxMetrics, DocumentEngine, Query, QueryValue},
     journal::Opcode,
+    render::resource_channel,
 };
 
 use super::{
-    Fixture,
+    BODY, Fixture, HTML,
     editor::Edits,
     inline_tests::{Page, build},
+    query_tests::input,
 };
 
 pub(super) fn metrics(page: &mut Page<'_>, id: &str) -> BoxMetrics {
@@ -216,4 +219,82 @@ fn an_edit_in_a_faded_inline_box_keeps_absolute_boxes_in_place() {
     edits.attribute(page.ids["d"], "title", "new");
     edits.flush(&mut [&mut page.engine]);
     assert_eq!(top(&mut page, "b"), 0.0);
+}
+
+/// The root element holds the margins of the body. Styles of both and of a
+/// paragraph, and the rects Chromium gives the root element and the body.
+#[test]
+fn the_root_element_is_around_the_margins_of_the_body() {
+    let cases: &[([&str; 3], [f32; 4], [f32; 4])] = &[
+        (
+            ["", "margin: 8px", ""],
+            [0., 0., 640., 34.],
+            [8., 8., 624., 18.],
+        ),
+        (
+            ["", "margin: 8px", "margin: 30px 0"],
+            [0., 0., 640., 78.],
+            [8., 30., 624., 18.],
+        ),
+        (
+            ["margin: 5px", "margin: 8px", "margin: 30px 0"],
+            [5., 5., 630., 78.],
+            [13., 35., 614., 18.],
+        ),
+        (
+            [
+                "margin: 5px; border: 1px solid",
+                "margin: 8px",
+                "margin: 30px 0",
+            ],
+            [5., 5., 630., 80.],
+            [14., 36., 612., 18.],
+        ),
+        (
+            ["padding: 3px", "margin: 8px", ""],
+            [0., 0., 640., 40.],
+            [11., 11., 618., 18.],
+        ),
+        (
+            ["display: flex", "margin: 8px", "width: 7px"],
+            [0., 0., 640., 34.],
+            [8., 8., 7., 18.],
+        ),
+        (
+            [
+                "height: 100%",
+                "margin: 8px; height: 100%",
+                "margin: 30px 0",
+            ],
+            [0., 0., 625., 480.],
+            [8., 30., 609., 480.],
+        ),
+    ];
+    for &([html, body, paragraph], root, expected) in cases {
+        let css = format!(
+            "html {{ {html} }} body {{ {body} }} p {{ margin: 0; height: 18px; {paragraph} }}"
+        );
+        let pack = Fixture::new(&css).pack();
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send)
+            .unwrap()
+            .with_visible_scrollbars(true);
+        let mut edits = Edits::new();
+        edits.element(BODY, "p", &[]);
+        edits.flush(&mut [&mut engine]);
+        for (node, expected) in [(HTML, root), (BODY, expected)] {
+            let query = Query::BoundingRect(NodeId::from_raw(node));
+            let QueryValue::Rect(rect) = engine.query(&input(), query).unwrap() else {
+                panic!("a rect")
+            };
+            let rect = [
+                rect.origin.x,
+                rect.origin.y,
+                rect.size.width,
+                rect.size.height,
+            ];
+            assert_eq!(rect, expected, "{css}");
+        }
+    }
 }

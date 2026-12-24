@@ -89,6 +89,11 @@ impl<'a, 'b> Builder<'a, 'b> {
                 && !css.get_display().is_none()
             {
                 let child = self.make_box(child, css);
+                // The margins of the body stay in the root element.
+                let node = &mut self.tree[child];
+                if node.style.display == Display::Block {
+                    Rc::make_mut(&mut node.style).display = Display::FlowRoot;
+                }
                 self.tree[root].children.push(child);
             }
         }

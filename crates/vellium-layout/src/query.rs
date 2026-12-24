@@ -690,10 +690,8 @@ impl<'a> Geometry<'a> {
             if is_body && f.style.stacking.position == PositionKind::Static {
                 let root = self.document.parent(f.owner);
                 let root = root.and_then(|root| self.boxes(root).next());
-                return root.map_or(Point::default(), |root| Point {
-                    x: self.tree.resolve(root.id, root.border_box).origin.x,
-                    // The margin of the body may have moved its box.
-                    y: root.margin.top,
+                return root.map_or(Point::default(), |root| {
+                    self.tree.resolve(root.id, root.border_box).origin
                 });
             }
             // An inline element has no client area to leave its border out of,
