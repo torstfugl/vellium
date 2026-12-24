@@ -4,6 +4,7 @@ use std::{
     rc::Rc,
 };
 
+use parley::VerticalAlign;
 use style::selector_parser::PseudoElement;
 use style::values::{
     generics::counters::{Content as CssContent, ContentItem},
@@ -17,7 +18,7 @@ use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
     Css, Id,
-    inline::{Inline, Token},
+    inline::{Inline, Token, aligned},
     relative::Mover,
     tree::{BoxTree, Content, Replacement},
 };
@@ -38,6 +39,8 @@ pub(crate) struct Builder<'a, 'b> {
     markers: Vec<Id>,
     /// The relative inline boxes around what is being built, in its block.
     movers: Vec<Mover>,
+    /// How the inline boxes around it align text in its block.
+    align: VerticalAlign,
 }
 
 impl<'a, 'b> Builder<'a, 'b> {
@@ -59,6 +62,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             ordinals: HashMap::new(),
             markers: Vec::new(),
             movers: Vec::new(),
+            align: VerticalAlign::BASELINE,
         }
     }
 
@@ -165,8 +169,10 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     fn new_box(&mut self, owner: NodeId, css: Css) -> Id {
         let movers = std::mem::take(&mut self.movers);
+        let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
         let id = self.new_box_inside(owner, css);
         self.movers = movers;
+        self.align = align;
         id
     }
 
@@ -278,13 +284,13 @@ impl<'a, 'b> Builder<'a, 'b> {
             let mut tokens = Vec::new();
             let flex_or_grid = matches!(inner, Display::Flex | Display::Grid);
             if !flex_or_grid && !self.markers.is_empty() {
-                tokens.extend(self.markers.drain(..).map(|id| Token::Box(id, None)));
+                tokens.extend(self.markers.drain(..).map(Token::plain_box));
             }
             if css.get_display().is_list_item() {
                 let label = self.marker_label(owner, &css);
                 if let Some(label) = &label {
                     let marker = self.marker(owner, &css, label);
-                    tokens.push(Token::Box(marker, None));
+                    tokens.push(Token::plain_box(marker));
                 }
                 self.tree[id].label = label;
             }
@@ -421,7 +427,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.tree[parent].moves_children |= !movers.is_empty();
             // A replaced box or a table has no line to hang them on.
             if !self.markers.is_empty() {
-                tokens.extend(self.markers.drain(..).map(|id| Token::Box(id, None)));
+                tokens.extend(self.markers.drain(..).map(Token::plain_box));
                 self.flush_parent_inline(parent, tokens);
             }
             self.tree[parent].children.push(child);
@@ -433,7 +439,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             )
         {
             let child = self.make_box(owner, style);
-            tokens.push(Token::Box(child, self.is_replaced(owner).then_some(owner)));
+            tokens.push(self.atomic(child, css, self.is_replaced(owner).then_some(owner)));
         } else {
             let relative =
                 style.get_box().position == style::computed_values::position::T::Relative;
@@ -446,6 +452,11 @@ impl<'a, 'b> Builder<'a, 'b> {
                 self.movers.push(mover);
             }
             tokens.push(Token::Open);
+            let around = self.align;
+            self.align = aligned(&style, css, around);
+            if self.align != around {
+                tokens.push(Token::Align(self.align));
+            }
             let before = (tokens.len(), self.tree[parent].children.len());
             let controls = bidi_controls(&style);
             if let Some((enter, _)) = controls {
@@ -464,6 +475,10 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.append_pseudo(parent, owner, PseudoElement::After, tokens, flex_grid);
             if let Some(edge_style) = &edge_style {
                 self.inline_edge(owner, &style, edge_style, false, tokens);
+            }
+            if self.align != around {
+                self.align = around;
+                tokens.push(Token::Align(around));
             }
             // A block in it ends the line, and the tokens start again.
             let inside = &tokens[before.0.min(tokens.len())..];
@@ -594,12 +609,34 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.flush_parent_inline(parent, tokens);
             self.tree[parent].children.push(child);
         } else {
-            tokens.push(Token::Box(child, None));
+            let around = self.document.computed_style(owner);
+            let token = match &around {
+                Some(around) => self.atomic(child, around, None),
+                None => Token::plain_box(child),
+            };
+            tokens.push(token);
+        }
+    }
+
+    /// A box on a line, in inline boxes of which the innermost has the style
+    /// `around`.
+    fn atomic(&self, id: Id, around: &Css, replaced: Option<NodeId>) -> Token {
+        let css = self.tree[id].css.as_ref().expect("atomic inline style");
+        // The middle or an edge of text is not that of a box.
+        let outer = match self.align.alignment {
+            parley::AlignmentBaseline::Baseline => self.align,
+            _ => VerticalAlign::BASELINE,
+        };
+        Token::Box {
+            id,
+            replaced,
+            align: aligned(css, around, outer),
         }
     }
 
     fn generated_box(&mut self, owner: NodeId, kind: FragmentKind, css: &Css, text: &str) -> Id {
         let movers = std::mem::take(&mut self.movers);
+        let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
         let style = Rc::get_mut(&mut self.tree.calcs)
             .expect("projection precedes layout")
             .style(css);
@@ -616,6 +653,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.flush_inline(id, owner, css, &mut tokens);
         }
         self.movers = movers;
+        self.align = align;
         id
     }
 
@@ -651,14 +689,14 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// line, not on a line of its own.
     fn carry_markers(&mut self, tokens: &mut Vec<Token>) {
         let lone = tokens.iter().all(|token| match token {
-            Token::Box(id, _) => self.tree[*id].marker_outside,
+            Token::Box { id, .. } => self.tree[*id].marker_outside,
             token => !token.is_content(),
         });
         if !lone {
             return;
         }
         tokens.retain(|token| match token {
-            Token::Box(id, _) => {
+            Token::Box { id, .. } => {
                 self.markers.push(*id);
                 false
             }
@@ -683,6 +721,9 @@ impl<'a, 'b> Builder<'a, 'b> {
         let inline = Inline::new(std::mem::take(tokens));
         // Relative inline boxes go on after the block that ends this line.
         tokens.extend(self.movers.iter().cloned().map(Token::Relative));
+        if self.align != VerticalAlign::BASELINE {
+            tokens.push(Token::Align(self.align));
+        }
         if inline.is_empty() {
             return;
         }
@@ -734,10 +775,12 @@ impl<'a, 'b> Builder<'a, 'b> {
         );
         self.tree[table].anonymous = true;
         let movers = std::mem::take(&mut self.movers);
+        let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
         self.make_table(table, owner, run);
         self.movers = movers;
+        self.align = align;
         if inline {
-            tokens.push(Token::Box(table, None));
+            tokens.push(Token::plain_box(table));
         } else {
             self.flush_parent_inline(parent, tokens);
             self.tree.move_with(table, &self.movers);

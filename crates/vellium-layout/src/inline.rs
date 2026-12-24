@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout};
+use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout, VerticalAlign};
 use style::values::{computed::TextTransform, generics::text::GenericTextIndent};
 use taffy::prelude::TaffyAuto;
 use taffy::{
@@ -34,7 +34,12 @@ pub(crate) enum Token {
         owner: NodeId,
         css: Css,
     },
-    Box(Id, Option<NodeId>),
+    Box {
+        id: Id,
+        /// The element, if it is a replaced one.
+        replaced: Option<NodeId>,
+        align: VerticalAlign,
+    },
     Edge {
         id: Id,
         start: bool,
@@ -55,6 +60,8 @@ pub(crate) enum Token {
     Bidi(&'static str),
     /// The start of an inline box.
     Open,
+    /// How the inline boxes around what follows align it.
+    Align(VerticalAlign),
     /// What follows is in a relative inline box, up to `EndRelative`.
     Relative(Mover),
     EndRelative,
@@ -67,8 +74,16 @@ impl Token {
     pub(crate) fn is_content(&self) -> bool {
         match self {
             Self::Text { units, .. } => !collapses(units),
-            Self::Box(..) | Self::Edge { .. } => true,
+            Self::Box { .. } | Self::Edge { .. } => true,
             _ => false,
+        }
+    }
+
+    pub(crate) fn plain_box(id: Id) -> Self {
+        Self::Box {
+            id,
+            replaced: None,
+            align: VerticalAlign::BASELINE,
         }
     }
 
@@ -76,6 +91,31 @@ impl Token {
     pub(crate) fn takes_no_place(&self) -> bool {
         !self.is_content() && !matches!(self, Self::Break { .. } | Self::Mark { .. })
     }
+}
+
+/// How an inline box in a box with the style `around` aligns, where the inline
+/// boxes around it align like `outer`. Shifts add up, as those of a link in a
+/// `<sup>` do.
+pub(crate) fn aligned(css: &Css, around: &Css, outer: VerticalAlign) -> VerticalAlign {
+    use parley::{AlignmentBaseline, BaselineShift};
+    let own = vellium_text::vertical_align(css);
+    let font_size = || around.get_font().font_size.used_size.0.px();
+    // Chromium's lengths are in 64ths of a pixel.
+    let share = |parts: f32| (font_size() / parts * 64.0).trunc() / 64.0 + 1.0;
+    let shift = match own.shift {
+        BaselineShift::Sub => -share(5.0),
+        BaselineShift::Super => share(3.0),
+        BaselineShift::Length(shift) => shift,
+        BaselineShift::Top | BaselineShift::Bottom => return own,
+    };
+    if own.alignment != AlignmentBaseline::Baseline {
+        return VerticalAlign::new(own.alignment, BaselineShift::Length(shift));
+    }
+    let shift = match outer.shift {
+        BaselineShift::Length(outer) => BaselineShift::Length(outer + shift),
+        line_edge => line_edge,
+    };
+    VerticalAlign::new(outer.alignment, shift)
 }
 
 /// Whether text is only white space that lines collapse, where they collapse
@@ -91,6 +131,7 @@ struct Segment {
     range: Range<usize>,
     owner: NodeId,
     css: Css,
+    align: VerticalAlign,
 }
 
 /// A box among the text.
@@ -99,6 +140,7 @@ struct Object {
     index: usize,
     id: Id,
     kind: InlineBoxKind,
+    align: VerticalAlign,
     /// The relative inline box around it.
     relative: Option<usize>,
     /// Whether an inline box starts between the text or box before it and
@@ -136,6 +178,8 @@ pub(crate) struct Inline {
     /// Those of them that the box around the paragraph lists as children.
     pub(crate) tops: Box<[vellium_types::fragment::FragmentId]>,
     pub(crate) flow: Option<crate::text_flow::FlowId>,
+    /// How what is added next aligns.
+    align: VerticalAlign,
 }
 
 /// Finds what is in a paragraph with relative inline boxes or out-of-flow ones.
@@ -285,6 +329,7 @@ impl LineCache {
                 && entry.segments.iter().zip(&*inline.segments).all(|(a, b)| {
                     a.range == b.range
                         && a.owner == b.owner
+                        && a.align == b.align
                         && style::servo_arc::Arc::ptr_eq(&a.css, &b.css)
                 })
         }) {
@@ -351,6 +396,7 @@ impl Inline {
             placed: Vec::new(),
             tops: Box::default(),
             flow: None,
+            align: VerticalAlign::BASELINE,
         };
         let mut space = None;
         // Inline-level positioned boxes met since the pending space, which
@@ -364,6 +410,7 @@ impl Inline {
         for (place, token) in tokens.into_iter().enumerate() {
             match token {
                 Token::Open => opened = true,
+                Token::Align(align) => result.align = align,
                 Token::Relative(mover) => {
                     let index = result.relatives.len();
                     let owned = &mut result.lookup.get_or_insert_default().owned;
@@ -511,7 +558,11 @@ impl Inline {
                     result.objects.last_mut().expect("the new object").edge = Some(start);
                     result.text_mut().push('\u{fffc}');
                 }
-                Token::Box(id, replaced) => {
+                Token::Box {
+                    id,
+                    replaced,
+                    align,
+                } => {
                     opened = false;
                     if let Some((owner, css, source)) = space.take() {
                         result.push_space(ahead_of_space, owner, &css, source);
@@ -530,6 +581,7 @@ impl Inline {
                         });
                     }
                     result.push_object(id, InlineBoxKind::InFlow, relative);
+                    result.objects.last_mut().expect("the new object").align = align;
                     result.text_mut().push('\u{fffc}');
                     at_word_start = true;
                 }
@@ -556,7 +608,7 @@ impl Inline {
             *goes_on = follows;
             match token {
                 Token::Text { units, .. } => follows |= !collapses(units),
-                Token::Box(..) => follows = true,
+                Token::Box { .. } => follows = true,
                 Token::Break { .. } => follows = false,
                 _ => {}
             }
@@ -581,6 +633,7 @@ impl Inline {
             index: self.text.len(),
             id,
             kind,
+            align: VerticalAlign::BASELINE,
             relative,
             opened: false,
             edge: None,
@@ -625,10 +678,12 @@ impl Inline {
             });
         }
         let end = self.text.len();
+        let align = self.align;
         let segments = self.segments_mut();
         if let Some(last) = segments.last_mut()
             && last.range.end == start
             && last.owner == owner
+            && last.align == align
             && style::servo_arc::Arc::ptr_eq(&last.css, css)
         {
             last.range.end = end;
@@ -637,6 +692,7 @@ impl Inline {
                 range: start..end,
                 owner,
                 css: css.clone(),
+                align,
             });
         }
     }
@@ -947,6 +1003,7 @@ impl BoxTree<'_> {
             index,
             id: child,
             kind,
+            align,
             ..
         } in &inline.objects
         {
@@ -1043,30 +1100,8 @@ impl BoxTree<'_> {
                 .filter(|_| visible_overflow)
                 .map(|baseline| baseline + margin.top);
             let height = (computed.size.height + margin.top + margin.bottom).max(0.0);
-            let css = self[child].css.as_ref().expect("atomic inline style");
             let resolve = |calc, basis| self.calcs.resolve(calc, basis);
-            let mut vertical_align = vellium_text::vertical_align(css);
-            let parent_size = self[id]
-                .css
-                .as_ref()
-                .expect("inline formatting style")
-                .get_font()
-                .font_size
-                .used_size
-                .0
-                .px();
-            let fractional_shift = match vertical_align.shift {
-                parley::BaselineShift::Sub => {
-                    Some(-((parent_size / 5.0 * 64.0).trunc() / 64.0 + 1.0))
-                }
-                parley::BaselineShift::Super => {
-                    Some((parent_size / 3.0 * 64.0).trunc() / 64.0 + 1.0)
-                }
-                _ => None,
-            };
-            if let Some(shift) = fractional_shift {
-                vertical_align.shift = parley::BaselineShift::Length(shift);
-            }
+            let mut vertical_align = align;
             // Parley rounds alignment offsets along with the line metrics,
             // where Chromium keeps fractional ones. Raising a box on the
             // baseline is the same as lowering its baseline inside it, which
@@ -1079,7 +1114,7 @@ impl BoxTree<'_> {
                     }
                     0.0
                 }
-                _ => fractional_shift.map_or(0.0, |shift| shift.round() - shift),
+                _ => 0.0,
             };
             objects.push((
                 InlineBox {
@@ -1116,9 +1151,7 @@ impl BoxTree<'_> {
                 style.text_wrap_mode = parley::TextWrapMode::NoWrap;
                 style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
             }
-            if style_owner == owner {
-                style.vertical_align = parley::VerticalAlign::BASELINE;
-            }
+            style.vertical_align = VerticalAlign::BASELINE;
             style
         };
         let reuse = inline.shares_shaping();
@@ -1134,6 +1167,7 @@ impl BoxTree<'_> {
                         .enumerate()
                         .map(|(index, segment)| {
                             let mut style = text_style(segment.owner, &segment.css);
+                            style.vertical_align = segment.align;
                             if reuse {
                                 // A shaped layout uses ordinal brushes. Emission
                                 // maps them back to this paragraph's node IDs.
