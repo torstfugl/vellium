@@ -28,16 +28,24 @@ impl std::error::Error for TaskError {}
 
 #[derive(Debug)]
 struct Posted {
-    ready_at: f64,
     order: u64,
     callback: Global<Function>,
     after_microtasks: Option<Global<Function>>,
 }
 
+#[derive(Clone, Copy)]
+struct Timer {
+    deadline: f64,
+    /// Its place among the posted tasks, once the queue has seen it come due.
+    order: Option<u64>,
+}
+
 struct Queue {
     clock: Box<dyn Fn() -> f64>,
     next_order: u64,
-    timer: Option<(f64, u64)>,
+    timer: Option<Timer>,
+    /// When the queue last saw a timer come due, and the order that it got.
+    seen: (f64, u64),
     posted: VecDeque<Posted>,
 }
 
@@ -55,18 +63,40 @@ enum Task {
 }
 
 impl Queue {
+    /// A timer that came due during a long task goes after what that task
+    /// posted, as in Chromium. An editor that checks the selection in a timer
+    /// then gets the selectionchange first.
     fn next(&mut self, now: f64) -> Option<Task> {
         if let Some(timer) = self.timer
-            && timer.0 <= now
-            && self
+            && timer.deadline <= now
+        {
+            let order = timer.order.unwrap_or_else(|| {
+                self.seen = (now, self.order());
+                self.seen.1
+            });
+            if self
                 .posted
                 .front()
-                .is_none_or(|posted| timer <= (posted.ready_at, posted.order))
-        {
-            self.timer = None;
-            return Some(Task::Timer);
+                .is_none_or(|posted| order < posted.order)
+            {
+                self.timer = None;
+                return Some(Task::Timer);
+            }
+            self.timer = Some(Timer {
+                order: Some(order),
+                ..timer
+            });
         }
         self.posted.pop_front().map(Task::Posted)
+    }
+
+    fn arm(&mut self, deadline: Option<f64>) {
+        if self.timer.map(|timer| timer.deadline) != deadline {
+            self.timer = deadline.map(|deadline| Timer {
+                deadline,
+                order: (deadline < self.seen.0).then_some(self.seen.1),
+            });
+        }
     }
 }
 
@@ -102,6 +132,7 @@ pub fn install_task_host<'s>(
         clock: Box::new(clock),
         next_order: 0,
         timer: None,
+        seen: (0.0, 0),
         posted: VecDeque::new(),
     });
     Ok(host)
@@ -137,9 +168,7 @@ fn arm_timer(
         return;
     };
     let queue = scope.context_slot_mut::<Queue>().unwrap();
-    if queue.timer.map(|timer| timer.0) != deadline {
-        queue.timer = deadline.map(|deadline| (deadline, queue.order()));
-    }
+    queue.arm(deadline);
 }
 
 fn queue_microtask(
@@ -176,10 +205,8 @@ pub(crate) fn enqueue_posted(
     after_microtasks: Option<Global<Function>>,
 ) {
     let queue = scope.context_slot_mut::<Queue>().unwrap();
-    let ready_at = (queue.clock)();
     let order = queue.order();
     queue.posted.push_back(Posted {
-        ready_at,
         order,
         callback,
         after_microtasks,
@@ -236,7 +263,7 @@ impl TaskLoop {
             .context_slot::<Queue>()
             .unwrap()
             .timer
-            .map(|timer| timer.0)
+            .map(|timer| timer.deadline)
     }
 
     pub fn has_posted_tasks(&self, scope: &mut PinScope<'_, '_>) -> bool {
@@ -274,7 +301,7 @@ impl TaskLoop {
         };
         let queue = scope.context_slot::<Queue>().unwrap();
         let now = (queue.clock)();
-        let timer = queue.timer.map(|timer| timer.0);
+        let timer = queue.timer.map(|timer| timer.deadline);
         if start > now
             || !queue.posted.is_empty()
             || timer.is_some_and(|deadline| deadline <= now)

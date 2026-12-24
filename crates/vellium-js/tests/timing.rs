@@ -96,6 +96,40 @@ fn fake_clock_drives_task_turns_microtasks_and_frames() {
     );
 }
 
+/// The order is Chromium's for the same calls. An editor compares the
+/// selection in a timer from its focus event, and puts its old caret back
+/// when the selectionchange of a slow press comes later.
+#[test]
+fn a_task_posted_by_a_long_task_runs_before_the_timers_that_came_due_in_it() {
+    initialize_v8();
+    let isolate = &mut v8::Isolate::new(Default::default());
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let time = Rc::new(Cell::new(0.0));
+    let host = install_task_host(scope, {
+        let time = time.clone();
+        move || time.get()
+    })
+    .unwrap();
+    let fixture = load_dom_fixture(scope, "timing.mjs", include_str!("fixtures/timing.mjs"));
+    let receiver = v8::undefined(scope);
+    let installed = export(scope, fixture, "install")
+        .call(scope, receiver.into(), &[host.into()])
+        .unwrap();
+    let installed = v8::Local::<v8::Object>::try_from(installed).unwrap();
+    let runtime = TaskLoop::new(scope, installed).unwrap();
+
+    read_fixture(scope, fixture, "seedOverdue");
+    time.set(20.0);
+    read_fixture(scope, fixture, "finishOverdue");
+    assert_eq!(runtime.run_ready(scope, 21.0, 10).unwrap(), 6);
+    assert_eq!(
+        read_fixture(scope, fixture, "drain"),
+        "task|timer|next timer|from task|from timer|last"
+    );
+}
+
 #[test]
 fn idle_periods_wait_for_ready_tasks_and_end_at_timers_budgets_and_timeouts() {
     initialize_v8();

@@ -43,6 +43,22 @@ export function seed() {
   requestAnimationFrame((time) => note("frame two " + time));
 }
 
+let postOverdue;
+
+/** Two timers that are due before the task that is posted last, as in a long task. */
+export function seedOverdue() {
+  const post = (text, then) => {
+    const { port1, port2 } = new MessageChannel();
+    port2.onmessage = () => { note(text); then?.(); };
+    port1.postMessage(null);
+  };
+  setTimeout(() => { note("timer"); post("from timer"); }, 5);
+  setTimeout(() => note("next timer"), 6);
+  postOverdue = () => post("task", () => post("from task", () => post("last")));
+}
+
+export function finishOverdue() { postOverdue(); }
+
 export function seedNesting() {
   const repeat = setInterval(() => {
     note("interval");
