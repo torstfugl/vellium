@@ -45,6 +45,7 @@ impl Document {
             return false;
         }
         self.motion.now = seconds;
+        self.queried.get_mut().clear();
         self.has_running_animations()
     }
 

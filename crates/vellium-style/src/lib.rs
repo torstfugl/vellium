@@ -585,13 +585,7 @@ impl<'a> Cascade<'a> {
         if !document.is_connected(node) {
             return None;
         }
-        match pseudo {
-            Some(pseudo) => document.query_pseudo_style(node, pseudo, &self.stylist),
-            None => document.computed_style(node).or_else(|| {
-                let styles = document.undisplayed_styles(node, &self.stylist)?;
-                Some(styles.primary().clone())
-            }),
-        }
+        document.queried_style(node, pseudo, &self.stylist)
     }
 
     /// The style of canvas text with a `font` and a letter spacing from

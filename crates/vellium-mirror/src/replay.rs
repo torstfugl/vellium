@@ -270,6 +270,7 @@ impl Document {
             }
             accumulated.changes.extend(batch);
         }
+        self.queried.get_mut().clear();
         self.batch_rendered = !sheets.is_empty()
             || selection != self.document_selection
             || focused != self.focused

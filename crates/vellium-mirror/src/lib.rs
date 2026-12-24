@@ -9,7 +9,8 @@ use arena::Arena;
 use markup5ever::{LocalName, Namespace, ns};
 use style::context::QuirksMode;
 use style::data::ElementDataWrapper;
-use style::properties::PropertyDeclarationBlock;
+use style::properties::{ComputedValues, PropertyDeclarationBlock};
+use style::selector_parser::PseudoElement;
 use style::servo_arc::Arc;
 use style::shared_lock::{Locked, SharedRwLock};
 use style::stylist::CascadeData;
@@ -80,6 +81,8 @@ pub struct Document {
     /// builds and Stylo reads for the elements of that shadow tree.
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
     holders: RefCell<holders::Holders>,
+    /// The styles that scripts read since the last change and no restyle gives.
+    queried: RefCell<HashMap<(NodeId, Option<PseudoElement>), Arc<ComputedValues>>>,
 }
 
 /// A range that `::highlight(name)` styles.
@@ -550,6 +553,7 @@ impl Document {
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
             holders: RefCell::default(),
+            queried: RefCell::default(),
         })
     }
 
@@ -731,6 +735,7 @@ impl Document {
     /// document afterwards.
     pub fn set_shadow_styles(&mut self, styles: BTreeMap<NodeId, Arc<CascadeData>>) {
         self.shadow_styles = styles;
+        self.queried.get_mut().clear();
     }
 
     pub fn is_text(&self, id: NodeId) -> bool {

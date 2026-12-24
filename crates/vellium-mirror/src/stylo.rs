@@ -1361,6 +1361,7 @@ impl Document {
         let measure = std::env::var_os("VELLIUM_ENGINE_TIMINGS").is_some_and(|v| v == "1");
         let timer = || measure.then(std::time::Instant::now);
         let start = timer();
+        self.queried.get_mut().clear();
         let animation_targets = self.advance_animations(false);
         let lock = self.style_lock.clone();
         let quirks = self.quirks;
@@ -2099,7 +2100,39 @@ impl Document {
         )
     }
 
-    pub fn query_pseudo_style(
+    /// The style a script reads, also of what no restyle gives one: elements
+    /// inside of one with `display: none`, and most pseudo-elements. Those are
+    /// kept until the next change, as scripts read one property at a time.
+    pub fn queried_style(
+        &self,
+        id: NodeId,
+        pseudo: Option<&PseudoElement>,
+        stylist: &Stylist,
+    ) -> Option<Arc<ComputedValues>> {
+        let known = match pseudo {
+            Some(pseudo) if self.computed_style(id).is_some() => self.pseudo_style(id, *pseudo),
+            Some(_) => None,
+            None => self.computed_style(id),
+        };
+        if known.is_some() {
+            return known;
+        }
+        let key = (id, pseudo.copied());
+        if let Some(style) = self.queried.borrow().get(&key) {
+            return Some(style.clone());
+        }
+        let style = match pseudo {
+            Some(pseudo) => self.query_pseudo_style(id, pseudo, stylist),
+            None => {
+                let styles = self.undisplayed_styles(id, stylist)?;
+                Some(styles.primary().clone())
+            }
+        }?;
+        self.queried.borrow_mut().insert(key, style.clone());
+        Some(style)
+    }
+
+    fn query_pseudo_style(
         &self,
         id: NodeId,
         pseudo: &PseudoElement,
@@ -2117,9 +2150,6 @@ impl Document {
                 styles.primary().clone()
             }
         };
-        if let Some(css) = self.pseudo_style(id, *pseudo) {
-            return Some(css);
-        }
         let _layout = LayoutThread::enter();
         let _tree = TraversalTree::new(self);
         let node = NodeRef(self.node(id)?).as_element()?;
@@ -2151,7 +2181,7 @@ impl Document {
     }
 
     /// The styles of an element that no restyle reaches, since something around it is not displayed.
-    pub fn undisplayed_styles(&self, id: NodeId, stylist: &Stylist) -> Option<ElementStyles> {
+    fn undisplayed_styles(&self, id: NodeId, stylist: &Stylist) -> Option<ElementStyles> {
         let _layout = LayoutThread::enter();
         let _tree = TraversalTree::new(self);
         let element = NodeRef(self.node(id)?).as_element()?;

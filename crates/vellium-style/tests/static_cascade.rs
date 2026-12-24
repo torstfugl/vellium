@@ -1278,6 +1278,20 @@ fn editing_child_lists_matches_a_fresh_cascade() {
             }
             fresh_cascade.update(&mut fresh, media.clone()).unwrap();
             for &node in &nodes {
+                // Reads here see what earlier steps kept for hidden elements.
+                let read = |document: &Document, cascade: &Cascade<'_>| {
+                    let style = cascade.computed_style(document, id(node), None)?;
+                    let width = PropertyDeclarationId::Longhand(LonghandId::Width);
+                    Some(style.computed_value_to_string(width))
+                };
+                let shows = fresh.computed_style(id(node)).is_some();
+                if shows || document.computed_style(id(node)).is_none() {
+                    assert_eq!(
+                        read(&document, &cascade),
+                        read(&fresh, &fresh_cascade),
+                        "seed {seed}, step {step}, node {node}"
+                    );
+                }
                 let values = |document: &Document| {
                     let style = document.computed_style(id(node))?;
                     Some(
@@ -2271,4 +2285,77 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
     }
     let count = failures.len();
     assert!(count == 0, "{count} failed\n{}", failures.join("\n\n"));
+}
+
+/// A script reads a style one property at a time, so what no restyle gives an
+/// element is computed once until something changes.
+#[test]
+fn styles_without_a_restyle_are_kept_until_the_next_change() {
+    use style::selector_parser::PseudoElement;
+    const SHEET: u32 = 900;
+    const HIDDEN: u32 = 100;
+    const INSIDE: u32 = 101;
+    const SHOWN: u32 = 102;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let setup = [
+        record(Opcode::CreateSheet, SHEET, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, SHEET, 0),
+        record(Opcode::SheetInsert, SHEET, 0, 0),
+        record(Opcode::SheetInsert, SHEET, 1, 1),
+        record(Opcode::SheetInsert, SHEET, 2, 2),
+        record(Opcode::CreateElement, HIDDEN, 6, 1),
+        record(Opcode::SetAttr, HIDDEN, CLASS, 3),
+        record(Opcode::CreateElement, INSIDE, 6, 1),
+        record(Opcode::CreateElement, SHOWN, 6, 1),
+        record(Opcode::Insert, HIDDEN, INSIDE, 0),
+        record(Opcode::Insert, BODY, HIDDEN, CARD),
+        record(Opcode::Insert, BODY, SHOWN, CARD),
+    ];
+    let rules = [
+        ".hidden { display: none }",
+        ".wide { width: 7px }",
+        "@media (width < 500px) { .wide { width: 9px } }",
+        "hidden",
+    ];
+    document
+        .apply_journal(&mut decoder, &batch_bytes(&setup, &rules))
+        .unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    let read = |cascade: &Cascade<'_>, document: &Document, node: u32, pseudo: Option<_>| {
+        let style = || {
+            cascade
+                .computed_style(document, id(node), pseudo.as_ref())
+                .unwrap()
+        };
+        let first = style();
+        assert!(
+            style::servo_arc::Arc::ptr_eq(&first, &style()),
+            "{node} {pseudo:?} is computed twice"
+        );
+        let property = style::properties::PropertyDeclarationId::Longhand(
+            style::properties::LonghandId::Width,
+        );
+        first.computed_value_to_string(property)
+    };
+    for (node, pseudo) in [
+        (HIDDEN, None),
+        (INSIDE, None),
+        (INSIDE, Some(PseudoElement::Before)),
+        (INSIDE, Some(PseudoElement::Marker)),
+        (SHOWN, Some(PseudoElement::Before)),
+    ] {
+        assert_eq!(read(&cascade, &document, node, pseudo), "auto");
+    }
+    let wide = [record(Opcode::SetAttr, INSIDE, CLASS, 0)];
+    document
+        .apply_journal(&mut decoder, &batch_bytes(&wide, &["wide"]))
+        .unwrap();
+    cascade.update(&mut document, media).unwrap();
+    assert_eq!(read(&cascade, &document, INSIDE, None), "7px");
+    let small = screen(400.0, 600.0, 1.0);
+    cascade.set_media(&document, small.clone());
+    cascade.update(&mut document, small).unwrap();
+    assert_eq!(read(&cascade, &document, INSIDE, None), "9px");
 }
