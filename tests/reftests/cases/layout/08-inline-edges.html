@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<title>Edges of inline boxes in text of both directions</title>
+<style>
+  body { margin: 8px; font: 20px/36px "Liberation Sans" }
+  div { width: 300px }
+  span { padding: 0 3px 0 12px; border: 2px solid red; border-left: 6px solid blue; background: gold; color: transparent }
+  div, b { color: transparent }
+</style>
+<div dir="rtl">every <span>note</span></div>
+<div dir="rtl">every <span>note</span> end</div>
+<div dir="rtl"><span>note keeps</span></div>
+<div dir="rtl">every <span dir="ltr">note</span> b</div>
+<div>every <span dir="rtl">note</span> b</div>
+<div dir="rtl">a<span></span>b</div>

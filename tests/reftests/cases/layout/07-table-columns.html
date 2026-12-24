@@ -1,0 +1,15 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<title>Backgrounds of table columns</title>
+<style>
+  body { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; margin: 8px }
+  table { border-spacing: 4px; background: #eee }
+  td { width: 30px; height: 20px; padding: 0 }
+  .shared { border-collapse: collapse }
+</style>
+<table><col style="background: red"><col style="background: lime"><tr><td><td><tr><td colspan="2"><tr><td><td></table>
+<table><colgroup style="background: linear-gradient(to right, red, blue)"><col><col style="background: rgba(0, 255, 0, .5)"></colgroup><tr><td><td><tr><td colspan="2"><tr><td><td></table>
+<table><col style="background: red; opacity: .2; border-radius: 9px; visibility: hidden"><col style="background: lime; outline: 3px solid"><tr><td style="visibility: hidden"><td style="position: relative; left: 9px"><tr style="background: yellow"><td><td style="background: blue"><tr><td rowspan="2"><td><tr><td></table>
+<table class="shared"><col style="background: red; border: 6px solid"><col style="background: lime"><tr><td><td><tr><td colspan="2"><tr><td><td></table>
+<table dir="rtl"><col style="background: linear-gradient(red, blue)"><col style="background: lime"><tr><td><td><tr><td colspan="2"><tr><td></table>
