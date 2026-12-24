@@ -563,3 +563,77 @@ fn image_set_projects_a_gradient_candidate() {
         Some(BackgroundImage::Gradient(_))
     ));
 }
+
+/// The sizes are Chromium's for a picture of 300 by 150.
+#[test]
+fn a_limit_on_one_side_of_a_picture_keeps_its_ratio() {
+    const PICTURE: &str =
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'/%3E";
+    for (around, css, width, height) in [
+        ("", "max-width: 70px", 70.0, 35.0),
+        ("", "max-height: 50px", 100.0, 50.0),
+        ("", "min-width: 400px", 400.0, 200.0),
+        ("", "min-height: 200px", 400.0, 200.0),
+        ("", "max-width: 70px; max-height: 20px", 40.0, 20.0),
+        ("", "max-width: 70px; max-height: 60px", 70.0, 35.0),
+        ("", "min-width: 400px; min-height: 400px", 800.0, 400.0),
+        ("", "max-width: 200px; min-height: 200px", 200.0, 200.0),
+        ("", "min-width: 400px; max-height: 100px", 400.0, 100.0),
+        ("", "min-width: 400px; max-width: 200px", 400.0, 200.0),
+        ("", "width: 400px; max-width: 70px", 70.0, 35.0),
+        ("", "height: 90px; max-width: 70px", 70.0, 90.0),
+        ("", "max-width: 10%", 60.0, 30.0),
+        (
+            "",
+            "max-width: 70px; padding: 5px; border: 1px solid",
+            82.0,
+            47.0,
+        ),
+        (
+            "",
+            "max-width: 70px; padding: 5px; box-sizing: border-box",
+            70.0,
+            40.0,
+        ),
+        ("width: 200px", "max-width: 100%", 200.0, 100.0),
+        (
+            "display: flex; align-items: start",
+            "max-width: 70px",
+            70.0,
+            35.0,
+        ),
+        (
+            "display: flex; align-items: start; width: 200px",
+            "max-width: 100%",
+            200.0,
+            100.0,
+        ),
+        (
+            "display: grid; place-items: start",
+            "max-width: 70px",
+            70.0,
+            35.0,
+        ),
+        ("position: absolute", "max-width: 70px", 70.0, 35.0),
+    ] {
+        // One that scrolls has no more to scroll to than it shows.
+        for scrolls in ["", "; overflow: auto"] {
+            let mut fixture = Fixture::new(&format!(
+                "body {{ margin: 0; width: 600px }} #a {{ {around} }}
+                img, canvas {{ display: block; {css}{scrolls} }}"
+            ));
+            let around = fixture.element(BODY, "div", &[("id", "a")]);
+            let image = fixture.element(around, "img", &[("src", PICTURE)]);
+            let around = fixture.element(BODY, "div", &[("id", "a")]);
+            let canvas = fixture.element(around, "canvas", &[]);
+            let tree = super::layout(&fixture.pack());
+            for id in [image, canvas] {
+                let fragment = find(&tree, id);
+                assert_eq!(fragment.border_box.size, Size { width, height }, "{css}");
+                if let Some(scroll) = &fragment.scroll {
+                    assert_eq!(scroll.content.size, scroll.scrollport.size, "{css}");
+                }
+            }
+        }
+    }
+}

@@ -195,6 +195,33 @@ fn replaced_size(intrinsic: IntrinsicSize, known: taffy::Size<Option<f32>>) -> t
     taffy::Size { width, height }
 }
 
+/// The size of a replaced box within its limits. One with two automatic sides
+/// keeps its ratio where they allow that (CSS 2 § 10.4).
+fn limited_size(
+    size: taffy::Size<f32>,
+    automatic: bool,
+    min: taffy::Size<Option<f32>>,
+    max: taffy::Size<Option<f32>>,
+) -> taffy::Size<f32> {
+    let min = min.map(|min| min.unwrap_or(0.0));
+    let max = max.zip_map(min, |max, min| max.unwrap_or(f32::INFINITY).max(min));
+    let limit = |size: taffy::Size<f32>| size.zip_map(min, f32::max).zip_map(max, f32::min);
+    let limited = limit(size);
+    if !automatic || limited == size || size.width <= 0.0 || size.height <= 0.0 {
+        return limited;
+    }
+    // Single precision would leave a side a bit past its limit.
+    let part = |limit: f32, side: f32| f64::from(limit) / f64::from(side);
+    let shrunk = part(max.width, size.width).min(part(max.height, size.height));
+    let grown = part(min.width, size.width).max(part(min.height, size.height));
+    // Too large on one side and too small on the other gives up the ratio.
+    if shrunk < 1.0 && grown > 1.0 {
+        return limited;
+    }
+    let scale = if shrunk < 1.0 { shrunk } else { grown };
+    limit(size.map(|side| (f64::from(side) * scale) as f32))
+}
+
 /// The offset `position: relative` gives a box (CSS 2 § 9.4.3): `left` wins
 /// over `right`, or the reverse in a right-to-left containing block, and
 /// `top` over `bottom`. A percentage without a basis is `auto`.

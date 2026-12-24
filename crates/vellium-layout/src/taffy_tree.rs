@@ -4,11 +4,11 @@ use std::{rc::Rc, slice};
 use style::Atom;
 use taffy::prelude::*;
 use taffy::{
-    BlockContainerStyle, BlockContext, BlockFormattingContext, BoxGenerationMode, CacheTree,
-    CalcHandle, Contain, ContainingBlockClaims, CoreStyle, DetailedLayoutInfo,
+    BlockContainerStyle, BlockContext, BlockFormattingContext, BoxGenerationMode, BoxSizing,
+    CacheTree, CalcHandle, Contain, ContainingBlockClaims, CoreStyle, DetailedLayoutInfo,
     FlexboxContainerStyle, GridContainerStyle, Layout, LayoutBlockContainer, LayoutContainingBlock,
     LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
-    MaybeResolve, Overflow, TraversePartialTree,
+    MaybeResolve, Overflow, ResolveOrZero, TraversePartialTree,
 };
 use vellium_types::fragment::FragmentKind;
 
@@ -257,6 +257,20 @@ impl BoxTree<'_> {
                 let resolve = |handle, basis| calcs.resolve(handle, basis);
                 let specified = style.size.maybe_resolve(input.parent_size, resolve);
                 let constrained = input.known_dimensions.or(specified);
+                let around = if style.box_sizing == BoxSizing::BorderBox {
+                    let basis = input.parent_size.width;
+                    let padding = style.padding.resolve_or_zero(basis, resolve);
+                    (padding + style.border.resolve_or_zero(basis, resolve)).sum_axes()
+                } else {
+                    Size::ZERO
+                };
+                let limit = |size: Size<LengthPercentageAuto>| {
+                    let limits = size.maybe_resolve(input.parent_size, resolve);
+                    limits.zip_map(around, |limit, around| {
+                        limit.map(|limit: f32| (limit - around).max(0.0))
+                    })
+                };
+                let [min, max] = [limit(style.min_size), limit(style.max_size)];
                 taffy::compute_leaf_layout(input, style, resolve, |_, available| {
                     let known = Size {
                         width: constrained
@@ -271,7 +285,8 @@ impl BoxTree<'_> {
                     if has_only_svg_ratio && known == Size::NONE {
                         Size::ZERO
                     } else {
-                        crate::replaced_size(intrinsic, known)
+                        let size = crate::replaced_size(intrinsic, known);
+                        crate::limited_size(size, known == Size::NONE, min, max)
                     }
                 })
             }
