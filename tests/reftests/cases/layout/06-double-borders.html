@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Both lines of a double border are whole pixels wide at every width. -->
+<html>
+<meta charset="utf-8">
+<title>Double borders of every width</title>
+<style>
+  body { margin: 0; background: white; }
+  div { position: absolute; width: 60px; height: 40px; border: 1px double black; }
+</style>
+<div style="left: 20px; top: 20px; border-width: 2px"></div>
+<div style="left: 120px; top: 20px; border-width: 3px"></div>
+<div style="left: 220px; top: 20px; border-width: 4px"></div>
+<div style="left: 320px; top: 20px; border-width: 5px"></div>
+<div style="left: 420px; top: 20px; border-width: 6px"></div>
+<div style="left: 520px; top: 20px; border-width: 7px"></div>
+<div style="left: 620px; top: 20px; border-width: 8px"></div>
+<div style="left: 20px; top: 120px; border-width: 10px; border-color: rgba(200, 0, 0, 0.5); background: gold"></div>
+<div style="left: 140px; top: 120px; border-width: 11px"></div>
+<div style="left: 260px; top: 120px; border-width: 4px 7px 5px 9px"></div>
+<div style="left: 380px; top: 120px; border-width: 0 0 5px"></div>
+<div style="left: 480px; top: 120px; border-width: 7px 0 0 4px"></div>
+<div style="left: 20px; top: 220px; border-width: 4px; border-radius: 15px"></div>
+<div style="left: 120px; top: 220px; border-width: 7px; border-radius: 30px 10px"></div>
+<div style="left: 240px; top: 220px; border-width: 4px; transform: scale(1.5); transform-origin: 0 0"></div>
+</html>

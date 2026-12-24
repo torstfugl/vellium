@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- `backface-visibility: hidden`: which side shows depends on the 3D context
+     around, and boxes that hide their backface are painted after others. At the
+     end are the stacking contexts of `will-change` on inline boxes. -->
+<html>
+<meta charset="utf-8">
+<title>Backfaces</title>
+<style>
+  body { margin: 0; background: white; }
+  .case { position: absolute; width: 100px; height: 80px; background: #ddd; }
+  .face { width: 60px; height: 50px; background: crimson; backface-visibility: hidden; }
+  .deep { transform-style: preserve-3d; }
+  .turn { transform: rotateY(180deg); }
+  .on { position: absolute; left: 0; top: 0; }
+  .blue { background: royalblue; }
+  p { position: absolute; margin: 0; width: 100px; font: 0/40px monospace; background: gold; }
+  p span { background: limegreen; padding: 0 20px; }
+  p b { position: relative; z-index: -1; background: crimson; padding: 15px 10px; }
+</style>
+<div class="case" style="left: 20px; top: 20px"><div class="face"></div></div>
+<div class="case" style="left: 140px; top: 20px"><div class="face turn"></div></div>
+<div class="case" style="left: 260px; top: 20px"><div class="face" style="transform: scaleX(-1)"></div></div>
+<div class="case" style="left: 380px; top: 20px"><div class="face" style="transform: rotateX(100deg)"></div></div>
+<div class="case turn" style="left: 500px; top: 20px"><div class="face"></div></div>
+<div class="case turn deep" style="left: 620px; top: 20px"><div class="face"></div></div>
+<div class="case deep" style="left: 20px; top: 120px"><div class="face on"></div><div class="face on turn blue"></div></div>
+<div class="case turn deep" style="left: 140px; top: 120px"><div class="face on"></div><div class="face on turn blue"></div></div>
+<div class="case" style="left: 260px; top: 120px; perspective: 200px"><div class="face" style="transform: rotateY(-40deg)"></div></div>
+<div class="case" style="left: 380px; top: 120px; perspective: 60px; perspective-origin: 200% 50%"><div class="face blue" style="transform: rotateY(80deg)"></div></div>
+<div class="case" style="left: 500px; top: 120px; perspective: 60px; perspective-origin: -200% 50%"><div class="face blue" style="transform: rotateY(80deg)"></div></div>
+<div class="case" style="left: 620px; top: 120px"><div class="face turn"><div class="turn blue" style="width: 30px; height: 20px"></div></div></div>
+<div class="case" style="left: 20px; top: 220px"><div class="face turn deep"><div style="height: 20px; background: gold"></div><div class="turn blue" style="width: 30px; height: 20px"></div></div></div>
+<div class="case turn deep" style="left: 140px; top: 220px; overflow: hidden"><div class="face"></div></div>
+<div class="case turn deep" style="left: 260px; top: 220px"><div class="deep"><div class="face"></div></div></div>
+<div class="case turn deep" style="left: 380px; top: 220px"><div><div class="face"></div></div></div>
+<div class="case" style="left: 500px; top: 220px"><div class="face"></div><div class="blue" style="width: 80px; height: 40px; margin-top: -30px"></div></div>
+<p style="left: 20px; top: 330px"><span style="will-change: transform"><b></b></span></p>
+<p style="left: 140px; top: 330px"><span style="will-change: opacity"><b></b></span></p>
+<p style="left: 260px; top: 330px"><span style="will-change: filter"><b></b></span></p>
+<p style="left: 380px; top: 330px"><span style="will-change: z-index, isolation"><b></b></span></p>
+<p style="left: 500px; top: 330px"><span style="opacity: 0.6"><b></b></span></p>
+</html>
