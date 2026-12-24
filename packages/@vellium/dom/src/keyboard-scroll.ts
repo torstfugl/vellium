@@ -9,6 +9,7 @@ import { caretAt } from "./editing/drop.js";
 import { editingHostFor } from "./editing/host.js";
 import { measureMove } from "./editing/movement.js";
 import type { Point } from "./editing/movement.js";
+import { isText } from "./editing/text.js";
 import type { KeyboardEvent } from "./events.js";
 import { newRange } from "./range.js";
 import type { Range } from "./range.js";
@@ -40,7 +41,14 @@ function scrollerFor(from: Element, axis: Axis, forward: boolean): Scroller | nu
   return page !== null && !/^(hidden|clip)$/.test(computed(page, `overflow-${axis}`)) && room(page, axis, forward) ? page : null;
 }
 
-function caretBox(range: Range): Box {
+function caretBox(document: Document, node: Node, offset: number): Box {
+  // The caret beside a child shows at the edge of what the child holds.
+  for (let children = node.childNodes; node.nodeType === 1 && children.length > 0; children = node.childNodes) {
+    const end = offset >= children.length;
+    node = children[end ? children.length - 1 : offset];
+    offset = end ? (isText(node) ? node.length : node.childNodes.length) : 0;
+  }
+  const range = newRange(document, node, offset, node, offset);
   const box = (range as Range & Boxed).getBoundingClientRect();
   if (box.height > 0) return box;
   const { startContainer } = range;
@@ -52,10 +60,13 @@ function caretBox(range: Range): Box {
 function movePage(host: Element, forward: boolean, extend: boolean): boolean {
   const document = host.ownerDocument;
   const selection = documentSelection(document);
-  const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-  if (anchorNode === null || focusNode === null) return false;
-  const at = (node: Node, offset: number) => caretBox(newRange(document, node, offset, node, offset));
-  const before = at(focusNode, focusOffset);
+  const { anchorNode, anchorOffset } = selection;
+  if (anchorNode === null || selection.focusNode === null) return false;
+  // Without Shift, the end of a selection that the key points to moves.
+  const range = selection.getRangeAt(0);
+  const [focusNode, focusOffset] = extend ? [selection.focusNode, selection.focusOffset] :
+    forward ? [range.endContainer, range.endOffset] : [range.startContainer, range.startOffset];
+  const before = caretBox(document, focusNode, focusOffset);
   const scroller = scrollerFor(host, "y", forward);
   const view = document.defaultView as { innerHeight?: number } | null;
   const height = scroller === host ? scroller.clientHeight : view?.innerHeight ?? 0;
@@ -77,8 +88,10 @@ function movePage(host: Element, forward: boolean, extend: boolean): boolean {
   const last = end("documentboundary");
   const own = end("lineboundary");
   if (last !== undefined && last.node === own?.node && last.offset === own.offset) focus = last;
+  const after = caretBox(document, focus.node, focus.offset);
+  if (!extend && !range.collapsed && after.left === before.left && after.top === before.top) return moved !== 0;
   applyDocumentSelection(document, extend ? { node: anchorNode, offset: anchorOffset, upstream: false } : focus, focus, null);
-  if (scroller !== null) scroller.scrollTop += at(focus.node, focus.offset).top - before.top;
+  if (scroller !== null) scroller.scrollTop += after.top - before.top;
   return true;
 }
 

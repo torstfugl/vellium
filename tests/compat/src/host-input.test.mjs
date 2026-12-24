@@ -73,6 +73,17 @@ test("keys move the caret as in Chromium", options, () => compareInput([
   // A block without height holds no caret.
   [host("<p>one |two</p><p></p><p>three four</p>"), "ctrl+ArrowRight", "ctrl+ArrowRight", "ArrowUp"],
   [host("<p>one two|</p><p></p><p>three</p>"), "ArrowRight", "ArrowLeft"],
+  // A break that ends its block is no stop of its own.
+  ...["ArrowRight", "ArrowLeft", "ctrl+ArrowRight", "ctrl+ArrowLeft"].map(key => [host("<p>ab</p><p>|<br></p><p>cd</p>"), key, key]),
+  [host("<p>ab|</p><p><br></p><p>cd</p>"), "ctrl+ArrowRight", "ctrl+ArrowRight"],
+  [host("<p>ab</p><p>|<br></p><p>cd</p>"), "shift+ArrowLeft", "shift+ArrowLeft"],
+  // After all that a block holds is still on its last line, which is where editors leave the caret.
+  ...["Home", "End", "ArrowLeft", "ArrowRight", "ctrl+ArrowLeft"].map(key =>
+    [host("<p>ab cd</p><p>ef</p>"), { run: "host.focus(); getSelection().collapse(host.firstChild, 1)" }, key]),
+  ...["Home", "End"].map(key => [host("<p>ab<br>cd</p>"), { run: "host.focus(); getSelection().collapse(host.firstChild, 2)" }, key]),
+  // Page keys move the end of a selection that they point to.
+  ...["PageUp", "PageDown"].flatMap(key => ["<p>[one t]wo</p><p>three</p>", "<p>one two</p><p>t[hr]ee</p>"].map(markup => [host(markup), key])),
+  [host("<p>one two</p><p>three</p>"), { run: "host.focus(); getSelection().setBaseAndExtent(host, 0, host, 2)" }, "PageDown"],
   // Breaks end words, lines and paragraphs.
   [host("<p>|ab<br>cd ef<br><br> gh</p>"), "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowLeft"],
   [host("<pre>|ab  cd\n\n  ef</pre>"), "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowLeft", "ctrl+ArrowLeft"],
@@ -113,3 +124,12 @@ test("copied and pasted formatting is Chromium's", options, () => compareInput([
 test("a composition ends where it is and is one step to undo", options, () => compareInput([
   [host("<p>a|b</p>"), { compose: "한" }, { commit: "한" }, { compose: "그" }, { commit: "그" }, " ", { compose: "a" }, { commit: "ab" }, "ctrl+z"],
 ]));
+
+test("text over a selection is the last change, in the node Chromium types in", options, () => compareInput([
+  "<p>a[b <b>c</b> d]e</p>", "<p>[ab <b>c</b> d]e</p>", "<p>a <b>[b</b> c]d</p>", "<p>a[b</p><p>c]d</p>", "<p>[ab</p><p>c]d</p>", "<p>|<br></p>",
+].flatMap(markup => [{ compose: "に" }, "x"].map(step => [host(markup), {
+  run: `new MutationObserver(records => {
+    const last = records.findLast(record => record.type === "characterData")?.target;
+    log.push(["last change", last?.data, [...host.querySelectorAll("*")].flatMap(each => [...each.childNodes]).filter(node => node.nodeType === 3).map(node => node.data)]);
+  }).observe(host, { subtree: true, childList: true, characterData: true })`,
+}, step]))));

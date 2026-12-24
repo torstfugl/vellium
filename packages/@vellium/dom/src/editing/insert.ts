@@ -131,9 +131,10 @@ export function insertText(range: Range, host: Element, data: string): [Text, nu
   const point = typingPoint(range, host);
   const placeholder = range.collapsed ? placeholderAt(point, blockOf(point[0], host)) : null;
   const feed = range.collapsed && placeholder === null ? feedPlaceholder(point, host) : null;
-  const [text, at] = styles.length === 0 ? textAt(point) : styledText(point, styles);
+  let [text, at] = styles.length === 0 ? textAt(point) : styledText(point, styles);
   const start = range.collapsed ? dropHiddenSpaces(text, at, host) : at;
   const end = start + data.length;
+  placeholder?.remove();
   if (range.startContainer === text && range.endContainer === text) {
     text.replaceData(start, range.endOffset - range.startOffset, data);
   } else {
@@ -141,9 +142,20 @@ export function insertText(range: Range, host: Element, data: string): [Text, nu
     if (!range.collapsed) {
       range.setStart(text, end);
       deleteSelection(range, host, false);
+      const next = text.nextSibling;
+      if (text.length === data.length && isText(next)) {
+        // Nothing is left of the first node, so Chromium types in the one after it. An
+        // editor that joins the two would otherwise end a composition here.
+        next.insertData(0, data);
+        text.remove();
+        text = next;
+      } else {
+        // The text is the last change, as in Chromium, which deletes first. ProseMirror
+        // takes the node that changed last for the one that is composed in.
+        text.replaceData(start, data.length, data);
+      }
     }
   }
-  placeholder?.remove();
   if (feed === text) text.deleteData(end, 1);
   else feed?.remove();
   settleSpaces(text, end, host);

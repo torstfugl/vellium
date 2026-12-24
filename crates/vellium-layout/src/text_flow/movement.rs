@@ -415,7 +415,22 @@ impl Navigation {
             up
         } else if next.is_some_and(|i| self.units[i].lo == from) {
             down
-        } else if prev.is_some_and(|i| self.units[i].hi == from) {
+        } else if prev.is_some_and(|i| {
+            // After a break is on the line of what follows it. After all
+            // that a block holds is still on the block's last line.
+            let block = self.units[i].block;
+            let ends = next.is_none_or(|j| self.units[j].block != block);
+            let inside = self
+                .order
+                .0
+                .get(&block)
+                .is_some_and(|b| b.start <= from.0 && from.0 <= b.end);
+            if self.units[i].hi == from {
+                ends || !self.units[i].newline
+            } else {
+                ends && inside
+            }
+        }) {
             up
         } else {
             down.or(up)
@@ -444,6 +459,51 @@ impl Navigation {
                 req.from
             });
         }
+        // Between two nodes the caret shows beside text, and moves from there.
+        let from = if prev.is_none_or(|i| self.units[i].hi < from)
+            && next.is_none_or(|i| self.units[i].lo > from)
+        {
+            let unit = &self.units[current.index];
+            if current.end { unit.hi } else { unit.lo }
+        } else {
+            from
+        };
+        // A BR that ends its block is no stop of its own, only what holds the
+        // last line open.
+        let ends_block = |i: usize| {
+            let unit = &self.units[i];
+            let last = self
+                .units
+                .get(i + 1)
+                .is_none_or(|after| after.block != unit.block || after.flow != unit.flow);
+            unit.newline && !doc.is_text(unit.start.0) && last
+        };
+        if matches!(
+            req.granularity,
+            CaretGranularity::Character | CaretGranularity::Word
+        ) && let Some(i) = (if forward { next } else { prev }).filter(|&i| ends_block(i))
+            && (!forward || from >= self.units[i].lo)
+        {
+            let edge = if forward {
+                let after = (i + 1..limits.end).find(|&j| allowed(j));
+                after.map(|index| Edge { index, end: false })
+            } else {
+                // The line's text ends before the BR, if it has any.
+                let text = i.checked_sub(1).filter(|&j| {
+                    allowed(j)
+                        && self.units[j].block == self.units[i].block
+                        && !self.units[j].newline
+                });
+                Some(text.map_or(
+                    Edge {
+                        index: i,
+                        end: false,
+                    },
+                    |index| Edge { index, end: true },
+                ))
+            };
+            return result(edge.map_or(req.from, |edge| self.position(edge)));
+        }
         // A paragraph boundary and a noneditable island each contribute a
         // character stop even though neither has a character in the text run.
         if let (Some(p), Some(n)) = (prev, next)
@@ -452,9 +512,9 @@ impl Navigation {
             let block_break = self.units[p].block != self.units[n].block;
             let skipped = n != p + 1;
             let at_edge = if forward {
-                self.units[p].hi == from
+                from >= self.units[p].hi && from < self.units[n].lo
             } else {
-                self.units[n].lo == from
+                from <= self.units[n].lo && from > self.units[p].hi
             };
             if at_edge
                 && (block_break || skipped)
