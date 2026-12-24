@@ -777,6 +777,38 @@ impl FramePainter for Paint {
 }
 
 #[test]
+fn long_scripts_run_in_order_whatever_text_they_have() {
+    support::initialize_v8();
+    let filler = "x".repeat(65536);
+    for mark in ["e", "\u{e9}", "\u{2026}"] {
+        let packed = fixture(&[
+            (ScriptKind::ExternalModule, "/last.js", "/last.js"),
+            (ScriptKind::ExternalClassic, "/first.js", "/first.js"),
+            (ScriptKind::ExternalClassic, "/first.js", "/first.js"),
+        ]);
+        let filler = filler.clone();
+        let trace = Trace::default();
+        let mut runner = DocumentRunner::new(
+            options(Instant::now(), true),
+            &packed,
+            sources(move |path| {
+                let name = path.strip_prefix('/')?;
+                let code = format!("/*{filler}*/ (globalThis.ran ??= []).push('{name}{mark}');");
+                Some(("text/javascript".into(), code.into_bytes()))
+            }),
+            Box::new(Engine::new(trace.clone())),
+            Box::new(Paint(trace)),
+            Instant::now,
+        )
+        .unwrap();
+        assert_eq!(
+            runner.eval("ran.join()").unwrap(),
+            format!(r#""first.js{mark},first.js{mark},last.js{mark}""#)
+        );
+    }
+}
+
+#[test]
 fn packed_module_cache_reopens_and_recovers_from_changed_or_corrupt_data() {
     support::initialize_v8();
     let root = key(&format!("target/module-cache-{}", std::process::id()));

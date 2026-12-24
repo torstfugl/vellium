@@ -5,7 +5,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, mpsc},
 };
 
 use percent_encoding::percent_decode_str;
@@ -14,7 +14,7 @@ use v8::{Local, PinScope};
 use vellium_assets::{AssetBytes, Pack, PackError};
 use vellium_types::pack::{ScriptKind, is_valid_pack_path};
 
-use crate::{context_slots::ContextSlots, module_cache};
+use crate::{bootstrap::PackedDocument, context_slots::ContextSlots, module_cache};
 
 pub(crate) const RUNTIME_ENTRY: &str = "vellium-runtime:///runtime.js";
 pub(crate) const RUNTIME_JOURNAL: &str = "vellium-runtime:///journal.js";
@@ -43,6 +43,14 @@ impl PackLookup {
         }
     }
 }
+
+/// A script that another thread read, and what the code cache has for it.
+struct ReadScript {
+    text: Result<Option<String>, String>,
+    cache: Option<(PathBuf, Option<Vec<u8>>)>,
+}
+type ReadAhead = HashMap<Url, mpsc::Receiver<ReadScript>>;
+
 type RuntimeLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 /// The composition root adapts Pack::entry and the embedded, compiled DOM
@@ -62,6 +70,7 @@ pub struct ScriptSources {
     /// Write the page's console to stderr.
     pub(crate) console: bool,
     module_cache: bool,
+    ahead: ReadAhead,
     pub(crate) blobs: crate::BlobRegistry,
     pub(crate) canvas: Option<Box<dyn crate::CanvasBackend>>,
     pub(crate) host_requests: Option<std::sync::mpsc::Sender<vellium_types::host::HostRequest>>,
@@ -107,6 +116,7 @@ impl ScriptSources {
             served: false,
             console: false,
             module_cache: true,
+            ahead: ReadAhead::new(),
             blobs: Default::default(),
             canvas: None,
             host_requests: None,
@@ -221,6 +231,60 @@ impl ScriptSources {
         self.pack.entry(path)
     }
 
+    fn cache_root(&self) -> Option<PathBuf> {
+        self.module_cache
+            .then(|| module_cache::root(self.storage_root.as_deref()))?
+    }
+
+    /// Has another thread read the document's own scripts from the pack, in the
+    /// order they run, while its thread starts the engine.
+    pub(crate) fn read_ahead(&mut self, document: &str, packed: &[u8]) {
+        let (Ok(document), Ok(packed)) = (Url::parse(document), PackedDocument::read(packed))
+        else {
+            return;
+        };
+        let mut scripts = Vec::new();
+        for (entry, source, _) in packed.scripts() {
+            let module = entry.kind == ScriptKind::ExternalModule;
+            if !module && entry.kind != ScriptKind::ExternalClassic {
+                continue;
+            }
+            let source: Vec<_> = source.units().collect();
+            let Ok(url) = resolve_url(&document, &String::from_utf16_lossy(&source)) else {
+                continue;
+            };
+            let Ok(path) = pack_path(&url) else { continue };
+            if self.pack.mime(&path).is_some() && !self.ahead.contains_key(&url) {
+                let (send, script) = mpsc::sync_channel(1);
+                self.ahead.insert(url.clone(), script);
+                scripts.push((url, path, module, send));
+            }
+        }
+        if scripts.is_empty() {
+            return;
+        }
+        let pack = Arc::clone(&self.pack);
+        let root = self.cache_root();
+        // Without the thread its senders are gone, and the document reads
+        // each script when it runs.
+        let _ = std::thread::Builder::new()
+            .name("vellium-scripts".into())
+            .spawn(move || {
+                for (url, path, module, send) in scripts {
+                    let text = packed_script(&pack, &path);
+                    let cache = match (&root, &text) {
+                        (Some(root), Ok(Some(text))) if module && cacheable(&url, text) => {
+                            let path = module_cache::entry(root, url.as_str(), text);
+                            let bytes = module_cache::read(&path);
+                            Some((path, bytes))
+                        }
+                        _ => None,
+                    };
+                    let _ = send.send(ReadScript { text, cache });
+                }
+            });
+    }
+
     /// The sources a worker thread loads its scripts from: the pack, the
     /// runtime modules, the served origin and the document's object URLs.
     pub(crate) fn share(&self) -> SharedSources {
@@ -262,6 +326,7 @@ impl From<SharedSources> for ScriptSources {
             served: shared.served,
             console: false,
             module_cache: false,
+            ahead: ReadAhead::new(),
             blobs: shared.blobs,
             canvas: None,
             host_requests: None,
@@ -326,11 +391,7 @@ pub(crate) fn take_runtime(scope: &mut PinScope) -> Option<RuntimeModules> {
 }
 
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: ScriptSources) {
-    let cache_root = if !sources.module_cache {
-        None
-    } else {
-        module_cache::root(sources.storage_root.as_deref())
-    };
+    let cache_root = sources.cache_root();
     if scope.get_slot::<crate::ScriptErrorObservers>().is_none() {
         scope.set_slot(sources.error_observers.clone());
     }
@@ -485,9 +546,12 @@ fn source_text(loader: &Loader, url: &Url) -> Result<Option<String>, String> {
             .map(Some)
             .ok_or_else(|| format!("missing vellium-dom runtime module {path}"));
     }
-    let Some((mime, bytes)) = loader
-        .sources
-        .entry(&path)
+    packed_script(&loader.sources.pack, &path)
+}
+
+fn packed_script(pack: &PackLookup, path: &str) -> Result<Option<String>, String> {
+    let Some((mime, bytes)) = pack
+        .entry(path)
         .map_err(|error| format!("packed script {path}: {error}"))?
     else {
         return Ok(None);
@@ -497,6 +561,35 @@ fn source_text(loader: &Loader, url: &Url) -> Result<Option<String>, String> {
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     Ok(Some(String::from_utf8_lossy(bytes).into_owned()))
+}
+
+/// The script, from the thread that read it ahead if one did.
+fn read_script(scope: &mut PinScope<'_, '_>, url: &Url) -> ReadScript {
+    let loader = scope
+        .context_slot_mut::<Loader>()
+        .expect("module loader installed");
+    let ahead = loader.sources.ahead.remove(url);
+    if let Some(script) = ahead.and_then(|script| script.recv().ok()) {
+        return script;
+    }
+    let text = source_text(loader, url);
+    let cache = match &text {
+        Ok(Some(text)) => cache_path(loader, url, text).map(|path| {
+            let bytes = module_cache::read(&path);
+            (path, bytes)
+        }),
+        _ => None,
+    };
+    ReadScript { text, cache }
+}
+
+/// Script text for V8, which keeps long ASCII text without a copy of its own.
+fn script_string<'s>(scope: &mut PinScope<'s, '_>, text: String) -> Option<Local<'s, v8::String>> {
+    if text.len() >= module_cache::MIN_SOURCE_BYTES && text.is_ascii() {
+        v8::String::new_external_onebyte(scope, text.into_bytes().into_boxed_slice())
+    } else {
+        v8::String::new(scope, &text)
+    }
 }
 
 fn origin<'s>(
@@ -532,12 +625,13 @@ fn compile<'s>(
     key: &str,
     base: Url,
     code: Local<'s, v8::String>,
-    cache_path: Option<PathBuf>,
+    cache: Option<(PathBuf, Option<Vec<u8>>)>,
 ) -> Option<Local<'s, v8::Module>> {
     use v8::script_compiler::{self, CachedData, CompileOptions, NoCacheReason, Source};
 
     let origin = origin(scope, base.as_str(), true)?;
-    let cached = cache_path.as_deref().and_then(module_cache::read);
+    let (cache_path, cached) = cache.unzip();
+    let cached = cached.flatten();
     let (module, cache_hit) = if let Some(bytes) = &cached {
         let mut source = Source::new_with_cached_data(code, Some(&origin), CachedData::new(bytes));
         let module = script_compiler::compile_module2(
@@ -576,13 +670,12 @@ fn compile<'s>(
     Some(module)
 }
 
-pub(crate) fn persist_startup_cache(scope: &mut PinScope<'_, '_>) {
-    let misses = scope
-        .context_slot_mut::<Loader>()
-        .unwrap()
-        .cache_misses
-        .take()
-        .unwrap_or_default();
+/// Caches the code that the start compiled, and lets go of what was read for
+/// it and not used.
+pub(crate) fn finish_startup(scope: &mut PinScope<'_, '_>) {
+    let loader = scope.context_slot_mut::<Loader>().unwrap();
+    loader.sources.ahead.clear();
+    let misses = loader.cache_misses.take().unwrap_or_default();
     let entries = misses
         .into_iter()
         .filter_map(|(path, module)| {
@@ -622,14 +715,14 @@ pub(crate) fn load<'s>(scope: &mut PinScope<'s, '_>, url: Url) -> Option<Local<'
         let module = entry.module.clone();
         return Some(Local::new(scope, module));
     }
-    let text = match source_text(registry(scope), &url) {
+    let ReadScript { text, cache } = read_script(scope, &url);
+    let text = match text {
         Ok(Some(code)) => code,
         Ok(None) => return throw(scope, &format!("missing packed script {url}")),
         Err(error) => return throw(scope, &error),
     };
-    let cache_path = cache_path(registry(scope), &url, &text);
-    let code = v8::String::new(scope, &text)?;
-    compile(scope, &key, url, code, cache_path)
+    let code = script_string(scope, text)?;
+    compile(scope, &key, url, code, cache)
 }
 
 pub(crate) fn evaluate<'s>(
@@ -924,14 +1017,17 @@ fn served_module<'s>(
         }
         Err(error) => return throw(scope, &error),
     };
-    let cache_path = match registry(scope).cache_root {
+    let cache = match registry(scope).cache_root {
         Some(_) => {
             let text = code.to_rust_string_lossy(scope);
-            cache_path(registry(scope), url, &text)
+            cache_path(registry(scope), url, &text).map(|path| {
+                let bytes = module_cache::read(&path);
+                (path, bytes)
+            })
         }
         None => None,
     };
-    let module = compile(scope, key, url.clone(), code, cache_path)?;
+    let module = compile(scope, key, url.clone(), code, cache)?;
     scope
         .context_slot_mut::<Loader>()
         .unwrap()
@@ -1056,8 +1152,8 @@ pub(crate) fn execute<'s>(
             if kind == ScriptKind::ExternalModule {
                 Some(Some(evaluate_entry(scope, url)?))
             } else {
-                let source = match source_text(registry(scope), &url) {
-                    Ok(Some(code)) => v8::String::new(scope, &code)?,
+                let source = match read_script(scope, &url).text {
+                    Ok(Some(code)) => script_string(scope, code)?,
                     Ok(None) => return throw(scope, &format!("missing packed script {url}")),
                     Err(error) => return throw(scope, &error),
                 };

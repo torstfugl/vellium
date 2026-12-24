@@ -439,6 +439,7 @@ impl<'engine> DocumentRunner<'engine> {
         if let Some(window) = &sources.window_context {
             sources.session = window.session();
         }
+        sources.read_ahead(&options.url, packed);
         let session = sources.session.clone();
         let origins = sources.origins.clone();
         let blobs = sources.blobs.clone();
@@ -802,7 +803,7 @@ impl<'engine> DocumentRunner<'engine> {
                 // Scripts from a served origin can finish after the first frame.
                 if !startup_cached && self.realm.started && !self.shutdown.is_closed() {
                     startup_cached = true;
-                    self.with_realm(|scope, _| loader::persist_startup_cache(scope));
+                    self.with_realm(|scope, _| loader::finish_startup(scope));
                 }
                 last_sequence = Some(tick.sequence);
             } else if only_hints && app_wait.is_none_or(|wait| before_wait.elapsed() < wait) {
