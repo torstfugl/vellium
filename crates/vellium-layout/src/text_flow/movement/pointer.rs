@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Edge, Flows, Geometry, WordKind};
+use super::{Edge, Flows, Geometry, Navigation, WordKind};
 use vellium_types::engine::{Affinity, CaretPosition, HitSelection, PointerUnit};
 
 impl Flows {
@@ -8,9 +8,12 @@ impl Flows {
         &mut self,
         geometry: &Geometry<'_>,
         caret: CaretPosition,
+        whole: bool,
     ) -> CaretPosition {
-        self.navigation(geometry)
-            .canonical(geometry.document, caret)
+        self.navigate(geometry, &[(caret.node, caret.offset)], whole, |nav| {
+            Some(nav.canonical(geometry.document, caret))
+        })
+        .unwrap_or(caret)
     }
 
     /// A word click expands the insertion position to the segment on its
@@ -21,30 +24,45 @@ impl Flows {
         caret: CaretPosition,
         unit: PointerUnit,
         host: Option<vellium_types::NodeId>,
+        whole: bool,
     ) -> Option<HitSelection> {
-        let nav = self.navigation(geometry);
-        let units = &nav.units;
-        let rank = nav
+        self.navigate(geometry, &[(caret.node, caret.offset)], whole, |nav| {
+            nav.enclosing(geometry, caret, unit, host)
+        })
+    }
+}
+
+impl Navigation {
+    fn enclosing(
+        &self,
+        geometry: &Geometry<'_>,
+        caret: CaretPosition,
+        unit: PointerUnit,
+        host: Option<vellium_types::NodeId>,
+    ) -> Option<HitSelection> {
+        let units = |i| self.unit(i);
+        let rank = self
             .order
             .point(geometry.document, (caret.node, caret.offset))?;
         let eligible = |i: usize| {
-            units.get(i).is_some_and(|u| {
+            i < self.units.len() && {
+                let u = units(i);
                 if host.is_some() {
                     u.host == host
                 } else {
                     u.selectable
                 }
-            })
+            }
         };
-        let next = units.partition_point(|u| u.hi <= rank);
-        let prev = units.partition_point(|u| u.lo < rank).checked_sub(1);
+        let next = self.search(|u| u.hi <= rank);
+        let prev = self.search(|u| u.lo < rank).checked_sub(1);
         let previous = prev.filter(|&i| eligible(i));
         let following = eligible(next).then_some(next);
-        let previous_edge = previous.filter(|&i| units[i].hi == rank);
-        let pos = |i, end| nav.position(Edge { index: i, end });
+        let previous_edge = previous.filter(|&i| units(i).hi == rank);
+        let pos = |i, end| self.position(Edge { index: i, end });
         let block_break = |i: usize, j: usize| {
-            let block = units[j].block;
-            if units[i].block == block {
+            let block = units(j).block;
+            if units(i).block == block {
                 return None;
             }
             // A block transition selects up to the beginning of the next
@@ -69,8 +87,8 @@ impl Flows {
         // A caret in an empty block has no word or paragraph on this line.
         // A double click there must not expand into an adjacent block.
         let block = super::selectability::block(geometry.document, caret.node);
-        let following = following.filter(|&i| units[i].block == block);
-        let previous = previous.filter(|&i| units[i].block == block);
+        let following = following.filter(|&i| units(i).block == block);
+        let previous = previous.filter(|&i| units(i).block == block);
         let i = if let Some((i, _)) = paragraph_end {
             Some(i)
         } else if caret.affinity == Affinity::Upstream {
@@ -79,7 +97,7 @@ impl Flows {
             following.or(previous)
         }?;
         let same = |j: usize| {
-            eligible(j) && units[j].flow == units[i].flow && units[j].block == units[i].block
+            eligible(j) && units(j).flow == units(i).flow && units(j).block == units(i).block
         };
         let mut first = i;
         let mut last = i;
@@ -93,9 +111,9 @@ impl Flows {
             PointerUnit::Word | PointerUnit::WordAndSpaces => {
                 let in_word = |j: usize| {
                     same(j)
-                        && units[j].word == units[i].word
-                        && !units[j].newline
-                        && !units[i].newline
+                        && units(j).word == units(i).word
+                        && !units(j).newline
+                        && !units(i).newline
                 };
                 while first > 0 && in_word(first - 1) {
                     first -= 1;
@@ -104,24 +122,24 @@ impl Flows {
                     last += 1;
                 }
                 let space =
-                    |j: usize| same(j) && units[j].kind == WordKind::Space && !units[j].newline;
-                while unit == PointerUnit::WordAndSpaces && !units[last].newline && space(last + 1)
+                    |j: usize| same(j) && units(j).kind == WordKind::Space && !units(j).newline;
+                while unit == PointerUnit::WordAndSpaces && !units(last).newline && space(last + 1)
                 {
                     last += 1;
                 }
             }
             PointerUnit::Paragraph => {
-                while first > 0 && same(first - 1) && !units[first - 1].newline {
+                while first > 0 && same(first - 1) && !units(first - 1).newline {
                     first -= 1;
                 }
-                while !units[last].newline && same(last + 1) {
+                while !units(last).newline && same(last + 1) {
                     last += 1;
                 }
             }
         }
         let mut end = pos(last, true);
         if unit == PointerUnit::Paragraph
-            && !units[last].newline
+            && !units(last).newline
             && eligible(last + 1)
             && let Some(boundary) = block_break(last, last + 1)
         {

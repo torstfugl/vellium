@@ -32,6 +32,8 @@ mod attribute_tests;
 mod canvas;
 #[path = "static_layout/canvas_fonts.rs"]
 mod canvas_font_tests;
+#[path = "static_layout/caret_moves.rs"]
+mod caret_move_tests;
 #[path = "static_layout/cascade.rs"]
 mod cascade_tests;
 #[path = "static_layout/clip_only.rs"]

@@ -484,7 +484,11 @@ impl<'pack> StaticDocument<'pack> {
             index: &self.boxes,
         };
         if unit == PointerUnit::Character {
-            let caret = self.layout.out.flows.canonical_caret(&geometry, caret);
+            let caret = self
+                .layout
+                .out
+                .flows
+                .canonical_caret(&geometry, caret, self.full_layout);
             return Some(HitSelection {
                 start: caret,
                 end: caret,
@@ -497,7 +501,7 @@ impl<'pack> StaticDocument<'pack> {
         self.layout
             .out
             .flows
-            .enclosing_unit(&geometry, caret, unit, host)
+            .enclosing_unit(&geometry, caret, unit, host, self.full_layout)
     }
 
     fn svg_bounds(&mut self, target: NodeId) -> Option<(Rect, Rect, NodeId)> {
@@ -677,6 +681,12 @@ impl<'pack> StaticDocument<'pack> {
     /// nothing run none.
     pub fn layout_counts(&self) -> crate::LayoutCounts {
         self.layout.counts
+    }
+
+    /// How much text the last caret move indexed, in characters.
+    #[doc(hidden)]
+    pub fn caret_index_size(&self) -> usize {
+        self.layout.out.flows.indexed()
     }
 
     fn resolve_viewport_units(&mut self) {
@@ -1545,6 +1555,7 @@ impl DocumentEngine for StaticDocument<'_> {
                     &geometry,
                     self.editing_platform,
                     request,
+                    self.full_layout,
                 ))
             }
             Query::SelectionText { anchor, focus } => {

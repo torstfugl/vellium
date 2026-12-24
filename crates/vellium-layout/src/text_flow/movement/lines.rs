@@ -81,6 +81,11 @@ impl OnLine {
         self.trimmed && !self.after_end
     }
 
+    /// Whether it is a break or collapsed space, which no caret goes after.
+    pub fn trimmed(&self) -> bool {
+        self.trimmed
+    }
+
     pub fn through(mut self, last: Self) -> Self {
         self.end = last.end;
         self.after_end |= last.after_end;
@@ -126,17 +131,17 @@ impl Navigation {
         limits: std::ops::Range<usize>,
         allowed: impl Fn(usize) -> bool,
     ) -> Option<MovedCaret> {
-        let u = &self.units[current.index];
+        let u = self.unit(current.index);
         let traversal = InDirection {
             start: limits.start,
             end: limits.end,
             forward,
         };
         let boundary = |i, end| self.position(Edge { index: i, end });
-        let on_line = |i: usize| self.units[i].visual.line == u.visual.line;
-        let in_paragraph = |i: usize| self.units[i].block == u.block;
+        let on_line = |i: usize| self.unit(i).visual.line == u.visual.line;
+        let in_paragraph = |i: usize| self.unit(i).block == u.block;
         let in_sentence =
-            |i: usize| self.units[i].flow == u.flow && self.units[i].sentence == u.sentence;
+            |i: usize| self.unit(i).flow == u.flow && self.unit(i).sentence == u.sentence;
         let adjacent = || traversal.from(current.index).filter(|&i| allowed(i));
         let mut hint = None;
         let focus = match req.granularity {
@@ -153,21 +158,21 @@ impl Navigation {
                     }
                     // A line break, a BR or a preserved line feed, ends a
                     // paragraph too, and stands at the end of its line.
-                    let breaks = self.units[i].newline;
+                    let breaks = self.unit(i).newline;
                     let other =
                         !in_paragraph(i) || passed || breaks && !forward && i != current.index;
                     passed |= breaks && forward;
                     other
                 });
                 if let Some(first) = target {
-                    let line = self.units[first].visual.line;
+                    let line = self.unit(first).visual.line;
                     let mut best = None;
                     for i in traversal
                         .from(first)
-                        .take_while(|&i| self.units[i].visual.line == line)
+                        .take_while(|&i| self.unit(i).visual.line == line)
                         .filter(|&i| allowed(i))
                     {
-                        let pos = self.units[i].visual;
+                        let pos = self.unit(i).visual;
                         for end in [false, true] {
                             if end && pos.trimmed {
                                 continue;
@@ -184,11 +189,11 @@ impl Navigation {
                     self.position(best?.1)
                 } else {
                     let i = adjacent().last().unwrap_or(current.index);
-                    boundary(i, forward && !self.units[i].visual.trimmed)
+                    boundary(i, forward && !self.unit(i).visual.trimmed)
                 }
             }
             G::LineBoundary if forward => {
-                let after_end = |i: usize| self.units[i].visual.after_end;
+                let after_end = |i: usize| self.unit(i).visual.after_end;
                 let back = InDirection {
                     forward: false,
                     ..traversal
@@ -222,7 +227,7 @@ impl Navigation {
             G::ParagraphBoundary => {
                 // A line break, a BR or a preserved line feed, ends a
                 // paragraph too. A caret beside one stays on its own side.
-                let breaks = |i: usize| self.units[i].newline;
+                let breaks = |i: usize| self.unit(i).newline;
                 let passed = breaks(current.index) && current.end == forward;
                 let Some(i) = adjacent()
                     .skip(usize::from(passed))
@@ -235,11 +240,11 @@ impl Navigation {
                         x_hint: None,
                     });
                 };
-                boundary(i, forward && !self.units[i].visual.trimmed)
+                boundary(i, forward && !self.unit(i).visual.trimmed)
             }
             G::DocumentBoundary => {
                 let i = adjacent().last().unwrap_or(current.index);
-                boundary(i, forward && !self.units[i].visual.trimmed)
+                boundary(i, forward && !self.unit(i).visual.trimmed)
             }
             G::Sentence | G::SentenceBoundary => {
                 let i = adjacent()
@@ -253,15 +258,15 @@ impl Navigation {
                 {
                     let first = adjacent().find(|&i| !in_sentence(i));
                     if let Some(first) = first {
-                        if self.units[first].block != u.block {
+                        if self.unit(first).block != u.block {
                             boundary(first, !forward)
                         } else {
-                            let sentence = self.units[first].sentence;
+                            let sentence = self.unit(first).sentence;
                             let i = traversal
                                 .from(first)
                                 .take_while(|&i| {
-                                    self.units[i].block == u.block
-                                        && self.units[i].sentence == sentence
+                                    self.unit(i).block == u.block
+                                        && self.unit(i).sentence == sentence
                                 })
                                 .last()
                                 .unwrap_or(first);

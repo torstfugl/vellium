@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: MIT
-//! Navigation over the rendered text, indexed once for each retained layout.
+//! Navigation over the rendered text. The text around the caret is indexed once
+//! for each retained layout, and more of it only when a move gets that far.
 mod lines;
 mod pointer;
 use lines::OnLine;
-use std::{collections::HashMap, ops::Range};
+use std::{
+    cell::Cell,
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
 use unicode_segmentation::UnicodeSegmentation;
 use vellium_mirror::Document;
@@ -15,7 +20,7 @@ use vellium_types::{
     },
 };
 
-use super::{Caret, FlowId, Flows, position, selectability};
+use super::{Caret, FlowId, Flows, position, selectability, selection::path};
 use crate::query::Geometry;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -30,33 +35,109 @@ pub enum EditingPlatform {
 
 type Order = (usize, u64);
 
+/// How much text on either side of the caret is indexed first, in UTF-16
+/// units, and how much more each time that is not enough.
+const REACH: usize = 512;
+const GROWTH: usize = 16;
+/// What a node counts for beside its text.
+const NODE: usize = 8;
+
+/// The node after another one in document order.
+fn following(doc: &Document, node: NodeId) -> Option<NodeId> {
+    if let Some(&child) = doc.children(node).and_then(<[_]>::first) {
+        return Some(child);
+    }
+    std::iter::successors(Some(node), |&n| doc.parent(n)).find_map(|n| doc.next_sibling(n))
+}
+
+/// The node before another one in document order.
+fn preceding(doc: &Document, node: NodeId) -> Option<NodeId> {
+    let Some(sibling) = doc.previous_sibling(node) else {
+        return doc.parent(node);
+    };
+    Some(last_in(doc, sibling))
+}
+
+fn last_in(doc: &Document, node: NodeId) -> NodeId {
+    std::iter::successors(Some(node), |&n| doc.children(n)?.last().copied())
+        .last()
+        .unwrap_or(node)
+}
+
+/// Goes from a node until `reach` is used up. Returns where it stops and
+/// whether there is more after that.
+fn walk(
+    doc: &Document,
+    mut node: NodeId,
+    reach: usize,
+    step: impl Fn(&Document, NodeId) -> Option<NodeId>,
+) -> (NodeId, bool) {
+    let mut left = reach;
+    while let Some(next) = step(doc, node) {
+        let cost = NODE + doc.text(node).map_or(0, <[_]>::len);
+        if left < cost {
+            return (node, true);
+        }
+        left -= cost;
+        node = next;
+    }
+    (node, false)
+}
+
 /// Entry and exit ranks let element child offsets compare with points deep
-/// inside the child without rewalking the tree on each keystroke.
+/// inside the child without rewalking the tree on each keystroke. The nodes
+/// of a part of the document and those around it have them.
 #[derive(Debug)]
 struct OrderIndex(HashMap<NodeId, Range<usize>>);
 
 impl OrderIndex {
-    fn new(doc: &Document) -> Self {
+    /// Ranks the nodes from `first` to `last`, and lists them in order.
+    fn new(doc: &Document, first: NodeId, last: NodeId) -> (Self, Vec<NodeId>) {
         let mut order = HashMap::<NodeId, Range<usize>>::new();
-        let mut stack = vec![(doc.root(), false)];
+        let mut around: Vec<_> =
+            std::iter::successors(doc.parent(first), |&node| doc.parent(node)).collect();
+        around.reverse();
+        let mut nodes = Vec::new();
         let mut rank = 0;
-        while let Some((node, exit)) = stack.pop() {
-            if exit {
-                order.get_mut(&node).unwrap().end = rank;
-            } else {
-                order.insert(node, rank..rank);
-                stack.push((node, true));
-                stack.extend(
-                    doc.children(node)
-                        .unwrap_or_default()
-                        .iter()
-                        .rev()
-                        .map(|&child| (child, false)),
-                );
-            }
+        let mut next = || {
             rank += 1;
+            rank - 1
+        };
+        for node in around {
+            let rank = next();
+            order.insert(node, rank..rank);
         }
-        Self(order)
+        let mut node = first;
+        loop {
+            let rank = next();
+            order.insert(node, rank..rank);
+            nodes.push(node);
+            if node == last {
+                break;
+            }
+            if let Some(&child) = doc.children(node).and_then(<[_]>::first) {
+                node = child;
+                continue;
+            }
+            let sibling = loop {
+                order.get_mut(&node).unwrap().end = next();
+                if let Some(sibling) = doc.next_sibling(node) {
+                    break Some(sibling);
+                }
+                let Some(parent) = doc.parent(node) else {
+                    break None;
+                };
+                node = parent;
+            };
+            let Some(sibling) = sibling else { break };
+            node = sibling;
+        }
+        for node in std::iter::successors(Some(node), |&node| doc.parent(node)) {
+            if let Some(ranks) = order.get_mut(&node) {
+                ranks.end = next();
+            }
+        }
+        (Self(order), nodes)
     }
 
     fn point(&self, doc: &Document, (node, offset): Caret) -> Option<Order> {
@@ -100,10 +181,15 @@ struct Unit {
     rtl_block: bool,
 }
 
+/// The rendered text of the whole document, or of a part around some carets.
 #[derive(Debug)]
 pub(super) struct Navigation {
     order: OrderIndex,
     units: Vec<Unit>,
+    /// Whether text before and after was left out.
+    cut: [bool; 2],
+    /// An answer looked at where text was left out, so it can be wrong.
+    short: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -113,11 +199,41 @@ struct Edge {
 }
 
 impl Navigation {
-    fn new(flows: &Flows, geometry: &Geometry<'_>) -> Self {
+    /// Indexes the text around some carets as far as `reach`, or all of it.
+    /// `None` if one of them is not in the document.
+    fn new(
+        flows: &Flows,
+        geometry: &Geometry<'_>,
+        around: &[Caret],
+        reach: Option<usize>,
+    ) -> Option<Self> {
         let doc = geometry.document;
-        let order = OrderIndex::new(doc);
+        let (mut first, mut last) = (doc.root(), last_in(doc, doc.root()));
+        let mut cut = [false; 2];
+        if let Some(reach) = reach {
+            let mut ends = around
+                .iter()
+                .map(|&caret| Some((path(doc, caret)?, caret)))
+                .collect::<Option<Vec<_>>>()?;
+            ends.sort_unstable();
+            let at = |(node, offset): Caret| {
+                let children = doc.children(node).unwrap_or_default();
+                children
+                    .get(offset as usize)
+                    .copied()
+                    .unwrap_or_else(|| last_in(doc, node))
+            };
+            (first, cut[0]) = walk(doc, at(ends.first()?.1), reach, preceding);
+            (last, cut[1]) = walk(doc, at(ends.last()?.1), reach, following);
+        }
+        let (order, nodes) = OrderIndex::new(doc, first, last);
+        let start = order.0[&first].start;
+        // Text with an end that has no rank, and all after it, is left out.
+        let mut end = (usize::MAX, 0);
         let mut units = Vec::new();
-        for (&fid, flow) in &flows.flows {
+        let within: BTreeSet<_> = nodes.iter().flat_map(|&node| flows.of_text(node)).collect();
+        for fid in within {
+            let flow = &flows.flows[&fid];
             // Inline edges and generated bidi controls have no DOM characters.
             // Segment the joined stream so a mark boundary cannot split a word
             // or an extended grapheme.
@@ -157,12 +273,16 @@ impl Navigation {
                 let last = map.partition_point(|m| m.0 < offset + g.len()) - 1;
                 let head = map[first].1;
                 let tail = map[last].1;
-                let (Some(start), Some(end)) =
+                let (Some(from), Some(to)) =
                     (position(doc, head, false), position(doc, tail, true))
                 else {
                     continue;
                 };
-                let (Some(lo), Some(hi)) = (order.point(doc, start), order.point(doc, end)) else {
+                let Some(lo) = order.point(doc, from).filter(|lo| lo.0 >= start) else {
+                    continue;
+                };
+                let Some(hi) = order.point(doc, to) else {
+                    end = end.min(lo);
                     continue;
                 };
                 let (block, host, selectable) =
@@ -185,8 +305,8 @@ impl Navigation {
                         .get(stops.partition_point(|(r, _)| r.end <= tail.byte as usize))
                         .map_or(*visual, |(_, last)| visual.through(*last)),
                     sentence: sentences.partition_point(|&s| s <= offset),
-                    start,
-                    end,
+                    start: from,
+                    end: to,
                     lo,
                     hi,
                     flow: Some(fid),
@@ -202,12 +322,14 @@ impl Navigation {
         }
         // Empty editable blocks contribute an actual line even though Parley
         // has no text to shape for them.
-        for f in geometry.tree.nodes.values() {
-            if f.kind != vellium_types::fragment::FragmentKind::Box
-                || !doc.children(f.owner).is_some_and(|c| c.is_empty())
-                || !selectability::editable(doc, f.owner)
-                || selectability::block(doc, f.owner) != f.owner
-            {
+        let empty = nodes.iter().filter(|&&node| {
+            doc.children(node).is_some_and(|c| c.is_empty())
+                && doc.text(node).is_none()
+                && selectability::editable(doc, node)
+                && selectability::block(doc, node) == node
+        });
+        for f in empty.flat_map(|&node| geometry.boxes(node)) {
+            if f.kind != vellium_types::fragment::FragmentKind::Box {
                 continue;
             }
             // A block without height has no line to show a caret on, unless it
@@ -218,7 +340,7 @@ impl Navigation {
             }
             // A rule is one character of its parent's.
             let rule = doc.html_element(f.owner) == Some("hr");
-            let (at, end) = if rule {
+            let (at, to) = if rule {
                 let Some(parent) = doc.parent(f.owner) else {
                     continue;
                 };
@@ -232,10 +354,11 @@ impl Navigation {
             } else {
                 ((f.owner, 0), (f.owner, 0))
             };
-            let Some(hi) = order.point(doc, end) else {
+            let Some(rank) = order.point(doc, at).filter(|at| at.0 >= start) else {
                 continue;
             };
-            let Some(rank) = order.point(doc, at) else {
+            let Some(hi) = order.point(doc, to) else {
+                end = end.min(rank);
                 continue;
             };
             let point = vellium_types::Point {
@@ -244,7 +367,7 @@ impl Navigation {
             };
             units.push(Unit {
                 start: at,
-                end,
+                end: to,
                 lo: rank,
                 hi,
                 flow: None,
@@ -262,11 +385,34 @@ impl Navigation {
             });
         }
         units.sort_by_key(|u| u.lo);
-        Self { order, units }
+        units.truncate(units.partition_point(|u| u.lo < end));
+        Some(Self {
+            order,
+            units,
+            cut,
+            short: Cell::new(false),
+        })
+    }
+
+    /// The unit at an index. The outermost ones stand for what was left out.
+    fn unit(&self, index: usize) -> &Unit {
+        if self.cut[0] && index == 0 || self.cut[1] && index + 1 == self.units.len() {
+            self.short.set(true);
+        }
+        &self.units[index]
+    }
+
+    /// The index of the first unit for which `before` does not hold.
+    fn search(&self, before: impl Fn(&Unit) -> bool) -> usize {
+        let index = self.units.partition_point(before);
+        if self.cut[0] && index == 0 || self.cut[1] && index == self.units.len() {
+            self.short.set(true);
+        }
+        index
     }
 
     fn position(&self, edge: Edge) -> CaretPosition {
-        let u = &self.units[edge.index];
+        let u = self.unit(edge.index);
         let (node, offset) = if edge.end { u.end } else { u.start };
         CaretPosition {
             node,
@@ -286,13 +432,11 @@ impl Navigation {
         let Some(rank) = self.order.point(doc, (at.node, at.offset)) else {
             return at;
         };
-        let next = self.units.partition_point(|unit| unit.hi <= rank);
-        let Some([before, after]) = next
-            .checked_sub(1)
-            .and_then(|index| self.units.get(index..=next))
-        else {
+        let next = self.search(|unit| unit.hi <= rank);
+        if next == 0 || next == self.units.len() {
             return at;
-        };
+        }
+        let (before, after) = (self.unit(next - 1), self.unit(next));
         if after.lo != rank
             || before.end.0 == after.start.0
             || !doc.is_text(after.start.0)
@@ -317,12 +461,9 @@ impl Navigation {
 
     /// Whether a move in `direction` from `at` goes forward in the DOM.
     fn is_forward(&self, at: Order, direction: CaretDirection) -> bool {
-        let i = self.units.partition_point(|u| u.hi <= at);
-        let rtl = self
-            .units
-            .get(i)
-            .or(self.units.last())
-            .is_some_and(|u| u.rtl_block);
+        let i = self.search(|u| u.hi <= at);
+        let last = self.units.len().checked_sub(1);
+        let rtl = last.is_some_and(|last| self.unit(i.min(last)).rtl_block);
         match direction {
             CaretDirection::Forward | CaretDirection::Down => true,
             CaretDirection::Backward | CaretDirection::Up => false,
@@ -342,11 +483,11 @@ impl Navigation {
         ) else {
             return;
         };
-        let right = self.units.partition_point(|unit| unit.hi <= anchor);
-        let Some(pair) = right.checked_sub(1).and_then(|i| self.units.get(i..=right)) else {
+        let right = self.search(|unit| unit.hi <= anchor);
+        if right == 0 || right == self.units.len() {
             return;
-        };
-        let [before, after] = pair else { return };
+        }
+        let (before, after) = (self.unit(right - 1), self.unit(right));
         if before.flow != after.flow
             || before.block != after.block
             || before.host != after.host
@@ -395,36 +536,36 @@ impl Navigation {
         let allowed = |i: usize| {
             limits.contains(&i)
                 && if req.scope.is_some() {
-                    self.units[i].host == req.scope
+                    self.unit(i).host == req.scope
                 } else {
-                    self.units[i].selectable
+                    self.unit(i).selectable
                 }
         };
-        let after = self.units.partition_point(|u| u.hi <= from);
-        let before = self.units.partition_point(|u| u.lo < from);
+        let after = self.search(|u| u.hi <= from);
+        let before = self.search(|u| u.lo < from);
         let next = (after..limits.end).find(|&i| allowed(i));
         let prev = (limits.start..before).rev().find(|&i| allowed(i));
         let up = prev.map(|index| Edge { index, end: true });
         let down = next.map(|index| Edge { index, end: false });
         let empty = after
             .checked_sub(1)
-            .filter(|&i| allowed(i) && self.units[i].lo == from && self.units[i].hi == from);
+            .filter(|&i| allowed(i) && self.unit(i).lo == from && self.unit(i).hi == from);
         let current = if let Some(i) = empty {
             Some(Edge {
                 index: i,
                 end: false,
             })
         } else if req.from.affinity == Affinity::Upstream
-            && prev.is_some_and(|i| self.units[i].hi == from)
+            && prev.is_some_and(|i| self.unit(i).hi == from)
         {
             up
-        } else if next.is_some_and(|i| self.units[i].lo == from) {
+        } else if next.is_some_and(|i| self.unit(i).lo == from) {
             down
         } else if prev.is_some_and(|i| {
             // After a break is on the line of what follows it. After all
             // that a block holds is still on the block's last line.
-            let block = self.units[i].block;
-            let ends = next.is_none_or(|j| self.units[j].block != block);
+            let block = self.unit(i).block;
+            let ends = next.is_none_or(|j| self.unit(j).block != block);
             let inside = self
                 .order
                 .0
@@ -432,9 +573,9 @@ impl Navigation {
                 .is_some_and(|b| b.start <= from.0 && from.0 <= b.end);
             // At the end of a node where the line wraps, it is on the next line.
             let wraps = req.from.affinity == Affinity::Downstream
-                && next.is_some_and(|j| self.units[j].visual.line != self.units[i].visual.line);
-            if self.units[i].hi == from {
-                ends || !self.units[i].newline && !wraps
+                && next.is_some_and(|j| self.unit(j).visual.line != self.unit(i).visual.line);
+            if self.unit(i).hi == from {
+                ends || !self.unit(i).newline && !wraps
             } else {
                 ends && inside
             }
@@ -443,7 +584,7 @@ impl Navigation {
         } else {
             down.or(up)
         }?;
-        let rtl = self.units[current.index].rtl_block;
+        let rtl = self.unit(current.index).rtl_block;
         let forward = match req.direction {
             CaretDirection::Forward | CaretDirection::Down => true,
             CaretDirection::Backward | CaretDirection::Up => false,
@@ -468,10 +609,10 @@ impl Navigation {
             });
         }
         // Between two nodes the caret shows beside text, and moves from there.
-        let from = if prev.is_none_or(|i| self.units[i].hi < from)
-            && next.is_none_or(|i| self.units[i].lo > from)
+        let from = if prev.is_none_or(|i| self.unit(i).hi < from)
+            && next.is_none_or(|i| self.unit(i).lo > from)
         {
-            let unit = &self.units[current.index];
+            let unit = &self.unit(current.index);
             if current.end { unit.hi } else { unit.lo }
         } else {
             from
@@ -479,7 +620,7 @@ impl Navigation {
         // A BR that ends its block is no stop of its own, only what holds the
         // last line open.
         let ends_block = |i: usize| {
-            let unit = &self.units[i];
+            let unit = &self.unit(i);
             let last = self
                 .units
                 .get(i + 1)
@@ -490,7 +631,7 @@ impl Navigation {
             req.granularity,
             CaretGranularity::Character | CaretGranularity::Word
         ) && let Some(i) = (if forward { next } else { prev }).filter(|&i| ends_block(i))
-            && (!forward || from >= self.units[i].lo)
+            && (!forward || from >= self.unit(i).lo)
         {
             let edge = if forward {
                 let after = (i + 1..limits.end).find(|&j| allowed(j));
@@ -498,9 +639,7 @@ impl Navigation {
             } else {
                 // The line's text ends before the BR, if it has any.
                 let text = i.checked_sub(1).filter(|&j| {
-                    allowed(j)
-                        && self.units[j].block == self.units[i].block
-                        && !self.units[j].newline
+                    allowed(j) && self.unit(j).block == self.unit(i).block && !self.unit(j).newline
                 });
                 Some(text.map_or(
                     Edge {
@@ -517,12 +656,12 @@ impl Navigation {
         if let (Some(p), Some(n)) = (prev, next)
             && p < n
         {
-            let block_break = self.units[p].block != self.units[n].block;
+            let block_break = self.unit(p).block != self.unit(n).block;
             let skipped = n != p + 1;
             let at_edge = if forward {
-                from >= self.units[p].hi && from < self.units[n].lo
+                from >= self.unit(p).hi && from < self.unit(n).lo
             } else {
-                from <= self.units[n].lo && from > self.units[p].hi
+                from <= self.unit(n).lo && from > self.unit(p).hi
             };
             if at_edge
                 && (block_break || skipped)
@@ -542,7 +681,7 @@ impl Navigation {
                 let Some(i) = (if forward { next } else { prev }) else {
                     return result(req.from);
                 };
-                let unit = &self.units[i];
+                let unit = self.unit(i);
                 let mut edge = Edge {
                     index: i,
                     end: forward,
@@ -558,8 +697,8 @@ impl Navigation {
                     };
                     if let Some(j) = adjacent.filter(|&j| {
                         allowed(j)
-                            && self.units[j].flow == unit.flow
-                            && (forward || !self.units[j].newline)
+                            && self.unit(j).flow == unit.flow
+                            && (forward || !self.unit(j).newline)
                     }) {
                         edge = Edge {
                             index: j,
@@ -573,7 +712,7 @@ impl Navigation {
                     && unit.visual.wraps()
                     && let Some(j) = i
                         .checked_add(1)
-                        .filter(|&j| allowed(j) && self.units[j].flow == unit.flow)
+                        .filter(|&j| allowed(j) && self.unit(j).flow == unit.flow)
                 {
                     edge = Edge {
                         index: j,
@@ -593,11 +732,10 @@ impl Navigation {
                         i.checked_sub(1)
                     }
                 };
-                let neighbor = |i| {
-                    step(i).filter(|&j| allowed(j) && self.units[j].block == self.units[i].block)
-                };
+                let neighbor =
+                    |i| step(i).filter(|&j| allowed(j) && self.unit(j).block == self.unit(i).block);
                 // A break ends a word, and is passed on its own.
-                if self.units[i].newline {
+                if self.unit(i).newline {
                     return result(self.position(match neighbor(i) {
                         Some(j) => Edge {
                             index: j,
@@ -609,17 +747,17 @@ impl Navigation {
                         },
                     }));
                 }
-                if self.units[i].kind == WordKind::Space {
-                    while self.units[i].kind == WordKind::Space {
+                if self.unit(i).kind == WordKind::Space {
+                    while self.unit(i).kind == WordKind::Space {
                         let next = neighbor(i);
                         // Backward, a break goes with the spaces after it.
-                        if !forward && let Some(j) = next.filter(|&j| self.units[j].newline) {
+                        if !forward && let Some(j) = next.filter(|&j| self.unit(j).newline) {
                             return result(self.position(Edge {
                                 index: j,
                                 end: false,
                             }));
                         }
-                        let Some(j) = next.filter(|&j| !self.units[j].newline) else {
+                        let Some(j) = next.filter(|&j| !self.unit(j).newline) else {
                             return result(self.position(Edge {
                                 index: i,
                                 end: forward,
@@ -635,15 +773,15 @@ impl Navigation {
                     }
                 }
                 while let Some(j) = neighbor(i)
-                    && self.units[j].word == self.units[i].word
-                    && self.units[j].flow == self.units[i].flow
+                    && self.unit(j).word == self.unit(i).word
+                    && self.unit(j).flow == self.unit(i).flow
                 {
                     i = j;
                 }
                 if forward && platform == EditingPlatform::Windows {
                     let mut j = i;
                     while let Some(k) = neighbor(j) {
-                        if self.units[k].kind != WordKind::Space {
+                        if self.unit(k).kind != WordKind::Space {
                             if j != i {
                                 return result(self.position(Edge {
                                     index: k,
@@ -689,13 +827,127 @@ fn words(text: &str) -> Vec<(usize, &str)> {
 }
 
 impl Flows {
+    /// Moves a caret or a selection's focus. `whole` indexes all text first,
+    /// to compare with what the text around the caret gives.
     pub(crate) fn move_caret(
         &mut self,
         geometry: &Geometry<'_>,
         platform: EditingPlatform,
         request: CaretMove,
+        whole: bool,
     ) -> Option<MovedCaret> {
-        let nav = self.navigation(geometry);
+        let doc = geometry.document;
+        let around = [request.anchor, request.from].map(|at| (at.node, at.offset));
+        let forward = request.direction == CaretDirection::Forward;
+        if request.granularity == CaretGranularity::DocumentBoundary
+            && request.alter == CaretAlter::Move
+            && (forward || request.direction == CaretDirection::Backward)
+        {
+            // Nothing between the caret and there matters.
+            let scope = request.scope.unwrap_or(doc.root());
+            let slots = path(doc, (scope, 0))?;
+            for caret in around {
+                path(doc, caret).filter(|at| at.starts_with(&slots[..slots.len() - 1]))?;
+            }
+            let end = doc.children(scope)?.len() as u32;
+            let at = (scope, if forward { end } else { 0 });
+            return self.navigate(geometry, &[at], whole, |nav| {
+                nav.outermost(doc, request.scope, scope, forward)
+            });
+        }
+        self.navigate(geometry, &around, whole, |nav| {
+            nav.moved(geometry, platform, request)
+        })
+    }
+
+    /// Asks the index around some carets, and a larger one as long as the
+    /// answer depends on text that it leaves out.
+    fn navigate<T>(
+        &mut self,
+        geometry: &Geometry<'_>,
+        around: &[Caret],
+        whole: bool,
+        ask: impl Fn(&Navigation) -> Option<T>,
+    ) -> Option<T> {
+        let doc = geometry.document;
+        let mut reach = (!whole).then_some(REACH);
+        let mut kept = self.movement.take().filter(|nav| {
+            let knows = |&at| nav.order.point(doc, at).is_some();
+            nav.cut == [false; 2] || !whole && around.iter().all(knows)
+        });
+        loop {
+            let nav = match kept.take() {
+                Some(nav) => nav,
+                None => {
+                    let nav = Navigation::new(self, geometry, around, reach)?;
+                    reach = reach
+                        .map(|reach| reach * GROWTH)
+                        .filter(|&reach| reach <= REACH * GROWTH);
+                    nav
+                }
+            };
+            nav.short.set(false);
+            let answer = ask(&nav);
+            if !nav.short.get() {
+                self.movement = Some(nav);
+                return answer;
+            }
+        }
+    }
+
+    /// How many characters and empty lines the index for caret moves holds.
+    pub(crate) fn indexed(&self) -> usize {
+        self.movement.as_ref().map_or(0, |nav| nav.units.len())
+    }
+}
+
+impl Navigation {
+    /// The first or last position in a node.
+    fn outermost(
+        &self,
+        doc: &Document,
+        host: Option<NodeId>,
+        scope: NodeId,
+        forward: bool,
+    ) -> Option<MovedCaret> {
+        let ranks = self.order.0.get(&scope)?;
+        let first = self.units.partition_point(|u| u.lo.0 < ranks.start);
+        let end = self.units.partition_point(|u| u.lo.0 <= ranks.end);
+        let allowed = |&index: &usize| {
+            let unit = self.unit(index);
+            if host.is_some() {
+                unit.host == host
+            } else {
+                unit.selectable
+            }
+        };
+        let index = if forward {
+            (first..end).rev().find(allowed)
+        } else {
+            (first..end).find(allowed)
+        };
+        if index.is_none() {
+            self.short.set(self.cut != [false; 2]);
+        }
+        let index = index?;
+        let focus = self.position(Edge {
+            index,
+            end: forward && !self.unit(index).visual.trimmed(),
+        });
+        Some(MovedCaret {
+            canonical_anchor: None,
+            focus: self.canonical(doc, focus),
+            x_hint: None,
+        })
+    }
+
+    fn moved(
+        &self,
+        geometry: &Geometry<'_>,
+        platform: EditingPlatform,
+        request: CaretMove,
+    ) -> Option<MovedCaret> {
+        let nav = self;
         let doc = geometry.document;
         let mac_extend = platform == EditingPlatform::Mac && request.alter == CaretAlter::Extend;
         let anchor = nav
@@ -752,12 +1004,5 @@ impl Flows {
             moved.canonical_anchor = None;
         }
         Some(moved)
-    }
-
-    fn navigation(&mut self, geometry: &Geometry<'_>) -> &Navigation {
-        if self.movement.is_none() {
-            self.movement = Some(Navigation::new(self, geometry));
-        }
-        self.movement.as_ref().unwrap()
     }
 }
