@@ -2580,8 +2580,9 @@ fn random_moves_in_a_3d_space_match_a_full_draw() {
             let id = ids[random(ids.len() as u32) as usize];
             let node = scene.tree.nodes.get_mut(&id).unwrap();
             let style = Arc::make_mut(&mut node.style);
-            match random(4) as u32 {
+            match random(5) as u32 {
                 0 => node.border_box.size.width = 20.0 + random(80),
+                2 => style.properties.preserve_3d ^= true,
                 1 => style.art.background_color = color(random(255) / 255.0, 0.5, 0.5),
                 _ => style.properties.transform = place(&mut random),
             }

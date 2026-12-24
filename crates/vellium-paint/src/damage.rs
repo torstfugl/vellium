@@ -36,13 +36,15 @@ impl Moved {
         }
         let before = world_transforms(old);
         let transforms: Vec<_> = before.iter().zip(after).map(|(a, b)| a != b).collect();
-        let kept_apart = |trees: &PropertyTrees| -> Vec<_> {
+        // Which boxes keep their depth decides what is in front, also where none
+        // moved.
+        let depths = |trees: &PropertyTrees| {
             let nodes = trees.transforms.iter();
             nodes
                 .map(|node| (node.parent, node.preserve_3d, node.flattens))
-                .collect()
+                .collect::<Vec<_>>()
         };
-        if transforms.contains(&true) && kept_apart(old) != kept_apart(next) {
+        if !Arc::ptr_eq(&old.transforms, &next.transforms) && depths(old) != depths(next) {
             return None;
         }
         // Parents come before their children, and the first node has none.
