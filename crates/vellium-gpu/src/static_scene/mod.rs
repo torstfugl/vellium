@@ -5,6 +5,7 @@ mod background;
 mod color;
 mod debug;
 mod depth;
+mod draw_data;
 mod effects;
 mod instances;
 mod layers;
@@ -19,6 +20,7 @@ mod tiles;
 use std::{
     collections::HashSet,
     fmt,
+    ops::Range,
     sync::mpsc,
     time::{Duration, Instant},
 };
@@ -35,6 +37,7 @@ use vellium_types::{
 use wgpu::util::DeviceExt;
 
 use self::{
+    draw_data::{DrawData, Groups, Parts},
     effects::{Effects, Params},
     instances::{Batch, Prepared, RasterTransform},
     layers::{Layer, Round, Step},
@@ -57,6 +60,7 @@ pub struct StaticRenderer {
     adapter_info: wgpu::AdapterInfo,
     supports_view_formats: bool,
     raster: Raster,
+    draw_data: DrawData,
     effects: Effects,
     resources: Resources,
     placeholder: wgpu::TextureView,
@@ -188,6 +192,7 @@ impl StaticRenderer {
         let canvas = vellium_canvas::Renderer::lazy(&device, &queue);
         Self {
             raster,
+            draw_data: DrawData::default(),
             effects,
             resources: Resources::new(&device),
             device,
@@ -223,6 +228,7 @@ impl StaticRenderer {
                 }
                 self.drag_cache = None;
                 self.targets = Targets::default();
+                self.draw_data = DrawData::default();
                 self.small_paths = Default::default();
             }
             Trim::Vello => self.release_vello(),
@@ -524,9 +530,10 @@ impl StaticRenderer {
             return Ok(());
         }
         let scale = viewport.scale as f32;
+        let gpu = (&self.device, &self.queue);
         let raster = self
             .raster
-            .bind(&self.device, &data, viewport.device, scale)?;
+            .bind(gpu, &self.draw_data, &data, viewport.device, scale)?;
         // What a backdrop filter needs around the areas can have something else
         // over it in the target, so it is drawn on the side.
         let window = whole_window(frame);
@@ -618,7 +625,8 @@ impl StaticRenderer {
                 let overdraw = self
                     .overdraw
                     .get_or_insert_with(|| overdraw::Overdraw::new(&self.device, &self.raster));
-                let raster = self.raster.bind(&self.device, &data, size, scale)?;
+                let gpu = (&self.device, &self.queue);
+                let raster = self.raster.bind(gpu, &self.draw_data, &data, size, scale)?;
                 let heat = overdraw.heat_map(&self.device, encoder, &raster, &data.batches, size);
                 self.effects.draw_in(
                     &self.device,
@@ -770,6 +778,7 @@ impl StaticRenderer {
         }
         self.in_flight = Some(self.queue.submit([encoder.finish()]));
         self.targets.end_frame();
+        self.draw_data.end_frame();
         Ok(())
     }
 
@@ -1142,7 +1151,8 @@ impl Raster {
 
     fn bind<'a>(
         &'a self,
-        device: &wgpu::Device,
+        gpu: (&wgpu::Device, &wgpu::Queue),
+        kept: &DrawData,
         data: &Prepared,
         [width, height]: [u32; 2],
         scale: f32,
@@ -1154,56 +1164,48 @@ impl Raster {
             .copied()
             .map(RasterTransform::new)
             .collect();
-        // One buffer for all of them: each one costs wgpu a staging buffer too.
-        let limits = device.limits();
-        let alignment = limits
-            .min_storage_buffer_offset_alignment
-            .max(limits.min_uniform_buffer_offset_alignment) as usize;
-        let mut contents = Vec::new();
-        let mut place = |label, bytes: &[u8]| {
-            if bytes.len() as u64 > limits.max_storage_buffer_binding_size {
-                return Err(format!("{label} exceeds the GPU storage binding limit"));
-            }
-            contents.resize(contents.len().next_multiple_of(alignment), 0);
-            let offset = contents.len() as u64;
-            contents.extend_from_slice(bytes);
-            Ok((offset, wgpu::BufferSize::new(bytes.len() as u64)))
+        let parts = Parts {
+            viewport: [scale, 0.0, 0.0, 0.0],
+            transforms: bytemuck::cast_slice(&transforms),
+            clips: bytemuck::cast_slice(&data.clips),
+            place: placement(window, [width, height]),
+            instances: bytemuck::cast_slice(&data.instances),
         };
-        let viewport = place(
-            "vellium viewport",
-            bytemuck::bytes_of(&[scale, 0.0, 0.0, 0.0]),
-        )?;
-        let place_of_window = place(
-            "vellium window",
-            bytemuck::bytes_of(&placement(window, [width, height])),
-        )?;
-        let matrices = place("vellium transforms", bytemuck::cast_slice(&transforms))?;
-        let clips = place("vellium clips", bytemuck::cast_slice(&data.clips))?;
-        let instances = place("vellium instances", bytemuck::cast_slice(&data.instances))?;
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("vellium draw data"),
-            contents: &contents,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::STORAGE,
-        });
-        let bound = |binding, (offset, size)| wgpu::BindGroupEntry {
+        Ok(BoundRaster {
+            raster: self,
+            groups: kept.upload(gpu, self, parts, &data.textures[1])?,
+            textures: kept.textures(gpu.0, self, &data.textures),
+            window,
+        })
+    }
+
+    /// The groups for the parts of a draw's data.
+    fn groups(
+        &self,
+        device: &wgpu::Device,
+        buffer: &wgpu::Buffer,
+        [viewport, transforms, clips, place, instances]: &[Range<u64>; 5],
+        paths: &wgpu::TextureView,
+    ) -> Groups {
+        let bound = |binding, range: &Range<u64>| wgpu::BindGroupEntry {
             binding,
             resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                buffer: &buffer,
-                offset,
-                size,
+                buffer,
+                offset: range.start,
+                size: wgpu::BufferSize::new(range.end - range.start),
             }),
         };
-        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let state = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("vellium static draw state"),
             layout: &self.layout,
             entries: &[
                 bound(0, viewport),
-                bound(1, matrices),
+                bound(1, transforms),
                 bound(2, clips),
                 bound(3, instances),
                 wgpu::BindGroupEntry {
                     binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&data.textures[1]),
+                    resource: wgpu::BindingResource::TextureView(paths),
                 },
                 wgpu::BindGroupEntry {
                     binding: 5,
@@ -1211,31 +1213,22 @@ impl Raster {
                 },
             ],
         });
-        let window_place = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let place = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("vellium static draw window"),
             layout: &self.place_layout,
-            entries: &[bound(0, place_of_window)],
+            entries: &[bound(0, place)],
         });
-        let textures = data
-            .textures
-            .iter()
-            .map(|view| {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("vellium static draw texture"),
-                    layout: &self.texture_layout,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(view),
-                    }],
-                })
-            })
-            .collect();
-        Ok(BoundRaster {
-            raster: self,
-            bindings,
-            textures,
-            window,
-            window_place,
+        Groups { state, place }
+    }
+
+    fn texture_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("vellium static draw texture"),
+            layout: &self.texture_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            }],
         })
     }
 }
@@ -1248,11 +1241,10 @@ fn placement([x, y, ..]: PixelRect, [width, height]: [u32; 2]) -> [f32; 4] {
 
 struct BoundRaster<'a> {
     raster: &'a Raster,
-    bindings: wgpu::BindGroup,
+    /// The place in them is that of a surface that shows the whole window.
+    groups: Groups,
     textures: Vec<wgpu::BindGroup>,
     window: PixelRect,
-    /// The place of a surface that shows the whole window.
-    window_place: wgpu::BindGroup,
 }
 
 impl BoundRaster<'_> {
@@ -1260,7 +1252,7 @@ impl BoundRaster<'_> {
     fn place(&self, device: &wgpu::Device, surface: &Surface) -> wgpu::BindGroup {
         let size = surface.texture_size();
         if surface.area == self.window && size == [self.window[2], self.window[3]] {
-            return self.window_place.clone();
+            return self.groups.place.clone();
         }
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("vellium static draw place"),
@@ -1297,7 +1289,7 @@ impl BoundRaster<'_> {
         area: PixelRect,
     ) {
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.bindings, &[]);
+        pass.set_bind_group(0, &self.groups.state, &[]);
         pass.set_bind_group(2, place, &[]);
         for batch in batches {
             let Some(shown) = intersection(batch.scissor, area) else {

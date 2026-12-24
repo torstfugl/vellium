@@ -96,6 +96,8 @@ pub(super) struct Resources {
     changed: ResourceSeq,
     floor: ResourceSeq,
     entries: FxHashMap<(DocumentId, ResourceKey), Resource>,
+    /// Whether any entry may be freed and still there.
+    has_freed: bool,
     fonts: FxHashMap<(DocumentId, FontInstanceId), vellium_canvas::Font>,
     canvases: FxHashMap<(DocumentId, NodeId), Vec<CanvasVersion>>,
     pub canvas_bytes: u64,
@@ -141,6 +143,7 @@ impl Resources {
             changed: ResourceSeq(0),
             floor: ResourceSeq(0),
             entries: FxHashMap::default(),
+            has_freed: false,
             fonts: FxHashMap::default(),
             canvases: FxHashMap::default(),
             canvas_bytes: 0,
@@ -370,6 +373,7 @@ impl Resources {
         }
         let (key, bitmap, bearing) = match update {
             ResourceUpdate::RetireDocument => {
+                self.has_freed = true;
                 for ((owner, _), resource) in &mut self.entries {
                     if *owner == document {
                         resource.freed.get_or_insert(seq);
@@ -435,6 +439,7 @@ impl Resources {
                     .filter(|value| value.freed.is_none())
                     .ok_or_else(|| format!("free of missing render resource {key:?}"))?;
                 value.freed = Some(seq);
+                self.has_freed = true;
                 if let ResourceKey::Image(key) = key
                     && let Ok(id) = u32::try_from(key.0)
                 {
@@ -865,15 +870,21 @@ impl Resources {
         last_submission: Option<&wgpu::SubmissionIndex>,
     ) -> Result<(), Error> {
         self.verify_prefix(watermark)?;
-        let keys: Vec<_> = self
-            .entries
-            .iter()
-            .filter(|(_, value)| value.freed.is_some_and(|seq| seq <= watermark))
-            .map(|(key, _)| *key)
-            .collect();
+        let mut keys = Vec::new();
+        if std::mem::take(&mut self.has_freed) {
+            for (key, value) in &self.entries {
+                match value.freed {
+                    Some(seq) if seq <= watermark => keys.push(*key),
+                    Some(_) => self.has_freed = true,
+                    None => {}
+                }
+            }
+        }
         if needs_wait(keys.iter().map(|key| self.entries[key].owns_slot()))
             && let Some(submission) = last_submission
         {
+            // The resources are still there if the wait fails.
+            self.has_freed = true;
             device.poll(wgpu::PollType::Wait {
                 submission_index: Some(submission.clone()),
                 timeout: Some(crate::submission_timeout(device.adapter_info().device_type)),
