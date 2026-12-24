@@ -137,3 +137,83 @@ fn offsets_count_the_place_of_a_body_that_is_not_positioned() {
         assert_eq!([found.offset_left, found.offset_top], expected, "{css}");
     }
 }
+
+#[test]
+fn more_to_scroll_past_a_sticky_box_draws_only_what_changed() {
+    use vellium_paint::{ProjectionCache, SelectionPaint, build_window_frame_with_overlays};
+    use vellium_types::{
+        DocumentId,
+        engine::DocumentEngine,
+        render::{DebugOverlays, FrameFocus, ResourceSeq},
+    };
+    let css = "body { margin: 0 } #sc { height: 150px; overflow: auto }
+        #i { height: 20px; position: sticky; top: 0; background: red } p { margin: 0 }";
+    let text = "<p>text</p>".repeat(60);
+    let markup =
+        format!(r#"<div id="sc"><div id="i">bar</div>{text}<p id="last" style="">end</p></div>"#);
+    let mut fixture = Fixture::new(css);
+    let built = build(&mut fixture, &markup);
+    let pack = fixture.pack();
+    let mut page = Page::open(&pack, built);
+    let mut edits = Edits::new();
+    let mut kept = ProjectionCache::default();
+    for (step, height) in [40, 60, 90, 20].into_iter().enumerate() {
+        edits.attribute(page.ids["last"], "style", &format!("height: {height}px"));
+        edits.flush(&mut [&mut page.engine]);
+        page.engine
+            .update_layout(&super::query_tests::input())
+            .unwrap();
+        let (tree, mirror) = page.engine.snapshot();
+        let frame = |cache: &mut ProjectionCache| {
+            build_window_frame_with_overlays(
+                DocumentId::ROOT,
+                tree,
+                mirror,
+                ResourceSeq(0),
+                1.0,
+                Default::default(),
+                SelectionPaint {
+                    focus: FrameFocus::default(),
+                    caret_visible: false,
+                },
+                DebugOverlays::NONE,
+                cache,
+            )
+            .unwrap()
+        };
+        let (updated, fresh) = (frame(&mut kept), frame(&mut ProjectionCache::default()));
+        assert_eq!(updated.display_list, fresh.display_list);
+        assert_eq!(updated.property_trees, fresh.property_trees);
+        let drawn = kept.counts().display_items_rebuilt;
+        assert!(step == 0 || drawn < 10, "{drawn} items drawn again");
+    }
+}
+
+#[test]
+fn many_sticky_boxes_in_one_another_are_measured_once_each() {
+    let open: String = (0..30)
+        .map(|index| format!(r#"<div id="b{index}" style="position: sticky; top: {index}px">"#))
+        .collect();
+    let markup = format!(
+        r#"<div id="sc" style="height: 90px; overflow: auto">{open}<div style="height: 400px"></div>{}</div>"#,
+        "</div>".repeat(30)
+    );
+    let mut fixture = Fixture::new("body { margin: 0 }");
+    let built = build(&mut fixture, &markup);
+    let pack = fixture.pack();
+    assert_eq!(top(&mut Page::open(&pack, built), "b29"), 0.0);
+}
+
+#[test]
+fn an_edit_in_a_faded_inline_box_keeps_absolute_boxes_in_place() {
+    let markup = r#"<div style="position: relative; padding: 50px"><span style="opacity: 0.5">text<div id="d" title="">hello<b id="b" style="position: absolute; top: 0; left: 0"></b></div></span></div>"#;
+    let mut fixture = Fixture::new("body { margin: 0 }");
+    let built = build(&mut fixture, markup);
+    let pack = fixture.pack();
+    let mut page = Page::open(&pack, built);
+    assert_eq!(top(&mut page, "b"), 0.0);
+    let mut edits = Edits::new();
+    edits.attribute(page.ids["d"], "title", "new");
+    edits.flush(&mut [&mut page.engine]);
+    assert_eq!(top(&mut page, "b"), 0.0);
+}

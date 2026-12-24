@@ -52,8 +52,8 @@ pub(crate) struct Step {
 
 impl Walk {
     /// The next frame, if all that differs from `last` is what the fragments
-    /// among `changed`, or any without it, draw, the transforms they have and
-    /// how much there is to scroll in them. `same_paths` says that no node has
+    /// among `changed`, or any without it, draw, the transforms they have, how
+    /// much there is to scroll in them and how far they stick. `same_paths` says that no node has
     /// other event parents or listeners than before. `None` leaves the walk
     /// unusable.
     pub fn repaint(
@@ -91,6 +91,15 @@ impl Walk {
                 let node = &mut transforms[paint.decoration.transform.0 as usize];
                 node.local = own_transform(&fragment);
             }
+            if let (Some(old), Some(new)) = (paint.fragment.sticky, fragment.sticky)
+                && old != new
+            {
+                let transforms = transforms.get_or_insert_with(|| trees.transforms.to_vec());
+                let node = &mut transforms[paint.decoration.transform.0 as usize];
+                if let Some(node) = &mut node.sticky {
+                    node.containing_rect = new.containing_rect;
+                }
+            }
             if let (Some(old), Some(new)) = (&paint.fragment.scroll, &fragment.scroll)
                 && old.content != new.content
                 && (new.scroll_x || new.scroll_y)
@@ -101,7 +110,7 @@ impl Walk {
             if fragment.ink_overflow != paint.fragment.ink_overflow {
                 grown.push(index);
             }
-            // A new transform or more to scroll changes no item.
+            // A new transform, more to scroll or more room to stick changes no item.
             let draws = |f: &Fragment| !matches!(f.content, FragmentContent::None);
             if fragment.border_box != paint.fragment.border_box
                 || draws(&fragment)
@@ -275,7 +284,7 @@ fn redraws_alone(paint: &PaintFragment, new: &Fragment) -> bool {
         && *border == old.border
         && *margin == old.margin
         && same_scroll(old.scroll.as_deref(), scroll.as_deref())
-        && *sticky == old.sticky
+        && same_sticky(old.sticky, *sticky)
         && draws_plainly(content)
         && draws_plainly(&old.content)
         && style.text_shadows.is_empty()
@@ -288,6 +297,20 @@ fn same_scroll(old: Option<&ScrollFrame>, new: Option<&ScrollFrame>) -> bool {
         (Some(old), Some(new)) => {
             let content = old.content;
             *old == ScrollFrame { content, ..*new }
+        }
+        _ => old.is_none() && new.is_none(),
+    }
+}
+
+/// Whether two boxes stick alike, at most in another area.
+fn same_sticky(old: Option<StickyConstraints>, new: Option<StickyConstraints>) -> bool {
+    match (old, new) {
+        (Some(old), Some(new)) => {
+            let containing_rect = old.containing_rect;
+            old == StickyConstraints {
+                containing_rect,
+                ..new
+            }
         }
         _ => old.is_none() && new.is_none(),
     }

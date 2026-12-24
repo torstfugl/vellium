@@ -56,10 +56,10 @@ mod image_tests;
 mod incremental;
 #[path = "static_layout/inlines.rs"]
 mod inline_tests;
-#[path = "static_layout/pages.rs"]
-mod pages;
 #[path = "static_layout/offsets.rs"]
 mod offset_tests;
+#[path = "static_layout/pages.rs"]
+mod pages;
 #[path = "static_layout/popover.rs"]
 mod popover_tests;
 #[path = "static_layout/queries.rs"]

@@ -20,6 +20,7 @@ use crate::{
     css::{Calcs, containing_block_claims},
     fragments::Emitter,
     reach::Transformed,
+    relative::Mover,
     scrollbars::{self, Bars, Carried},
     splice::{self, Splice, SpliceFallback},
     stacks::Spliced,
@@ -623,7 +624,7 @@ impl Update<'_> {
                 Rc::make_mut(&mut node.style).overflow = overflow;
             }
             if !movers.is_empty() {
-                node.claims.absolute = true;
+                node.claims.absolute |= movers.iter().any(Mover::is_relative);
                 node.movers = movers;
             }
             self.adopt(tree, id);

@@ -103,8 +103,9 @@ fn attributes_map_to_the_properties_that_chromium_maps_them_to() {
                 ("margin-bottom", "4px"),
                 ("border-top-width", "2px"),
                 ("border-top-style", "solid"),
-                ("float", "left"),
-                ("vertical-align", "top"),
+                // Chromium has `left` and `top`, for a float.
+                ("float", "none"),
+                ("vertical-align", "baseline"),
                 ("aspect-ratio", "auto"),
             ],
         ),
@@ -236,4 +237,18 @@ fn cells_follow_the_attributes_of_the_table_that_they_are_in() {
     edits.flush(&mut [&mut page.engine]);
     assert_eq!(seen(&mut page), ["1px", "0px"]);
     assert_ne!(BODY, table);
+}
+
+#[test]
+fn a_missing_image_with_alt_text_has_the_ratio_of_its_attributes() {
+    for source in ["", "src=\"missing.png\" "] {
+        let markup = format!(
+            r#"<img id="x" alt="Photo" {source}width="300" height="150" style="max-width: 100%; height: auto"></img>"#
+        );
+        let mut fixture = Fixture::new(CSS);
+        let built = build(&mut fixture, &markup);
+        let pack = fixture.pack();
+        let mut page = Page::open(&pack, built);
+        assert_eq!(rect(&mut page, "x")[2..], [300.0, 150.0], "{markup}");
+    }
 }

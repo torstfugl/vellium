@@ -227,7 +227,12 @@ impl<'a, 'b> Builder<'a, 'b> {
                 // `auto` with a ratio, as the size attributes give, is for an
                 // element that has none of its own.
                 style.aspect_ratio = None;
-                size.ratio = size.ratio.or(Some(ratio));
+                // The room for the text of a missing image is no ratio.
+                let missing = matches!(
+                    replacement,
+                    Replacement::BrokenImage | Replacement::EmptyImage
+                );
+                size.ratio = size.ratio.filter(|_| !missing).or(Some(ratio));
             }
             return self.tree.add(
                 owner,

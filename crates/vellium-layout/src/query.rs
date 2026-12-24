@@ -10,7 +10,7 @@ use vellium_types::{
     engine::BoxMetrics,
     fragment::{
         DisplayKind, Edges, Fragment, FragmentId, FragmentKind, FragmentTree, GeometryBox,
-        Position2D, PositionKind, PropertyValues,
+        Position2D, PositionKind, PropertyValues, ScrollFrame, StickyConstraints,
     },
 };
 
@@ -531,11 +531,31 @@ impl<'a> Geometry<'a> {
         }) else {
             return Point::default();
         };
-        let offset = frame.offset;
-        let moved = self
+        let around: Vec<_> = self
             .ancestors(item)
             .take_while(|f| f.id != scroller.id)
-            .fold(Point::default(), |moved, f| moved.offset(self.sticky(f)));
+            .filter_map(|f| Some((f, f.sticky.as_deref()?)))
+            .collect();
+        // Each one moves with those around it, so the outer ones come first.
+        let moved = around
+            .into_iter()
+            .rev()
+            .fold(Point::default(), |moved, (f, sticky)| {
+                moved.offset(self.stuck(f, sticky, (scroller, frame), moved))
+            });
+        self.stuck(item, sticky, (scroller, frame), moved)
+    }
+
+    /// How far a sticky box goes in its scroller from where the ones around it
+    /// have moved it.
+    fn stuck(
+        &self,
+        item: &Fragment,
+        sticky: &StickyConstraints,
+        (scroller, frame): (&Fragment, &ScrollFrame),
+        moved: Point,
+    ) -> Point {
+        let offset = frame.offset;
         let at = |mut rect: Rect| {
             rect.origin = rect.origin.offset(moved);
             rect

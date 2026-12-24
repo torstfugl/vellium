@@ -238,10 +238,9 @@ impl Declarations<'_> {
 fn align_replaced(out: &mut Declarations<'_>, value: &str) {
     let value = value.to_ascii_lowercase();
     let vertical = match &*value {
-        "left" | "right" => {
-            out.add("float", &value);
-            "top"
-        }
+        // Floats are not laid out. An image is better off in the text than as a
+        // block on a line of its own.
+        "left" | "right" => return,
         "absmiddle" => "middle",
         // Chromium puts the middle on the baseline, which has no keyword here.
         "middle" | "center" => "middle",
