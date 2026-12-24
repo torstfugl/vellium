@@ -677,6 +677,51 @@ fn positioned_boxes_cover_the_outlines_of_the_context_around_them() {
 }
 
 #[test]
+fn a_table_draws_its_collapsed_borders_over_the_backgrounds_in_it() {
+    let side = BorderSide {
+        width: 4.0,
+        style: BorderStyle::Solid,
+        color: crate::PaintColor::srgb([1.0; 4]),
+        current_color: false,
+    };
+    let none = BorderSide::default();
+    let rect = Rect::new(-2.0, -2.0, 104.0, 4.0);
+    let mut table = fragment(2, Some(1), &[3], ink());
+    table.content = FragmentContent::Collapsed(Box::new([(rect, [side, none, none, none])]));
+    let mut row = fragment(3, Some(2), &[4, 5], ink());
+    let cells = [0.0, 50.0].map(|x| Rect::new(x, 0.0, 50.0, 100.0));
+    row.content = FragmentContent::Cells(
+        cells
+            .map(|cell| RoundedRect::new(cell, [Size::default(); 4]))
+            .into(),
+    );
+    let moved = PaintValues {
+        transform: Some(crate::properties::translation(9.0, 9.0, 0.0)),
+        ..ink()
+    };
+    let tree = tree([
+        fragment(1, None, &[2], PaintValues::default()),
+        table,
+        row,
+        fragment(4, Some(3), &[], ink()),
+        fragment(5, Some(3), &[], moved),
+    ]);
+    let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    let items = frame.display_list.iter();
+    let drawn: Vec<_> = items.map(|item| (item.id.0.0, item.bounds)).collect();
+    let whole = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let expected = [
+        (2, whole),
+        (3, cells[0]),
+        (3, cells[1]),
+        (4, whole),
+        (2, rect),
+        (5, whole),
+    ];
+    assert_eq!(drawn, expected);
+}
+
+#[test]
 fn perspective_hit_testing_projects_onto_the_transformed_quad() {
     let tree = tree([
         fragment(1, None, &[2], PaintValues::default()),

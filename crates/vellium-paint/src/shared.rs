@@ -779,6 +779,22 @@ fn content(
             selection_color(&fragment.style.art, *fill, active),
         )),
         css::FragmentContent::None => input::FragmentContent::None,
+        css::FragmentContent::Collapsed(borders) => {
+            let start = border.origin;
+            let borders = borders.iter().map(|border| {
+                let rect = Rect {
+                    origin: start.offset(border.rect.origin),
+                    size: border.rect.size,
+                };
+                let mut sides = [BorderSide::default(); 4];
+                sides[if border.vertical { 3 } else { 0 }] = BorderSide {
+                    current_color: border.side.current_color,
+                    ..border_side(border.side.side, border.side.width)
+                };
+                (rect, sides)
+            });
+            input::FragmentContent::Collapsed(borders.collect())
+        }
         css::FragmentContent::Cells(cells) => {
             let cells = cells.iter().map(|cell| {
                 let rect = Rect {

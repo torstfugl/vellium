@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-//! Transforms, positions and effects on table rows, row groups and cells. The
-//! numbers are Chromium's.
+//! Transforms, positions and effects on table rows, row groups and cells, and
+//! the collapsed borders that stay behind. The numbers are Chromium's.
 use std::{sync::mpsc, time::Duration};
 
 use vellium_assets::Pack;
@@ -9,7 +9,7 @@ use vellium_types::{
     NodeId, Point, Rect,
     a11y::accesskit::Role,
     engine::{DocumentEngine, Query, QueryValue},
-    fragment::{Fragment, FragmentContent},
+    fragment::{CollapsedBorder, Fragment, FragmentContent},
     render::{ResourceMessage, resource_channel},
 };
 
@@ -111,6 +111,14 @@ impl<'a> Page<'a> {
         let nodes = tree.nodes.values();
         let own = nodes.filter(|fragment| fragment.owner.raw() == node);
         own.cloned().collect()
+    }
+
+    fn borders(&mut self) -> Vec<CollapsedBorder> {
+        let content = self.fragments(self.table).pop().unwrap().content;
+        match content {
+            FragmentContent::Collapsed(borders) => borders.into_vec(),
+            content => panic!("collapsed borders, not {content:?}"),
+        }
     }
 }
 
@@ -310,6 +318,52 @@ fn a_row_draws_its_background_in_each_visible_cell() {
 }
 
 #[test]
+fn collapsed_borders_stay_when_a_row_moves() {
+    let pack = Fixture::new(CSS).pack();
+    let collapse = "border-collapse: collapse; border: 2px solid";
+    let page = |style, group| {
+        let rows: Groups<'_> = &[(
+            group,
+            &[(style, &["", "border: 4px solid"]), ("", &["", ""])],
+        )];
+        let mut page = Page::new(&pack, collapse, rows);
+        let borders = page.borders();
+        (page, borders)
+    };
+    let row = "border: 6px solid";
+    let (mut moved, borders) = page("transform: translate(30px, 50px); border: 6px solid", "");
+    let (rows, cells) = (moved.rows.clone(), moved.cells.clone());
+    for (node, rect, offsets) in [
+        (moved.table, [0., 0., 56., 34.], [0, 0, 56, 34]),
+        (moved.groups[0], [3., 3., 50., 30.], [0, 0, 50, 30]),
+        (rows[0], [33., 53., 50., 16.], [0, 0, 50, 16]),
+        // The offsets start inside the borders that the row has in its style.
+        (cells[0], [33., 53., 25., 16.], [-6, -6, 25, 16]),
+        (cells[1], [58., 53., 25., 16.], [19, -6, 25, 16]),
+        (rows[1], [3., 19., 50., 14.], [0, 16, 50, 14]),
+        (cells[3], [28., 19., 25., 14.], [25, 16, 25, 14]),
+    ] {
+        assert_eq!(moved.rect(node), rect);
+        assert_eq!(moved.offsets(node), offsets);
+    }
+    assert_eq!(page(row, "").1, borders);
+    // They go with a relative row group, though.
+    let shifted = page(row, "position: relative; top: 5px; left: 1px").1;
+    let expected = borders.iter().map(|border| CollapsedBorder {
+        rect: Rect {
+            origin: border.rect.origin.offset(Point { x: 1., y: 5. }),
+            ..border.rect
+        },
+        ..*border
+    });
+    assert_eq!(shifted, expected.collect::<Vec<_>>());
+    let empty: Groups<'_> = &[("", &[("", &[])])];
+    assert_eq!(Page::new(&pack, collapse, empty).borders(), []);
+    let widest = borders.iter().map(|border| border.side.width);
+    assert_eq!(widest.fold(0., f32::max), 6.);
+}
+
+#[test]
 fn an_absolute_box_in_an_aligned_cell_goes_with_its_content_or_stays_in_place() {
     let pack = Fixture::new(CSS).pack();
     // The cell is 40 pixels high and aligns its content in the middle.
@@ -318,8 +372,7 @@ fn an_absolute_box_in_an_aligned_cell_goes_with_its_content_or_stays_in_place() 
         let mut page = Page::new(&pack, "", &[("", &[("", &[cell])])]);
         let style = format!("position: absolute; width: 6px; height: 6px; {style}");
         let cell = page.cells[0];
-        page.edits
-            .element(cell, "div", &[("style", "height: 10px")]);
+        page.edits.element(cell, "div", &[("style", "height: 10px")]);
         let inner = page.edits.element(cell, "div", &[("style", &style)]);
         page.edits.flush(&mut [&mut page.engine]);
         let QueryValue::BoxMetrics(metrics) = page

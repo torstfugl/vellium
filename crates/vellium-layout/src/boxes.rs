@@ -818,7 +818,10 @@ impl<'a, 'b> Builder<'a, 'b> {
             )
             .chain(footer)
             .collect();
-        let mut grid = TableGrid::default();
+        let mut grid = TableGrid {
+            collapse,
+            ..TableGrid::default()
+        };
         for node in ordered {
             match self.table_display(node) {
                 Some(
@@ -848,6 +851,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         self.end_anonymous_cell(table, &mut grid);
         grid.end_group();
+        let parts: Vec<_> = grid.parts.iter().map(|part| part.owner).collect();
         self.tree[table].content = Content::Table(Box::new(crate::table::Table {
             spacing,
             fixed,
@@ -856,8 +860,14 @@ impl<'a, 'b> Builder<'a, 'b> {
             columns: grid.columns,
             parts: grid.parts,
             boxes: grid.boxes,
+            collapsed: None,
             tracks: Default::default(),
         }));
+        if collapse {
+            let style = |part: &NodeId| self.document.computed_style(*part);
+            let parts: Vec<_> = parts.iter().filter_map(style).collect();
+            crate::table::collapse(self.tree, table, &parts);
+        }
     }
 
     /// Places a child of a table or row group: a row as it is, a cell in an
@@ -1092,6 +1102,20 @@ impl<'a, 'b> Builder<'a, 'b> {
         if **style != own {
             node.style = Rc::new(own);
         }
+        if !grid.collapse && self.tree.shares_borders(&self.tree[child]) {
+            // Kept from the table this one replaces, which did collapse them.
+            let node = &mut self.tree[child];
+            let css = node.css.clone().expect("the style of a cell");
+            let border = Rc::get_mut(&mut self.tree.calcs)
+                .expect("styles are projected before layout")
+                .style(&css)
+                .border;
+            let style = Style {
+                border,
+                ..Style::clone(&self.tree[child].style)
+            };
+            crate::table::set_style(self.tree, child, Rc::new(style));
+        }
         let around = grid.around(table);
         self.tree[around].children.push(child);
     }
@@ -1177,6 +1201,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 /// The table grid as its rows and cells are found.
 #[derive(Default)]
 struct TableGrid {
+    collapse: bool,
     rows: Vec<crate::table::Row>,
     cells: Vec<crate::table::Cell>,
     parts: Vec<crate::table::Part>,

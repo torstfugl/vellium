@@ -418,6 +418,8 @@ impl<'c> Dirty<'_, 'c> {
         let (a, b) = (old.get_position(), new.get_position());
         crate::paint::shows_part(new)
             && a.height == b.height
+            // The table shares them out if it collapses its borders.
+            && crate::paint::collapsed_sides(old) == crate::paint::collapsed_sides(new)
             && [&a.top, &a.right, &a.bottom, &a.left] == [&b.top, &b.right, &b.bottom, &b.left]
             // An anonymous cell takes its style from the part.
             && !part.children.iter().any(|&child| self.boxes[child].anonymous)

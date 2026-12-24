@@ -14,6 +14,8 @@ use crate::{PropertyRefs, input::*};
 pub(crate) enum Phase {
     Decoration,
     Content,
+    /// The collapsed borders of a table, over the backgrounds in it.
+    Collapsed,
     Outline,
     Chrome,
 }
@@ -125,9 +127,13 @@ pub(crate) fn paint_order(
     let mut pending = vec![(root, 0, 0, None)];
     let mut index = 0;
     while let Some((id, stack, group, finish)) = pending.pop() {
-        if let Some(index) = finish {
+        if let Some((index, phase)) = finish {
             let context: &mut Context = &mut contexts[group];
-            context.inline.push(Entry::Fragment(index, Phase::Chrome));
+            let entries = match phase {
+                Phase::Collapsed => &mut context.blocks,
+                _ => &mut context.inline,
+            };
+            entries.push(Entry::Fragment(index, phase));
             continue;
         }
         // `fragments` has this order too, without the fragments that have no box.
@@ -200,13 +206,16 @@ pub(crate) fn paint_order(
             }
             context.inline.push(Entry::Fragment(index, Phase::Content));
             if style.scrollbars.is_some() || style.resize_grip.is_some() {
-                pending.push((id, stack, group, Some(index)));
+                pending.push((id, stack, group, Some((index, Phase::Chrome))));
             }
             context
                 .outlines
                 .push(Entry::Fragment(index, Phase::Outline));
             (stack, group)
         };
+        if matches!(fragment.content, FragmentContent::Collapsed(_)) {
+            pending.push((id, stack, group, Some((index, Phase::Collapsed))));
+        }
         index += 1;
         pending.extend(
             fragment

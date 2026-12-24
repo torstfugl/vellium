@@ -5,8 +5,8 @@ use style::values::specified::box_::Overflow;
 use vellium_types::{
     Point, Rect, Size,
     fragment::{
-        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues, PointerEvents,
-        PositionKind, ResizeGrip, ScrollFrame, StickyConstraints,
+        BackgroundClip, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues,
+        PointerEvents, PositionKind, ResizeGrip, ScrollFrame, StickyConstraints,
     },
 };
 
@@ -251,6 +251,20 @@ impl Emitter<'_, '_> {
                 if part.is_some() {
                     row_paint(&mut style);
                 }
+                if self.tree.shares_borders(data) {
+                    // The table draws them, and the backgrounds of the cells stay
+                    // inside.
+                    let paint = &mut style.box_paint;
+                    paint.border = Default::default();
+                    if matches!(data.content, Content::Container) {
+                        let clips = paint.backgrounds.iter_mut().map(|layer| &mut layer.clip);
+                        for clip in clips.chain([&mut paint.background_clip]) {
+                            if *clip == BackgroundClip::Border {
+                                *clip = BackgroundClip::Padding;
+                            }
+                        }
+                    }
+                }
                 style.box_paint.scrollbars = data.scrollbars.clone();
                 if let Some(overflow) = data.used_overflow {
                     style.box_paint.overflow = overflow.map(paint::overflow);
@@ -327,6 +341,9 @@ impl Emitter<'_, '_> {
                     {
                         FragmentContent::Cells(part.areas.as_slice().into())
                     }
+                    Content::Table(table) => table
+                        .borders(self.tree)
+                        .map_or(FragmentContent::None, FragmentContent::Collapsed),
                     _ => FragmentContent::None,
                 };
                 let style = match &data.css {

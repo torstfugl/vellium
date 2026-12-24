@@ -649,6 +649,7 @@ pub(crate) fn emit(
         match phase {
             Phase::Decoration => painter.decoration(),
             Phase::Content => painter.content(resource_updates),
+            Phase::Collapsed => painter.collapsed(),
             Phase::Outline => painter.outline(),
             Phase::Chrome => {
                 painter.scrollbars();
@@ -884,6 +885,8 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         let (slot, refs) = match phase {
             Phase::Decoration => (0, paint.decoration),
             Phase::Content => (1, paint.content),
+            // Such a table has no content of its own.
+            Phase::Collapsed => (1, paint.decoration),
             Phase::Outline => (2, paint.decoration),
             Phase::Chrome => (1 << 31, paint.decoration),
         };
@@ -1005,7 +1008,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn content(&mut self, resource_updates: ResourceSeq) {
         let fragment = self.fragment;
         match &fragment.content {
-            FragmentContent::None | FragmentContent::Cells(_) => {}
+            FragmentContent::None | FragmentContent::Cells(_) | FragmentContent::Collapsed(_) => {}
             FragmentContent::EditingRect(color) => {
                 let rect = fragment.border_box;
                 self.push(
@@ -1166,6 +1169,16 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                     sides: [outline.side; 4],
                 },
             );
+        }
+    }
+
+    fn collapsed(&mut self) {
+        let fragment = self.fragment;
+        if let FragmentContent::Collapsed(borders) = &fragment.content {
+            for &(rect, sides) in borders {
+                let shape = RoundedRect::new(rect, [Size::default(); 4]);
+                self.push(rect, Primitive::Border { shape, sides });
+            }
         }
     }
 

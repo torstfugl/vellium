@@ -395,6 +395,15 @@ impl<'a> BoxTree<'a> {
         matches!(self[parent].content, Content::Table(_)).then_some(parent)
     }
 
+    /// Whether a box is a table with collapsed borders or a cell in one.
+    pub fn shares_borders(&self, node: &BoxNode) -> bool {
+        let content = match self.table_of_cell(node).filter(|_| node.cell.is_some()) {
+            Some(table) => &self[table].content,
+            None => &node.content,
+        };
+        matches!(content, Content::Table(table) if table.collapsed.is_some())
+    }
+
     /// Lays out again what a size-only computation left in another state
     /// than the one its parent used.
     pub fn settle(&mut self) {

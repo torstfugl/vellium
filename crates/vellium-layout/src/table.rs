@@ -6,21 +6,24 @@
 //! `vertical-align` places the cell's content inside it. A table's baseline
 //! is its first row's baseline.
 
+mod collapsed;
+
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
+use rustc_hash::FxHashMap;
 use taffy::{
     AvailableSpace, Baselines, BoxSizing, Dimension, Layout, LayoutInput, LayoutOutput,
-    LayoutPartialTree, LengthPercentageAuto, Line, MaybeMath, MaybeResolve, OofCandidates,
-    OofPositioningArea, Overflow, Point, Rect, RequestedAxis, ResolveOrZero, RunMode,
-    ScrollableOverflow, Size, SizingMode, style::ExpandedDimension,
+    LayoutPartialTree, LengthPercentage, LengthPercentageAuto, Line, MaybeMath, MaybeResolve,
+    OofCandidates, OofPositioningArea, Overflow, Point, Rect, RequestedAxis, ResolveOrZero,
+    RunMode, ScrollableOverflow, Size, SizingMode, style::ExpandedDimension,
 };
 use vellium_types::{
     NodeId, Point as CssPoint, Rect as CssRect,
-    fragment::{CellArea, FragmentId},
+    fragment::{CellArea, CollapsedBorder, Edges, FragmentId},
 };
 
 use crate::{
-    Id,
+    Css, Id,
     paint::cell_area,
     tree::{BoxTree, Content},
 };
@@ -40,6 +43,8 @@ pub(crate) struct Table {
     /// The parts with a box of their own, by their index, each group before
     /// the rows in it. Other cells are right in the box around.
     pub(crate) boxes: Vec<(usize, Id)>,
+    /// `border-collapse: collapse`.
+    pub(crate) collapsed: Option<Box<collapsed::Borders>>,
     /// Row edges and the column extent of the last full layout, relative to
     /// the table's border box.
     pub(crate) tracks: Tracks,
@@ -364,6 +369,105 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     output
 }
 
+impl Table {
+    /// The collapsed borders that the table draws, in its border box.
+    pub(crate) fn borders(&self, tree: &BoxTree<'_>) -> Option<Box<[CollapsedBorder]>> {
+        let borders = self.collapsed.as_ref()?;
+        let groups: Vec<_> = self
+            .boxes
+            .iter()
+            .map(|&(part, id)| (&self.parts[part], &tree[id]))
+            .filter(|(part, node)| {
+                part.is_group && node.style.position == taffy::Position::Relative
+            })
+            .collect();
+        Some(borders.drawn(&self.tracks, |row| {
+            let group = groups.iter().find(|(part, _)| part.rows.contains(&row));
+            group.map_or(CssPoint::default(), |(part, node)| {
+                let start = self.tracks.rect(&part.rows).origin;
+                let at = node.layout.location;
+                CssPoint {
+                    x: at.x - start.x,
+                    y: at.y - start.y,
+                }
+            })
+        }))
+    }
+}
+
+/// Has the boxes of a table with `border-collapse: collapse` share their
+/// borders. `parts` has the styles of the rows and row groups.
+pub(crate) fn collapse(tree: &mut BoxTree<'_>, id: Id, parts: &[Css]) {
+    let Content::Table(mut table) = std::mem::replace(&mut tree[id].content, Content::Container)
+    else {
+        unreachable!("a table was built")
+    };
+    let boxes = cells_in(tree, id, &table);
+    let styled = |id: Id| tree[id].css.as_ref().expect("the style of a table box");
+    let css = boxes.iter().map(|&id| styled(id));
+    let borders = collapsed::Borders::new(
+        styled(id),
+        (table.rows.len(), table.columns),
+        &table.cells.iter().zip(css).collect::<Vec<_>>(),
+        &table.parts.iter().zip(parts).collect::<Vec<_>>(),
+    );
+    let rtl = tree[id].style.direction.is_rtl();
+    let mut styles = SharedStyles::default();
+    share_borders(tree, id, borders.around_all(rtl), &mut styles);
+    for (cell, &child) in table.cells.iter().zip(&boxes) {
+        let (rows, columns) = borders.area(cell);
+        let widths = borders.around(rows, columns, rtl);
+        share_borders(tree, child, widths, &mut styles);
+    }
+    table.collapsed = Some(Box::new(borders));
+    tree[id].content = Content::Table(table);
+}
+
+/// The box styles made for the cells of one table, by the one that each was made
+/// from, which the entry keeps alive, and its borders. Most cells share one.
+type SharedStyles = FxHashMap<(*const BoxStyle, [u32; 4]), (Rc<BoxStyle>, Rc<BoxStyle>)>;
+
+type BoxStyle = taffy::Style<style::Atom>;
+
+/// Lays a box out with half of the borders that it shares.
+fn share_borders(tree: &mut BoxTree<'_>, id: Id, widths: Edges<f32>, styles: &mut SharedStyles) {
+    let Edges {
+        top,
+        right,
+        bottom,
+        left,
+    } = widths;
+    let old = &tree[id].style;
+    let key = (
+        Rc::as_ptr(old),
+        [top, right, bottom, left].map(f32::to_bits),
+    );
+    let (_, new) = styles.entry(key).or_insert_with(|| {
+        let style = BoxStyle {
+            border: Rect {
+                top: LengthPercentage::length(top),
+                right: LengthPercentage::length(right),
+                bottom: LengthPercentage::length(bottom),
+                left: LengthPercentage::length(left),
+            },
+            ..BoxStyle::clone(old)
+        };
+        (Rc::clone(old), Rc::new(style))
+    });
+    let new = Rc::clone(new);
+    set_style(tree, id, new);
+}
+
+/// Gives a box another style to lay it out by.
+pub(crate) fn set_style(tree: &mut BoxTree<'_>, id: Id, style: Rc<BoxStyle>) {
+    let node = &mut tree[id];
+    if node.style.border != style.border {
+        node.style = style;
+        node.cache.clear();
+        node.emission.stale = true;
+    }
+}
+
 /// The boxes of a table's cells in the order of the table's list, from its own
 /// box and those of its rows and row groups.
 fn cells_in(tree: &BoxTree<'_>, id: Id, table: &Table) -> Vec<Id> {
@@ -678,6 +782,9 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             columns,
         }
     };
+    if let Some(borders) = &mut table.collapsed {
+        borders.place(&lefts, &widths, rtl);
+    }
     let mut parts = PartBoxes::new(table);
     for (order, ((cell, measure), &child)) in
         table.cells.iter().zip(&measures).zip(&children).enumerate()
@@ -785,7 +892,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         let (overflow, candidates) = match part {
             Some(part) => {
                 let part = &mut parts.boxes[part];
-                let area = CssRect::new(location.x, location.y, width, height);
+                let mut area = CssRect::new(location.x, location.y, width, height);
+                if table.collapsed.is_some() {
+                    area = crate::fragments::inset(area, crate::fragments::edges(border));
+                }
                 part.areas.extend(
                     tree[child]
                         .css

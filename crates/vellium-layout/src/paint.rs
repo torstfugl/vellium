@@ -30,11 +30,11 @@ use style::{
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_types::fragment::{
     ArtValues, BackgroundClip, BackgroundImage, BackgroundLayer, BorderSide, BorderStyle,
-    BoxPaintValues, CellArea, ColorSpace, Containment, Cursor, DisplayKind, Edges, GeometryBox,
-    Gradient, GradientGeometry, GradientStop, HueInterpolation, ImageRendering, ImageSize,
-    InteractionValues, LengthPercentage, ObjectFit, Outline, Overflow, OverscrollBehavior,
-    PaintColor, PaintValues, PointerEvents, Position2D, PositionKind, RadialExtent, Repeat,
-    StackingValues, StopPosition, Visibility,
+    BoxPaintValues, CellArea, CollapsedSide, ColorSpace, Containment, Cursor, DisplayKind, Edges,
+    GeometryBox, Gradient, GradientGeometry, GradientStop, HueInterpolation, ImageRendering,
+    ImageSize, InteractionValues, LengthPercentage, ObjectFit, Outline, Overflow,
+    OverscrollBehavior, PaintColor, PaintValues, PointerEvents, Position2D, PositionKind,
+    RadialExtent, Repeat, StackingValues, StopPosition, Visibility,
 };
 
 /// Project one specified/computed background image. `image-set()` stores the
@@ -143,24 +143,6 @@ pub(crate) fn project(
         false => box_style.contain,
     };
     let position = css.get_position();
-    let border_side = |style, shade: &Color| BorderSide {
-        style: border_style(style),
-        color: color(&shade.resolve_to_absolute(current)),
-    };
-    // In a bevelled border (not an outline), Chromium resolves `currentcolor`
-    // inside a colour function against a fixed grey instead of the text colour.
-    let edge_side = |style, shade: &Color| {
-        use style::values::specified::border::BorderStyle as Style;
-        match style {
-            Style::Inset | Style::Outset | Style::Groove | Style::Ridge => BorderSide {
-                style: border_style(style),
-                color: color(
-                    &shade.resolve_to_absolute(&AbsoluteColor::srgb_legacy(238, 238, 238, 1.0)),
-                ),
-            },
-            _ => border_side(style, shade),
-        }
-    };
     PaintValues {
         image_rendering: match css.get_image_rendering() {
             style::values::specified::ImageRendering::Auto => ImageRendering::Auto,
@@ -205,33 +187,23 @@ pub(crate) fn project(
                 overflow(*css.get_overflow_x()),
                 overflow(*css.get_overflow_y()),
             ],
-            border: Edges {
-                top: edge_side(border.border_top_style, &border.border_top_color),
-                right: edge_side(border.border_right_style, &border.border_right_color),
-                bottom: edge_side(border.border_bottom_style, &border.border_bottom_color),
-                left: edge_side(border.border_left_style, &border.border_left_color),
-            },
-            border_current_color: Edges {
-                top: border.border_top_color.is_currentcolor(),
-                right: border.border_right_color.is_currentcolor(),
-                bottom: border.border_bottom_color.is_currentcolor(),
-                left: border.border_left_color.is_currentcolor(),
-            },
+            border: border_sides(css),
+            border_current_color: current_border_colors(css),
             radii: radii(border),
             outline: Outline {
                 width: outline.outline_width.0.to_f32_px(),
                 offset: outline.outline_offset.to_f32_px(),
-                side: border_side(
-                    match outline.outline_style {
+                side: BorderSide {
+                    style: border_style(match outline.outline_style {
                         style::values::specified::outline::OutlineStyle::Auto => {
                             style::values::specified::border::BorderStyle::Solid
                         }
                         style::values::specified::outline::OutlineStyle::BorderStyle(style) => {
                             style
                         }
-                    },
-                    &outline.outline_color,
-                ),
+                    }),
+                    color: color(&outline.outline_color.resolve_to_absolute(current)),
+                },
             },
             overscroll: [
                 overscroll(box_style.overscroll_behavior_x),
@@ -252,6 +224,40 @@ pub(crate) fn project(
     }
 }
 
+fn border_sides(css: &ComputedValues) -> Edges<BorderSide> {
+    use style::values::specified::border::BorderStyle as Style;
+    let border = css.get_border();
+    let side = |style, shade: &Color| {
+        // In a bevelled border (not an outline), Chromium resolves `currentcolor`
+        // inside a colour function against a fixed grey instead of the text colour.
+        let grey = AbsoluteColor::srgb_legacy(238, 238, 238, 1.0);
+        let current = match style {
+            Style::Inset | Style::Outset | Style::Groove | Style::Ridge => &grey,
+            _ => css.get_color(),
+        };
+        BorderSide {
+            style: border_style(style),
+            color: color(&shade.resolve_to_absolute(current)),
+        }
+    };
+    Edges {
+        top: side(border.border_top_style, &border.border_top_color),
+        right: side(border.border_right_style, &border.border_right_color),
+        bottom: side(border.border_bottom_style, &border.border_bottom_color),
+        left: side(border.border_left_style, &border.border_left_color),
+    }
+}
+
+fn current_border_colors(css: &ComputedValues) -> Edges<bool> {
+    let border = css.get_border();
+    Edges {
+        top: border.border_top_color.is_currentcolor(),
+        right: border.border_right_color.is_currentcolor(),
+        bottom: border.border_bottom_color.is_currentcolor(),
+        left: border.border_left_color.is_currentcolor(),
+    }
+}
+
 /// The widths of the borders of a style.
 pub(crate) fn border_widths(css: &ComputedValues) -> Edges<f32> {
     let border = css.get_border();
@@ -266,6 +272,32 @@ pub(crate) fn border_widths(css: &ComputedValues) -> Edges<f32> {
         right: width(border.border_right_style, &border.border_right_width),
         bottom: width(border.border_bottom_style, &border.border_bottom_width),
         left: width(border.border_left_style, &border.border_left_width),
+    }
+}
+
+/// The borders of a box in a table that collapses them.
+pub(crate) fn collapsed_sides(css: &ComputedValues) -> Edges<CollapsedSide> {
+    let sides = border_sides(css);
+    let current = current_border_colors(css);
+    let widths = border_widths(css);
+    let side = |width, side: BorderSide, current_color| CollapsedSide {
+        width,
+        // Without a width a border is none, but a hidden one hides others.
+        side: BorderSide {
+            style: match side.style {
+                BorderStyle::Hidden => BorderStyle::Hidden,
+                _ if width == 0.0 => BorderStyle::None,
+                style => style,
+            },
+            ..side
+        },
+        current_color,
+    };
+    Edges {
+        top: side(widths.top, sides.top, current.top),
+        right: side(widths.right, sides.right, current.right),
+        bottom: side(widths.bottom, sides.bottom, current.bottom),
+        left: side(widths.left, sides.left, current.left),
     }
 }
 

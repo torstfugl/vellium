@@ -529,6 +529,24 @@ pub enum FragmentContent {
     /// The cells of a table row or row group, which draws its background in
     /// each of them.
     Cells(Box<[CellArea]>),
+    /// The collapsed borders of a table, over the backgrounds in it.
+    Collapsed(Box<[CollapsedBorder]>),
+}
+
+/// A piece of the collapsed borders from the border box of the table.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CollapsedBorder {
+    pub rect: Rect,
+    pub vertical: bool,
+    pub side: CollapsedSide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CollapsedSide {
+    pub width: f32,
+    pub side: BorderSide,
+    /// The colour is the `currentcolor` keyword.
+    pub current_color: bool,
 }
 
 /// The border box of a table cell from that of a row or row group around it.

@@ -81,6 +81,8 @@ pub enum FragmentContent {
         bitmap_size: [u32; 2],
     },
     Svg(Arc<[SvgPath]>),
+    /// The collapsed borders of a table, each as one side of a rectangle.
+    Collapsed(Box<[(Rect, [BorderSide; 4])]>),
     /// The cells of a table row or row group.
     Cells(Box<[crate::RoundedRect]>),
 }
