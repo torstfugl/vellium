@@ -190,15 +190,16 @@ impl LayoutEngine {
         )
         .emit(root, stable);
         let emitted = taffy_done.map(|done| done.elapsed());
-        tree.counts.fragments_changed =
-            fragments
-                .nodes
-                .changes_since(seen)
-                .map_or(fragments.nodes.len() as u64, |changes| {
-                    self.changed.clear();
-                    self.changed.extend(changes);
-                    self.changed.len() as u64
-                });
+        tree.counts.fragments_changed = fragments
+            .nodes
+            .changes_since(seen)
+            // More than that is as good as all of them.
+            .filter(|changes| changes.len() <= fragments.nodes.len().max(256))
+            .map_or(fragments.nodes.len() as u64, |changes| {
+                self.changed.clear();
+                self.changed.extend(changes);
+                self.changed.len() as u64
+            });
         if let (Some(start), Some(boxes_done), Some(taffy_done), Some(emitted)) =
             (start, boxes_done, taffy_done, emitted)
         {
