@@ -9,7 +9,7 @@ use bytemuck::{Pod, Zeroable};
 use vellium_paint::{
     BorderStyle, ClipId, ClipShape, CommittedFrame, DisplayItem, EffectId, GradientGeometry,
     ImageSource, InversePlane, Matrix, Primitive, PropertyRefs, PropertyTrees, RoundedRect,
-    SamplingMode, ScrollbarArrow, ScrollbarMark, project_bounds, resolve_gradient,
+    SamplingMode, ScrollbarArrow, ScrollbarMark, pixel_aligned, project_bounds, resolve_gradient,
 };
 use vellium_types::{
     Point, Rect, Size,
@@ -936,12 +936,6 @@ fn inflate(rect: Rect, padding: f32) -> Rect {
 /// Whether a space keeps the size and the direction of what is in it.
 fn only_moved(world: Matrix) -> bool {
     world[0] == [1.0, 0.0, 0.0, 0.0] && world[1] == [0.0, 1.0, 0.0, 0.0] && world[3][3] == 1.0
-}
-
-fn pixel_aligned(world: Matrix, scale: f32) -> bool {
-    only_moved(world)
-        && (world[3][0] * scale).fract() == 0.0
-        && (world[3][1] * scale).fract() == 0.0
 }
 
 /// How far device pixels are from the ones a moved space starts on. Glyph

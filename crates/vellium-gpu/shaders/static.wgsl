@@ -103,6 +103,15 @@ fn local_pixel(inverse: array<vec4f, 3>, at: vec2f, w: f32) -> f32 {
     return max(length(dx), length(dy)) / viewport.scale;
 }
 
+// A space that is only moved puts pixel centers on a grid. The place it is moved
+// to rounds them off it by a hair, and a scroll must not change a soft edge.
+fn on_grid(inverse: array<vec4f, 3>, at: vec2f) -> vec2f {
+    let grid = viewport.scale * 64.0;
+    let moved = all(vec4f(inverse[0].xy, inverse[1].xy) == vec4f(1.0, 0.0, 0.0, 1.0))
+        && all(inverse[2].xyz == vec3f(0.0, 0.0, 1.0));
+    return select(at, floor(at * grid + 0.5) / grid, moved);
+}
+
 fn mask_texel(texels: vec4f, at: vec2f) -> f32 {
     return textureLoad(path_atlas, vec2i(texels.xy + at), 0).a;
 }
@@ -115,7 +124,7 @@ fn clip_amount(mut_id: u32, stop: u32, root: vec3f) -> f32 {
         let clip = clips[id];
         let w = dot(clip.inverse[2].xyz, root);
         if w <= 0.0 { return 0.0; }
-        let local = vec2f(dot(clip.inverse[0].xyz, root), dot(clip.inverse[1].xyz, root)) / w;
+        let local = on_grid(clip.inverse, vec2f(dot(clip.inverse[0].xyz, root), dot(clip.inverse[1].xyz, root)) / w);
         let uv = (local - clip.shape.xy) / clip.shape.zw;
         if clip.flags.y == 2u {
             if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return 0.0; }
@@ -412,7 +421,7 @@ fn shade(in: Vertex) -> vec4f {
     let inverse = transforms[item.flags.x].inverse;
     let w = dot(inverse[2].xyz, root);
     if w <= 0.0 { return vec4f(0.0); }
-    let local = vec2f(dot(inverse[0].xyz, root), dot(inverse[1].xyz, root)) / w;
+    let local = on_grid(inverse, vec2f(dot(inverse[0].xyz, root), dot(inverse[1].xyz, root)) / w);
     let pixel = local_pixel(inverse, local, w);
     let clip = clip_amount(item.flags.y, item.clip_stop.x, root);
     var color: vec4f;

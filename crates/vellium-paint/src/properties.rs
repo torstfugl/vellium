@@ -53,6 +53,22 @@ pub(crate) fn with_origin(matrix: Matrix, [x, y, z]: [f32; 3]) -> Matrix {
     )
 }
 
+/// Whether a space is only moved, by whole device pixels, so that the edges of
+/// its boxes snap to them. At a fractional scale an offset far down a page
+/// can't be a whole number of pixels exactly, and a box that is as far down
+/// the page can end up near the top with the same error.
+pub fn pixel_aligned(world: Matrix, scale: f32) -> bool {
+    let whole = |at: f32| {
+        let pixels = at * scale;
+        (pixels - pixels.round()).abs() <= 1.0 / 256.0
+    };
+    world[0] == [1.0, 0.0, 0.0, 0.0]
+        && world[1] == [0.0, 1.0, 0.0, 0.0]
+        && world[3][3] == 1.0
+        && whole(world[3][0])
+        && whole(world[3][1])
+}
+
 macro_rules! property_id {
     ($name:ident) => {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -965,5 +981,26 @@ impl PropertyBuilder {
             scrolls: self.scrolls.into_boxed_slice(),
             animations: self.animations.into(),
         }
+    }
+}
+
+#[cfg(test)]
+mod grid_tests {
+    use super::*;
+
+    #[test]
+    fn a_row_far_down_a_page_stays_on_the_pixel_grid() {
+        // 4980 - 4800.8 is 224 device pixels at this scale.
+        let world = multiply(
+            translation(0.0, -4800.8, 0.0),
+            translation(0.0, 4980.0, 0.0),
+        );
+        assert_ne!((world[3][1] * 1.25).fract(), 0.0);
+        assert!(pixel_aligned(world, 1.25));
+        assert!(!pixel_aligned(translation(0.0, 10.25, 0.0), 1.0));
+        assert!(!pixel_aligned(
+            with_origin(translation(0.5, 0.0, 0.0), [0.0; 3]),
+            1.0
+        ));
     }
 }
