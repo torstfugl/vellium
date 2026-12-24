@@ -8,7 +8,7 @@ use vellium_types::{
 
 use crate::{
     CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, hit::world_transforms,
-    visible::shows_effects,
+    visible::shows_spreading_effects,
 };
 
 /// `changed` is the last resource update that changes frames already drawn.
@@ -35,7 +35,7 @@ pub fn frame_damage(
     // A changed item can affect other pixels through blur, blending or a
     // backdrop filter. Invalidate the whole frame until those effects have
     // layer bounds and dependency tracking.
-    if shows_effects(old, viewport) || shows_effects(next, viewport) {
+    if shows_spreading_effects(old, viewport) || shows_spreading_effects(next, viewport) {
         return Damage::Full;
     }
     // Most items keep their place from either end of the list, and only

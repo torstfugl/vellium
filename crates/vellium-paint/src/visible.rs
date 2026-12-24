@@ -78,6 +78,30 @@ fn shows(item: &DisplayItem, matrices: &[Matrix], viewport: Viewport, area: [u32
 /// Whether anything in view is drawn through an effect. Effect nodes of
 /// transparent elements and of elements scrolled away draw nothing.
 pub fn shows_effects(frame: &Frame, viewport: Viewport) -> bool {
+    shows_drawn_through(frame, viewport, |effect| effect != EffectId(0))
+}
+
+/// Whether anything in view is drawn through a filter, a backdrop filter or a
+/// blend mode. A change to it can reach pixels that it does not draw itself.
+pub fn shows_spreading_effects(frame: &Frame, viewport: Viewport) -> bool {
+    let effects = &frame.property_trees.effects;
+    shows_drawn_through(frame, viewport, |mut effect| {
+        while effect != EffectId(0) {
+            let node = &effects[effect.0 as usize];
+            if !node.is_plain() {
+                return true;
+            }
+            effect = node.parent;
+        }
+        false
+    })
+}
+
+fn shows_drawn_through(
+    frame: &Frame,
+    viewport: Viewport,
+    matches: impl Fn(EffectId) -> bool,
+) -> bool {
     let trees = &frame.property_trees;
     if trees.effects.len() == 1 {
         return false;
@@ -85,7 +109,7 @@ pub fn shows_effects(frame: &Frame, viewport: Viewport) -> bool {
     let mut drawn = frame
         .display_list
         .iter()
-        .filter(|item| item.properties.effect != EffectId(0))
+        .filter(|item| matches(item.properties.effect))
         .peekable();
     if drawn.peek().is_none() {
         return false;

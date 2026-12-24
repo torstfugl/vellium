@@ -42,4 +42,4 @@ pub use shared::{
     build_hit_test, build_hit_test_for_document, build_window_frame,
     build_window_frame_with_overlays, resolve_length, resolve_position, window_ime_area,
 };
-pub use visible::{reaches, shows_effects, visible_items};
+pub use visible::{reaches, shows_effects, shows_spreading_effects, visible_items};

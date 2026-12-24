@@ -2057,6 +2057,97 @@ fn effects_that_show_nothing_leave_the_tiles_alone() {
     assert_eq!(gpu.tile_stats().rasterized, 6);
 }
 
+#[test]
+fn a_change_beside_a_faded_box_draws_only_its_own_tiles() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
+    let changed = Rect::new(39.0, 63.0, 40.0, 80.0);
+    let changed = scene.add(ROOT, changed, solid(color(1.0, 0.0, 0.0))).id;
+    let mut faded = solid(color(0.0, 0.0, 1.0));
+    faded.properties.opacity = 0.5;
+    let faded = scene
+        .add(ROOT, Rect::new(700.0, 200.0, 50.0, 50.0), faded)
+        .id;
+    let mut previous = scene.commit(ResourceSeq(0));
+    let mut update = |scene: &Scene, gpu: &mut StaticRenderer| {
+        let mut next = scene.commit(ResourceSeq(0));
+        next.id = FrameId(previous.id.0 + 1);
+        next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
+        assert_tiles_equal(gpu, &previous);
+        assert_tiles_equal(gpu, &next);
+        previous = next;
+        gpu.tile_stats().rasterized
+    };
+    let style = |scene: &mut Scene, id, change: &dyn Fn(&mut PaintValues)| {
+        change(Arc::make_mut(
+            &mut scene.tree.nodes.get_mut(&id).unwrap().style,
+        ));
+    };
+    let green = |values: &mut PaintValues| values.art.background_color = color(0.0, 1.0, 0.0);
+    style(&mut scene, changed, &green);
+    assert_eq!(update(&scene, &mut gpu), 1);
+    style(&mut scene, faded, &green);
+    assert_eq!(update(&scene, &mut gpu), 1);
+
+    // A filter can bring the change to other pixels.
+    style(&mut scene, faded, &|values| {
+        values.properties.filters = Box::new([Filter::Blur(4.0)])
+    });
+    assert_eq!(update(&scene, &mut gpu), 6);
+    style(&mut scene, changed, &|values| {
+        values.art.background_color = color(0.0, 0.0, 0.0)
+    });
+    assert_eq!(update(&scene, &mut gpu), 6);
+}
+
+#[test]
+fn random_changes_among_faded_boxes_match_a_full_draw() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut partial = 0;
+    for seed in 0..60_u32 {
+        let mut state = 0x9e37_79b9_u32.wrapping_mul(seed + 1);
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state % below) as f32
+        };
+        let scale = [1.0, 1.25, 1.5][seed as usize % 3];
+        let mut scene = Scene::new([1100, 650], scale, solid(color(0.9, 0.9, 0.9)));
+        let mut ids = vec![ROOT];
+        for _ in 0..30 {
+            let mut style = solid(color(random(255) / 255.0, random(255) / 255.0, 0.3));
+            style.box_paint.radii = [position(random(6) / 10.0, random(6) / 10.0); 4];
+            if random(2) == 0.0 {
+                style.properties.opacity = 0.25 + random(3) / 4.0;
+            }
+            let rect = Rect::new(
+                random(900) + random(4) / 4.0,
+                random(500) + random(4) / 4.0,
+                random(200) + 1.0,
+                random(120) + 1.0,
+            );
+            let parent = ids[random(ids.len() as u32) as usize];
+            ids.push(scene.add(parent, rect, style).id);
+        }
+        let mut previous = scene.commit(ResourceSeq(0));
+        assert_tiles_equal(&mut gpu, &previous);
+        for step in 2..6 {
+            let id = ids[random(ids.len() as u32 - 1) as usize + 1];
+            let node = scene.tree.nodes.get_mut(&id).unwrap();
+            Arc::make_mut(&mut node.style).art.background_color =
+                color(random(255) / 255.0, 0.5, random(255) / 255.0);
+            let mut next = scene.commit(ResourceSeq(0));
+            next.id = FrameId(step);
+            next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
+            assert_tiles_equal(&mut gpu, &next);
+            partial += usize::from(gpu.tile_stats().reused > 0);
+            previous = next;
+        }
+    }
+    assert!(partial > 200, "{partial} of 240 drawn in part");
+}
+
 /// What is outside the viewport is left out before anything is prepared, so a
 /// larger viewport has to show the same pixels where the two overlap.
 #[test]

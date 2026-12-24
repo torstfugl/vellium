@@ -191,6 +191,14 @@ pub struct EffectNode {
     pub isolated: bool,
 }
 
+impl EffectNode {
+    /// Whether the group only has opacity and a clip, so that each of its
+    /// pixels changes no other than the one it is drawn on.
+    pub fn is_plain(&self) -> bool {
+        self.filters.is_empty() && self.backdrop.is_empty() && self.blend == BlendMode::Normal
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollNode {
     pub parent: ScrollId,

@@ -29,8 +29,9 @@ pub(super) struct TileCache {
     pub tiles: Vec<Tile>,
     pub previous: Option<CommittedFrame>,
     pub viewport: Viewport,
-    /// Whether the scene holds pixels that an effect drew.
-    pub shows_effects: bool,
+    /// Whether the scene holds pixels that a filter, a backdrop or a blend mode
+    /// can have changed.
+    pub spreads: bool,
 }
 
 pub(super) struct Tile {
@@ -81,7 +82,7 @@ impl TileCache {
             tiles,
             previous: None,
             viewport,
-            shows_effects: false,
+            spreads: false,
         }
     }
 

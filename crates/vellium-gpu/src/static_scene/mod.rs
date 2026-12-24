@@ -472,6 +472,7 @@ impl StaticRenderer {
                 targets: &self.targets,
                 nodes: &frame.frame.property_trees.effects,
                 data: &data,
+                areas: &[whole_window(frame)],
                 size,
                 scale,
             };
@@ -564,6 +565,7 @@ impl StaticRenderer {
                     targets: &self.targets,
                     nodes: &list.frame.property_trees.effects,
                     data: &data,
+                    areas: &[whole_window(list)],
                     size,
                     scale,
                 };
@@ -662,6 +664,7 @@ impl StaticRenderer {
                 targets: &self.targets,
                 nodes: &drag_frame.frame.property_trees.effects,
                 data: &data,
+                areas: &[whole_window(&drag_frame)],
                 size,
                 scale: scale as f32,
             };
@@ -730,8 +733,9 @@ impl StaticRenderer {
 
     /// Update the retained scene. What changed is found by 512-pixel tiles, and
     /// drawn over the last frame in one pass. Pixels that a scroll moves go
-    /// through the tiles' textures. Effects sample past the changed area, so a
-    /// changed frame that shows one draws the whole scene.
+    /// through the tiles' textures. Filters, backdrops and blend modes sample
+    /// past the changed area, so a changed frame that shows one draws the whole
+    /// scene.
     pub fn render_cached(&mut self, frame: &CommittedFrame) -> Result<wgpu::Texture, Error> {
         let viewport = frame.viewport;
         self.validate_frame(frame)?;
@@ -749,12 +753,22 @@ impl StaticRenderer {
             .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
         let mut updates = cache.updates(frame, self.resources.changed());
         let changed = updates.iter().any(|update| *update != Update::Keep);
-        let shows_effects = changed && vellium_paint::shows_effects(&frame.frame, viewport);
-        if changed && (shows_effects || cache.shows_effects) {
+        let spreads = changed && vellium_paint::shows_spreading_effects(&frame.frame, viewport);
+        // A scroll can move an effect's items without its clip.
+        let shifts = updates
+            .iter()
+            .any(|update| matches!(update, Update::Shift { .. }));
+        if changed
+            && (spreads
+                || cache.spreads
+                || (shifts && vellium_paint::shows_effects(&frame.frame, viewport)))
+        {
             for (update, tile) in updates.iter_mut().zip(&cache.tiles) {
                 *update = Update::Rasterize(tile.area);
             }
-            cache.shows_effects = shows_effects;
+        }
+        if changed {
+            cache.spreads = spreads;
         }
         self.debug_tiles = if frame
             .debug
@@ -784,7 +798,7 @@ impl StaticRenderer {
         // Without pixels to keep, one pass over the scene does it.
         let whole =
             |(tile, update): (&tiles::Tile, &Update)| *update == Update::Rasterize(tile.area);
-        if shows_effects || (changed && cache.tiles.iter().zip(&updates).all(whole)) {
+        if changed && cache.tiles.iter().zip(&updates).all(whole) {
             let mut encoder = self.device.create_command_encoder(&Default::default());
             self.draw_scene(frame, &cache.scene, &mut encoder)?;
             self.submit_frame(encoder)?;
@@ -829,10 +843,19 @@ impl StaticRenderer {
                     viewport.device,
                     viewport.scale as f32,
                 )?;
-                let mut pass = cache.scene.pass(&mut encoder, wgpu::LoadOp::Load);
-                for area in tiles::joined(areas) {
-                    raster.draw(&mut pass, &data.batches, area);
-                }
+                let mut passes = Passes {
+                    device: &self.device,
+                    encoder: &mut encoder,
+                    raster,
+                    effects: &self.effects,
+                    targets: &self.targets,
+                    nodes: &frame.frame.property_trees.effects,
+                    data: &data,
+                    areas: &tiles::joined(areas),
+                    size: viewport.device,
+                    scale: viewport.scale as f32,
+                };
+                passes.group(EffectId(0), &cache.scene, &data.batches, wgpu::LoadOp::Load);
             }
             self.submit_frame(encoder)?;
         } else {
@@ -1173,6 +1196,13 @@ impl BoundRaster<'_> {
     }
 }
 
+/// The parts of an area that are in others.
+fn parts(others: &[PixelRect], area: PixelRect) -> impl Iterator<Item = PixelRect> {
+    others
+        .iter()
+        .filter_map(move |&other| intersection(area, other))
+}
+
 struct Passes<'a> {
     device: &'a wgpu::Device,
     encoder: &'a mut wgpu::CommandEncoder,
@@ -1181,6 +1211,9 @@ struct Passes<'a> {
     targets: &'a Targets,
     nodes: &'a [EffectNode],
     data: &'a Prepared,
+    /// The only pixels that may change, in areas that share none. They take
+    /// in the whole window unless all groups are plain.
+    areas: &'a [PixelRect],
     size: [u32; 2],
     scale: f32,
 }
@@ -1216,7 +1249,7 @@ impl Passes<'_> {
                     if !round.has_room(layer.area) {
                         self.round(target, std::mem::take(&mut round), &mut load);
                     }
-                    if layer.area[2] != 0 {
+                    if parts(self.areas, layer.area).next().is_some() {
                         round.composite(layer);
                     }
                 } else {
@@ -1242,11 +1275,7 @@ impl Passes<'_> {
     /// opacity and a clip.
     fn layer<'b>(&self, id: EffectId, batches: &'b [Batch]) -> Option<Layer<'b>> {
         let effect = &self.nodes[id.0 as usize];
-        (effect.filters.is_empty()
-            && effect.backdrop.is_empty()
-            && effect.blend == BlendMode::Normal
-            && batches.iter().all(|batch| batch.effect == id))
-        .then(|| Layer {
+        (effect.is_plain() && batches.iter().all(|batch| batch.effect == id)).then(|| Layer {
             batches,
             area: self.painted_area(id, batches),
             opacity: effect.opacity,
@@ -1258,14 +1287,15 @@ impl Passes<'_> {
         if round.steps.is_empty() {
             return;
         }
-        let whole = [0, 0, self.size[0], self.size[1]];
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let mut composites = Vec::new();
         if !round.layers.is_empty() {
             let shared = self.targets.layer(self.device, self.size);
             let mut pass = shared.pass(self.encoder, clear);
             for layer in &round.layers {
-                self.raster.draw(&mut pass, layer.batches, layer.area);
+                for area in parts(self.areas, layer.area) {
+                    self.raster.draw(&mut pass, layer.batches, area);
+                }
             }
             drop(pass);
             let masks: Vec<_> = round
@@ -1287,10 +1317,16 @@ impl Passes<'_> {
         let mut pass = target.pass(self.encoder, std::mem::replace(load, wgpu::LoadOp::Load));
         for step in &round.steps {
             match *step {
-                Step::Draw(batches) => self.raster.draw(&mut pass, batches, whole),
+                Step::Draw(batches) => {
+                    for &area in self.areas {
+                        self.raster.draw(&mut pass, batches, area);
+                    }
+                }
                 Step::Composite(index) => {
-                    let area = Some(round.layers[index].area);
-                    self.effects.run(&mut pass, &composites[index], true, area);
+                    for area in parts(self.areas, round.layers[index].area) {
+                        self.effects
+                            .run(&mut pass, &composites[index], true, Some(area));
+                    }
                 }
             }
         }
@@ -1346,10 +1382,7 @@ impl Passes<'_> {
             let mut node = batch.effect;
             while node != id && node != EffectId(0) {
                 let nested = &self.nodes[node.0 as usize];
-                if !nested.filters.is_empty()
-                    || !nested.backdrop.is_empty()
-                    || nested.blend != BlendMode::Normal
-                {
+                if !nested.is_plain() {
                     return full;
                 }
                 node = nested.parent;
@@ -1412,15 +1445,16 @@ impl Passes<'_> {
         let mask = masks.composite.map(|index| self.mask(&[(index, area)]));
         let mask_view = mask.as_ref().map_or(&filtered.view, |mask| &mask.view);
         if effect.blend == BlendMode::Normal {
-            self.effects.draw_in(
+            let bind = self.effects.bind(
                 self.device,
-                self.encoder,
-                parent,
                 [&filtered.view, &filtered.view, mask_view],
                 Params::opacity(effect.opacity).with_mask(mask.is_some()),
-                true,
-                Some(area),
             );
+            let areas: Vec<_> = parts(self.areas, area).collect();
+            let mut pass = parent.pass(self.encoder, wgpu::LoadOp::Load);
+            for area in areas {
+                self.effects.run(&mut pass, &bind, true, Some(area));
+            }
         } else {
             let backdrop = parent.copy(self.device, self.encoder, self.targets, self.size);
             self.effects.draw(
