@@ -1638,3 +1638,30 @@ fn text_between_the_blocks_of_a_long_stack_is_where_a_flat_layout_puts_it() {
     edits.insert(stack, added, texts[2]);
     engines.check(&mut edits, &[stack], &[], &|| "an insert".into());
 }
+
+/// A segment is as high as its items reach, also where the last of them has
+/// margins and no height, which does not overflow a flat stack.
+#[test]
+fn a_flat_item_at_the_end_of_a_segment_does_not_overflow() {
+    const CSS: &str = "
+        body { margin: 0; font: 15px/20px sans-serif }
+        #stack { height: 30px }
+    ";
+    let pack = Fixture::new(CSS).pack();
+    for last in [
+        "display: table; margin-top: 16px",
+        "height: 10px; position: relative; top: -40px",
+        "display: flow-root; margin-top: 16px; transform: translateY(5px)",
+    ] {
+        let mut engines = Engines::new(&pack);
+        let mut edits = Edits::new();
+        let stack = edits.element(super::BODY, "div", &[("id", "stack")]);
+        for _ in 0..200 {
+            edits.element(stack, "div", &[("style", "height: 10px")]);
+        }
+        edits.element(stack, "div", &[("style", last)]);
+        engines.check(&mut edits, &[stack], &[], &|| last.to_owned());
+        let counts = engines.updated.layout_counts();
+        assert_eq!(counts.stacks_segmented, 1, "{last}: {counts}");
+    }
+}

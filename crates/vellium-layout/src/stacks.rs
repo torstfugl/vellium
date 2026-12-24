@@ -200,7 +200,7 @@ impl BoxTree<'_> {
         };
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         let top = stack.top.clone();
-        let output = taffy::compute_block_layout(self, id, input, block.as_deref_mut());
+        let mut output = taffy::compute_block_layout(self, id, input, block.as_deref_mut());
         if !full {
             return output;
         }
@@ -224,6 +224,28 @@ impl BoxTree<'_> {
             self[id].held = Some(Box::new(Held { reason, children }));
             self[id].cache.clear();
             return taffy::compute_block_layout(self, id, input, block);
+        }
+        if !scrolls(&self[id].style) {
+            // Taffy counts the height of the segments, which a last item with
+            // no height or that moved up does not fill.
+            let border = self[id]
+                .style
+                .border
+                .resolve_or_zero(input.parent_size.width, |handle, basis| {
+                    self.calcs.resolve(handle, basis)
+                });
+            let ends = top.iter().filter_map(|&segment| {
+                let far = overflow_contribution(&self[segment])?;
+                Some(self[segment].layout.location.y - border.top + far.bottom)
+            });
+            let overflow = output.scrollable_overflow_rect;
+            output.scrollable_overflow_rect = taffy::ScrollableOverflow::new(
+                Rect {
+                    bottom: ends.fold(0.0, f32::max),
+                    ..overflow.rect()
+                },
+                overflow.is_reversed(),
+            );
         }
         output
     }
@@ -780,7 +802,11 @@ pub(crate) fn collapses_through(node: &crate::tree::BoxNode) -> bool {
 /// The edges a box adds to its scroll container's overflow, from its
 /// border box origin, as Taffy has them. A box with no extent adds none.
 pub(crate) fn overflow_contribution(node: &crate::tree::BoxNode) -> Option<Rect<f32>> {
-    let area = contribution(node, node.layout.scrollable_overflow_rect.rect());
+    let mut area = contribution(node, node.layout.scrollable_overflow_rect.rect());
+    if let Content::Segment(segment) = &node.content {
+        // Its own height is not that of a box.
+        area.bottom = segment.far.bottom;
+    }
     (area.right > 0.0 && area.bottom > 0.0).then_some(area)
 }
 
