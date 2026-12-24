@@ -28,6 +28,13 @@ export function onLine([node, offset]: CaretPoint): CaretPoint {
   }
 }
 
+/** The line of a position between blocks, in the text that ends there if there is some. */
+export function inLine(point: CaretPoint): CaretPoint {
+  const [node, offset] = onLine(point);
+  const previous = isText(node) ? undefined : childrenOf(node)[offset - 1];
+  return isText(previous) ? [previous, previous.length] : [node, offset];
+}
+
 /** The link that text at its edge stays out of, as typing in Chromium does. */
 function linkEdge(text: Text, offset: number): { link: Element; end: boolean } | null {
   const end = offset === text.length;

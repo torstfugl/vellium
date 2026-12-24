@@ -98,3 +98,18 @@ test("presses select as in Chromium", options, () => compareInput([
   [`<p id=p>alpha beta</p>`, { click: at("p", 8), count: 2 }, "shift+ArrowRight", "shift+ArrowLeft"],
   [`<p id=p>alpha beta</p>`, { click: at("p", 8), count: 2 }, { click: at("p", 7) }],
 ]));
+
+test("copied and pasted formatting is Chromium's", options, () => compareInput([
+  ...["<p>x <a href=http://x.test/>l[in]k</a> y</p>", "<p>x <b>[bold]</b> y</p>", "<ul><li>a[a</li><li>b]b</li></ul><p>x</p>"]
+    .map(markup => [host(markup), "ctrl+c", { run: "getSelection().selectAllChildren(host); getSelection().collapseToEnd()" }, "ctrl+v"]),
+  ...["<p>a<b>x|y</b></p>", "<p>a<a href=http://a.test/>x|</a>b</p>", "<ul><li>x|y</li></ul>", "<ul><li>|<br></li><li>z</li></ul>", "<p>x|y</p>"]
+    .flatMap(markup => ["<b>T</b>", "<a href=http://t.test/>T</a>", "<ul><li>T</li><li>U</li></ul>"].map(html => [host(markup), { paste: html }])),
+  // Without its formatting, and with the other keys Windows and Linux have.
+  [host("<p>a[b]c</p>"), "ctrl+c", "ctrl+shift+v"],
+  [host("<p>a[b]c</p>"), "ctrl+Insert", "shift+Delete", "shift+Insert"],
+  ["<input id=h type=password value='a[b]c'>", "ctrl+c", "ctrl+x"],
+].map(([markup, ...steps]) => [markup, ...steps, { run: "log.length = 0" }])));
+
+test("a composition ends where it is and is one step to undo", options, () => compareInput([
+  [host("<p>a|b</p>"), { compose: "한" }, { commit: "한" }, { compose: "그" }, { commit: "그" }, " ", { compose: "a" }, { commit: "ab" }, "ctrl+z"],
+]));

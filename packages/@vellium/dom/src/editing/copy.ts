@@ -4,12 +4,13 @@
 import { childrenOf, Element, nativeRead, Text } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, InputEvent } from "../events.js";
-import { StaticRange } from "../range.js";
+import { newRange, StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { deleteSelection } from "./delete.js";
 import { recordEdit } from "./history.js";
-import { editingHostFor } from "./host.js";
+import { inLine } from "./insert.js";
+import { editingHostFor, editingState } from "./host.js";
 
 export type DocumentClip = {
   /** Where the copy or cut event goes: the element the selection starts in. */
@@ -70,8 +71,13 @@ function startElement(document: Document, range: Range): Element {
 export function documentClip(document: Document): DocumentClip | null {
   const selection = documentSelection(document);
   if (selection.rangeCount === 0) return null;
-  const range = selection.getRangeAt(0).cloneRange();
+  let range = selection.getRangeAt(0).cloneRange();
   const host = editingHostFor(range.startContainer);
+  if (host !== null && range.collapsed) {
+    // A caret between blocks is on the line where it shows.
+    const [node, offset] = inLine([range.startContainer, range.startOffset]);
+    range = newRange(document, node, offset, node, offset);
+  }
   return {
     target: startElement(document, range), range,
     host: host !== null && host === editingHostFor(range.endContainer) ? host : null,
@@ -81,8 +87,18 @@ export function documentClip(document: Document): DocumentClip | null {
 const escapeText = (text: string): string => text.replace(/&/g, "&amp;").replace(/ /g, "&nbsp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escapeAttribute = (text: string): string => escapeText(text).replace(/"/g, "&quot;");
 
-function styleText(element: Element): string {
+/** What an element's own tag already says. */
+const ownStyles: Record<string, string[]> = {
+  a: ["color", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"], b: ["font-weight"], strong: ["font-weight"],
+  i: ["font-style"], em: ["font-style"], h1: ["font-size", "font-weight"], h2: ["font-size", "font-weight"], h3: ["font-size", "font-weight"],
+  h4: ["font-size", "font-weight"], h5: ["font-size", "font-weight"], h6: ["font-size", "font-weight"],
+};
+// What Chromium wraps around text copied from inside it.
+const wrappers = new Set("a b em h1 h2 h3 h4 h5 h6 i li ol pre s strike strong u ul".split(" "));
+
+function styleText(element: Element, own = true): string {
   return copiedProperties.map(property => {
+    if (!own && ownStyles[element.localName]?.includes(property)) return "";
     const value = computed(element, property);
     return value === "" ? "" : `${property}: ${value};`;
   }).filter(Boolean).join(" ");
@@ -121,9 +137,16 @@ export function selectionMarkup(range: Range): string {
     return openTag(node, top ? styleText(node) : "") + children + `</${node.localName}>`;
   }
   const common = range.commonAncestorContainer;
-  if (common instanceof Text) return serialize(common, true);
+  if (common instanceof Text) {
+    const around: Element[] = [];
+    for (let element = common.parentElement; element !== null && wrappers.has(element.localName) && element !== editingHostFor(element);
+         element = element.parentElement) around.push(element);
+    if (around.length === 0) return serialize(common, true);
+    return around.reduce((markup, element, index) =>
+      openTag(element, index === around.length - 1 ? styleText(element, false) : "") + markup + `</${element.localName}>`, serialize(common, false));
+  }
   let markup = childrenOf(common).map(child => serialize(child, true)).join("");
-  for (let element = common instanceof Element ? common : null; element !== null && formatting.has(element.localName);
+  for (let element = common instanceof Element ? common : null; element !== null && (formatting.has(element.localName) || /^[ou]l$/.test(element.localName));
        element = element.parentElement) {
     markup = openTag(element, styleText(element)) + markup + `</${element.localName}>`;
   }
@@ -138,8 +161,9 @@ export function blockOf(node: Node, host: Element): Element {
 
 /** The editing part of a cut, once the clipboard holds the selection. */
 export function cutSelection(clip: DocumentClip, time: number): void {
+  const plaintext = clip.host !== null && editingState(clip.host) === "plaintext-only";
   const init = { inputType: "deleteByCut", bubbles: true, composed: true };
-  const before = new InputEvent("beforeinput", { ...init, cancelable: true, targetRanges: [new StaticRange(clip.range)] });
+  const before = new InputEvent("beforeinput", { ...init, cancelable: true, targetRanges: plaintext ? [] : [new StaticRange(clip.range)] });
   if (!dispatchTrustedEvent(clip.target, before, time)) return;
   // A listener may have moved the selection or ended editing.
   const live = documentClip(clip.target.ownerDocument);

@@ -11,7 +11,7 @@ import { atoms, blockOf, blockTags, computed, documentClip, isBlock } from "./co
 import { deleteSelection } from "./delete.js";
 import { recordEdit } from "./history.js";
 import { editingState } from "./host.js";
-import { splitText } from "./insert.js";
+import { inLine, splitText } from "./insert.js";
 import { adjacent, isElement, isLineBreak, isText, preservesSpaces, visibleSpaces } from "./text.js";
 import type { CaretPoint as Point } from "./text.js";
 
@@ -217,16 +217,34 @@ function startOf(parent: Node, next: Node | null): Point {
 function insertContent(host: Element, caret: Point, pasted: Pasted): { caret: Point; texts: Set<Text>; added: Node[] } {
   const texts = new Set<Text>();
   const container = blockOf(caret[0], host);
-  const { nodes } = pasted;
+  // A list pasted into an item gives it more items.
+  const nodes = container.localName !== "li" ? pasted.nodes :
+    pasted.nodes.flatMap(node => isElement(node) && /^[ou]l$/.test(node.localName) ? [...childrenOf(node)] : [node]);
   if (nodes.length === 0) return { caret, texts, added: [] };
   const empty = isEmpty(container);
   if (empty) {
     container.replaceChildren();
     caret = [container, 0];
   }
-  if (!nodes.some(blockElement)) return { caret: insertInline(caret, nodes, texts), texts, added: [...nodes] };
+  // Markup keeps its own formatting, so what is around the caret splits.
+  const apart = (point: Point): Point => {
+    const around: Element[] = [];
+    for (let at = isElement(point[0]) ? point[0] : point[0].parentElement!; at !== container; at = at.parentElement!) around.push(at);
+    const bare = nodes.every(isText);
+    if (!pasted.html || !around.some(element => !bare || !/^(a|code)$/.test(element.localName))) return point;
+    const next = splitUpTo(point, container, texts);
+    return [container, next === null ? childrenOf(container).length : nodeIndex(next)];
+  };
+  if (!nodes.some(blockElement)) return { caret: insertInline(apart(caret), nodes, texts), texts, added: [...nodes] };
   if (empty) {
-    container.append(...nodes);
+    // A paragraph holds no blocks, and an item no items, so they take its place.
+    const inside = container === host || !(/^(p|h[1-6]|pre)$/.test(container.localName) ||
+      container.localName === "li" && nodes.every(node => blank(node) || isElement(node) && node.localName === "li"));
+    if (inside) container.append(...nodes);
+    else {
+      for (const node of nodes) container.parentNode!.insertBefore(node, container);
+      container.remove();
+    }
     for (const node of nodes) if (isText(node)) texts.add(node);
     return { caret: endOf(nodes[nodes.length - 1]), texts, added: [...nodes] };
   }
@@ -235,7 +253,8 @@ function insertContent(host: Element, caret: Point, pasted: Pasted): { caret: Po
   const middle = [...nodes];
   // Plain lines pasted into a list item become items of their own.
   const joins = (node: Node | undefined): node is Element => isElement(node) &&
-    (node.localName === "div" || node.localName === "p") && (pasted.html || container.localName !== "li");
+    (node.localName === "div" || node.localName === "p" ||
+      nodes.length === 1 && /^h[1-6]$/.test(node.localName) && node.localName === container.localName) && (pasted.html || container.localName !== "li");
   const contents = (block: Element): Node[] => {
     if (isEmpty(block)) return [];
     const children = [...childrenOf(block)];
@@ -264,6 +283,7 @@ function insertContent(host: Element, caret: Point, pasted: Pasted): { caret: Po
   }
   const added = [...head, ...middle, ...tail];
 
+  if (joinedFirst) caret = apart(caret);
   caret = insertInline(caret, head, texts);
   // A lone paragraph merges into the caret's line, and closes it when it was
   // the host's own.
@@ -389,7 +409,7 @@ export function insertAtSelection(host: Element, range: Range,
   const selection = documentSelection(host.ownerDocument);
   if (!range.collapsed) deleteSelection(range, host, false);
   if (selection.anchorNode === null || !host.contains(selection.anchorNode)) return false;
-  const at: Point = [selection.anchorNode, selection.anchorOffset];
+  const at: Point = inLine([selection.anchorNode, selection.anchorOffset]);
   if (plaintext || html === null && preservesSpaces(at[0])) {
     selection.collapse(...insertRaw(host, at, normalized));
   } else {
