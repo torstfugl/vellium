@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 use vellium_types::{
     Rect,
@@ -7,9 +9,65 @@ use vellium_types::{
 };
 
 use crate::{
-    CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, hit::world_transforms,
-    visible::shows_spreading_effects,
+    CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, PropertyRefs, PropertyTrees,
+    hit::world_transforms, properties::has_depth, visible::shows_spreading_effects,
 };
+
+/// What draws somewhere else or in another way though its item is the same.
+struct Moved {
+    before: Vec<Matrix>,
+    transforms: Vec<bool>,
+    clips: Vec<bool>,
+    effects: Vec<bool>,
+}
+
+impl Moved {
+    /// `None` if the trees differ in more than the values of their nodes, or
+    /// boxes in a 3D space moved, which can change what is in front.
+    fn between(old: &PropertyTrees, next: &PropertyTrees, after: &[Matrix]) -> Option<Self> {
+        if old.transforms.len() != next.transforms.len()
+            || old.clips.len() != next.clips.len()
+            || old.effects.len() != next.effects.len()
+            || old.scrolls != next.scrolls
+        {
+            return None;
+        }
+        let before = world_transforms(old);
+        let transforms: Vec<_> = before.iter().zip(after).map(|(a, b)| a != b).collect();
+        let deep = |trees: &PropertyTrees| {
+            let mut nodes = trees.transforms.iter();
+            nodes.any(|node| node.preserve_3d || has_depth(&node.local))
+        };
+        if transforms.contains(&true) && (deep(old) || deep(next)) {
+            return None;
+        }
+        // Parents come before their children, and the first node has none.
+        let mut clips: Vec<bool> = Vec::with_capacity(next.clips.len());
+        for (a, b) in old.clips.iter().zip(&*next.clips) {
+            let above = clips.get(b.parent.0 as usize) == Some(&true);
+            clips.push(above || a != b || transforms[b.space.0 as usize]);
+        }
+        let mut effects: Vec<bool> = Vec::with_capacity(next.effects.len());
+        for (a, b) in old.effects.iter().zip(&*next.effects) {
+            let above = effects.get(b.parent.0 as usize) == Some(&true);
+            effects.push(
+                above || a != b || transforms[b.space.0 as usize] || clips[b.clip.0 as usize],
+            );
+        }
+        Some(Self {
+            before,
+            transforms,
+            clips,
+            effects,
+        })
+    }
+
+    fn has(&self, refs: PropertyRefs) -> bool {
+        self.transforms[refs.transform.0 as usize]
+            || self.clips[refs.clip.0 as usize]
+            || self.effects[refs.effect.0 as usize]
+    }
+}
 
 /// `changed` is the last resource update that changes frames already drawn.
 pub fn frame_damage(
@@ -18,15 +76,36 @@ pub fn frame_damage(
     next: &Frame,
     changed: ResourceSeq,
 ) -> Damage {
-    let old = &previous.frame;
-    if old.focus != next.focus
-        || previous.viewport != viewport
-        || old.property_trees != next.property_trees
-        || changed > old.resource_updates
-    {
+    if previous.frame.property_trees != next.property_trees {
         return Damage::Full;
     }
-    if old.display_list == next.display_list {
+    drawn_damage(previous, viewport, next, changed)
+}
+
+/// Like [`frame_damage`], and also follows boxes that fade or move, whose
+/// property trees differ. The areas only say which pixels to draw again. Empty
+/// ones do not mean that the frames are the same in other ways.
+pub fn drawn_damage(
+    previous: &CommittedFrame,
+    viewport: Viewport,
+    next: &Frame,
+    changed: ResourceSeq,
+) -> Damage {
+    let old = &previous.frame;
+    if old.focus != next.focus || previous.viewport != viewport || changed > old.resource_updates {
+        return Damage::Full;
+    }
+    let world = world_transforms(&next.property_trees);
+    let moved = if old.property_trees == next.property_trees {
+        None
+    } else {
+        let moved = Moved::between(&old.property_trees, &next.property_trees, &world);
+        if moved.is_none() {
+            return Damage::Full;
+        }
+        moved
+    };
+    if moved.is_none() && old.display_list == next.display_list {
         return Damage::Rects {
             base: previous.id,
             rects: Box::new([]),
@@ -54,16 +133,19 @@ pub fn frame_damage(
         .enumerate()
         .map(|(index, item)| ((item.document, item.id), (index, item)))
         .collect();
+    let before_world = moved.as_ref().map_or(&world, |moved| &moved.before);
+    let same_list = Arc::ptr_eq(olds, nexts);
     let mut last = None;
     let mut rects = Vec::new();
-    let world = world_transforms(&next.property_trees);
-    let mut add = |item: &DisplayItem| {
+    let mut add = |item: &DisplayItem, world: &[Matrix]| {
         let matrix = world[item.properties.transform.0 as usize];
         let Some(bounds) = item.ink().and_then(|ink| project_bounds(ink, matrix)) else {
             return false;
         };
-        // A path's sprite can snap to the pixel beside it.
-        let fringe = if matches!(item.primitive, Primitive::Path(_)) {
+        // A path's sprite can snap to the pixel beside it, and the corner of a
+        // turned box has its soft edge further out.
+        let turned = matrix[0][1] != 0.0 || matrix[1][0] != 0.0;
+        let fringe = if turned || matches!(item.primitive, Primitive::Path(_)) {
             2.0
         } else {
             1.0
@@ -99,16 +181,19 @@ pub fn frame_damage(
             None
         };
         if let Some(old) = kept {
-            if old != next && !(add(old) && add(next)) {
+            let moves = moved.as_ref().is_some_and(|m| m.has(next.properties));
+            if (moves || (!same_list && old != next))
+                && !(add(old, before_world) && add(next, &world))
+            {
                 return Damage::Full;
             }
-        } else if !add(next) {
+        } else if !add(next, &world) {
             return Damage::Full;
         }
     }
     // Visit removals in their original paint order for deterministic damage.
     for old in &olds[start..olds.len() - end] {
-        if before.contains_key(&(old.document, old.id)) && !add(old) {
+        if before.contains_key(&(old.document, old.id)) && !add(old, before_world) {
             return Damage::Full;
         }
     }

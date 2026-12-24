@@ -25,7 +25,7 @@ mod tests;
 
 pub use animation::{AnimationSample, AnimationTarget};
 pub use counts::PaintCounts;
-pub use damage::{frame_damage, project_bounds};
+pub use damage::{drawn_damage, frame_damage, project_bounds};
 pub use debug_overlay::{DebugView, LayerKind, layers};
 pub use drag_image::{
     DRAG_IMAGE_ALPHA, DragImage, DragOverlay, build_drag_image, build_drag_image_clipped,

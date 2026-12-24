@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use vellium_paint::{
     ClipId, ClipShape, CommittedFrame, Damage, Matrix, Primitive, ScrollId, TransformId,
-    frame_damage, project_bounds, world_transforms,
+    drawn_damage, project_bounds, world_transforms,
 };
 use vellium_types::{
     Rect, Size,
@@ -138,8 +138,9 @@ impl TileCache {
             {
                 b.damage.clone()
             }
-            // Frames between these two were never drawn.
-            _ => frame_damage(old, frame.viewport, b, changed),
+            // Something fades or moves, or frames between these two were never
+            // drawn.
+            _ => drawn_damage(old, frame.viewport, b, changed),
         };
         let Damage::Rects { rects, .. } = damage else {
             return self.all();

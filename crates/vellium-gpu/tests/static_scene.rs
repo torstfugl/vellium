@@ -2054,7 +2054,7 @@ fn effects_that_show_nothing_leave_the_tiles_alone() {
     let mut gone = scene.commit(ResourceSeq(0));
     gone.id = FrameId(3);
     assert_tiles_equal(&mut gpu, &gone);
-    assert_eq!(gpu.tile_stats().rasterized, 6);
+    assert_eq!(gpu.tile_stats().rasterized, 2);
 }
 
 #[test]
@@ -2100,11 +2100,28 @@ fn a_change_beside_a_faded_box_draws_only_its_own_tiles() {
     assert_eq!(update(&scene, &mut gpu), 6);
 }
 
+/// `VELLIUM_GPU_SEEDS=100..200` runs other seeds than the usual few.
+fn faded_seeds() -> std::ops::Range<u32> {
+    let seeds = std::env::var("VELLIUM_GPU_SEEDS").unwrap_or_else(|_| "0..60".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    from.parse().unwrap()..to.parse().unwrap()
+}
+
+fn turned(angle: f32) -> Transform {
+    let (sin, cos) = angle.sin_cos();
+    Transform::Matrix([
+        [cos, sin, 0.0, 0.0],
+        [-sin, cos, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+        [10.0 * cos, 5.0, 0.0, 1.0],
+    ])
+}
+
 #[test]
 fn random_changes_among_faded_boxes_match_a_full_draw() {
     let Some(mut gpu) = gpu() else { return };
     let mut partial = 0;
-    for seed in 0..60_u32 {
+    for seed in faded_seeds() {
         let mut state = 0x9e37_79b9_u32.wrapping_mul(seed + 1);
         let mut random = move |below: u32| {
             state ^= state << 13;
@@ -2119,7 +2136,25 @@ fn random_changes_among_faded_boxes_match_a_full_draw() {
             let mut style = solid(color(random(255) / 255.0, random(255) / 255.0, 0.3));
             style.box_paint.radii = [position(random(6) / 10.0, random(6) / 10.0); 4];
             if random(2) == 0.0 {
-                style.properties.opacity = 0.25 + random(3) / 4.0;
+                style.properties.opacity = 0.25 + random(2) / 4.0;
+            }
+            if random(3) == 0.0 {
+                style.properties.transform = Box::new([turned(random(628) / 100.0)]);
+            }
+            if random(4) == 0.0 {
+                let inset = length(random(20));
+                style.properties.clip = Some(Clip {
+                    reference_box: GeometryBox::Border,
+                    shape: ClipShape::Inset {
+                        edges: Edges {
+                            left: inset,
+                            top: inset,
+                            right: inset,
+                            bottom: length(0.0),
+                        },
+                        radii: [position(0.2, 0.2); 4],
+                    },
+                });
             }
             let rect = Rect::new(
                 random(900) + random(4) / 4.0,
@@ -2135,8 +2170,14 @@ fn random_changes_among_faded_boxes_match_a_full_draw() {
         for step in 2..6 {
             let id = ids[random(ids.len() as u32 - 1) as usize + 1];
             let node = scene.tree.nodes.get_mut(&id).unwrap();
-            Arc::make_mut(&mut node.style).art.background_color =
-                color(random(255) / 255.0, 0.5, random(255) / 255.0);
+            let style = Arc::make_mut(&mut node.style);
+            if style.properties.opacity != 1.0 && random(2) == 0.0 {
+                style.properties.opacity = 0.2 + random(6) / 10.0;
+            } else if !style.properties.transform.is_empty() && random(2) == 0.0 {
+                style.properties.transform = Box::new([turned(random(628) / 100.0)]);
+            } else {
+                style.art.background_color = color(random(255) / 255.0, 0.5, random(255) / 255.0);
+            }
             let mut next = scene.commit(ResourceSeq(0));
             next.id = FrameId(step);
             next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
@@ -2145,7 +2186,8 @@ fn random_changes_among_faded_boxes_match_a_full_draw() {
             previous = next;
         }
     }
-    assert!(partial > 200, "{partial} of 240 drawn in part");
+    let drawn = faded_seeds().len() * 4;
+    assert!(partial > drawn / 2, "{partial} of {drawn} drawn in part");
 }
 
 /// What is outside the viewport is left out before anything is prepared, so a
