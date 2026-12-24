@@ -56,6 +56,8 @@ mod incremental;
 mod inline_tests;
 #[path = "static_layout/pages.rs"]
 mod pages;
+#[path = "static_layout/offsets.rs"]
+mod offset_tests;
 #[path = "static_layout/popover.rs"]
 mod popover_tests;
 #[path = "static_layout/queries.rs"]
@@ -269,7 +271,8 @@ fn captures_sticky_scroll_geometry_and_propagates_body_background() {
     assert_eq!(scroll.content, Rect::new(0.0, 0.0, width, 180.0));
     assert!(scroll.scroll_y && scroll.clip_y);
     let constraint = find(tree, sticky).sticky.as_deref().unwrap();
-    assert_eq!(constraint.containing_rect, scroll.scrollport);
+    // Chromium lets it stick to the end of the content.
+    assert_eq!(constraint.containing_rect, scroll.content);
     assert_eq!(constraint.scroll_owner.raw(), scroller);
     assert_eq!(constraint.insets.top, Some(6.0));
     assert_eq!(find(tree, sticky).border_box.origin.y, 0.0);

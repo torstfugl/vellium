@@ -216,27 +216,37 @@ impl Emitter<'_, '_> {
                     })
                 });
         let sticky = (data.style.position == taffy::Position::Sticky).then(|| {
-            let target = std::iter::successors(data.parent, |&id| self.tree[id].parent)
-                .filter_map(|id| self.tree[id].emission.fragment)
-                .filter_map(|id| self.fragments.nodes.get(&id)?.scroll.as_deref())
-                .find(|scroll| scroll.owner == context.scroll_owner)
-                .map_or(taffy::Size::ZERO, |scroll| taffy::Size {
-                    width: scroll.scrollport.size.width,
-                    height: scroll.scrollport.size.height,
+            // As in Chromium it sticks inside of the padding of its scroller.
+            let (target, padding) = std::iter::successors(data.parent, |&id| self.tree[id].parent)
+                .filter_map(|id| self.fragments.nodes.get(&self.tree[id].emission.fragment?))
+                .filter_map(|fragment| Some((fragment.scroll.as_deref()?, fragment.padding)))
+                .find(|(scroll, _)| scroll.owner == context.scroll_owner)
+                .map_or_else(Default::default, |(scroll, padding)| {
+                    (inset(scroll.scrollport, padding).size, padding)
                 });
             let resolve = |value: taffy::LengthPercentageAuto, basis| {
                 value.resolve_to_option(basis, |handle, basis| {
                     self.tree.calcs.resolve(handle, basis)
                 })
             };
+            // Right in its scroller it goes as far as the content does.
+            let scrolled = context
+                .parent
+                .and_then(|parent| self.fragments.nodes.get(&parent))
+                .and_then(|parent| Some((parent, parent.scroll.as_deref()?)))
+                .filter(|(_, scroll)| scroll.owner == context.scroll_owner)
+                .map(|(parent, scroll)| inset(scroll.content, parent.padding));
             Box::new(StickyConstraints {
                 scroll_owner: context.scroll_owner,
-                containing_rect: context.content,
+                containing_rect: scrolled.unwrap_or(context.content),
                 insets: Edges {
-                    top: resolve(data.style.inset.top, target.height),
-                    bottom: resolve(data.style.inset.bottom, target.height),
-                    left: resolve(data.style.inset.left, target.width),
-                    right: resolve(data.style.inset.right, target.width),
+                    top: resolve(data.style.inset.top, target.height).map(|top| top + padding.top),
+                    bottom: resolve(data.style.inset.bottom, target.height)
+                        .map(|bottom| bottom + padding.bottom),
+                    left: resolve(data.style.inset.left, target.width)
+                        .map(|left| left + padding.left),
+                    right: resolve(data.style.inset.right, target.width)
+                        .map(|right| right + padding.right),
                 },
             })
         });

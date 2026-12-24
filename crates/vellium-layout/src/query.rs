@@ -519,6 +519,8 @@ impl<'a> Geometry<'a> {
         transform
     }
 
+    /// How far a sticky box is from its place in the flow. Sticky boxes around
+    /// it in the same scroller have moved it and the box it stays in already.
     fn sticky(&self, item: &Fragment) -> Point {
         let Some(sticky) = item.sticky.as_deref() else {
             return Point::default();
@@ -530,8 +532,16 @@ impl<'a> Geometry<'a> {
             return Point::default();
         };
         let offset = frame.offset;
-        let bounds = self.tree.resolve(item.id, item.border_box);
-        let parent = self.tree.resolve(item.id, sticky.containing_rect);
+        let moved = self
+            .ancestors(item)
+            .take_while(|f| f.id != scroller.id)
+            .fold(Point::default(), |moved, f| moved.offset(self.sticky(f)));
+        let at = |mut rect: Rect| {
+            rect.origin = rect.origin.offset(moved);
+            rect
+        };
+        let bounds = at(self.tree.resolve(item.id, item.border_box));
+        let parent = at(self.tree.resolve(item.id, sticky.containing_rect));
         let port = self.tree.resolve(scroller.id, frame.scrollport);
         Point {
             x: sticky_axis(
@@ -566,20 +576,36 @@ impl<'a> Geometry<'a> {
         };
         let bounds = bounding(areas.iter().map(|&(f, area)| self.tree.resolve(f.id, area)));
         let offset_parent = self.offset_parent(owner, first);
-        let origin =
-            offset_parent
-                .and_then(|id| self.boxes(id).next())
-                .map_or(Point::default(), |f| {
-                    // An inline element has no client area to leave its
-                    // border out of.
-                    let border = if is_inline_slice(f) {
-                        Default::default()
-                    } else {
-                        self.part_border(f.owner).unwrap_or(f.border)
-                    };
-                    self.tree.resolve(f.id, inset(f.border_box, border)).origin
+        let parent = offset_parent.and_then(|id| self.boxes(id).next());
+        let origin = parent.map_or(Point::default(), |f| {
+            let is_body = self.document.html_element(f.owner) == Some("body");
+            // Like Chromium, a body that is not positioned leaves its own place
+            // in the offsets, from where the root element starts.
+            if is_body && f.style.stacking.position == PositionKind::Static {
+                let root = self.document.parent(f.owner);
+                let root = root.and_then(|root| self.boxes(root).next());
+                return root.map_or(Point::default(), |root| Point {
+                    x: self.tree.resolve(root.id, root.border_box).origin.x,
+                    // The margin of the body may have moved its box.
+                    y: root.margin.top,
                 });
-        let top_left = self.tree.resolve(first.id, area).origin;
+            }
+            // An inline element has no client area to leave its border out of,
+            // and the body keeps its own.
+            let border = if is_inline_slice(f) || is_body {
+                Default::default()
+            } else {
+                self.part_border(f.owner).unwrap_or(f.border)
+            };
+            self.tree.resolve(f.id, inset(f.border_box, border)).origin
+        });
+        // The offsets have the shift of sticky boxes, but not scroll offsets.
+        let top_left = std::iter::once(first)
+            .chain(self.ancestors(first))
+            .take_while(|f| parent.is_none_or(|parent| f.id != parent.id))
+            .fold(self.tree.resolve(first.id, area).origin, |at, f| {
+                at.offset(self.sticky(f))
+            });
         let inline = self.is_inline_box(owner) && !first.kind.is_replaced();
         let html_root = self.document.html_element(owner) == Some("html")
             && self.document.quirks() != style::context::QuirksMode::Quirks;

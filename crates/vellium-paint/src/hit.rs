@@ -518,12 +518,36 @@ pub fn world_transforms(properties: &PropertyTrees) -> Vec<Matrix> {
     let mut world = Vec::with_capacity(properties.transforms.len());
     // Up to the first node with a depth there is nothing to flatten.
     let mut deep = false;
-    for node in properties.transforms.iter() {
+    // The boxes that stick and how far each has moved, by their node.
+    let mut stuck: Vec<(usize, Point)> = Vec::new();
+    for (index, node) in properties.transforms.iter().enumerate() {
         let mut local = node.local;
         deep = deep || has_depth(&local);
         if let Some(sticky) = node.sticky {
             let scroll = &properties.scrolls[sticky.scroll.0 as usize];
-            let offset = sticky_offset(sticky, scroll.scrollport, scroll.initial_offset);
+            // Those around it in the same scroller have moved it already.
+            let mut at = scroll.initial_offset;
+            let mut parent = node.parent.0 as usize;
+            while !stuck.is_empty() {
+                let around = &properties.transforms[parent];
+                if around
+                    .sticky
+                    .is_some_and(|around| around.scroll == sticky.scroll)
+                    && let Ok(found) = stuck.binary_search_by_key(&parent, |&(index, _)| index)
+                {
+                    let moved = stuck[found].1;
+                    at = Point {
+                        x: at.x - moved.x,
+                        y: at.y - moved.y,
+                    };
+                }
+                if parent == 0 {
+                    break;
+                }
+                parent = around.parent.0 as usize;
+            }
+            let offset = sticky_offset(sticky, scroll.scrollport, at);
+            stuck.push((index, offset));
             local = multiply(translation(offset.x, offset.y, 0.0), local);
         }
         if node.scroll != crate::ScrollId(0) {
