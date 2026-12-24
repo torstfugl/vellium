@@ -1403,6 +1403,18 @@ impl BoxTree<'_> {
                 })
                 .collect();
             for (line_index, line) in layout.lines().enumerate() {
+                let metrics = line.metrics();
+                let end = metrics.inline_min_coord + metrics.offset + metrics.advance;
+                let start = end - inline.line_width(&line, layout.is_rtl());
+                if layout.is_rtl() && start < 0.0 {
+                    // Text from the right sticks out on the left.
+                    boxes_reach.add(Rect {
+                        left: start,
+                        right: start + 1.0,
+                        top: metrics.block_min_coord,
+                        bottom: metrics.block_max_coord,
+                    });
+                }
                 for positioned in line.items() {
                     let item = match positioned {
                         parley::PositionedLayoutItem::InlineBox(item) => item,

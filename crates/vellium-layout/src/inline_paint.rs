@@ -55,19 +55,24 @@ impl<'a> Slices<'a> {
         }
     }
 
+    /// Adds an edge of the inline box `owner`. Its margin is only in the ones
+    /// around it.
     pub fn edge(
         &mut self,
         document: &Document,
         owner: NodeId,
         container: NodeId,
-        x: f32,
-        width: f32,
+        [x, width]: [f32; 2],
+        margin: f32,
         left: bool,
     ) {
         self.include(document, owner, container, |slice, _| {
-            slice.extend_x(x, width);
             if slice.owner == owner {
+                let x = if left { x + margin } else { x };
+                slice.extend_x(x, width - margin);
                 slice.edges[usize::from(!left)] = true;
+            } else {
+                slice.extend_x(x, width);
             }
         });
     }

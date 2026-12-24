@@ -241,14 +241,17 @@ impl Emitter<'_, '_> {
                         }
                         let data = &self.tree[child];
                         if matches!(data.content, Content::InlineMark) {
-                            let x = (origin.x + item.x).max(kept[0]).min(kept[1]);
+                            // At the end of a line from the right it is on the left.
+                            let ends =
+                                layout.is_rtl() && inline.place_of(child) == line.text_range().end;
+                            let x = if ends { kept[0] } else { origin.x + item.x };
+                            let x = x.max(kept[0]).min(kept[1]);
                             slices.inside(self.document, data.owner, owner, x, 0.0);
                         } else if let Content::InlineEdge(left) = data.content {
                             let margin = data.layout.margin;
-                            let x = origin.x + item.x;
-                            let x = if left { x + margin.left } else { x };
-                            let width = item.width - if left { margin.left } else { margin.right };
-                            slices.edge(self.document, data.owner, owner, x, width, left);
+                            let margin = if left { margin.left } else { margin.right };
+                            let x = [origin.x + item.x, item.width];
+                            slices.edge(self.document, data.owner, owner, x, margin, left);
                         } else {
                             if let Some(ancestor) = self.around_on_line(child) {
                                 let x = origin.x + item.x;

@@ -1499,3 +1499,126 @@ fn inline_boxes_have_their_edges_on_both_sides_of_text_in_any_direction() {
         ),
     ]);
 }
+
+#[test]
+fn inline_boxes_with_nothing_in_them_go_along_with_the_text_after_them() {
+    check(&[
+        (
+            r#"<span style="margin-right: 10%; direction: rtl">while</span>"#,
+            &[([0.0, 1.0, 34.19, 17.0], [0, 0, 0, 0])],
+        ),
+        (
+            r#"<span style="margin: 10px 10px; direction: rtl"></span>"#,
+            &[([10.0, 1.0, 0.0, 17.0], [0, 0, 0, 0])],
+        ),
+        (
+            r#"<span><span style="margin: 10px 10px"></span></span>"#,
+            &[
+                ([0.0, 1.0, 20.0, 17.0], [0, 0, 0, 0]),
+                ([10.0, 1.0, 0.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<span>a<span style="margin: 0 7px 0 10px">b</span></span>"#,
+            &[
+                ([0.0, 1.0, 33.69, 17.0], [0, 0, 0, 0]),
+                ([18.34, 1.0, 8.34, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="direction: rtl">typing<span></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([599.97, 1.0, 0.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="direction: rtl"><span></span>typing</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([599.97, 1.0, 0.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="direction: rtl">typing<span style="padding: 10px 10px"></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 28]),
+                ([579.97, -9.0, 20.0, 37.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="direction: rtl"><span style="padding: 10px 10px 10px 4px"></span>in</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 28]),
+                ([614.31, -9.0, 14.0, 37.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="direction: rtl">ab<span style="padding: 0 10px 0 4px"></span>שלום</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([609.31, 1.0, 14.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="direction: rtl">שלום<span style="padding: 0 10px 0 4px"></span>ab</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([576.34, 1.0, 14.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>ab<span style="padding: 0 10px 0 4px"></span>שלום</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([49.66, 1.0, 14.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>שלום<span style="padding: 0 10px 0 4px"></span>ab</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([32.97, 1.0, 14.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn text_from_the_right_scrolls_to_the_left() {
+    check(&[
+        (
+            r#"<div style="width: 30px"><div style="padding: 10px 10px; direction: rtl">order</div></div>"#,
+            &[
+                ([0.0, 0.0, 30.0, 40.0], [30, 40, 30, 40]),
+                ([0.0, 0.0, 30.0, 40.0], [30, 40, 45, 40]),
+            ],
+        ),
+        (
+            r#"<div style="width: 30px; box-sizing: border-box; padding: 10px 10px"><div style="direction: rtl">order</div></div>"#,
+            &[
+                ([0.0, 0.0, 30.0, 40.0], [30, 40, 30, 40]),
+                ([10.0, 10.0, 10.0, 20.0], [10, 20, 35, 20]),
+            ],
+        ),
+        (
+            r#"<div style="width: 20px; direction: rtl; overflow: hidden">order</div>"#,
+            &[([0.0, 0.0, 20.0, 20.0], [20, 20, 35, 20])],
+        ),
+        (
+            r#"<div style="width: 20px; direction: rtl">order שלוםשלום</div>"#,
+            &[([0.0, 0.0, 20.0, 40.0], [20, 40, 66, 40])],
+        ),
+        (
+            r#"<div style="width: 20px; direction: rtl; white-space: nowrap">שלוםשלום order</div>"#,
+            &[([0.0, 0.0, 20.0, 20.0], [20, 20, 105, 20])],
+        ),
+        (
+            r#"<div style="width: 20px"><p style="margin: 0; direction: rtl; padding: 3px">order</p></div>"#,
+            &[
+                ([0.0, 0.0, 20.0, 26.0], [20, 26, 20, 26]),
+                ([0.0, 0.0, 20.0, 26.0], [20, 26, 38, 26]),
+            ],
+        ),
+    ]);
+}

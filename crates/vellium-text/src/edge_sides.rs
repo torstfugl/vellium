@@ -127,8 +127,8 @@ impl Paragraph {
         self.chars.partition_point(|&(at, _)| at < byte)
     }
 
-    /// The levels on both sides of a place, the lower one first.
-    fn around(&self, place: usize) -> [u8; 2] {
+    /// The levels before and after a place.
+    fn beside(&self, place: usize) -> [u8; 2] {
         let base = self.bases[place];
         let before = place.checked_sub(1).map_or(base, |index| {
             let char = self.chars[index].1;
@@ -144,7 +144,7 @@ impl Paragraph {
                     true => base,
                     false => self.levels[place],
                 });
-        [before.min(after), before.max(after)]
+        [before, after]
     }
 
     fn sides(&self, edged: EdgedBox) -> EdgeSides {
@@ -161,7 +161,20 @@ impl Paragraph {
             .filter(|index| !control(index))
             .map(|index| self.levels[index])
             .min();
-        let ranges = places.map(|place| place.map(|place| self.around(place)));
+        if let ([Some(place), Some(_)], None) = (places, lowest) {
+            // With nothing in it, it goes along with what comes after it.
+            let [_, level] = self.beside(place);
+            return EdgeSides {
+                left_first: level % 2 == 0,
+                marks: [mark(Some(level)); 2],
+            };
+        }
+        let ranges = places.map(|place| {
+            place.map(|place| {
+                let [before, after] = self.beside(place);
+                [before.min(after), before.max(after)]
+            })
+        });
         // An edge can only take a level between those beside it, or it would
         // split a run of text.
         let own = |range: Option<[u8; 2]>| {
@@ -256,6 +269,9 @@ mod tests {
             ("a (שלום) b", Ltr, false, (true, "ll")),
             ("שלום (עולם) שלום", Ltr, false, (false, "rr")),
             ("a()b", Rtl, true, (true, "ll")),
+            ("()b", Rtl, true, (true, "ll")),
+            ("a()", Rtl, true, (false, "rr")),
+            ("()", Ltr, true, (true, "ll")),
             ("note)", Rtl, true, (false, "r")),
             (
                 "every \u{2066}(note שלום)\u{2069} b",

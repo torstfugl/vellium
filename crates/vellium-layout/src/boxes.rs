@@ -570,7 +570,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     }
 
     /// Puts the edges of inline boxes on their sides in a paragraph with text
-    /// from right to left. Others have them in the order of the text.
+    /// or boxes from right to left. Others have them in the order of the text.
     fn turn_edges(&mut self, css: &Css, tokens: &mut [Token]) {
         if !tokens
             .iter()
@@ -580,6 +580,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         let base = vellium_text::base_direction(*css.get_direction(), *css.get_unicode_bidi());
         let right_to_left = |token: &Token| match token {
+            Token::Edge { id, .. } => self.tree[*id].style.direction.is_rtl(),
             Token::Text { units, .. } => units.iter().any(|&unit| is_from_right(unit)),
             Token::Bidi(controls) => controls.encode_utf16().any(is_from_right),
             _ => false,
