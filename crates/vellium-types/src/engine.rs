@@ -779,7 +779,8 @@ pub struct MeasureText<'a> {
     pub font_css: &'a str,
     pub text: &'a [u16],
     pub direction: Direction,
-    /// A CSS length to go with `font_css`. Empty for none.
+    /// A CSS length to go with `font_css`, empty for none. Text measured with
+    /// a computed style has the spacing of that style instead.
     pub letter_spacing: &'a str,
     pub word_spacing: f32,
     pub font_environment: Option<NodeId>,

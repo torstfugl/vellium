@@ -85,7 +85,8 @@ impl A11yUpdate {
 
 /// Projection of one document in CSS pixels. A node that scrolls, or that a CSS
 /// transform moves and scales, moves its subtree by a transform, the
-/// document's own node with the viewport's offset. Together the transforms give places in the document's viewport.
+/// document's own node with the viewport's offset. Together the transforms give
+/// places in the document's viewport.
 #[derive(Clone, Debug)]
 pub struct AccessibleDocument {
     pub root: NodeId,
