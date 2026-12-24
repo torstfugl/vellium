@@ -970,11 +970,12 @@ impl StaticRenderer {
                 &matrices,
             )?
         };
+        let drawn = areas[0].unwrap_or_else(|| whole_window(frame));
         Prepared::new(
             &self.device,
             &self.queue,
             &self.resources,
-            (frame, &visible),
+            (frame, &visible, drawn),
             (&paths, matrices),
             &self.placeholder,
             &mut self.warned_3d,

@@ -4838,3 +4838,55 @@ fn random_scrolls_among_effects_match_a_full_draw() {
     assert!(count == 0, "{count} failed\n{}", failures.join("\n"));
     assert!(kept > drawn / 30, "{kept} of {drawn} kept pixels");
 }
+
+/// The insides of borders and shadows, clips that cut nothing off and boxes
+/// under an opaque one are left out, and what is around them stays.
+#[test]
+fn a_framed_panel_over_the_window_shows_its_edges_and_nothing_under_it() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([400, 300], 1.0, solid(color(1.0, 0.0, 0.0)));
+    let window = Rect::new(0.0, 0.0, 400.0, 300.0);
+    scene.add(ROOT, window, solid(color(0.0, 1.0, 0.0)));
+    let mut style = solid(color(0.0, 0.0, 1.0));
+    let side = BorderSide {
+        style: BorderStyle::Solid,
+        color: color(0.0, 0.0, 0.0),
+    };
+    style.box_paint.border = Edges {
+        top: side,
+        right: side,
+        bottom: side,
+        left: side,
+    };
+    style.art.box_shadows = Box::new([Shadow {
+        offset: point(0.0, 0.0),
+        blur: 0.0,
+        spread: 5.0,
+        color: color(1.0, 1.0, 1.0),
+        inset: false,
+    }]);
+    let panel = clip_box(&mut scene, ROOT, Rect::new(50.0, 40.0, 300.0, 200.0), style);
+    scene.tree.nodes.get_mut(&panel).unwrap().border = Edges {
+        top: 2.0,
+        right: 2.0,
+        bottom: 2.0,
+        left: 2.0,
+    };
+    let half_out = Rect::new(340.0, 100.0, 40.0, 40.0);
+    scene.add(panel, half_out, solid(color(1.0, 0.0, 0.0)));
+    let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+    let blue = [0, 0, 255, 255];
+    let black = [0, 0, 0, 255];
+    assert_eq!(pixels.at(10, 10), [0, 255, 0, 255]);
+    for (x, y) in [(47, 100), (352, 60), (200, 37), (200, 242), (46, 200)] {
+        assert_eq!(pixels.at(x, y), WHITE, "{x}, {y}");
+    }
+    for (x, y) in [(50, 100), (51, 41), (349, 60), (200, 40), (200, 239)] {
+        assert_eq!(pixels.at(x, y), black, "{x}, {y}");
+    }
+    for (x, y) in [(52, 42), (200, 140), (339, 120), (347, 237)] {
+        assert_eq!(pixels.at(x, y), blue, "{x}, {y}");
+    }
+    assert_eq!(pixels.at(345, 120), RED);
+    assert_eq!(pixels.at(360, 120), [0, 255, 0, 255]);
+}

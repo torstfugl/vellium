@@ -7,9 +7,9 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use vellium_paint::{
-    BorderStyle, ClipId, ClipShape, CommittedFrame, EffectId, GradientGeometry, ImageSource,
-    InversePlane, Matrix, Primitive, PropertyRefs, RoundedRect, SamplingMode, ScrollbarArrow,
-    ScrollbarMark, project_bounds, resolve_gradient,
+    BorderStyle, ClipId, ClipShape, CommittedFrame, DisplayItem, EffectId, GradientGeometry,
+    ImageSource, InversePlane, Matrix, Primitive, PropertyRefs, PropertyTrees, RoundedRect,
+    SamplingMode, ScrollbarArrow, ScrollbarMark, project_bounds, resolve_gradient,
 };
 use vellium_types::{
     Point, Rect, Size,
@@ -109,6 +109,35 @@ impl Instance {
         self.period = left;
     }
 
+    /// The edges of a large part of the inner box that its corners leave alone,
+    /// on whole device pixels, in the space of the item.
+    fn hole(&self, world: Matrix, scale: f32) -> Option<[f32; 4]> {
+        // Smaller ones cost less to draw than to leave out.
+        const LEAST: f32 = 4096.0;
+        if !only_moved(world) {
+            return None;
+        }
+        let [x, y, width, height] = self.inner;
+        let [[tl, _, tr, _], [br, _, bl, _]] = self.inner_radii;
+        let [[_, tl_y, _, tr_y], [_, br_y, _, bl_y]] = self.inner_radii;
+        let edge = |at: f32, moved: f32| (at + moved) * scale;
+        let [dx, dy] = [world[3][0], world[3][1]];
+        // A pixel of room for the soft edge.
+        let left = edge(x + tl.max(bl), dx).ceil() + 1.0;
+        let right = edge(x + width - tr.max(br), dx).floor() - 1.0;
+        let top = edge(y + tl_y.max(tr_y), dy).ceil() + 1.0;
+        let bottom = edge(y + height - bl_y.max(br_y), dy).floor() - 1.0;
+        let large = right > left && bottom > top && (right - left) * (bottom - top) >= LEAST;
+        large.then(|| {
+            [
+                left / scale - dx,
+                top / scale - dy,
+                right / scale - dx,
+                bottom / scale - dy,
+            ]
+        })
+    }
+
     fn inner(&mut self, shape: RoundedRect) {
         self.inner = rect(shape.rect);
         self.inner_radii = radii(shape);
@@ -144,6 +173,43 @@ pub(super) struct Clip {
     radii: [[f32; 4]; 2],
     texels: [f32; 4],
     flags: [u32; 4],
+}
+
+impl Clip {
+    /// Whether every pixel of an area is wholly inside.
+    fn holds(&self, area: PixelRect, world: Matrix, scale: f32) -> bool {
+        if !only_moved(world) || self.flags[1] != 0 {
+            return false;
+        }
+        // What an edge on a device pixel can be off by.
+        const SLACK: f32 = 1e-3;
+        let [x, y, width, height] = self.shape;
+        let [left, right] = [x, x + width].map(|x| (x + world[3][0]) * scale);
+        let [top, bottom] = [y, y + height].map(|y| (y + world[3][1]) * scale);
+        let from = [area[0], area[1]].map(|edge| edge as f32 + SLACK);
+        let to = [area[0] + area[2], area[1] + area[3]].map(|edge| edge as f32 - SLACK);
+        if from[0] < left || from[1] < top || to[0] > right || to[1] > bottom {
+            return false;
+        }
+        let [[a, b, c, d], [e, f, g, h]] = self.radii.map(|radii| radii.map(|r| r * scale));
+        let clear = |[width, height]: [f32; 2], at_right: bool, at_bottom: bool| {
+            let past_x = if at_right {
+                to[0] <= right - width
+            } else {
+                from[0] >= left + width
+            };
+            let past_y = if at_bottom {
+                to[1] <= bottom - height
+            } else {
+                from[1] >= top + height
+            };
+            width == 0.0 || height == 0.0 || past_x || past_y
+        };
+        clear([a, b], false, false)
+            && clear([c, d], true, false)
+            && clear([e, f], true, true)
+            && clear([g, h], false, true)
+    }
 }
 
 #[derive(Debug)]
@@ -212,7 +278,7 @@ impl Prepared {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         resources: &Resources,
-        (frame, visible): (&CommittedFrame, &[bool]),
+        (frame, visible, drawn): (&CommittedFrame, &[bool], PixelRect),
         (paths, matrices): (&Paths, Vec<Matrix>),
         placeholder: &wgpu::TextureView,
         warned_3d: &mut HashSet<FragmentId>,
@@ -291,7 +357,14 @@ impl Prepared {
         let full = [0, 0, viewport.device[0], viewport.device[1]];
         let order = depth::paint_order(list, props, &scene.matrices, warned_3d);
         let scrolls = &props.scrolls;
-        for index in order.into_iter().filter(|&index| visible[index]) {
+        let covered = order
+            .iter()
+            .rposition(|&index| visible[index] && scene.covers(&list[index], drawn, props, scale))
+            .unwrap_or(0);
+        for index in order.into_iter().skip(covered) {
+            if !visible[index] {
+                continue;
+            }
             let item = &list[index];
             let props_ref = item.properties;
             let stop = clip_stop(
@@ -309,6 +382,12 @@ impl Prepared {
             }
             let mut draw = Instance::new(inflate(item.bounds, 1.0 / scale), props_ref, 0);
             draw.clip_stop[0] = stop.0;
+            if let Some(drawn) = item.ink().and_then(|ink| {
+                let world = scene.matrices[props_ref.transform.0 as usize];
+                device_bounds(ink, world, scale, scissor)
+            }) {
+                draw.flags[1] = scene.first_cut(props_ref.clip, stop, drawn, props, scale).0;
+            }
             let props = props_ref;
             match &item.primitive {
                 Primitive::RoundedRect { shape, color } => {
@@ -373,10 +452,11 @@ impl Prepared {
                 Primitive::Border { shape, sides } => {
                     let world = scene.matrices[props.transform.0 as usize];
                     if let Some(border) = border_instance(draw, *shape, *sides, world, scale) {
-                        scene.push(border, props.effect, 0, scissor);
+                        scene.push_around(border, world, scale, props.effect, scissor);
                     }
                 }
                 Primitive::Shadow { shape, shadow } => {
+                    let world = scene.matrices[props.transform.0 as usize];
                     draw.flags[2] = 2;
                     draw.flags[3] = shadow.inset as u32;
                     draw.inner(*shape);
@@ -392,7 +472,11 @@ impl Prepared {
                     draw.shape(shifted);
                     draw.colors[0] = srgb(shadow.color);
                     draw.params[0] = shadow.blur * 0.5;
-                    scene.push(draw, props.effect, 0, scissor);
+                    if shadow.inset {
+                        scene.push(draw, props.effect, 0, scissor);
+                    } else {
+                        scene.push_around(draw, world, scale, props.effect, scissor);
+                    }
                 }
                 Primitive::GradientRamp {
                     shape,
@@ -621,6 +705,52 @@ impl Prepared {
         Ok(scene)
     }
 
+    /// Whether an item leaves nothing to see of what is under it in an area.
+    fn covers(
+        &self,
+        item: &DisplayItem,
+        area: PixelRect,
+        props: &PropertyTrees,
+        scale: f32,
+    ) -> bool {
+        let refs = item.properties;
+        let Primitive::RoundedRect { shape, color } = item.primitive else {
+            return false;
+        };
+        let world = self.matrices[refs.transform.0 as usize];
+        if refs.effect != EffectId(0) || color.rgba[3] < 1.0 {
+            return false;
+        }
+        let mut solid = Clip::zeroed();
+        let shape = snap_shape(shape, world, scale);
+        solid.shape = rect(shape.rect);
+        solid.radii = radii(shape);
+        solid.holds(area, world, scale)
+            && self.first_cut(refs.clip, ClipId(0), area, props, scale) == ClipId(0)
+    }
+
+    /// The first of the clips from `clip` up to `stop` that can cut off some of
+    /// an area. The shader walks through each clip for every pixel, and most
+    /// boxes are well inside of all of theirs.
+    fn first_cut(
+        &self,
+        mut clip: ClipId,
+        stop: ClipId,
+        area: PixelRect,
+        props: &PropertyTrees,
+        scale: f32,
+    ) -> ClipId {
+        while clip != stop {
+            let node = &props.clips[clip.0 as usize];
+            let world = self.matrices[node.space.0 as usize];
+            if !self.clips[clip.0 as usize].holds(area, world, scale) {
+                break;
+            }
+            clip = node.parent;
+        }
+        clip
+    }
+
     /// Has every draw start from the white that a cleared scene has.
     pub fn start_white(&mut self, viewport: Viewport) {
         let [width, height] = viewport.device;
@@ -700,6 +830,36 @@ impl Prepared {
             })
     }
 
+    /// Adds something that draws nothing in its inner box, in pieces around
+    /// that where it is large.
+    fn push_around(
+        &mut self,
+        instance: Instance,
+        world: Matrix,
+        scale: f32,
+        effect: EffectId,
+        scissor: [u32; 4],
+    ) {
+        let Some(hole) = instance.hole(world, scale) else {
+            return self.push(instance, effect, 0, scissor);
+        };
+        let [x, y, width, height] = instance.bounds;
+        let left = hole[0].clamp(x, x + width);
+        let right = hole[2].clamp(x, x + width);
+        let top = hole[1].clamp(y, y + height);
+        let bottom = hole[3].clamp(y, y + height);
+        for bounds in [
+            [x, y, width, top - y],
+            [x, top, left - x, bottom - top],
+            [right, top, x + width - right, bottom - top],
+            [x, bottom, width, y + height - bottom],
+        ] {
+            if bounds[2] > 0.0 && bounds[3] > 0.0 {
+                self.push(Instance { bounds, ..instance }, effect, 0, scissor);
+            }
+        }
+    }
+
     fn push(&mut self, instance: Instance, effect: EffectId, texture: usize, scissor: [u32; 4]) {
         let index = self.instances.len() as u32;
         self.instances.push(instance);
@@ -773,10 +933,13 @@ fn inflate(rect: Rect, padding: f32) -> Rect {
     )
 }
 
+/// Whether a space keeps the size and the direction of what is in it.
+fn only_moved(world: Matrix) -> bool {
+    world[0] == [1.0, 0.0, 0.0, 0.0] && world[1] == [0.0, 1.0, 0.0, 0.0] && world[3][3] == 1.0
+}
+
 fn pixel_aligned(world: Matrix, scale: f32) -> bool {
-    world[0] == [1.0, 0.0, 0.0, 0.0]
-        && world[1] == [0.0, 1.0, 0.0, 0.0]
-        && world[3][3] == 1.0
+    only_moved(world)
         && (world[3][0] * scale).fract() == 0.0
         && (world[3][1] * scale).fract() == 0.0
 }
@@ -784,7 +947,7 @@ fn pixel_aligned(world: Matrix, scale: f32) -> bool {
 /// How far device pixels are from the ones a moved space starts on. Glyph
 /// bitmaps and background tiles stay sharp when they are shifted by it.
 fn pixel_nudge(world: Matrix, scale: f32) -> [f32; 2] {
-    if world[0] != [1.0, 0.0, 0.0, 0.0] || world[1] != [0.0, 1.0, 0.0, 0.0] || world[3][3] != 1.0 {
+    if !only_moved(world) {
         return [0.0; 2];
     }
     [0, 1].map(|axis| {
@@ -888,6 +1051,22 @@ fn scissor_rect(current: [u32; 4], rect: Rect, world: Matrix, scale: f32) -> [u3
     let y0 = (a[1].min(b[1]).floor() as u32).clamp(y, y + height);
     let y1 = (a[1].max(b[1]).ceil() as u32).clamp(y, y + height);
     [x0, y0, x1 - x0, y1 - y0]
+}
+
+/// The device pixels that a rectangle can draw on in some scissor, with room
+/// for the snap to whole pixels. `None` if it crosses the plane of the eye.
+fn device_bounds(ink: Rect, world: Matrix, scale: f32, scissor: PixelRect) -> Option<PixelRect> {
+    let quad = project_bounds(ink, world)?;
+    let [x, y, width, height] = scissor;
+    let low = |edge: f32, from: u32, side: u32| {
+        ((edge * scale).floor() - 2.0).clamp(from as f32, (from + side) as f32) as u32
+    };
+    let high = |edge: f32, from: u32, side: u32| {
+        ((edge * scale).ceil() + 2.0).clamp(from as f32, (from + side) as f32) as u32
+    };
+    let [left, top] = [low(quad.origin.x, x, width), low(quad.origin.y, y, height)];
+    let [right, bottom] = [high(quad.max_x(), x, width), high(quad.max_y(), y, height)];
+    Some([left, top, right - left, bottom - top])
 }
 
 /// The colours of the outer and inner halves of the side at `index`, in
