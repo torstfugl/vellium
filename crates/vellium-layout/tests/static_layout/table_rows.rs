@@ -9,7 +9,7 @@ use vellium_types::{
     NodeId, Point, Rect,
     a11y::accesskit::Role,
     engine::{DocumentEngine, Query, QueryValue},
-    fragment::{CollapsedBorder, Fragment, FragmentContent},
+    fragment::{CollapsedBorder, Fragment, FragmentContent, Visibility},
     render::{ResourceMessage, resource_channel},
 };
 
@@ -315,6 +315,14 @@ fn a_row_draws_its_background_in_each_visible_cell() {
     let rects: Vec<_> = cells.iter().map(|cell| cell.rect).collect();
     let cell = |x, y| Rect::new(x, y, 20., 10.);
     assert_eq!(rects, [cell(0., 0.), cell(48., 3.), cell(72., 0.)]);
+    // A hidden row shows it in a visible cell, and its shadow, but no outline.
+    let row = "visibility: hidden; background: red; outline: 1px solid; box-shadow: 0 0 9px";
+    let mut page = Page::new(&pack, "", &[("", &[(row, &["", "visibility: visible"])])]);
+    let row = page.fragments(page.rows[0]).pop().unwrap();
+    assert!(matches!(&row.content, FragmentContent::Cells(cells) if cells.len() == 1));
+    assert_eq!(row.style.stacking.visibility, Visibility::Visible);
+    assert_eq!(row.style.art.box_shadows.len(), 1);
+    assert_eq!(row.style.box_paint.outline, Default::default());
 }
 
 #[test]
@@ -372,7 +380,8 @@ fn an_absolute_box_in_an_aligned_cell_goes_with_its_content_or_stays_in_place() 
         let mut page = Page::new(&pack, "", &[("", &[("", &[cell])])]);
         let style = format!("position: absolute; width: 6px; height: 6px; {style}");
         let cell = page.cells[0];
-        page.edits.element(cell, "div", &[("style", "height: 10px")]);
+        page.edits
+            .element(cell, "div", &[("style", "height: 10px")]);
         let inner = page.edits.element(cell, "div", &[("style", &style)]);
         page.edits.flush(&mut [&mut page.engine]);
         let QueryValue::BoxMetrics(metrics) = page

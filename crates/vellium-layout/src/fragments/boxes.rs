@@ -6,7 +6,7 @@ use vellium_types::{
     Point, Rect, Size,
     fragment::{
         BackgroundClip, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues,
-        PointerEvents, PositionKind, ResizeGrip, ScrollFrame, StickyConstraints,
+        PointerEvents, PositionKind, ResizeGrip, ScrollFrame, StickyConstraints, Visibility,
     },
 };
 
@@ -38,6 +38,12 @@ fn resize_grip(node: &BoxNode, multiline: bool) -> Option<ResizeGrip> {
 fn row_paint(style: &mut PaintValues) {
     style.box_paint.overflow = Default::default();
     style.interaction.pointer_events = PointerEvents::None;
+    if style.stacking.visibility != Visibility::Visible {
+        // Chromium leaves out the outline, but not the shadows and what shows of
+        // the background in visible cells.
+        style.stacking.visibility = Visibility::Visible;
+        style.box_paint.outline = Default::default();
+    }
 }
 
 impl Emitter<'_, '_> {
