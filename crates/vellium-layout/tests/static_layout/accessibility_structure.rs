@@ -522,8 +522,9 @@ fn nodes_that_come_go_and_move_match_a_new_projection() {
         }
         // The others have a node put into a light child without a slot, a
         // hidden modal dialog, a text that is no longer exposed in a paragraph
-        // that stays, and a name from a hidden element.
-        Err(_) => (0..20).chain([23, 112, 320, 464]).collect(),
+        // that stays, a name from a hidden element, and an inline box around a
+        // block that moves with what is around it.
+        Err(_) => (0..20).chain([23, 112, 320, 464, 910_029]).collect(),
     };
     let (mut patches, mut steps) = (0, 0);
     for seed in seeds {

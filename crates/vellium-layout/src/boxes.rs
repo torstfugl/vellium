@@ -18,7 +18,7 @@ use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
     Css, Id,
-    inline::{Inline, Token, aligned},
+    inline::{AlignedIn, Inline, Token, aligned},
     relative::Mover,
     tree::{BoxTree, Content, Replacement},
 };
@@ -453,7 +453,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             }
             tokens.push(Token::Open);
             let around = self.align;
-            self.align = aligned(&style, css, around);
+            self.align = aligned(&style, AlignedIn::new(css, around));
             if self.align != around {
                 tokens.push(Token::Align(self.align));
             }
@@ -621,7 +621,6 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// A box on a line, in inline boxes of which the innermost has the style
     /// `around`.
     fn atomic(&self, id: Id, around: &Css, replaced: Option<NodeId>) -> Token {
-        let css = self.tree[id].css.as_ref().expect("atomic inline style");
         // The middle or an edge of text is not that of a box.
         let outer = match self.align.alignment {
             parley::AlignmentBaseline::Baseline => self.align,
@@ -630,7 +629,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         Token::Box {
             id,
             replaced,
-            align: aligned(css, around, outer),
+            around: AlignedIn::new(around, outer),
         }
     }
 

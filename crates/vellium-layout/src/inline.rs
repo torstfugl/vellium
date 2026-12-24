@@ -38,7 +38,7 @@ pub(crate) enum Token {
         id: Id,
         /// The element, if it is a replaced one.
         replaced: Option<NodeId>,
-        align: VerticalAlign,
+        around: AlignedIn,
     },
     Edge {
         id: Id,
@@ -83,7 +83,7 @@ impl Token {
         Self::Box {
             id,
             replaced: None,
-            align: VerticalAlign::BASELINE,
+            around: AlignedIn::default(),
         }
     }
 
@@ -93,15 +93,42 @@ impl Token {
     }
 }
 
-/// How an inline box in a box with the style `around` aligns, where the inline
-/// boxes around it align like `outer`. Shifts add up, as those of a link in a
+/// What the alignment of a box on a line depends on besides its own style,
+/// which can change without another layout of the text.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AlignedIn {
+    /// The font size of the element around it.
+    pub font_size: f32,
+    /// How the inline boxes around it align.
+    pub outer: VerticalAlign,
+}
+
+impl Default for AlignedIn {
+    fn default() -> Self {
+        Self {
+            font_size: 0.0,
+            outer: VerticalAlign::BASELINE,
+        }
+    }
+}
+
+impl AlignedIn {
+    pub fn new(css: &Css, outer: VerticalAlign) -> Self {
+        Self {
+            font_size: css.get_font().font_size.used_size.0.px(),
+            outer,
+        }
+    }
+}
+
+/// How a box with this style aligns. Shifts add up, as those of a link in a
 /// `<sup>` do.
-pub(crate) fn aligned(css: &Css, around: &Css, outer: VerticalAlign) -> VerticalAlign {
+pub(crate) fn aligned(css: &Css, around: AlignedIn) -> VerticalAlign {
     use parley::{AlignmentBaseline, BaselineShift};
+    let AlignedIn { font_size, outer } = around;
     let own = vellium_text::vertical_align(css);
-    let font_size = || around.get_font().font_size.used_size.0.px();
     // Chromium's lengths are in 64ths of a pixel.
-    let share = |parts: f32| (font_size() / parts * 64.0).trunc() / 64.0 + 1.0;
+    let share = |parts: f32| (font_size / parts * 64.0).trunc() / 64.0 + 1.0;
     let shift = match own.shift {
         BaselineShift::Sub => -share(5.0),
         BaselineShift::Super => share(3.0),
@@ -140,7 +167,7 @@ struct Object {
     index: usize,
     id: Id,
     kind: InlineBoxKind,
-    align: VerticalAlign,
+    around: AlignedIn,
     /// The relative inline box around it.
     relative: Option<usize>,
     /// Whether an inline box starts between the text or box before it and
@@ -569,7 +596,7 @@ impl Inline {
                 Token::Box {
                     id,
                     replaced,
-                    align,
+                    around,
                 } => {
                     opened = false;
                     if let Some((owner, css, source)) = space.take() {
@@ -589,7 +616,7 @@ impl Inline {
                         });
                     }
                     result.push_object(id, InlineBoxKind::InFlow, relative);
-                    result.objects.last_mut().expect("the new object").align = align;
+                    result.objects.last_mut().expect("the new object").around = around;
                     result.text_mut().push('\u{fffc}');
                     at_word_start = true;
                 }
@@ -641,7 +668,7 @@ impl Inline {
             index: self.text.len(),
             id,
             kind,
-            align: VerticalAlign::BASELINE,
+            around: AlignedIn::default(),
             relative,
             opened: false,
             edge: None,
@@ -1017,7 +1044,7 @@ impl BoxTree<'_> {
             index,
             id: child,
             kind,
-            align,
+            around,
             ..
         } in &inline.objects
         {
@@ -1115,7 +1142,8 @@ impl BoxTree<'_> {
                 .map(|baseline| baseline + margin.top);
             let height = (computed.size.height + margin.top + margin.bottom).max(0.0);
             let resolve = |calc, basis| self.calcs.resolve(calc, basis);
-            let mut vertical_align = align;
+            let css = self[child].css.as_ref().expect("atomic inline style");
+            let mut vertical_align = aligned(css, around);
             // Parley rounds alignment offsets along with the line metrics,
             // where Chromium keeps fractional ones. Raising a box on the
             // baseline is the same as lowering its baseline inside it, which

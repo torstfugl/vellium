@@ -149,6 +149,26 @@ fn check(pages: &[Page<'_>]) {
 }
 
 #[test]
+fn a_line_follows_the_alignment_of_a_box_on_it() {
+    let pack = Fixture::new("body { margin: 0; font: 15px/20px sans-serif }").pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let line = edits.element(BODY, "div", &[]);
+    edits.text(line, "a");
+    let style = "display: inline-block; width: 5px; height: 20px";
+    let on_line = edits.element(line, "i", &[("style", style)]);
+    edits.flush(&mut [&mut engine]);
+    let before = measure_element(&mut engine, line).0[3];
+    edits.inline_style(on_line, "vertical-align", "top");
+    edits.flush(&mut [&mut engine]);
+    let after = measure_element(&mut engine, line).0[3];
+    assert!(before > 20.0, "{before}");
+    assert_eq!(after, 20.0);
+}
+
+#[test]
 fn an_inline_box_with_nothing_in_it_has_a_place() {
     check(&[
         (

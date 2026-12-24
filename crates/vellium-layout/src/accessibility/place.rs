@@ -399,9 +399,11 @@ impl<'a> Places<'a> {
         if let Some((table, _)) = parts.get(&owner) {
             return self.steady(space, &geometry.tree.nodes[table], false);
         }
+        // An inline box also moves with the blocks in it.
         geometry
-            .boxes(owner)
-            .all(|fragment| self.steady(space, fragment, false))
+            .areas(owner)
+            .iter()
+            .all(|(fragment, _)| self.steady(space, fragment, false))
     }
 
     /// The bounds of an element.
