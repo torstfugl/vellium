@@ -513,7 +513,7 @@ impl Projection {
         for &id in &edited.nodes {
             let follows = if document.is_text(id) {
                 let text = String::from_utf16_lossy(document.text(id).unwrap_or_default());
-                self.placement.nodes.contains_key(&id) && !text.trim().is_empty()
+                self.placement.nodes.contains_key(&id) != text.trim().is_empty()
             } else {
                 self.nodes.get(&id).is_some_and(is_field) && layout.out.editing.contains_key(&id)
             };

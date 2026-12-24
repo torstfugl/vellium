@@ -182,6 +182,13 @@ impl ProjectionCache {
         if self.rescan {
             return Ok(None);
         }
+        // A text gets a node or loses it, as one that is put in or taken out.
+        let turned = self.dirty.iter().copied().filter(|&id| {
+            doc.is_text(id)
+                && doc.is_connected(id)
+                && self.tree.id(id).is_some() != crate::text(doc, id).is_some()
+        });
+        self.styled.extend(turned.collect::<Vec<_>>());
         if !self.children.is_empty() || !self.links.is_empty() || !self.styled.is_empty() {
             return self.restructured(doc, document, ids, base);
         }

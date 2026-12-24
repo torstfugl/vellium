@@ -994,3 +994,29 @@ fn places_of_scroll_containers_that_went_are_projected_again() {
     }
     assert_eq!(scene.client.patches, 89);
 }
+
+/// Enter after a word in bold can leave a text with only the space after it.
+#[test]
+fn a_text_that_turns_blank_and_back_is_patched() {
+    for (tag, attributes) in [
+        ("p", &[][..]),
+        ("h2", &[]),
+        ("li", &[]),
+        ("div", &[("aria-hidden", "true")]),
+    ] {
+        let pack = Fixture::new(CSS).pack();
+        let mut text = 0;
+        let mut scene = Scene::new(&pack, |edits| {
+            let block = edits.element(super::BODY, tag, attributes);
+            let bold = edits.element(block, "b", &[]);
+            edits.text(bold, "word");
+            text = edits.text(block, " after");
+            edits.element(super::BODY, "p", &[]);
+        });
+        for (step, value) in [" ", "  ", " again", "", "and more"].iter().enumerate() {
+            scene.edits.set_text(text, value);
+            scene.update();
+            assert_eq!(scene.client.patches, step + 1, "{value:?} in {tag}");
+        }
+    }
+}
