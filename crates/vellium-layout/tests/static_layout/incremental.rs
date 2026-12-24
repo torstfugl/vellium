@@ -1279,3 +1279,92 @@ fn the_tree_tells_when_event_parents_or_listeners_may_have_changed() {
     edits.record(Opcode::Release, text, 0, 0);
     assert!(changes(&mut edits));
 }
+
+/// A word that goes to another line changes what is in both. Paint keeps the
+/// rest of the page, unless something in the line has a place of its own.
+#[test]
+fn words_that_change_lines_paint_what_a_new_page_paints() {
+    use super::rebuild_tests::paint;
+    use vellium_paint::ProjectionCache;
+    const STYLES: [&str; 14] = [
+        "font-weight: bold",
+        "background: #def; padding: 0 3px; border-radius: 3px",
+        "text-decoration: underline",
+        "border: 1px solid; outline: 2px solid red",
+        "color: #0a0",
+        "position: relative; top: 1px",
+        "opacity: .5",
+        "display: inline-block; width: 20px",
+        "float: right",
+        "text-shadow: 1px 1px red",
+        "position: relative; z-index: -1",
+        "visibility: hidden",
+        "pointer-events: none; cursor: pointer",
+        "display: none",
+    ];
+    const WORDS: [&str; 6] = ["a", "note", "wrapping", "of", "lines", "considerably"];
+    let pack =
+        Fixture::new("body { margin: 0; font: 16px/20px sans-serif } p { width: 150px }").pack();
+    let (mut kept_lines, mut frames) = (0, 0);
+    for seed in 0..60 {
+        let mut random = Random(seed);
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            let paragraph = edits.element(super::BODY, "p", &[]);
+            for _ in 0..5 {
+                let parent = if random.below(2) == 0 {
+                    // The first five are plain, and half of the pages have no others.
+                    let count = if seed % 2 == 0 { 5 } else { STYLES.len() };
+                    edits.element(paragraph, "span", &[("style", STYLES[random.below(count)])])
+                } else {
+                    paragraph
+                };
+                let text = edits.text(parent, "some words ");
+                texts.push((text, vec!["some", "words"]));
+            }
+        }
+        let mut cache = ProjectionCache::default();
+        for step in 0..25 {
+            if step > 0 {
+                let at = random.below(texts.len());
+                let (text, words) = &mut texts[at];
+                if words.len() > 4 || !words.is_empty() && random.below(3) == 0 {
+                    words.remove(random.below(words.len()));
+                } else {
+                    words.insert(random.below(words.len() + 1), random.pick(&WORDS));
+                }
+                edits.set_text(*text, &(words.join(" ") + " "));
+            }
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&input()).unwrap();
+            let kept = paint(&engine, &mut cache);
+            let rebuilt = cache.counts().display_items_rebuilt as usize;
+            let fresh = paint(&engine, &mut ProjectionCache::default());
+            assert_eq!(
+                kept.display_list, fresh.display_list,
+                "seed {seed}, step {step}"
+            );
+            assert_eq!(
+                kept.property_trees, fresh.property_trees,
+                "seed {seed}, step {step}"
+            );
+            assert_eq!(
+                format!("{:?}", kept.hit_test.regions),
+                format!("{:?}", fresh.hit_test.regions),
+                "seed {seed}, step {step}"
+            );
+            if seed % 2 == 0 && step > 0 {
+                frames += 1;
+                kept_lines += usize::from(rebuilt < kept.display_list.len());
+            }
+        }
+    }
+    assert!(
+        kept_lines * 10 > frames * 5,
+        "{kept_lines} of {frames} kept the rest"
+    );
+}
