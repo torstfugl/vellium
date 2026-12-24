@@ -965,12 +965,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// Whether a node is a text node of collapsible whitespace only.
     fn is_space(&self, node: NodeId) -> bool {
-        self.document.is_text(node)
-            && self.document.text(node).is_some_and(|units| {
-                units
-                    .iter()
-                    .all(|&unit| matches!(unit, 0x20 | 0x09 | 0x0a | 0x0c | 0x0d))
-            })
+        is_space(self.document, node)
     }
 
     /// Builds a table's rows and cells from its children. Content that is
@@ -1688,4 +1683,14 @@ pub(crate) fn ordinals(document: &Document, list: NodeId) -> HashMap<NodeId, i32
         };
     }
     ordinals
+}
+
+/// Whether a node is a text node of collapsible whitespace only.
+pub(crate) fn is_space(document: &Document, node: NodeId) -> bool {
+    document.is_text(node)
+        && document.text(node).is_some_and(|units| {
+            units
+                .iter()
+                .all(|&unit| matches!(unit, 0x20 | 0x09 | 0x0a | 0x0c | 0x0d))
+        })
 }

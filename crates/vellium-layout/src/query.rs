@@ -18,6 +18,7 @@ use vellium_types::{
 };
 
 use crate::{
+    boxes::is_space,
     fragments::{Changes, inset},
     text_flow::union,
 };
@@ -27,7 +28,8 @@ use crate::{
 #[derive(Debug, Default)]
 pub(crate) struct BoxIndex {
     boxes: BTreeMap<NodeId, Vec<FragmentId>>,
-    /// The blocks looked at for the areas of the inline boxes around them.
+    /// The blocks looked at for the areas of the inline boxes around them, and
+    /// the cells for how far table rows scroll.
     pub looked: Cell<usize>,
 }
 
@@ -191,29 +193,46 @@ impl<'a> Geometry<'a> {
     /// How far a table row or row group without a box reaches with the cells in
     /// it. `around` is the fragment it is in, and `rect` its place there.
     pub fn part_overflow(&self, owner: NodeId, around: FragmentId, rect: Rect) -> Rect {
+        let looked = &self.index.looked;
         let mut all = rect;
         let mut add = |cell: &Fragment| {
+            looked.set(looked.get() + 1);
             all = union(all, cell.border_box);
             if cell.scroll.is_none() {
                 all = union(all, cell.scrollable_overflow);
             }
         };
+        let mut parts = BTreeSet::from([owner]);
         let mut pending = vec![owner];
+        // Content that is in no cell of its own gets one around it.
+        let mut loose = false;
         while let Some(part) = pending.pop() {
             for &child in &*self.document.flat_children(part) {
                 let mut boxes = self.boxes(child).peekable();
-                if boxes.peek().is_none() {
+                if boxes.peek().is_some() {
+                    boxes.for_each(|cell| {
+                        loose |= cell.parent != Some(around);
+                        add(cell);
+                    });
+                } else if self.document.is_text(child) {
+                    loose |= !is_space(self.document, child);
+                } else {
+                    loose |= self.document.html_element(child) == Some("br");
+                    parts.insert(child);
                     pending.push(child);
                 }
-                boxes.for_each(&mut add);
             }
-            // A cell around loose content is right in the box around the part.
-            let around = self.tree.nodes.get(&around);
-            let children = around.map_or(&[][..], |around| &around.children);
-            let children = children.iter().filter_map(|id| self.tree.nodes.get(id));
-            children
-                .filter(|child| child.owner == part)
-                .for_each(&mut add);
+        }
+        // Such a cell is right in the box around the part.
+        if loose && let Some(around) = self.tree.nodes.get(&around) {
+            for child in &around.children {
+                looked.set(looked.get() + 1);
+                let child = self.tree.nodes.get(child);
+                child
+                    .filter(|child| parts.contains(&child.owner))
+                    .into_iter()
+                    .for_each(&mut add);
+            }
         }
         all
     }

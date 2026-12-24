@@ -298,3 +298,26 @@ fn the_root_element_is_around_the_margins_of_the_body() {
         }
     }
 }
+
+/// Rows without a box ask their cells how far they scroll, and not those of the
+/// whole table.
+#[test]
+fn the_metrics_of_rows_look_at_their_own_cells() {
+    let row =
+        r#"<tr><td>a</td> <td><div style="width: 90px; height: 3px"></div></td> <td>b</td></tr> "#;
+    let rows = row.repeat(60).replacen("<tr>", r#"<tr id="row">"#, 1);
+    let html = format!(
+        r#"<table style="width: 60px; table-layout: fixed"><tbody id="body">{rows}</tbody></table>"#
+    );
+    let mut fixture = Fixture::new("body { margin: 0 }");
+    let built = build(&mut fixture, &html);
+    let pack = fixture.pack();
+    let mut page = Page::open(&pack, built);
+    for (id, most) in [("row", 3), ("body", 180)] {
+        let before = page.engine.blocks_looked_at();
+        let found = metrics(&mut page, id);
+        assert!(found.scroll_width > found.offset_width, "{found:?}");
+        let looked = page.engine.blocks_looked_at() - before;
+        assert!(looked <= most, "{id} looks at {looked} cells");
+    }
+}
