@@ -492,6 +492,7 @@ export class Node extends EventTarget {
   removeChild<T extends Node>(child: T): T {
     expectNode(child);
     if (child.parentNode !== this) fail("NotFoundError", "The node to be removed is not a child of this node.");
+    if (blurRemoved([child]) && child.parentNode !== this) fail("NotFoundError", "The node to be removed is no longer a child of this node.");
     unlink(this, child);
     return child;
   }
@@ -660,7 +661,9 @@ abstract class ParentNode extends Node {
   append(...nodes: (Node | string)[]): void { mutate(this, convertNodes(this, nodes), null); }
   prepend(...nodes: (Node | string)[]): void { mutate(this, convertNodes(this, nodes), this.firstChild); }
   replaceChildren(...nodes: (Node | string)[]): void {
-    mutate(this, convertNodes(this, nodes), null, [...this.childNodes]);
+    const added = convertNodes(this, nodes);
+    blurRemoved(this.childNodes);
+    mutate(this, added, null, [...this.childNodes]);
   }
 }
 
@@ -1829,13 +1832,13 @@ function setLocalFocus(document: Document, next: HTMLElement | null, preventScro
   if (previous !== null) {
     finishComposition(document, time);
     if (revision !== state.focusRevision) return;
-    if (textControl(previous)) commitChange(previous, time);
-    if (revision !== state.focusRevision || state.active !== previous) return;
     state.active = null;
     stateOn(previous, ElementState.Focus | ElementState.FocusVisible, false);
     for (const host of focusHosts(previous)) stateOn(host, ElementState.Focus, false);
     journalFor(previous)?.record(Opcode.Focus, nodeId(previous), FocusFlags.Blur, 0);
     publishSelection(document);
+    if (textControl(previous)) commitChange(previous, time);
+    if (revision !== state.focusRevision) return;
     if (!silentBlur) dispatchTrustedEvent(previous, new FocusEvent("blur", { relatedTarget: next, composed: true }), time);
     const relatedTarget = revision === state.focusRevision ? next : null;
     if (!silentBlur) dispatchTrustedEvent(previous, new FocusEvent("focusout", { bubbles: true, relatedTarget, composed: true }), time);
@@ -1876,6 +1879,24 @@ export function runFocusFixup(document: Document): boolean {
   if (active === null || childDocument(active) || focusable(active)) return false;
   focus(document, null, true);
   return true;
+}
+
+/**
+ * Takes the focus from an element that is about to leave its place in the tree.
+ * As in Chromium, it is still there when it gets change, blur and focusout.
+ * Returns whether listeners can have run.
+ */
+function blurRemoved(nodes: Iterable<Node>): boolean {
+  for (const node of nodes) {
+    if (node.parentNode === null) continue;
+    const document = ownerOf(node);
+    const state = documents.get(document);
+    const active = state?.active ?? null;
+    if (active === null || childDocument(active) || !shadowIncludingContains(node, active)) continue;
+    setLocalFocus(document, null, true, undefined, state!.windowFocused === false);
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -5082,6 +5103,7 @@ export class Document extends ParentNode {
       nodeState(node).owner = this;
       return node;
     }
+    blurRemoved([node]);
     if (node.parentNode !== null) unlink(node.parentNode, node);
     adoptSubtree(this, node);
     return node;
@@ -5851,6 +5873,8 @@ function mutate(parent: Node, incoming: readonly Node[], before: Node | null, re
     }
   }
 
+  // Listeners can have changed the tree, so what was checked is checked again.
+  if (blurRemoved(replacing)) return mutate(parent, incoming, before, removed.filter(child => child.parentNode === parent));
   for (const child of removed) unlink(parent, child, true, false);
   for (const fragment of incoming) {
     if (implementsNode(fragment, DocumentFragment) && fragment.hasChildNodes()) {
@@ -5879,6 +5903,7 @@ function mutate(parent: Node, incoming: readonly Node[], before: Node | null, re
 
 function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
   const state = nodeState(parent);
+  blurRemoved(state.children ?? noChildren);
   const removed = (state.children ?? noChildren).slice();
   const journal = journalFor(parent);
   const id = nodeId(parent);

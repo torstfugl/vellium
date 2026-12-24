@@ -90,6 +90,39 @@ test("TreeWalker distinguishes accepting, skipping and pruning live branches", (
   assert.equal(walker.nextNode(), appended);
 });
 
+test("an element that leaves its place gets blur and focusout while it is still there", () => {
+  const document = installDOM({});
+  const place = document.body.appendChild(document.createElement("p"));
+  const other = document.body.appendChild(document.createElement("p"));
+  for (const leave of [
+    button => button.remove(), () => place.remove(), () => place.replaceChildren("x"),
+    () => { place.textContent = ""; }, button => button.replaceWith("x"), button => other.append(button), button => document.adoptNode(button),
+  ]) {
+    document.body.prepend(place);
+    const button = place.appendChild(document.createElement("button"));
+    const seen = [];
+    for (const type of ["blur", "focusout", "focus", "focusin"]) {
+      button.addEventListener(type, e => seen.push([e.type, e.relatedTarget, place.contains(button) && place.isConnected, document.activeElement]));
+    }
+    button.focus();
+    seen.length = 0;
+    leave(button);
+    assert.deepEqual(seen, [["blur", null, true, document.body], ["focusout", null, true, document.body]], String(leave));
+  }
+
+  // A listener can move the element, or add to what is being replaced.
+  const moved = place.appendChild(document.createElement("button"));
+  moved.focus();
+  moved.addEventListener("blur", () => other.append(moved), { once: true });
+  assert.throws(() => place.removeChild(moved), { name: "NotFoundError" });
+  assert.equal(moved.parentNode, other);
+  place.replaceChildren(moved);
+  moved.focus();
+  moved.addEventListener("blur", () => place.append("late"), { once: true });
+  place.replaceChildren("x");
+  assert.equal(place.innerHTML, "x");
+});
+
 test("the focus fixup blurs a focused element that stopped being focusable", () => {
   const document = installDOM({});
   const seen = [];

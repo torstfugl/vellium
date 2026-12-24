@@ -395,7 +395,7 @@ test("native focus runs focus steps before granting activation and rechecks a cl
   button.disabled = false;
   button.addEventListener("focus", () => button.remove(), { once: true });
   performAccessibility(nodeId(button), "click", 4);
-  assert.deepEqual(events, [["focus", true, false], ["blur", true, true], ["focus", true, true]]);
+  assert.deepEqual(events, [["focus", true, false], ["blur", true, true], ["focus", true, true], ["blur", true, true]]);
   const removed = body.appendChild(document.createElement("button"));
   removed.addEventListener("focus", () => removed.remove(), { once: true });
   assert.equal(performAccessibility(nodeId(removed), "focus", 5), false);

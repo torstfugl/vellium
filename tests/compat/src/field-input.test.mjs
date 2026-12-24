@@ -91,3 +91,12 @@ test("text dropped on a field goes where Chromium puts it", {
   skip: process.env.VELLIUM_GPU_TESTS !== "1" || process.platform !== "linux", timeout: 180_000,
 }, () => compareInput([area("abc"), input("abc")].map(field =>
   [`<p id=p>one two three</p>${field}`, { click: { id: "p", at: 5 }, count: 2 }, { drag: [{ id: "p", at: 5 }, at(15, 10)] }]), { events: false }));
+
+test("a field that is removed reports its change and blur first", {
+  skip: process.env.VELLIUM_GPU_TESTS !== "1" || process.platform !== "linux", timeout: 180_000,
+}, () => compareInput(
+  ["host.remove()", "host.parentNode.remove()", "host.parentNode.innerHTML = '<i>x</i>'", "document.body.append(host)"].flatMap(leave => [
+    ["<div><input id=h value='|'></div>", "a"],
+    ["<div><textarea id=h>|</textarea></div>"],
+    ["<div><div id=h contenteditable><p>|a</p></div></div>", "x"],
+  ].map(steps => [...steps, { run: `${leave}; getSelection().removeAllRanges()` }]))));
