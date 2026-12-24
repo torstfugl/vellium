@@ -428,6 +428,9 @@ impl Inline {
             starts_segment: false,
         };
         let mut space = None;
+        // Whether the line has nothing yet, or a collapsed space last, before
+        // edges and bidi controls. Another such space goes then.
+        let mut spaced = true;
         // Inline-level positioned boxes met since the pending space, which
         // move after it if it survives collapsing.
         let mut ahead_of_space = 0;
@@ -437,7 +440,7 @@ impl Inline {
         let mut opened = false;
         let goes_on = tokens
             .iter()
-            .any(|token| matches!(token, Token::Edge { .. }))
+            .any(|token| matches!(token, Token::Edge { .. } | Token::Bidi(_)))
             .then(|| Self::goes_on(&tokens));
         for (place, token) in tokens.into_iter().enumerate() {
             match token {
@@ -499,10 +502,7 @@ impl Inline {
                             _ => false,
                         };
                         if collapsible {
-                            if !result.text.is_empty()
-                                && !result.text.ends_with('\n')
-                                && space.is_none()
-                            {
+                            if !spaced && space.is_none() {
                                 space = Some((style_owner, css.clone(), source));
                                 ahead_of_space = 0;
                                 opened = false;
@@ -511,7 +511,8 @@ impl Inline {
                             continue;
                         }
                         opened = false;
-                        if ch == '\n' && collapse != Collapse::PreserveSpaces {
+                        spaced = ch == '\n' && collapse != Collapse::PreserveSpaces;
+                        if spaced {
                             space = None;
                         } else if let Some((owner, css, source)) = space.take() {
                             result.push_space(ahead_of_space, owner, &css, source);
@@ -542,6 +543,7 @@ impl Inline {
                 }
                 Token::Break { owner, css } => {
                     space = None;
+                    spaced = true;
                     opened = false;
                     if let Some(relative) = relative {
                         let lookup = result.lookup.get_or_insert_default();
@@ -559,7 +561,16 @@ impl Inline {
                     );
                     at_word_start = true;
                 }
-                Token::Bidi(control) => result.text_mut().push_str(control),
+                Token::Bidi(control) => {
+                    // The space before them is not in the part they are around.
+                    if goes_on.as_ref().is_some_and(|goes_on| goes_on[place])
+                        && let Some((owner, css, source)) = space.take()
+                    {
+                        result.push_space(ahead_of_space, owner, &css, source);
+                        spaced = true;
+                    }
+                    result.text_mut().push_str(control);
+                }
                 Token::Positioned { id, block } => {
                     result.push_object(id, InlineBoxKind::OutOfFlow, relative);
                     result.objects.last_mut().expect("the new object").opened = opened;
@@ -584,6 +595,7 @@ impl Inline {
                         && let Some((owner, css, source)) = space.take()
                     {
                         result.push_space(ahead_of_space, owner, &css, source);
+                        spaced = true;
                     }
                     if space.is_none() {
                         ahead_of_space = 0;
@@ -599,6 +611,7 @@ impl Inline {
                     around,
                 } => {
                     opened = false;
+                    spaced = false;
                     if let Some((owner, css, source)) = space.take() {
                         result.push_space(ahead_of_space, owner, &css, source);
                     }
