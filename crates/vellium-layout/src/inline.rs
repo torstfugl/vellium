@@ -46,6 +46,12 @@ pub(crate) enum Token {
         id: Id,
         block: bool,
     },
+    /// The place of an inline box with nothing in it. `opened` says it is on
+    /// the next line if the text wraps there, as an out-of-flow box is.
+    Mark {
+        id: Id,
+        opened: bool,
+    },
     Bidi(&'static str),
     /// The start of an inline box.
     Open,
@@ -64,6 +70,11 @@ impl Token {
             Self::Box(..) | Self::Edge { .. } => true,
             _ => false,
         }
+    }
+
+    /// Whether this leaves an inline box around it without a place on the line.
+    pub(crate) fn takes_no_place(&self) -> bool {
+        !self.is_content() && !matches!(self, Self::Break { .. } | Self::Mark { .. })
     }
 }
 
@@ -155,6 +166,16 @@ pub(crate) struct OverflowMarker {
 pub(crate) struct LineCache {
     entries: HashMap<NodeId, CachedLines>,
     shapes: ShapingCache,
+    /// The ascent and descent of the inline boxes with a style.
+    pub(crate) struts: HashMap<*const style::properties::ComputedValues, Strut>,
+}
+
+/// The style keeps its address while this is there.
+#[derive(Debug)]
+pub(crate) struct Strut {
+    pub _css: Css,
+    pub extent: [f32; 2],
+    pub used: bool,
 }
 
 /// Whether a space hangs at the end of a line that wraps.
@@ -232,6 +253,8 @@ impl LineCache {
     pub fn finish_layout(&mut self) {
         self.entries
             .retain(|_, lines| std::mem::take(&mut lines.used));
+        self.struts
+            .retain(|_, strut| std::mem::take(&mut strut.used));
         self.shapes
             .0
             .retain(|_, shaped| std::mem::take(&mut shaped.used));
@@ -337,7 +360,8 @@ impl Inline {
         let mut relative = None;
         // Whether an inline box starts after the last text or box.
         let mut opened = false;
-        for token in tokens {
+        let goes_on = Self::goes_on(&tokens);
+        for (place, token) in tokens.into_iter().enumerate() {
             match token {
                 Token::Open => opened = true,
                 Token::Relative(mover) => {
@@ -464,11 +488,24 @@ impl Inline {
                         ahead_of_space += 1;
                     }
                 }
+                Token::Mark { id, opened } => {
+                    result.push_object(id, InlineBoxKind::OutOfFlow, relative);
+                    result.objects.last_mut().expect("the new object").opened = opened;
+                    if space.is_some() {
+                        ahead_of_space += 1;
+                    }
+                }
                 Token::Edge { id, start } => {
-                    if start && let Some((owner, css, source)) = space.take() {
+                    // At the end of a line the space goes, and the edge does
+                    // not keep it.
+                    if goes_on[place]
+                        && let Some((owner, css, source)) = space.take()
+                    {
                         result.push_space(ahead_of_space, owner, &css, source);
                     }
-                    ahead_of_space = 0;
+                    if space.is_none() {
+                        ahead_of_space = 0;
+                    }
                     opened = start;
                     result.push_object(id, InlineBoxKind::InFlow, relative);
                     result.objects.last_mut().expect("the new object").edge = Some(start);
@@ -509,6 +546,22 @@ impl Inline {
         result.segments_mut().shrink_to_fit();
         result.objects.shrink_to_fit();
         result
+    }
+
+    /// For each token, whether text or a box follows on its line.
+    fn goes_on(tokens: &[Token]) -> Vec<bool> {
+        let mut follows = false;
+        let mut goes_on = vec![false; tokens.len()];
+        for (token, goes_on) in tokens.iter().zip(&mut goes_on).rev() {
+            *goes_on = follows;
+            match token {
+                Token::Text { units, .. } => follows |= !collapses(units),
+                Token::Box(..) => follows = true,
+                Token::Break { .. } => follows = false,
+                _ => {}
+            }
+        }
+        goes_on
     }
 
     fn text_mut(&mut self) -> &mut String {
@@ -1211,9 +1264,17 @@ impl BoxTree<'_> {
         inline.unbroken = unbroken;
         let line_count = inline.line_count(&layout);
         let last = line_count.checked_sub(1).and_then(|i| layout.get(i));
+        // Without text or boxes in the flow there is no line.
+        let blank = inline.text.is_empty();
         let baselines = Baselines {
-            first: layout.get(0).map(|line| line.metrics().baseline),
-            last: last.as_ref().map(|line| line.metrics().baseline),
+            first: layout
+                .get(0)
+                .filter(|_| !blank)
+                .map(|line| line.metrics().baseline),
+            last: last
+                .as_ref()
+                .filter(|_| !blank)
+                .map(|line| line.metrics().baseline),
         };
         let mut out_of_flow = OofCandidates::NONE;
         let mut reach = None;
@@ -1245,6 +1306,9 @@ impl BoxTree<'_> {
                     if item.kind == InlineBoxKind::OutOfFlow {
                         use taffy::{AxisStaticEdge, AxisStaticPosition, OofCandidate};
                         let child = Id::from(item.id as usize);
+                        if matches!(self[child].content, Content::InlineMark) {
+                            continue;
+                        }
                         let position = self[child].style.position;
                         let side = if layout.is_rtl() {
                             AxisStaticEdge::End
@@ -1329,7 +1393,26 @@ impl BoxTree<'_> {
                     if matches!(self[child].content, Content::InlineEdge(_)) {
                         // It has the style of its inline box, which moves as
                         // a whole.
+                        let edges = [
+                            layout.padding.top + layout.border.top,
+                            layout.padding.bottom + layout.border.bottom,
+                        ];
                         self[child].layout = layout;
+                        if edges != [0.0; 2] {
+                            let css = self[child].css.clone().expect("an inline box's style");
+                            let [ascent, descent] = self.strut(&css);
+                            let offset = source
+                                .relative
+                                .map(|relative| inline.relatives[relative].offset)
+                                .unwrap_or_default();
+                            let baseline = item.y + offset.y;
+                            boxes_reach.add(Rect {
+                                left: item.x + offset.x,
+                                right: item.x + offset.x + item.width,
+                                top: baseline - ascent - edges[0],
+                                bottom: baseline + descent + edges[1],
+                            });
+                        }
                         continue;
                     }
                     // Relative positioning moves an atomic inline after the

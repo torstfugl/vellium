@@ -173,6 +173,8 @@ pub(crate) enum Content {
     /// A row or row group. The table lays it out with the cells in it.
     Part(Box<table::PartContent>),
     InlineEdge(bool),
+    /// The place on the line of an inline box with nothing in it.
+    InlineMark,
     Inline(Box<Inline>),
     Replaced(Box<(IntrinsicSize, Replacement)>),
     Control(Box<controls::Control>),

@@ -228,20 +228,23 @@ fn intersect(
     let mut intersection = Rect::default();
     let mut is_intersecting = false;
     if let (Some(root), Some(clip)) = (root, root_bounds) {
-        let boxes: Vec<_> = geometry.boxes(target).collect();
-        let eligible = |fragment: &&Fragment| {
+        let eligible = |(fragment, _): &(&Fragment, Rect)| {
             root.kind == FragmentKind::Viewport || establishes_boundary(geometry, fragment, root)
         };
-        let targets: Vec<_> = boxes.into_iter().filter(eligible).collect();
+        let targets: Vec<_> = geometry
+            .areas(target)
+            .into_iter()
+            .filter(eligible)
+            .collect();
         bounds = bounding(
             targets
                 .iter()
-                .map(|f| geometry.client_rect(f, f.border_box)),
+                .map(|&(f, area)| geometry.client_rect(f, area)),
         );
         let mut visible = targets
             .into_iter()
-            .filter_map(|fragment| {
-                let rect = geometry.client_rect(fragment, fragment.border_box);
+            .filter_map(|(fragment, area)| {
+                let rect = geometry.client_rect(fragment, area);
                 let rect = clip_ancestors(geometry, fragment, root, rect)?;
                 if outer.is_empty() {
                     return overlap(rect, clip);

@@ -275,8 +275,9 @@ impl Fragments {
     }
 
     fn change(&mut self, id: FragmentId) {
-        // A reader further behind than this compares all of the document.
-        if self.changed.len() > self.nodes.len().max(256) {
+        // A reader further behind than this compares all of the document. The
+        // half that stays has room for a change to every fragment.
+        if self.changed.len() > (2 * self.nodes.len()).max(256) {
             let older = self.changed.len().div_ceil(2);
             self.changed.drain(..older);
             self.dropped += older;

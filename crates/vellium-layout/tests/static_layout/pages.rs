@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: MIT
+//! New pages, with the numbers that Chromium gives. The comparison that found
+//! them is `tests/reftests/src/new-pages.mjs`, and `measures_pages` is its part
+//! in here.
+use std::{fmt::Write as _, io::Write as _};
+
+use serde_json::Value;
+use vellium_assets::Pack;
+use vellium_layout::StaticDocument;
+use vellium_types::{
+    NodeId,
+    engine::{DocumentEngine, Query, QueryValue},
+    render::resource_channel,
+};
+
+use super::{
+    BODY, Fixture,
+    editor::Edits,
+    inline_tests::{SANS, build as parse},
+    query_tests::input,
+    transform_overflow_tests::sizes,
+};
+
+/// Reads the pages in the file `VELLIUM_PAGES`, one in each line, and writes a
+/// line to the same name with `.out` for each: the rect, client size and
+/// scroll size of all elements. A node of a page is its text, or a list of a
+/// tag, a style and what is in it.
+#[test]
+#[ignore = "needs a file of pages, see tests/reftests/src/new-pages.mjs"]
+fn measures_pages() {
+    let path = std::env::var("VELLIUM_PAGES").expect("VELLIUM_PAGES");
+    let pages = std::fs::read_to_string(&path).unwrap();
+    let css = std::env::var("VELLIUM_PAGES_CSS").unwrap_or_default();
+    let pages: Vec<_> = pages.lines().collect();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let measured: Vec<_> = std::thread::scope(|scope| {
+        let runs: Vec<_> = pages
+            .chunks(pages.len().div_ceil(threads).max(1))
+            .map(|pages| {
+                let css = &css;
+                scope.spawn(move || {
+                    let pack = Fixture::new(css).pack();
+                    pages
+                        .iter()
+                        .map(|page| {
+                            let page = serde_json::from_str(page).unwrap();
+                            std::panic::catch_unwind(|| measure(&pack, &page))
+                                .unwrap_or_else(|_| "null".into())
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        runs.into_iter()
+            .flat_map(|run| run.join().unwrap())
+            .collect()
+    });
+    let mut out = std::fs::File::create(format!("{path}.out")).unwrap();
+    writeln!(out, "{}", measured.join("\n")).unwrap();
+}
+
+fn measure(pack: &Pack, page: &Value) -> String {
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let mut nodes = Vec::new();
+    build(&mut edits, BODY, page, &mut nodes);
+    edits.flush(&mut [&mut engine]);
+    let boxes: Vec<_> = nodes
+        .into_iter()
+        .map(|node| {
+            let (rect, sizes) = measure_element(&mut engine, node);
+            let mut all = rect.to_vec();
+            all.extend(sizes.map(|size| size as f32));
+            all
+        })
+        .collect();
+    serde_json::to_string(&boxes).unwrap()
+}
+
+/// The client rect, and the client size and then the scroll size.
+fn measure_element(engine: &mut StaticDocument<'_>, node: u32) -> ([f32; 4], [i32; 4]) {
+    let query = Query::BoundingRect(NodeId::from_raw(node));
+    let QueryValue::Rect(rect) = engine.query(&input(), query).unwrap() else {
+        panic!("a rect")
+    };
+    let [scroll_width, scroll_height, width, height] = sizes(engine, &input(), node);
+    (
+        [
+            rect.origin.x,
+            rect.origin.y,
+            rect.size.width,
+            rect.size.height,
+        ],
+        [width, height, scroll_width, scroll_height],
+    )
+}
+
+fn build(edits: &mut Edits, parent: u32, children: &Value, nodes: &mut Vec<u32>) {
+    for child in children.as_array().unwrap() {
+        if let Some(text) = child.as_str() {
+            edits.text(parent, text);
+            continue;
+        }
+        let node = edits.element(
+            parent,
+            child[0].as_str().unwrap(),
+            &[("style", child[1].as_str().unwrap())],
+        );
+        nodes.push(node);
+        build(edits, node, &child[2], nodes);
+    }
+}
+
+/// Markup, and what `measure_element` gives for each element in it.
+type Page<'a> = (&'a str, &'a [([f32; 4], [i32; 4])]);
+
+fn check(pages: &[Page<'_>]) {
+    let mut wrong = String::new();
+    for (markup, expected) in pages {
+        let mut fixture = Fixture::new(
+            "@font-face { font-family: Sans; src: url(/sans.woff2) }
+             body { margin: 0; overflow: hidden; font: 15px/20px Sans }",
+        );
+        let (_, texts) = parse(&mut fixture, markup);
+        let elements: Vec<_> = (BODY + 1..=fixture.next)
+            .filter(|node| !texts.contains(node))
+            .collect();
+        let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        assert_eq!(elements.len(), expected.len(), "{markup}");
+        for (index, (&node, &(rect, sizes))) in elements.iter().zip(*expected).enumerate() {
+            let found = measure_element(&mut engine, node);
+            // Chromium's lengths are in 64ths of a pixel, for each character
+            // too, and it rounds the edges of a box.
+            let near = |(a, b): (&f32, &f32)| (a - b).abs() < 0.15;
+            let same = found.0.iter().zip(&rect).all(near)
+                && found.1.iter().zip(&sizes).all(|(a, b)| (a - b).abs() <= 1);
+            if !same {
+                let expected = (rect, sizes);
+                writeln!(wrong, "{markup}\n  {index}: {found:?}, not {expected:?}").unwrap();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+#[test]
+fn an_inline_box_with_nothing_in_it_has_a_place() {
+    check(&[
+        (
+            r#"<div>aa <span></span> bb</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([20.86, 1.0, 0.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>aa<span style="padding: 3px; border: 1px solid"></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 22]),
+                ([16.69, -3.0, 8.0, 25.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>aa</div><span></span><div>bb</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 20.0, 0.0, 0.0], [0, 0, 0, 0]),
+                ([0.0, 20.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+        (
+            r#"<div style="padding: 10px"><span><div style="position: absolute; width: 5px; height: 5px"></div></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([10.0, 10.0, 0.0, 0.0], [0, 0, 0, 0]),
+                ([10.0, 10.0, 5.0, 5.0], [5, 5, 5, 5]),
+            ],
+        ),
+        (
+            r#"<div style="padding: 10px"><span style="position: relative; left: 7px"></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([17.0, 10.0, 0.0, 0.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="width: 60px">typing <span></span> again</div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 40.0], [60, 40, 60, 40]),
+                ([40.03, 1.0, 0.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn an_inline_box_has_the_height_of_its_own_font() {
+    check(&[
+        (
+            r#"<div>a<span>b<b style="font-size: 28px">c</b></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 24.0], [640, 24, 640, 25]),
+                ([8.34, 5.0, 22.34, 17.0], [0, 0, 0, 0]),
+                ([16.69, -6.0, 14.0, 31.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>a<span>b<i style="display: inline-block; width: 4px; height: 50px"></i></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 55.0], [640, 55, 640, 55]),
+                ([8.34, 36.0, 12.34, 17.0], [0, 0, 0, 0]),
+                ([16.69, 0.0, 4.0, 50.0], [4, 50, 4, 50]),
+            ],
+        ),
+        (
+            r#"<div><span><i style="display: inline-block; width: 4px; height: 50px"></i></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 55.0], [640, 55, 640, 55]),
+                ([0.0, 36.0, 4.0, 17.0], [0, 0, 0, 0]),
+                ([0.0, 0.0, 4.0, 50.0], [4, 50, 4, 50]),
+            ],
+        ),
+        // Without a box of its own it covers what the boxes in it cover.
+        (
+            r#"<div>a<span>b<i style="padding: 5px">c</i></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 23]),
+                ([8.34, -4.0, 25.84, 27.0], [0, 0, 0, 0]),
+                ([16.69, -4.0, 17.5, 27.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>a<span style="border: 1px solid">b<i style="padding: 5px">c</i></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 23]),
+                ([8.34, 0.0, 27.84, 19.0], [0, 0, 0, 0]),
+                ([17.69, -4.0, 17.5, 27.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>a<span>b<i style="padding: 5px; font-size: 20px">c</i></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 22.0], [640, 22, 640, 26]),
+                ([8.34, 3.0, 28.34, 17.0], [0, 0, 0, 0]),
+                ([16.69, -6.0, 20.0, 32.0], [0, 0, 0, 0]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn an_inline_box_goes_on_over_the_blocks_in_it() {
+    check(&[
+        (
+            r#"<div style="padding: 10px"><span><div style="width: 30px; height: 20px"></div></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 40.0], [640, 40, 640, 40]),
+                ([10.0, 10.0, 620.0, 20.0], [0, 0, 0, 0]),
+                ([10.0, 10.0, 30.0, 20.0], [30, 20, 30, 20]),
+            ],
+        ),
+        (
+            r#"<div>aa<span>bb<div style="margin: 5px 0; height: 20px"></div>cc</span>dd</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 70.0], [640, 70, 640, 70]),
+                ([0.0, 1.0, 640.0, 67.0], [0, 0, 0, 0]),
+                ([0.0, 25.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+        (
+            r#"<div style="padding: 10px"><span style="position: relative; left: 7px"><div style="width: 30px; height: 20px"></div></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 40.0], [640, 40, 640, 40]),
+                ([17.0, 10.0, 620.0, 20.0], [0, 0, 0, 0]),
+                ([17.0, 10.0, 30.0, 20.0], [30, 20, 30, 20]),
+            ],
+        ),
+        (
+            r#"<div><span><div style="position: relative; top: 9px; height: 20px"></div></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 29]),
+                ([0.0, 0.0, 640.0, 20.0], [0, 0, 0, 0]),
+                ([0.0, 9.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn the_space_where_a_line_wraps_is_not_in_an_inline_box() {
+    check(&[
+        (
+            r#"<div style="width: 60px"><span>aaaa bbb </span>cccc dddd</div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 60.0], [60, 60, 60, 60]),
+                ([0.0, 1.0, 33.38, 37.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="width: 60px">a<span>aaaa bbbb cccc</span></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 60.0], [60, 60, 60, 60]),
+                ([0.0, 1.0, 41.72, 57.0], [0, 0, 0, 0]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_space_before_the_edge_of_an_inline_box_is_in_it() {
+    check(&[
+        (
+            r#"<div><span style="margin-right: 10px">keeps </span>in</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 1.0, 44.2, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div><span style="padding: 0 4px">keeps </span> in</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 1.0, 52.2, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>keeps <span style="padding: 0 4px"></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([40.03, 1.0, 8.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div><span style="padding: 0 4px">keeps </span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 1.0, 48.03, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="width: max-content"><span style="padding: 0 4px">keeps </span></div>"#,
+            &[
+                ([0.0, 0.0, 48.03, 20.0], [48, 20, 48, 20]),
+                ([0.0, 1.0, 48.03, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn padded_inline_boxes_count_in_what_scrolls() {
+    check(&[
+        (
+            r#"<div>a<span style="padding: 10px">b</span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 28]),
+                ([8.34, -9.0, 28.34, 37.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="overflow: auto; height: 20px; width: 100px">a<span style="padding: 1px 4px">b</span></div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 20.0], [100, 20, 100, 20]),
+                ([8.34, 0.0, 16.34, 19.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="overflow: auto; height: 60px; width: 60px">aaaa <span style="padding: 4px; border: 1px solid">bbbb</span></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 60.0], [60, 60, 60, 60]),
+                ([0.0, 16.0, 43.38, 27.0], [0, 0, 0, 0]),
+            ],
+        ),
+    ]);
+}

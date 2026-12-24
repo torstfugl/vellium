@@ -1467,9 +1467,9 @@ impl DocumentEngine for StaticDocument<'_> {
                         .into_iter()
                         .collect()
                 } else {
-                    geometry
-                        .boxes(node)
-                        .map(|f| geometry.client_rect(f, f.border_box))
+                    let areas = geometry.areas(node).into_iter();
+                    areas
+                        .map(|(f, area)| geometry.client_rect(f, area))
                         .collect()
                 };
                 match query {

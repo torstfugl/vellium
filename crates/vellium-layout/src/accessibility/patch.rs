@@ -106,6 +106,8 @@ pub(crate) struct Projection {
     /// The rows and row groups, whose bounds are in their table.
     table_parts: BTreeSet<NodeId>,
     unsteady: BTreeSet<Part>,
+    /// The inline boxes that go on over blocks, which can go.
+    over_blocks: HashSet<NodeId>,
 }
 
 /// The nodes a change can have moved.
@@ -121,9 +123,12 @@ struct Moved {
 }
 
 impl Moved {
-    fn note(&mut self, fragment: &Fragment, layout: &LayoutEngine) {
+    fn note(&mut self, fragment: &Fragment, geometry: &Geometry<'_>, layout: &LayoutEngine) {
         match fragment.kind {
-            kind if is_box(kind) => self.elements.push(fragment.owner),
+            kind if is_box(kind) => {
+                self.elements.push(fragment.owner);
+                self.elements.extend(geometry.inline_boxes_around(fragment));
+            }
             FragmentKind::Line => self
                 .paragraphs
                 .extend(layout.out.flows.of_line(fragment.id)),
@@ -181,6 +186,7 @@ impl Projection {
             groups: HashMap::new(),
             table_parts: layout.out.table_parts.keys().copied().collect(),
             unsteady: BTreeSet::new(),
+            over_blocks: HashSet::new(),
         };
         let mut places = projection.placement.places(geometry);
         projection.placement.follow(&places);
@@ -259,6 +265,11 @@ impl Projection {
             || mover.is_some() && places.resizes(space)
             || places.steady_element(around, owner, parts);
         self.unsteady(Part::Element(owner), steady);
+        if places.geometry.is_over_blocks(owner) {
+            self.over_blocks.insert(owner);
+        } else if !self.over_blocks.is_empty() {
+            self.over_blocks.remove(&owner);
+        }
         places.element(space, owner, parts)
     }
 
@@ -385,7 +396,7 @@ impl Projection {
                     below.push_back((id, false));
                 }
             }
-            moved.note(fragment, layout);
+            moved.note(fragment, geometry, layout);
         }
         // What is in a group moves with it, and has not changed itself.
         while let Some((id, reparented)) = below.pop_front() {
@@ -400,12 +411,15 @@ impl Projection {
                         continue;
                     }
                 }
-                moved.note(fragment, layout);
+                moved.note(fragment, geometry, layout);
                 below.push_front((child, reparented));
             }
         }
         for &part in &self.unsteady {
             moved.part(part);
+        }
+        if !rebuilt.is_empty() || !self.removed.is_empty() {
+            moved.elements.extend(&self.over_blocks);
         }
         let boxes = self.removed.values().filter(|(_, is_box)| *is_box);
         moved.elements.extend(boxes.map(|(owner, _)| *owner));

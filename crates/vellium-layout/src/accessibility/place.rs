@@ -415,8 +415,7 @@ impl<'a> Places<'a> {
         if let Some(&(table, rect)) = parts.get(&owner) {
             return self.rects(space, &[(&geometry.tree.nodes[&table], rect)]);
         }
-        let boxes: Vec<_> = geometry.boxes(owner).map(|f| (f, f.border_box)).collect();
-        self.rects(space, &boxes)
+        self.rects(space, &geometry.areas(owner))
     }
 
     /// The bounds in `space` of rects in the spaces of their fragments, empty

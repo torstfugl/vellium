@@ -6,6 +6,7 @@ use std::{
 };
 
 use parley::{InlineBoxKind, PositionedLayoutItem};
+use style::computed_values::white_space_collapse::T as Collapse;
 use vellium_types::{
     NodeId, Point, Rect,
     fragment::{
@@ -207,10 +208,22 @@ impl Emitter<'_, '_> {
                         decoration_extent[1].min(origin.x + marker.width - marker.layout.width());
                 }
             }
+            // The space where the text wraps is not in an inline box.
+            let mut kept = [aligned_start, aligned_start + metrics.advance];
+            if layout.is_rtl() {
+                kept[0] += metrics.hanging_advance;
+            } else {
+                kept[1] -= metrics.hanging_advance;
+            }
             for child in std::mem::take(&mut carried) {
-                let place = Rect::new(aligned_start, origin.y + metrics.baseline, 0.0, 0.0);
+                let start = kept[usize::from(layout.is_rtl())];
+                if matches!(self.tree[child].content, Content::InlineMark) {
+                    let inside = self.tree[child].owner;
+                    slices.inside(self.document, inside, owner, start, 0.0);
+                    continue;
+                }
                 if let Some(ancestor) = self.around_on_line(child) {
-                    slices.text(self.document, ancestor, owner, place);
+                    slices.inside(self.document, ancestor, owner, start, 0.0);
                 }
                 self.visit_in_relative(child, inline, &mut parts, on_line);
             }
@@ -226,21 +239,19 @@ impl Emitter<'_, '_> {
                             continue;
                         }
                         let data = &self.tree[child];
-                        if let Content::InlineEdge(left) = data.content {
+                        if matches!(data.content, Content::InlineMark) {
+                            let x = (origin.x + item.x).max(kept[0]).min(kept[1]);
+                            slices.inside(self.document, data.owner, owner, x, 0.0);
+                        } else if let Content::InlineEdge(left) = data.content {
                             let margin = data.layout.margin;
                             let x = origin.x + item.x;
                             let x = if left { x + margin.left } else { x };
                             let width = item.width - if left { margin.left } else { margin.right };
                             slices.edge(self.document, data.owner, owner, x, width, left);
                         } else {
-                            let child_rect = Rect::new(
-                                origin.x + item.x,
-                                origin.y + item.y,
-                                item.width,
-                                item.height,
-                            );
                             if let Some(ancestor) = self.around_on_line(child) {
-                                slices.text(self.document, ancestor, owner, child_rect);
+                                let x = origin.x + item.x;
+                                slices.inside(self.document, ancestor, owner, x, item.width);
                             }
                             self.visit_in_relative(child, inline, &mut parts, on_line);
                         }
@@ -332,7 +343,19 @@ impl Emitter<'_, '_> {
                             item.advance(),
                             item.span_metrics().ascent + item.span_metrics().descent,
                         );
-                        slices.text(self.document, style_owner, owner, text_box);
+                        let mut inside = text_box;
+                        if css.is_some_and(|css| {
+                            matches!(
+                                css.get_inherited_text().white_space_collapse,
+                                Collapse::Collapse | Collapse::PreserveBreaks
+                            )
+                        }) {
+                            let left = text_box.origin.x.max(kept[0]);
+                            let right = text_box.max_x().min(kept[1]);
+                            inside.origin.x = left.min(kept[1]);
+                            inside.size.width = (right - left).max(0.0);
+                        }
+                        slices.text(self.document, style_owner, owner, inside, baseline);
                         let paint = match css {
                             Some(css) => self.paints.text(css),
                             None => self.empty_paint.clone(),
@@ -457,6 +480,9 @@ impl Emitter<'_, '_> {
                         && item.kind == InlineBoxKind::OutOfFlow
                     {
                         let child = Id::from(item.id as usize);
+                        if matches!(self.tree[child].content, Content::InlineMark) {
+                            continue;
+                        }
                         self.visit_in_relative(child, inline, &mut parts, on_line);
                     }
                 }
@@ -568,6 +594,14 @@ impl Emitter<'_, '_> {
             }
             let mut boxes = HashMap::new();
             let baseline = origin.y + metrics.baseline;
+            slices.set_heights(|css, own| {
+                if inline.text.is_empty() {
+                    return [origin.y + metrics.block_min_coord; 2];
+                }
+                let [ascent, descent] = self.tree.strut(css);
+                let baseline = own.unwrap_or(baseline);
+                [baseline - ascent, baseline + descent]
+            });
             for slice in slices.finish(containing_rect.size.width, self.resources, self.images) {
                 let own = inline.relative_owned_by(slice.owner);
                 if let Some(relative) = own {
@@ -633,7 +667,6 @@ impl Emitter<'_, '_> {
             && !generated
             && let Some((text, sources)) = inline.shared_sources()
         {
-            use style::computed_values::white_space_collapse::T as Collapse;
             let collapsible = edit_style.as_ref().is_some_and(|css| {
                 matches!(
                     css.get_inherited_text().white_space_collapse,
@@ -780,7 +813,16 @@ impl Emitter<'_, '_> {
         place.apply(&mut fragment, top);
         placed.push(place);
         let id = fragment.id;
-        self.insert(fragment);
+        // The inline boxes in a long paragraph mostly stay as they are when
+        // it is made again.
+        let same = self
+            .fragments
+            .nodes
+            .get(&id)
+            .is_some_and(|old| is_same_slice(old, &fragment));
+        if !same {
+            self.insert(fragment);
+        }
         id
     }
 }
@@ -845,6 +887,22 @@ impl Part {
         ids.extend(self.rest.into_iter().map(|(_, id)| id));
         (place, ids.into_boxed_slice())
     }
+}
+
+/// Whether a new fragment of an inline box is the old one again.
+fn is_same_slice(old: &Fragment, new: &Fragment) -> bool {
+    new.kind == FragmentKind::Box
+        && old.kind == new.kind
+        && old.owner == new.owner
+        && old.parent == new.parent
+        && old.containing_block == new.containing_block
+        && old.border_box == new.border_box
+        && old.first_baseline == new.first_baseline
+        && old.padding == new.padding
+        && old.border == new.border
+        && old.children.is_empty()
+        && new.children.is_empty()
+        && old.style == new.style
 }
 
 fn shifted(fragment: Fragment, by: Point) -> Fragment {

@@ -16,7 +16,7 @@ use vellium_types::NodeId;
 use crate::{
     Css, Id,
     css::Calcs,
-    inline::Inline,
+    inline::{Inline, Strut},
     tree::{BoxTree, Content},
 };
 
@@ -94,6 +94,13 @@ pub(crate) struct Piece {
     pub edges: [bool; 2],
     /// Whether only edges are. Parley can wrap between them and the text.
     pub bare: bool,
+}
+
+impl Piece {
+    /// Whether it has no edges and nothing in it, so that nothing scrolls to it.
+    fn is_empty(&self) -> bool {
+        self.x[0] == self.x[1] && self.edges == [false; 2]
+    }
 }
 
 impl Relative {
@@ -386,8 +393,12 @@ impl BoxTree<'_> {
     }
 
     /// The ascent and descent of an inline box with this style.
-    fn strut(&mut self, css: &Css) -> [f32; 2] {
+    pub fn strut(&mut self, css: &Css) -> [f32; 2] {
         const TEXT: &str = " ";
+        if let Some(strut) = self.lines.struts.get_mut(&(&raw const **css)) {
+            strut.used = true;
+            return strut.extent;
+        }
         let fonts = &mut self.fonts;
         let style = fonts.with_web_fonts(TEXT, vellium_text::style(NodeId::NONE, css));
         let mut builder = fonts
@@ -403,7 +414,14 @@ impl BoxTree<'_> {
                 PositionedLayoutItem::InlineBox(_) => None,
             })
         });
-        run.map_or([0.0; 2], |span| [span.ascent, span.descent])
+        let extent = run.map_or([0.0; 2], |span| [span.ascent, span.descent]);
+        let strut = Strut {
+            _css: css.clone(),
+            extent,
+            used: true,
+        };
+        self.lines.struts.insert(&raw const **css, strut);
+        extent
     }
 
     /// Lays out the absolute boxes that the relative inline boxes of a
@@ -438,7 +456,7 @@ impl BoxTree<'_> {
             let offset = relative.offset;
             if offset != vellium_types::Point::default() {
                 let [padding, border] = relative.edges(basis, &calcs);
-                for piece in &relative.pieces {
+                for piece in relative.pieces.iter().filter(|piece| !piece.is_empty()) {
                     moved.add(Rect {
                         left: offset.x + piece.kept[0],
                         right: offset.x + piece.kept[1],

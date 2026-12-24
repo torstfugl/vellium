@@ -701,6 +701,35 @@ pub(crate) fn shows_part(css: &ComputedValues) -> bool {
         )
 }
 
+/// Whether an inline box has its own height, whatever is in it.
+pub(crate) fn has_own_height(css: &ComputedValues) -> bool {
+    has_inline_box(css)
+        || css.get_effects().opacity != 1.0
+        || !css.get_outline().outline_style.none_or_hidden()
+}
+
+/// Whether text of two styles, the second one in the first, needs lines of
+/// the same height.
+pub(crate) fn shares_lines(outer: &ComputedValues, inner: &ComputedValues) -> bool {
+    let on_baseline = vellium_text::vertical_align(inner) == parley::VerticalAlign::BASELINE;
+    let (outer, inner) = (outer.get_font(), inner.get_font());
+    outer.font_size == inner.font_size
+        && outer.font_family == inner.font_family
+        && outer.line_height == inner.line_height
+        && on_baseline
+}
+
+/// The widths of the top and bottom padding and border together.
+pub(crate) fn vertical_edges(css: &ComputedValues, containing_width: f32) -> [f32; 2] {
+    let padding = css.get_padding();
+    let border = border_widths(css);
+    let width = style::values::computed::CSSPixelLength::new(containing_width);
+    [
+        padding.padding_top.0.resolve(width).px() + border.top,
+        padding.padding_bottom.0.resolve(width).px() + border.bottom,
+    ]
+}
+
 pub(crate) fn has_inline_box(css: &ComputedValues) -> bool {
     use style::Zero;
     let border = css.get_border();

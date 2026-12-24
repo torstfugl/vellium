@@ -244,8 +244,10 @@ impl BoxTree<'_> {
         }
         let mut output = match &tree[id].content {
             Content::Inline(_) => tree.inline_layout(id, input),
-            Content::InlineEdge(_) => unreachable!("inline edges are measured by Parley"),
             Content::Part(_) => unreachable!("a table lays out its rows"),
+            Content::InlineEdge(_) | Content::InlineMark => {
+                unreachable!("inline edges are measured by Parley")
+            }
             Content::Replaced(replaced) => {
                 let (intrinsic, replacement) = &**replaced;
                 let intrinsic = *intrinsic;

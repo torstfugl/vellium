@@ -165,13 +165,13 @@ fn percentages_in_a_table_cell_need_a_height_on_the_cell_or_the_table() {
     }
 }
 
-const SANS: &[u8] = include_bytes!(
+pub(super) const SANS: &[u8] = include_bytes!(
     "../../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2"
 );
 
 /// Adds elements from markup whose attributes are all in double quotes.
 /// Returns the elements by their `id`, and the Text nodes in order.
-fn build(fixture: &mut Fixture, mut markup: &str) -> (HashMap<String, u32>, Vec<u32>) {
+pub(super) fn build(fixture: &mut Fixture, mut markup: &str) -> (HashMap<String, u32>, Vec<u32>) {
     let mut ids = HashMap::new();
     let mut texts = Vec::new();
     let mut open = vec![BODY];

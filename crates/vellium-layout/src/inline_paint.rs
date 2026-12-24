@@ -17,8 +17,17 @@ struct Slice {
     owner: NodeId,
     css: Css,
     x: [f32; 2],
-    y: [f32; 2],
+    /// Around the baseline by the font of the box itself, not of what is in it.
+    y: Option<[f32; 2]>,
     edges: [bool; 2],
+    /// Of text in the box, at any depth, on the baseline of the box.
+    baseline: Option<f32>,
+    /// The place in the list of the inline box around this one.
+    around: Option<usize>,
+    /// Whether the box is as high as its font, whatever is in it. Without a
+    /// background, edges or another font in it, Chromium makes no box, and it
+    /// covers what the ones in it cover.
+    own_height: bool,
 }
 
 pub(crate) struct PaintedSlice {
@@ -40,7 +49,7 @@ impl Slices {
         width: f32,
         left: bool,
     ) {
-        self.include(document, owner, container, |slice| {
+        self.include(document, owner, container, |slice, _| {
             slice.extend_x(x, width);
             if slice.owner == owner {
                 slice.edges[usize::from(!left)] = true;
@@ -48,12 +57,50 @@ impl Slices {
         });
     }
 
-    pub fn text(&mut self, document: &Document, owner: NodeId, container: NodeId, rect: Rect) {
-        self.include(document, owner, container, |slice| {
+    /// Adds text that is right in the inline box `owner`.
+    pub fn text(
+        &mut self,
+        document: &Document,
+        owner: NodeId,
+        container: NodeId,
+        rect: Rect,
+        baseline: f32,
+    ) {
+        self.include(document, owner, container, |slice, aligned| {
+            if aligned {
+                slice.baseline.get_or_insert(baseline);
+            }
             slice.extend_x(rect.origin.x, rect.size.width);
-            slice.y[0] = slice.y[0].min(rect.origin.y);
-            slice.y[1] = slice.y[1].max(rect.max_y());
+            if slice.owner == owner && slice.y.is_none() {
+                slice.y = Some([rect.origin.y, rect.max_y()]);
+            }
         });
+    }
+
+    /// Adds a box, or a place with no width, that is right in the inline box
+    /// `owner`.
+    pub fn inside(
+        &mut self,
+        document: &Document,
+        owner: NodeId,
+        container: NodeId,
+        x: f32,
+        width: f32,
+    ) {
+        self.include(document, owner, container, |slice, _| {
+            slice.extend_x(x, width);
+            slice.own_height |= slice.owner == owner && width > 0.0;
+        });
+    }
+
+    /// Gives the inline boxes with no text of their own a height.
+    /// `height` gets the baseline of text in them, if that is theirs too.
+    pub fn set_heights(&mut self, mut height: impl FnMut(&Css, Option<f32>) -> [f32; 2]) {
+        for slice in &mut self.0 {
+            if slice.y.is_none() {
+                slice.y = Some(height(&slice.css, slice.baseline));
+            }
+        }
     }
 
     /// Gives a relative inline box the place that layout found for it, also
@@ -63,11 +110,19 @@ impl Slices {
             owner,
             css: css.clone(),
             x: piece.x,
-            y: piece.y,
+            y: Some(piece.y),
             edges: piece.edges,
+            baseline: None,
+            around: None,
+            own_height: true,
         };
         match self.0.iter_mut().find(|slice| slice.owner == owner) {
-            Some(old) => *old = slice,
+            Some(old) => {
+                *old = Slice {
+                    around: old.around,
+                    ..slice
+                }
+            }
             None => self.0.push(slice),
         }
     }
@@ -77,9 +132,10 @@ impl Slices {
         document: &Document,
         mut owner: NodeId,
         container: NodeId,
-        apply: impl Fn(&mut Slice),
+        mut apply: impl FnMut(&mut Slice, bool),
     ) {
         let mut ancestors = Vec::new();
+        let mut aligned = true;
         while owner != container {
             let Some(css) = document.computed_style(owner) else {
                 break;
@@ -89,14 +145,21 @@ impl Slices {
             if display.inside() == DisplayInside::Flow
                 && display.outside() == DisplayOutside::Inline
             {
-                ancestors.push((owner, css));
+                let on_baseline =
+                    vellium_text::vertical_align(&css) == parley::VerticalAlign::BASELINE;
+                ancestors.push((owner, css, aligned));
+                aligned &= on_baseline;
             }
             let Some(parent) = document.flat_parent(owner) else {
                 break;
             };
             owner = parent;
         }
-        for (owner, css) in ancestors.into_iter().rev() {
+        let mut around: Option<usize> = None;
+        for (owner, css, aligned) in ancestors.into_iter().rev() {
+            if let Some(around) = around.map(|around| &mut self.0[around]) {
+                around.own_height |= !paint::shares_lines(&around.css, &css);
+            }
             let index = self
                 .0
                 .iter()
@@ -104,15 +167,44 @@ impl Slices {
                 .unwrap_or_else(|| {
                     self.0.push(Slice {
                         owner,
+                        own_height: paint::has_own_height(&css),
+                        around,
                         css,
                         x: [f32::INFINITY, f32::NEG_INFINITY],
-                        y: [f32::INFINITY, f32::NEG_INFINITY],
+                        y: None,
                         edges: [false; 2],
+                        baseline: None,
                     });
                     self.0.len() - 1
                 });
-            apply(&mut self.0[index]);
+            apply(&mut self.0[index], aligned);
+            around = Some(index);
         }
+    }
+
+    /// The top and bottom edges of the boxes that others can cover, if there
+    /// are any with their own height.
+    fn outer_heights(&self, containing_width: f32) -> Vec<Option<[f32; 2]>> {
+        let mut outer: Vec<_> = self.0.iter().map(|slice| slice.y).collect();
+        if self.0.iter().all(|slice| slice.around.is_none()) {
+            return outer;
+        }
+        // Those around others come before them.
+        for (index, slice) in self.0.iter().enumerate().rev() {
+            if slice.own_height
+                && let Some(y) = &mut outer[index]
+            {
+                let [top, bottom] = paint::vertical_edges(&slice.css, containing_width);
+                *y = [y[0] - top, y[1] + bottom];
+            }
+            if let (Some(around), Some(y)) = (slice.around, outer[index])
+                && !self.0[around].own_height
+                && let Some(covered) = &mut outer[around]
+            {
+                *covered = [covered[0].min(y[0]), covered[1].max(y[1])];
+            }
+        }
+        outer
     }
 
     pub fn finish(
@@ -121,10 +213,17 @@ impl Slices {
         resources: Resources<'_>,
         images: &mut ImageCatalog,
     ) -> Vec<PaintedSlice> {
+        let outer = self.outer_heights(containing_width);
         self.0
             .into_iter()
-            .filter(|slice| slice.y[0].is_finite())
-            .map(|slice| {
+            .zip(outer)
+            .filter_map(|(slice, outer)| Some((slice.y?, outer, slice)))
+            .map(|(mut y, outer, slice)| {
+                if !slice.own_height
+                    && let Some(outer) = outer
+                {
+                    y = outer;
+                }
                 let css = &slice.css;
                 let pad = css.get_padding();
                 let border = css.get_border();
@@ -171,13 +270,9 @@ impl Slices {
                 };
                 let rect = Rect::new(
                     slice.x[0],
-                    slice.y[0] - padding.top - border.top,
+                    y[0] - padding.top - border.top,
                     (slice.x[1] - slice.x[0]).max(0.0),
-                    (slice.y[1] - slice.y[0]
-                        + padding.top
-                        + padding.bottom
-                        + border.top
-                        + border.bottom)
+                    (y[1] - y[0] + padding.top + padding.bottom + border.top + border.bottom)
                         .max(0.0),
                 );
                 let padding_size = crate::fragments::inset(rect, border).size;

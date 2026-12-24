@@ -446,6 +446,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                 self.movers.push(mover);
             }
             tokens.push(Token::Open);
+            let before = (tokens.len(), self.tree[parent].children.len());
             let controls = bidi_controls(&style);
             if let Some((enter, _)) = controls {
                 tokens.push(Token::Bidi(enter));
@@ -463,6 +464,20 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.append_pseudo(parent, owner, PseudoElement::After, tokens, flex_grid);
             if let Some(edge_style) = &edge_style {
                 self.inline_edge(owner, &style, edge_style, false, tokens);
+            }
+            // A block in it ends the line, and the tokens start again.
+            let inside = &tokens[before.0.min(tokens.len())..];
+            let added = &self.tree[parent].children[before.1..];
+            if inside.iter().all(Token::takes_no_place)
+                && added
+                    .iter()
+                    .all(|&child| self.tree[child].style.position.is_out_of_flow())
+            {
+                // With an out-of-flow box in it, it goes along with that one.
+                let opened = inside
+                    .iter()
+                    .any(|token| matches!(token, Token::Positioned { .. }));
+                self.inline_mark(owner, &style, opened, tokens);
             }
             if let Some((_, exit)) = controls {
                 tokens.push(Token::Bidi(exit));
@@ -520,6 +535,20 @@ impl<'a, 'b> Builder<'a, 'b> {
         );
         self.tree[edge].claims = taffy::ContainingBlockClaims::NONE;
         tokens.push(Token::Edge { id: edge, start });
+    }
+
+    /// Keeps the place of an inline box with nothing in it, such as an empty
+    /// `<span>` that a page measures or observes.
+    fn inline_mark(&mut self, owner: NodeId, css: &Css, opened: bool, tokens: &mut Vec<Token>) {
+        let mark = self.tree.add(
+            owner,
+            FragmentKind::Box,
+            Some(css.clone()),
+            Style::default(),
+            Content::InlineMark,
+        );
+        self.tree[mark].claims = taffy::ContainingBlockClaims::NONE;
+        tokens.push(Token::Mark { id: mark, opened });
     }
 
     fn append_pseudo(
