@@ -2501,6 +2501,71 @@ fn a_dialog_over_a_blurred_page_shows_what_changes_under_it() {
     }
 }
 
+/// The thumb is in a box with a shadow filter and under a blurred bar, and
+/// changes its color under the pointer.
+#[test]
+fn a_hovered_scrollbar_shows_through_the_effects_around_it() {
+    use vellium_types::fragment::{
+        ScrollbarAppearance, ScrollbarPart, ScrollbarPartState as State,
+    };
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
+    let mut style = solid(color(1.0, 1.0, 1.0));
+    style.properties.filters = Box::new([Filter::DropShadow(Shadow {
+        offset: point(60.0, 0.0),
+        blur: 3.0,
+        spread: 0.0,
+        color: color(1.0, 0.0, 0.0),
+        inset: false,
+    })]);
+    let around = scene
+        .add(ROOT, Rect::new(20.0, 20.0, 80.0, 200.0), style)
+        .id;
+    let mut style = PaintValues::default();
+    style.box_paint.scrollbars = Some(Arc::new(ScrollbarAppearance {
+        theme: vellium_types::engine::ScrollbarTheme::Fluent,
+        overlay: false,
+        left: false,
+        thin: false,
+        thickness: [0.0, 15.0],
+        colors: Some([color(0.2, 0.2, 0.8), color(0.8, 0.8, 0.8)]),
+        custom: None,
+    }));
+    let rect = Rect::new(110.0, 20.0, 60.0, 200.0);
+    let scroller = scene.add(around, rect, style);
+    scroller.scroll = Some(Box::new(ScrollFrame {
+        owner: scroller.owner,
+        offset: Point::default(),
+        generation: 0,
+        moved: Default::default(),
+        scrollport: Rect::new(110.0, 20.0, 45.0, 200.0),
+        content: Rect::new(110.0, 20.0, 45.0, 400.0),
+        gutter: Edges {
+            right: 15.0,
+            ..Default::default()
+        },
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    }));
+    let mut style = solid(PaintColor::srgb(1.0, 1.0, 1.0, 0.3));
+    style.properties.backdrop_filters = Box::new([Filter::Blur(5.0)]);
+    scene.add(ROOT, Rect::new(0.0, 60.0, 1100.0, 40.0), style);
+    let mut frame = scene.commit(ResourceSeq(0));
+    let mut last = Vec::new();
+    for state in [State::Rest, State::Hover, State::Rest] {
+        let interaction = &mut frame.frame.property_trees.scrolls[1].scrollbar_interaction[1];
+        interaction.part = Some(ScrollbarPart::Thumb);
+        interaction.state = state;
+        assert_tiles_equal(&mut gpu, &frame);
+        assert!(last.is_empty() || gpu.tile_stats().rasterized == 1);
+        let shown = gpu.render_cached_rgba(&frame).unwrap();
+        assert!(shown != last, "{state:?} shows");
+        last = shown;
+    }
+}
+
 /// Boxes that turn and move in depth, in contexts of their own and in each
 /// other's. A box that moves can bring others to the front.
 #[test]
