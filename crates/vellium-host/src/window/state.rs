@@ -124,7 +124,7 @@ pub(super) struct WindowState {
     /// Waits for the page's verdict on menu and window shortcuts.
     key_decisions: Option<KeyDecisions<WindowAction>>,
     input: InputRouter,
-    drop: crate::drop::DropTracker,
+    pub(super) drop: crate::drop::DropTracker,
     ime: ImeState,
     control_ime_pending: bool,
     fullscreen: FullscreenTracker,

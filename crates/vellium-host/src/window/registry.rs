@@ -136,6 +136,17 @@ impl<T> WindowRegistry<T> {
             .min()
     }
 
+    /// Service the windows between two events. Files that are dropped together
+    /// come as one event each, so a window that is `collecting` them waits for
+    /// the end of the turn.
+    pub(super) fn in_modal_loop(
+        &mut self,
+        collecting: impl Fn(&T) -> bool,
+        mut service: impl FnMut(&mut T) -> Option<Instant>,
+    ) {
+        self.before_wait(|window| (!collecting(window)).then(|| service(window)).flatten());
+    }
+
     pub(super) fn drain(&mut self) -> impl Iterator<Item = T> + '_ {
         self.windows.drain().map(|(_, (_, window))| window)
     }
@@ -217,5 +228,42 @@ mod tests {
         }
         assert_eq!(registry.before_wait(Option::take), Some(early));
         assert_eq!(registry.before_wait(Option::take), None);
+    }
+
+    #[test]
+    fn a_modal_loop_leaves_the_files_of_one_drop_together() {
+        use crate::drop::DropTracker;
+
+        let mut registry = WindowRegistry::new();
+        let address = registry
+            .insert(WindowId::from(1), |_| Ok::<_, ()>(DropTracker::default()))
+            .unwrap();
+        let mut drops = 0;
+        let mut serve = |registry: &mut WindowRegistry<DropTracker>| {
+            registry.in_modal_loop(DropTracker::has_pending, |window| {
+                drops += window.flush(None).len();
+                None
+            });
+        };
+        serve(&mut registry);
+        for name in ["a.txt", "b.txt"] {
+            registry.get_mut(address).unwrap().hovered_file(name.into());
+            serve(&mut registry);
+        }
+        for name in ["a.txt", "b.txt"] {
+            registry.get_mut(address).unwrap().dropped_file(name.into());
+            serve(&mut registry);
+        }
+        assert_eq!(drops, 0);
+        // One hover with both files, and the end of the drag, as neither file
+        // is there to be read.
+        let events = registry.get_mut(address).unwrap().flush(None);
+        assert!(matches!(
+            &events[..],
+            [
+                vellium_types::host::DropInput::Hover { mimes, .. },
+                vellium_types::host::DropInput::Leave { .. }
+            ] if mimes.len() == 2
+        ));
     }
 }

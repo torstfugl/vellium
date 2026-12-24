@@ -809,8 +809,10 @@ impl App {
     fn serve_modal_loop(&mut self) {
         let now = Instant::now();
         if self.awake.in_modal_loop(now) {
-            self.windows
-                .before_wait(|window| window.before_wait(now + DEFAULT_REFRESH));
+            self.windows.in_modal_loop(
+                |window| window.drop.has_pending(),
+                |window| window.before_wait(now + DEFAULT_REFRESH),
+            );
         }
     }
 
