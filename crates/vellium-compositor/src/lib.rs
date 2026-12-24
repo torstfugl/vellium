@@ -641,10 +641,11 @@ impl Compositor {
 
     /// Apply pending scroll offsets to the retained frame at the render latch.
     pub fn latch_scroll(&mut self) -> bool {
-        let changed = self
-            .current
-            .as_mut()
-            .is_some_and(|frame| self.scroll.latch(&mut frame.frame.property_trees.scrolls));
+        let changed = self.current.as_mut().is_some_and(|frame| {
+            let scale = frame.viewport.scale as f32;
+            self.scroll
+                .latch(&mut frame.frame.property_trees.scrolls, scale)
+        });
         self.presentation_dirty |= changed;
         changed
     }
@@ -820,7 +821,9 @@ impl Compositor {
             }
         };
         let mut frame = (*candidate).clone();
-        self.scroll.latch(&mut frame.frame.property_trees.scrolls);
+        let scale = frame.viewport.scale as f32;
+        self.scroll
+            .latch(&mut frame.frame.property_trees.scrolls, scale);
         // Preserve the previously latched overlay across document commits;
         // `latch_overlay` applies any newer overlay generation right after.
         frame.drag_overlay = self
