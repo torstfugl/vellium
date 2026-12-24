@@ -23,3 +23,9 @@ suite with Vellium and compares it with the baselines; `--filter`,
 `--vellium-bin`, `--runtime` and `--gpu-adapter` narrow or point the run. The
 default mode, `--mode chromium`, re-renders the baselines into
 `tests/results/` instead, so run it only to update them, on Linux.
+
+## New pages
+
+`src/new-pages.mjs` lays random pages out in Chromium and in vellium-layout and
+compares the rect, client size and scroll size of each element. Its first lines
+say how to run it. `--reduce` makes the pages that differ small.

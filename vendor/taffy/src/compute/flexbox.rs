@@ -299,9 +299,10 @@ pub fn compute_flexbox_layout(
         _ => None,
     });
 
-    // The size of the container should be floored by the padding and border
+    // The size of the container should be floored by the padding and border.
+    // Vellium: also the one that a block around it gives.
     let styled_based_known_dimensions =
-        known_dimensions.or(min_max_definite_size.or(clamped_style_size).maybe_max(padding_border_sum));
+        known_dimensions.or(min_max_definite_size).or(clamped_style_size).maybe_max(padding_border_sum);
 
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
     // is ComputeSize (and thus the container's size is all that we're interested in)
@@ -1570,7 +1571,10 @@ fn determine_container_main_size(
                             .iter()
                             .map(|child| {
                                 let padding_border_sum = (child.padding + child.border).main_axis_sum(constants.dir);
-                                (child.flex_basis.maybe_max(child.min_size.main(constants.dir))
+                                // Vellium: an item is as wide here as its size or its content says,
+                                // whatever it starts to flex from.
+                                let size = child.size.main(constants.dir).unwrap_or(child.flex_basis);
+                                (size.max(child.resolved_minimum_main_size)
                                     + child.margin.main_axis_sum(constants.dir))
                                 .max(padding_border_sum)
                             })

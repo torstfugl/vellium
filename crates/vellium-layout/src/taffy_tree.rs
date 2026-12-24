@@ -387,17 +387,41 @@ impl BoxTree<'_> {
         })
     }
 
+    /// Whether all items of a flex box with one row stretch to its height,
+    /// which they then do not add to.
+    fn fills_with_items(&self, id: Id) -> bool {
+        use taffy::style::AlignItemsKeyword as Align;
+        let style = &self[id].style;
+        style.display == Display::Flex
+            && matches!(
+                style.flex_direction,
+                FlexDirection::Row | FlexDirection::RowReverse
+            )
+            && style.flex_wrap == FlexWrap::NoWrap
+            && self[id].children.iter().all(|&child| {
+                let item = &self[child].style;
+                item.position.is_out_of_flow()
+                    || item.size.height.is_auto()
+                        && item.min_size.height.is_auto()
+                        && matches!(
+                            item.align_self.unwrap_or(style.align_items).keyword,
+                            Align::Normal | Align::Stretch
+                        )
+            })
+    }
+
     /// Whether a box in the flow of `id` has a height in percent. Chromium
     /// takes it of the height that `aspect-ratio` gives, so an image that is
     /// to fill the box does not make it grow.
     fn has_percent_heights(&self, id: Id) -> bool {
         self[id].children.iter().any(|&child| {
             let style = &self[child].style;
-            !style.position.is_out_of_flow()
-                && matches!(
-                    style.size.height.expand(),
-                    taffy::style::ExpandedDimension::Percent(_)
-                )
+            let percent = matches!(
+                style.size.height.expand(),
+                taffy::style::ExpandedDimension::Percent(_)
+            ) || crate::stacks::is_percent(style.min_size.height)
+                || crate::stacks::is_percent(style.max_size.height);
+            percent && !style.position.is_out_of_flow()
                 || matches!(self[child].content, Content::Inline(_))
                     && self.has_percent_heights(child)
         })
@@ -479,6 +503,7 @@ impl BoxTree<'_> {
             || !style.size.height.is_auto()
             || !style.min_size.height.is_auto()
             || self.has_percent_heights(id)
+            || self.fills_with_items(id)
         {
             return Some(height);
         }

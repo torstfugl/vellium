@@ -545,7 +545,23 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
 
     // Column widths.
     let fixed_layout = table.fixed && css_width.is_some();
-    let columns = column_constraints(tree, table, &children, fixed_layout);
+    let mut columns = column_constraints(tree, table, &children, fixed_layout);
+    // Shares of more than all of it are scaled down in a fixed layout. In
+    // others, later columns get what the ones before them leave.
+    let total: f32 = columns.iter().filter_map(|column| column.percent).sum();
+    if total > 1.0 {
+        let mut left = 1.0;
+        for percent in columns
+            .iter_mut()
+            .filter_map(|column| column.percent.as_mut())
+        {
+            *percent = match fixed_layout {
+                true => *percent / total,
+                false => percent.min(left),
+            };
+            left -= *percent;
+        }
+    }
     let extras = inline_spacing + inset.left + inset.right;
     let min_sum: f32 = columns.iter().map(|column| column.min).sum();
     let table_min = min_sum + extras;
@@ -558,6 +574,11 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         max_content(&columns)
     };
     let table_max = content_max.max(min_sum) + extras;
+    let css_width = css_width.or(match tree[id].style.size.width {
+        size if size == Dimension::min_content() => Some(table_min),
+        size if size == Dimension::max_content() => Some(table_max),
+        _ => None,
+    });
     let width = input.known_dimensions.width.unwrap_or_else(|| {
         css_width
             .unwrap_or(match input.available_space.width {

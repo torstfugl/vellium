@@ -819,13 +819,16 @@ impl Emitter<'_, '_> {
         place.apply(&mut fragment, top);
         placed.push(place);
         let id = fragment.id;
-        // The inline boxes in a long paragraph mostly stay as they are when
-        // it is made again.
-        let same = self
-            .fragments
-            .nodes
-            .get(&id)
-            .is_some_and(|old| is_same_slice(old, &fragment));
+        // The empty inline boxes in a long paragraph mostly stay as they are
+        // when it is made again.
+        let same = fragment.kind == FragmentKind::Box
+            && fragment.border_box.size.width == 0.0
+            && fragment.children.is_empty()
+            && self
+                .fragments
+                .nodes
+                .get(&id)
+                .is_some_and(|old| is_same_slice(old, &fragment));
         if !same {
             self.insert(fragment);
         }
@@ -895,10 +898,10 @@ impl Part {
     }
 }
 
-/// Whether a new fragment of an inline box is the old one again.
+/// Whether a new fragment of an inline box without children is the old one
+/// again.
 fn is_same_slice(old: &Fragment, new: &Fragment) -> bool {
-    new.kind == FragmentKind::Box
-        && old.kind == new.kind
+    old.kind == new.kind
         && old.owner == new.owner
         && old.parent == new.parent
         && old.containing_block == new.containing_block
@@ -907,7 +910,6 @@ fn is_same_slice(old: &Fragment, new: &Fragment) -> bool {
         && old.padding == new.padding
         && old.border == new.border
         && old.children.is_empty()
-        && new.children.is_empty()
         && old.style == new.style
 }
 

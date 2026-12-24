@@ -178,8 +178,9 @@ pub(crate) struct Inline {
     /// Those of them that the box around the paragraph lists as children.
     pub(crate) tops: Box<[vellium_types::fragment::FragmentId]>,
     pub(crate) flow: Option<crate::text_flow::FlowId>,
-    /// How what is added next aligns.
+    /// How what is added next aligns, and whether that is new.
     align: VerticalAlign,
+    starts_segment: bool,
 }
 
 /// Finds what is in a paragraph with relative inline boxes or out-of-flow ones.
@@ -397,6 +398,7 @@ impl Inline {
             tops: Box::default(),
             flow: None,
             align: VerticalAlign::BASELINE,
+            starts_segment: false,
         };
         let mut space = None;
         // Inline-level positioned boxes met since the pending space, which
@@ -406,11 +408,17 @@ impl Inline {
         let mut relative = None;
         // Whether an inline box starts after the last text or box.
         let mut opened = false;
-        let goes_on = Self::goes_on(&tokens);
+        let goes_on = tokens
+            .iter()
+            .any(|token| matches!(token, Token::Edge { .. }))
+            .then(|| Self::goes_on(&tokens));
         for (place, token) in tokens.into_iter().enumerate() {
             match token {
                 Token::Open => opened = true,
-                Token::Align(align) => result.align = align,
+                Token::Align(align) => {
+                    result.align = align;
+                    result.starts_segment = true;
+                }
                 Token::Relative(mover) => {
                     let index = result.relatives.len();
                     let owned = &mut result.lookup.get_or_insert_default().owned;
@@ -545,7 +553,7 @@ impl Inline {
                 Token::Edge { id, start } => {
                     // At the end of a line the space goes, and the edge does
                     // not keep it.
-                    if goes_on[place]
+                    if goes_on.as_ref().is_some_and(|goes_on| goes_on[place])
                         && let Some((owner, css, source)) = space.take()
                     {
                         result.push_space(ahead_of_space, owner, &css, source);
@@ -679,11 +687,12 @@ impl Inline {
         }
         let end = self.text.len();
         let align = self.align;
+        let starts = std::mem::take(&mut self.starts_segment);
         let segments = self.segments_mut();
         if let Some(last) = segments.last_mut()
             && last.range.end == start
             && last.owner == owner
-            && last.align == align
+            && !starts
             && style::servo_arc::Arc::ptr_eq(&last.css, css)
         {
             last.range.end = end;

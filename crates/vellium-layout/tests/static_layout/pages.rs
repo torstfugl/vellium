@@ -1014,5 +1014,86 @@ fn content_in_percent_does_not_make_a_box_with_a_ratio_grow() {
                 ([0.0, 0.0, 0.0, 80.0], [0, 80, 0, 80]),
             ],
         ),
+        (
+            r#"<div style="width: 50px; display: flex; aspect-ratio: 5"><div>keeps</div></div>"#,
+            &[
+                ([0.0, 0.0, 50.0, 10.0], [50, 10, 50, 20]),
+                ([0.0, 0.0, 40.03, 10.0], [40, 10, 40, 20]),
+            ],
+        ),
+        (
+            r#"<div style="width: 50px; display: flex; aspect-ratio: 5; align-items: center"><div>keeps</div></div>"#,
+            &[
+                ([0.0, 0.0, 50.0, 20.0], [50, 20, 50, 20]),
+                ([0.0, 0.0, 40.03, 20.0], [40, 20, 40, 20]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_flex_box_is_no_smaller_than_its_padding_or_its_widest_item() {
+    check(&[
+        (
+            r#"<div style="width: 10px; box-sizing: border-box; padding: 10px; display: flex"></div>"#,
+            &[([0.0, 0.0, 20.0, 20.0], [20, 20, 20, 20])],
+        ),
+        (
+            r#"<div style="height: 10px; box-sizing: border-box; padding: 8px 1px; border: 4px solid; display: flex">a</div>"#,
+            &[([0.0, 0.0, 640.0, 24.0], [632, 16, 632, 28])],
+        ),
+        (
+            r#"<div style="width: min-content; display: flex; flex-wrap: wrap"><div style="flex: 1">continues a</div><div style="flex: 1">a</div></div>"#,
+            &[
+                ([0.0, 0.0, 64.22, 60.0], [64, 60, 64, 60]),
+                ([0.0, 0.0, 64.22, 40.0], [64, 40, 64, 40]),
+                ([0.0, 40.0, 64.22, 20.0], [64, 20, 64, 20]),
+            ],
+        ),
+        (
+            r#"<div style="width: min-content; display: flex; flex-wrap: wrap"><div style="flex: 1; width: 200px"><div style="width: 250px; height: 5px"></div></div></div>"#,
+            &[
+                ([0.0, 0.0, 200.0, 5.0], [200, 5, 250, 5]),
+                ([0.0, 0.0, 200.0, 5.0], [200, 5, 250, 5]),
+                ([0.0, 0.0, 250.0, 5.0], [250, 5, 250, 5]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_table_takes_content_widths_and_shares_of_at_most_all_of_it() {
+    check(&[
+        (
+            r#"<table style="width: min-content"><tbody><tr><td>a bb</td><td>cc dd</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 43.38, 46.0], [43, 46, 43, 46]),
+                ([2.0, 2.0, 39.38, 42.0], [39, 42, 39, 42]),
+                ([2.0, 2.0, 39.38, 42.0], [39, 42, 39, 42]),
+                ([2.0, 2.0, 18.69, 42.0], [19, 42, 19, 42]),
+                ([22.69, 2.0, 18.69, 42.0], [19, 42, 19, 42]),
+            ],
+        ),
+        (
+            r#"<table style="width: max-content"><tbody><tr><td>a bb</td><td>cc dd</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 75.06, 26.0], [75, 26, 75, 26]),
+                ([2.0, 2.0, 71.06, 22.0], [71, 22, 71, 22]),
+                ([2.0, 2.0, 71.06, 22.0], [71, 22, 71, 22]),
+                ([2.0, 2.0, 31.2, 22.0], [31, 22, 31, 22]),
+                ([35.2, 2.0, 37.86, 22.0], [38, 22, 38, 22]),
+            ],
+        ),
+        (
+            r#"<table style="width: 300px"><tbody><tr><td style="width: 70%">a</td><td style="width: 100%">b</td><td>c</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 300.0, 26.0], [300, 26, 300, 26]),
+                ([2.0, 2.0, 296.0, 22.0], [296, 22, 296, 22]),
+                ([2.0, 2.0, 296.0, 22.0], [296, 22, 296, 22]),
+                ([2.0, 2.0, 197.59, 22.0], [198, 22, 198, 22]),
+                ([201.59, 2.0, 84.91, 22.0], [85, 22, 85, 22]),
+                ([288.5, 2.0, 9.5, 22.0], [10, 22, 10, 22]),
+            ],
+        ),
     ]);
 }

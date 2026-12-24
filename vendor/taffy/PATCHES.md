@@ -18,6 +18,10 @@ with `Vellium:` marks it. The tests are in
 - `flexbox.rs`: padding in percent counts in the width that an item starts from.
 - `flexbox.rs`: a row sized by its content is no narrower than the flex basis
   of items that cannot shrink.
+- `flexbox.rs`: a row that wraps is no narrower than the size or content of each
+  item, whatever its flex basis.
+- `flexbox.rs`: a box is never smaller than its padding and border, also when a
+  block around it says so.
 - `flexbox.rs`: an item with a width such as `min-content` does not stretch.
 - `block.rs`, `flexbox.rs`, `geometry.rs`: `aspect-ratio` carries a minimum or
   maximum size over to the other axis only if that has no size of its own.
