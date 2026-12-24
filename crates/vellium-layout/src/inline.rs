@@ -686,24 +686,23 @@ impl Inline {
             });
         }
         let end = self.text.len();
-        let align = self.align;
-        let starts = std::mem::take(&mut self.starts_segment);
-        let segments = self.segments_mut();
-        if let Some(last) = segments.last_mut()
+        if !self.starts_segment
+            && let Some(last) = self.segments_mut().last_mut()
             && last.range.end == start
             && last.owner == owner
-            && !starts
             && style::servo_arc::Arc::ptr_eq(&last.css, css)
         {
             last.range.end = end;
-        } else {
-            segments.push(Segment {
-                range: start..end,
-                owner,
-                css: css.clone(),
-                align,
-            });
+            return;
         }
+        self.starts_segment = false;
+        let segment = Segment {
+            range: start..end,
+            owner,
+            css: css.clone(),
+            align: self.align,
+        };
+        self.segments_mut().push(segment);
     }
 
     pub(crate) fn is_empty(&self) -> bool {
