@@ -13,7 +13,7 @@ use vellium_types::{
     fragment::{BorderStyle, CollapsedBorder, CollapsedSide, Edges},
 };
 
-use super::{Cell, Part, Tracks};
+use super::{Cell, ColumnPart, Part, Tracks};
 use crate::Css;
 
 /// The edges of the grid. Those of columns are in the inline direction, so the
@@ -157,6 +157,7 @@ impl Borders {
         (rows, columns): (usize, usize),
         cells: &[(&Cell, &Css)],
         parts: &[(&Part, &Css)],
+        column_parts: &[ColumnPart],
     ) -> Self {
         let rtl = *table.get_direction() == style::computed_values::direction::T::Rtl;
         let mut borders = Self {
@@ -193,6 +194,19 @@ impl Borders {
         let (row, group): (Vec<_>, Vec<_>) = parts.iter().partition(|(part, _)| !part.is_group);
         for (part, css) in row.into_iter().chain(group) {
             collector.add(css, rtl, part.rows.clone(), 0..columns);
+        }
+        // Then columns, each with borders of its own, and column groups.
+        for is_group in [false, true] {
+            for part in column_parts.iter().filter(|part| part.is_group == is_group) {
+                let own = part.columns.start.min(columns)..part.columns.end.min(columns);
+                if is_group {
+                    collector.add(&part.css, rtl, 0..rows, own);
+                } else {
+                    for column in own {
+                        collector.add(&part.css, rtl, 0..rows, column..column + 1);
+                    }
+                }
+            }
         }
         collector.add(table, rtl, 0..rows, 0..columns);
         let mut borders = collector.borders;

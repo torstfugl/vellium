@@ -41,7 +41,7 @@ about; the tables below list them where they matter.
 | `background-blend-mode` | any value but `normal` | paint |
 | `background-clip` (`-webkit-background-clip`) | `text` | paint |
 | `clip-path` (`-webkit-clip-path`) | any value containing `url(` or `path(` or `shape(` or `margin-box` | paint |
-| `display` | `table-caption`, `table-column`, `table-column-group` | layout |
+| `display` | `table-caption` | layout |
 | `display` | any value containing `ruby` | layout |
 | `filter` (`-webkit-filter`) | any value containing `url(` | paint |
 | `grid-template` | any value containing `subgrid` | layout |

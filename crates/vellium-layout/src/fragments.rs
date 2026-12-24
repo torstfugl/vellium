@@ -153,8 +153,10 @@ impl Output {
                 }
             }
             Content::Table(table) => {
-                for part in &table.parts {
-                    self.table_parts.remove(&part.owner);
+                let rows = table.parts.iter().map(|part| part.owner);
+                let columns = table.column_parts.iter().map(|part| part.owner);
+                for owner in rows.chain(columns) {
+                    self.table_parts.remove(&owner);
                 }
             }
             _ => {}

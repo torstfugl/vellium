@@ -304,10 +304,10 @@ pub const GAPS: &[Gap] = &[
         Consumer::Layout,
     ),
     gap(&["writing-mode"], Values::All, Consumer::Layout),
-    // Layout builds tables, but not their captions or column widths.
+    // Layout builds tables, but not their captions.
     gap(
         &["display"],
-        Values::Keywords(&["table-caption", "table-column", "table-column-group"]),
+        Values::Keywords(&["table-caption"]),
         Consumer::Layout,
     ),
     gap(
@@ -844,8 +844,7 @@ p { clear: none; writing-mode: horizontal-tb; }
             .collect();
         assert_eq!(
             warnings,
-            ["table-caption", "table-column", "table-column-group"]
-                .map(|value| (value.to_owned(), Consumer::Layout))
+            ["table-caption"].map(|value| (value.to_owned(), Consumer::Layout))
         );
     }
 
@@ -887,7 +886,7 @@ p { clear: none; writing-mode: horizontal-tb; }
         };
         assert!(gaps.contains(&Gap {
             properties: &["display"],
-            values: Values::Keywords(&["table-caption", "table-column", "table-column-group"]),
+            values: Values::Keywords(&["table-caption"]),
             consumer: Consumer::Layout,
         }));
         assert_eq!(ignored("display", "table-caption"), Some(Consumer::Layout));

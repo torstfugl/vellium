@@ -15,7 +15,7 @@ use taffy::{
     AvailableSpace, Baselines, BoxSizing, Dimension, Layout, LayoutInput, LayoutOutput,
     LayoutPartialTree, LengthPercentage, LengthPercentageAuto, Line, MaybeMath, MaybeResolve,
     OofCandidates, OofPositioningArea, Overflow, Point, Rect, RequestedAxis, ResolveOrZero,
-    RunMode, ScrollableOverflow, Size, SizingMode, style::ExpandedDimension,
+    RunMode, ScrollableOverflow, Size, SizingMode, prelude::TaffyAuto, style::ExpandedDimension,
 };
 use vellium_types::{
     NodeId, Point as CssPoint, Rect as CssRect,
@@ -39,6 +39,10 @@ pub(crate) struct Table {
     /// One cell for each child box of the table, in the same order.
     pub(crate) cells: Vec<Cell>,
     pub(crate) columns: usize,
+    /// The `width` and `min-width` that `<col>` and `<colgroup>` give the first
+    /// columns.
+    pub(crate) column_sizes: Vec<ColumnSizes>,
+    pub(crate) column_parts: Vec<ColumnPart>,
     pub(crate) parts: Vec<Part>,
     /// The parts with a box of their own, by their index, each group before
     /// the rows in it. Other cells are right in the box around.
@@ -54,6 +58,32 @@ pub(crate) struct Table {
 pub(crate) struct Row {
     /// The row's own `height`, a minimum for the row.
     pub(crate) height: Dimension,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ColumnSizes {
+    pub(crate) width: Dimension,
+    pub(crate) min_width: LengthPercentageAuto,
+}
+
+impl ColumnSizes {
+    pub(crate) const AUTO: Self = Self {
+        width: Dimension::AUTO,
+        min_width: LengthPercentageAuto::AUTO,
+    };
+
+    pub(crate) fn is_auto(&self) -> bool {
+        self.width == Dimension::AUTO && self.min_width == LengthPercentageAuto::AUTO
+    }
+}
+
+/// A column or column group. It has no box, only a place and borders to share.
+#[derive(Debug)]
+pub(crate) struct ColumnPart {
+    pub(crate) owner: NodeId,
+    pub(crate) css: Css,
+    pub(crate) columns: Range<usize>,
+    pub(crate) is_group: bool,
 }
 
 /// A cell's place in the table grid and the size properties that the table
@@ -95,6 +125,8 @@ pub(crate) struct Tracks {
     rows: Vec<Line<f32>>,
     /// The left and right edges of the columns.
     columns: [f32; 2],
+    /// Those of each column, for a table with `<col>` or `<colgroup>`.
+    each_column: Vec<[f32; 2]>,
     end: f32,
 }
 
@@ -114,6 +146,8 @@ pub(crate) struct Part {
     pub(crate) owner: NodeId,
     pub(crate) rows: Range<usize>,
     pub(crate) is_group: bool,
+    /// The `height` of a group, a minimum for its rows together.
+    pub(crate) height: Dimension,
 }
 
 impl Tracks {
@@ -129,6 +163,26 @@ impl Tracks {
         let [left, right] = self.columns;
         CssRect::new(left, top, right - left, end - top)
     }
+
+    /// Where columns are, over all rows. Those that the table has no room for
+    /// are empty and at its start.
+    fn column_rect(&self, columns: &Range<usize>) -> CssRect {
+        let rows = self.rect(&(0..self.rows.len()));
+        let columns = columns.start..columns.end.min(self.each_column.len());
+        let Some(columns) = self.each_column.get(columns).filter(|all| !all.is_empty()) else {
+            let origin = rows.origin;
+            return CssRect::new(origin.x, origin.y, 0.0, 0.0);
+        };
+        let left = columns
+            .iter()
+            .map(|[left, _]| *left)
+            .fold(f32::MAX, f32::min);
+        let right = columns
+            .iter()
+            .map(|[_, right]| *right)
+            .fold(f32::MIN, f32::max);
+        CssRect::new(left, rows.origin.y, right - left, rows.size.height)
+    }
 }
 
 impl Table {
@@ -141,8 +195,8 @@ impl Table {
     }
 }
 
-/// Records the client rects of the rows and row groups without a box of their
-/// own that are right in the box `id`: that of the table, or that of the part
+/// Records the client rects of the columns, and of the rows and row groups
+/// without a box of their own that are right in the box `id`: that of the table, or that of the part
 /// with the index `within`. Each spans the table's columns over its rows.
 pub(crate) fn record_parts(
     table: &Table,
@@ -158,6 +212,13 @@ pub(crate) fn record_parts(
         }
         None => (0..table.parts.len(), CssPoint::default()),
     };
+    if within.is_none() {
+        for part in &table.column_parts {
+            let mut rect = table.tracks.column_rect(&part.columns);
+            rect.origin = rect.origin.offset(border_box.origin);
+            output.insert(part.owner, (id, rect));
+        }
+    }
     let mut index = range.start;
     while index < range.end {
         if table
@@ -410,6 +471,7 @@ pub(crate) fn collapse(tree: &mut BoxTree<'_>, id: Id, parts: &[Css]) {
         (table.rows.len(), table.columns),
         &table.cells.iter().zip(css).collect::<Vec<_>>(),
         &table.parts.iter().zip(parts).collect::<Vec<_>>(),
+        &table.column_parts,
     );
     let rtl = tree[id].style.direction.is_rtl();
     let mut styles = SharedStyles::default();
@@ -737,6 +799,22 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             needed(cell, &measures[index]) - current,
         );
     }
+    // The height of a row group goes to its rows, those without one first.
+    let mut sized = vec![false; row_count];
+    for part in table.parts.iter().filter(|part| part.is_group) {
+        let Some(height) = part.height.maybe_resolve(None, resolve) else {
+            continue;
+        };
+        let rows = part.rows.clone();
+        let current = heights[rows.clone()].iter().sum::<f32>()
+            + spacing.height * rows.len().saturating_sub(1) as f32;
+        let automatic: Vec<bool> = table.rows[rows.clone()]
+            .iter()
+            .map(|row| row.height == Dimension::AUTO)
+            .collect();
+        grow_among(&mut heights[rows.clone()], automatic, height - current);
+        sized[rows].fill(true);
+    }
     let content_height = heights.iter().sum::<f32>() + block_spacing + inset.top + inset.bottom;
     let height = input.known_dimensions.height.unwrap_or_else(|| {
         css_height
@@ -744,8 +822,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             .maybe_clamp(min_height, max_height)
             .max(content_height)
     });
-    // A taller table gives the extra height to its rows.
-    grow(&mut heights, height - content_height);
+    // A taller table gives the extra height to its rows, first to those in
+    // groups without a height.
+    let unsized_rows = sized.into_iter().map(|sized| !sized).collect();
+    grow_among(&mut heights, unsized_rows, height - content_height);
 
     // A row with no baseline-aligned cell takes its baseline from the lowest
     // content box bottom among its cells.
@@ -805,7 +885,14 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
                 .fold(f32::NEG_INFINITY, f32::max);
             [first, last]
         };
+        let each_column = if table.column_parts.is_empty() {
+            Vec::new()
+        } else {
+            let edges = lefts.iter().zip(&widths);
+            edges.map(|(&left, width)| [left, left + width]).collect()
+        };
         Tracks {
+            each_column,
             end: rows.last().map_or(inset.top, |row| row.end),
             rows,
             columns,
@@ -1004,7 +1091,25 @@ fn column_constraints(
     let calcs = Rc::clone(&tree.calcs);
     let resolve = |handle, basis| calcs.resolve(handle, basis);
     let mut columns = vec![Column::default(); table.columns];
+    for (column, sizes) in columns.iter_mut().zip(&table.column_sizes) {
+        let min = sizes.min_width.maybe_resolve(None, resolve);
+        let min = min.unwrap_or(0.0).max(0.0);
+        let (width, percent) = match sizes.width.expand() {
+            ExpandedDimension::Percent(percent) => (None, Some(percent)),
+            _ => (sizes.width.maybe_resolve(None, resolve), None),
+        };
+        *column = Column {
+            min,
+            max: width.unwrap_or(0.0).max(min),
+            percent,
+            fixed: width.is_some(),
+        };
+    }
     if fixed_layout {
+        let from_columns: Vec<bool> = columns
+            .iter()
+            .map(|column| column.fixed || column.percent.is_some())
+            .collect();
         for (cell, &child) in table.cells.iter().zip(children) {
             if cell.row != 0 {
                 continue;
@@ -1029,7 +1134,12 @@ fn column_constraints(
                     None => Column::default(),
                 },
             };
-            columns[cell.column..cell.column + span].fill(column);
+            // The widths of `<col>` win over those of cells.
+            for index in cell.column..cell.column + span {
+                if !from_columns[index] {
+                    columns[index] = column;
+                }
+            }
         }
         return columns;
     }
@@ -1243,7 +1353,7 @@ fn max_content(columns: &[Column]) -> f32 {
 }
 
 /// Fixed table layout: fixed and percentage columns take their widths and
-/// automatic columns share what remains.
+/// automatic columns share what remains, or else fixed ones, or else all.
 fn distribute_fixed(columns: &[Column], target: f32) -> Vec<f32> {
     let mut widths: Vec<f32> = columns
         .iter()
@@ -1261,7 +1371,18 @@ fn distribute_fixed(columns: &[Column], target: f32) -> Vec<f32> {
     if automatic.iter().any(|weight| *weight > 0.0) {
         share(&mut widths, &automatic, excess);
     } else {
-        let weights = widths.clone();
+        let any_fixed = columns.iter().any(|column| column.percent.is_none());
+        let weights: Vec<f32> = widths
+            .iter()
+            .zip(columns)
+            .map(|(&width, column)| {
+                if any_fixed && column.percent.is_some() {
+                    0.0
+                } else {
+                    width
+                }
+            })
+            .collect();
         share(&mut widths, &weights, excess);
     }
     widths
@@ -1377,6 +1498,15 @@ fn share(values: &mut [f32], weights: &[f32], amount: f32) {
 fn grow(heights: &mut [f32], amount: f32) {
     let weights = heights.to_vec();
     share(heights, &weights, amount);
+}
+
+/// Grows those rows that are `candidates`, or all of them if none is.
+fn grow_among(heights: &mut [f32], mut candidates: Vec<bool>, amount: f32) {
+    if !candidates.contains(&true) {
+        candidates.fill(true);
+    }
+    let weights = heights.to_vec();
+    share_among(heights, &weights, &candidates, amount);
 }
 
 /// The height of a laid out cell's content with the cell's own edges. It

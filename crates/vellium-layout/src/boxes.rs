@@ -891,6 +891,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             collapse,
             ..TableGrid::default()
         };
+        self.table_columns(&mut grid, &children);
         for node in ordered {
             match self.table_display(node) {
                 Some(
@@ -901,12 +902,13 @@ impl<'a, 'b> Builder<'a, 'b> {
                     self.end_anonymous_cell(table, &mut grid);
                     grid.end_group();
                     let group = grid.parts.len();
+                    let group_css = self.document.computed_style(node).expect("styled group");
                     grid.parts.push(crate::table::Part {
                         owner: node,
                         rows: grid.rows.len()..grid.rows.len(),
                         is_group: true,
+                        height: self.projected(&group_css).size.height,
                     });
-                    let group_css = self.document.computed_style(node).expect("styled group");
                     let around = grid.around(table);
                     grid.group_box = self.part_box(&mut grid, group, node, &group_css, around);
                     for child in self.table_children(node) {
@@ -921,12 +923,21 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.end_anonymous_cell(table, &mut grid);
         grid.end_group();
         let parts: Vec<_> = grid.parts.iter().map(|part| part.owner).collect();
+        // Columns at the end with no cell and no size take no room, except in
+        // a fixed layout.
+        if !fixed || css.get_position().width.is_auto() {
+            let used = grid.column_sizes.iter().rposition(|sizes| !sizes.is_auto());
+            grid.column_sizes.truncate(used.map_or(0, |last| last + 1));
+        }
+        grid.columns = grid.columns.max(grid.column_sizes.len());
         self.tree[table].content = Content::Table(Box::new(crate::table::Table {
             spacing,
             fixed,
             rows: grid.rows,
             cells: grid.cells,
             columns: grid.columns,
+            column_sizes: grid.column_sizes,
+            column_parts: grid.column_parts,
             parts: grid.parts,
             boxes: grid.boxes,
             collapsed: None,
@@ -937,6 +948,82 @@ impl<'a, 'b> Builder<'a, 'b> {
             let parts: Vec<_> = parts.iter().filter_map(style).collect();
             crate::table::collapse(self.tree, table, &parts);
         }
+    }
+
+    /// The style that layout takes from computed values.
+    fn projected(&mut self, css: &Css) -> Style<style::Atom> {
+        Rc::get_mut(&mut self.tree.calcs)
+            .expect("styles are projected before layout")
+            .style(css)
+    }
+
+    /// Finds the columns and column groups among the children of a table.
+    fn table_columns(&mut self, grid: &mut TableGrid, children: &[NodeId]) {
+        for &node in children {
+            match self.table_display(node) {
+                Some(DisplayInside::TableColumn) => {
+                    self.table_column(grid, node, crate::table::ColumnSizes::AUTO);
+                }
+                Some(DisplayInside::TableColumnGroup) => {
+                    let start = grid.column_sizes.len();
+                    let css = self.document.computed_style(node).expect("styled group");
+                    let sizes = self.column_sizes(&css);
+                    for child in self.table_children(node) {
+                        if self.table_display(child) == Some(DisplayInside::TableColumn) {
+                            self.table_column(grid, child, sizes);
+                        }
+                    }
+                    // `span` counts only for a group without columns.
+                    if grid.column_sizes.len() == start {
+                        let end = start + self.column_span(node);
+                        grid.column_sizes.resize(end, sizes);
+                    }
+                    grid.column_parts.push(crate::table::ColumnPart {
+                        owner: node,
+                        css,
+                        columns: start..grid.column_sizes.len(),
+                        is_group: true,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn table_column(
+        &mut self,
+        grid: &mut TableGrid,
+        node: NodeId,
+        group: crate::table::ColumnSizes,
+    ) {
+        let css = self.document.computed_style(node).expect("styled column");
+        let mut sizes = self.column_sizes(&css);
+        if sizes.width == Dimension::AUTO {
+            sizes.width = group.width;
+        }
+        let start = grid.column_sizes.len();
+        let end = start + self.column_span(node);
+        grid.column_sizes.resize(end, sizes);
+        grid.column_parts.push(crate::table::ColumnPart {
+            owner: node,
+            css,
+            columns: start..end,
+            is_group: false,
+        });
+    }
+
+    fn column_sizes(&mut self, css: &Css) -> crate::table::ColumnSizes {
+        let style = self.projected(css);
+        crate::table::ColumnSizes {
+            width: style.size.width,
+            min_width: style.min_size.width,
+        }
+    }
+
+    fn column_span(&self, node: NodeId) -> usize {
+        self.attribute(node, "span")
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .map_or(1, |span| span.clamp(1, 1000))
     }
 
     /// Places a child of a table or row group: a row as it is, a cell in an
@@ -1274,6 +1361,8 @@ struct TableGrid {
     rows: Vec<crate::table::Row>,
     cells: Vec<crate::table::Cell>,
     parts: Vec<crate::table::Part>,
+    column_sizes: Vec<crate::table::ColumnSizes>,
+    column_parts: Vec<crate::table::ColumnPart>,
     boxes: Vec<(usize, Id)>,
     group_box: Option<Id>,
     row_box: Option<Id>,
@@ -1308,6 +1397,7 @@ impl TableGrid {
                 owner,
                 rows: index..index + 1,
                 is_group: false,
+                height: Dimension::AUTO,
             });
         }
         if let Some(group) = group {
