@@ -1,0 +1,564 @@
+@import "tailwindcss";
+@custom-variant dark (&:is(.dark *));
+
+@font-face { font-family: "App Sans"; font-weight: 400; src: url("/assets/LiberationSans-Regular.woff2") format("woff2"); font-display: block; }
+@font-face { font-family: "App Sans"; font-weight: 700; src: url("/assets/LiberationSans-Bold.woff2") format("woff2"); font-display: block; }
+@font-face { font-family: "App Mono"; font-weight: 400; src: url("/assets/LiberationMono-Regular.woff2") format("woff2"); font-display: block; }
+
+@theme inline {
+  --font-sans: "App Sans", sans-serif;
+  --font-mono: "App Mono", monospace;
+  --color-background: var(--app-background);
+  --color-background-foreground: var(--app-background-foreground);
+  --color-foreground: var(--app-foreground);
+  --color-foreground-foreground: var(--app-foreground-foreground);
+  --color-card: var(--app-card);
+  --color-card-foreground: var(--app-card-foreground);
+  --color-popover: var(--app-popover);
+  --color-popover-foreground: var(--app-popover-foreground);
+  --color-primary: var(--app-primary);
+  --color-primary-foreground: var(--app-primary-foreground);
+  --color-secondary: var(--app-secondary);
+  --color-secondary-foreground: var(--app-secondary-foreground);
+  --color-muted: var(--app-muted);
+  --color-muted-foreground: var(--app-muted-foreground);
+  --color-accent: var(--app-accent);
+  --color-accent-foreground: var(--app-accent-foreground);
+  --color-destructive: var(--app-destructive);
+  --color-destructive-foreground: var(--app-destructive-foreground);
+  --color-border: var(--app-border);
+  --color-border-foreground: var(--app-border-foreground);
+  --color-input: var(--app-input);
+  --color-input-foreground: var(--app-input-foreground);
+  --color-ring: var(--app-ring);
+  --color-ring-foreground: var(--app-ring-foreground);
+  --color-sidebar: var(--app-sidebar);
+  --color-sidebar-foreground: var(--app-sidebar-foreground);
+  --color-toolbar: var(--app-toolbar);
+  --color-toolbar-foreground: var(--app-toolbar-foreground);
+  --color-editor: var(--app-editor);
+  --color-editor-foreground: var(--app-editor-foreground);
+  --color-selection: var(--app-selection);
+  --color-selection-foreground: var(--app-selection-foreground);
+  --color-highlight: var(--app-highlight);
+  --color-highlight-foreground: var(--app-highlight-foreground);
+  --color-link: var(--app-link);
+  --color-link-foreground: var(--app-link-foreground);
+  --color-code: var(--app-code);
+  --color-code-foreground: var(--app-code-foreground);
+  --color-quote: var(--app-quote);
+  --color-quote-foreground: var(--app-quote-foreground);
+  --color-callout: var(--app-callout);
+  --color-callout-foreground: var(--app-callout-foreground);
+  --color-tag: var(--app-tag);
+  --color-tag-foreground: var(--app-tag-foreground);
+}
+
+@layer base {
+  :root {
+    --app-unit: 0.25rem;
+    --app-foreground-strong: var(--app-foreground);
+    --app-background: oklch(0.98 0.02 0);
+    --app-background-foreground: oklch(0.43 0.02 55);
+    --app-background-hover: oklch(0.68 0.02 30);
+    --app-background-active: oklch(0.63 0.02 35);
+    --app-background-border: oklch(0.63 0.02 35);
+    --app-background-muted: oklch(0.68 0.02 30);
+    --app-foreground: oklch(0.25 0.02 17);
+    --app-foreground-foreground: oklch(0.43 0.02 72);
+    --app-foreground-hover: oklch(0.68 0.02 47);
+    --app-foreground-active: oklch(0.63 0.02 52);
+    --app-foreground-border: oklch(0.63 0.02 52);
+    --app-foreground-muted: oklch(0.68 0.02 47);
+    --app-card: oklch(0.98 0.02 34);
+    --app-card-foreground: oklch(0.43 0.02 89);
+    --app-card-hover: oklch(0.68 0.02 64);
+    --app-card-active: oklch(0.63 0.02 69);
+    --app-card-border: oklch(0.63 0.02 69);
+    --app-card-muted: oklch(0.68 0.02 64);
+    --app-popover: oklch(0.98 0.02 51);
+    --app-popover-foreground: oklch(0.43 0.02 106);
+    --app-popover-hover: oklch(0.68 0.02 81);
+    --app-popover-active: oklch(0.63 0.02 86);
+    --app-popover-border: oklch(0.63 0.02 86);
+    --app-popover-muted: oklch(0.68 0.02 81);
+    --app-primary: oklch(0.98 0.02 68);
+    --app-primary-foreground: oklch(0.43 0.02 123);
+    --app-primary-hover: oklch(0.68 0.02 98);
+    --app-primary-active: oklch(0.63 0.02 103);
+    --app-primary-border: oklch(0.63 0.02 103);
+    --app-primary-muted: oklch(0.68 0.02 98);
+    --app-secondary: oklch(0.98 0.02 85);
+    --app-secondary-foreground: oklch(0.43 0.02 140);
+    --app-secondary-hover: oklch(0.68 0.02 115);
+    --app-secondary-active: oklch(0.63 0.02 120);
+    --app-secondary-border: oklch(0.63 0.02 120);
+    --app-secondary-muted: oklch(0.68 0.02 115);
+    --app-muted: oklch(0.98 0.02 102);
+    --app-muted-foreground: oklch(0.43 0.02 157);
+    --app-muted-hover: oklch(0.68 0.02 132);
+    --app-muted-active: oklch(0.63 0.02 137);
+    --app-muted-border: oklch(0.63 0.02 137);
+    --app-muted-muted: oklch(0.68 0.02 132);
+    --app-accent: oklch(0.98 0.02 119);
+    --app-accent-foreground: oklch(0.43 0.02 174);
+    --app-accent-hover: oklch(0.68 0.02 149);
+    --app-accent-active: oklch(0.63 0.02 154);
+    --app-accent-border: oklch(0.63 0.02 154);
+    --app-accent-muted: oklch(0.68 0.02 149);
+    --app-destructive: oklch(0.98 0.02 136);
+    --app-destructive-foreground: oklch(0.43 0.02 191);
+    --app-destructive-hover: oklch(0.68 0.02 166);
+    --app-destructive-active: oklch(0.63 0.02 171);
+    --app-destructive-border: oklch(0.63 0.02 171);
+    --app-destructive-muted: oklch(0.68 0.02 166);
+    --app-border: oklch(0.98 0.02 153);
+    --app-border-foreground: oklch(0.43 0.02 208);
+    --app-border-hover: oklch(0.68 0.02 183);
+    --app-border-active: oklch(0.63 0.02 188);
+    --app-border-border: oklch(0.63 0.02 188);
+    --app-border-muted: oklch(0.68 0.02 183);
+    --app-input: oklch(0.98 0.02 170);
+    --app-input-foreground: oklch(0.43 0.02 225);
+    --app-input-hover: oklch(0.68 0.02 200);
+    --app-input-active: oklch(0.63 0.02 205);
+    --app-input-border: oklch(0.63 0.02 205);
+    --app-input-muted: oklch(0.68 0.02 200);
+    --app-ring: oklch(0.98 0.02 187);
+    --app-ring-foreground: oklch(0.43 0.02 242);
+    --app-ring-hover: oklch(0.68 0.02 217);
+    --app-ring-active: oklch(0.63 0.02 222);
+    --app-ring-border: oklch(0.63 0.02 222);
+    --app-ring-muted: oklch(0.68 0.02 217);
+    --app-sidebar: oklch(0.98 0.02 204);
+    --app-sidebar-foreground: oklch(0.43 0.02 259);
+    --app-sidebar-hover: oklch(0.68 0.02 234);
+    --app-sidebar-active: oklch(0.63 0.02 239);
+    --app-sidebar-border: oklch(0.63 0.02 239);
+    --app-sidebar-muted: oklch(0.68 0.02 234);
+    --app-toolbar: oklch(0.98 0.02 221);
+    --app-toolbar-foreground: oklch(0.43 0.02 276);
+    --app-toolbar-hover: oklch(0.68 0.02 251);
+    --app-toolbar-active: oklch(0.63 0.02 256);
+    --app-toolbar-border: oklch(0.63 0.02 256);
+    --app-toolbar-muted: oklch(0.68 0.02 251);
+    --app-editor: oklch(0.98 0.02 238);
+    --app-editor-foreground: oklch(0.43 0.02 293);
+    --app-editor-hover: oklch(0.68 0.02 268);
+    --app-editor-active: oklch(0.63 0.02 273);
+    --app-editor-border: oklch(0.63 0.02 273);
+    --app-editor-muted: oklch(0.68 0.02 268);
+    --app-selection: oklch(0.98 0.02 255);
+    --app-selection-foreground: oklch(0.43 0.02 310);
+    --app-selection-hover: oklch(0.68 0.02 285);
+    --app-selection-active: oklch(0.63 0.02 290);
+    --app-selection-border: oklch(0.63 0.02 290);
+    --app-selection-muted: oklch(0.68 0.02 285);
+    --app-highlight: oklch(0.98 0.02 272);
+    --app-highlight-foreground: oklch(0.43 0.02 327);
+    --app-highlight-hover: oklch(0.68 0.02 302);
+    --app-highlight-active: oklch(0.63 0.02 307);
+    --app-highlight-border: oklch(0.63 0.02 307);
+    --app-highlight-muted: oklch(0.68 0.02 302);
+    --app-link: oklch(0.98 0.02 289);
+    --app-link-foreground: oklch(0.43 0.02 344);
+    --app-link-hover: oklch(0.68 0.02 319);
+    --app-link-active: oklch(0.63 0.02 324);
+    --app-link-border: oklch(0.63 0.02 324);
+    --app-link-muted: oklch(0.68 0.02 319);
+    --app-code: oklch(0.98 0.02 306);
+    --app-code-foreground: oklch(0.43 0.02 1);
+    --app-code-hover: oklch(0.68 0.02 336);
+    --app-code-active: oklch(0.63 0.02 341);
+    --app-code-border: oklch(0.63 0.02 341);
+    --app-code-muted: oklch(0.68 0.02 336);
+    --app-quote: oklch(0.98 0.02 323);
+    --app-quote-foreground: oklch(0.43 0.02 18);
+    --app-quote-hover: oklch(0.68 0.02 353);
+    --app-quote-active: oklch(0.63 0.02 358);
+    --app-quote-border: oklch(0.63 0.02 358);
+    --app-quote-muted: oklch(0.68 0.02 353);
+    --app-callout: oklch(0.98 0.02 340);
+    --app-callout-foreground: oklch(0.43 0.02 35);
+    --app-callout-hover: oklch(0.68 0.02 10);
+    --app-callout-active: oklch(0.63 0.02 15);
+    --app-callout-border: oklch(0.63 0.02 15);
+    --app-callout-muted: oklch(0.68 0.02 10);
+    --app-tag: oklch(0.98 0.02 357);
+    --app-tag-foreground: oklch(0.43 0.02 52);
+    --app-tag-hover: oklch(0.68 0.02 27);
+    --app-tag-active: oklch(0.63 0.02 32);
+    --app-tag-border: oklch(0.63 0.02 32);
+    --app-tag-muted: oklch(0.68 0.02 27);
+    --app-space-0: calc(var(--app-unit) * 0);
+    --app-space-1: calc(var(--app-unit) * 1);
+    --app-space-2: calc(var(--app-unit) * 2);
+    --app-space-3: calc(var(--app-unit) * 3);
+    --app-space-4: calc(var(--app-unit) * 4);
+    --app-space-5: calc(var(--app-unit) * 5);
+    --app-space-6: calc(var(--app-unit) * 6);
+    --app-space-7: calc(var(--app-unit) * 7);
+    --app-space-8: calc(var(--app-unit) * 8);
+    --app-space-9: calc(var(--app-unit) * 9);
+    --app-space-10: calc(var(--app-unit) * 10);
+    --app-space-11: calc(var(--app-unit) * 11);
+    --app-space-12: calc(var(--app-unit) * 12);
+    --app-space-13: calc(var(--app-unit) * 13);
+    --app-space-14: calc(var(--app-unit) * 14);
+    --app-space-15: calc(var(--app-unit) * 15);
+    --app-space-16: calc(var(--app-unit) * 16);
+    --app-space-17: calc(var(--app-unit) * 17);
+    --app-space-18: calc(var(--app-unit) * 18);
+    --app-space-19: calc(var(--app-unit) * 19);
+    --app-space-20: calc(var(--app-unit) * 20);
+    --app-space-21: calc(var(--app-unit) * 21);
+    --app-space-22: calc(var(--app-unit) * 22);
+    --app-space-23: calc(var(--app-unit) * 23);
+    --app-space-24: calc(var(--app-unit) * 24);
+    --app-space-25: calc(var(--app-unit) * 25);
+    --app-space-26: calc(var(--app-unit) * 26);
+    --app-space-27: calc(var(--app-unit) * 27);
+    --app-space-28: calc(var(--app-unit) * 28);
+    --app-space-29: calc(var(--app-unit) * 29);
+    --app-space-30: calc(var(--app-unit) * 30);
+    --app-space-31: calc(var(--app-unit) * 31);
+    --app-space-32: calc(var(--app-unit) * 32);
+    --app-space-33: calc(var(--app-unit) * 33);
+    --app-space-34: calc(var(--app-unit) * 34);
+    --app-space-35: calc(var(--app-unit) * 35);
+    --app-space-36: calc(var(--app-unit) * 36);
+    --app-space-37: calc(var(--app-unit) * 37);
+    --app-space-38: calc(var(--app-unit) * 38);
+    --app-space-39: calc(var(--app-unit) * 39);
+    --app-space-40: calc(var(--app-unit) * 40);
+    --app-space-41: calc(var(--app-unit) * 41);
+    --app-space-42: calc(var(--app-unit) * 42);
+    --app-space-43: calc(var(--app-unit) * 43);
+    --app-space-44: calc(var(--app-unit) * 44);
+    --app-space-45: calc(var(--app-unit) * 45);
+    --app-space-46: calc(var(--app-unit) * 46);
+    --app-space-47: calc(var(--app-unit) * 47);
+    --app-space-48: calc(var(--app-unit) * 48);
+    --app-space-49: calc(var(--app-unit) * 49);
+    --app-space-50: calc(var(--app-unit) * 50);
+    --app-space-51: calc(var(--app-unit) * 51);
+    --app-space-52: calc(var(--app-unit) * 52);
+    --app-space-53: calc(var(--app-unit) * 53);
+    --app-space-54: calc(var(--app-unit) * 54);
+    --app-space-55: calc(var(--app-unit) * 55);
+    --app-space-56: calc(var(--app-unit) * 56);
+    --app-space-57: calc(var(--app-unit) * 57);
+    --app-space-58: calc(var(--app-unit) * 58);
+    --app-space-59: calc(var(--app-unit) * 59);
+    --app-space-60: calc(var(--app-unit) * 60);
+    --app-space-61: calc(var(--app-unit) * 61);
+    --app-space-62: calc(var(--app-unit) * 62);
+    --app-space-63: calc(var(--app-unit) * 63);
+    --app-space-64: calc(var(--app-unit) * 64);
+    --app-space-65: calc(var(--app-unit) * 65);
+    --app-space-66: calc(var(--app-unit) * 66);
+    --app-space-67: calc(var(--app-unit) * 67);
+    --app-space-68: calc(var(--app-unit) * 68);
+    --app-space-69: calc(var(--app-unit) * 69);
+    --app-space-70: calc(var(--app-unit) * 70);
+    --app-space-71: calc(var(--app-unit) * 71);
+    --app-space-72: calc(var(--app-unit) * 72);
+    --app-space-73: calc(var(--app-unit) * 73);
+    --app-space-74: calc(var(--app-unit) * 74);
+    --app-space-75: calc(var(--app-unit) * 75);
+    --app-space-76: calc(var(--app-unit) * 76);
+    --app-space-77: calc(var(--app-unit) * 77);
+    --app-space-78: calc(var(--app-unit) * 78);
+    --app-space-79: calc(var(--app-unit) * 79);
+  }
+  .dark {
+    --app-background: oklch(0.20 0.02 0);
+    --app-background-foreground: oklch(0.75 0.02 55);
+    --app-background-hover: oklch(0.50 0.02 30);
+    --app-background-active: oklch(0.55 0.02 35);
+    --app-background-border: oklch(0.55 0.02 35);
+    --app-background-muted: oklch(0.50 0.02 30);
+    --app-foreground: oklch(0.95 0.02 17);
+    --app-foreground-foreground: oklch(0.75 0.02 72);
+    --app-foreground-hover: oklch(0.50 0.02 47);
+    --app-foreground-active: oklch(0.55 0.02 52);
+    --app-foreground-border: oklch(0.55 0.02 52);
+    --app-foreground-muted: oklch(0.50 0.02 47);
+    --app-card: oklch(0.20 0.02 34);
+    --app-card-foreground: oklch(0.75 0.02 89);
+    --app-card-hover: oklch(0.50 0.02 64);
+    --app-card-active: oklch(0.55 0.02 69);
+    --app-card-border: oklch(0.55 0.02 69);
+    --app-card-muted: oklch(0.50 0.02 64);
+    --app-popover: oklch(0.20 0.02 51);
+    --app-popover-foreground: oklch(0.75 0.02 106);
+    --app-popover-hover: oklch(0.50 0.02 81);
+    --app-popover-active: oklch(0.55 0.02 86);
+    --app-popover-border: oklch(0.55 0.02 86);
+    --app-popover-muted: oklch(0.50 0.02 81);
+    --app-primary: oklch(0.20 0.02 68);
+    --app-primary-foreground: oklch(0.75 0.02 123);
+    --app-primary-hover: oklch(0.50 0.02 98);
+    --app-primary-active: oklch(0.55 0.02 103);
+    --app-primary-border: oklch(0.55 0.02 103);
+    --app-primary-muted: oklch(0.50 0.02 98);
+    --app-secondary: oklch(0.20 0.02 85);
+    --app-secondary-foreground: oklch(0.75 0.02 140);
+    --app-secondary-hover: oklch(0.50 0.02 115);
+    --app-secondary-active: oklch(0.55 0.02 120);
+    --app-secondary-border: oklch(0.55 0.02 120);
+    --app-secondary-muted: oklch(0.50 0.02 115);
+    --app-muted: oklch(0.20 0.02 102);
+    --app-muted-foreground: oklch(0.75 0.02 157);
+    --app-muted-hover: oklch(0.50 0.02 132);
+    --app-muted-active: oklch(0.55 0.02 137);
+    --app-muted-border: oklch(0.55 0.02 137);
+    --app-muted-muted: oklch(0.50 0.02 132);
+    --app-accent: oklch(0.20 0.02 119);
+    --app-accent-foreground: oklch(0.75 0.02 174);
+    --app-accent-hover: oklch(0.50 0.02 149);
+    --app-accent-active: oklch(0.55 0.02 154);
+    --app-accent-border: oklch(0.55 0.02 154);
+    --app-accent-muted: oklch(0.50 0.02 149);
+    --app-destructive: oklch(0.20 0.02 136);
+    --app-destructive-foreground: oklch(0.75 0.02 191);
+    --app-destructive-hover: oklch(0.50 0.02 166);
+    --app-destructive-active: oklch(0.55 0.02 171);
+    --app-destructive-border: oklch(0.55 0.02 171);
+    --app-destructive-muted: oklch(0.50 0.02 166);
+    --app-border: oklch(0.20 0.02 153);
+    --app-border-foreground: oklch(0.75 0.02 208);
+    --app-border-hover: oklch(0.50 0.02 183);
+    --app-border-active: oklch(0.55 0.02 188);
+    --app-border-border: oklch(0.55 0.02 188);
+    --app-border-muted: oklch(0.50 0.02 183);
+    --app-input: oklch(0.20 0.02 170);
+    --app-input-foreground: oklch(0.75 0.02 225);
+    --app-input-hover: oklch(0.50 0.02 200);
+    --app-input-active: oklch(0.55 0.02 205);
+    --app-input-border: oklch(0.55 0.02 205);
+    --app-input-muted: oklch(0.50 0.02 200);
+    --app-ring: oklch(0.20 0.02 187);
+    --app-ring-foreground: oklch(0.75 0.02 242);
+    --app-ring-hover: oklch(0.50 0.02 217);
+    --app-ring-active: oklch(0.55 0.02 222);
+    --app-ring-border: oklch(0.55 0.02 222);
+    --app-ring-muted: oklch(0.50 0.02 217);
+    --app-sidebar: oklch(0.20 0.02 204);
+    --app-sidebar-foreground: oklch(0.75 0.02 259);
+    --app-sidebar-hover: oklch(0.50 0.02 234);
+    --app-sidebar-active: oklch(0.55 0.02 239);
+    --app-sidebar-border: oklch(0.55 0.02 239);
+    --app-sidebar-muted: oklch(0.50 0.02 234);
+    --app-toolbar: oklch(0.20 0.02 221);
+    --app-toolbar-foreground: oklch(0.75 0.02 276);
+    --app-toolbar-hover: oklch(0.50 0.02 251);
+    --app-toolbar-active: oklch(0.55 0.02 256);
+    --app-toolbar-border: oklch(0.55 0.02 256);
+    --app-toolbar-muted: oklch(0.50 0.02 251);
+    --app-editor: oklch(0.20 0.02 238);
+    --app-editor-foreground: oklch(0.75 0.02 293);
+    --app-editor-hover: oklch(0.50 0.02 268);
+    --app-editor-active: oklch(0.55 0.02 273);
+    --app-editor-border: oklch(0.55 0.02 273);
+    --app-editor-muted: oklch(0.50 0.02 268);
+    --app-selection: oklch(0.20 0.02 255);
+    --app-selection-foreground: oklch(0.75 0.02 310);
+    --app-selection-hover: oklch(0.50 0.02 285);
+    --app-selection-active: oklch(0.55 0.02 290);
+    --app-selection-border: oklch(0.55 0.02 290);
+    --app-selection-muted: oklch(0.50 0.02 285);
+    --app-highlight: oklch(0.20 0.02 272);
+    --app-highlight-foreground: oklch(0.75 0.02 327);
+    --app-highlight-hover: oklch(0.50 0.02 302);
+    --app-highlight-active: oklch(0.55 0.02 307);
+    --app-highlight-border: oklch(0.55 0.02 307);
+    --app-highlight-muted: oklch(0.50 0.02 302);
+    --app-link: oklch(0.20 0.02 289);
+    --app-link-foreground: oklch(0.75 0.02 344);
+    --app-link-hover: oklch(0.50 0.02 319);
+    --app-link-active: oklch(0.55 0.02 324);
+    --app-link-border: oklch(0.55 0.02 324);
+    --app-link-muted: oklch(0.50 0.02 319);
+    --app-code: oklch(0.20 0.02 306);
+    --app-code-foreground: oklch(0.75 0.02 1);
+    --app-code-hover: oklch(0.50 0.02 336);
+    --app-code-active: oklch(0.55 0.02 341);
+    --app-code-border: oklch(0.55 0.02 341);
+    --app-code-muted: oklch(0.50 0.02 336);
+    --app-quote: oklch(0.20 0.02 323);
+    --app-quote-foreground: oklch(0.75 0.02 18);
+    --app-quote-hover: oklch(0.50 0.02 353);
+    --app-quote-active: oklch(0.55 0.02 358);
+    --app-quote-border: oklch(0.55 0.02 358);
+    --app-quote-muted: oklch(0.50 0.02 353);
+    --app-callout: oklch(0.20 0.02 340);
+    --app-callout-foreground: oklch(0.75 0.02 35);
+    --app-callout-hover: oklch(0.50 0.02 10);
+    --app-callout-active: oklch(0.55 0.02 15);
+    --app-callout-border: oklch(0.55 0.02 15);
+    --app-callout-muted: oklch(0.50 0.02 10);
+    --app-tag: oklch(0.20 0.02 357);
+    --app-tag-foreground: oklch(0.75 0.02 52);
+    --app-tag-hover: oklch(0.50 0.02 27);
+    --app-tag-active: oklch(0.55 0.02 32);
+    --app-tag-border: oklch(0.55 0.02 32);
+    --app-tag-muted: oklch(0.50 0.02 27);
+  }
+  * { border-color: var(--app-border); outline-color: var(--app-ring); }
+  body { background: var(--app-background); color: var(--app-foreground); }
+}
+
+@layer components {
+  .editor { padding: var(--app-space-8) var(--app-space-12); line-height: 1.6; }
+  .editor > * + * { margin-top: var(--app-space-3); }
+  .editor h1 { font-size: 1.875rem; font-weight: 700; }
+  .editor h2 { font-size: 1.5rem; font-weight: 700; margin-top: var(--app-space-6); }
+  .editor p:first-child::before { content: attr(data-placeholder); color: var(--app-muted-foreground); }
+  .editor ul { list-style: disc; padding-left: var(--app-space-6); }
+  .editor li > p { margin: 0; }
+  .editor code { font-family: var(--font-mono); background: var(--app-code); padding: 0.1em 0.3em; border-radius: 4px; }
+  .editor pre { font-family: var(--font-mono); background: var(--app-code); padding: var(--app-space-4); border-radius: 8px; }
+  .editor blockquote { border-left: 3px solid var(--app-quote-border); padding-left: var(--app-space-4); }
+  .editor a { color: var(--app-link); text-decoration: underline; }
+  .c-background-0 { color: var(--app-background-foreground); background: var(--app-background); padding: var(--app-space-0); &:hover { background: var(--app-background-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-background-active); } }
+  .c-foreground-1 { color: var(--app-foreground-foreground); background: var(--app-foreground); padding: var(--app-space-1); &:hover { background: var(--app-foreground-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-foreground-active); } }
+  .c-card-2 { color: var(--app-card-foreground); background: var(--app-card); padding: var(--app-space-2); &:hover { background: var(--app-card-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-card-active); } }
+  .c-popover-3 { color: var(--app-popover-foreground); background: var(--app-popover); padding: var(--app-space-3); &:hover { background: var(--app-popover-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-popover-active); } }
+  .c-primary-4 { color: var(--app-primary-foreground); background: var(--app-primary); padding: var(--app-space-4); &:hover { background: var(--app-primary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-primary-active); } }
+  .c-secondary-5 { color: var(--app-secondary-foreground); background: var(--app-secondary); padding: var(--app-space-5); &:hover { background: var(--app-secondary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-secondary-active); } }
+  .c-muted-6 { color: var(--app-muted-foreground); background: var(--app-muted); padding: var(--app-space-6); &:hover { background: var(--app-muted-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-muted-active); } }
+  .c-accent-7 { color: var(--app-accent-foreground); background: var(--app-accent); padding: var(--app-space-7); &:hover { background: var(--app-accent-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-accent-active); } }
+  .c-destructive-8 { color: var(--app-destructive-foreground); background: var(--app-destructive); padding: var(--app-space-8); &:hover { background: var(--app-destructive-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-destructive-active); } }
+  .c-border-9 { color: var(--app-border-foreground); background: var(--app-border); padding: var(--app-space-9); &:hover { background: var(--app-border-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-border-active); } }
+  .c-input-10 { color: var(--app-input-foreground); background: var(--app-input); padding: var(--app-space-10); &:hover { background: var(--app-input-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-input-active); } }
+  .c-ring-11 { color: var(--app-ring-foreground); background: var(--app-ring); padding: var(--app-space-11); &:hover { background: var(--app-ring-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-ring-active); } }
+  .c-sidebar-12 { color: var(--app-sidebar-foreground); background: var(--app-sidebar); padding: var(--app-space-12); &:hover { background: var(--app-sidebar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-sidebar-active); } }
+  .c-toolbar-13 { color: var(--app-toolbar-foreground); background: var(--app-toolbar); padding: var(--app-space-13); &:hover { background: var(--app-toolbar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-toolbar-active); } }
+  .c-editor-14 { color: var(--app-editor-foreground); background: var(--app-editor); padding: var(--app-space-14); &:hover { background: var(--app-editor-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-editor-active); } }
+  .c-selection-15 { color: var(--app-selection-foreground); background: var(--app-selection); padding: var(--app-space-15); &:hover { background: var(--app-selection-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-selection-active); } }
+  .c-highlight-16 { color: var(--app-highlight-foreground); background: var(--app-highlight); padding: var(--app-space-16); &:hover { background: var(--app-highlight-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-highlight-active); } }
+  .c-link-17 { color: var(--app-link-foreground); background: var(--app-link); padding: var(--app-space-17); &:hover { background: var(--app-link-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-link-active); } }
+  .c-code-18 { color: var(--app-code-foreground); background: var(--app-code); padding: var(--app-space-18); &:hover { background: var(--app-code-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-code-active); } }
+  .c-quote-19 { color: var(--app-quote-foreground); background: var(--app-quote); padding: var(--app-space-19); &:hover { background: var(--app-quote-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-quote-active); } }
+  .c-callout-20 { color: var(--app-callout-foreground); background: var(--app-callout); padding: var(--app-space-20); &:hover { background: var(--app-callout-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-callout-active); } }
+  .c-tag-21 { color: var(--app-tag-foreground); background: var(--app-tag); padding: var(--app-space-21); &:hover { background: var(--app-tag-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-tag-active); } }
+  .c-background-22 { color: var(--app-background-foreground); background: var(--app-background); padding: var(--app-space-22); &:hover { background: var(--app-background-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-background-active); } }
+  .c-foreground-23 { color: var(--app-foreground-foreground); background: var(--app-foreground); padding: var(--app-space-23); &:hover { background: var(--app-foreground-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-foreground-active); } }
+  .c-card-24 { color: var(--app-card-foreground); background: var(--app-card); padding: var(--app-space-24); &:hover { background: var(--app-card-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-card-active); } }
+  .c-popover-25 { color: var(--app-popover-foreground); background: var(--app-popover); padding: var(--app-space-25); &:hover { background: var(--app-popover-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-popover-active); } }
+  .c-primary-26 { color: var(--app-primary-foreground); background: var(--app-primary); padding: var(--app-space-26); &:hover { background: var(--app-primary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-primary-active); } }
+  .c-secondary-27 { color: var(--app-secondary-foreground); background: var(--app-secondary); padding: var(--app-space-27); &:hover { background: var(--app-secondary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-secondary-active); } }
+  .c-muted-28 { color: var(--app-muted-foreground); background: var(--app-muted); padding: var(--app-space-28); &:hover { background: var(--app-muted-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-muted-active); } }
+  .c-accent-29 { color: var(--app-accent-foreground); background: var(--app-accent); padding: var(--app-space-29); &:hover { background: var(--app-accent-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-accent-active); } }
+  .c-destructive-30 { color: var(--app-destructive-foreground); background: var(--app-destructive); padding: var(--app-space-30); &:hover { background: var(--app-destructive-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-destructive-active); } }
+  .c-border-31 { color: var(--app-border-foreground); background: var(--app-border); padding: var(--app-space-31); &:hover { background: var(--app-border-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-border-active); } }
+  .c-input-32 { color: var(--app-input-foreground); background: var(--app-input); padding: var(--app-space-32); &:hover { background: var(--app-input-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-input-active); } }
+  .c-ring-33 { color: var(--app-ring-foreground); background: var(--app-ring); padding: var(--app-space-33); &:hover { background: var(--app-ring-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-ring-active); } }
+  .c-sidebar-34 { color: var(--app-sidebar-foreground); background: var(--app-sidebar); padding: var(--app-space-34); &:hover { background: var(--app-sidebar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-sidebar-active); } }
+  .c-toolbar-35 { color: var(--app-toolbar-foreground); background: var(--app-toolbar); padding: var(--app-space-35); &:hover { background: var(--app-toolbar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-toolbar-active); } }
+  .c-editor-36 { color: var(--app-editor-foreground); background: var(--app-editor); padding: var(--app-space-36); &:hover { background: var(--app-editor-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-editor-active); } }
+  .c-selection-37 { color: var(--app-selection-foreground); background: var(--app-selection); padding: var(--app-space-37); &:hover { background: var(--app-selection-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-selection-active); } }
+  .c-highlight-38 { color: var(--app-highlight-foreground); background: var(--app-highlight); padding: var(--app-space-38); &:hover { background: var(--app-highlight-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-highlight-active); } }
+  .c-link-39 { color: var(--app-link-foreground); background: var(--app-link); padding: var(--app-space-39); &:hover { background: var(--app-link-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-link-active); } }
+  .c-code-40 { color: var(--app-code-foreground); background: var(--app-code); padding: var(--app-space-40); &:hover { background: var(--app-code-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-code-active); } }
+  .c-quote-41 { color: var(--app-quote-foreground); background: var(--app-quote); padding: var(--app-space-41); &:hover { background: var(--app-quote-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-quote-active); } }
+  .c-callout-42 { color: var(--app-callout-foreground); background: var(--app-callout); padding: var(--app-space-42); &:hover { background: var(--app-callout-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-callout-active); } }
+  .c-tag-43 { color: var(--app-tag-foreground); background: var(--app-tag); padding: var(--app-space-43); &:hover { background: var(--app-tag-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-tag-active); } }
+  .c-background-44 { color: var(--app-background-foreground); background: var(--app-background); padding: var(--app-space-44); &:hover { background: var(--app-background-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-background-active); } }
+  .c-foreground-45 { color: var(--app-foreground-foreground); background: var(--app-foreground); padding: var(--app-space-45); &:hover { background: var(--app-foreground-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-foreground-active); } }
+  .c-card-46 { color: var(--app-card-foreground); background: var(--app-card); padding: var(--app-space-46); &:hover { background: var(--app-card-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-card-active); } }
+  .c-popover-47 { color: var(--app-popover-foreground); background: var(--app-popover); padding: var(--app-space-47); &:hover { background: var(--app-popover-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-popover-active); } }
+  .c-primary-48 { color: var(--app-primary-foreground); background: var(--app-primary); padding: var(--app-space-48); &:hover { background: var(--app-primary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-primary-active); } }
+  .c-secondary-49 { color: var(--app-secondary-foreground); background: var(--app-secondary); padding: var(--app-space-49); &:hover { background: var(--app-secondary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-secondary-active); } }
+  .c-muted-50 { color: var(--app-muted-foreground); background: var(--app-muted); padding: var(--app-space-50); &:hover { background: var(--app-muted-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-muted-active); } }
+  .c-accent-51 { color: var(--app-accent-foreground); background: var(--app-accent); padding: var(--app-space-51); &:hover { background: var(--app-accent-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-accent-active); } }
+  .c-destructive-52 { color: var(--app-destructive-foreground); background: var(--app-destructive); padding: var(--app-space-52); &:hover { background: var(--app-destructive-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-destructive-active); } }
+  .c-border-53 { color: var(--app-border-foreground); background: var(--app-border); padding: var(--app-space-53); &:hover { background: var(--app-border-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-border-active); } }
+  .c-input-54 { color: var(--app-input-foreground); background: var(--app-input); padding: var(--app-space-54); &:hover { background: var(--app-input-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-input-active); } }
+  .c-ring-55 { color: var(--app-ring-foreground); background: var(--app-ring); padding: var(--app-space-55); &:hover { background: var(--app-ring-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-ring-active); } }
+  .c-sidebar-56 { color: var(--app-sidebar-foreground); background: var(--app-sidebar); padding: var(--app-space-56); &:hover { background: var(--app-sidebar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-sidebar-active); } }
+  .c-toolbar-57 { color: var(--app-toolbar-foreground); background: var(--app-toolbar); padding: var(--app-space-57); &:hover { background: var(--app-toolbar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-toolbar-active); } }
+  .c-editor-58 { color: var(--app-editor-foreground); background: var(--app-editor); padding: var(--app-space-58); &:hover { background: var(--app-editor-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-editor-active); } }
+  .c-selection-59 { color: var(--app-selection-foreground); background: var(--app-selection); padding: var(--app-space-59); &:hover { background: var(--app-selection-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-selection-active); } }
+  .c-highlight-60 { color: var(--app-highlight-foreground); background: var(--app-highlight); padding: var(--app-space-60); &:hover { background: var(--app-highlight-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-highlight-active); } }
+  .c-link-61 { color: var(--app-link-foreground); background: var(--app-link); padding: var(--app-space-61); &:hover { background: var(--app-link-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-link-active); } }
+  .c-code-62 { color: var(--app-code-foreground); background: var(--app-code); padding: var(--app-space-62); &:hover { background: var(--app-code-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-code-active); } }
+  .c-quote-63 { color: var(--app-quote-foreground); background: var(--app-quote); padding: var(--app-space-63); &:hover { background: var(--app-quote-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-quote-active); } }
+  .c-callout-64 { color: var(--app-callout-foreground); background: var(--app-callout); padding: var(--app-space-64); &:hover { background: var(--app-callout-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-callout-active); } }
+  .c-tag-65 { color: var(--app-tag-foreground); background: var(--app-tag); padding: var(--app-space-65); &:hover { background: var(--app-tag-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-tag-active); } }
+  .c-background-66 { color: var(--app-background-foreground); background: var(--app-background); padding: var(--app-space-66); &:hover { background: var(--app-background-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-background-active); } }
+  .c-foreground-67 { color: var(--app-foreground-foreground); background: var(--app-foreground); padding: var(--app-space-67); &:hover { background: var(--app-foreground-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-foreground-active); } }
+  .c-card-68 { color: var(--app-card-foreground); background: var(--app-card); padding: var(--app-space-68); &:hover { background: var(--app-card-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-card-active); } }
+  .c-popover-69 { color: var(--app-popover-foreground); background: var(--app-popover); padding: var(--app-space-69); &:hover { background: var(--app-popover-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-popover-active); } }
+  .c-primary-70 { color: var(--app-primary-foreground); background: var(--app-primary); padding: var(--app-space-70); &:hover { background: var(--app-primary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-primary-active); } }
+  .c-secondary-71 { color: var(--app-secondary-foreground); background: var(--app-secondary); padding: var(--app-space-71); &:hover { background: var(--app-secondary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-secondary-active); } }
+  .c-muted-72 { color: var(--app-muted-foreground); background: var(--app-muted); padding: var(--app-space-72); &:hover { background: var(--app-muted-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-muted-active); } }
+  .c-accent-73 { color: var(--app-accent-foreground); background: var(--app-accent); padding: var(--app-space-73); &:hover { background: var(--app-accent-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-accent-active); } }
+  .c-destructive-74 { color: var(--app-destructive-foreground); background: var(--app-destructive); padding: var(--app-space-74); &:hover { background: var(--app-destructive-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-destructive-active); } }
+  .c-border-75 { color: var(--app-border-foreground); background: var(--app-border); padding: var(--app-space-75); &:hover { background: var(--app-border-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-border-active); } }
+  .c-input-76 { color: var(--app-input-foreground); background: var(--app-input); padding: var(--app-space-76); &:hover { background: var(--app-input-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-input-active); } }
+  .c-ring-77 { color: var(--app-ring-foreground); background: var(--app-ring); padding: var(--app-space-77); &:hover { background: var(--app-ring-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-ring-active); } }
+  .c-sidebar-78 { color: var(--app-sidebar-foreground); background: var(--app-sidebar); padding: var(--app-space-78); &:hover { background: var(--app-sidebar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-sidebar-active); } }
+  .c-toolbar-79 { color: var(--app-toolbar-foreground); background: var(--app-toolbar); padding: var(--app-space-79); &:hover { background: var(--app-toolbar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-toolbar-active); } }
+  .c-editor-80 { color: var(--app-editor-foreground); background: var(--app-editor); padding: var(--app-space-0); &:hover { background: var(--app-editor-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-editor-active); } }
+  .c-selection-81 { color: var(--app-selection-foreground); background: var(--app-selection); padding: var(--app-space-1); &:hover { background: var(--app-selection-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-selection-active); } }
+  .c-highlight-82 { color: var(--app-highlight-foreground); background: var(--app-highlight); padding: var(--app-space-2); &:hover { background: var(--app-highlight-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-highlight-active); } }
+  .c-link-83 { color: var(--app-link-foreground); background: var(--app-link); padding: var(--app-space-3); &:hover { background: var(--app-link-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-link-active); } }
+  .c-code-84 { color: var(--app-code-foreground); background: var(--app-code); padding: var(--app-space-4); &:hover { background: var(--app-code-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-code-active); } }
+  .c-quote-85 { color: var(--app-quote-foreground); background: var(--app-quote); padding: var(--app-space-5); &:hover { background: var(--app-quote-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-quote-active); } }
+  .c-callout-86 { color: var(--app-callout-foreground); background: var(--app-callout); padding: var(--app-space-6); &:hover { background: var(--app-callout-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-callout-active); } }
+  .c-tag-87 { color: var(--app-tag-foreground); background: var(--app-tag); padding: var(--app-space-7); &:hover { background: var(--app-tag-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-tag-active); } }
+  .c-background-88 { color: var(--app-background-foreground); background: var(--app-background); padding: var(--app-space-8); &:hover { background: var(--app-background-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-background-active); } }
+  .c-foreground-89 { color: var(--app-foreground-foreground); background: var(--app-foreground); padding: var(--app-space-9); &:hover { background: var(--app-foreground-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-foreground-active); } }
+  .c-card-90 { color: var(--app-card-foreground); background: var(--app-card); padding: var(--app-space-10); &:hover { background: var(--app-card-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-card-active); } }
+  .c-popover-91 { color: var(--app-popover-foreground); background: var(--app-popover); padding: var(--app-space-11); &:hover { background: var(--app-popover-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-popover-active); } }
+  .c-primary-92 { color: var(--app-primary-foreground); background: var(--app-primary); padding: var(--app-space-12); &:hover { background: var(--app-primary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-primary-active); } }
+  .c-secondary-93 { color: var(--app-secondary-foreground); background: var(--app-secondary); padding: var(--app-space-13); &:hover { background: var(--app-secondary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-secondary-active); } }
+  .c-muted-94 { color: var(--app-muted-foreground); background: var(--app-muted); padding: var(--app-space-14); &:hover { background: var(--app-muted-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-muted-active); } }
+  .c-accent-95 { color: var(--app-accent-foreground); background: var(--app-accent); padding: var(--app-space-15); &:hover { background: var(--app-accent-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-accent-active); } }
+  .c-destructive-96 { color: var(--app-destructive-foreground); background: var(--app-destructive); padding: var(--app-space-16); &:hover { background: var(--app-destructive-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-destructive-active); } }
+  .c-border-97 { color: var(--app-border-foreground); background: var(--app-border); padding: var(--app-space-17); &:hover { background: var(--app-border-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-border-active); } }
+  .c-input-98 { color: var(--app-input-foreground); background: var(--app-input); padding: var(--app-space-18); &:hover { background: var(--app-input-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-input-active); } }
+  .c-ring-99 { color: var(--app-ring-foreground); background: var(--app-ring); padding: var(--app-space-19); &:hover { background: var(--app-ring-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-ring-active); } }
+  .c-sidebar-100 { color: var(--app-sidebar-foreground); background: var(--app-sidebar); padding: var(--app-space-20); &:hover { background: var(--app-sidebar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-sidebar-active); } }
+  .c-toolbar-101 { color: var(--app-toolbar-foreground); background: var(--app-toolbar); padding: var(--app-space-21); &:hover { background: var(--app-toolbar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-toolbar-active); } }
+  .c-editor-102 { color: var(--app-editor-foreground); background: var(--app-editor); padding: var(--app-space-22); &:hover { background: var(--app-editor-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-editor-active); } }
+  .c-selection-103 { color: var(--app-selection-foreground); background: var(--app-selection); padding: var(--app-space-23); &:hover { background: var(--app-selection-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-selection-active); } }
+  .c-highlight-104 { color: var(--app-highlight-foreground); background: var(--app-highlight); padding: var(--app-space-24); &:hover { background: var(--app-highlight-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-highlight-active); } }
+  .c-link-105 { color: var(--app-link-foreground); background: var(--app-link); padding: var(--app-space-25); &:hover { background: var(--app-link-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-link-active); } }
+  .c-code-106 { color: var(--app-code-foreground); background: var(--app-code); padding: var(--app-space-26); &:hover { background: var(--app-code-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-code-active); } }
+  .c-quote-107 { color: var(--app-quote-foreground); background: var(--app-quote); padding: var(--app-space-27); &:hover { background: var(--app-quote-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-quote-active); } }
+  .c-callout-108 { color: var(--app-callout-foreground); background: var(--app-callout); padding: var(--app-space-28); &:hover { background: var(--app-callout-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-callout-active); } }
+  .c-tag-109 { color: var(--app-tag-foreground); background: var(--app-tag); padding: var(--app-space-29); &:hover { background: var(--app-tag-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-tag-active); } }
+  .c-background-110 { color: var(--app-background-foreground); background: var(--app-background); padding: var(--app-space-30); &:hover { background: var(--app-background-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-background-active); } }
+  .c-foreground-111 { color: var(--app-foreground-foreground); background: var(--app-foreground); padding: var(--app-space-31); &:hover { background: var(--app-foreground-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-foreground-active); } }
+  .c-card-112 { color: var(--app-card-foreground); background: var(--app-card); padding: var(--app-space-32); &:hover { background: var(--app-card-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-card-active); } }
+  .c-popover-113 { color: var(--app-popover-foreground); background: var(--app-popover); padding: var(--app-space-33); &:hover { background: var(--app-popover-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-popover-active); } }
+  .c-primary-114 { color: var(--app-primary-foreground); background: var(--app-primary); padding: var(--app-space-34); &:hover { background: var(--app-primary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-primary-active); } }
+  .c-secondary-115 { color: var(--app-secondary-foreground); background: var(--app-secondary); padding: var(--app-space-35); &:hover { background: var(--app-secondary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-secondary-active); } }
+  .c-muted-116 { color: var(--app-muted-foreground); background: var(--app-muted); padding: var(--app-space-36); &:hover { background: var(--app-muted-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-muted-active); } }
+  .c-accent-117 { color: var(--app-accent-foreground); background: var(--app-accent); padding: var(--app-space-37); &:hover { background: var(--app-accent-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-accent-active); } }
+  .c-destructive-118 { color: var(--app-destructive-foreground); background: var(--app-destructive); padding: var(--app-space-38); &:hover { background: var(--app-destructive-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-destructive-active); } }
+  .c-border-119 { color: var(--app-border-foreground); background: var(--app-border); padding: var(--app-space-39); &:hover { background: var(--app-border-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-border-active); } }
+  .c-input-120 { color: var(--app-input-foreground); background: var(--app-input); padding: var(--app-space-40); &:hover { background: var(--app-input-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-input-active); } }
+  .c-ring-121 { color: var(--app-ring-foreground); background: var(--app-ring); padding: var(--app-space-41); &:hover { background: var(--app-ring-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-ring-active); } }
+  .c-sidebar-122 { color: var(--app-sidebar-foreground); background: var(--app-sidebar); padding: var(--app-space-42); &:hover { background: var(--app-sidebar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-sidebar-active); } }
+  .c-toolbar-123 { color: var(--app-toolbar-foreground); background: var(--app-toolbar); padding: var(--app-space-43); &:hover { background: var(--app-toolbar-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-toolbar-active); } }
+  .c-editor-124 { color: var(--app-editor-foreground); background: var(--app-editor); padding: var(--app-space-44); &:hover { background: var(--app-editor-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-editor-active); } }
+  .c-selection-125 { color: var(--app-selection-foreground); background: var(--app-selection); padding: var(--app-space-45); &:hover { background: var(--app-selection-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-selection-active); } }
+  .c-highlight-126 { color: var(--app-highlight-foreground); background: var(--app-highlight); padding: var(--app-space-46); &:hover { background: var(--app-highlight-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-highlight-active); } }
+  .c-link-127 { color: var(--app-link-foreground); background: var(--app-link); padding: var(--app-space-47); &:hover { background: var(--app-link-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-link-active); } }
+  .c-code-128 { color: var(--app-code-foreground); background: var(--app-code); padding: var(--app-space-48); &:hover { background: var(--app-code-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-code-active); } }
+  .c-quote-129 { color: var(--app-quote-foreground); background: var(--app-quote); padding: var(--app-space-49); &:hover { background: var(--app-quote-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-quote-active); } }
+  .c-callout-130 { color: var(--app-callout-foreground); background: var(--app-callout); padding: var(--app-space-50); &:hover { background: var(--app-callout-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-callout-active); } }
+  .c-tag-131 { color: var(--app-tag-foreground); background: var(--app-tag); padding: var(--app-space-51); &:hover { background: var(--app-tag-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-tag-active); } }
+  .c-background-132 { color: var(--app-background-foreground); background: var(--app-background); padding: var(--app-space-52); &:hover { background: var(--app-background-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-background-active); } }
+  .c-foreground-133 { color: var(--app-foreground-foreground); background: var(--app-foreground); padding: var(--app-space-53); &:hover { background: var(--app-foreground-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-foreground-active); } }
+  .c-card-134 { color: var(--app-card-foreground); background: var(--app-card); padding: var(--app-space-54); &:hover { background: var(--app-card-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-card-active); } }
+  .c-popover-135 { color: var(--app-popover-foreground); background: var(--app-popover); padding: var(--app-space-55); &:hover { background: var(--app-popover-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-popover-active); } }
+  .c-primary-136 { color: var(--app-primary-foreground); background: var(--app-primary); padding: var(--app-space-56); &:hover { background: var(--app-primary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-primary-active); } }
+  .c-secondary-137 { color: var(--app-secondary-foreground); background: var(--app-secondary); padding: var(--app-space-57); &:hover { background: var(--app-secondary-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-secondary-active); } }
+  .c-muted-138 { color: var(--app-muted-foreground); background: var(--app-muted); padding: var(--app-space-58); &:hover { background: var(--app-muted-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-muted-active); } }
+  .c-accent-139 { color: var(--app-accent-foreground); background: var(--app-accent); padding: var(--app-space-59); &:hover { background: var(--app-accent-hover); } & > .icon { width: var(--app-space-4); } &[data-state='open'] .label { color: var(--app-accent-active); } }
+}

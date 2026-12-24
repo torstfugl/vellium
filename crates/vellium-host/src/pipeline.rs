@@ -209,13 +209,9 @@ impl RenderPipeline {
         &mut self,
         viewport: vellium_types::render::Viewport,
     ) -> Option<&CommittedFrame> {
-        let applied = self
-            .receiver
-            .try_iter()
-            .last()
-            .map(|message| message.seq)
-            .unwrap_or_default();
-        self.compositor.adopt_latest(viewport, applied)?;
+        self.receiver.try_iter().for_each(drop);
+        self.compositor
+            .adopt_latest(viewport, vellium_types::render::ResourceSeq(u64::MAX))?;
         self.compositor.current()
     }
 

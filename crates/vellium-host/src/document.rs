@@ -576,6 +576,7 @@ pub(crate) fn run_packed(
 
 #[cfg(test)]
 mod tests {
+    mod first_page;
     mod frame_accessibility;
 
     use vellium_compositor::FrameMailbox;
