@@ -324,6 +324,8 @@ pub struct GlyphRun {
     /// The positions are snapped for the layout's own scale, and not for any
     /// other that a key has.
     pub glyphs: Arc<[(GlyphKey, Point)]>,
+    /// See [`PositionedRun::ink`]. It follows from the glyphs.
+    pub ink: Rect,
 }
 
 /// Text that did not change keeps its glyphs, which spares a walk over them.
@@ -1140,6 +1142,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                 Primitive::GlyphRun(GlyphRun {
                     color: mask.unwrap_or(self.fragment.style.text_color),
                     glyphs: run.glyphs.clone(),
+                    ink: run.ink,
                 }),
             );
             self.text_lines(&run.line_through, refs, mask);

@@ -502,6 +502,32 @@ struct StreamState {
     /// The last update that changes drawn frames.
     changed: ResourceSeq,
     last_document: u64,
+    glyph_reach: rustc_hash::FxHashMap<FontInstanceId, GlyphReach>,
+}
+
+/// How far the bitmaps of a font's glyphs reach from the positions they are
+/// drawn at, in CSS pixels, as far as they have been sent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlyphReach {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl GlyphReach {
+    fn add(&mut self, key: GlyphKey, size: [u32; 2], bearing: [i32; 2]) {
+        // The anchor is up to a device pixel before the position, and a moved
+        // space can shift a bitmap by half of one.
+        const SLACK: f32 = 2.0;
+        let [x, y] = bearing.map(|side| side as f32);
+        let [width, height] = size.map(|side| side as f32);
+        let reach = |edge: f32| (edge + SLACK) / key.raster_scale();
+        self.left = self.left.max(reach(-x));
+        self.top = self.top.max(reach(y));
+        self.right = self.right.max(reach(x + width));
+        self.bottom = self.bottom.max(reach(height - y));
+    }
 }
 
 impl Drop for DocumentResources {
@@ -551,6 +577,15 @@ impl ResourceStream {
                 .ok_or(ResourceSendError::SequenceExhausted)?,
         );
         let changes = update.changes_drawn_frames();
+        if let ResourceUpdate::PutGlyph {
+            key,
+            bitmap,
+            bearing,
+        } = &update
+        {
+            let reach = state.glyph_reach.entry(key.font).or_default();
+            reach.add(*key, bitmap.size, *bearing);
+        }
         self.sender
             .send(ResourceMessage {
                 document,
@@ -610,6 +645,12 @@ impl ResourceSender {
     /// [`ResourceUpdate::changes_drawn_frames`].
     pub fn changed(&self) -> ResourceSeq {
         self.state().changed
+    }
+
+    /// How far the glyphs of a font reach that any document has sent so far, or
+    /// `None` if there are none.
+    pub fn glyph_reach(&self, font: FontInstanceId) -> Option<GlyphReach> {
+        self.state().glyph_reach.get(&font).copied()
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, StreamState> {

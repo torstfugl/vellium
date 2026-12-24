@@ -181,7 +181,7 @@ impl Painter {
 
     pub fn new(mailbox: Arc<FrameMailbox>, resources: ResourceSender) -> Self {
         let timings = std::env::var_os("VELLIUM_ENGINE_TIMINGS").is_some_and(|value| value == "1");
-        let mut projections = vellium_paint::ProjectionCache::default();
+        let mut projections = vellium_paint::ProjectionCache::with_resources(resources.clone());
         if timings {
             projections.count_groups();
         }

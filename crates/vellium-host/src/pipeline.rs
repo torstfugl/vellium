@@ -875,4 +875,137 @@ mod tests {
         );
         assert!(received.try_recv().is_err());
     }
+
+    /// Damage is as large as the glyphs reach. Glyphs that leave their line, that
+    /// lean out of their boxes or that are turned must leave nothing behind.
+    /// `VELLIUM_TEXT_SEEDS=0..500` runs other seeds than the usual few.
+    #[test]
+    fn text_drawn_over_the_last_frame_matches_a_whole_draw() {
+        if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let seeds = std::env::var("VELLIUM_TEXT_SEEDS").unwrap_or_else(|_| "0..6".into());
+        let (from, to) = seeds.split_once("..").unwrap();
+        for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+            type_at_random(seed);
+        }
+    }
+
+    fn type_at_random(seed: u64) {
+        const PIECES: [&str; 14] = [
+            "a",
+            "W",
+            "fj",
+            "g\u{303}\u{303}\u{303}\u{303}\u{303}",
+            "\u{327}\u{327}\u{327}",
+            " ",
+            "yQ/",
+            "\u{5d0}\u{5d1}",
+            "\u{1f600}",
+            "\u{4e2d}\u{6587}",
+            "f",
+            "\u{645}\u{631}\u{62d}",
+            "|",
+            "long words here ",
+        ];
+        const STYLES: [&str; 10] = [
+            "font: 16px serif",
+            "font: italic 28px serif",
+            "font: bold italic 21px/0.5 sans-serif",
+            "font: 40px/12px serif",
+            "font: 9px monospace; letter-spacing: -3px",
+            "font: 17px cursive; text-shadow: 3px -9px 4px red",
+            "font: 18px sans-serif; transform: rotate(7deg)",
+            "font: 15px serif; transform: scale(1.7); transform-origin: 0 0",
+            "font: 19px sans-serif; direction: rtl",
+            "font: 13px serif; position: relative; left: .3px; top: .4px; text-decoration: underline wavy",
+        ];
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut random = |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % below
+        };
+        let mut html = String::from("<!doctype html><body style='margin: 9px'>");
+        for _ in 0..7 {
+            let style = STYLES[random(STYLES.len())];
+            html += &format!("<p style='margin: 3px; {style}'>start</p>");
+        }
+        let compiled = vellium_packer::compile_html_to_document_bin(&html, "/index.html").unwrap();
+        let mut pack = vellium_packer::PackBuilder::new();
+        let mime = vellium_packer::MimeSpec::Builtin(0);
+        pack.add_entry(vellium_types::pack::DOCUMENT_PATH, mime, compiled.bytes)
+            .unwrap();
+        let pack = vellium_assets::Pack::from_bytes(pack.build().unwrap().into()).unwrap();
+        let mut renderer = pollster::block_on(StaticRenderer::headless_on(
+            vellium_gpu::AdapterPreference::Software,
+        ))
+        .unwrap();
+        let (mut document, mut render, _) = connect(StartupReplay::Disabled);
+        let url = url::Url::parse("http://vellium.invalid/").unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, document.resources.clone()).unwrap();
+        let scale = [1.0, 1.25, 1.5, 2.0][random(4)];
+        let viewport = vellium_types::render::Viewport {
+            css: Size {
+                width: 320.0,
+                height: 260.0,
+            },
+            device: [320.0, 260.0].map(|side: f64| (side * scale) as u32),
+            scale,
+            epoch: 1 + seed,
+        };
+        let mut texts: Vec<Vec<&str>> = Vec::new();
+        let mut nodes = Vec::new();
+        for step in 0..12 {
+            if step > 0 {
+                let at = random(nodes.len());
+                let text = &mut texts[at];
+                for _ in 0..1 + random(2) {
+                    if random(3) > 0 || text.is_empty() {
+                        text.insert(random(text.len() + 1), PIECES[random(PIECES.len())]);
+                    } else {
+                        text.remove(random(text.len()));
+                    }
+                }
+                let text: Vec<u16> = text.concat().encode_utf16().collect();
+                engine
+                    .flush(vellium_types::engine::DecodedBatch {
+                        records: &[vellium_types::journal::Record {
+                            op: vellium_types::journal::Opcode::SetText,
+                            flags: 0,
+                            a: nodes[at],
+                            b: 0,
+                            c: 0,
+                        }],
+                        strings: &[&text],
+                        staged_bytes: &[],
+                    })
+                    .unwrap();
+            }
+            let tick = crate::static_tick(viewport);
+            engine
+                .update_layout(&FrameInput {
+                    tick,
+                    media: Default::default(),
+                    scroll: Default::default(),
+                })
+                .unwrap();
+            let (tree, mirror) = engine.snapshot();
+            if step == 0 {
+                let kind = vellium_types::fragment::FragmentKind::Text;
+                let shown = tree.nodes.values().filter(|fragment| fragment.kind == kind);
+                nodes = shown.map(|fragment| fragment.owner.raw()).collect();
+                texts = vec![vec!["start"]; nodes.len()];
+            }
+            document.painter.commit(&tick, tree, mirror).unwrap();
+            let latched = render.adopt(&mut renderer, tick, false).unwrap().unwrap();
+            let over = renderer.render_cached_rgba(latched.frame).unwrap();
+            let whole = renderer.render_rgba(latched.frame).unwrap();
+            let pixels = |rgba: &[u8]| rgba.as_chunks::<4>().0.to_vec();
+            let (over, whole) = (pixels(&over), pixels(&whole));
+            let wrong = over.iter().zip(&whole).filter(|(a, b)| a != b).count();
+            assert_eq!(wrong, 0, "seed {seed}, step {step}: {html} {texts:?}");
+        }
+    }
 }

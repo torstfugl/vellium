@@ -97,6 +97,8 @@ pub struct SvgPath {
 #[derive(Debug)]
 pub struct PositionedRun {
     pub glyphs: Arc<[(GlyphKey, Point)]>,
+    /// A rectangle around all the pixels of the glyphs.
+    pub ink: Rect,
     pub under_and_overlines: Box<[(Rect, PaintColor)]>,
     pub line_through: Box<[(Rect, PaintColor)]>,
 }

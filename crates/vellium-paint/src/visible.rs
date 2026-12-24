@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Where display items can leave pixels, and which can draw into the viewport.
 
-use vellium_types::{Point, Rect, render::Viewport};
+use vellium_types::{Rect, render::Viewport};
 
 use crate::{DisplayItem, EffectId, Frame, Matrix, Primitive, project_bounds, world_transforms};
 
@@ -10,34 +10,8 @@ impl DisplayItem {
     /// transform. `None` if a path has no finite bounds.
     pub fn ink(&self) -> Option<Rect> {
         match &self.primitive {
-            // The bounds of text are its box, and ink can leave the box. The
-            // glyphs' rasters may not exist yet, so allow them a wide margin.
-            Primitive::GlyphRun(run) => {
-                let reach = 4.0 * self.bounds.size.height.max(16.0);
-                let [mut min, mut max] = [
-                    self.bounds.origin,
-                    Point {
-                        x: self.bounds.max_x(),
-                        y: self.bounds.max_y(),
-                    },
-                ];
-                for (_, at) in run.glyphs.iter() {
-                    min = Point {
-                        x: min.x.min(at.x),
-                        y: min.y.min(at.y),
-                    };
-                    max = Point {
-                        x: max.x.max(at.x),
-                        y: max.y.max(at.y),
-                    };
-                }
-                Some(Rect::new(
-                    min.x - reach,
-                    min.y - reach,
-                    max.x - min.x + 2.0 * reach,
-                    max.y - min.y + 2.0 * reach,
-                ))
-            }
+            // The bounds of text are its box, and ink can leave the box.
+            Primitive::GlyphRun(run) => Some(run.ink),
             // The bounds of a path are the box of its svg element.
             Primitive::Path(path) => {
                 let bounds = path.bounds();

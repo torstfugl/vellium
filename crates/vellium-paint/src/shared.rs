@@ -9,7 +9,7 @@ use vellium_types::{
     DocumentId, NodeId, Point, Rect, Size,
     fragment::{self as css, FragmentId},
     host::ListenerFlags,
-    render::{GlyphKey, PaintError, ResourceSeq},
+    render::{GlyphKey, GlyphReach, PaintError, ResourceSender, ResourceSeq},
 };
 
 use crate::{
@@ -321,6 +321,8 @@ pub struct ProjectionCache {
     counting: bool,
     ahead: std::collections::BTreeMap<vellium_types::DocumentNode, crate::ScrollAhead>,
     last: Option<Last>,
+    /// Knows how far glyphs reach. Text gets a wide margin without it.
+    resources: Option<ResourceSender>,
 }
 
 /// The last frame, if a later one can start from it.
@@ -348,6 +350,15 @@ struct Projected {
 }
 
 impl ProjectionCache {
+    /// A cache for documents that send the bitmaps of their glyphs through
+    /// `resources` before they are painted.
+    pub fn with_resources(resources: ResourceSender) -> Self {
+        Self {
+            resources: Some(resources),
+            ..Self::default()
+        }
+    }
+
     /// What the last frame built with this cache did.
     pub fn counts(&self) -> crate::PaintCounts {
         self.counts
@@ -450,6 +461,7 @@ impl ProjectionCache {
             cached: self.documents[&document].borrow_mut(),
             tree,
             mirror,
+            resources: self.resources.as_ref(),
         }
     }
 
@@ -501,6 +513,7 @@ struct Lazy<'a> {
     cached: std::cell::RefMut<'a, Projected>,
     tree: &'a css::FragmentTree,
     mirror: &'a dyn css::MirrorRead,
+    resources: Option<&'a ResourceSender>,
 }
 
 impl crate::frame::Source for Lazy<'_> {
@@ -534,7 +547,7 @@ impl crate::frame::Source for Lazy<'_> {
         let mut fragment = project(
             source,
             origin,
-            self.mirror,
+            (self.mirror, self.resources),
             (cached.dpr, cached.active),
             style,
         );
@@ -554,7 +567,7 @@ impl crate::frame::Source for Lazy<'_> {
 fn project(
     fragment: &css::Fragment,
     origin: Point,
-    mirror: &dyn css::MirrorRead,
+    (mirror, resources): (&dyn css::MirrorRead, Option<&ResourceSender>),
     (dpr, active): (f64, bool),
     known: Option<Arc<input::PaintValues>>,
 ) -> input::Fragment {
@@ -607,7 +620,14 @@ fn project(
                 containing_rect: at(constraints.containing_rect),
                 insets: edges(constraints.insets),
             }),
-        content: content(fragment, origin, border_box, mirror, dpr, active),
+        content: content(
+            fragment,
+            origin,
+            border_box,
+            (mirror, resources),
+            dpr,
+            active,
+        ),
         style: known.unwrap_or_else(|| Arc::new(style(fragment, border_box, active))),
     }
 }
@@ -767,13 +787,47 @@ fn selection_color(art: &css::ArtValues, normal: css::PaintColor, active: bool) 
     }
 }
 
+/// A rectangle around the pixels of glyphs, in a box as large as `border`.
+fn glyph_ink(glyphs: &[(GlyphKey, Point)], border: Rect, reach: Option<GlyphReach>) -> Rect {
+    let margin = 4.0 * border.size.height.max(16.0);
+    let wide = GlyphReach {
+        left: margin,
+        top: margin,
+        right: margin,
+        bottom: margin,
+    };
+    let (mut min, mut max) = match (reach, glyphs.first()) {
+        (Some(_), Some(&(_, first))) => (first, first),
+        _ => (
+            border.origin,
+            Point {
+                x: border.max_x(),
+                y: border.max_y(),
+            },
+        ),
+    };
+    for (_, at) in glyphs {
+        min.x = min.x.min(at.x);
+        min.y = min.y.min(at.y);
+        max.x = max.x.max(at.x);
+        max.y = max.y.max(at.y);
+    }
+    let reach = reach.unwrap_or(wide);
+    Rect::new(
+        min.x - reach.left,
+        min.y - reach.top,
+        max.x - min.x + reach.left + reach.right,
+        max.y - min.y + reach.top + reach.bottom,
+    )
+}
+
 /// `origin` is that of the fragment's space and `border` its border box, in
 /// the document's.
 fn content(
     fragment: &css::Fragment,
     origin: Point,
     border: Rect,
-    mirror: &dyn css::MirrorRead,
+    (mirror, resources): (&dyn css::MirrorRead, Option<&ResourceSender>),
     dpr: f64,
     active: bool,
 ) -> input::FragmentContent {
@@ -834,24 +888,30 @@ fn content(
                             color(span.color),
                         )
                     };
+                    let glyphs: Arc<[_]> = run
+                        .glyphs
+                        .iter()
+                        .map(|glyph| {
+                            let raw = origin.offset(glyph.position);
+                            if run.scale != 1.0 {
+                                // The pixels under scaled text are only
+                                // known with its whole transform.
+                                let id = glyph.glyph_id;
+                                return (GlyphKey::at_unsnapped(run.font, id, raw, units), raw);
+                            }
+                            let position = GlyphKey::snap(raw, dpr);
+                            let key =
+                                GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr);
+                            (key, position)
+                        })
+                        .collect();
+                    // Scaled text can be projected before its glyphs are made.
+                    let reach = resources
+                        .filter(|_| run.scale == 1.0)
+                        .and_then(|resources| resources.glyph_reach(run.font));
                     input::PositionedRun {
-                        glyphs: run
-                            .glyphs
-                            .iter()
-                            .map(|glyph| {
-                                let raw = origin.offset(glyph.position);
-                                if run.scale != 1.0 {
-                                    // The pixels under scaled text are only
-                                    // known with its whole transform.
-                                    let id = glyph.glyph_id;
-                                    return (GlyphKey::at_unsnapped(run.font, id, raw, units), raw);
-                                }
-                                let position = GlyphKey::snap(raw, dpr);
-                                let key =
-                                    GlyphKey::for_position(run.font, glyph.glyph_id, position, dpr);
-                                (key, position)
-                            })
-                            .collect(),
+                        ink: glyph_ink(&glyphs, border, reach),
+                        glyphs,
                         under_and_overlines: run
                             .decoration_spans
                             .iter()

@@ -539,6 +539,7 @@ fn outlines_and_text_decorations_keep_their_paint_order() {
     text.kind = FragmentKind::Text;
     text.content = FragmentContent::Text(Box::new([PositionedRun {
         glyphs: [(key, point(3.0, 10.0))].into(),
+        ink: Rect::new(1.0, 0.0, 14.0, 12.0),
         under_and_overlines: Box::new([(Rect::new(3.0, 12.0, 10.0, 1.0), color)]),
         line_through: Box::new([(Rect::new(3.0, 8.0, 10.0, 1.0), color)]),
     }]));

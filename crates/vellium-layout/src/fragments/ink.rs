@@ -106,16 +106,15 @@ fn paints(fragment: &Fragment, add: &mut impl FnMut(Rect)) -> Option<()> {
     match &fragment.content {
         FragmentContent::Text(runs) => {
             // Glyphs can leave their box; paint allows them the same margin.
-            let mut text = border;
+            let (mut left, mut top) = (border.origin.x, border.origin.y);
+            let (mut right, mut bottom) = (border.max_x(), border.max_y());
             for glyph in runs.iter().flat_map(|run| &run.glyphs) {
-                text = union(
-                    text,
-                    Rect {
-                        origin: glyph.position,
-                        size: Default::default(),
-                    },
-                );
+                left = left.min(glyph.position.x);
+                right = right.max(glyph.position.x);
+                top = top.min(glyph.position.y);
+                bottom = bottom.max(glyph.position.y);
             }
+            let text = Rect::new(left, top, right - left, bottom - top);
             let text = grow(text, 4.0 * border.size.height.max(16.0));
             add(text);
             for shadow in &style.art.text_shadows {
