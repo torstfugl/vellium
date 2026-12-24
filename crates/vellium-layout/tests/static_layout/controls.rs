@@ -1938,3 +1938,51 @@ fn a_selection_can_keep_the_scroll_offset_of_its_field() {
         assert_eq!(scroll.offset.x > 0.0, scrolls);
     }
 }
+
+/// Text in a textarea breaks at each character when there is no room, and an
+/// update to such a width leaves no text of a wider field. The sizes are
+/// Chromium's.
+#[test]
+fn a_field_without_room_lays_its_text_out_again() {
+    let pack = Fixture::new(
+        "body { margin: 0 } textarea, input { margin: 0; border: 0; padding: 0 2px }
+         textarea { height: 34px; font: 15px/20px sans-serif }",
+    )
+    .pack();
+    let engine = |full| {
+        let (send, updates) = resource_channel();
+        std::mem::forget(updates);
+        let url = "https://app.test/index.html".parse().unwrap();
+        let engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        engine.with_visible_scrollbars(true).with_full_layout(full)
+    };
+    let (mut updated, mut reference) = (engine(false), engine(true));
+    let mut edits = super::editor::Edits::new();
+    let fields = ["textarea", "input"].map(|tag| {
+        let field = edits.element(BODY, tag, &[]);
+        let value = edits.string("a note keeps typing");
+        edits.record(Opcode::SetValue, field, value, 0);
+        field
+    });
+    for width in ["90px", "0", "40px", "0"] {
+        for field in fields {
+            edits.attribute(field, "style", &format!("width: {width}"));
+        }
+        edits.flush(&mut [&mut updated, &mut reference]);
+        let [new, expected] = [&mut updated, &mut reference].map(|engine| {
+            engine.update_layout(&super::query_tests::input()).unwrap();
+            super::incremental::dump(engine.snapshot().0)
+        });
+        assert_eq!(new, expected, "{width}");
+    }
+    let [scroll_height, height] = {
+        let query = Query::BoxMetrics(NodeId::from_raw(fields[0]));
+        let QueryValue::BoxMetrics(found) =
+            updated.query(&super::query_tests::input(), query).unwrap()
+        else {
+            panic!("box metrics")
+        };
+        [found.scroll_height, found.client_height]
+    };
+    assert_eq!([scroll_height, height], [320, 19]);
+}

@@ -584,7 +584,11 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
             _ => row.indent,
         };
         let line_width = (width - reserve).max(0.0);
-        if line_width == 0.0 {
+        if line_width == 0.0 && kind != Kind::Multiline {
+            // An update leaves none of the text that had room before.
+            if let Content::Inline(inline) = &mut tree[child].content {
+                inline.layout = None;
+            }
             continue;
         }
         let measured = tree.compute_child_layout(

@@ -815,7 +815,14 @@ fn overflows(
                             && model.connected(name)
                             && computed(name, ["transform"; 2])[0] != "none"
                     }));
-            let room = [port.size.height, port.size.width][axis] > 0.0;
+            // A scrollbar takes its room from the content, not from the padding,
+            // so one beside a content box without a width has none either.
+            let padding = fragment.padding;
+            let room = [
+                port.size.height - padding.top - padding.bottom,
+                port.size.width - padding.left - padding.right,
+            ][axis]
+                > 0.0;
             if has[axis] && !new[axis] && !over[axis] || scrolls && room && over[axis] && !has[axis]
             {
                 let text = format!("{name} axis {axis}: {scroll:?}, new {new:?}");
