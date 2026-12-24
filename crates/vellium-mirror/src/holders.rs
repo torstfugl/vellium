@@ -75,6 +75,11 @@ impl Holders {
         self.0.is_empty()
     }
 
+    pub fn has(&self, keys: &[Key]) -> bool {
+        let held = |key| self.0.iter().any(|(held, _)| held == key);
+        keys.iter().all(held)
+    }
+
     fn of(&self, key: &Key) -> impl Iterator<Item = NodeId> {
         self.0
             .iter()
@@ -378,6 +383,30 @@ mod tests {
                 assert_eq!(self.doc.holders.borrow().0.last(), Some(entry));
             }
             self.doc.holders.replace(kept);
+        }
+    }
+
+    /// Filling a key goes through the whole document, which takes longer than
+    /// a walk through a small part of it.
+    #[test]
+    fn a_query_in_a_small_part_of_the_document_fills_no_key() {
+        let mut run = Run::new(0);
+        let small = NodeId::from_raw(run.slots + 1);
+        let mut records = vec![
+            (Opcode::CreateElement, small, DIV.into(), HTML.into()),
+            (Opcode::Insert, run.doc.root(), small.raw().into(), 0.into()),
+        ];
+        for id in small.raw() + 1..small.raw() + 80 {
+            let node = NodeId::from_raw(id);
+            records.push((Opcode::CreateElement, node, DIV.into(), HTML.into()));
+            records.push((Opcode::Insert, small, id.into(), 0.into()));
+        }
+        run.flush(&records);
+        let url = UrlExtraData::from("https://app.test/".parse::<url::Url>().unwrap());
+        for (scope, filled) in [(small, false), (run.doc.root(), true)] {
+            let found = run.doc.select(scope, ".b", SelectMode::All, &url);
+            assert_eq!(found, Ok(QueryValue::Nodes(Vec::new())));
+            assert_eq!(!run.doc.holders.borrow().is_empty(), filled);
         }
     }
 

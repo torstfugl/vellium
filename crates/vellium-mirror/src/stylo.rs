@@ -1333,6 +1333,10 @@ const SMALL_SCOPE: usize = 64;
 /// because the size it is held against also counts text nodes.
 const HOLDER_COST: usize = 8;
 
+/// The part of the document a query walks before it fills the index, which
+/// goes through all of it. A small scope is done before that.
+const FILL_AFTER: usize = 4;
+
 enum Need {
     Id(style::Atom),
     Attribute(LocalName, LocalName),
@@ -1703,6 +1707,16 @@ impl Document {
         let mut ancestor_walked = std::collections::HashSet::new();
         let mut preceding_walked = std::collections::HashSet::new();
         let mut anchors_checked = std::collections::HashSet::new();
+        // Without such a rule no anchor depends on the elements beside it, and
+        // a long child list need not be gone through.
+        let siblings_searched = std::cell::LazyCell::new(|| {
+            let document = stylist.iter_origins().map(|(data, _)| data);
+            let shadow = self.shadow_styles.values().map(|data| &**data);
+            document.chain(shadow).any(|data| {
+                data.relative_invalidation_map_attributes()
+                    .searches_siblings
+            })
+        });
         // Where one of these is, the elements after it are too.
         let following_hinted = RefCell::new(std::collections::HashSet::new());
         let mark_following = |element: NodeRef<'_>| {
@@ -1782,7 +1796,10 @@ impl Document {
                     })
             };
             // Such an anchor before a changed place can match differently.
-            if edit.membership_changed && parent.0.selector_flags.get() & HOLDS_ANCHOR != 0 {
+            if edit.membership_changed
+                && parent.0.selector_flags.get() & HOLDS_ANCHOR != 0
+                && *siblings_searched
+            {
                 self.count_examined(parent.0.children.len());
                 for child in parent.dom_children().filter_map(|node| node.as_element()) {
                     if looks_at_siblings(child) {
@@ -1812,6 +1829,7 @@ impl Document {
                 if ancestor
                     .parent_node()
                     .is_none_or(|parent| parent.0.selector_flags.get() & HOLDS_ANCHOR == 0)
+                    || !*siblings_searched
                 {
                     continue;
                 }
@@ -1933,9 +1951,15 @@ impl Document {
         if walk(SMALL_SCOPE) {
             return found;
         }
+        if let Some(keys) = &keys
+            && !self.holders.borrow().has(keys)
+            && walk(self.slots.capacity() / FILL_AFTER)
+        {
+            return found;
+        }
         // The walk can be shorter than the lookup, in a small scope or with an
-        // early match, so it gets as long as the lookup takes. The two together
-        // have to take less time than a walk through the whole document.
+        // early match, so it gets as long as the lookup takes. For the
+        // whole document, the two together take less time than a walk.
         if let Some(keys) = keys
             && let Some(count) = self.count_holders(&keys)
             && 2 * count * HOLDER_COST < self.slots.capacity()

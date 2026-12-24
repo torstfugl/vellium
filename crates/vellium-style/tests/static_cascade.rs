@@ -1301,6 +1301,11 @@ fn an_insert_into_a_long_list_does_not_look_at_every_sibling() {
             false,
         ),
         (".list > span + span { height: 12px }", 999 + COUNT, false),
+        (
+            ".list > .c1:not(:has(> .c2)) { width: 12px }",
+            middle,
+            false,
+        ),
         (".list > .c1:has(~ .c2) { width: 12px }", middle, true),
     ] {
         let (mut document, mut decoder, mut cascade) = load(&pack);
