@@ -60,7 +60,7 @@ const setup = markup => `(() => {
   globalThis.watching = true;
   for (const type of ["keydown", "keypress", "beforeinput", "input", "change", "compositionstart", "compositionupdate", "compositionend",
     "selectstart", "selectionchange", "select", "focus", "blur", "focusin", "focusout", "copy", "cut", "paste", "pointerdown", "pointerup",
-    "mousedown", "mouseup", "click", "dblclick", "auxclick", "contextmenu", "dragstart", "dragend", "drop", "submit"]) {
+    "pointerover", "pointerout", "mousedown", "mouseup", "mouseover", "mouseout", "click", "dblclick", "auxclick", "contextmenu", "dragstart", "dragend", "drop", "submit"]) {
     window.addEventListener(type, event => {
       if (["Control", "Shift", "Alt", "Meta"].includes(event.key)) return;
       const entry = [type, nameOf(event.target)];
@@ -69,7 +69,9 @@ const setup = markup => `(() => {
           event.getTargetRanges().map(range => where(range.startContainer, range.startOffset) + "~" + where(range.endContainer, range.endOffset)));
       } else if (event instanceof KeyboardEvent) entry.push(event.key, event.keyCode, event.isComposing);
       else if (event instanceof CompositionEvent) entry.push(event.data);
-      else if (event instanceof MouseEvent) entry.push(event.button, event.buttons, event.detail);
+      else if (event instanceof MouseEvent) {
+        entry.push(event.button, event.buttons, event.detail, event.relatedTarget && nameOf(event.relatedTarget));
+      }
       else if (event instanceof FocusEvent) entry.push(event.relatedTarget && nameOf(event.relatedTarget));
       log.push(entry);
     }, true);
@@ -162,7 +164,8 @@ async function key(driver, name, held) {
 
 /**
  * A step is a key such as "ctrl+Backspace", { click, count, button, hold },
- * { drag: [from, to], count }, { compose, caret }, { commit } or { run: script }.
+ * { drag: [from, to], count }, { move }, { compose, caret }, { commit }, { run: script }
+ * or { paste: html }, which a script writes to the clipboard first.
  */
 async function perform(driver, step) {
   if (typeof step === "string") {
@@ -170,6 +173,15 @@ async function perform(driver, step) {
     return key(driver, held.pop(), held);
   }
   if (step.run !== undefined) return driver.eval(`(() => { ${step.run} })()`);
+  if (step.paste !== undefined) {
+    await driver.eval(`void navigator.clipboard.write([new ClipboardItem({
+      "text/html": new Blob([${JSON.stringify(step.paste)}], { type: "text/html" }), "text/plain": new Blob(["T"], { type: "text/plain" }) })])
+      .then(() => { globalThis.written = true; })`);
+    while (!await driver.eval("globalThis.written === true")) await driver.waitForIdle(1);
+    await driver.eval("written = false");
+    return key(driver, "v", ["ctrl"]);
+  }
+  if (step.move !== undefined) return pointer(driver, "move", await locate(driver, step.move));
   if (step.compose !== undefined) return driver.compose(step.compose, step.caret);
   if (step.commit !== undefined) return driver.commit(step.commit);
   const modifiers = Object.fromEntries((step.hold ?? "").split("+").filter(Boolean).map(name => [name, true]));
@@ -191,6 +203,7 @@ async function perform(driver, step) {
 async function trace(driver, [markup, ...steps]) {
   await pointer(driver, "move", [790, 590]);
   await driver.eval(setup(markup));
+  await pointer(driver, "move", [791, 590]);
   await driver.waitForIdle(2);
   await driver.eval("log.length = 0");
   const states = [];
@@ -206,7 +219,7 @@ async function trace(driver, [markup, ...steps]) {
 }
 
 /** Runs each case, its markup and its steps, on both sides. Fails with every case whose states differ. */
-export async function compareInput(cases) {
+export async function compareInput(cases, { events = true } = {}) {
   const root = fileURLToPath(new URL("../../../", import.meta.url));
   const suffix = process.platform === "win32" ? ".exe" : "";
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "input-parity-"));
@@ -227,6 +240,7 @@ export async function compareInput(cases) {
     const differences = [];
     for (const each of cases) {
       const [actual, expected] = await Promise.all([trace(vellium, each), trace(chromium, each)]);
+      if (!events) for (const each of [...actual, ...expected]) delete each.log;
       try { assert.deepEqual(actual, expected); }
       catch (error) { differences.push(`${JSON.stringify(each)}\n${error.message}`); }
     }

@@ -188,8 +188,8 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
       clipboardData: data, bubbles: true, composed: true, cancelable: true,
     }), time);
   }
-  async function paste(time: number): Promise<void> {
-    const entries = await editing!.read();
+  async function paste(time: number, plain = false): Promise<void> {
+    const entries = (await editing!.read()).filter(([type]) => !plain || /^text\/plain\b/i.test(type));
     const focused = focusedElement(document);
     if (focused === null || !focused.isConnected) return;
     const transfer = () => pasteTransfer(entries.map(([type, bytes]) => {
@@ -251,7 +251,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
     clipboard: editing === undefined ? undefined : (target, key, time) => {
       if (key === "c") copyOrCut(target, "copy", time);
       else if (key === "x") copyOrCut(target, "cut", time);
-      else if (key === "v") void paste(time).catch(report);
+      else if (key === "v" || key === "plain") void paste(time, key === "plain").catch(report);
     },
     open: host.fileOpen === undefined ? undefined : async (accept, multiple) => {
       const files = await request<FileData | null>(id => host.fileOpen!(id, accept, multiple));

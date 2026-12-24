@@ -4,7 +4,7 @@
 
 import { initialNavigation, measureMove, revealMove } from "./editing/movement.js";
 import type { Navigation, Point, RepeatedPress } from "./editing/movement.js";
-import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text } from "./document.js";
+import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text, textOf } from "./document.js";
 import type { Document, Element, HTMLElement, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
@@ -339,11 +339,11 @@ function checkPoint(node: Node, offset: number): void {
 }
 
 function controlText(control: TextControl, { start, end }: ControlSelection): string {
-  const length = control.value.length;
+  const length = textOf(control).length;
   const from = Math.min(start, length);
   const to = Math.min(end, length);
   if (control instanceof HTMLInputElement && control.type === "password") return "•".repeat(to - from);
-  return control.value.slice(from, to);
+  return textOf(control).slice(from, to);
 }
 
 function enterControl(state: State, control: TextControl, selection: ControlSelection): void {

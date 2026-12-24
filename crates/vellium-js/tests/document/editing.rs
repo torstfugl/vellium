@@ -142,11 +142,11 @@ fn host_ime_updates_replace_preedit_and_dispatch_input_events_in_order() {
     {
         let log = journal.borrow();
         let edits = &log.editing;
+        let preedit = edits.iter().rfind(|(r, _)| r.op == Opcode::SetPreedit);
+        assert_eq!(preedit.unwrap().1, Some(vec![]));
         let commit = &edits[edits.len() - 3..];
-        assert_eq!(commit[0].0.op, Opcode::SetPreedit);
-        assert_eq!(commit[0].1, Some(vec![]));
-        assert_eq!(commit[1].0.op, Opcode::SetValue);
-        assert_eq!(commit[1].1, Some("a字z".encode_utf16().collect()));
+        assert_eq!(commit[0].0.op, Opcode::SetValue);
+        assert_eq!(commit[0].1, Some("a字z".encode_utf16().collect()));
         assert_eq!(
             (commit[2].0.op, commit[2].0.b, commit[2].0.c),
             (Opcode::SetSelection, 2, 2)
@@ -162,10 +162,9 @@ fn host_ime_updates_replace_preedit_and_dispatch_input_events_in_order() {
         ["compositionupdate","",null,null,true,"a💡z",1,3],
         ["beforeinput","","insertCompositionText",true,false,"a💡z",1,3],
         ["input",null,"insertCompositionText",true,false,"az",1,1],
-        ["compositionupdate","字",null,null,true,"az",1,1],
-        ["beforeinput","字","insertCompositionText",true,false,"az",1,1],
-        ["input","字","insertCompositionText",true,false,"a字z",2,2],
-        ["compositionend","字",null,null,true,"a字z",2,2]
+        ["compositionend","",null,null,true,"az",1,1],
+        ["beforeinput","字","insertText",false,true,"az",1,1],
+        ["input","字","insertText",false,false,"a字z",2,2]
     ]"#
         .split_whitespace()
         .collect::<String>()

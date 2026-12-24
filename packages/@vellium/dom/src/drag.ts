@@ -8,8 +8,9 @@
 
 import { dragTransfer } from "./clipboard.js";
 import type { DataTransfer, DropEffect, EffectAllowed } from "./clipboard.js";
-import type { Document, Element } from "./document.js";
-import { acceptsDrop, dropIntoHost } from "./editing/drop.js";
+import { dropIntoField } from "./document.js";
+import type { Document, Element, Node } from "./document.js";
+import { acceptsDrop, dropIntoHost, takeMoved } from "./editing/drop.js";
 import type { SelectionDrag } from "./editing/drop.js";
 import { isEditable } from "./editing/host.js";
 import { dispatchTrustedEvent, MouseEvent } from "./events.js";
@@ -145,7 +146,13 @@ export class DragController {
     this.#armed = null;
   }
 
-  #event(type: string, target: Element, init: MouseInit, cancelable: boolean, time?: number): boolean {
+  /** Where the drag's own events go: selected text is dragged by its first Text node. */
+  #origin({ source, selection }: Operation): Node {
+    const start = selection?.range.startContainer;
+    return start !== undefined && start.nodeType === 3 && start.isConnected ? start : source!;
+  }
+
+  #event(type: string, target: Node, init: MouseInit, cancelable: boolean, time?: number): boolean {
     const operation = this.#operation!;
     const event = new DragEvent(type, {
       ...init,
@@ -185,7 +192,7 @@ export class DragController {
       }
       this.#operation = { source, selection, transfer, under: null, effect: "none" };
       dragTransfer.mode(transfer, "readwrite");
-      const started = this.#event("dragstart", source, init, true, time);
+      const started = this.#event("dragstart", this.#origin(this.#operation), init, true, time);
       dragTransfer.mode(transfer, "protected");
       if (!started) {
         this.#operation = null;
@@ -217,7 +224,7 @@ export class DragController {
 
   #step(hit: Element | null, init: MouseInit, time?: number): void {
     const operation = this.#operation!;
-    if (operation.source !== null && !this.#event("drag", operation.source, init, true, time)) {
+    if (operation.source !== null && !this.#event("drag", this.#origin(operation), init, true, time)) {
       this.cancel(init, true, time);
       return;
     }
@@ -268,13 +275,12 @@ export class DragController {
     } else {
       // An editable text field accepts text drops by default, and so does an
       // editing host, where selected text moves unless the copy key is held.
-      if (acceptsDrop(operation.under, operation.transfer.types)) {
+      if (acceptsDrop(operation.under, operation.transfer.types) ||
+          editable(operation.under) && operation.transfer.types.includes("text/plain")) {
         const copies = !operation.selection?.host || (this.#host.os === "macos" ? init.altKey : init.ctrlKey);
         operation.effect = copies || !allows(state.effectAllowed, "move") ? defaultEffect(state.effectAllowed) : "move";
       } else {
-        operation.effect = editable(operation.under) && operation.transfer.types.includes("text/plain")
-          ? defaultEffect(state.effectAllowed)
-          : "none";
+        operation.effect = "none";
       }
     }
   }
@@ -387,7 +393,11 @@ export class DragController {
         const moved = operation.effect === "move" ? operation.selection : null;
         if (dropIntoHost(operation.under, operation.transfer, init.clientX ?? 0, init.clientY ?? 0, moved, time)) effect = operation.effect;
       }
-      else if (editable(operation.under)) effect = operation.effect;
+      else if (editable(operation.under) && operation.transfer.types.includes("text/plain")) {
+        const text = operation.transfer.getData("text/plain");
+        if (operation.effect === "move" && operation.selection !== null) takeMoved(operation.selection, time);
+        if (dropIntoField(this.#document, operation.under, text, init.clientX ?? 0, init.clientY ?? 0, time ?? 0)) effect = operation.effect;
+      }
       dragTransfer.mode(operation.transfer, "protected");
     } else if (operation.under?.isConnected) {
       this.#event("dragleave", operation.under, init, false, time);
@@ -420,7 +430,7 @@ export class DragController {
   #finish(effect: DropEffect, init: MouseInit, time?: number): void {
     const operation = this.#operation!;
     dragTransfer.state(operation.transfer).dropEffect = effect;
-    if (operation.source?.isConnected) this.#event("dragend", operation.source, init, false, time);
+    if (operation.source?.isConnected) this.#event("dragend", this.#origin(operation), init, false, time);
     else this.#event("dragend", this.#document as unknown as Element, init, false, time);
     this.#operation = null;
     this.#host.dragImage?.(null, 0, 0, 0, 0);

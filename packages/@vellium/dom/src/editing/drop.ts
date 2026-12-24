@@ -41,6 +41,17 @@ export function caretAt(document: Document, x: number, y: number): Range | null 
   return at && newRange(document, at.offsetNode, at.offset, at.offsetNode, at.offset);
 }
 
+/** Take out what a move dragged from an editing host. Returns whether it went. */
+export function takeMoved({ host, range }: SelectionDrag, time?: number): boolean {
+  if (!host?.isConnected || !host.contains(range.commonAncestorContainer)) return false;
+  const init = { inputType: "deleteByDrag", bubbles: true, composed: true };
+  const targetRanges = isPlaintext(host) ? [] : [new StaticRange(range)];
+  if (!dispatchTrustedEvent(host, new InputEvent("beforeinput", { ...init, cancelable: true, targetRanges }), time)) return false;
+  recordEdit(host, "other", () => { deleteSelection(range, host); return true; });
+  dispatchTrustedEvent(host, new InputEvent("input", init), time);
+  return true;
+}
+
 /**
  * The default action of a drop: take out what a move dragged, then insert the
  * data where it was dropped and select it. Returns whether anything changed.
@@ -57,16 +68,7 @@ export function dropIntoHost(target: Element, transfer: DataTransfer, x: number,
     dispatchTrustedEvent(on, new InputEvent(type, { ...init, bubbles: true, composed: true, cancelable: type === "beforeinput" }), time);
   const ranges = (range: Range, owner: Element) => isPlaintext(owner) ? [] : [new StaticRange(range)];
 
-  let taken = false;
-  if (moved !== null && moved.host?.isConnected && moved.host.contains(moved.range.commonAncestorContainer)) {
-    const { host: source, range } = moved;
-    const init = { inputType: "deleteByDrag" };
-    if (fire("beforeinput", source, { ...init, targetRanges: ranges(range, source) })) {
-      recordEdit(source, "other", () => { deleteSelection(range, source); return true; });
-      taken = source === host;
-      fire("input", source, init);
-    }
-  }
+  const taken = moved !== null && takeMoved(moved, time) && moved.host === host;
   if (!usable()) return true;
   const plaintext = isPlaintext(host);
   const text = transfer.types.includes("text/plain") ? transfer.getData("text/plain") : null;

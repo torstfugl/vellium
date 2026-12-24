@@ -172,11 +172,7 @@ pub(crate) fn build(
                 number("size", 20)
             };
             control.intrinsic.width = metrics.field_width(columns);
-            let value = document
-                .live_value(owner)
-                .or_else(|| document.attribute(owner, "value"))
-                .unwrap_or_default();
-            let value = field_value(value, field);
+            let value = shown_value(document, owner, field);
             let (state, display) =
                 editing_text(document, owner, &value, field == InputKind::Password);
             let placeholder =
@@ -289,11 +285,10 @@ pub(crate) fn accessible_text(document: &Document, owner: NodeId) -> Option<Stri
         )
     } else {
         let kind = document.input_kind(owner)?;
-        let raw = document
-            .live_value(owner)
-            .or_else(|| document.attribute(owner, "value"))
-            .unwrap_or_default();
-        (field_value(raw, kind), kind == InputKind::Password)
+        (
+            shown_value(document, owner, kind),
+            kind == InputKind::Password,
+        )
     };
     let (_, display) = editing_text(document, owner, &value, password);
     Some(Inline::control(owner, css, display.into(), !multiline).into_text())
@@ -316,6 +311,19 @@ fn editing_text(
         preedit.map_or(0, |state| state.cursor),
         password,
     )
+}
+
+/// What a field shows. A number the user is still typing need not be one yet,
+/// so only the attribute has to parse.
+fn shown_value(document: &Document, owner: NodeId, kind: InputKind) -> Vec<u16> {
+    match document.live_value(owner) {
+        Some(value) if kind == InputKind::Number => value.to_vec(),
+        live => field_value(
+            live.or_else(|| document.attribute(owner, "value"))
+                .unwrap_or_default(),
+            kind,
+        ),
+    }
 }
 
 fn field_value(units: &[u16], kind: InputKind) -> Vec<u16> {

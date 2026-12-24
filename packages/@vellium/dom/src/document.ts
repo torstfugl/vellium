@@ -1829,6 +1829,8 @@ function setLocalFocus(document: Document, next: HTMLElement | null, preventScro
   if (previous !== null) {
     finishComposition(document, time);
     if (revision !== state.focusRevision) return;
+    if (textControl(previous)) commitChange(previous, time);
+    if (revision !== state.focusRevision || state.active !== previous) return;
     state.active = null;
     stateOn(previous, ElementState.Focus | ElementState.FocusVisible, false);
     for (const host of focusHosts(previous)) stateOn(host, ElementState.Focus, false);
@@ -1954,7 +1956,7 @@ export function focusFromPointer(document: Document, target: Element | null, tim
       break;
     }
   }
-  if (next !== null && textControl(next) && !selections.has(next)) moveCaret(next, next.value);
+  if (next !== null && textControl(next) && !selections.has(next)) moveCaret(next, textOf(next));
   // The caret is in place before the focus shows it, so the field does not scroll away from the press.
   const hit = at !== undefined && next !== null && next !== documents.get(document)!.active && textControl(next) ?
     pointerTextOffset(next, at.x, at.y) : null;
@@ -1983,8 +1985,8 @@ function pointerTextOffset(control: TextControl, x: number, y: number): { offset
 
 /** The word or paragraph around an offset, though not where a password has words. */
 function clickedUnit(control: TextControl, offset: number, clickCount: number, spaces = false): TextUnit {
-  if (clickCount > 1 && concealed(control)) return { start: 0, end: control.value.length };
-  return clickedText(control.value, offset, clickCount, spaces);
+  if (clickCount > 1 && concealed(control)) return { start: 0, end: textOf(control).length };
+  return clickedText(textOf(control), offset, clickCount, spaces);
 }
 
 /** Select from the unit a press took to the one under the pointer. */
@@ -2027,7 +2029,7 @@ export function pressedOnSelection(document: Document, x: number, y: number): bo
 
 export function updatePointerSelection(press: PointerSelection, x: number, y: number): void {
   const { control, clickCount } = press;
-  if (focusedElement(control.ownerDocument) !== control || press.base.end > control.value.length) return;
+  if (focusedElement(control.ownerDocument) !== control || press.base.end > textOf(control).length) return;
   const hit = pointerTextOffset(control, x, y);
   if (hit !== null) selectUnits(press, clickedUnit(control, hit.offset, clickCount), hit.upstream && clickCount === 1);
 }
@@ -2157,7 +2159,7 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
 
 function tabFocus(document: Document, next: HTMLElement | null, time: number): void {
   // Tab selects what an input holds. A textarea gets its caret back.
-  if (next !== null && implementsNode(next, HTMLInputElement) && textControl(next)) moveSelection(next, 0, next.value.length);
+  if (next !== null && implementsNode(next, HTMLInputElement) && textControl(next)) moveSelection(next, 0, textOf(next).length);
   noteKeyboardModality(document);
   focus(document, next, false, time);
 }
@@ -2342,7 +2344,7 @@ const selections = new WeakMap<TextControl, ControlSelection>();
 
 function selectionFor(element: TextControl): ControlSelection {
   const { start, end, direction } = selections.get(element) ?? { start: 0, end: 0, direction: "forward" };
-  return { start: Math.min(start, element.value.length), end: Math.min(end, element.value.length), direction };
+  return { start: Math.min(start, textOf(element).length), end: Math.min(end, textOf(element).length), direction };
 }
 
 /** What a field's caret keeps beside its offsets, until the selection changes. */
@@ -2370,7 +2372,7 @@ function queueSelect(element: TextControl): void {
 
 function setTextSelection(element: TextControl, start: number, end: number, direction?: string, notify = true, preview = false,
                           caret?: CaretState): void {
-  end = Math.min(end, element.value.length);
+  end = Math.min(end, textOf(element).length);
   start = Math.min(start, end);
   const next: ControlSelection = { start, end, direction: direction === "backward" ? "backward" : "forward" };
   const previous = selectionFor(element);
@@ -2420,7 +2422,7 @@ function selectRange(element: TextControl, start: number, end: number, direction
 function selectAll(element: TextControl): void {
   if (!textControl(element)) return;
   element.focus();
-  setTextSelection(element, 0, element.value.length);
+  setTextSelection(element, 0, textOf(element).length);
 }
 
 function moveCaret(element: TextControl, value: string): void {
@@ -2429,6 +2431,12 @@ function moveCaret(element: TextControl, value: string): void {
 
 const inputTypes = new Set("button checkbox color date datetime-local email file hidden image month number password radio range reset search submit tel text time url week".split(" "));
 const attrValueTypes = new Set(["button", "hidden", "image", "reset", "submit", "checkbox", "radio"]);
+
+const shownText: unique symbol = sharedSymbol("document.shownText") as typeof shownText;
+/** The text a field shows, which its caret counts in. */
+export function textOf(control: TextControl): string {
+  return implementsNode(control, HTMLInputElement) ? control[shownText] : control.value;
+}
 
 const userValue: unique symbol = sharedSymbol("document.userValue") as typeof userValue;
 const userChecked: unique symbol = sharedSymbol("document.userChecked") as typeof userChecked;
@@ -2467,8 +2475,13 @@ export class HTMLInputElement extends HTMLElement {
       const file = this.files?.item(0);
       return file == null ? "" : "C:\\fakepath\\" + file.name;
     }
-    return this.#sanitize(this.#value ?? this.defaultValue);
+    // A number typed up to its decimal point is the one before it.
+    const text = type === "number" && this.#value !== null ? this.#value.replace(/\.$/, "") : this.#value;
+    return this.#sanitize(text ?? this.defaultValue);
   }
+
+  /** What the field shows, which in a number field need not be a number yet. */
+  get [shownText](): string { return this.type === "number" ? this.#value ?? this.value : this.value; }
 
   set value(value: string) {
     value = value === null ? "" : String(value);
@@ -2479,7 +2492,7 @@ export class HTMLInputElement extends HTMLElement {
       this.#files = null;
       return;
     }
-    if (this[userValue](value)) editingHistory.delete(this);
+    if (this[userValue](type === "number" ? this.#sanitize(value) : value)) editingHistory.delete(this);
   }
 
   get files(): FileList | null { return this.type === "file" ? this.#files ??= fileList() : null; }
@@ -2509,13 +2522,13 @@ export class HTMLInputElement extends HTMLElement {
   }
 
   [userValue](value: string, preview = false): boolean {
-    const previous = this.value;
-    this.#value = this.#sanitize(value);
-    if (previous === this.value) return false;
+    const previous = this[shownText];
+    this.#value = this.type === "number" ? value : this.#sanitize(value);
+    if (previous === this[shownText]) return false;
     if (!preview) {
       if (this.type === "range") syncSlider(this, false);
       writeControlValue(this);
-      moveCaret(this, this.value);
+      moveCaret(this, this[shownText]);
     }
     return true;
   }
@@ -2568,7 +2581,7 @@ export class HTMLInputElement extends HTMLElement {
     this.#value = value;
     this.#checked = checked;
     syncSlider(this, false);
-    if (value !== null) writeValue(this, this.value);
+    if (value !== null) writeValue(this, textOf(this));
     if (checked !== null) stateOn(this, ElementState.Checked, this.checked);
   }
 
@@ -2577,7 +2590,7 @@ export class HTMLInputElement extends HTMLElement {
     this.#checked = null;
     this.#files = null;
     syncSlider(this, false);
-    writeValue(this, this.value);
+    writeValue(this, textOf(this));
     stateOn(this, ElementState.Checked, this.checked);
     this.syncRadioGroup();
   }
@@ -2610,7 +2623,7 @@ export class HTMLInputElement extends HTMLElement {
       this.syncRadioGroup();
     } else if (name === "value" && this.#value === null || name === "type") {
       if (name === "type" && oldValue !== null && attrValueTypes.has(oldValue) && !attrValueTypes.has(this.type)) this.#value = null;
-      writeValue(this, this.value);
+      writeValue(this, textOf(this));
       this.syncRadioGroup();
     } else if (name === "name" || name === "form") {
       this.syncRadioGroup();
@@ -2672,7 +2685,7 @@ export class HTMLTextAreaElement extends HTMLElement {
     selectRange(this, start, end, direction);
   }
   select(): void { selectAll(this); }
-  [resetControl](): void { this.#value = null; writeValue(this, this.value); }
+  [resetControl](): void { this.#value = null; writeValue(this, textOf(this)); }
 }
 reflect(HTMLTextAreaElement.prototype, { name: "name", placeholder: "placeholder", wrap: "wrap", autoComplete: "autocomplete" });
 reflect(HTMLTextAreaElement.prototype, { disabled: "disabled", readOnly: "readonly", required: "required", autofocus: "autofocus" }, true);
@@ -3108,6 +3121,8 @@ function implicitSubmit(element: HTMLInputElement, time: number): void {
 type Composition = {
   control: TextControl; start: number; end: number; value: string; committed: string;
   text: string; updated: boolean; preview: boolean;
+  /** The field before the composition, for undo. */
+  before: EditState;
 };
 const compositions = new WeakMap<Document, Composition>();
 
@@ -3120,9 +3135,9 @@ function writeControlValue(control: TextControl): void {
   if (composition?.control === control && textControl(control)) {
     if (composition.preview) writePreedit(control, "", 0);
     composition.preview = false;
-    composition.committed = control.value;
+    composition.committed = textOf(control);
   }
-  writeValue(control, control.value);
+  writeValue(control, textOf(control));
 }
 
 function fireComposition(control: TextControl, type: string, data: string, time?: number): void {
@@ -3139,8 +3154,9 @@ export function finishComposition(document: Document, time?: number): void {
   const { control } = current;
   if (current.updated && textControl(control)) {
     if (current.preview) writePreedit(control, "", 0);
-    if (control.value !== current.committed) writeValue(control, control.value);
+    if (textOf(control) !== current.committed) writeValue(control, textOf(control));
     writeSelection(control, selectionFor(control));
+    if (textOf(control) === current.value && textOf(control) !== current.before.value) rememberComposition(control, current.before);
   }
   if (control.isConnected) fireComposition(control, "compositionend", current.text, time);
 }
@@ -3155,8 +3171,8 @@ function editable(control: TextControl): boolean {
 
 function beginComposition(control: TextControl, time: number): Composition {
   const { start, end } = selectionFor(control);
-  const value = control.value;
-  const session = { control, start, end, value, committed: value, text: "", updated: false, preview: false };
+  const value = textOf(control);
+  const session = { control, start, end, value, committed: value, text: "", updated: false, preview: false, before: editState(control) };
   compositions.set(control.ownerDocument, session);
   fireComposition(control, "compositionstart", session.value.slice(start, end), time);
   return session;
@@ -3175,7 +3191,7 @@ function textInput(control: TextControl, type: string, data: string | null, comp
 }
 
 function replaceText(control: TextControl, from: number, to: number, replacement: string, preview = false): boolean {
-  const value = control.value;
+  const value = textOf(control);
   return control[userValue](value.slice(0, from) + replacement + value.slice(to), preview);
 }
 
@@ -3183,7 +3199,7 @@ function updateComposition(session: Composition, text: string, selection: readon
   const { control, start, end } = session;
   const document = control.ownerDocument;
   if (compositions.get(document) !== session || !editable(control)) return;
-  if (control.value !== session.value) {
+  if (textOf(control) !== session.value) {
     // A controlled component can replace the value during input. Its new
     // text takes ownership of the range, so there is no stale span to edit.
     finishComposition(document, time);
@@ -3194,20 +3210,21 @@ function updateComposition(session: Composition, text: string, selection: readon
   if (compositions.get(document) !== session || !editable(control)) return;
   textBeforeInput(control, "insertCompositionText", text, true, time);
   if (compositions.get(document) !== session || !editable(control)) return;
-  if (control.value !== session.value) {
+  if (textOf(control) !== session.value) {
     finishComposition(document, time);
     return;
   }
+  if (!uncommitted.has(control)) uncommitted.set(control, control.value);
   replaceText(control, start, end, text, true);
-  const length = Math.max(0, control.value.length - (session.value.length - (end - start)));
+  const length = Math.max(0, textOf(control).length - (session.value.length - (end - start)));
   const [anchor, caret] = selection ?? [length, length];
   setTextSelection(control, start + Math.min(anchor, caret, length),
     start + Math.min(Math.max(anchor, caret), length), anchor > caret ? "backward" : "forward", false, true);
   if (!session.updated) writeSelection(control, { start, end, direction: "forward" });
-  writePreedit(control, control.value.slice(start, start + length), Math.min(caret, length));
+  writePreedit(control, textOf(control).slice(start, start + length), Math.min(caret, length));
   session.preview = length !== 0;
   session.end = start + length;
-  session.value = control.value;
+  session.value = textOf(control);
   session.text = text;
   session.updated = true;
   textInput(control, "insertCompositionText", text === "" ? null : text, true, time);
@@ -3239,6 +3256,8 @@ export function inputComposition(document: Document, target: number, kind: ImeKi
     if (text === "" && session === undefined) return false;
     session ??= beginComposition(control, time);
     updateComposition(session, text, selection, time);
+    // An empty composition is over, though its input method may begin another.
+    if (text === "") finishComposition(document, time);
     return false;
   }
   if (session !== undefined) {
@@ -3258,7 +3277,7 @@ type EditHistory = { undo: HistoryEntry[]; redo: HistoryEntry[]; grouping: boole
 const editingHistory = new WeakMap<TextControl, EditHistory>();
 
 function editState(control: TextControl): EditState {
-  return { value: control.value, selection: selectionFor(control) };
+  return { value: textOf(control), selection: selectionFor(control) };
 }
 
 function endHistoryGroup(control: TextControl): void {
@@ -3288,6 +3307,18 @@ function rememberEdit(control: TextControl, before: EditState, type: string, tim
   history.redo.length = 0;
 }
 
+/** A composition is a step of its own, or goes on from what was typed right before it. */
+function rememberComposition(control: TextControl, before: EditState): void {
+  const history = editingHistory.get(control);
+  const prior = history?.undo.at(-1);
+  if (history?.grouping && prior?.type === "insertText" && prior.after.value === before.value &&
+      prior.after.selection.end === before.selection.end && before.selection.start === before.selection.end) {
+    prior.after = editState(control);
+    history.redo.length = 0;
+  } else rememberEdit(control, before, "insertCompositionText", 0);
+  endHistoryGroup(control);
+}
+
 function applyEditHistory(control: TextControl, redo: boolean, time: number): boolean {
   if (!editable(control)) return false;
   const history = editingHistory.get(control);
@@ -3297,9 +3328,9 @@ function applyEditHistory(control: TextControl, redo: boolean, time: number): bo
   const entry = from.at(-1);
   if (entry === undefined) return false;
   const type = redo ? "historyRedo" : "historyUndo";
-  const value = control.value;
+  const value = textOf(control);
   if (!textBeforeInput(control, type, null, false, time)) return true;
-  if (!editable(control) || control.value !== value) return false;
+  if (!editable(control) || textOf(control) !== value) return false;
   const state = redo ? entry.after : entry.before;
   from.pop();
   to.push(entry);
@@ -3323,12 +3354,38 @@ function pastedText(control: TextControl, text: string): string {
     text.replace(/[\r\n]+$/, "").replace(/\r\n?|\n/g, " ");
 }
 
+/** The value a field had before the user edited it, until a change event reports the edits. */
+/** The part of an insertion that a number field takes: what can still become a number. */
+function numericText(text: string, start: number, end: number, inserted: string): string {
+  let taken = "";
+  for (const char of inserted) {
+    if (/^[-+]?\d*\.?\d*(?:(?<=\d\.?)e[-+]?\d*)?$/i.test(text.slice(0, start) + taken + char + text.slice(end))) taken += char;
+  }
+  return taken;
+}
+
+const uncommitted = new WeakMap<TextControl, string>();
+
+function commitChange(control: TextControl, time?: number): void {
+  const before = uncommitted.get(control);
+  uncommitted.delete(control);
+  if (before !== undefined && before !== control.value) dispatchTrustedEvent(control, new Event("change", { bubbles: true }), time);
+}
+
 /** Edits the value and then the selection, which reports only whether it is another one in the end. */
 function editValue(control: TextControl, before: ControlSelection, edit: () => boolean): boolean {
+  if (!uncommitted.has(control)) uncommitted.set(control, control.value);
   const changed = holdSelectionChange(control, edit);
   const { start, end } = selectionFor(control);
   if (start !== before.start || end !== before.end) scheduleControl(control);
   return changed;
+}
+
+/** The clusters of a text that fit in a number of UTF-16 units. */
+function fitting(text: string, room: number): string {
+  let end = 0;
+  for (let next = clusterEnd(text, 0); end < text.length && next <= room; next = clusterEnd(text, end)) end = next;
+  return text.slice(0, end);
 }
 
 function editText(control: TextControl, range: { start: number; end: number }, data: string | null, inputType: string, time: number, scripted = false): boolean {
@@ -3337,15 +3394,22 @@ function editText(control: TextControl, range: { start: number; end: number }, d
   const { start, end } = range;
   const length = control.getAttribute("maxlength")?.trim().match(/^\d+/)?.[0];
   // beforeinput reports a paste as the clipboard has it, input as it entered.
-  const inserted = data !== null && inputType === "insertFromPaste" ? pastedText(control, data) : data;
-  if (inserted !== null && length !== undefined && value.length - (end - start) + inserted.length > Number(length)) return false;
-  const inputData = inputType === "insertText" || inputType === "insertFromPaste" ? data : null;
+  let inserted = data !== null && inputType.startsWith("insertFrom") ? pastedText(control, data) : data;
+  const inputData = inputType === "insertText" || inputType.startsWith("insertFrom") ? data : null;
   if (!scripted && !textBeforeInput(control, inputType, inputData, false, time)) return true;
-  if (!editable(control) || control.value !== value || start === end && inserted === null) return false;
+  if (!editable(control) || textOf(control) !== value || start === end && inserted === null) return false;
+  // What does not fit or is not part of a number stays out, and so does the edit if nothing is left.
+  if (inserted !== null && inserted !== "") {
+    if (length !== undefined) inserted = fitting(inserted, Number(length) - value.length + (end - start));
+    if (implementsNode(control, HTMLInputElement) && control.type === "number") inserted = numericText(value, start, end, inserted);
+    if (inserted === "") return false;
+  }
   const replacement = inserted ?? "";
   if (editValue(control, before.selection, () => {
-    if (!replaceText(control, start, end, replacement)) return false;
-    const caret = Math.min(start + replacement.length, control.value.length);
+    // Typing what is selected changes nothing, but it is an edit. A field that refuses the text has none.
+    if (!replaceText(control, start, end, replacement) &&
+        (replacement === "" || value.slice(start, end) !== replacement)) return false;
+    const caret = Math.min(start + replacement.length, textOf(control).length);
     setTextSelection(control, caret, caret, undefined, false);
     return true;
   })) {
@@ -3389,6 +3453,19 @@ export function stepAccessibleValue(input: HTMLInputElement, direction: -1 | 1, 
   if (Number.isFinite(next)) setAccessibleValue(input, String(next), time);
 }
 
+/** An arrow key steps a number field, and reports it as text the user entered. */
+function stepNumber(input: HTMLInputElement, direction: -1 | 1, time: number): void {
+  const { value } = input;
+  // An empty field counts from zero.
+  const next = String(alignedInputNumber(input, Number(value), direction));
+  if (!textBeforeInput(input, "insertText", next, false, time) || !editable(input) || input.value !== value || next === value) return;
+  if (!editValue(input, selectionFor(input), () => input[userValue](next))) return;
+  editingHistory.delete(input);
+  scheduleControl(input);
+  dispatchTrustedEvent(input, new Event("input", { bubbles: true, composed: true }), time);
+  commitChange(input, time);
+}
+
 /** Native setters bypass an application-installed value setter, as user input does. */
 export function setAccessibleValue(target: Element, value: string | number, time: number, events = true): void {
   if (target.getAttribute("aria-readonly") === "true") return;
@@ -3410,7 +3487,7 @@ export function setAccessibleSelection(target: Element, offsets: unknown, time: 
   if (!textControl(target) || !Array.isArray(offsets) || offsets.length !== 2) return false;
   const [anchor, extent] = offsets;
   const valid = (offset: unknown): offset is number =>
-    typeof offset === "number" && Number.isInteger(offset) && offset >= 0 && offset <= target.value.length;
+    typeof offset === "number" && Number.isInteger(offset) && offset >= 0 && offset <= textOf(target).length;
   if (!valid(anchor) || !valid(extent)) return false;
   const document = target.ownerDocument;
   // Chromium exposes the new selection to synchronous focus listeners.
@@ -3435,7 +3512,7 @@ export function clipboardSelection(document: Document, target: Element): string 
   if (!clipboardControl(document, target) || !textControl(target) ||
       implementsNode(target, HTMLInputElement) && target.type === "password") return "";
   const { start, end } = selectionFor(target);
-  return target.value.slice(start, end);
+  return textOf(target).slice(start, end);
 }
 
 /** Whether an execCommand name is Select All, in a document that has a window. */
@@ -3459,8 +3536,24 @@ export function editClipboardSelection(document: Document, target: Element, type
   editText(target, range, text, type, time);
 }
 
+/** The default action of dropping text on a field: it goes where it was dropped, selected. */
+export function dropIntoField(document: Document, target: Element, text: string, x: number, y: number, time: number): boolean {
+  focusFromPointer(document, target, time, true, { x, y });
+  const control = focusedElement(document);
+  const hit = textControl(control) && control.contains(target) && editable(control) ? pointerTextOffset(control, x, y) : null;
+  if (hit === null) return false;
+  const field = control as TextControl;
+  const before = textOf(field);
+  const start = Math.min(hit.offset, before.length);
+  editText(field, { start, end: start }, text, "insertFromDrop", time);
+  const added = textOf(field).length - before.length;
+  if (added <= 0) return false;
+  setTextSelection(field, start, start + added, undefined, false);
+  return true;
+}
+
 function editControl(control: TextControl, key: string, time: number, text: string | null, scripted = false): boolean {
-  const value = control.value;
+  const value = textOf(control);
   const { start, end } = selectionFor(control);
   let from = Math.min(start, value.length);
   let to = Math.min(end, value.length);
@@ -3501,6 +3594,7 @@ function deleteInControl(control: TextControl, command: EditingCommand, time: nu
   return editText(control, { start: Math.min(start, to), end: Math.max(start, to) }, null, command, time);
 }
 
+const arrowKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"]);
 const movementKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 /** Whether a field shows its value as bullets, which have no words. */
@@ -3509,8 +3603,8 @@ function concealed(control: TextControl): boolean {
 }
 
 function wordFrom(control: TextControl, offset: number, forward: boolean): number {
-  if (concealed(control)) return forward ? control.value.length : 0;
-  return moveWord(control.value, offset, forward, !!documents.get(control.ownerDocument)!.platform?.windows);
+  if (concealed(control)) return forward ? textOf(control).length : 0;
+  return moveWord(textOf(control), offset, forward, !!documents.get(control.ownerDocument)!.platform?.windows);
 }
 
 /** Move a field's caret over the lines on screen, or over those of the value in a document without layout. */
@@ -3544,7 +3638,7 @@ function pageLines(control: TextControl): number {
 }
 
 function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean): void {
-  const value = control.value;
+  const value = textOf(control);
   const { start, end, direction } = selectionFor(control);
   const backward = direction === "backward";
   const focus = backward ? start : end;
@@ -3586,7 +3680,7 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean
 
 /** macOS's Control+A and Control+E in a field, as moveToParagraphEdge in a host. */
 function moveToLineEdge(control: TextControl, forward: boolean, extend: boolean): void {
-  const value = control.value;
+  const value = textOf(control);
   const { start, end, direction } = selectionFor(control);
   const to = forward ? lineEnd(value, end) : lineStart(value, start);
   if (!extend) moveSelection(control, to, to);
@@ -3612,8 +3706,9 @@ export function menuEdit(document: Document, command: string, time: number, targ
     return false;
   }
   if (target === null) return false;
-  if (command === "cut" || command === "copy" || command === "paste") {
-    documents.get(document)!.platform?.clipboard?.(target, command === "cut" ? "x" : command === "copy" ? "c" : "v", time);
+  if (command === "cut" || command === "copy" || command === "paste" || command === "pastePlainText") {
+    const action = { cut: "x", copy: "c", paste: "v", pastePlainText: "plain" }[command];
+    documents.get(document)!.platform?.clipboard?.(target, action, time);
     return false;
   }
   if ((command === "undo" || command === "redo") && target === focusedElement(document) && editingHostFor(target) === target) {
@@ -3622,7 +3717,7 @@ export function menuEdit(document: Document, command: string, time: number, targ
   if (target !== focusedElement(document) || !target.isConnected || disabledControl(target) || !textControl(target)) return false;
   if (command === "selectAll" &&
       dispatchTrustedEvent(target, new Event("selectstart", { bubbles: true, cancelable: true, composed: true }), time)) {
-    setTextSelection(target, 0, target.value.length);
+    moveSelection(target, 0, textOf(target).length);
   }
   if (command === "undo" || command === "redo") return applyEditHistory(target, command === "redo", time);
   return false;
@@ -3633,11 +3728,15 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     if (!key.isComposing) popoverHooks.closeRequest(document);
     if (isComposing(document)) inputComposition(document, 0, "end", "", null, time);
     else if (!key.isComposing && implementsNode(target, HTMLInputElement) && target.type === "search" && editable(target) &&
-        target.value !== "" && target[userValue]("")) {
+        textOf(target) !== "" && target[userValue]("")) {
       dispatchTrustedEvent(target, new Event("input", { bubbles: true, composed: true }), time);
       dispatchTrustedEvent(target, new Event("search", { bubbles: true }), time);
     }
     return false;
+  }
+  if (!key.isComposing && key.type === "keydown" && key.key.toLowerCase() === "v" && key.shiftKey &&
+      (documents.get(document)!.platform?.mac ? key.metaKey && key.altKey && !key.ctrlKey : key.ctrlKey && !key.altKey && !key.metaKey)) {
+    return menuEdit(document, "pastePlainText", time, target);
   }
   if (!key.isComposing && key.type === "keydown" && (key.ctrlKey || key.metaKey) && !key.altKey && !key.shiftKey) {
     const letter = key.key.toLowerCase();
@@ -3668,6 +3767,10 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       moveToLineEdge(target, letter === "e", key.shiftKey);
       return false;
     }
+    if (implementsNode(target, HTMLInputElement) && target.type === "number" && (key.key === "ArrowUp" || key.key === "ArrowDown")) {
+      if (editable(target)) stepNumber(target, key.key === "ArrowUp" ? 1 : -1, time);
+      return true;
+    }
     if (movementKeys.has(key.key)) {
       moveTextCaret(target, key, word);
       return false;
@@ -3687,7 +3790,22 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
   if (target !== focusedElement(document) || !target.isConnected || disabledControl(target)) return false;
   if (!modifiers && key.type === "keydown" && key.key === "Enter" && implementsNode(target, HTMLInputElement) &&
       editableInputTypes.has(target.type)) {
+    if (editable(target) && !textBeforeInput(target, "insertLineBreak", null, false, time)) return true;
+    commitChange(target, time);
     implicitSubmit(target, time);
+  } else if (!modifiers && key.type === "keydown" && arrowKeys.has(key.key) && implementsNode(target, HTMLInputElement) && target.type === "radio") {
+    const forward = key.key === "ArrowRight" || key.key === "ArrowDown";
+    const group = [...descendants(target.getRootNode())].filter((node): node is HTMLInputElement =>
+      node === target || implementsNode(node, HTMLInputElement) && [...target.radioGroup()].includes(node) && focusable(node));
+    const next = group.at((group.indexOf(target) + (forward ? 1 : -1)) % group.length)!;
+    if (next === target) return false;
+    focus(document, next, false, time);
+    if (focusedElement(document) === next) keyClick(next, time);
+    return true;
+  } else if (key.type === "keydown" && key.key === "Enter" && !modifiers && isLink(target) && target instanceof HTMLElement ||
+      !modifiers && detailsForSummary(target) !== null && target instanceof HTMLElement &&
+      (key.type === "keydown" && key.key === "Enter" || key.type === "keyup" && key.key === " ")) {
+    keyClick(target, time);
   } else if (!modifiers && spaceActivates(target) &&
       (key.type === "keydown" && key.key === "Enter" && !(implementsNode(target, HTMLInputElement) && ["radio", "checkbox"].includes(target.type)) ||
        key.type === "keyup" && key.key === " ")) {

@@ -527,7 +527,7 @@ fn activation_cancellation_and_keyboard_defaults() {
         r#"[
         ["click","box",true],["input","box","on"],["change","box",true],
         ["try",false,true],["input","b","on"],["change","b",true],["submit","submit",true],
-        ["input","text","k"],["insertText","x","k"],["submit","submit",true]
+        ["input","text","k"],["insertText","x","k"],["change","text",false],["submit","submit",true]
     ]"#
         .split_whitespace()
         .collect::<String>()

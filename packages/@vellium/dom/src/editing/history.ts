@@ -93,6 +93,12 @@ function changesOf(records: ReturnType<MutationObserver["takeRecords"]>, host: E
   return changes;
 }
 
+/** What comes next is a step of its own. */
+export function closeStep(host: Element): void {
+  const history = histories.get(host);
+  if (history !== undefined) history.open = false;
+}
+
 /** Run an edit of the host and remember how to take it back. Returns what it returned. */
 export function recordEdit(host: Element, kind: EditKind, apply: () => boolean, joins = false): boolean {
   const before = ends(host);

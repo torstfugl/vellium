@@ -4,7 +4,7 @@ import { DragController, dragSource } from "./drag.js";
 import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
 import type { DocumentPress } from "./editing/pointer.js";
 import { selectionDragAt } from "./editing/drop.js";
-import { editingHostFor } from "./editing/host.js";
+import { editingHostFor, isEditable } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
 import { movementKeybinding } from "./editing/keybindings.js";
 import { editingKey } from "./editing/typing.js";
@@ -56,6 +56,8 @@ type InputMessage = { id: number; target: number; related: number; time: number;
 type ClickPress = { target: Element; button: number; x: number; y: number; time: number; detail: number; modifiers: number };
 type Pointer = {
   hover: Element[];
+  /** What the pointer was on is gone, and `hover` starts with its parent. */
+  hoverRemoved: boolean;
   active: Element[];
   down: Element | null;
   clickPress: ClickPress | null;
@@ -108,7 +110,10 @@ class InputController {
       if (this.#lastClick !== null && contains(this.#lastClick.target)) this.#lastClick = null;
       if (this.#pressed !== null && contains(this.#pressed)) this.#pressed = null;
       for (const pointer of this.pointers.values()) {
-        if (pointer.hover[0] !== undefined && contains(pointer.hover[0])) pointer.hover = [];
+        if (pointer.hover[0] !== undefined && contains(pointer.hover[0])) {
+          pointer.hover = pointer.hover.filter(node => !contains(node));
+          pointer.hoverRemoved = true;
+        }
         if (pointer.down !== null && contains(pointer.down)) {
           pointer.down = null;
           pointer.clickPress = null;
@@ -137,7 +142,9 @@ class InputController {
 
   hover(pointer: Pointer, target: Element | null, fields: PointerFields, time: number, related: Element | null = null): void {
     const previous = pointer.hover;
-    if ((previous[0] ?? null) === target) return;
+    const removed = pointer.hoverRemoved;
+    pointer.hoverRemoved = false;
+    if (!removed && (previous[0] ?? null) === target) return;
     const next = elementChain(target);
     const all = this.chain("hover");
     pointer.hover = next;
@@ -152,7 +159,7 @@ class InputController {
     const over = { ...base, relatedTarget: old ?? related };
     const direct = { bubbles: false, cancelable: false, composed: false };
     if (old?.isConnected) {
-      dispatchTrustedEvent(old, new PointerEvent("pointerout", out), time);
+      if (!removed) dispatchTrustedEvent(old, new PointerEvent("pointerout", out), time);
       for (const node of left) {
         dispatchTrustedEvent(node, new PointerEvent("pointerleave", { ...out, ...direct }), time);
       }
@@ -165,7 +172,7 @@ class InputController {
     }
     if (!mouse) return;
     if (old?.isConnected) {
-      dispatchTrustedEvent(old, new MouseEvent("mouseout", { ...out, button: 0 }), time);
+      if (!removed) dispatchTrustedEvent(old, new MouseEvent("mouseout", { ...out, button: 0 }), time);
       for (const node of left) {
         dispatchTrustedEvent(node, new MouseEvent("mouseleave", { ...out, ...direct, button: 0 }), time);
       }
@@ -237,7 +244,7 @@ class InputController {
     let pointer = this.pointers.get(id);
     if (pointer === undefined) {
       if (stale || type === "pointercancel" || type === "pointerup") return false;
-      pointer = { hover: [], active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, buttons: 0,
+      pointer = { hover: [], hoverRemoved: false, active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, buttons: 0,
         onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, last: null };
       this.pointers.set(id, pointer);
     }
@@ -352,7 +359,7 @@ class InputController {
         if (!touch && pointer.slider === null && dragSource(target) === null && carried === null) {
           pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, detail, fields.shiftKey);
           if (pointer.selection === null && !elementChain(target).some(el =>
-            el.localName === "input" || el.localName === "textarea" || el.localName === "select")) {
+            el.localName === "button" || el.localName === "input" || el.localName === "textarea" || el.localName === "select")) {
             pointer.selection = beginDocumentPress(this.document, target, fields.x, fields.y, detail, fields.shiftKey, this.os, time);
           }
         }
@@ -375,7 +382,7 @@ class InputController {
     if (type === "pointermove" && mouse && pointer.slider !== null) dragSlider(pointer.slider, fields.x, time);
     if (type === "pointermove" && mouse && !canceled && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
       if ("control" in pointer.selection) updatePointerSelection(pointer.selection, fields.x, fields.y);
-      else updateDocumentPress(pointer.selection, hit, fields.x, fields.y, time);
+      else updateDocumentPress(pointer.selection, pointer.capture ?? hit, fields.x, fields.y, time);
     }
     if (released) {
       if (fields.isPrimary) this.drag.disarm();
@@ -445,10 +452,11 @@ class InputController {
     switch (message.type) {
       case "pointerdown": case "pointerup": case "pointermove": case "pointercancel": {
         const hit = connectedInputTarget(this.document, message.target);
-        // A press where nothing is, and the drag and release that follow one, go to the root.
-        // A move without a button there may be the pointer leaving the window.
-        const pressing = message.type === "pointerdown" || message.type === "pointerup" || message.fields.buttons !== 0;
-        const root = message.target === 0 && pressing && !message.fields.boundaryUpdate && message.type !== "pointercancel" ?
+        // Where nothing is, the root is. A pointer that leaves the window has no target either, but stays where it was.
+        const { x, y, buttons, pointerId } = message.fields;
+        const last = this.pointers.get(pointerId)?.last;
+        const leaves = message.type === "pointermove" && buttons === 0 && last?.x === x && last.y === y;
+        const root = message.target === 0 && !leaves && !message.fields.boundaryUpdate && message.type !== "pointercancel" ?
           this.document.documentElement : null;
         const target = hit instanceof Element ? hit : hit?.parentElement ?? root;
         const previous = connectedInputTarget(this.document, message.related);
@@ -524,7 +532,9 @@ class InputController {
     const textModifier = fields.altKey && !fields.metaKey &&
       (this.os === "macos" && !fields.ctrlKey || this.os === "windows" && this.#altGraph && fields.ctrlKey);
     const text = !composing && (!shortcut || textModifier) && /^[^\p{Cc}]$/u.test(fields.key) ? fields.key : null;
-    const charCode = fields.key === "Enter" && !composing && !shortcut ? 13 : text?.codePointAt(0) ?? 0;
+    // Enter follows a focused link at once, before any keypress.
+    const follows = target !== null && /^(a|area)$/.test(target.localName) && target.hasAttribute("href") && !isEditable(target);
+    const charCode = fields.key === "Enter" && !composing && !shortcut ? follows ? 0 : 13 : text?.codePointAt(0) ?? 0;
     if (type === "keydown" && charCode !== 0 &&
         !dispatchTrustedEvent(target ?? this.document, new KeyboardEvent("keypress", { ...init, keyCode: charCode, charCode }), time)) return true;
     if (fields.key === " " && spaceActivates(target)) {

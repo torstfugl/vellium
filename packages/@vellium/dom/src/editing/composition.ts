@@ -7,7 +7,7 @@ import { newRange, StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection, publishComposition } from "../selection.js";
 import { deleteSelection } from "./delete.js";
-import { recordEdit } from "./history.js";
+import { closeStep, recordEdit } from "./history.js";
 import { insertText, typingRange } from "./insert.js";
 import { isText, settleSpaces } from "./text.js";
 import { isPlaintext, revealCaret, selectedRange, typeText } from "./typing.js";
@@ -48,6 +48,7 @@ export function finishHostComposition(document: Document, time?: number): void {
   const session = sessions.get(document);
   if (session === undefined) return;
   sessions.delete(document);
+  closeStep(session.host);
   publishComposition(document, null);
   if (session.host.isConnected) fire(session.host, "compositionend", session.text, time);
 }

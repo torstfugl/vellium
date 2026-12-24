@@ -53,3 +53,41 @@ test("keys in fields move and delete as in Chromium", {
   // Tab selects an input's text, but not a textarea's.
   [`${area("abc")}<input id=i value=def><textarea id=j>ghi</textarea>`, { click: { id: "i", x: 5, y: 5 } }, "Tab"],
 ]));
+
+const focus = id => ({ run: `document.getElementById("${id}").focus()` });
+const value = { run: 'log.push(["value", host.value])' };
+
+test("fields report what the user entered as in Chromium", {
+  skip: process.env.VELLIUM_GPU_TESTS !== "1" || process.platform !== "linux", timeout: 180_000,
+}, () => compareInput([
+  // A number is typed one character at a time, and shows before it is one.
+  ["<input id=h type=number>", focus("h"), "1", ".", value, "5", "x", "e", value, "Backspace", value, "Backspace", "Backspace", "Backspace"],
+  ["<input id=h type=number>", focus("h"), "-", value, "3", "Home", "1", value],
+  ["<input id=h type=number>", focus("h"), "ArrowUp", "ArrowUp", "ArrowDown", "5", "ArrowUp"],
+  ["<input id=h type=number value=5 min=3 max=6 step=2>", focus("h"), "ArrowUp", "ArrowDown"],
+  // A change event comes with Enter or before the blur, and only for a value that is another one.
+  ["<input id=h value=a><input id=i>", focus("h"), "x", focus("i")],
+  ["<input id=h value=a><input id=i>", focus("h"), "x", "Backspace", focus("i")],
+  ["<input id=h value=a><input id=i>", focus("h"), "x", "Enter", "y", "Backspace", focus("i")],
+  ["<textarea id=h>a</textarea><input id=i>", focus("h"), "x", focus("i")],
+  ["<form id=f onsubmit='event.preventDefault()'><input id=h value=a></form>", focus("h"), "x", "Enter"],
+  // Typing what is selected moves the caret on.
+  [input("a[b]b"), "b", "b"],
+  [`<input id=h maxlength=3 value="ab|">`, "x", "y"],
+  // A composition can be taken back.
+  [input("a|b"), { compose: "に" }, { compose: "" }],
+  [input("a|b"), { compose: "に" }, { compose: "にほ" }, { commit: "日本" }],
+  // Keys that act on links, summaries and radio buttons.
+  ["<a id=a href='#x'>x</a>", focus("a"), "Enter"],
+  ["<details><summary id=a>x</summary>y</details>", focus("a"), "Enter", " "],
+  ["<input id=a type=radio name=r><input type=radio name=r disabled><input id=b type=radio name=r>", focus("a"), "ArrowDown", "ArrowRight", "ArrowUp"],
+  // The page takes what happens where nothing is.
+  ["<p id=p>text</p>", { move: { id: "p", at: 1 } }, { move: [600, 500] }, { move: { id: "p", at: 1 } }],
+  ["<p id=p>text</p><p id=q>more</p>", { move: { id: "p", at: 1 } }, { run: "document.getElementById('p').remove()" }],
+]));
+
+// The two sides see another number of drag events, since DevTools replays the drag.
+test("text dropped on a field goes where Chromium puts it", {
+  skip: process.env.VELLIUM_GPU_TESTS !== "1" || process.platform !== "linux", timeout: 180_000,
+}, () => compareInput([area("abc"), input("abc")].map(field =>
+  [`<p id=p>one two three</p>${field}`, { click: { id: "p", at: 5 }, count: 2 }, { drag: [{ id: "p", at: 5 }, at(15, 10)] }]), { events: false }));
