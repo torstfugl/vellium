@@ -1410,7 +1410,12 @@ impl<'a, 'b> Builder<'a, 'b> {
         if **style != own {
             node.style = Rc::new(own);
         }
-        if !grid.collapse && self.tree.shares_borders(&self.tree[child]) {
+        let shared = self.tree.shares_borders(&self.tree[child]);
+        if grid.collapse != shared {
+            // Its background goes in the borders only where it does not share them.
+            self.tree[child].emission.stale = true;
+        }
+        if !grid.collapse && shared {
             // Kept from the table this one replaces, which did collapse them.
             let node = &mut self.tree[child];
             let css = node.css.clone().expect("the style of a cell");

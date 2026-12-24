@@ -261,6 +261,38 @@ fn drawn_first(
     Some(tree.nodes.get(table.children.first()?)?.owner)
 }
 
+/// A cell can be kept while the table around it becomes one that collapses its
+/// borders, where it draws its background inside of them.
+#[test]
+fn a_kept_cell_follows_a_table_that_starts_to_collapse_its_borders() {
+    let pack = Fixture::new(
+        "tbody { border-collapse: collapse } td { background: red }
+         .out tbody { position: absolute }",
+    )
+    .pack();
+    let engine = |full| {
+        let (send, updates) = resource_channel();
+        std::mem::forget(updates);
+        let url = "https://app.test/index.html".parse().unwrap();
+        let engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        engine.with_full_layout(full)
+    };
+    let (mut updated, mut reference) = (engine(false), engine(true));
+    let mut edits = Edits::new();
+    let around = edits.element(super::BODY, "div", &[]);
+    let group = edits.element(around, "tbody", &[]);
+    edits.element(group, "td", &[]);
+    for class in ["", "out", ""] {
+        edits.attribute(around, "class", class);
+        edits.flush(&mut [&mut updated, &mut reference]);
+        let [new, expected] = [&mut updated, &mut reference].map(|engine| {
+            engine.update_layout(&input()).unwrap();
+            dump(engine.snapshot().0)
+        });
+        assert_eq!(new, expected, "{class:?}");
+    }
+}
+
 /// Random edits of a table with columns that draw, and with inline boxes of
 /// both directions in its cells, give what a full layout gives.
 /// `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
