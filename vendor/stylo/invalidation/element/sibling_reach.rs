@@ -35,6 +35,9 @@ pub struct SiblingReach {
 #[derive(Default)]
 struct Inner {
     adjacent: usize,
+    /// How many `:first-child` it has. The sibling after a new first child was
+    /// the first one before.
+    edges: usize,
     counts: bool,
     crosses: bool,
 }
@@ -53,7 +56,8 @@ impl Inner {
             Component::Combinator(Combinator::NextSibling) => self.adjacent += 1,
             Component::Combinator(Combinator::LaterSibling) => self.counts = true,
             Component::Combinator(_) => self.crosses = true,
-            Component::Nth(data) => self.counts |= !data.is_simple_edge(),
+            Component::Nth(data) if data.is_simple_edge() => self.edges += 1,
+            Component::Nth(..) => self.counts = true,
             Component::NthOf(data) => {
                 self.counts = true;
                 self.note(data.selectors());
@@ -112,7 +116,7 @@ impl SiblingReach {
             }
             let mut inner = Inner::default();
             inner.component(component);
-            adjacent += inner.adjacent;
+            adjacent += inner.adjacent + inner.edges;
             counts |= inner.counts;
             self.counts_anywhere |= inner.counts && inner.crosses;
         }
@@ -126,9 +130,14 @@ impl SiblingReach {
         *self = Self::default();
     }
 
-    /// The most `+` in one selector.
+    /// The most `+` and `:first-child` in one selector.
     pub fn adjacent(&self) -> usize {
         self.adjacent
+    }
+
+    /// Whether some selector can look at all siblings before an element.
+    pub fn counts(&self) -> bool {
+        self.counts_anywhere || !self.counting.is_empty()
     }
 
     /// Whether a selector can look at all siblings before a child of `parent`.

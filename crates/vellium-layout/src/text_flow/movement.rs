@@ -67,22 +67,24 @@ fn last_in(doc: &Document, node: NodeId) -> NodeId {
         .unwrap_or(node)
 }
 
-/// Goes from a node until `reach` is used up. Returns where it stops and
-/// whether there is more after that.
+/// Goes from a node until `reach` is used up, of which the node itself takes
+/// `first`. Returns where it stops and whether there is more after that.
 fn walk(
     doc: &Document,
     mut node: NodeId,
+    first: usize,
     reach: usize,
     step: impl Fn(&Document, NodeId) -> Option<NodeId>,
 ) -> (NodeId, bool) {
     let mut left = reach;
+    let mut cost = NODE + first;
     while let Some(next) = step(doc, node) {
-        let cost = NODE + doc.text(node).map_or(0, <[_]>::len);
         if left < cost {
             return (node, true);
         }
         left -= cost;
         node = next;
+        cost = NODE + doc.text(node).map_or(0, <[_]>::len);
     }
     (node, false)
 }
@@ -226,8 +228,14 @@ impl Navigation {
                     .copied()
                     .unwrap_or_else(|| last_in(doc, node))
             };
-            (first, cut[0]) = walk(doc, at(ends.first()?.1), reach, preceding);
-            (last, cut[1]) = walk(doc, at(ends.last()?.1), reach, following);
+            // Only the text on the way counts, not all that the caret is in.
+            let (start, end) = (ends.first()?.1, ends.last()?.1);
+            let before = doc.text(start.0).map_or(0, |_| start.1 as usize);
+            let after = doc
+                .text(end.0)
+                .map_or(0, |text| text.len().saturating_sub(end.1 as usize));
+            (first, cut[0]) = walk(doc, at(start), before, reach, preceding);
+            (last, cut[1]) = walk(doc, at(end), after, reach, following);
         }
         let (order, nodes) = OrderIndex::new(doc, first, last);
         let start = order.0[&first].start;

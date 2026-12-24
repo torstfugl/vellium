@@ -207,6 +207,52 @@ fn a_move_gives_what_it_gives_with_all_text_indexed() {
 }
 
 #[test]
+fn a_move_from_either_end_of_a_long_paragraph_indexes_that_one() {
+    let mut f = Fixture::new(CSS);
+    let host = f.element(BODY, "div", &[("contenteditable", "true")]);
+    let pack = f.pack();
+    let (mut engine, _updates) = engine(&pack, EditingPlatform::Unix);
+    let mut edits = Edits::new();
+    let texts: Vec<u32> = (0..600)
+        .map(|index| {
+            let block = edits.create("p");
+            let words = if index == 300 { 1500 } else { 12 };
+            let text = edits.create_text(&sentence(index, words));
+            edits.insert(block, text, 0);
+            edits.insert(host, block, 0);
+            text
+        })
+        .collect();
+    let end = sentence(300, 1500).encode_utf16().count() as u32;
+    for (offset, direction) in [
+        (0, CaretDirection::Left),
+        (3, CaretDirection::Right),
+        (end, CaretDirection::Right),
+        (end, CaretDirection::Left),
+    ] {
+        edits.set_text(texts[10], &sentence(2, 12));
+        edits.flush(&mut [&mut engine]);
+        let from = CaretPosition {
+            node: id(texts[300]),
+            offset,
+            affinity: Affinity::Downstream,
+        };
+        let request = CaretMove {
+            anchor: from,
+            from,
+            scope: Some(id(host)),
+            alter: CaretAlter::Move,
+            direction,
+            granularity: CaretGranularity::Character,
+            x_hint: None,
+        };
+        engine.query(&input(), Query::CaretMove(request)).unwrap();
+        let size = engine.caret_index_size();
+        assert!(size < end as usize + 900, "{offset} {direction:?}: {size}");
+    }
+}
+
+#[test]
 fn a_move_indexes_the_text_around_the_caret() {
     use {CaretDirection as D, CaretGranularity as G};
     let mut f = Fixture::new(CSS);

@@ -275,7 +275,10 @@ impl TaskLoop {
         let queue = scope.context_slot::<Queue>().unwrap();
         let now = (queue.clock)();
         let timer = queue.timer.map(|timer| timer.0);
-        if start > now || !queue.posted.is_empty() || timer.is_some_and(|deadline| deadline <= now)
+        if start > now
+            || !queue.posted.is_empty()
+            || timer.is_some_and(|deadline| deadline <= now)
+            || waiting()
         {
             return Ok(());
         }
@@ -285,10 +288,17 @@ impl TaskLoop {
         let deadline = v8::Number::new(scope, deadline);
         call(scope, begin, &[deadline.into()])?;
         let next = Local::new(scope, &self.next_idle);
-        while scope.get_current_context().get_microtask_queue().is_some()
-            && !waiting()
-            && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
-        {
+        while scope.get_current_context().get_microtask_queue().is_some() {
+            if waiting() {
+                // The callbacks that are left need not wait for the deadline.
+                let begin = Local::new(scope, &self.begin_idle);
+                let now = v8::Number::new(scope, now);
+                call(scope, begin, &[now.into()])?;
+                break;
+            }
+            let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?) else {
+                break;
+            };
             crate::errors::call_reporting(scope, callback, &[]);
             crate::rejections::checkpoint(scope);
         }

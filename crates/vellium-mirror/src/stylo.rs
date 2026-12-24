@@ -7,7 +7,7 @@ use std::ptr::NonNull;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use markup5ever::{LocalName, Namespace, ns};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use selectors::attr::{AttrSelectorOperation, CaseSensitivity, NamespaceConstraint};
 use selectors::matching::{ElementSelectorFlags, MatchingContext, VisitedHandlingMode};
 use selectors::sink::Push;
@@ -23,6 +23,7 @@ use style::data::{ElementDataMut, ElementDataRef, ElementStyles, RestyleKind};
 use style::dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot};
 use style::global_style_data::GLOBAL_STYLE_DATA;
 use style::invalidation::element::restyle_hints::RestyleHint;
+use style::invalidation::element::sibling_reach::SiblingReach;
 use style::properties::{
     ComputedValues, PropertyDeclarationBlock, PropertyId, parse_style_attribute,
 };
@@ -47,6 +48,17 @@ use super::{Document, Element, ElementSnapshot, Node, NodeKind, StructuralEdit};
 /// Stylo's sharing cache requires pointer-sized element handles.
 #[derive(Clone, Copy, Debug)]
 struct NodeRef<'a>(&'a Node);
+
+/// What the rules in effect see of the siblings before an element.
+#[derive(Default)]
+struct SiblingRules<'a> {
+    /// The most `+` and `:first-child` in one selector.
+    adjacent: usize,
+    /// Those of the rules that can look at all of them.
+    counting: Vec<&'a SiblingReach>,
+    /// The parents of the elements that changed.
+    changed_in: FxHashSet<NodeId>,
+}
 
 thread_local! {
     static TRAVERSAL_DOCUMENT: Cell<Option<NonNull<Document>>> = const { Cell::new(None) };
@@ -1415,6 +1427,7 @@ impl Document {
 
             let mut snapshot_map = SnapshotMap::new();
             let mut reaches = FxHashMap::default();
+            let sibling_rules = std::cell::LazyCell::new(|| self.sibling_rules(stylist));
             for (&id, old) in &self.snapshots {
                 let Some(node) = self.node(id) else {
                     continue;
@@ -1450,7 +1463,7 @@ impl Document {
                     .and_then(|parent| {
                         *reaches
                             .entry(parent.0.id)
-                            .or_insert_with(|| self.sibling_reach(stylist, parent))
+                            .or_insert_with(|| self.sibling_reach(&sibling_rules, parent))
                     });
                 element.mark_ancestors_and_siblings_dirty(reach);
                 // Stylo finds the elements a changed slot's ::slotted() rules
@@ -1603,16 +1616,46 @@ impl Document {
         }
     }
 
+    /// What the rules in effect see of the siblings before an element.
+    fn sibling_rules<'a>(&'a self, stylist: &'a Stylist) -> SiblingRules<'a> {
+        let document = stylist.iter_origins().map(|(data, _)| data);
+        // Shadow roots with the same sheets share their rules.
+        let mut seen = FxHashSet::default();
+        let shadow = self.shadow_styles.values().map(|data| &**data);
+        let shadow = shadow.filter(|&data| seen.insert(std::ptr::from_ref(data)));
+        let mut rules = SiblingRules::default();
+        for data in document.chain(shadow) {
+            let reach = data.sibling_reach();
+            rules.adjacent = rules.adjacent.max(reach.adjacent());
+            if reach.counts() {
+                rules.counting.push(reach);
+            }
+        }
+        let parents = |&id: &NodeId| self.node(id)?.parent;
+        rules.changed_in = self.snapshots.keys().filter_map(parents).collect();
+        rules
+    }
+
     /// How many siblings after a change to or among the children of `parent` can
     /// match other rules for it, or `None` for any of them.
-    fn sibling_reach(&self, stylist: &Stylist, parent: NodeRef<'_>) -> Option<usize> {
+    fn sibling_reach(&self, rules: &SiblingRules<'_>, parent: NodeRef<'_>) -> Option<usize> {
         use selectors::context::{
             MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
         };
         let parent = parent.as_element()?;
-        // A rule can have matched the parent as it was before.
+        if rules.counting.is_empty() {
+            return Some(rules.adjacent);
+        }
+        // A rule can have matched the parent as it was before, or as the
+        // elements beside it or around it were.
         let mut around = std::iter::successors(Some(parent), TNode::parent_element);
-        if around.any(|element| self.snapshots.contains_key(&element.0.id)) {
+        if around.any(|element| {
+            self.snapshots.contains_key(&element.0.id)
+                || element
+                    .0
+                    .parent
+                    .is_some_and(|parent| rules.changed_in.contains(&parent))
+        }) {
             return None;
         }
         let mut caches = SelectorCaches::default();
@@ -1624,17 +1667,9 @@ impl Document {
             NeedsSelectorFlags::No,
             MatchingForInvalidation::No,
         );
-        let document = stylist.iter_origins().map(|(data, _)| data);
-        let shadow = self.shadow_styles.values().map(|data| &**data);
-        let mut reach = 0;
-        for data in document.chain(shadow) {
-            let siblings = data.sibling_reach();
-            if siblings.counts_children_of(parent, &mut context) {
-                return None;
-            }
-            reach = reach.max(siblings.adjacent());
-        }
-        Some(reach)
+        let mut counting = rules.counting.iter();
+        let counts = counting.any(|reach| reach.counts_children_of(parent, &mut context));
+        (!counts).then_some(rules.adjacent)
     }
 
     /// Changed child lists can alter sibling selectors. Relative selectors can
@@ -1660,6 +1695,7 @@ impl Document {
                     .searches_siblings
             })
         });
+        let sibling_rules = std::cell::LazyCell::new(|| self.sibling_rules(stylist));
         // Where one of these is, the elements after it are too.
         let following_hinted = RefCell::new(std::collections::HashSet::new());
         let mark_following = |element: NodeRef<'_>| {
@@ -1692,7 +1728,7 @@ impl Document {
                 } else if parent_flags
                     .contains(ElementSelectorFlags::HAS_SLOW_SELECTOR_LATER_SIBLINGS)
                 {
-                    let reach = self.sibling_reach(stylist, parent);
+                    let reach = self.sibling_reach(&sibling_rules, parent);
                     for node in edit.following.iter().filter_map(|&id| self.node(id)) {
                         let node = NodeRef(node);
                         if node.parent_node() != Some(parent) {

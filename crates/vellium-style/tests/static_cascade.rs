@@ -1915,3 +1915,57 @@ fn elements_that_leave_the_flat_tree_or_go_into_hidden_ones_lose_their_styles() 
     let show = [record(Opcode::SetAttr, HIDDEN, CLASS, 0)];
     assert_eq!(update(&show, &[""], &[LIGHT], &[]), Some(1.0));
 }
+
+/// Rules that look at the first child, or at what was beside the parent, from
+/// the sibling after a change.
+#[test]
+fn a_changed_child_list_restyles_siblings_by_what_was_first_and_around() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let insert = [
+        record(Opcode::CreateElement, 200, 6, 1),
+        record(Opcode::Insert, 100, 200, 1000),
+    ];
+    let remove = [record(Opcode::Remove, 100, 1000, 0)];
+    let both = [
+        record(Opcode::SetAttr, 300, CLASS, 0),
+        record(Opcode::Remove, 100, 1000, 0),
+    ];
+    for (rule, edits, node, expected) in [
+        (":first-child + div", &insert[..], 1002, 5.0),
+        (":first-child + div", &remove[..], 1004, 12.0),
+        (":not(:first-child) + div", &insert[..], 1002, 12.0),
+        (":nth-child(1) + div + div", &insert[..], 1004, 5.0),
+        (".a ~ .b", &both[..], 1006, 5.0),
+    ] {
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        let mut setup = vec![
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::SheetInsert, 900, 1, 1),
+            record(Opcode::CreateElement, 300, 6, 1),
+            record(Opcode::SetAttr, 300, CLASS, 3),
+            record(Opcode::CreateElement, 100, 6, 1),
+            record(Opcode::SetAttr, 100, CLASS, 2),
+            record(Opcode::Insert, BODY, 300, CARD),
+            record(Opcode::Insert, BODY, 100, CARD),
+        ];
+        for row in (1000..1020).step_by(2) {
+            let class = if row == 1000 { 4 } else { 5 };
+            setup.push(record(Opcode::CreateElement, row, 6, 1));
+            setup.push(record(Opcode::SetAttr, row, CLASS, class));
+            setup.push(record(Opcode::Insert, 100, row, 0));
+        }
+        let base = ".list > div { width: 5px }";
+        let tested = format!(".x + .list > {rule} {{ width: 12px }}");
+        let setup = batch_bytes(&setup, &[base, &tested, "list", "x", "a", "b"]);
+        document.apply_journal(&mut decoder, &setup).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert_ne!(width(&document, node), expected, "{rule} before");
+        let edit = batch_bytes(edits, &["y"]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert_eq!(width(&document, node), expected, "{rule}");
+    }
+}
