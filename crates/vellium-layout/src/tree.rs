@@ -41,6 +41,9 @@ pub(crate) struct BoxTree<'a> {
     /// Boxes that a size-only computation laid out in full, such as for a
     /// baseline. Their layout may not be the one their parent placed.
     pub speculative: Vec<Id>,
+    /// Boxes that a table gave their borders, which have no room for scrollbars
+    /// in them yet.
+    pub bordered: Vec<Id>,
     pub transformed: Transformed,
     pub counts: LayoutCounts,
     styles: Styles,
@@ -379,6 +382,7 @@ impl<'a> BoxTree<'a> {
             lines,
             placing: true,
             speculative: Vec::new(),
+            bordered: Vec::new(),
             transformed: Transformed::default(),
             counts: LayoutCounts::default(),
             styles: Styles::default(),

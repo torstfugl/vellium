@@ -524,11 +524,13 @@ fn share_borders(tree: &mut BoxTree<'_>, id: Id, widths: Edges<f32>, styles: &mu
 /// Gives a box another style to lay it out by.
 pub(crate) fn set_style(tree: &mut BoxTree<'_>, id: Id, style: Rc<BoxStyle>) {
     let node = &mut tree[id];
-    if node.style.border != style.border {
+    let scrolled = node.gutter != Edges::default();
+    if scrolled || node.style.border != style.border {
         node.style = style;
         node.cache.clear();
         node.emission.stale = true;
     }
+    tree.bordered.push(id);
 }
 
 /// The boxes of a table's cells in the order of the table's list, from its own

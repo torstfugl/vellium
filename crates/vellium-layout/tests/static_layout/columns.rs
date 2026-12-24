@@ -293,6 +293,39 @@ fn a_kept_cell_follows_a_table_that_starts_to_collapse_its_borders() {
     }
 }
 
+/// Text beside the anonymous table has it built again.
+#[test]
+fn a_kept_cell_has_room_for_its_scrollbar_beside_shared_borders() {
+    let pack = Fixture::new(
+        "body { margin: 0; border-collapse: collapse; font: 15px/20px \"Liberation Sans\" }
+         td { padding: 0; border: 4px solid; overflow: hidden scroll }
+         td div { width: 30px; height: 20px }",
+    )
+    .pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let around = edits.element(super::BODY, "div", &[]);
+    let text = edits.text(around, "");
+    let cell = edits.element(around, "td", &[]);
+    edits.element(cell, "div", &[]);
+    for content in ["", "a", "", "b"] {
+        edits.set_text(text, content);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let rect = Query::BoundingRect(NodeId::from_raw(cell));
+        let QueryValue::Rect(rect) = engine.query(&input(), rect).unwrap() else {
+            panic!("a rect");
+        };
+        assert_eq!(
+            (rect.size.width, rect.size.height),
+            (49.0, 24.0),
+            "{content:?}"
+        );
+    }
+}
+
 /// Random edits of a table with columns that draw, and with inline boxes of
 /// both directions in its cells, give what a full layout gives.
 /// `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.

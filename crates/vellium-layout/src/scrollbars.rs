@@ -642,6 +642,16 @@ pub(crate) fn layout(
     let viewport_style = full
         .then(|| viewport_style(tree, root, document, cascade))
         .flatten();
+    for id in std::mem::take(&mut tree.bordered) {
+        let Some(bar) = bars.0.get_mut(&id) else {
+            continue;
+        };
+        bar.border = tree[id].style.border;
+        let gutter = tree[id].gutter;
+        if gutter != Edges::default() {
+            bar.apply(tree, gutter);
+        }
+    }
     if !carried.reset.is_empty() {
         for bar in bars.0.values() {
             let node = &tree[bar.id];
