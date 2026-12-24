@@ -278,8 +278,15 @@ function htmlName(name: string, element: boolean): string {
   return lower;
 }
 
-function upperAscii(text: string): string {
-  return text.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+const upperNamesKnown = new Map<string, string>();
+
+function upperAscii(name: string): string {
+  let upper = upperNamesKnown.get(name);
+  if (upper === undefined) {
+    upper = name.replace(/[a-z]/g, (letter) => letter.toUpperCase());
+    if (upperNamesKnown.size < MAX_KNOWN_NAMES) upperNamesKnown.set(name, upper);
+  }
+  return upper;
 }
 
 function allocate(document: Document): number {
@@ -1654,6 +1661,18 @@ function displayed(element: Element, known: Map<Element, boolean>): boolean {
   return visible;
 }
 
+/**
+ * `displayed` right after a layout. An element with a box is rendered, and so
+ * is all that is around it, which spares a style read for each of them.
+ */
+function stillDisplayed(element: Element): boolean {
+  if (!hasLayout(element) || (nativeRead(element, 2) as Rect[]).length === 0) return displayed(element, new Map());
+  for (let node: Element | null = element; node !== null; node = flatParentElement(node)) {
+    if (node.hasAttribute("hidden") || node.hasAttribute("inert")) return false;
+  }
+  return true;
+}
+
 export function focusable(element: HTMLElement, known = new Map<Element, boolean>()): boolean {
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
   const modal = documents.get(element.ownerDocument)?.modalDialogs?.at(-1);
@@ -1890,7 +1909,7 @@ function setLocalFocus(document: Document, next: HTMLElement | null, preventScro
 export function runFocusFixup(document: Document): boolean {
   const active = documents.get(document)?.active ?? null;
   // A frame holding the focus keeps it however its iframe is styled.
-  if (active === null || childDocument(active) || focusable(active)) return false;
+  if (active === null || childDocument(active) || focusable(active, new Map([[active, stillDisplayed(active)]]))) return false;
   focus(document, null, true);
   return true;
 }

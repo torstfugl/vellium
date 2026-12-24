@@ -553,6 +553,8 @@ impl DocumentEngine for Engine {
             Query::ResizeGrip(..) => Ok(QueryValue::String(String::new())),
             Query::BoundingRect(_) => Ok(QueryValue::Rect(RECT)),
             Query::ClientRects(BODY) => Ok(QueryValue::Rects(vec![RECT])),
+            // The fixture lays nothing else out.
+            Query::ClientRects(_) => Ok(QueryValue::Rects(Vec::new())),
             Query::BoxMetrics(BODY) => Ok(QueryValue::BoxMetrics(BoxMetrics {
                 offset_width: RECT.size.width as i32,
                 ..Default::default()

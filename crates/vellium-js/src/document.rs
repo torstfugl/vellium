@@ -1886,6 +1886,9 @@ impl Realm {
         });
         self.viewport_changed |= resized;
         self.media_changed |= resized || preference_changed;
+        if !resized {
+            return Ok(());
+        }
         let global = scope.get_current_context().global(scope);
         set_viewport(scope, global, viewport)
     }

@@ -11,7 +11,10 @@ function asciiLower(value: string): string {
 }
 
 export function editingState(element: Element): EditingState {
-  const value = asciiLower(element.getAttribute("contenteditable") ?? "inherit");
+  const given = element.getAttribute("contenteditable");
+  // Editing asks this of every element above the caret, several times a key.
+  if (given === null) return "inherit";
+  const value = asciiLower(given);
   if (value === "") return "true";
   return value === "true" || value === "false" || value === "plaintext-only" ? value : "inherit";
 }

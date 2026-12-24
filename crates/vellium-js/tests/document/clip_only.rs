@@ -119,3 +119,62 @@ fn switching_overflow_leaves_the_offsets_and_positions_chromium_reports() {
     }
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
+
+/// The check after each layout looks for the box of the focused element first.
+#[test]
+fn a_frame_blurs_a_focused_element_that_is_not_rendered_or_is_inert() {
+    let pack = open_basic_pack();
+    let (mut runner, origin) = runner(&pack, Arc::default());
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    runner
+        .eval(
+            r#"
+        const outer = document.body.appendChild(document.createElement("div"));
+        const field = outer.appendChild(document.createElement("div"));
+        field.tabIndex = 0;
+        globalThis.focused = change => {
+          outer.removeAttribute("style"); outer.removeAttribute("hidden"); outer.removeAttribute("inert");
+          field.removeAttribute("style");
+          field.focus();
+          if (document.activeElement !== field) throw new Error("no focus");
+          change(outer, field);
+        }; 0"#,
+        )
+        .unwrap();
+    let cases = [
+        ("() => {}", true),
+        // A focused box with nothing in it still has a box.
+        (
+            "(outer, field) => { field.style.cssText = 'height: 0' }",
+            true,
+        ),
+        (
+            "(outer, field) => { field.style.display = 'contents' }",
+            true,
+        ),
+        ("(outer) => { outer.style.display = 'contents' }", true),
+        ("(outer) => { outer.style.display = 'none' }", false),
+        ("(outer, field) => { field.style.display = 'none' }", false),
+        (
+            "(outer, field) => { field.style.visibility = 'hidden' }",
+            false,
+        ),
+        // Rendered by its style in spite of the attribute.
+        (
+            "(outer) => { outer.hidden = true; outer.style.display = 'block' }",
+            false,
+        ),
+        ("(outer) => { outer.setAttribute('inert', '') }", false),
+    ];
+    for (sequence, (change, keeps)) in (2..).zip(cases) {
+        runner.eval(&format!("focused({change})")).unwrap();
+        runner.frame(tick(origin, sequence, 16 * sequence)).unwrap();
+        assert_eq!(
+            runner
+                .eval("document.activeElement !== document.body")
+                .unwrap(),
+            keeps.to_string(),
+            "{change}"
+        );
+    }
+}

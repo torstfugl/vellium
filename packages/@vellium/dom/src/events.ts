@@ -305,9 +305,11 @@ function invoke(path: readonly PathStruct[], index: number, event: Event, state:
   const target = struct.item;
   state.currentTarget = target;
   const list = listeners.get(target)!.get(state.type);
-  for (const listener of list?.slice() ?? []) {
+  // Most of a path has no listener for the event.
+  if (list === undefined || list.length === 0) return;
+  for (const listener of list.slice()) {
     if (listener.removed || listener.capture !== capture || listener.signal?.aborted) continue;
-    if (listener.once) remove(target, state.type, list!, listener);
+    if (listener.once) remove(target, state.type, list, listener);
     state.passive = listener.passive;
     const view = (globalThis as { window?: { event?: Event } }).window;
     const previous = view?.event;
