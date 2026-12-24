@@ -214,15 +214,15 @@ fn sans_page(extra: &str) -> Fixture {
     ))
 }
 
-struct Page<'a> {
-    engine: StaticDocument<'a>,
-    ids: HashMap<String, u32>,
+pub(super) struct Page<'a> {
+    pub engine: StaticDocument<'a>,
+    pub ids: HashMap<String, u32>,
     texts: Vec<u32>,
     _updates: std::sync::mpsc::Receiver<vellium_types::render::ResourceMessage>,
 }
 
 impl<'a> Page<'a> {
-    fn open(pack: &'a Pack, (ids, texts): (HashMap<String, u32>, Vec<u32>)) -> Self {
+    pub fn open(pack: &'a Pack, (ids, texts): (HashMap<String, u32>, Vec<u32>)) -> Self {
         let (send, updates) = vellium_types::render::resource_channel();
         let url = "https://app.test/index.html".parse().unwrap();
         let mut engine = StaticDocument::from_pack(pack, url, send).unwrap();
@@ -235,7 +235,7 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn query(&mut self, query: Query<'_>) -> QueryValue {
+    pub fn query(&mut self, query: Query<'_>) -> QueryValue {
         self.engine.query(&input(), query).unwrap()
     }
 
@@ -260,7 +260,7 @@ impl<'a> Page<'a> {
         }
     }
 
-    fn hits(&self, x: f32, y: f32) -> Vec<u32> {
+    pub fn hits(&self, x: f32, y: f32) -> Vec<u32> {
         let (tree, mirror) = self.engine.snapshot();
         let (hit, properties) = vellium_paint::build_hit_test(tree, mirror, 1.0).unwrap();
         let hits = vellium_paint::hit_test_tree_all(&hit, &properties, Point { x, y });

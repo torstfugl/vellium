@@ -24,15 +24,14 @@ use style::dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNod
 use style::global_style_data::GLOBAL_STYLE_DATA;
 use style::invalidation::element::restyle_hints::RestyleHint;
 use style::properties::{
-    ComputedValues, Importance, PropertyDeclarationBlock, PropertyId, SourcePropertyDeclaration,
-    parse_one_declaration_into, parse_style_attribute,
+    ComputedValues, PropertyDeclarationBlock, PropertyId, parse_style_attribute,
 };
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
 use style::selector_parser::{AttrValue, Lang, NonTSPseudoClass, PseudoElement, SelectorImpl};
 use style::selector_parser::{ServoElementSnapshot, SnapshotMap};
 use style::servo_arc::{Arc, ArcBorrow};
 use style::shared_lock::{Locked, SharedRwLock, StylesheetGuards};
-use style::stylesheets::{CssRuleType, Origin, UrlExtraData, layer_rule::LayerOrder};
+use style::stylesheets::{CssRuleType, UrlExtraData, layer_rule::LayerOrder};
 use style::stylist::{CascadeData, Stylist};
 use style::thread_state::{self, ThreadState};
 use style::traversal::{DomTraversal, recalc_style_at};
@@ -105,6 +104,25 @@ impl<'a> NodeRef<'a> {
             unreachable!("Stylo element handle");
         };
         element
+    }
+}
+
+impl<'a> NodeRef<'a> {
+    /// The hints that the table around a cell has for it.
+    fn table_cell_hints(self) -> Option<&'a Arc<Locked<PropertyDeclarationBlock>>> {
+        use markup5ever::local_name;
+        let is_html = |node: NodeRef<'_>, names: &[LocalName]| {
+            let element = node.0.element();
+            element.is_some_and(|element| {
+                element.namespace == ns!(html) && names.contains(&element.name)
+            })
+        };
+        if !is_html(self, &[local_name!("td"), local_name!("th")]) {
+            return None;
+        }
+        let table = std::iter::successors(self.parent_node(), |node| node.parent_node())
+            .find(|&node| is_html(node, &[local_name!("table")]))?;
+        table.0.hints.as_ref()?.cells.as_ref()
     }
 }
 
@@ -458,137 +476,6 @@ fn inline_style(
         }
     }
     (!block.declarations().is_empty()).then(|| Arc::new(lock.wrap(block)))
-}
-
-const SVG_PAINT_ATTRIBUTES: [&str; 3] = ["color", "fill", "stroke"];
-
-/// HTML elements whose `align` attribute sets `text-align`, as Chromium's
-/// HTMLTablePartElement maps it.
-const TABLE_PARTS: [&str; 6] = ["td", "th", "tr", "thead", "tbody", "tfoot"];
-const TABLE_PART_ATTRIBUTES: [&str; 1] = ["align"];
-
-/// The attributes of `element` that become presentational hints.
-fn hint_attributes(element: &Element) -> &'static [&'static str] {
-    if element.namespace == ns!(svg) {
-        &SVG_PAINT_ATTRIBUTES
-    } else if element.namespace == ns!(html) && TABLE_PARTS.contains(&element.name.as_ref()) {
-        &TABLE_PART_ATTRIBUTES
-    } else if element.namespace == ns!(html) && element.name == markup5ever::local_name!("iframe") {
-        &["width", "height", "frameborder"]
-    } else {
-        &[]
-    }
-}
-
-/// The property and value a hint attribute maps to, or `None` when it maps
-/// to nothing.
-fn hint_declaration<'a>(
-    element: &Element,
-    name: &'a str,
-    value: &'a str,
-) -> Option<(&'a str, std::borrow::Cow<'a, str>)> {
-    if element.namespace == ns!(svg) {
-        return Some((name, value.into()));
-    }
-    if element.name == markup5ever::local_name!("iframe") {
-        if name == "frameborder" {
-            let value = value.trim_ascii_start();
-            let sign = usize::from(value.starts_with(['+', '-']));
-            let end = sign + value[sign..].bytes().take_while(u8::is_ascii_digit).count();
-            let border = value[..end].parse::<i32>().unwrap_or(0);
-            return (border == 0).then(|| ("border-width", "0px".into()));
-        }
-        // HTML dimension attributes accept a non-negative numeric prefix,
-        // optionally followed by a percent sign. Author CSS wins in the cascade.
-        let value = value.trim_start_matches(|ch: char| ch.is_ascii_whitespace());
-        let digits = value.bytes().take_while(u8::is_ascii_digit).count();
-        if digits == 0 {
-            return None;
-        }
-        let mut end = digits;
-        if value.as_bytes().get(end) == Some(&b'.') {
-            end += 1 + value[end + 1..]
-                .bytes()
-                .take_while(u8::is_ascii_digit)
-                .count();
-        }
-        let unit = if value[end..].starts_with('%') {
-            "%"
-        } else {
-            "px"
-        };
-        return Some((name, format!("{}{unit}", &value[..end]).into()));
-    }
-    // A table part's `align`: Chromium keeps block children in line with the
-    // text through the -webkit- keywords, and passes other values through.
-    if value.is_empty() {
-        return None;
-    }
-    let keyword = |name: &str| value.eq_ignore_ascii_case(name);
-    let value = if keyword("center") || keyword("middle") {
-        "-webkit-center"
-    } else if keyword("absmiddle") {
-        "center"
-    } else if keyword("left") {
-        "-webkit-left"
-    } else if keyword("right") {
-        "-webkit-right"
-    } else {
-        value
-    };
-    Some(("text-align", value.into()))
-}
-
-/// Whether a hint attribute differs between two versions of an element.
-fn hint_attributes_changed(old: &Element, new: &Element) -> bool {
-    hint_attributes(new).iter().any(|name| {
-        let name = LocalName::from(*name);
-        old.attr(&ns!(), &name) != new.attr(&ns!(), &name)
-    })
-}
-
-/// Presentational hints from legacy attributes: SVG paint attributes and
-/// the `align` attribute of table parts.
-fn presentational_hints(
-    element: &Element,
-    lock: &SharedRwLock,
-    url: &UrlExtraData,
-) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
-    let names = hint_attributes(element);
-    if names.is_empty() {
-        return None;
-    }
-    let mut block = PropertyDeclarationBlock::default();
-    for attribute in &element.attrs {
-        if attribute.namespace != ns!() || !names.contains(&attribute.name.as_ref()) {
-            continue;
-        }
-        let Some((property, value)) =
-            hint_declaration(element, attribute.name.as_ref(), &attribute.scalar)
-        else {
-            continue;
-        };
-        let Ok(id) = PropertyId::parse_enabled_for_all_content(property) else {
-            continue;
-        };
-        let mut declarations = SourcePropertyDeclaration::default();
-        if parse_one_declaration_into(
-            &mut declarations,
-            id,
-            &value,
-            Origin::Author,
-            url,
-            None,
-            style_traits::ParsingMode::DEFAULT,
-            QuirksMode::NoQuirks,
-            CssRuleType::Style,
-        )
-        .is_ok()
-        {
-            block.extend(declarations.drain(), Importance::Normal);
-        }
-    }
-    (!block.is_empty()).then(|| Arc::new(lock.wrap(block)))
 }
 
 impl PartialEq for NodeRef<'_> {
@@ -1087,7 +974,8 @@ impl<'a> TElement for NodeRef<'a> {
         V: Push<ApplicableDeclarationBlock<'h>>,
         Self: 'h,
     {
-        if let Some(block) = self.0.presentational_hints.as_ref() {
+        let own = self.0.hints.as_ref().and_then(|hints| hints.own.as_ref());
+        for block in self.table_cell_hints().into_iter().chain(own) {
             hints.push(ApplicableDeclarationBlock::from_declarations(
                 StyleSourceBorrow::from_declarations(Arc::borrow_arc(block)),
                 CascadeLevel::new(CascadeOrigin::PresHints),
@@ -1096,8 +984,9 @@ impl<'a> TElement for NodeRef<'a> {
         }
     }
 
+    /// The cells of a table share the block that it has for them.
     fn has_unique_presentational_hints(&self) -> bool {
-        self.0.presentational_hints.is_some()
+        self.0.hints.is_some()
     }
 
     fn local_name(&self) -> &LocalName {
@@ -1531,16 +1420,19 @@ impl Document {
                 node.handled_snapshot.set(false);
                 snapshot_map.insert(TNode::opaque(&element), snapshot(old, new));
                 let old = &old.element;
+                let [hints, cell_hints] = super::hints::changed(old, new);
                 if node.has_data.get()
-                    && (old.inline != new.inline
+                    && (hints
+                        || old.inline != new.inline
                         || old.attr(&ns!(), &markup5ever::local_name!("style"))
-                            != new.attr(&ns!(), &markup5ever::local_name!("style"))
-                        || hint_attributes_changed(old, new))
+                            != new.attr(&ns!(), &markup5ever::local_name!("style")))
                 {
-                    node.style
-                        .borrow_mut()
-                        .hint
-                        .insert(RestyleHint::RESTYLE_SELF);
+                    let hint = if cell_hints {
+                        RestyleHint::restyle_subtree()
+                    } else {
+                        RestyleHint::RESTYLE_SELF
+                    };
+                    node.style.borrow_mut().hint.insert(hint);
                 }
                 // The traversal finds the siblings the change reaches.
                 element.mark_ancestors_and_siblings_dirty();
@@ -2207,7 +2099,7 @@ fn refresh_selector_data(
             .map(|attr| style::Atom::from(attr.scalar.as_str()));
         node.selector_classes = classes(element).collect();
         node.inline_style = inline_style(element, lock, url, quirks);
-        node.presentational_hints = presentational_hints(element, lock, url);
+        node.hints = super::hints::hints(element, lock, url);
     }
 }
 

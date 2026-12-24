@@ -198,9 +198,8 @@ impl<'a, 'b> Builder<'a, 'b> {
             return plan.attach(self.tree, owner, css, style);
         }
         let replacement = self.replacement(owner);
-        if let Some((size, replacement)) = replacement {
+        if let Some((mut size, replacement)) = replacement {
             style.item_is_replaced = true;
-
             if matches!(replacement, Replacement::Svg) {
                 // SVG width and height attributes are presentation hints and
                 // can supply CSS lengths or percentages. A viewBox-only SVG
@@ -221,18 +220,14 @@ impl<'a, 'b> Builder<'a, 'b> {
                 if style.size == taffy::Size::AUTO && size.ratio.is_some() {
                     style.size.width = Dimension::percent(1.0);
                 }
-            } else if !matches!(replacement, Replacement::Canvas(_) | Replacement::IFrame) {
-                let dimension = |name| {
-                    self.attribute(owner, name)
-                        .and_then(|value| value.trim().parse::<u32>().ok())
-                        .map_or(Dimension::AUTO, |value| Dimension::length(value as f32))
-                };
-                if style.size.width == Dimension::AUTO {
-                    style.size.width = dimension("width");
-                }
-                if style.size.height == Dimension::AUTO {
-                    style.size.height = dimension("height");
-                }
+            }
+            if let Some(ratio) = style.aspect_ratio
+                && css.get_position().aspect_ratio.auto
+            {
+                // `auto` with a ratio, as the size attributes give, is for an
+                // element that has none of its own.
+                style.aspect_ratio = None;
+                size.ratio = size.ratio.or(Some(ratio));
             }
             return self.tree.add(
                 owner,

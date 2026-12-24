@@ -51,6 +51,7 @@ h3 { font-size: 1.17em; margin-block: 1em; }
 h4 { margin-block: 1.33em; }
 h5 { font-size: .83em; margin-block: 1.67em; }
 h6 { font-size: .67em; margin-block: 2.33em; }
+center { text-align: -webkit-center; }
 address, cite, dfn, em, i, var { font-style: italic; }
 code, kbd, pre, samp { font-family: monospace; }
 pre { white-space: pre; }

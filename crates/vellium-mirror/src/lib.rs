@@ -18,6 +18,7 @@ use vellium_types::journal::DocumentSelection;
 
 mod arena;
 mod forms;
+mod hints;
 mod holders;
 mod replay;
 pub use forms::{InputKind, TextEdit};
@@ -226,7 +227,7 @@ struct Node {
     selector_id: Option<style::Atom>,
     selector_classes: Vec<style::Atom>,
     inline_style: Option<Arc<Locked<PropertyDeclarationBlock>>>,
-    presentational_hints: Option<Arc<Locked<PropertyDeclarationBlock>>>,
+    hints: Option<Box<hints::Hints>>,
     has_data: Cell<bool>,
     dirty_descendants: Cell<bool>,
     handled_snapshot: Cell<bool>,
@@ -451,7 +452,7 @@ impl Node {
             dom,
             style: Default::default(),
             inline_style: None,
-            presentational_hints: None,
+            hints: None,
             selector_id: None,
             selector_classes: Vec::new(),
             has_data: Cell::default(),
