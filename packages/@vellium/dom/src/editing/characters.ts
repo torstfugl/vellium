@@ -64,3 +64,12 @@ export function clusterStart(text: string, offset: number): number {
   for (let end = start; end < offset; end = clusterEnd(text, end)) start = end;
   return start;
 }
+
+export function lineStart(value: string, position: number): number {
+  return position === 0 ? 0 : value.lastIndexOf("\n", position - 1) + 1;
+}
+
+export function lineEnd(value: string, position: number): number {
+  const next = value.indexOf("\n", position);
+  return next === -1 ? value.length : next;
+}

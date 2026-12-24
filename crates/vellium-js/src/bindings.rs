@@ -615,11 +615,12 @@ fn prepare_query(
             } else if !x.is_finite() || !y.is_finite() {
                 return None;
             } else if kind == 12 {
-                Query::OffsetFromPoint(id, point)
+                Query::CaretInField(id, point)
             } else {
                 use vellium_types::engine::PointerUnit;
                 let unit = match unsigned(get(scope, arg, "clickCount")?)? {
                     0 | 1 => PointerUnit::Character,
+                    2 if get(scope, arg, "spaces")?.is_true() => PointerUnit::WordAndSpaces,
                     2 => PointerUnit::Word,
                     _ => PointerUnit::Paragraph,
                 };

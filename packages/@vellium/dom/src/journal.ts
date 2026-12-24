@@ -7,6 +7,8 @@ const WIRE_VERSION = 1;
 export const NO_STRING = 0xffff_ffff;
 export const STYLE_IMPORTANT = 1 << 0;
 export const SELECTION_BACKWARD = 1 << 0;
+export const SELECTION_UPSTREAM = 1 << 1;
+export const SELECTION_KEEP_SCROLL = 1 << 2;
 
 export const Opcode = {
   CreateElement: 0x01,

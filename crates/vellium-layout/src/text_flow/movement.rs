@@ -132,7 +132,7 @@ impl Navigation {
                 .split_sentence_bound_indices()
                 .map(|(i, _)| i)
                 .collect();
-            let mut words = text.split_word_bound_indices().peekable();
+            let mut words = words(&text).into_iter().peekable();
             let mut word = 0;
             let mut kind = WordKind::Space;
             let mut styles = HashMap::new();
@@ -210,7 +210,31 @@ impl Navigation {
             {
                 continue;
             }
-            let at = (f.owner, 0);
+            // A block without height has no line to show a caret on, unless it
+            // is the whole host.
+            let host = selectability::editing_host(doc, f.owner);
+            if f.border_box.size.height <= 0. && host != Some(f.owner) {
+                continue;
+            }
+            // A rule is one character of its parent's.
+            let rule = doc.html_element(f.owner) == Some("hr");
+            let (at, end) = if rule {
+                let Some(parent) = doc.parent(f.owner) else {
+                    continue;
+                };
+                let index = doc
+                    .children(parent)
+                    .unwrap_or_default()
+                    .iter()
+                    .position(|&child| child == f.owner)
+                    .unwrap_or_default() as u32;
+                ((parent, index), (parent, index + 1))
+            } else {
+                ((f.owner, 0), (f.owner, 0))
+            };
+            let Some(hi) = order.point(doc, end) else {
+                continue;
+            };
             let Some(rank) = order.point(doc, at) else {
                 continue;
             };
@@ -220,16 +244,16 @@ impl Navigation {
             };
             units.push(Unit {
                 start: at,
-                end: at,
+                end,
                 lo: rank,
-                hi: rank,
+                hi,
                 flow: None,
                 word: 0,
                 sentence: 0,
                 kind: WordKind::Space,
                 newline: false,
                 block: f.owner,
-                host: selectability::editing_host(doc, f.owner),
+                host,
                 selectable: true,
                 rtl_block: doc.computed_style(f.owner).is_some_and(|css| {
                     *css.get_direction() == style::computed_values::direction::T::Rtl
@@ -247,12 +271,43 @@ impl Navigation {
         CaretPosition {
             node,
             offset,
-            affinity: if edge.end {
+            // After a break the caret is on the next line.
+            affinity: if edge.end && !u.newline {
                 Affinity::Upstream
             } else {
                 Affinity::Downstream
             },
         }
+    }
+
+    /// A caret where a node's text starts is, in Chromium, after what stands
+    /// before it on the line.
+    pub(super) fn canonical(&self, doc: &Document, at: CaretPosition) -> CaretPosition {
+        let Some(rank) = self.order.point(doc, (at.node, at.offset)) else {
+            return at;
+        };
+        let next = self.units.partition_point(|unit| unit.hi <= rank);
+        let Some([before, after]) = next
+            .checked_sub(1)
+            .and_then(|index| self.units.get(index..=next))
+        else {
+            return at;
+        };
+        if after.lo != rank
+            || before.end.0 == after.start.0
+            || !doc.is_text(after.start.0)
+            || before.newline
+            || before.flow != after.flow
+            || before.block != after.block
+            || before.host != after.host
+            || before.visual.line != after.visual.line
+        {
+            return at;
+        }
+        self.position(Edge {
+            index: next - 1,
+            end: true,
+        })
     }
 
     /// Whether a move in `direction` from `at` goes forward in the DOM.
@@ -402,12 +457,11 @@ impl Navigation {
                 self.units[n].lo == from
             };
             if at_edge
-                && (block_break
-                    && matches!(
-                        req.granularity,
-                        CaretGranularity::Character | CaretGranularity::Word
-                    )
-                    || skipped && req.granularity == CaretGranularity::Character)
+                && (block_break || skipped)
+                && matches!(
+                    req.granularity,
+                    CaretGranularity::Character | CaretGranularity::Word
+                )
             {
                 return result(self.position(Edge {
                     index: if forward { n } else { p },
@@ -428,7 +482,7 @@ impl Navigation {
                 // BR is represented by its parent's child slots, but a move
                 // across it lands in adjacent text. A preceding LF already
                 // ends a line, so the stop before BR stays in its parent.
-                if !doc.is_text(unit.start.0) {
+                if unit.newline && !doc.is_text(unit.start.0) {
                     let adjacent = if forward {
                         i.checked_add(1)
                     } else {
@@ -474,9 +528,30 @@ impl Navigation {
                 let neighbor = |i| {
                     step(i).filter(|&j| allowed(j) && self.units[j].block == self.units[i].block)
                 };
+                // A break ends a word, and is passed on its own.
+                if self.units[i].newline {
+                    return result(self.position(match neighbor(i) {
+                        Some(j) => Edge {
+                            index: j,
+                            end: !forward,
+                        },
+                        None => Edge {
+                            index: i,
+                            end: forward,
+                        },
+                    }));
+                }
                 if self.units[i].kind == WordKind::Space {
                     while self.units[i].kind == WordKind::Space {
-                        let Some(j) = neighbor(i) else {
+                        let next = neighbor(i);
+                        // Backward, a break goes with the spaces after it.
+                        if !forward && let Some(j) = next.filter(|&j| self.units[j].newline) {
+                            return result(self.position(Edge {
+                                index: j,
+                                end: false,
+                            }));
+                        }
+                        let Some(j) = next.filter(|&j| !self.units[j].newline) else {
                             return result(self.position(Edge {
                                 index: i,
                                 end: forward,
@@ -512,21 +587,6 @@ impl Navigation {
                         j = k;
                     }
                 }
-                // A collapsed backward word move at a shared inline boundary
-                // uses the preceding Text end (e.g. "one " followed by <b>two).
-                if !forward
-                    && req.alter == CaretAlter::Move
-                    && let Some(j) = neighbor(i)
-                    && self.units[j].flow == self.units[i].flow
-                    && self.units[j].end.0 != self.units[i].start.0
-                    && doc.is_text(self.units[j].end.0)
-                    && doc.is_text(self.units[i].start.0)
-                {
-                    return result(self.position(Edge {
-                        index: j,
-                        end: true,
-                    }));
-                }
                 Edge {
                     index: i,
                     end: forward,
@@ -536,6 +596,28 @@ impl Navigation {
         };
         result(self.position(edge))
     }
+}
+
+/// The words of a text by their byte offsets. A full stop or colon between
+/// letters ends a word in Chromium's ICU, which Unicode's own rules join.
+fn words(text: &str) -> Vec<(usize, &str)> {
+    let mut words = Vec::new();
+    for (at, word) in text.split_word_bound_indices() {
+        let mut start = 0;
+        for (index, stop) in word.match_indices(['.', ':', '\u{ff0e}', '\u{fe55}', '\u{ff1a}']) {
+            let end = index + stop.len();
+            let numeric = |c: Option<char>| c.is_some_and(char::is_numeric);
+            if numeric(word[..index].chars().next_back()) && numeric(word[end..].chars().next()) {
+                continue;
+            }
+            words.push((at + start, &word[start..index]));
+            words.push((at + index, stop));
+            start = end;
+        }
+        words.push((at + start, &word[start..]));
+    }
+    words.retain(|(_, word)| !word.is_empty());
+    words
 }
 
 impl Flows {
@@ -578,7 +660,9 @@ impl Flows {
             });
         }
         let mut moved = nav.request(geometry, request, platform)?;
-        if request.alter == CaretAlter::Extend && moved.focus != request.from {
+        if request.alter == CaretAlter::Move {
+            moved.focus = nav.canonical(doc, moved.focus);
+        } else if moved.focus != request.from {
             nav.canonicalize_extension(doc, request, &mut moved);
         }
         // A word, line or paragraph extension on macOS stops at the anchor

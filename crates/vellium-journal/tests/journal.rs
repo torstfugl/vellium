@@ -70,12 +70,12 @@ fn validates_text_editing_records_in_utf16() {
     }
 
     let mut writer = BatchWriter::new();
-    writer.record(SetSelection, 2, 2, 0, 0).unwrap();
+    writer.record(SetSelection, 8, 2, 0, 0).unwrap();
     assert_eq!(
         decoder.validate(&writer.finish()[0]).unwrap_err(),
         JournalError::Record {
             index: 0,
-            error: RecordError::Flags(2)
+            error: RecordError::Flags(8)
         }
     );
 }

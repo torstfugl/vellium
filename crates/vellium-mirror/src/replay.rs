@@ -6,7 +6,7 @@ use markup5ever::{LocalName, Namespace, ns};
 use vellium_journal::{BatchDecoder, DecodedBatch, JournalError};
 use vellium_types::journal::{
     DocumentSelection, ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, NO_STRING, Opcode, Record,
-    SELECTION_BACKWARD, STYLE_IMPORTANT,
+    SELECTION_BACKWARD, SELECTION_FLAGS, SELECTION_UPSTREAM, STYLE_IMPORTANT,
 };
 use vellium_types::{NodeId, Point};
 
@@ -578,7 +578,7 @@ impl Changes<'_> {
                 flags & !(DocumentSelection::CARET | DocumentSelection::UPSTREAM) == 0
             }
             Opcode::SetStyle => flags & !STYLE_IMPORTANT == 0,
-            Opcode::SetSelection => flags & !SELECTION_BACKWARD == 0,
+            Opcode::SetSelection => flags & !SELECTION_FLAGS == 0,
             Opcode::FontFace => flags <= 2,
             _ => flags == 0,
         };
@@ -761,6 +761,7 @@ impl Changes<'_> {
                 edit.start = b;
                 edit.end = c;
                 edit.backward = flags & SELECTION_BACKWARD != 0;
+                edit.upstream = flags & SELECTION_UPSTREAM != 0;
                 Ok(())
             }
             Opcode::SetPreedit => {

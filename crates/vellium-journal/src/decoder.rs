@@ -7,7 +7,7 @@ use vellium_types::NodeId;
 use vellium_types::journal::DocumentSelection as Selection;
 use vellium_types::journal::{
     AtomKind, DecodeError, ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, FontFaceAction,
-    ListenerFlags, NO_STRING, NodeType, Opcode, RECORD_SIZE, Record, SELECTION_BACKWARD,
+    ListenerFlags, NO_STRING, NodeType, Opcode, RECORD_SIZE, Record, SELECTION_FLAGS,
     STYLE_IMPORTANT,
 };
 
@@ -128,7 +128,7 @@ impl BatchDecoder {
             FontFace => FontFaceAction::from_raw(flags).is_some(),
             SetStyle => flags & !STYLE_IMPORTANT == 0,
             DocumentSelection => flags & !(Selection::CARET | Selection::UPSTREAM) == 0,
-            SetSelection => flags & !SELECTION_BACKWARD == 0,
+            SetSelection => flags & !SELECTION_FLAGS == 0,
             _ => flags == 0,
         };
         if !flags_valid {

@@ -146,12 +146,18 @@ impl Navigation {
                     .filter(|v| v.is_finite())
                     .or_else(|| u.visual.x(geometry, current.end))?;
                 hint = Some(x);
+                let mut passed = false;
                 let target = adjacent().find(|&i| {
                     if req.granularity == G::Line {
-                        !on_line(i)
-                    } else {
-                        !in_paragraph(i)
+                        return !on_line(i);
                     }
+                    // A line break, a BR or a preserved line feed, ends a
+                    // paragraph too, and stands at the end of its line.
+                    let breaks = self.units[i].newline;
+                    let other =
+                        !in_paragraph(i) || passed || breaks && !forward && i != current.index;
+                    passed |= breaks && forward;
+                    other
                 });
                 if let Some(first) = target {
                     let line = self.units[first].visual.line;

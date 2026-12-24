@@ -1041,7 +1041,7 @@ fn selection_modify_updates_directed_endpoints_through_layout() {
     "#
             )
             .unwrap(),
-        r#"[0,[true,4,true,0,"backward"],[true,0,true,1],1,[false,0],0]"#
+        r#"[0,[true,4,true,0,"backward"],[true,0,true,1],1,[true,5],0]"#
     );
 }
 
@@ -1164,7 +1164,8 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
     let shifted = if cfg!(target_os = "macos") {
         r#"[0,0,2,2,"none"]"#
     } else {
-        r#"[1,3,2,2,"forward"]"#
+        // It goes on by words, as the double click before it did.
+        r#"[1,0,2,6,"forward"]"#
     };
     dispatch(&mut runner, mark, middle, Down, 2, false);
     assert_eq!(
@@ -1195,10 +1196,11 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
         .eval("p.onselectstart=e=>e.preventDefault()")
         .unwrap();
     // A press inside the selection would pick the text up instead.
+    runner.eval("s.collapse(a, 0); changes.length = 0").unwrap();
     dispatch(&mut runner, paragraph, beyond, Down, 1, false);
     dispatch(&mut runner, mark, middle, Move, 1, false);
     dispatch(&mut runner, mark, middle, Up, 1, false);
-    assert_eq!(runner.eval("result()").unwrap(), shifted);
+    assert_eq!(runner.eval("result()").unwrap(), r#"[0,0,0,0,"none"]"#);
     runner
         .eval("p.onselectstart=null; p.onmousedown=e=>e.preventDefault()")
         .unwrap();
@@ -1209,7 +1211,7 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
         r##"[["#text",true,true],["#text",true,true],["#text",true,true]]"##
     );
     runner.run_ready().unwrap();
-    assert_eq!(runner.eval("changes.length").unwrap(), "0");
+    assert_eq!(runner.eval("changes.length").unwrap(), "1");
     runner.eval("p.onmousedown=null").unwrap();
     dispatch(&mut runner, paragraph, first, Down, 3, false);
     assert_eq!(

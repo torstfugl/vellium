@@ -3,8 +3,14 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use parley::Layout;
-use vellium_text::{TextBrush, TextPositions};
-use vellium_types::{NodeId, Point, Rect, fragment::FragmentId};
+use vellium_text::{LineMove, TextBrush, TextPositions, ValueCaret};
+use vellium_types::{
+    NodeId, Point, Rect,
+    engine::{Affinity, CaretDirection, CaretGranularity, CaretMove, CaretPosition, MovedCaret},
+    fragment::FragmentId,
+};
+
+use crate::EditingPlatform;
 
 pub(crate) type Fields = BTreeMap<NodeId, Field>;
 
@@ -22,17 +28,58 @@ impl Field {
     }
 
     pub fn active_caret(&self) -> Rect {
-        self.caret(self.positions.focus())
+        place(self.origin, self.positions.active_caret(&self.layout))
     }
 
-    pub fn offset_at(&self, point: Point) -> u32 {
-        self.positions.offset_at(
-            &self.layout,
-            Point {
-                x: point.x - self.origin.x,
-                y: point.y - self.origin.y,
-            },
-        )
+    /// The caret nearest to a point. Past the first or last line it is at the
+    /// end of the text, but for Windows, which keeps the horizontal place.
+    pub fn caret_at(&self, point: Point, platform: EditingPlatform) -> ValueCaret {
+        let point = Point {
+            x: point.x - self.origin.x,
+            y: point.y - self.origin.y,
+        };
+        match self.positions.past_lines(&self.layout, point.y) {
+            Some(past) if platform != EditingPlatform::Windows => {
+                self.positions.edge(past == LineMove::Down)
+            }
+            _ => self.positions.caret_at(&self.layout, point),
+        }
+    }
+
+    /// Up, down, or to an end of the line. Other moves need no layout.
+    pub fn move_caret(&self, node: NodeId, request: CaretMove) -> Option<MovedCaret> {
+        use CaretDirection as D;
+        let by = match (request.granularity, request.direction) {
+            (CaretGranularity::Line, D::Up | D::Backward) => LineMove::Up,
+            (CaretGranularity::Line, D::Down | D::Forward) => LineMove::Down,
+            (CaretGranularity::LineBoundary, D::Backward) => LineMove::Start,
+            (CaretGranularity::LineBoundary, D::Forward) => LineMove::End,
+            _ => return None,
+        };
+        let from = ValueCaret {
+            offset: request.from.offset,
+            upstream: request.from.affinity == Affinity::Upstream,
+        };
+        let (to, x_hint) = self
+            .positions
+            .move_by_line(&self.layout, from, by, request.x_hint);
+        Some(MovedCaret {
+            canonical_anchor: None,
+            focus: position(node, to),
+            x_hint,
+        })
+    }
+}
+
+pub(crate) fn position(node: NodeId, caret: ValueCaret) -> CaretPosition {
+    CaretPosition {
+        node,
+        offset: caret.offset,
+        affinity: if caret.upstream {
+            Affinity::Upstream
+        } else {
+            Affinity::Downstream
+        },
     }
 }
 

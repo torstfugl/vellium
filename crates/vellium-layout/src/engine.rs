@@ -26,7 +26,7 @@ use vellium_types::{
     fragment::{
         DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, MirrorRead, PaintValues,
     },
-    journal::{Opcode, Record},
+    journal::{Opcode, Record, SELECTION_KEEP_SCROLL},
     render::{FrameDemand, ResourceSender, ResourceUpdate, Viewport},
 };
 
@@ -478,17 +478,18 @@ impl<'pack> StaticDocument<'pack> {
             Affinity::Downstream
         };
         let caret = position(caret, affinity);
-        if unit == PointerUnit::Character {
-            return Some(HitSelection {
-                start: caret,
-                end: caret,
-            });
-        }
         let geometry = Geometry {
             document: &self.document,
             tree: &self.snapshot,
             index: &self.boxes,
         };
+        if unit == PointerUnit::Character {
+            let caret = self.layout.out.flows.canonical_caret(&geometry, caret);
+            return Some(HitSelection {
+                start: caret,
+                end: caret,
+            });
+        }
         let host = crate::text_flow::selectability::editing_host(
             &self.document,
             anchor.map_or(caret.node, |p| p.0),
@@ -1010,7 +1011,9 @@ impl DocumentEngine for StaticDocument<'_> {
                         | Opcode::DocumentSelection
                 );
             }
-            if edit || record.op == Opcode::Focus {
+            let kept =
+                record.op == Opcode::SetSelection && record.flags & SELECTION_KEEP_SCROLL != 0;
+            if edit && !kept || record.op == Opcode::Focus {
                 self.reveal_caret.insert(owner);
             }
         }
@@ -1369,7 +1372,7 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::SvgComputedTextLength(id)
             | Query::FocusScroll(id)
             | Query::CaretRect(id, _)
-            | Query::OffsetFromPoint(id, _) => id,
+            | Query::CaretInField(id, _) => id,
             Query::ComputedStyle { node, .. } | Query::TextRects { node, .. } => node,
             Query::Selector { scope, .. } => scope,
             Query::SelectionText { anchor, .. } => anchor.0,
@@ -1526,6 +1529,11 @@ impl DocumentEngine for StaticDocument<'_> {
                 }
                 QueryValue::Bool(changed)
             }
+            Query::CaretMove(request)
+                if let Some(field) = self.layout.out.editing.get(&request.from.node) =>
+            {
+                QueryValue::CaretMove(field.move_caret(request.from.node, request))
+            }
             Query::CaretMove(request) => {
                 let geometry = Geometry {
                     document: &self.document,
@@ -1560,7 +1568,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 };
                 QueryValue::Rect(rect)
             }
-            Query::OffsetFromPoint(_, point) => {
+            Query::CaretInField(_, point) => {
                 let field = self
                     .layout
                     .out
@@ -1576,10 +1584,16 @@ impl DocumentEngine for StaticDocument<'_> {
                     .scroll
                     .as_deref()
                     .map_or(Point::default(), |frame| frame.offset);
-                QueryValue::Number(f64::from(field.offset_at(Point {
+                let point = Point {
                     x: point.x + scroll.x,
                     y: point.y + scroll.y,
-                })))
+                };
+                let caret = field.caret_at(point, self.editing_platform);
+                let caret = crate::editing::position(node, caret);
+                QueryValue::HitSelection(Some(vellium_types::engine::HitSelection {
+                    start: caret,
+                    end: caret,
+                }))
             }
             Query::TextRects {
                 start_utf16,

@@ -3,7 +3,7 @@
 // the selectionchange events for the document and for text controls.
 
 import { initialNavigation, measureMove, revealMove } from "./editing/movement.js";
-import type { Navigation, Point } from "./editing/movement.js";
+import type { Navigation, Point, RepeatedPress } from "./editing/movement.js";
 import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text } from "./document.js";
 import type { Document, Element, HTMLElement, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
@@ -134,6 +134,14 @@ export function setSelectionFocusAffinity(document: Document, upstream: boolean)
   }
 }
 
+/**
+ * An edit in a host moved the selection. Its live range may already be where
+ * the edit puts it, so the edit has to say.
+ */
+export function selectionEdited(document: Document): void {
+  scheduleDocument(stateOf(document));
+}
+
 function snapshot(state: State): readonly unknown[] {
   const range = current(state);
   if (range === null) return [];
@@ -149,8 +157,21 @@ function scheduleDocument(state: State): void {
   });
 }
 
-function scheduleControl(control: TextControl): void {
-  if (scheduledControls.has(control)) return;
+let held: TextControl | null = null;
+
+/** Runs an edit without a selectionchange for what the selection passes on the way. */
+export function holdSelectionChange<T>(control: TextControl, edit: () => T): T {
+  const outer = held;
+  held = control;
+  try {
+    return edit();
+  } finally {
+    held = outer;
+  }
+}
+
+export function scheduleControl(control: TextControl): void {
+  if (held === control || scheduledControls.has(control)) return;
   scheduledControls.add(control);
   queueDocumentTask(control.ownerDocument, () => {
     scheduledControls.delete(control);
@@ -231,9 +252,18 @@ export function moveDocumentSelection(document: Document, alter: string, directi
   const moved = measureMove(document, anchor, from, host, alter, direction, granularity, state.navigation.xHint);
   if (moved === null) return false;
   const focus = moved.focus;
+  if (reveal && alter === "extend" && !startsSelection(document, focus)) return true;
   applyDocumentSelection(document, alter === "extend" ? moved.canonicalAnchor ?? anchor : focus, focus, moved.xHint);
   if (reveal && host !== null) revealMove(host, focus);
   return true;
+}
+
+/** Ask the page before a key turns the caret into a selection. */
+function startsSelection(document: Document, focus: Point): boolean {
+  const { anchorNode, isCollapsed, focusNode, focusOffset } = documentSelection(document);
+  if (!isCollapsed || anchorNode === null || focus.node === focusNode && focus.offset === focusOffset) return true;
+  return dispatchTrustedEvent(anchorNode, new Event("selectstart", { bubbles: true, cancelable: true, composed: true })) &&
+    documentSelection(document).anchorNode === anchorNode;
 }
 
 /**
@@ -252,6 +282,7 @@ function moveToParagraphEdge(document: Document, host: Element, alter: string, d
   const moved = measureMove(document, selection.isCollapsed ? from : kept, from, host, alter, direction, "paragraphboundary", null);
   if (moved === null) return false;
   const to = moved.focus;
+  if (alter === "extend" && !startsSelection(document, to)) return true;
   if (alter !== "extend") applyDocumentSelection(document, to, to, moved.xHint);
   else if (selection.isCollapsed) applyDocumentSelection(document, from, to, moved.xHint);
   else if (state.backward === forward) applyDocumentSelection(document, to, kept, moved.xHint);
@@ -261,10 +292,10 @@ function moveToParagraphEdge(document: Document, host: Element, alter: string, d
 }
 
 /** Apply a resolved pointer or navigation result through the document's associated Range. */
-export function applyDocumentSelection(document: Document, base: Point, focus: Point, xHint: number | null, directionless = false): void {
+export function applyDocumentSelection(document: Document, base: Point, focus: Point, xHint: number | null, directionless = false, press?: RepeatedPress): void {
   const state = stateOf(document);
   const selection = documentSelection(document);
-  const navigation = { anchorUpstream: base.upstream, upstream: focus.upstream, xHint, directionless };
+  const navigation = { anchorUpstream: base.upstream, upstream: focus.upstream, xHint, directionless, press };
   if (state.control === null && base.node === selection.anchorNode && base.offset === selection.anchorOffset &&
       focus.node === selection.focusNode && focus.offset === selection.focusOffset) {
     state.navigation = navigation;
@@ -275,6 +306,12 @@ export function applyDocumentSelection(document: Document, base: Point, focus: P
       newRange(document, base.node, base.offset, focus.node, focus.offset);
     select(state, next, backward, navigation);
   }
+}
+
+/** The repeated click that made the selection, if nothing changed it since. */
+export function selectionPress(document: Document): RepeatedPress | null {
+  const { range, control, navigation } = stateOf(document);
+  return range === null || control !== null ? null : navigation.press ?? null;
 }
 
 export function documentSelectionAnchor(document: Document, hit?: Point): Point | null {

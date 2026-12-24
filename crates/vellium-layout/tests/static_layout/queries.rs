@@ -3596,6 +3596,10 @@ fn pointer_selection_resolves_words_click_halves_and_wrapped_paragraphs() {
         (5, 0.1, Unit::Word, 5, 8),
         (8, 0.1, Unit::Word, 8, 9),
         (12, 0.1, Unit::Word, 10, 15),
+        // A double click on Windows takes the spaces after the word too.
+        (2, 0.1, Unit::WordAndSpaces, 0, 5),
+        (8, 0.1, Unit::WordAndSpaces, 8, 10),
+        (12, 0.1, Unit::WordAndSpaces, 10, 15),
     ] {
         let h = hit(offset, fraction, unit);
         assert_eq!(

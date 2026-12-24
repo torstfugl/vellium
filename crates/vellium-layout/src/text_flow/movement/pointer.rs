@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: MIT
-use super::{Edge, Flows, Geometry};
+use super::{Edge, Flows, Geometry, WordKind};
 use vellium_types::engine::{Affinity, CaretPosition, HitSelection, PointerUnit};
 
 impl Flows {
+    /// The position Chromium gives a caret that a press puts there.
+    pub(crate) fn canonical_caret(
+        &mut self,
+        geometry: &Geometry<'_>,
+        caret: CaretPosition,
+    ) -> CaretPosition {
+        self.navigation(geometry)
+            .canonical(geometry.document, caret)
+    }
+
     /// A word click expands the insertion position to the segment on its
     /// right in DOM order. A paragraph click includes its terminating break.
     pub(crate) fn enclosing_unit(
@@ -48,7 +58,7 @@ impl Flows {
         let paragraph_end = previous_edge
             .zip(following)
             .and_then(|(i, j)| block_break(i, j).map(|end| (i, end)));
-        if unit == PointerUnit::Word
+        if matches!(unit, PointerUnit::Word | PointerUnit::WordAndSpaces)
             && let Some((i, end)) = paragraph_end
         {
             return Some(HitSelection {
@@ -80,7 +90,7 @@ impl Flows {
                     end: caret,
                 });
             }
-            PointerUnit::Word => {
+            PointerUnit::Word | PointerUnit::WordAndSpaces => {
                 let in_word = |j: usize| {
                     same(j)
                         && units[j].word == units[i].word
@@ -91,6 +101,12 @@ impl Flows {
                     first -= 1;
                 }
                 while in_word(last + 1) {
+                    last += 1;
+                }
+                let space =
+                    |j: usize| same(j) && units[j].kind == WordKind::Space && !units[j].newline;
+                while unit == PointerUnit::WordAndSpaces && !units[last].newline && space(last + 1)
+                {
                     last += 1;
                 }
             }

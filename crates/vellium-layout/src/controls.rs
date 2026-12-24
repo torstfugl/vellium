@@ -311,6 +311,7 @@ fn editing_text(
         value,
         state.map_or(0..0, |state| state.start..state.end),
         state.is_some_and(|state| state.backward),
+        state.is_some_and(|state| state.upstream),
         preedit.map_or(&[], |state| &state.preedit),
         preedit.map_or(0, |state| state.cursor),
         password,

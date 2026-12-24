@@ -19,6 +19,13 @@ pub const NO_STRING: u32 = u32::MAX;
 pub const STYLE_IMPORTANT: u8 = 1 << 0;
 /// SET_SELECTION flags bit for a selection whose focus is at its start.
 pub const SELECTION_BACKWARD: u8 = 1 << 0;
+/// SET_SELECTION flags bit for a focus at a soft wrap that shows at the end
+/// of the line before it.
+pub const SELECTION_UPSTREAM: u8 = 1 << 1;
+/// SET_SELECTION flags bit for a selection that scrolls nothing into view.
+pub const SELECTION_KEEP_SCROLL: u8 = 1 << 2;
+/// Every SET_SELECTION flag.
+pub const SELECTION_FLAGS: u8 = SELECTION_BACKWARD | SELECTION_UPSTREAM | SELECTION_KEEP_SCROLL;
 pub const FOCUS_BLUR: u32 = 1 << 0;
 pub const FOCUS_PREVENT_SCROLL: u32 = 1 << 1;
 

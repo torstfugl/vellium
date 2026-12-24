@@ -120,6 +120,8 @@ pub struct TextEdit {
     pub start: u32,
     pub end: u32,
     pub backward: bool,
+    /// The focus shows at the end of the line it wraps from.
+    pub upstream: bool,
     pub preedit: Box<[u16]>,
     pub cursor: u32,
 }

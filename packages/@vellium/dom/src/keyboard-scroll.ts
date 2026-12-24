@@ -7,6 +7,8 @@ import type { Document, Element, Node } from "./document.js";
 import { computed } from "./editing/copy.js";
 import { caretAt } from "./editing/drop.js";
 import { editingHostFor } from "./editing/host.js";
+import { measureMove } from "./editing/movement.js";
+import type { Point } from "./editing/movement.js";
 import type { KeyboardEvent } from "./events.js";
 import { newRange } from "./range.js";
 import type { Range } from "./range.js";
@@ -69,7 +71,12 @@ function movePage(host: Element, forward: boolean, extend: boolean): boolean {
   const y = Math.min(Math.max(edge + page - moved, edges.top + 1), edges.bottom - 1);
   const found = caretAt(document, before.left, y);
   if (found === null || !host.contains(found.startContainer)) return moved !== 0;
-  const focus = { node: found.startContainer, offset: found.startOffset, upstream: false };
+  let focus: Point = { node: found.startContainer, offset: found.startOffset, upstream: false };
+  // A page that ends on the last line goes to its end, and to the start on the first.
+  const end = (granularity: string) => measureMove(document, focus, focus, host, "move", forward ? "forward" : "backward", granularity, null)?.focus;
+  const last = end("documentboundary");
+  const own = end("lineboundary");
+  if (last !== undefined && last.node === own?.node && last.offset === own.offset) focus = last;
   applyDocumentSelection(document, extend ? { node: anchorNode, offset: anchorOffset, upstream: false } : focus, focus, null);
   if (scroller !== null) scroller.scrollTop += at(focus.node, focus.offset).top - before.top;
   return true;

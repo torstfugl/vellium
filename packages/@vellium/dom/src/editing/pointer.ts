@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
-import { connectedInputTarget, Element, focusedElement, focusFromPointer, nativeRead, nodeId } from "../document.js";
+import { connectedInputTarget, Element, finishComposition, focusedElement, focusFromPointer, nativeRead, nodeId } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
 import { comparePoints, nodeIndex, nodeLength, nodeRoot } from "../range.js";
-import { applyDocumentSelection, documentSelection, documentSelectionAnchor } from "../selection.js";
+import { applyDocumentSelection, documentSelection, documentSelectionAnchor, selectionPress } from "../selection.js";
 import { computed } from "./copy.js";
 import { editingHostFor, isEditable } from "./host.js";
 import { revealMove } from "./movement.js";
@@ -12,11 +12,11 @@ import type { Point } from "./movement.js";
 type Unit = { start: Point; end: Point };
 export type DocumentPress = { target: Element; host: Element | null; clickCount: number; directionless: boolean; base: Unit };
 
-function hitUnit(target: Element, x: number, y: number, clickCount: number, anchor: Point | null): Unit | null {
+function hitUnit(target: Element, x: number, y: number, clickCount: number, anchor: Point | null, spaces = false): Unit | null {
   if (!target.isConnected) return null;
   let result: unknown;
   try {
-    result = nativeRead(target, 20, { x, y, clickCount, anchor: anchor ? nodeId(anchor.node) : 0, anchorOffset: anchor?.offset ?? 0 });
+    result = nativeRead(target, 20, { x, y, clickCount, spaces, anchor: anchor ? nodeId(anchor.node) : 0, anchorOffset: anchor?.offset ?? 0 });
   } catch {
     // A retired document or a DOM without layout has no selectable hit.
     return null;
@@ -115,20 +115,30 @@ function extendPress(press: DocumentPress, unit: Unit, time: number): void {
   const backward = comparePoints(unit.start.node, unit.start.offset, start.node, start.offset) < 0;
   const base = backward ? end : start;
   const focus = withinBoundaries(base, backward ? unit.start : unit.end, backward);
-  applyDocumentSelection(press.target.ownerDocument, base, focus, null, press.directionless);
+  const repeated = press.clickCount > 1 ? { base: press.base, clickCount: press.clickCount } : undefined;
+  applyDocumentSelection(press.target.ownerDocument, base, focus, null, press.directionless, repeated);
   focusSelectionHost(base, focus, backward, time);
   if (press.host && base.node === focus.node && base.offset === focus.offset) revealMove(press.host, focus);
 }
 
 export function beginDocumentPress(document: Document, target: Element, x: number, y: number,
-  clickCount: number, shift: boolean, directionless: boolean, time: number): DocumentPress | null {
+  clickCount: number, shift: boolean, os: string | undefined, time: number): DocumentPress | null {
+  // Chromium on macOS lets a press with Shift take either end.
+  const directionless = os === "macos";
+  finishComposition(document, time);
   const anchor = shift ? documentSelectionAnchor(document) : null;
   const first = hitUnit(target, x, y, 1, anchor);
   if (!first || !dispatchTrustedEvent(first.start.node, new Event("selectstart", { bubbles: true, cancelable: true }), time)) return null;
   // A listener can reflow the paragraph, move the target or remove its frame.
   if (!target.isConnected || target.ownerDocument !== document || !document.defaultView) return null;
-  const unit = hitUnit(target, x, y, clickCount, anchor);
+  const repeated = shift && !directionless ? selectionPress(document) : null;
+  const unit = hitUnit(target, x, y, repeated?.clickCount ?? (shift ? 1 : clickCount), anchor);
   if (!unit) return null;
+  if (repeated !== null) {
+    const press = { target, host: editingHostFor(repeated.base.start.node), directionless, ...repeated };
+    extendPress(press, unit, time);
+    return press;
+  }
   const liveAnchor = shift ? documentSelectionAnchor(document, unit.start) : null;
   const start = liveAnchor ?? besideBoundary(unit.start, true);
   const end = liveAnchor ?? besideBoundary(unit.end, true);
@@ -138,8 +148,9 @@ export function beginDocumentPress(document: Document, target: Element, x: numbe
     return null;
   }
   const base = { start, end };
-  const press = { target, host: editingHostFor(base.start.node), clickCount, directionless, base };
-  extendPress(press, liveAnchor ? unit : base, time);
+  const press = { target, host: editingHostFor(base.start.node), clickCount: shift ? 1 : clickCount, directionless, base };
+  const spaced = os === "windows" && clickCount === 2 && !shift ? hitUnit(target, x, y, clickCount, null, true) : null;
+  extendPress(press, liveAnchor ? unit : spaced ?? base, time);
   return press;
 }
 

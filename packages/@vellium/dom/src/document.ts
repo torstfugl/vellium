@@ -5,7 +5,7 @@ import { shared, sharedSymbol } from "./related-realms.js";
 import { canvasContext, canvasDataURL, canvasToBlob, resizeCanvas } from "./canvas.js";
 import type { CanvasRenderingContext2D } from "./canvas.js";
 
-import { AtomKind, ElementState, FocusFlags, Journal, NO_STRING, NodeType, Opcode, RECORD_BYTES, SELECTION_BACKWARD, STYLE_IMPORTANT } from "./journal.js";
+import { AtomKind, ElementState, FocusFlags, Journal, NO_STRING, NodeType, Opcode, RECORD_BYTES, SELECTION_BACKWARD, SELECTION_KEEP_SCROLL, SELECTION_UPSTREAM, STYLE_IMPORTANT } from "./journal.js";
 import type { JournalAtom } from "./journal.js";
 import {
   aliasEventTarget, CompositionEvent, createLegacyEvent, CustomEvent, defaultPassive, dispatchTrustedEvent, DOMException,
@@ -16,14 +16,17 @@ import {
 import { dataset, DOMTokenList, HTMLCollection, NodeList } from "./collections.js";
 import { reflectedEvent } from "./handlers.js";
 import { FileList, fileList } from "./file-list.js";
-import { backspaceStart, clusterEnd, clusterStart } from "./editing/characters.js";
+import { backspaceStart, clusterEnd, clusterStart, lineEnd, lineStart } from "./editing/characters.js";
 import { runTextCommand, textCommand } from "./editing/commands.js";
 import { composeInHost, finishHostComposition, hostComposing } from "./editing/composition.js";
-import { documentClip } from "./editing/copy.js";
+import { computed, documentClip } from "./editing/copy.js";
 import { replayHistory } from "./editing/history.js";
+import { editingKeybinding } from "./editing/keybindings.js";
+import type { EditingCommand } from "./editing/keybindings.js";
 import { editingHostFor, editingState, inputMode, isEditable, isEditingHost, setEditingState } from "./editing/host.js";
 import { selectAllContents, selectAllRange } from "./editing/select-all.js";
 import { selectedRange } from "./editing/typing.js";
+import { clickedText, moveWord } from "./editing/words.js";
 import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
@@ -36,7 +39,7 @@ import {
   AbstractRange, createRange, installRangeGeometry, NodeRange, Range, rangesAfterInsert, rangesBeforeRemove, rangesMergeText,
   rangesReplaceData, rangesSplitText, StaticRange,
 } from "./range.js";
-import { documentSelection, editingHostFocused, publishSelection, Selection, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
+import { documentSelection, editingHostFocused, holdSelectionChange, publishSelection, scheduleControl, Selection, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
 import {
   ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved,
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
@@ -1591,9 +1594,12 @@ function updateEditability(root: Node, inherited: boolean): void {
   }
 }
 
+const isLink = (element: Element): boolean =>
+  (element.localName === "a" || element.localName === "area") && element.hasAttribute("href");
+
 function naturalTabIndex(element: HTMLElement): number {
   return formControl(element) || implementsNode(element, HTMLIFrameElement) || detailsForSummary(element) !== null ||
-    (element.localName === "a" || element.localName === "area") && element.hasAttribute("href") ? 0 : -1;
+    isLink(element) ? 0 : -1;
 }
 
 function renderedStyle(element: Element, property: "display" | "visibility" | "white-space"): string {
@@ -1635,7 +1641,9 @@ export function focusable(element: HTMLElement, known = new Map<Element, boolean
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
   const modal = documents.get(element.ownerDocument)?.modalDialogs?.at(-1);
   if (modal && !flatTreeContains(modal, element)) return false;
-  if (!(implementsNode(element, HTMLDialogElement) && element.open) && !/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && naturalTabIndex(element) < 0 && !isEditingHost(element)) return false;
+  if (!(implementsNode(element, HTMLDialogElement) && element.open) && !/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && 
+      // A link in editable content is text, and takes no focus of its own.
+      (naturalTabIndex(element) < 0 || isLink(element) && isEditable(element)) && !isEditingHost(element)) return false;
   return displayed(element, known) && !["hidden", "collapse"].includes(renderedStyle(element, "visibility"));
 }
 
@@ -1928,7 +1936,7 @@ export function focusSelectedHost(document: Document, host: HTMLElement): void {
 }
 
 /** A press focuses what is already under the pointer, so nothing scrolls. */
-export function focusFromPointer(document: Document, target: Element | null, time: number, preventScroll = true): void {
+export function focusFromPointer(document: Document, target: Element | null, time: number, preventScroll = true, at?: { x: number; y: number }): void {
   const path = elementChain(target);
   if (path.some(disabledControl)) return;
   let next: HTMLElement | null = null;
@@ -1947,39 +1955,87 @@ export function focusFromPointer(document: Document, target: Element | null, tim
     }
   }
   if (next !== null && textControl(next) && !selections.has(next)) moveCaret(next, next.value);
+  // The caret is in place before the focus shows it, so the field does not scroll away from the press.
+  const hit = at !== undefined && next !== null && next !== documents.get(document)!.active && textControl(next) ?
+    pointerTextOffset(next, at.x, at.y) : null;
+  if (hit !== null) setTextSelection(next as TextControl, hit.offset, hit.offset, undefined, false);
   // A press that moves no focus leaves the keyboard in charge of the focus ring.
   const state = documents.get(document)!;
   if (next !== null && next !== state.active) state.keyboardModality = false;
   focus(document, next, preventScroll, time);
 }
 
-export type PointerSelection = { control: TextControl; anchor: number };
+type TextUnit = { start: number; end: number };
+export type PointerSelection = { control: TextControl; base: TextUnit; clickCount: number };
 
-function pointerTextOffset(control: TextControl, x: number, y: number): number | null {
-  if (!control.isConnected || focusedElement(control.ownerDocument) !== control || disabledControl(control)) return null;
+function pointerTextOffset(control: TextControl, x: number, y: number): { offset: number; upstream: boolean } | null {
+  if (!control.isConnected || disabledControl(control)) return null;
   try {
-    const offset = nativeRead(control, 12, { x, y });
-    return typeof offset === "number" ? offset : null;
+    const hit = nativeRead(control, 12, { x, y });
+    if (!Array.isArray(hit)) return null;
+    const [[, offset, upstream]] = hit as [[number, number, boolean]];
+    return { offset, upstream };
   } catch {
     // Controls that lack laid-out text have no offset to select.
     return null;
   }
 }
 
-export function beginPointerSelection(document: Document, target: Element, x: number, y: number, extend: boolean): PointerSelection | null {
-  const control = focusedElement(document);
-  if (!textControl(control) || !control.contains(target) || isComposing(document)) return null;
-  const offset = pointerTextOffset(control, x, y);
-  if (offset === null) return null;
-  const selection = selectionFor(control);
-  const anchor = extend ? (selection.direction === "backward" ? selection.end : selection.start) : offset;
-  setTextSelection(control, Math.min(anchor, offset), Math.max(anchor, offset), offset < anchor ? "backward" : "forward", extend);
-  return { control, anchor };
+/** The word or paragraph around an offset, though not where a password has words. */
+function clickedUnit(control: TextControl, offset: number, clickCount: number, spaces = false): TextUnit {
+  if (clickCount > 1 && concealed(control)) return { start: 0, end: control.value.length };
+  return clickedText(control.value, offset, clickCount, spaces);
 }
 
-export function updatePointerSelection({ control, anchor }: PointerSelection, x: number, y: number): void {
-  const offset = pointerTextOffset(control, x, y);
-  if (offset !== null) setTextSelection(control, Math.min(anchor, offset), Math.max(anchor, offset), offset < anchor ? "backward" : "forward");
+/** Select from the unit a press took to the one under the pointer. */
+function selectUnits({ control, base, clickCount }: PointerSelection, to: TextUnit, upstream = false): void {
+  const backward = to.start < base.start;
+  const [anchor, focus] = backward ? [base.end, to.start] : [base.start, to.end];
+  setTextSelection(control, Math.min(anchor, focus), Math.max(anchor, focus), backward ? "backward" : "forward", false, false,
+    { upstream, x: null, press: clickCount > 1 ? { base, clickCount } : null });
+}
+
+export function beginPointerSelection(document: Document, target: Element, x: number, y: number, clickCount: number, extend: boolean): PointerSelection | null {
+  const control = focusedElement(document);
+  if (!textControl(control) || !control.contains(target)) return null;
+  finishComposition(document);
+  const hit = focusedElement(document) === control ? pointerTextOffset(control, x, y) : null;
+  if (hit === null) return null;
+  const { offset, upstream } = hit;
+  const spaces = clickCount === 2 && documents.get(document)!.platform?.windows === true;
+  if (!extend) {
+    const press = { control, clickCount, base: clickedUnit(control, offset, clickCount) };
+    selectUnits(press, spaces ? clickedUnit(control, offset, clickCount, true) : press.base, upstream && clickCount === 1);
+    return press;
+  }
+  const { start, end, direction } = selectionFor(control);
+  const anchor = direction === "backward" ? end : start;
+  // A press after a double click goes on by words, and after a triple click by paragraphs.
+  const press = { control, ...caretStates.get(control)?.press ?? { base: { start: anchor, end: anchor }, clickCount: 1 } };
+  selectUnits(press, clickedUnit(control, offset, press.clickCount), upstream && press.clickCount === 1);
+  return press;
+}
+
+/** Whether a press in the focused field is on the text it has selected. */
+export function pressedOnSelection(document: Document, x: number, y: number): boolean {
+  const control = focusedElement(document);
+  const hit = textControl(control) ? pointerTextOffset(control, x, y) : null;
+  if (hit === null) return false;
+  const { start, end } = selectionFor(control as TextControl);
+  return start < hit.offset && hit.offset < end;
+}
+
+export function updatePointerSelection(press: PointerSelection, x: number, y: number): void {
+  const { control, clickCount } = press;
+  if (focusedElement(control.ownerDocument) !== control || press.base.end > control.value.length) return;
+  const hit = pointerTextOffset(control, x, y);
+  if (hit !== null) selectUnits(press, clickedUnit(control, hit.offset, clickCount), hit.upstream && clickCount === 1);
+}
+
+/** A press in a field reports what it selected once it is released. */
+export function endPointerSelection({ control }: PointerSelection): void {
+  const { start, end } = selectionFor(control);
+  if (start !== end) queueSelect(control);
 }
 
 export function noteKeyboardModality(document: Document): void {
@@ -2100,7 +2156,8 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
 }
 
 function tabFocus(document: Document, next: HTMLElement | null, time: number): void {
-  if (next !== null && textControl(next)) setTextSelection(next, 0, next.value.length);
+  // Tab selects what an input holds. A textarea gets its caret back.
+  if (next !== null && implementsNode(next, HTMLInputElement) && textControl(next)) moveSelection(next, 0, next.value.length);
   noteKeyboardModality(document);
   focus(document, next, false, time);
 }
@@ -2288,24 +2345,56 @@ function selectionFor(element: TextControl): ControlSelection {
   return { start: Math.min(start, element.value.length), end: Math.min(end, element.value.length), direction };
 }
 
+/** What a field's caret keeps beside its offsets, until the selection changes. */
+type CaretState = {
+  /** At a soft wrap, the caret shows at the end of the line before. */
+  upstream: boolean;
+  /** The horizontal place that moving up and down keeps. */
+  x: number | null;
+  /** The words or paragraphs a repeated click took. */
+  press: { base: TextUnit; clickCount: number } | null;
+};
+const caretStates = new WeakMap<TextControl, CaretState>();
+
 function writeSelection(element: TextControl, selection: ControlSelection): void {
+  const caret = caretStates.get(element);
+  // The words or lines a click takes may end out of view, which moves nothing under the pointer.
   journalFor(element)?.record(Opcode.SetSelection, nodeId(element), selection.start, selection.end,
-    selection.direction === "backward" ? SELECTION_BACKWARD : 0);
+    (selection.direction === "backward" ? SELECTION_BACKWARD : 0) | (caret?.upstream ? SELECTION_UPSTREAM : 0) |
+    (caret?.press ? SELECTION_KEEP_SCROLL : 0));
 }
 
-function setTextSelection(element: TextControl, start: number, end: number, direction?: string, notify = true, preview = false): void {
+function queueSelect(element: TextControl): void {
+  queueDocumentTask(element.ownerDocument, () => dispatchTrustedEvent(element, new Event("select", { bubbles: true })));
+}
+
+function setTextSelection(element: TextControl, start: number, end: number, direction?: string, notify = true, preview = false,
+                          caret?: CaretState): void {
   end = Math.min(end, element.value.length);
   start = Math.min(start, end);
   const next: ControlSelection = { start, end, direction: direction === "backward" ? "backward" : "forward" };
   const previous = selectionFor(element);
+  const upstream = caretStates.get(element)?.upstream ?? false;
+  if (caret === undefined) caretStates.delete(element);
+  else caretStates.set(element, caret);
   selections.set(element, next);
-  if (start === previous.start && end === previous.end && next.direction === previous.direction) return;
+  const unchanged = start === previous.start && end === previous.end && next.direction === previous.direction;
+  if (unchanged && upstream === (caret?.upstream ?? false)) return;
   const composition = compositions.get(element.ownerDocument);
   if (!preview && textControl(element) && !(composition?.control === element && composition.preview)) writeSelection(element, next);
+  if (unchanged) return;
   if (textControl(element)) textControlSelectionChanged(element, next);
   if (!notify) return;
   endHistoryGroup(element);
-  queueDocumentTask(element.ownerDocument, () => dispatchTrustedEvent(element, new Event("select", { bubbles: true })));
+  queueSelect(element);
+}
+
+/** A key moved the selection, which only a selection of text reports. */
+function moveSelection(control: TextControl, anchor: number, focus: number, caret?: CaretState): void {
+  const { start, end } = selectionFor(control);
+  endHistoryGroup(control);
+  if (anchor !== focus && (Math.min(anchor, focus) !== start || Math.max(anchor, focus) !== end)) queueSelect(control);
+  setTextSelection(control, Math.min(anchor, focus), Math.max(anchor, focus), focus < anchor ? "backward" : "forward", false, false, caret);
 }
 
 /** Queues a task on the document's event loop, or a timer or microtask outside the engine. */
@@ -2957,7 +3046,8 @@ function activation(element: HTMLElement, event: MouseEvent): ((canceled: boolea
   }
   if (implementsNode(element, HTMLAnchorElement) && element.hasAttribute("href")) {
     return canceled => {
-      if (canceled || !element.hasAttribute("href")) return;
+      // A link in editable content is edited, not followed.
+      if (canceled || !element.hasAttribute("href") || isEditable(element)) return;
       const url = element.href;
       const name = element.getAttribute("download");
       if (name !== null && url.startsWith("blob:")) platform?.save?.(url, name);
@@ -3041,7 +3131,7 @@ function fireComposition(control: TextControl, type: string, data: string, time?
   }), time);
 }
 
-function finishComposition(document: Document, time?: number): void {
+export function finishComposition(document: Document, time?: number): void {
   finishHostComposition(document, time);
   const current = compositions.get(document);
   if (current === undefined) return;
@@ -3214,9 +3304,12 @@ function applyEditHistory(control: TextControl, redo: boolean, time: number): bo
   from.pop();
   to.push(entry);
   history.grouping = false;
-  control[userValue](state.value);
   const { start, end, direction } = state.selection;
-  setTextSelection(control, start, end, direction, false);
+  editValue(control, selectionFor(control), () => {
+    control[userValue](state.value);
+    setTextSelection(control, start, end, direction, false);
+    return true;
+  });
   textInput(control, type, null, false, time);
   return false;
 }
@@ -3230,6 +3323,14 @@ function pastedText(control: TextControl, text: string): string {
     text.replace(/[\r\n]+$/, "").replace(/\r\n?|\n/g, " ");
 }
 
+/** Edits the value and then the selection, which reports only whether it is another one in the end. */
+function editValue(control: TextControl, before: ControlSelection, edit: () => boolean): boolean {
+  const changed = holdSelectionChange(control, edit);
+  const { start, end } = selectionFor(control);
+  if (start !== before.start || end !== before.end) scheduleControl(control);
+  return changed;
+}
+
 function editText(control: TextControl, range: { start: number; end: number }, data: string | null, inputType: string, time: number, scripted = false): boolean {
   const before = editState(control);
   const value = before.value;
@@ -3240,11 +3341,14 @@ function editText(control: TextControl, range: { start: number; end: number }, d
   if (inserted !== null && length !== undefined && value.length - (end - start) + inserted.length > Number(length)) return false;
   const inputData = inputType === "insertText" || inputType === "insertFromPaste" ? data : null;
   if (!scripted && !textBeforeInput(control, inputType, inputData, false, time)) return true;
-  if (!editable(control) || control.value !== value) return false;
+  if (!editable(control) || control.value !== value || start === end && inserted === null) return false;
   const replacement = inserted ?? "";
-  if (replaceText(control, start, end, replacement)) {
+  if (editValue(control, before.selection, () => {
+    if (!replaceText(control, start, end, replacement)) return false;
     const caret = Math.min(start + replacement.length, control.value.length);
     setTextSelection(control, caret, caret, undefined, false);
+    return true;
+  })) {
     rememberEdit(control, before, inputType, time);
     textInput(control, inputType, inputData === null ? null : inserted, false, time);
   }
@@ -3383,83 +3487,101 @@ function editControl(control: TextControl, key: string, time: number, text: stri
       data = text;
       inputType = "insertText";
   }
-  if (data === null && from === to) return false;
   return editText(control, { start: from, end: to }, data, inputType, time, scripted);
 }
 
-function lineStart(value: string, position: number): number {
-  return position === 0 ? 0 : value.lastIndexOf("\n", position - 1) + 1;
+/** Delete to a word's or line's edge, or the selection. */
+function deleteInControl(control: TextControl, command: EditingCommand, time: number): boolean {
+  const { start, end } = selectionFor(control);
+  const forward = command.endsWith("Forward");
+  if (start !== end) return editText(control, { start, end }, null, `deleteContent${forward ? "Forward" : "Backward"}`, time);
+  const caret = { upstream: caretStates.get(control)?.upstream ?? false, x: null };
+  const to = command.startsWith("deleteWord") ? wordFrom(control, start, forward) :
+    moveByLine(control, start, "lineboundary", forward, caret).offset;
+  return editText(control, { start: Math.min(start, to), end: Math.max(start, to) }, null, command, time);
 }
 
-function lineEnd(value: string, position: number): number {
-  const next = value.indexOf("\n", position);
-  return next === -1 ? value.length : next;
+const movementKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+
+/** Whether a field shows its value as bullets, which have no words. */
+function concealed(control: TextControl): boolean {
+  return implementsNode(control, HTMLInputElement) && control.type === "password";
 }
 
-const movementKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
+function wordFrom(control: TextControl, offset: number, forward: boolean): number {
+  if (concealed(control)) return forward ? control.value.length : 0;
+  return moveWord(control.value, offset, forward, !!documents.get(control.ownerDocument)!.platform?.windows);
+}
 
-let wordSegmenter: Intl.Segmenter | undefined;
-
-function moveWord(value: string, offset: number, forward: boolean, windows: boolean): number {
-  // V8 embeddings without ICU still group marks with their base character.
-  const parts = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-    ? (wordSegmenter ??= new Intl.Segmenter(undefined, { granularity: "word" })).segment(value)
-    : Array.from(value.matchAll(/[\p{L}\p{M}\p{N}_]+|\s+|[^\s\p{L}\p{M}\p{N}_]+/gu),
-        m => ({ segment: m[0], index: m.index, isWordLike: /^[\p{L}\p{M}\p{N}_]/u.test(m[0]) }));
-  let previousStart = 0;
-  let punctuation = false;
-  let nextEnd: number | undefined;
-  for (const { segment, index, isWordLike } of parts) {
-    const space = /^\s+$/u.test(segment);
-    const punct = !space && !isWordLike;
-    if (!forward && index >= offset) break;
-    if (!space && !(punct && punctuation)) previousStart = index;
-    if (forward && nextEnd !== undefined) {
-      if (!(punct && punctuation) && !(windows && space)) break;
-      nextEnd = index + segment.length;
-    } else if (forward && !space && index + segment.length > offset) {
-      nextEnd = index + segment.length;
-    }
-    punctuation = punct;
+/** Move a field's caret over the lines on screen, or over those of the value in a document without layout. */
+function moveByLine(control: TextControl, offset: number, granularity: "line" | "lineboundary", forward: boolean,
+                    { upstream, x }: { upstream: boolean; x: number | null }): { offset: number; upstream: boolean; x: number | null } {
+  try {
+    const id = nodeId(control);
+    const moved = nativeRead(control, 19, {
+      anchor: id, anchorOffset: offset, anchorUpstream: upstream, offset, upstream, scope: 0, alter: "move",
+      direction: forward ? "forward" : "backward", granularity, xHint: x,
+    }) as { offset: number; upstream: boolean; xHint: number | null } | null;
+    if (moved !== null) return { offset: moved.offset, upstream: moved.upstream, x: moved.xHint };
+  } catch {
+    // Without layout only the value's own breaks make lines.
   }
-  return forward ? nextEnd ?? value.length : previousStart;
+  const { value } = control;
+  const start = lineStart(value, offset);
+  const end = lineEnd(value, offset);
+  let to: number;
+  if (granularity === "lineboundary") to = forward ? end : start;
+  else if (forward) to = end < value.length ? Math.min(end + 1 + offset - start, lineEnd(value, end + 1)) : value.length;
+  else to = start > 0 ? Math.min(lineStart(value, start - 1) + offset - start, start - 1) : 0;
+  return { offset: to, upstream: false, x: null };
+}
+
+/** The lines that a page key passes: those that fit in the part of the field it moves. */
+function pageLines(control: TextControl): number {
+  const height = parseFloat(computed(control, "line-height")) || parseFloat(computed(control, "font-size")) * 1.2;
+  const { clientHeight } = control as TextControl & { clientHeight: number };
+  return Math.max(1, Math.floor(clientHeight * 0.875 / height)) || 1;
 }
 
 function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean): void {
   const value = control.value;
   const { start, end, direction } = selectionFor(control);
-  const focus = direction === "backward" ? start : end;
-  const anchor = direction === "backward" ? end : start;
+  const backward = direction === "backward";
+  const focus = backward ? start : end;
+  const anchor = backward ? end : start;
   const multiline = implementsNode(control, HTMLTextAreaElement);
   const root = event.ctrlKey || event.metaKey;
-  let next: number;
-  switch (event.key) {
-    case "ArrowLeft":
-      next = word ? moveWord(value, focus, false, false) : !event.shiftKey && start !== end ? start : clusterStart(value, focus);
-      break;
-    case "ArrowRight":
-      next = word ? moveWord(value, focus, true, !!documents.get(control.ownerDocument)!.platform?.windows) : !event.shiftKey && start !== end ? end : clusterEnd(value, focus);
-      break;
-    case "ArrowUp": {
-      const line = lineStart(value, focus);
-      next = multiline && line > 0 ? Math.min(lineStart(value, line - 1) + focus - line, line - 1) : 0;
-      break;
+  const forward = ["ArrowRight", "ArrowDown", "End", "PageDown"].includes(event.key);
+  let to: { offset: number; upstream: boolean; x: number | null } = { offset: focus, upstream: false, x: null };
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    if (word) to.offset = wordFrom(control, focus, forward);
+    else if (!event.shiftKey && start !== end) to.offset = forward ? end : start;
+    else to.offset = forward ? clusterEnd(value, focus) : clusterStart(value, focus);
+  } else if (!multiline) {
+    if (event.key.startsWith("Page")) return;
+    to.offset = forward ? value.length : 0;
+  } else if (event.key === "Home" || event.key === "End") {
+    const at = { upstream: caretStates.get(control)?.upstream ?? false, x: null };
+    if (root) to.offset = forward ? value.length : 0;
+    else to = moveByLine(control, focus, "lineboundary", forward, at);
+  } else {
+    const page = event.key.startsWith("Page");
+    if (root && page) return;
+    // Without Shift, a selection's end that the key points to moves.
+    to = { upstream: false, x: null, ...caretStates.get(control), offset: event.shiftKey ? focus : forward ? end : start };
+    const paragraph = lineStart(value, to.offset);
+    for (let line = page ? pageLines(control) : 1; line > 0;) {
+      const { offset } = to;
+      to = moveByLine(control, offset, "line", forward, to);
+      // With Control the arrows go to the next paragraph.
+      if (!root || lineStart(value, to.offset) !== paragraph || to.offset === (forward ? value.length : 0)) line--;
     }
-    case "ArrowDown": {
-      const line = lineEnd(value, focus);
-      next = multiline && line < value.length ?
-        Math.min(line + 1 + focus - lineStart(value, focus), lineEnd(value, line + 1)) : value.length;
-      break;
-    }
-    case "Home":
-      next = root || !multiline ? 0 : lineStart(value, focus);
-      break;
-    default:
-      next = root || !multiline ? value.length : lineEnd(value, focus);
+    // A page that ends on the last line goes to its end, and to the start on the first.
+    const edge = forward ? value.length : 0;
+    if (page && moveByLine(control, to.offset, "lineboundary", forward, to).offset === edge) to.offset = edge;
   }
-  endHistoryGroup(control);
-  if (event.shiftKey) setTextSelection(control, Math.min(anchor, next), Math.max(anchor, next), next < anchor ? "backward" : "forward");
-  else setTextSelection(control, next, next);
+  const from = event.shiftKey ? anchor : to.offset;
+  moveSelection(control, from, to.offset, { upstream: to.upstream && from === to.offset, x: to.x, press: null });
 }
 
 /** macOS's Control+A and Control+E in a field, as moveToParagraphEdge in a host. */
@@ -3467,10 +3589,10 @@ function moveToLineEdge(control: TextControl, forward: boolean, extend: boolean)
   const value = control.value;
   const { start, end, direction } = selectionFor(control);
   const to = forward ? lineEnd(value, end) : lineStart(value, start);
-  endHistoryGroup(control);
-  if (!extend) setTextSelection(control, to, to);
-  else if (start !== end) setTextSelection(control, forward ? start : to, forward ? to : end, direction);
-  else if (to !== start) setTextSelection(control, Math.min(start, to), Math.max(start, to), forward ? "forward" : "backward");
+  if (!extend) moveSelection(control, to, to);
+  else if (start === end) moveSelection(control, start, to);
+  else if (direction === "backward") moveSelection(control, forward ? to : end, forward ? start : to);
+  else moveSelection(control, forward ? start : to, forward ? to : end);
 }
 
 export function spaceActivates(target: Element | null): target is HTMLElement {
@@ -3523,6 +3645,10 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
       return menuEdit(document, letter === "c" ? "copy" : letter === "x" ? "cut" : "paste", time, target);
     }
   }
+  const clipboardKey = key.isComposing || key.type !== "keydown" || key.altKey || key.metaKey || documents.get(document)!.platform?.mac ? null :
+    key.key === "Insert" && key.ctrlKey && !key.shiftKey ? "copy" : key.key === "Insert" && key.shiftKey && !key.ctrlKey ? "paste" :
+    key.key === "Delete" && key.shiftKey && !key.ctrlKey ? "cut" : null;
+  if (clipboardKey !== null) return menuEdit(document, clipboardKey, time, target);
   if (!key.isComposing && key.type === "keydown" && key.key.toLowerCase() === "a" &&
       (documents.get(document)!.platform?.mac ? key.metaKey && !key.ctrlKey : key.ctrlKey || key.metaKey) &&
       !key.altKey && !key.shiftKey) {
@@ -3548,6 +3674,11 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     }
   }
   const modifiers = key.ctrlKey || key.altKey || key.metaKey;
+  const platform = documents.get(document)!.platform;
+  const command = modifiers ? editingKeybinding(platform?.mac ? "macos" : platform?.windows ? "windows" : "linux", key) : null;
+  if (command !== null && target === focusedElement(document) && textControl(target) && editable(target)) {
+    return deleteInControl(target, command, time);
+  }
   if (key.isComposing || modifiers && text === null) return false;
   if (!modifiers && key.type === "keydown" && key.key === "Tab") {
     moveTabFocus(document, key.shiftKey, time);

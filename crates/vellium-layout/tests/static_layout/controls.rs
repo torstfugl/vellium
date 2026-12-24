@@ -7,12 +7,18 @@ use vellium_journal::{BatchDecoder, BatchWriter};
 use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId, Point, Rect,
-    engine::{DocumentEngine, FrameInput, Query, QueryValue, SelectMode},
+    engine::{
+        Affinity, CaretPosition, DocumentEngine, FrameInput, HitSelection, Query, QueryValue,
+        SelectMode,
+    },
     fragment::{
         DecorationKind, Fragment, FragmentContent, FragmentKind, FragmentTree, PaintColor,
         PathCommand,
     },
-    journal::{ElementState as State, FOCUS_PREVENT_SCROLL, Opcode, SELECTION_BACKWARD},
+    journal::{
+        ElementState as State, FOCUS_PREVENT_SCROLL, Opcode, SELECTION_BACKWARD,
+        SELECTION_KEEP_SCROLL, SELECTION_UPSTREAM,
+    },
     render::{FrameTick, Viewport, resource_channel},
 };
 
@@ -115,7 +121,7 @@ fn paints_preedit_and_selection_and_round_trips_utf16_positions() {
         engine
             .query(
                 &frame(),
-                Query::OffsetFromPoint(
+                Query::CaretInField(
                     NodeId::from_raw(field),
                     Point {
                         x: rect.origin.x,
@@ -125,8 +131,14 @@ fn paints_preedit_and_selection_and_round_trips_utf16_positions() {
             )
             .unwrap()
     };
-    assert_eq!(offset(&mut engine, start), QueryValue::Number(1.0));
-    assert_eq!(offset(&mut engine, end), QueryValue::Number(3.0));
+    assert_eq!(
+        offset(&mut engine, start),
+        caret_in(field, 1, Affinity::Downstream)
+    );
+    assert_eq!(
+        offset(&mut engine, end),
+        caret_in(field, 3, Affinity::Downstream)
+    );
     let has_fill = |tree: &FragmentTree, color| {
         tree.nodes.values().any(|fragment| {
             fragment.owner.raw() == field
@@ -154,7 +166,10 @@ fn paints_preedit_and_selection_and_round_trips_utf16_positions() {
     apply(&mut engine, &mut journal, writer);
     let cursor = caret(&mut engine, field, 1);
     assert!(cursor.origin.x > start.origin.x);
-    assert_eq!(offset(&mut engine, cursor), QueryValue::Number(1.0));
+    assert_eq!(
+        offset(&mut engine, cursor),
+        caret_in(field, 1, Affinity::Downstream)
+    );
     let tree = engine.snapshot().0;
     assert_ne!(glyphs(tree, field), base);
     assert!(has_fill(
@@ -180,7 +195,7 @@ fn paints_preedit_and_selection_and_round_trips_utf16_positions() {
         engine
             .query(
                 &frame(),
-                Query::OffsetFromPoint(
+                Query::CaretInField(
                     NodeId::from_raw(empty),
                     Point {
                         x: empty_caret.origin.x + 24.0,
@@ -189,7 +204,7 @@ fn paints_preedit_and_selection_and_round_trips_utf16_positions() {
                 )
             )
             .unwrap(),
-        QueryValue::Number(0.0)
+        caret_in(empty, 0, Affinity::Downstream)
     );
 }
 
@@ -247,7 +262,7 @@ fn reveals_the_caret_in_scrolled_inputs_and_wrapped_textareas() {
             engine
                 .query(
                     &frame(),
-                    Query::OffsetFromPoint(
+                    Query::CaretInField(
                         NodeId::from_raw(field),
                         Point {
                             x: last.origin.x,
@@ -256,7 +271,7 @@ fn reveals_the_caret_in_scrolled_inputs_and_wrapped_textareas() {
                     )
                 )
                 .unwrap(),
-            QueryValue::Number(f64::from(end))
+            caret_in(field, end, Affinity::Downstream)
         );
 
         let mut writer = BatchWriter::new();
@@ -1777,5 +1792,149 @@ fn cached_invokers_follow_the_target_popover_across_open_and_close() {
         if open {
             assert_eq!(by_id("inside").unwrap().1.is_expanded(), None);
         }
+    }
+}
+
+fn caret_in(field: u32, offset: u32, affinity: Affinity) -> QueryValue {
+    let caret = CaretPosition {
+        node: NodeId::from_raw(field),
+        offset,
+        affinity,
+    };
+    QueryValue::HitSelection(Some(HitSelection {
+        start: caret,
+        end: caret,
+    }))
+}
+
+#[test]
+fn a_wrapped_textarea_moves_by_its_lines_on_screen() {
+    use vellium_layout::EditingPlatform;
+    use vellium_types::engine::{
+        CaretAlter, CaretDirection as D, CaretGranularity as G, CaretMove,
+    };
+    let mut fixture = Fixture::new(
+        "body { margin: 0 } textarea { font: 20px/24px monospace; width: 8ch; height: 200px; padding: 0; border: 0 }",
+    );
+    let field = fixture.element(BODY, "textarea", &[]);
+    let pack = fixture.pack();
+    for platform in [
+        EditingPlatform::Unix,
+        EditingPlatform::Mac,
+        EditingPlatform::Windows,
+    ] {
+        let (send, _updates) = resource_channel();
+        let mut engine =
+            StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+                .unwrap()
+                .with_editing_platform(platform);
+        let mut journal = decoder(&pack);
+        let mut writer = BatchWriter::new();
+        // Shown as "one two ", "three" and "x".
+        writer
+            .record(Opcode::SetValue, 0, field, "one two three\nx", 0)
+            .unwrap();
+        writer
+            .record(Opcode::SetSelection, SELECTION_UPSTREAM, field, 8, 8)
+            .unwrap();
+        writer
+            .record(Opcode::Focus, 0, field, FOCUS_PREVENT_SCROLL, 0)
+            .unwrap();
+        apply(&mut engine, &mut journal, writer);
+        let mut step = |offset, affinity, direction, granularity, x_hint| {
+            let from = CaretPosition {
+                node: NodeId::from_raw(field),
+                offset,
+                affinity,
+            };
+            let request = CaretMove {
+                anchor: from,
+                from,
+                scope: None,
+                alter: CaretAlter::Move,
+                direction,
+                granularity,
+                x_hint,
+            };
+            let QueryValue::CaretMove(Some(moved)) =
+                engine.query(&frame(), Query::CaretMove(request)).unwrap()
+            else {
+                panic!("no move from {offset}");
+            };
+            (moved.focus.offset, moved.focus.affinity, moved.x_hint)
+        };
+        let (down, up) = (Affinity::Downstream, Affinity::Upstream);
+        // The end of the first line is not the start of the second.
+        let end = (8, up, None);
+        assert_eq!(step(2, down, D::Forward, G::LineBoundary, None), end);
+        assert_eq!(step(8, up, D::Forward, G::LineBoundary, None), end);
+        assert_eq!(step(8, up, D::Backward, G::LineBoundary, None).0, 0);
+        assert_eq!(step(8, down, D::Backward, G::LineBoundary, None).0, 8);
+        assert_eq!(step(8, down, D::Forward, G::LineBoundary, None).0, 13);
+        // Up and down keep their horizontal place past a short line.
+        let (offset, affinity, x) = step(12, down, D::Down, G::Line, None);
+        assert_eq!((offset, affinity), (15, down));
+        assert_eq!(step(offset, affinity, D::Up, G::Line, x).0, 12);
+        assert_eq!(step(3, down, D::Up, G::Line, None).0, 0);
+        assert_eq!(step(14, down, D::Down, G::Line, None).0, 15);
+
+        // The upstream caret shows on the first line.
+        let shown = engine
+            .snapshot()
+            .0
+            .nodes
+            .values()
+            .find(|fragment| matches!(fragment.content, FragmentContent::EditingRect(_)))
+            .unwrap();
+        assert!(shown.border_box.origin.y < 24.0);
+
+        // Below the text, Windows keeps the horizontal place.
+        let below = Query::CaretInField(NodeId::from_raw(field), Point { x: 1.0, y: 150.0 });
+        let offset = if platform == EditingPlatform::Windows {
+            14
+        } else {
+            15
+        };
+        assert_eq!(
+            engine.query(&frame(), below).unwrap(),
+            caret_in(field, offset, down)
+        );
+    }
+}
+
+#[test]
+fn a_selection_can_keep_the_scroll_offset_of_its_field() {
+    let mut fixture =
+        Fixture::new("input { font: 16px/18px monospace; width: 95px; height: 34px }");
+    let field = fixture.element(BODY, "input", &[]);
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let mut journal = decoder(&pack);
+    let mut writer = BatchWriter::new();
+    writer
+        .record(Opcode::SetValue, 0, field, "one two three four", 0)
+        .unwrap();
+    writer.record(Opcode::SetSelection, 0, field, 0, 0).unwrap();
+    writer
+        .record(Opcode::Focus, 0, field, FOCUS_PREVENT_SCROLL, 0)
+        .unwrap();
+    apply(&mut engine, &mut journal, writer);
+    // A query lays the page out, which reveals the caret of the edit.
+    caret(&mut engine, field, 0);
+    for (flags, scrolls) in [(SELECTION_KEEP_SCROLL, false), (0, true)] {
+        let mut writer = BatchWriter::new();
+        writer
+            .record(Opcode::SetSelection, flags, field, 0, 18)
+            .unwrap();
+        apply(&mut engine, &mut journal, writer);
+        caret(&mut engine, field, 0);
+        let scroll = box_fragment(engine.snapshot().0, field)
+            .scroll
+            .as_deref()
+            .unwrap();
+        assert_eq!(scroll.offset.x > 0.0, scrolls);
     }
 }

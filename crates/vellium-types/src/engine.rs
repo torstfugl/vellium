@@ -510,6 +510,8 @@ pub struct CaretPosition {
 pub enum PointerUnit {
     Character,
     Word,
+    /// A word with the spaces after it, as a double click takes on Windows.
+    WordAndSpaces,
     Paragraph,
 }
 
@@ -631,7 +633,7 @@ pub enum Query<'a> {
     CssAnimations(NodeId),
     CaretMove(CaretMove),
     CaretRect(NodeId, u32),
-    OffsetFromPoint(NodeId, Point),
+    CaretInField(NodeId, Point),
     /// Client rects of the rendered text that the UTF-16 range of a Text node
     /// covers, one per text box piece per line, as Chromium's
     /// `Range.getClientRects()` gives for a range inside one Text node.

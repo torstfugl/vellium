@@ -109,9 +109,12 @@ pub(super) fn editable_range(document: &Document, anchor: Caret, focus: Caret) -
 pub(super) fn block(document: &Document, node: NodeId) -> NodeId {
     ancestors(document, node)
         .find(|&n| {
-            document
-                .computed_style(n)
-                .is_some_and(|css| css.get_display().outside() == DisplayOutside::Block)
+            document.computed_style(n).is_some_and(|css| {
+                !matches!(
+                    css.get_display().outside(),
+                    DisplayOutside::Inline | DisplayOutside::None
+                )
+            })
         })
         .unwrap_or(document.root())
 }

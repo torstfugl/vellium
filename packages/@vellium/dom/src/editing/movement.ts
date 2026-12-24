@@ -5,7 +5,9 @@ import { nodeRoot } from "../range.js";
 import { syncCaretScroll } from "../scroll.js";
 
 export type Point = { node: Node; offset: number; upstream: boolean };
-export type Navigation = { anchorUpstream: boolean; upstream: boolean; xHint: number | null; directionless: boolean };
+/** The words or paragraphs a repeated click took, which a press with Shift goes on with. */
+export type RepeatedPress = { base: { start: Point; end: Point }; clickCount: number };
+export type Navigation = { anchorUpstream: boolean; upstream: boolean; xHint: number | null; directionless: boolean; press?: RepeatedPress };
 export const initialNavigation: Navigation = { anchorUpstream: false, upstream: false, xHint: null, directionless: false };
 type WirePoint = { node: number; offset: number; upstream: boolean };
 type Moved = WirePoint & { canonicalAnchor?: WirePoint; xHint: number | null };

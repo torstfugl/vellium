@@ -680,7 +680,7 @@ impl Emitter<'_, '_> {
                     fragment: id,
                     host: owner,
                     focus: (owner, field.positions.focus()),
-                    upstream: false,
+                    upstream: field.positions.upstream(),
                     edit_revision: 0,
                 });
             }

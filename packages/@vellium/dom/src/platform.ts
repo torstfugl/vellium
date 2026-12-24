@@ -220,6 +220,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
     // the event goes to where it starts.
     const owner = focused.ownerDocument;
     const control = clipboardControl(owner, focused);
+    if (control && (focused as Element & { type?: string }).type === "password") return;
     const clip = control ? null : documentClip(owner);
     const target = clip?.target ?? focused;
     const data = new DataTransfer();

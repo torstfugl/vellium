@@ -11,6 +11,7 @@ import type { DataTransfer, DropEffect, EffectAllowed } from "./clipboard.js";
 import type { Document, Element } from "./document.js";
 import { acceptsDrop, dropIntoHost } from "./editing/drop.js";
 import type { SelectionDrag } from "./editing/drop.js";
+import { isEditable } from "./editing/host.js";
 import { dispatchTrustedEvent, MouseEvent } from "./events.js";
 import type { MouseInit } from "./events.js";
 import type { DOMFile } from "./file-list.js";
@@ -63,7 +64,7 @@ export function dragSource(target: Element | null): Element | null {
     }
     const name = node.localName;
     if (name === "img" && node.namespaceURI === "http://www.w3.org/1999/xhtml") return node;
-    if (name === "a" && node.hasAttribute("href")) return node;
+    if (name === "a" && node.hasAttribute("href") && !isEditable(node)) return node;
     // Form controls keep pointer gestures for their own editing.
     if (name === "input" || name === "textarea" || name === "select" || name === "button") return null;
   }

@@ -11,12 +11,12 @@ import { editingKey } from "./editing/typing.js";
 import { scrollByKey } from "./keyboard-scroll.js";
 import { dragSlider, pressSlider, releaseSlider } from "./range-input.js";
 import type { SliderDrag } from "./range-input.js";
-import { moveDocumentSelection } from "./selection.js";
+import { documentSelection, moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
   flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
-  onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, spaceActivates, updatePointerSelection,
+  onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, updatePointerSelection, endPointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -205,6 +205,15 @@ class InputController {
     return { target, button, x, y, time, modifiers, detail };
   }
 
+  /** Another button moves the focus and the caret too, but leaves the selection it presses on. */
+  pressAside(target: Element, { x, y }: PointerFields, time: number): void {
+    const { document, os } = this;
+    focusFromPointer(document, target, time, true, { x, y });
+    if (elementChain(target).some(element => /^(input|textarea|select)$/.test(element.localName))) {
+      if (!pressedOnSelection(document, x, y)) beginPointerSelection(document, target, x, y, 1, false);
+    } else if (selectionDragAt(document, x, y) === null) beginDocumentPress(document, target, x, y, 1, false, os, time);
+  }
+
   /** A drag started: the pointer's own gesture ends with pointercancel. */
   cancelForDrag(pointer: Pointer, fields: PointerFields, time: number): void {
     const target = pointer.capture?.isConnected ? pointer.capture : pointer.down;
@@ -333,7 +342,7 @@ class InputController {
       }), time);
       if (allowed && !pointer.scrollbar && fields.button === 0 && !controlClick && target.isConnected) {
         if (fields.shiftKey) extendingSelection(this.document, () => focusFromPointer(this.document, target, time));
-        else focusFromPointer(this.document, target, time);
+        else focusFromPointer(this.document, target, time, true, fields);
         // A press on a draggable source arms a drag instead of a text selection.
         const carried = touch || !fields.isPrimary || fields.shiftKey || detail !== 1 || dragSource(target) !== null ? null :
           selectionDragAt(this.document, fields.x, fields.y);
@@ -341,14 +350,16 @@ class InputController {
         pointer.onSelection = carried !== null;
         pointer.slider = fields.isPrimary ? pressSlider(elementChain(target), fields.x, time) : null;
         if (!touch && pointer.slider === null && dragSource(target) === null && carried === null) {
-          pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, fields.shiftKey);
-          if (pointer.selection === null && !isComposing(this.document) && !elementChain(target).some(el =>
+          pointer.selection = beginPointerSelection(this.document, target, fields.x, fields.y, detail, fields.shiftKey);
+          if (pointer.selection === null && !elementChain(target).some(el =>
             el.localName === "input" || el.localName === "textarea" || el.localName === "select")) {
-            pointer.selection = beginDocumentPress(this.document, target, fields.x, fields.y, detail, fields.shiftKey, this.os === "macos", time);
+            pointer.selection = beginDocumentPress(this.document, target, fields.x, fields.y, detail, fields.shiftKey, this.os, time);
           }
         }
       } else if (fields.button === 0) {
         this.drag.disarm();
+      } else if (allowed && !pointer.scrollbar && !touch && fields.isPrimary && target.isConnected) {
+        this.pressAside(target, fields, time);
       }
       canceled ||= !allowed;
     }
@@ -370,6 +381,7 @@ class InputController {
       if (fields.isPrimary) this.drag.disarm();
       if (pointer.slider !== null) releaseSlider(pointer.slider, time);
       pointer.slider = null;
+      const selected = pointer.selection;
       pointer.selection = null;
       pointer.pendingCapture = null;
       this.capture(pointer, fields, time);
@@ -386,9 +398,11 @@ class InputController {
           }
         }
       }
+      if (selected !== null && "control" in selected) endPointerSelection(selected);
       // A click on selected text that dragged nothing puts the caret there.
       if (type === "pointerup" && pointer.onSelection && fields.button === 0 && pointer.down?.isConnected) {
-        beginDocumentPress(this.document, pointer.down, fields.x, fields.y, 1, false, this.os === "macos", time);
+        if (editingHostFor(pointer.down) === null) documentSelection(this.document).removeAllRanges();
+        else beginDocumentPress(this.document, pointer.down, fields.x, fields.y, 1, false, this.os, time);
       }
       if (fields.button === 0) pointer.onSelection = false;
       const aux = pointer.auxPress;
@@ -431,7 +445,12 @@ class InputController {
     switch (message.type) {
       case "pointerdown": case "pointerup": case "pointermove": case "pointercancel": {
         const hit = connectedInputTarget(this.document, message.target);
-        const target = hit instanceof Element ? hit : hit?.parentElement ?? null;
+        // A press where nothing is, and the drag and release that follow one, go to the root.
+        // A move without a button there may be the pointer leaving the window.
+        const pressing = message.type === "pointerdown" || message.type === "pointerup" || message.fields.buttons !== 0;
+        const root = message.target === 0 && pressing && !message.fields.boundaryUpdate && message.type !== "pointercancel" ?
+          this.document.documentElement : null;
+        const target = hit instanceof Element ? hit : hit?.parentElement ?? root;
         const previous = connectedInputTarget(this.document, message.related);
         return this.dispatchPointer(message.type, target, message.target !== 0 && hit === null,
           previous instanceof Element && previous !== target ? previous : null, message.fields, time);
@@ -521,6 +540,13 @@ class InputController {
       if (move && moveDocumentSelection(this.document, move.alter, move.direction, move.granularity, true)) return true;
       const edited = editingKey(target, os, event, text, time);
       if (edited !== null) return edited;
+    }
+    // Shift goes on with a selection of the page's own text.
+    if (type === "keydown" && fields.shiftKey && !editingHostFor(target ?? this.document.documentElement!) && !documentSelection(this.document).isCollapsed &&
+        !(target !== null && /^(input|textarea|select)$/.test(target.localName))) {
+      const os = this.os === "macos" || this.os === "windows" ? this.os : "linux";
+      const move = movementKeybinding(os, "host", event);
+      if (move && moveDocumentSelection(this.document, move.alter, move.direction, move.granularity, false)) return true;
     }
     if (target === null) return false;
     const changed = keyboardDefault(this.document, target, event, time, text);
