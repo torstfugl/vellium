@@ -102,3 +102,14 @@ test("undo leaves text alone that the page changed since", () => {
   undo(edit);
   assert.equal(edit.host.textContent, "new");
 });
+
+test("undo and redo of a deletion across many paragraphs give back each one", () => {
+  const edit = editor(`<p>a[b</p>${"<p>x</p>".repeat(300)}<p>c]d</p><p>e</p>`);
+  const before = edit.host.innerHTML;
+  edit.key("Delete");
+  assert.equal(edit.host.innerHTML, "<p>ad</p><p>e</p>");
+  undo(edit);
+  assert.equal(edit.host.innerHTML, before);
+  redo(edit);
+  assert.equal(edit.host.innerHTML, "<p>ad</p><p>e</p>");
+});

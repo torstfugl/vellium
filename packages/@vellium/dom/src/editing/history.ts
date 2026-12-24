@@ -39,19 +39,61 @@ function valueOf(target: Node, attribute: string | null): string | null {
   return attribute === null ? target.nodeValue : (target as Element).getAttribute(attribute);
 }
 
+/** The children a node had at some point, each by the one before and the one after it. Null is both ends. */
+type Links = { previous: Map<Node | null, Node | null>; next: Map<Node | null, Node | null> };
+
+function link({ previous, next }: Links, before: Node | null, after: Node | null): void {
+  next.set(before, after);
+  previous.set(after, before);
+}
+
+function linksOf(nodes: readonly Node[]): Links {
+  const links: Links = { previous: new Map(), next: new Map() };
+  let last: Node | null = null;
+  for (const node of nodes) {
+    link(links, last, node);
+    last = node;
+  }
+  link(links, last, null);
+  return links;
+}
+
+/** Takes one change to a child list back. */
+function unwind(links: Links, added: Iterable<Node>, removed: Iterable<Node>, nextSibling: Node | null): void {
+  for (const node of added) {
+    if (!links.next.has(node)) continue;
+    link(links, links.previous.get(node)!, links.next.get(node)!);
+    links.previous.delete(node);
+    links.next.delete(node);
+  }
+  const after = links.next.has(nextSibling) ? nextSibling : null;
+  let last = links.previous.get(after)!;
+  for (const node of removed) {
+    link(links, last, node);
+    last = node;
+  }
+  link(links, last, after);
+}
+
+function nodesOf({ next }: Links): Node[] {
+  const nodes: Node[] = [];
+  for (let node = next.get(null)!; node !== null; node = next.get(node)!) nodes.push(node);
+  return nodes;
+}
+
 const same = (a: Ends | null, b: Ends | null): boolean => a !== null && b !== null && a.every((value, index) => value === b[index]);
 
 /** What an edit changed, by node. An edit builds and rearranges elements outside the host too, so the order says nothing. */
 function changesOf(records: ReturnType<MutationObserver["takeRecords"]>, host: Element): Change[] {
   const changes: Change[] = [];
-  const lists = new Map<Node, Node[]>();
+  const lists = new Map<Node, Links | null>();
   const values = new Map<Node, Set<string | null>>();
   const known = new Set<Node>();
   const made = new Set<Node>();
   const insideNow = (target: Node) => ({ after: host.contains(target) });
   for (const { type, target, attributeName, oldValue, addedNodes, removedNodes } of records) {
     if (type === "childList") {
-      lists.set(target, []);
+      lists.set(target, null);
       for (const node of removedNodes) known.add(node);
       for (const node of addedNodes) if (!known.has(node)) made.add(node);
       continue;
@@ -62,14 +104,9 @@ function changesOf(records: ReturnType<MutationObserver["takeRecords"]>, host: E
     seen.add(attributeName);
     changes.push({ target, attribute: attributeName, before: oldValue, after: valueOf(target, attributeName), inside: insideNow(target) });
   }
-  for (const target of lists.keys()) lists.set(target, [...childrenOf(target)]);
+  for (const target of lists.keys()) lists.set(target, linksOf(childrenOf(target)));
   for (const { type, target, addedNodes, removedNodes, nextSibling } of records.toReversed()) {
-    if (type !== "childList") continue;
-    const added = new Set(addedNodes);
-    const list = lists.get(target)!.filter(node => !added.has(node));
-    const at = nextSibling === null ? -1 : list.indexOf(nextSibling);
-    list.splice(at === -1 ? list.length : at, 0, ...removedNodes);
-    lists.set(target, list);
+    if (type === "childList") unwind(lists.get(target)!, addedNodes, removedNodes, nextSibling);
   }
   for (const node of made) {
     lists.delete(node);
@@ -79,7 +116,8 @@ function changesOf(records: ReturnType<MutationObserver["takeRecords"]>, host: E
     // A set visits what is added to it on the way.
     for (const child of after) if (!known.has(child)) made.add(child);
   }
-  for (const [target, before] of lists) {
+  for (const [target, links] of lists) {
+    const before = nodesOf(links!);
     const after = childrenOf(target);
     const shorter = Math.min(before.length, after.length);
     let start = 0;

@@ -31,6 +31,8 @@ type State = {
   composition: Range | null;
   /** Focus is moving for a pointer selection that goes on from this one. */
   extending: boolean;
+  /** How often the selection has moved. */
+  moves: number;
 };
 
 const states = shared("selection.states", () => new WeakMap<Document, State>());
@@ -43,7 +45,7 @@ function stateOf(document: Document): State {
   let state = states.get(document);
   if (state === undefined) {
     state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false,
-      navigation: initialNavigation, structureChanged: false, published: null, composition: null, extending: false };
+      navigation: initialNavigation, structureChanged: false, published: null, composition: null, extending: false, moves: 0 };
     states.set(document, state);
   }
   return state;
@@ -159,6 +161,9 @@ function scheduleDocument(state: State): void {
 
 let held: TextControl | null = null;
 
+/** Goes up whenever the selection moves, so that something can last until then. */
+export function selectionMoves(document: Document): number { return stateOf(document).moves; }
+
 /** Runs an edit without a selectionchange for what the selection passes on the way. */
 export function holdSelectionChange<T>(control: TextControl, edit: () => T): T {
   const outer = held;
@@ -190,6 +195,7 @@ function associate(state: State, range: Range | null, backward: boolean, control
     if (cause === "script") rangeChanged(state, range);
     else if (cause === "childList") state.structureChanged = true;
     else {
+      state.moves++;
       publishSelection(state.document);
       scheduleDocument(state);
     }
@@ -199,6 +205,7 @@ function associate(state: State, range: Range | null, backward: boolean, control
 /** A script moved the selection's range with a Range method. */
 function rangeChanged(state: State, range: Range): void {
   if (state.range !== range) return;
+  state.moves++;
   // Chromium reselects the range from its start to its end.
   state.control = null;
   state.navigation = initialNavigation;
@@ -218,7 +225,10 @@ function select(state: State, range: Range | null, backward = false, navigation 
   associate(state, range, backward, null, navigation);
   publishSelection(state.document);
   const changed = differs(before, snapshot(state));
-  if (changed) scheduleDocument(state);
+  if (changed) {
+    state.moves++;
+    scheduleDocument(state);
+  }
   return changed;
 }
 

@@ -289,3 +289,25 @@ test("fields edit by the same clusters, and by command", () => {
   assert.equal(field.value, "a");
   assert.deepEqual(events, ["input Z", "input null"]);
 });
+
+test("a deletion that ends in a nested table keeps what follows it in the outer cell", () => {
+  const edit = editor("<table><tr><td>ab[cd<table><tr><td>g]h</td><td>k1</td></tr></table><p>k2</p></td></tr></table>");
+  edit.key("Delete");
+  assert.equal(edit.host.textContent, "abhk1k2");
+});
+
+test("the formatting of deleted text is gone once the caret has moved", () => {
+  const edit = editor("<p>a<b>x|</b></p><p>z</p>");
+  edit.key("Backspace");
+  const [node, offset] = [edit.selection.anchorNode, edit.selection.anchorOffset];
+  edit.selection.collapse(edit.host.lastChild.firstChild, 1);
+  edit.key("y");
+  edit.selection.collapse(node, offset);
+  edit.key("c");
+  assert.equal(edit.host.innerHTML, "<p>ac</p><p>zy</p>");
+
+  const kept = editor("<p>a<b>x|</b></p>");
+  kept.key("Backspace");
+  kept.key("c");
+  assert.equal(kept.host.innerHTML, "<p>a<b>c</b></p>");
+});

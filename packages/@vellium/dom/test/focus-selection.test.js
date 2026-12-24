@@ -121,6 +121,18 @@ test("an element that leaves its place gets blur and focusout while it is still 
   moved.addEventListener("blur", () => place.append("late"), { once: true });
   place.replaceChildren("x");
   assert.equal(place.innerHTML, "x");
+
+  // Or take the focus back each time, which ends with the element's place.
+  for (const leave of [field => other.append(field), field => place.insertBefore(field, place.firstChild), () => place.replaceChildren(),
+    () => { place.textContent = ""; }, field => field.replaceWith("x"), () => { place.innerHTML = ""; }]) {
+    place.replaceChildren("y");
+    const field = place.appendChild(document.createElement("input"));
+    let blurs = 0;
+    field.onblur = () => { blurs++; field.focus(); };
+    field.focus();
+    leave(field);
+    assert.equal(blurs, 1, String(leave));
+  }
 });
 
 test("the focus fixup blurs a focused element that stopped being focusable", () => {

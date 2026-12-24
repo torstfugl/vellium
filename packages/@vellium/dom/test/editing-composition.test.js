@@ -125,3 +125,26 @@ test("the engine hears which text is composed, within the text it has", async ()
     Journal.prototype.documentSelection = write;
   }
 });
+
+test("a number field keeps only the numeric part of a composition", () => {
+  const { document, key, ime } = editor("|");
+  for (const [commit, value] of [["\u5b57", "12"], ["4a", "142"]]) {
+    const field = document.body.appendChild(document.createElement("input"));
+    field.type = "number";
+    field.focus();
+    key("1");
+    ime("start");
+    ime("update", "\u5b57", [1, 1]);
+    ime("commit", commit);
+    key("2");
+    assert.equal(field.value, value);
+  }
+  // The field loses the focus in the middle of one.
+  const field = document.body.appendChild(document.createElement("input"));
+  field.type = "number";
+  field.focus();
+  key("1");
+  ime("update", "\u5b57", [1, 1]);
+  field.blur();
+  assert.equal(field.value, "1");
+});

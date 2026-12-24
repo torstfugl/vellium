@@ -662,8 +662,8 @@ abstract class ParentNode extends Node {
   prepend(...nodes: (Node | string)[]): void { mutate(this, convertNodes(this, nodes), this.firstChild); }
   replaceChildren(...nodes: (Node | string)[]): void {
     const added = convertNodes(this, nodes);
-    blurRemoved(this.childNodes);
-    mutate(this, added, null, [...this.childNodes]);
+    const blurred = blurRemoved(this.childNodes);
+    mutate(this, added, null, [...this.childNodes], blurred);
   }
 }
 
@@ -1644,7 +1644,7 @@ export function focusable(element: HTMLElement, known = new Map<Element, boolean
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
   const modal = documents.get(element.ownerDocument)?.modalDialogs?.at(-1);
   if (modal && !flatTreeContains(modal, element)) return false;
-  if (!(implementsNode(element, HTMLDialogElement) && element.open) && !/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") && 
+  if (!(implementsNode(element, HTMLDialogElement) && element.open) && !/^[+-]?\d/.test(element.getAttribute("tabindex")?.trim() ?? "") &&
       // A link in editable content is text, and takes no focus of its own.
       (naturalTabIndex(element) < 0 || isLink(element) && isEditable(element)) && !isEditingHost(element)) return false;
   return displayed(element, known) && !["hidden", "collapse"].includes(renderedStyle(element, "visibility"));
@@ -3175,6 +3175,16 @@ export function finishComposition(document: Document, time?: number): void {
   const { control } = current;
   if (current.updated && textControl(control)) {
     if (current.preview) writePreedit(control, "", 0);
+    if (numberField(control) && textOf(control) === current.value) {
+      const { start, end } = current;
+      const taken = numericText(current.value, start, end, current.text);
+      if (taken !== current.text) {
+        replaceText(control, start, end, taken);
+        setTextSelection(control, start + taken.length, start + taken.length, undefined, false);
+        current.value = textOf(control);
+        textInput(control, "insertCompositionText", taken === "" ? null : taken, true, time);
+      }
+    }
     if (textOf(control) !== current.committed) writeValue(control, textOf(control));
     writeSelection(control, selectionFor(control));
     if (textOf(control) === current.value && textOf(control) !== current.before.value) rememberComposition(control, current.before);
@@ -3205,7 +3215,7 @@ function textBeforeInput(control: TextControl, type: string, data: string | null
   }), time);
 }
 
-function textInput(control: TextControl, type: string, data: string | null, composing: boolean, time: number): void {
+function textInput(control: TextControl, type: string, data: string | null, composing: boolean, time?: number): void {
   dispatchTrustedEvent(control, new InputEvent("input", {
     inputType: type, data, isComposing: composing, bubbles: true, composed: true,
   }), time);
@@ -3282,6 +3292,7 @@ export function inputComposition(document: Document, target: number, kind: ImeKi
     return false;
   }
   if (session !== undefined) {
+    if (numberField(control)) text = numericText(session.value, session.start, session.end, text);
     updateComposition(session, text, null, time);
     finishComposition(document, time);
     return false;
@@ -3375,7 +3386,10 @@ function pastedText(control: TextControl, text: string): string {
     text.replace(/[\r\n]+$/, "").replace(/\r\n?|\n/g, " ");
 }
 
-/** The value a field had before the user edited it, until a change event reports the edits. */
+function numberField(control: TextControl): boolean {
+  return implementsNode(control, HTMLInputElement) && control.type === "number";
+}
+
 /** The part of an insertion that a number field takes: what can still become a number. */
 function numericText(text: string, start: number, end: number, inserted: string): string {
   let taken = "";
@@ -3385,6 +3399,7 @@ function numericText(text: string, start: number, end: number, inserted: string)
   return taken;
 }
 
+/** The value a field had before the user edited it, until a change event reports the edits. */
 const uncommitted = new WeakMap<TextControl, string>();
 
 function commitChange(control: TextControl, time?: number): void {
@@ -3422,7 +3437,7 @@ function editText(control: TextControl, range: { start: number; end: number }, d
   // What does not fit or is not part of a number stays out, and so does the edit if nothing is left.
   if (inserted !== null && inserted !== "") {
     if (length !== undefined) inserted = fitting(inserted, Number(length) - value.length + (end - start));
-    if (implementsNode(control, HTMLInputElement) && control.type === "number") inserted = numericText(value, start, end, inserted);
+    if (numberField(control)) inserted = numericText(value, start, end, inserted);
     if (inserted === "") return false;
   }
   const replacement = inserted ?? "";
@@ -3816,8 +3831,9 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     implicitSubmit(target, time);
   } else if (!modifiers && key.type === "keydown" && arrowKeys.has(key.key) && implementsNode(target, HTMLInputElement) && target.type === "radio") {
     const forward = key.key === "ArrowRight" || key.key === "ArrowDown";
+    const others = new Set<Node>(target.radioGroup());
     const group = [...descendants(target.getRootNode())].filter((node): node is HTMLInputElement =>
-      node === target || implementsNode(node, HTMLInputElement) && [...target.radioGroup()].includes(node) && focusable(node));
+      node === target || others.has(node) && focusable(node as HTMLInputElement));
     const next = group.at((group.indexOf(target) + (forward ? 1 : -1)) % group.length)!;
     if (next === target) return false;
     focus(document, next, false, time);
@@ -5837,7 +5853,7 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   return true;
 }
 
-function mutate(parent: Node, incoming: readonly Node[], before: Node | null, removed: readonly Node[] = []): void {
+function mutate(parent: Node, incoming: readonly Node[], before: Node | null, removed: readonly Node[] = [], blurred = false): void {
   if (!implementsNode(parent, ParentNode)) fail("HierarchyRequestError", "This node cannot have children");
   if (before !== null) {
     expectNode(before);
@@ -5874,7 +5890,10 @@ function mutate(parent: Node, incoming: readonly Node[], before: Node | null, re
   }
 
   // Listeners can have changed the tree, so what was checked is checked again.
-  if (blurRemoved(replacing)) return mutate(parent, incoming, before, removed.filter(child => child.parentNode === parent));
+  // One that takes the focus back keeps it until the element is gone.
+  if (!blurred && blurRemoved(replacing)) {
+    return mutate(parent, incoming, before, removed.filter(child => child.parentNode === parent), true);
+  }
   for (const child of removed) unlink(parent, child, true, false);
   for (const fragment of incoming) {
     if (implementsNode(fragment, DocumentFragment) && fragment.hasChildNodes()) {

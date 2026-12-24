@@ -5,7 +5,7 @@ import { childrenOf } from "../document.js";
 import type { Element, Node, Text } from "../document.js";
 import { newRange, nodeIndex } from "../range.js";
 import type { Range } from "../range.js";
-import { documentSelection } from "../selection.js";
+import { documentSelection, selectionMoves } from "../selection.js";
 import { backspaceStart, clusterEnd } from "./characters.js";
 import { blockOf, isBlock } from "./copy.js";
 import { measureMove } from "./movement.js";
@@ -15,20 +15,18 @@ import type { CaretPoint } from "./text.js";
 export type DeletionUnit = "character" | "word" | "lineboundary";
 
 const formatting = new Set("b strong i em u s strike del ins sub sup".split(" "));
-const typingStyles = new WeakMap<Element, { styles: Element[]; node: Node | null; offset: number }>();
+const typingStyles = new WeakMap<Element, { styles: Element[]; moves: number }>();
 
 /** Give text typed at the caret this formatting, innermost first, until the selection moves. */
 export function keepTypingStyle(host: Element, styles: Element[]): void {
-  const { anchorNode: node, anchorOffset: offset } = documentSelection(host.ownerDocument);
   if (styles.length === 0) typingStyles.delete(host);
-  else typingStyles.set(host, { styles, node, offset });
+  else typingStyles.set(host, { styles, moves: selectionMoves(host.ownerDocument) });
 }
 
 /** The formatting to give text typed at the caret. */
 export function typingStyle(host: Element): Element[] {
   const kept = typingStyles.get(host);
-  const { anchorNode, anchorOffset, isCollapsed } = documentSelection(host.ownerDocument);
-  return kept !== undefined && isCollapsed && kept.node === anchorNode && kept.offset === anchorOffset ? kept.styles : [];
+  return kept?.moves === selectionMoves(host.ownerDocument) ? kept.styles : [];
 }
 
 /** Whether a caret has nothing before it, or after it, on its line. */
@@ -191,7 +189,7 @@ function deleteAcrossCells(range: Range, host: Element, startCell: Element | nul
   const [rows, cells] = [within("tr"), [...within("td"), ...within("th")]];
   const start = range.cloneRange();
   const end = range.cloneRange();
-  if (startCell !== null) start.setEnd(startCell, childrenOf(startCell).length);
+  if (startCell !== null && !startCell.contains(endCell)) start.setEnd(startCell, childrenOf(startCell).length);
   else start.setEndBefore(outerTable(endCell, host, range.startContainer));
   end.setStart(endCell, 0);
   end.deleteContents();
