@@ -91,20 +91,34 @@ pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
     (digest(&SHA256, &bytes).as_ref() == checksum).then_some(bytes)
 }
 
-pub(crate) fn write_entries(entries: Vec<(PathBuf, Vec<u8>)>) {
+pub(crate) struct NewEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) bytes: Vec<u8>,
+    /// Even an entry with more code makes way, since V8 did not take it.
+    pub(crate) replaces: bool,
+}
+
+pub(crate) fn fits(bytes: &[u8]) -> bool {
+    (1..=MAX_CACHE_BYTES).contains(&bytes.len())
+}
+
+pub(crate) fn write_entries(entries: Vec<NewEntry>) {
     if !entries.is_empty() {
         let _ = std::thread::Builder::new()
             .name("vellium-module-cache".into())
             .spawn(move || {
-                for (path, bytes) in entries {
-                    let _ = write(&path, &bytes);
+                for entry in &entries {
+                    let _ = write(entry);
                 }
             });
     }
 }
 
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if bytes.is_empty() || bytes.len() > MAX_CACHE_BYTES {
+fn write(entry: &NewEntry) -> io::Result<()> {
+    let NewEntry { path, bytes, .. } = entry;
+    // Another window of the app may have run more code than this one.
+    let larger = || read(path).is_some_and(|other| other.len() >= bytes.len());
+    if !entry.replaces && larger() {
         return Ok(());
     }
     let Some(parent) = path.parent() else {
@@ -140,7 +154,29 @@ fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 mod tests {
     use std::env;
 
-    use super::cache_directory_with;
+    use super::{NewEntry, cache_directory_with, read, write};
+
+    #[test]
+    fn an_entry_gives_way_only_to_more_code_or_when_it_is_no_use() {
+        let root = env::temp_dir().join(format!("vellium-cache-entry-{}", std::process::id()));
+        let path = root.join("entry");
+        let put = |bytes: &[u8], replaces| {
+            write(&NewEntry {
+                path: path.clone(),
+                bytes: bytes.to_vec(),
+                replaces,
+            })
+            .unwrap();
+            read(&path).unwrap()
+        };
+        assert_eq!(put(b"start", false), b"start");
+        assert_eq!(put(b"start and key", false), b"start and key");
+        assert_eq!(put(b"click", false), b"start and key");
+        assert_eq!(put(b"click", true), b"click");
+        std::fs::write(&path, [7; 100]).unwrap();
+        assert_eq!(put(b"start", false), b"start");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn cache_directory_uses_xdg_override() {

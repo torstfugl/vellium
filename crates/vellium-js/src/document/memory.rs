@@ -55,6 +55,64 @@ impl IdleCollection {
     }
 }
 
+/// When to cache the code that the user's keys and clicks ran, so that the first
+/// keys of the next start find it compiled. It takes some milliseconds, so it
+/// waits for a pause and does one module at a time. It writes only a few times,
+/// and waits longer after a pause that had no new code.
+pub(super) struct CodeCaching {
+    at: Option<Instant>,
+    delay: Duration,
+    left: u8,
+    module: usize,
+    grew: bool,
+}
+
+impl CodeCaching {
+    const DELAY: Duration = Duration::from_secs(3);
+    const LONGEST: Duration = Duration::from_secs(48);
+
+    pub(super) fn new() -> Self {
+        Self {
+            at: None,
+            delay: Self::DELAY,
+            left: 4,
+            module: 0,
+            grew: false,
+        }
+    }
+
+    pub(super) fn input(&mut self, now: Instant) {
+        self.at = (self.left > 0).then(|| now + self.delay);
+    }
+
+    pub(super) fn wait(&self, now: Instant) -> Option<Duration> {
+        self.at.map(|at| at.saturating_duration_since(now))
+    }
+
+    /// The module to look at now.
+    pub(super) fn due(&self, now: Instant) -> Option<usize> {
+        self.at.filter(|at| *at <= now).map(|_| self.module)
+    }
+
+    /// Whether the module had new code, or nothing if there was no such module.
+    pub(super) fn looked(&mut self, grew: Option<bool>) {
+        if let Some(grew) = grew {
+            self.grew |= grew;
+            self.module += 1;
+            return;
+        }
+        if self.grew {
+            self.left -= 1;
+            self.delay = Self::DELAY;
+        } else {
+            self.delay = (self.delay * 2).min(Self::LONGEST);
+        }
+        self.at = None;
+        self.module = 0;
+        self.grew = false;
+    }
+}
+
 pub(super) fn visibility_pressure(
     current: &mut WindowVisibilityUpdate,
     update: WindowVisibilityUpdate,
@@ -103,6 +161,58 @@ mod tests {
         assert!(idle.take_due(at(15)));
         assert!(!idle.take_due(at(60)));
         assert_eq!(idle.wait(at(60)), None);
+    }
+
+    #[test]
+    fn code_is_cached_in_the_first_pauses_after_input() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut caching = CodeCaching::new();
+        assert_eq!(caching.wait(start), None);
+        for pause in 0..4 {
+            caching.input(at(pause * 10));
+            caching.input(at(pause * 10 + 2));
+            assert_eq!(caching.due(at(pause * 10 + 4)), None);
+            assert_eq!(
+                caching.wait(at(pause * 10 + 4)),
+                Some(Duration::from_secs(1))
+            );
+            let now = at(pause * 10 + 5);
+            assert_eq!(caching.due(now), Some(0));
+            caching.looked(Some(true));
+            assert_eq!(
+                (caching.due(now), caching.wait(now)),
+                (Some(1), Some(Duration::ZERO))
+            );
+            caching.looked(Some(false));
+            caching.looked(None);
+            assert_eq!((caching.due(at(100)), caching.wait(now)), (None, None));
+        }
+        caching.input(at(50));
+        assert_eq!(caching.wait(at(50)), None);
+    }
+
+    #[test]
+    fn a_key_stops_the_caching_and_pauses_without_new_code_wait_longer() {
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut caching = CodeCaching::new();
+        caching.input(at(0));
+        caching.looked(Some(false));
+        caching.input(at(4));
+        assert_eq!(caching.due(at(6)), None);
+        assert_eq!(caching.due(at(7)), Some(1));
+        caching.looked(None);
+        for wait in [6, 12, 24, 48, 48, 48] {
+            caching.input(at(100));
+            assert_eq!(caching.wait(at(100)), Some(Duration::from_secs(wait)));
+            caching.looked(None);
+        }
+        caching.input(at(200));
+        caching.looked(Some(true));
+        caching.looked(None);
+        caching.input(at(300));
+        assert_eq!(caching.wait(at(300)), Some(Duration::from_secs(3)));
     }
 
     #[test]

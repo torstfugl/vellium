@@ -374,7 +374,16 @@ pub(crate) struct Loader {
     imports: VecDeque<(Url, v8::Global<v8::PromiseResolver>)>,
     served: Option<ServedModules>,
     cache_root: Option<PathBuf>,
-    cache_misses: Option<Vec<(PathBuf, v8::Global<v8::Module>)>>,
+    cached: Vec<CachedModule>,
+}
+
+/// A module that the code cache can hold, and how many bytes it has for it.
+struct CachedModule {
+    path: PathBuf,
+    module: v8::Global<v8::Module>,
+    bytes: usize,
+    /// V8 did not take what the cache has.
+    rejected: bool,
 }
 
 /// Preserve the Window's DOM constructors when replacing its initial blank Document.
@@ -403,7 +412,7 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: Scri
         imports: VecDeque::new(),
         served: None,
         cache_root,
-        cache_misses: Some(Vec::new()),
+        cached: Vec::new(),
     });
     if let Some(RuntimeModules(modules)) = scope.remove_context_slot::<RuntimeModules>() {
         let scripts: Vec<_> = modules
@@ -652,11 +661,13 @@ fn compile<'s>(
     };
     let global = v8::Global::new(scope, module);
     let loader = scope.context_slot_mut::<Loader>().unwrap();
-    if !cache_hit
-        && let Some(path) = cache_path
-        && let Some(misses) = &mut loader.cache_misses
-    {
-        misses.push((path, global.clone()));
+    if let Some(path) = cache_path {
+        loader.cached.push(CachedModule {
+            path,
+            module: global.clone(),
+            rejected: cached.is_some() && !cache_hit,
+            bytes: cached.filter(|_| cache_hit).map_or(0, |bytes| bytes.len()),
+        });
     }
     loader.scripts.insert(module.script_id()?, key.into());
     loader.modules.insert(
@@ -675,22 +686,51 @@ fn compile<'s>(
 pub(crate) fn finish_startup(scope: &mut PinScope<'_, '_>) {
     let loader = scope.context_slot_mut::<Loader>().unwrap();
     loader.sources.ahead.clear();
-    let misses = loader.cache_misses.take().unwrap_or_default();
-    let entries = misses
-        .into_iter()
-        .filter_map(|(path, module)| {
-            let module = Local::new(scope, module);
-            if module.get_status() != v8::ModuleStatus::Evaluated {
-                return None;
-            }
-            let bytes = module
-                .get_unbound_module_script(scope)
-                .create_code_cache()?
-                .to_vec();
-            Some((path, bytes))
+    let entries = (0..loader.cached.len())
+        .filter_map(|index| {
+            let loader = scope.context_slot::<Loader>().unwrap();
+            (loader.cached[index].bytes == 0).then(|| grown_code(scope, index))?
         })
         .collect();
     module_cache::write_entries(entries);
+}
+
+/// Caches the code of a module if more of its functions have run than before.
+/// V8 compiles a function when it first runs, so the cache of the start has
+/// none of those that a click or a key needs. Says whether there was more, and
+/// nothing after the last module.
+pub(crate) fn cache_used_code(scope: &mut PinScope<'_, '_>, index: usize) -> Option<bool> {
+    let loader = scope.context_slot::<Loader>().unwrap();
+    loader.cached.get(index)?;
+    let entry = grown_code(scope, index);
+    let grew = entry.is_some();
+    module_cache::write_entries(entry.into_iter().collect());
+    Some(grew)
+}
+
+fn grown_code(scope: &mut PinScope<'_, '_>, index: usize) -> Option<module_cache::NewEntry> {
+    let loader = scope.context_slot::<Loader>().unwrap();
+    let module = loader.cached[index].module.clone();
+    let module = Local::new(scope, module);
+    if module.get_status() != v8::ModuleStatus::Evaluated {
+        return None;
+    }
+    let bytes = module
+        .get_unbound_module_script(scope)
+        .create_code_cache()?
+        .to_vec();
+    let loader = scope.context_slot_mut::<Loader>().unwrap();
+    let cached = &mut loader.cached[index];
+    // V8 drops code that has not run for long, so less is not newer.
+    if bytes.len() <= cached.bytes {
+        return None;
+    }
+    cached.bytes = bytes.len();
+    module_cache::fits(&bytes).then(|| module_cache::NewEntry {
+        path: cached.path.clone(),
+        bytes,
+        replaces: std::mem::take(&mut cached.rejected),
+    })
 }
 
 fn cache_path(loader: &Loader, url: &Url, text: &str) -> Option<PathBuf> {

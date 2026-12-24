@@ -237,6 +237,12 @@ fn goes_first(message: &DocumentTask) -> bool {
     }
 }
 
+fn is_key_or_click(message: &DocumentTask) -> bool {
+    use vellium_types::host::Input;
+    matches!(message, DocumentTask::Input { task, .. } if !matches!(task.input, Input::Wheel { .. }))
+        && goes_first(message)
+}
+
 /// Heap observations do not wake the document or move its next deadline.
 fn receive_work(
     receiver: &Receiver<DocumentTask>,
@@ -619,6 +625,7 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<(), DocumentError> {
         let mut idle_pumps = memory::IdlePumps::after(Instant::now());
         let mut idle_collection = memory::IdleCollection::after(Instant::now());
+        let mut code_caching = memory::CodeCaching::new();
         let mut last_sequence = None;
         let mut startup_cached = false;
         let mut pending: Option<QueuedInput> = None;
@@ -635,6 +642,7 @@ impl<'engine> DocumentRunner<'engine> {
                 .into_iter()
                 .chain(idle_pumps.wait(before_wait))
                 .chain(idle_collection.wait(before_wait).filter(|_| may_collect))
+                .chain(code_caching.wait(before_wait).filter(|_| may_collect))
                 .chain(left.then_some(Duration::ZERO))
                 .min();
             let first = receive_work(receiver, wait, || self.isolate.heap_sample());
@@ -699,6 +707,9 @@ impl<'engine> DocumentRunner<'engine> {
                 }
                 only_hints = false;
                 active |= matches!(message, DocumentTask::Input { .. });
+                if is_key_or_click(&message) {
+                    code_caching.input(Instant::now());
+                }
                 if let DocumentTask::Input {
                     task,
                     reply,
@@ -829,6 +840,10 @@ impl<'engine> DocumentRunner<'engine> {
                 }
                 last_sequence = Some(tick.sequence);
             } else if only_hints && app_wait.is_none_or(|wait| before_wait.elapsed() < wait) {
+                if may_collect && let Some(module) = code_caching.due(Instant::now()) {
+                    let grew = self.with_realm(|scope, _| loader::cache_used_code(scope, module));
+                    code_caching.looked(grew);
+                }
                 if may_collect && idle_collection.take_due(Instant::now()) {
                     self.isolate.collect_garbage();
                 }

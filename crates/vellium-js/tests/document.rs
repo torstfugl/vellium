@@ -906,6 +906,80 @@ fn packed_module_cache_reopens_and_recovers_from_changed_or_corrupt_data() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// V8 compiles a function when it first runs, so the cache of the start lacks
+/// what a key runs until a pause after one.
+#[test]
+fn the_module_cache_takes_in_the_code_that_a_key_ran() {
+    support::initialize_v8();
+    let root = key(&format!("target/used-code-cache-{}", std::process::id()));
+    let packed = fixture(&[(ScriptKind::ExternalModule, "/entry.js", "/entry.js")]);
+    let body: String = (0..500)
+        .map(|n| format!("sum += {n} * sum % 7; "))
+        .collect();
+    let source = format!(
+        "/*{}*/\naddEventListener('keydown', function onKey() {{ let sum = 1; {body} globalThis.sum = sum; }});",
+        "x".repeat(65536)
+    );
+    let name = ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("http://vellium.invalid/entry.js\0{source}").as_bytes(),
+    );
+    let name: String = name
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let cached = || {
+        let versions = std::fs::read_dir(&root).ok()?.flatten();
+        let mut entries = versions.map(|version| version.path().join(&name));
+        entries.find_map(|entry| Some(entry.metadata().ok()?.len()))
+    };
+    let wait_for = |more_than: u64| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(bytes) = cached().filter(|&bytes| bytes > more_than) {
+                return bytes;
+            }
+            assert!(Instant::now() < deadline, "no entry over {more_than} bytes");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let origin = Instant::now();
+    let (send, receive) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let trace = Trace::default();
+            let source = source.clone();
+            let runner = DocumentRunner::new(
+                options(origin, true),
+                &packed,
+                sources(move |path| {
+                    (path == "/entry.js")
+                        .then(|| ("text/javascript".into(), source.as_bytes().to_vec()))
+                })
+                .with_storage_root(root.clone()),
+                Box::new(Engine::new(trace.clone())),
+                Box::new(Paint(trace)),
+                Instant::now,
+            )
+            .unwrap();
+            runner.run(receive, |_| {}).unwrap();
+        });
+        send.send(tick(origin, 1, 16).into()).unwrap();
+        let start = wait_for(0);
+        send.send(DocumentTask::Input {
+            task: input_tests::key_task(origin, "a", "KeyA", 1),
+            reply: None,
+            coordinates: None,
+        })
+        .unwrap();
+        let used = wait_for(start);
+        drop(send);
+        assert!(used > start + 5000, "{start} bytes became {used}");
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn scripts_and_frame_run_on_the_same_realm_with_engine_bindings() {
     use ScriptKind::*;
