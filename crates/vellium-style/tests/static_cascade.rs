@@ -1324,7 +1324,7 @@ fn an_insert_into_a_long_list_does_not_look_at_every_sibling() {
             middle,
             false,
         ),
-        (".list > span + span { height: 12px }", 999 + COUNT, false),
+        (".list > span + span { height: 12px }", middle, false),
         (
             ".list > .c1:not(:has(> .c2)) { width: 12px }",
             middle,
@@ -1376,6 +1376,12 @@ fn an_insert_into_a_long_list_does_not_look_at_every_sibling() {
             assert!(examined >= COUNT as usize / 2, "{examined}");
         } else {
             assert!(examined < 30, "{examined} elements for {rule}");
+            // Neither does a new class, as an editor gives the focused block.
+            let focus = batch_bytes(&[record(Opcode::SetAttr, middle, CLASS, 0)], &["c1"]);
+            document.apply_journal(&mut decoder, &focus).unwrap();
+            cascade.update(&mut document, media.clone()).unwrap();
+            let examined = document.examined_elements();
+            assert!(examined < 30, "{examined} elements for a class and {rule}");
         }
     }
 }

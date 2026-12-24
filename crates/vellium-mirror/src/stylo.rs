@@ -150,10 +150,18 @@ impl NodeRef<'_> {
         }
     }
 
-    /// Marks the ancestors of an element whose siblings can turn dirty with it.
-    fn mark_ancestors_and_siblings_dirty(self) {
+    /// Marks the ancestors of an element with which as many siblings after it
+    /// as `reach` can turn dirty, or all of its siblings.
+    fn mark_ancestors_and_siblings_dirty(self, reach: Option<usize>) {
         self.mark_ancestors_dirty();
-        if let Some(parent) = TNode::traversal_parent(&self) {
+        if let Some(reach) = reach {
+            let after = std::iter::successors(self.next_sibling_element(), |sibling| {
+                sibling.next_sibling_element()
+            });
+            for sibling in after.take(reach) {
+                sibling.mark_ancestors_dirty();
+            }
+        } else if let Some(parent) = TNode::traversal_parent(&self) {
             self.doc().dirty_children.borrow_mut().remove(&parent.0.id);
         }
     }
@@ -379,7 +387,7 @@ fn invalidate_relative_selectors(
         element,
         quirks_mode: stylist.quirks_mode(),
         snapshots: Some(&snapshots),
-        invalidated: |element, _| element.mark_ancestors_and_siblings_dirty(),
+        invalidated: |element, _| element.mark_ancestors_and_siblings_dirty(None),
         sibling_traversal_map: Default::default(),
     }
     .invalidate_relative_selectors_for_this(
@@ -1406,6 +1414,7 @@ impl Document {
             }
 
             let mut snapshot_map = SnapshotMap::new();
+            let mut reaches = FxHashMap::default();
             for (&id, old) in &self.snapshots {
                 let Some(node) = self.node(id) else {
                     continue;
@@ -1435,7 +1444,15 @@ impl Document {
                     node.style.borrow_mut().hint.insert(hint);
                 }
                 // The traversal finds the siblings the change reaches.
-                element.mark_ancestors_and_siblings_dirty();
+                let reach = element
+                    .parent_node()
+                    .filter(|parent| TNode::traversal_parent(&element) == parent.as_element())
+                    .and_then(|parent| {
+                        *reaches
+                            .entry(parent.0.id)
+                            .or_insert_with(|| self.sibling_reach(stylist, parent))
+                    });
+                element.mark_ancestors_and_siblings_dirty(reach);
                 // Stylo finds the elements a changed slot's ::slotted() rules
                 // match through slotted_nodes(), which this mirror leaves
                 // empty, so restyle the slot's assigned elements directly.
@@ -1586,8 +1603,8 @@ impl Document {
         }
     }
 
-    /// How many siblings after a change among the children of `parent` can match
-    /// other rules for it, or `None` for all of them.
+    /// How many siblings after a change to or among the children of `parent` can
+    /// match other rules for it, or `None` for any of them.
     fn sibling_reach(&self, stylist: &Stylist, parent: NodeRef<'_>) -> Option<usize> {
         use selectors::context::{
             MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
