@@ -105,7 +105,7 @@ test("trusted pointer moves report movement since the pointer's last position an
   send("pointermove", 13, 18, [{ x: 12, y: 19, pressure: 0, time: 1 }, { x: 13, y: 18, pressure: 0, time: 1 }]);
   send("pointerdown", 20, 20);
   assert.deepEqual(seen, [
-    ["pointermove", 0, 0, 10, 20, []], ["mousemove", 0, 0, 10, 20, []],
+    ["pointermove", 0, 0, 10, 20, [[0, 10]]], ["mousemove", 0, 0, 10, 20, []],
     ["pointermove", 3, -2, 13, 18, [[2, 12], [1, 13]]], ["mousemove", 3, -2, 13, 18, []],
     ["pointerdown", 0, 0, 20, 20, []],
   ]);

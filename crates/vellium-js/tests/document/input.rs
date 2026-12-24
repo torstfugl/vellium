@@ -817,7 +817,7 @@ fn boundary_updates_do_not_coalesce_with_physical_moves() {
             .unwrap();
         })
         .unwrap();
-    assert_eq!(response.try_recv().unwrap().unwrap(), "[[1,0],[3,0]]");
+    assert_eq!(response.try_recv().unwrap().unwrap(), "[[1,1],[3,1]]");
 }
 
 #[test]

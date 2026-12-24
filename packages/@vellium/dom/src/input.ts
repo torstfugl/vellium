@@ -324,14 +324,17 @@ class InputController {
       });
       if (type === "pointermove") {
         let previous = origin;
-        setPointerSamples(event, fields.samples.map(sample => {
+        // A move that was not merged with others is its own only sample.
+        const samples = fields.samples.length > 0 ? fields.samples :
+          [{ x: fields.x, y: fields.y, screenX: fields.screenX, screenY: fields.screenY, pressure: fields.pressure, time }];
+        setPointerSamples(event, samples.map(sample => {
           const coalesced = new PointerEvent(type, {
             ...init, clientX: sample.x, clientY: sample.y, screenX: sample.screenX ?? sample.x, screenY: sample.screenY ?? sample.y, pressure: sample.pressure,
             movementX: sample.x - previous.x, movementY: sample.y - previous.y, button: fields.button,
           });
           previous = sample;
           return coalesced;
-        }), fields.samples.map(sample => sample.time), target);
+        }), samples.map(sample => sample.time), target);
       }
       canceled = !dispatchTrustedEvent(target, event, time);
     }
