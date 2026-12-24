@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { createRecords } from "./records.js";
 import { shared, sharedSymbol } from "./related-realms.js";
 
 import { canvasContext, canvasDataURL, canvasToBlob, resizeCanvas } from "./canvas.js";
@@ -86,6 +87,8 @@ type NodeState = {
   parent: Node | null;
   /** The node, or one in it, does something when it is inserted or removed. */
   reacts: boolean;
+  /** Where it last was among its parent's children, which can be out of date. */
+  place: number;
   children?: Node[];
   /** The elements in `children`, when something has asked for them. */
   childElements?: Element[];
@@ -102,14 +105,14 @@ type NodeState = {
   /** The slot whose assign() lists this slottable. */
   manualSlot?: HTMLSlotElement | null;
 };
-const nodes = shared("document.nodes", () => new WeakMap<Node, NodeState>());
+const nodes = shared("document.nodes", () => createRecords<Node, NodeState>());
 const nodeInterfaces = new Map<string, Function>();
 const interfaceNames = new WeakMap<Function, string>();
 
 /** Web IDL accepts a wrapper created in a different same-origin realm. */
 export function implementsNode<T>(value: unknown, type: Function & { prototype: T }): value is T {
   if (value instanceof type) return true;
-  const interfaces = nodes.get(value as Node)?.interfaces;
+  const interfaces = nodes.find(value)?.interfaces;
   if (!interfaces || interfaces === nodeInterfaces) return false;
   const name = interfaceNames.get(type);
   const foreign = name && interfaces.get(name);
@@ -228,9 +231,17 @@ export function openExternal(document: Document, url: string): void {
 const documents = shared("document.documents", () => new WeakMap<Document, DocumentState>());
 let realmDocument: Document | undefined;
 
-function nodeState(node: Node): NodeState { return nodes.get(node)!; }
+const nodeState = nodes.get;
 
 export function childrenOf(node: Node): readonly Node[] { return nodeState(node).children ?? noChildren; }
+
+/** A node's index among the children of its parent, which it must have. */
+export function childIndex(node: Node): number {
+  const state = nodeState(node);
+  const siblings = childrenOf(state.parent!);
+  if (siblings[state.place] !== node) state.place = siblings.indexOf(node);
+  return state.place;
+}
 
 /** The element children, kept until the child list changes. A loop over
  * `children[i]` reads them several times per step. */
@@ -348,7 +359,7 @@ export class Node extends EventTarget {
     if (node !== this) aliasEventTarget(this, node);
     // V8 keeps the properties an object starts with inside it, and puts later ones in a second one.
     const state: NodeState = {
-      id, type, owner, parent: null, reacts: false, value, interfaces: nodeInterfaces, tracked: undefined, attributes: undefined,
+      id, type, owner, parent: null, place: 0, reacts: false, value, interfaces: nodeInterfaces, tracked: undefined, attributes: undefined,
     };
     nodes.set(node, state);
     if (owner !== null) rememberNode(documents.get(owner)!.journal, state, node, true);
@@ -450,8 +461,7 @@ export class Node extends EventTarget {
     while (first[shared] !== undefined && first[shared] === second[shared]) shared++;
     if (shared === first.length) return Node.DOCUMENT_POSITION_FOLLOWING | Node.DOCUMENT_POSITION_CONTAINED_BY;
     if (shared === second.length) return Node.DOCUMENT_POSITION_PRECEDING | Node.DOCUMENT_POSITION_CONTAINS;
-    const siblings = childrenOf(first[shared - 1]);
-    return siblings.indexOf(first[shared]) < siblings.indexOf(second[shared]) ?
+    return childIndex(first[shared]) < childIndex(second[shared]) ?
       Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
   }
 
@@ -557,14 +567,18 @@ function comparisonOrder(node: Node): number {
 }
 
 export function expectNode(value: unknown): asserts value is Node {
-  if (typeof value !== "object" || value === null || !nodes.has(value as Node)) throw new TypeError("Expected a Node");
+  if (!nodes.has(value)) throw new TypeError("Expected a Node");
 }
 
 function sibling(node: Node, direction: number): Node | null {
-  const parent = node.parentNode;
+  const { parent } = nodeState(node);
   if (parent === null) return null;
-  const siblings = childrenOf(parent);
-  return siblings[siblings.indexOf(node) + direction] ?? null;
+  const place = childIndex(node) + direction;
+  const next = childrenOf(parent)[place];
+  if (next === undefined) return null;
+  // A walk along the siblings then asks for the next one.
+  nodeState(next).place = place;
+  return next;
 }
 
 export function* descendants(parent: Node): IterableIterator<Node> {
@@ -709,7 +723,7 @@ function byClass(node: Node, names: string): HTMLCollection<Element> {
 
 function convertNodes(context: Node, values: (Node | string)[]): Node[] {
   const document = ownerOf(context);
-  return values.map((value) => nodes.has(value as Node) ? value as Node : document.createTextNode(String(value)));
+  return values.map((value) => nodes.has(value) ? value as Node : document.createTextNode(String(value)));
 }
 
 function neighborElement(node: Node, direction: number): Element | null {
@@ -798,7 +812,7 @@ export class Text extends CharacterData {
     const parent = this.parentNode;
     if (parent !== null) {
       parent.insertBefore(split, this.nextSibling);
-      rangesSplitText(this, split, offset, parent, childrenOf(parent).indexOf(this));
+      rangesSplitText(this, split, offset, parent, childIndex(this));
     }
     replaceCharacterData(this, offset, length - offset, "");
     return split;
@@ -2234,7 +2248,7 @@ export class HTMLElement extends Element {
       return;
     }
     const target = htmlElementConstructor(new.target, isBuiltinInterface, HTMLElement);
-    if (nodes.has(target as HTMLElement)) return target as HTMLElement;
+    if (nodes.has(target)) return target as HTMLElement;
     const definition = target as CustomElementDefinition;
     const document = definition.document;
     const id = allocate(document);
@@ -5513,11 +5527,11 @@ function adoptedSheets(scope: Document | ShadowRoot): AdoptedSheets {
 }
 
 installShadowTrees({
-  root: target => nodes.has(target as Node) ? rootOf(target as Node) : null,
-  host: node => nodes.has(node as Node) ? nodeState(node as Node).host ?? null : null,
+  root: target => nodes.has(target) ? rootOf(target as Node) : null,
+  host: node => nodes.has(node) ? nodeState(node as Node).host ?? null : null,
   closed: root => implementsNode(root, ShadowRoot) && shadowState(root).mode === "closed",
-  includes: (ancestor, node) => nodes.has(node as Node) && shadowIncludingContains(ancestor as Node, node as Node),
-  assigned: node => nodes.has(node as Node) && Boolean(nodeState(node as Node).assignedSlot),
+  includes: (ancestor, node) => nodes.has(node) && shadowIncludingContains(ancestor as Node, node as Node),
+  assigned: node => nodes.has(node) && Boolean(nodeState(node as Node).assignedSlot),
 });
 
 ceReactions(Node.prototype, ["nodeValue", "textContent", "appendChild", "insertBefore", "removeChild", "replaceChild", "normalize", "cloneNode"]);
@@ -5945,7 +5959,7 @@ function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
 function linkFreshChild(parent: Node, parentState: NodeState, child: Node): number {
   const state = nodeState(child);
   matchVersion++;
-  (parentState.children ??= []).push(child);
+  state.place = (parentState.children ??= []).push(child) - 1;
   parentState.childElements = undefined;
   state.parent = parent;
   if (state.tracked !== undefined) state.tracked.parent = parentState.id;
@@ -5960,7 +5974,7 @@ function detach(parent: Node, child: Node): void {
   }
   const parentState = nodeState(parent);
   const siblings = parentState.children!;
-  const index = siblings.indexOf(child);
+  const index = childIndex(child);
   rangesBeforeRemove(child, parent, index);
   matchVersion++;
   siblings.splice(index, 1);
@@ -5994,9 +6008,10 @@ function insert(parent: Node, child: Node, before: Node | null): void {
   const parentState = nodeState(parent);
   const childState = nodeState(child);
   const siblings = parentState.children ??= [];
-  const index = before === null ? siblings.length : siblings.indexOf(before);
+  const index = before === null ? siblings.length : childIndex(before);
   if (before !== null) rangesAfterInsert(parent, index);
   siblings.splice(index, 0, child);
+  childState.place = index;
   matchVersion++;
   parentState.childElements = undefined;
   childState.parent = parent;

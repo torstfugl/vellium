@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { createRecords } from "./records.js";
 import type { DataTransfer } from "./clipboard.js";
 import type { StaticRange } from "./range.js";
 import { shared, sharedSymbol } from "./related-realms.js";
@@ -60,7 +61,7 @@ type EventState = {
   passive: boolean;
   time: number;
 };
-const events = shared("events.events", () => new WeakMap<Event, EventState>());
+const events = shared("events.events", () => createRecords<Event, EventState>());
 
 export class Event {
   static readonly NONE = 0;
@@ -84,24 +85,24 @@ export class Event {
   get CAPTURING_PHASE(): number { return Event.CAPTURING_PHASE; }
   get AT_TARGET(): number { return Event.AT_TARGET; }
   get BUBBLING_PHASE(): number { return Event.BUBBLING_PHASE; }
-  get timeStamp(): number { return events.get(this)!.time; }
-  get type(): string { return events.get(this)!.type; }
-  get bubbles(): boolean { return events.get(this)!.bubbles; }
-  get cancelable(): boolean { return events.get(this)!.cancelable; }
-  get composed(): boolean { return events.get(this)!.composed; }
-  get eventPhase(): number { return events.get(this)!.phase; }
-  get isTrusted(): boolean { return events.get(this)!.trusted; }
-  get target(): EventTarget | null { return events.get(this)!.target; }
+  get timeStamp(): number { return events.get(this).time; }
+  get type(): string { return events.get(this).type; }
+  get bubbles(): boolean { return events.get(this).bubbles; }
+  get cancelable(): boolean { return events.get(this).cancelable; }
+  get composed(): boolean { return events.get(this).composed; }
+  get eventPhase(): number { return events.get(this).phase; }
+  get isTrusted(): boolean { return events.get(this).trusted; }
+  get target(): EventTarget | null { return events.get(this).target; }
   get srcElement(): EventTarget | null { return this.target; }
-  get currentTarget(): EventTarget | null { return events.get(this)!.currentTarget; }
-  get defaultPrevented(): boolean { return events.get(this)!.canceled; }
-  get cancelBubble(): boolean { return events.get(this)!.stopped; }
+  get currentTarget(): EventTarget | null { return events.get(this).currentTarget; }
+  get defaultPrevented(): boolean { return events.get(this).canceled; }
+  get cancelBubble(): boolean { return events.get(this).stopped; }
   set cancelBubble(value: boolean) { if (value) this.stopPropagation(); }
   get returnValue(): boolean { return !this.defaultPrevented; }
   set returnValue(value: boolean) { if (!value) this.preventDefault(); }
 
   composedPath(): EventTarget[] {
-    const { path, currentTarget } = events.get(this)!;
+    const { path, currentTarget } = events.get(this);
     if (path.length === 0 || currentTarget === null) return [];
     // DOM's composedPath(): leave out the targets in closed shadow trees
     // that the current target cannot see.
@@ -139,24 +140,24 @@ export class Event {
   }
 
   preventDefault(): void {
-    const state = events.get(this)!;
+    const state = events.get(this);
     if (state.cancelable && !state.passive) {
       state.canceled = true;
     }
   }
 
   stopPropagation(): void {
-    events.get(this)!.stopped = true;
+    events.get(this).stopped = true;
   }
 
   stopImmediatePropagation(): void {
-    const state = events.get(this)!;
+    const state = events.get(this);
     state.stopped = true;
     state.immediate = true;
   }
 
   initEvent(type: string, bubbles = false, cancelable = false): void {
-    const state = events.get(this)!;
+    const state = events.get(this);
     if (state.dispatching) return;
     state.type = String(type);
     state.initialized = true;
@@ -459,7 +460,7 @@ export class EventTarget {
   }
 
   [dispatch](event: Event, trusted: boolean): boolean {
-    const state = events.get(event);
+    const state = events.find(event);
     if (state === undefined) throw new TypeError("Expected an Event");
     if (state.dispatching || !state.initialized) throw new DOMException("The event cannot be dispatched", "InvalidStateError");
 
@@ -549,7 +550,7 @@ export class EventTarget {
 }
 
 export function dispatchTrustedEvent(target: EventTarget, event: Event, time?: number): boolean {
-  if (time !== undefined) events.get(event)!.time = time;
+  if (time !== undefined) events.get(event).time = time;
   return target[dispatch](event, true);
 }
 
@@ -659,7 +660,7 @@ export class UIEvent extends Event {
 
   initUIEvent(type: string, bubbles = false, cancelable = false, view: EventTarget | null = null, detail = 0): void {
     if (arguments.length === 0) throw new TypeError("initUIEvent requires a type");
-    if (events.get(this)!.dispatching) return;
+    if (events.get(this).dispatching) return;
     this.initEvent(type, bubbles, cancelable);
     this.#view = windowView(view);
     this.#detail = Number(detail) | 0;
@@ -670,10 +671,10 @@ export class FocusEvent extends UIEvent {
   constructor(type: string, init: FocusInit | null = {}) {
     if (arguments.length === 0) throw new TypeError("FocusEvent requires a type");
     super(type, init);
-    events.get(this)!.relatedTarget = init?.relatedTarget ?? null;
+    events.get(this).relatedTarget = init?.relatedTarget ?? null;
   }
 
-  get relatedTarget(): EventTarget | null { return events.get(this)!.relatedTarget; }
+  get relatedTarget(): EventTarget | null { return events.get(this).relatedTarget; }
 }
 
 type MouseState = {
@@ -725,7 +726,7 @@ export class MouseEvent extends UIEvent {
       movementX: Number(init.movementX) || 0, movementY: Number(init.movementY) || 0,
       ctrlKey: Boolean(init.ctrlKey), altKey: Boolean(init.altKey), shiftKey: Boolean(init.shiftKey), metaKey: Boolean(init.metaKey),
     };
-    events.get(this)!.relatedTarget = init.relatedTarget ?? null;
+    events.get(this).relatedTarget = init.relatedTarget ?? null;
     noteModifiers(this, init);
   }
 
@@ -741,7 +742,7 @@ export class MouseEvent extends UIEvent {
   get altKey(): boolean { return this.#state.altKey; }
   get shiftKey(): boolean { return this.#state.shiftKey; }
   get metaKey(): boolean { return this.#state.metaKey; }
-  get relatedTarget(): EventTarget | null { return events.get(this)!.relatedTarget; }
+  get relatedTarget(): EventTarget | null { return events.get(this).relatedTarget; }
   get x(): number { return this.clientX; }
   get y(): number { return this.clientY; }
   override get which(): number { return this.button + 1; }
@@ -794,14 +795,14 @@ export class MouseEvent extends UIEvent {
     detail = 0, screenX = 0, screenY = 0, clientX = 0, clientY = 0, ctrlKey = false,
     altKey = false, shiftKey = false, metaKey = false, button = 0, relatedTarget: EventTarget | null = null): void {
     if (arguments.length === 0) throw new TypeError("initMouseEvent requires a type");
-    if (events.get(this)!.dispatching) return;
+    if (events.get(this).dispatching) return;
     this.initUIEvent(type, bubbles, cancelable, view, detail);
     Object.assign(this.#state, {
       screenX: Number(screenX) || 0, screenY: Number(screenY) || 0, clientX: Number(clientX) || 0, clientY: Number(clientY) || 0,
       ctrlKey: Boolean(ctrlKey), altKey: Boolean(altKey), shiftKey: Boolean(shiftKey), metaKey: Boolean(metaKey),
       button: Number(button) | 0,
     });
-    events.get(this)!.relatedTarget = relatedTarget;
+    events.get(this).relatedTarget = relatedTarget;
     this.#page = undefined;
     this.#relative = undefined;
   }
@@ -922,7 +923,7 @@ export class PointerEvent extends MouseEvent {
 
 export function setPointerSamples(event: PointerEvent, samples: PointerEvent[], times: readonly number[], target: EventTarget): void {
   for (const [index, sample] of samples.entries()) {
-    const state = events.get(sample)!;
+    const state = events.get(sample);
     state.trusted = true;
     state.time = times[index];
     state.target = target;
@@ -1078,12 +1079,12 @@ export class ToggleEvent extends Event {
       throw new TypeError("Failed to construct 'ToggleEvent': Failed to read the 'source' property from 'ToggleEventInit': Failed to convert value to 'Element'.");
     }
     // The source takes the slot a related target has, so dispatch retargets it for each listener.
-    events.get(this)!.relatedTarget = source;
+    events.get(this).relatedTarget = source;
   }
 
   get oldState(): string { return this.#oldState; }
   get newState(): string { return this.#newState; }
-  get source(): EventTarget | null { return events.get(this)!.relatedTarget; }
+  get source(): EventTarget | null { return events.get(this).relatedTarget; }
 }
 
 export class ErrorEvent extends Event {
@@ -1156,6 +1157,6 @@ export function createLegacyEvent(interfaceName: string): Event {
   };
   if (!Object.hasOwn(constructors, name)) throw new DOMException("Unknown event interface", "NotSupportedError");
   const event = new constructors[name]("");
-  events.get(event)!.initialized = false;
+  events.get(event).initialized = false;
   return event;
 }

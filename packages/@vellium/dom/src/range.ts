@@ -3,11 +3,12 @@
 // plus the CSSOM View geometry and caret-position APIs that read the engine.
 
 import {
-  CharacterData, childrenOf, Comment, connectedInputTarget, defaultDocument, Document, DocumentFragment, DocumentType,
+  CharacterData, childIndex, childrenOf, Comment, connectedInputTarget, defaultDocument, Document, DocumentFragment, DocumentType,
   DOMRect, Element, expectNode, HTMLInputElement, HTMLTextAreaElement, implementsNode, nativeRead, Node, parseMarkup, shadowHostOf,
   shadowIncludingRoot, Text,
 } from "./document.js";
 import { DOMException } from "./events.js";
+import { createRecords } from "./records.js";
 import { shared } from "./related-realms.js";
 
 type Rect = { x: number; y: number; width: number; height: number };
@@ -33,8 +34,7 @@ export function nodeRoot(node: Node): Node {
 }
 
 export function nodeIndex(node: Node): number {
-  const parent = node.parentNode;
-  return parent === null ? 0 : childrenOf(parent).indexOf(node);
+  return node.parentNode === null ? 0 : childIndex(node);
 }
 
 function isInclusiveAncestor(ancestor: Node, node: Node): boolean {
@@ -58,20 +58,18 @@ export function comparePoints(nodeA: Node, offsetA: number, nodeB: Node, offsetB
   let a = pathA.length - 1;
   let b = pathB.length - 1;
   while (a > 0 && b > 0 && pathA[a - 1] === pathB[b - 1]) { a--; b--; }
-  if (a === 0) return childrenOf(nodeA).indexOf(pathB[b - 1]) < offsetA ? 1 : -1;
-  if (b === 0) return childrenOf(nodeB).indexOf(pathA[a - 1]) < offsetB ? -1 : 1;
-  const siblings = childrenOf(pathA[a]);
-  return siblings.indexOf(pathA[a - 1]) < siblings.indexOf(pathB[b - 1]) ? -1 : 1;
+  if (a === 0) return childIndex(pathB[b - 1]) < offsetA ? 1 : -1;
+  if (b === 0) return childIndex(pathA[a - 1]) < offsetB ? -1 : 1;
+  return childIndex(pathA[a - 1]) < childIndex(pathB[b - 1]) ? -1 : 1;
 }
 
 // An adopted editing host retains its original prototype. Methods from both
 // realms can therefore repair or replace the same document selection.
-const boundaryPoints = shared("range.points", () => new WeakMap<AbstractRange, Points>());
+const boundaryPoints = shared("range.points", () => createRecords<AbstractRange, Points>());
 
 function pointsOf(range: AbstractRange): Points {
-  const points = boundaryPoints.get(range);
-  if (!points) throw new TypeError("Expected an AbstractRange");
-  return points;
+  if (!boundaryPoints.has(range)) throw new TypeError("Expected an AbstractRange");
+  return boundaryPoints.get(range);
 }
 
 export abstract class AbstractRange {
