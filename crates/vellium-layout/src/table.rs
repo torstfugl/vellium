@@ -98,7 +98,7 @@ pub(crate) struct Cell {
     pub(crate) columns: usize,
     pub(crate) align: Align,
     pub(crate) size: Size<Dimension>,
-    pub(crate) min_size: Size<LengthPercentageAuto>,
+    pub(crate) min_width: LengthPercentageAuto,
     pub(crate) max_width: LengthPercentageAuto,
 }
 
@@ -107,7 +107,7 @@ pub(crate) struct Cell {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CellSizes {
     pub(crate) size: Size<Dimension>,
-    pub(crate) min_size: Size<LengthPercentageAuto>,
+    pub(crate) min_width: LengthPercentageAuto,
     pub(crate) max_width: LengthPercentageAuto,
 }
 
@@ -413,7 +413,7 @@ impl Column {
 struct Measure {
     /// The border-box height of the content.
     content: f32,
-    /// The cell's `height` and `min-height` as a border-box minimum.
+    /// The cell's `height` as a border-box minimum.
     specified: f32,
     /// The first baseline from the cell's top, or its content box bottom.
     baseline: f32,
@@ -746,14 +746,9 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             }
             BoxSizing::BorderBox => 0.0,
         };
-        let specified = [
-            cell.size.height.maybe_resolve(None, resolve),
-            cell.min_size.height.maybe_resolve(None, resolve),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|height| height + adjustment)
-        .fold(0.0, f32::max);
+        // Chromium leaves out `min-height` and `max-height` of cells.
+        let specified = cell.size.height.maybe_resolve(None, resolve);
+        let specified = specified.map_or(0.0, |height| (height + adjustment).max(0.0));
         let content = output.size.height;
         let end = padding.bottom + border.bottom;
         let baseline = output
@@ -1366,11 +1361,7 @@ fn cell_constraint(tree: &mut BoxTree<'_>, child: Id, cell: &Cell) -> Column {
     let resolve = |handle, basis| calcs.resolve(handle, basis);
     let edges = horizontal_edges(tree, child);
     let border_box = |width: f32| (width + edges.adjustment).max(edges.sum);
-    let css_min = cell
-        .min_size
-        .width
-        .maybe_resolve(None, resolve)
-        .map(border_box);
+    let css_min = cell.min_width.maybe_resolve(None, resolve).map(border_box);
     let css_max = cell.max_width.maybe_resolve(None, resolve).map(border_box);
     let (width, percent) = match cell.size.width.expand() {
         ExpandedDimension::Percent(percent) => (None, Some(percent)),

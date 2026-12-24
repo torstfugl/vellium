@@ -1389,7 +1389,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         let sizes = **node.cell.get_or_insert_with(|| {
             Box::new(crate::table::CellSizes {
                 size: style.size,
-                min_size: style.min_size,
+                min_width: style.min_size.width,
                 max_width: style.max_size.width,
             })
         });
@@ -1400,7 +1400,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             columns,
             align,
             size: sizes.size,
-            min_size: sizes.min_size,
+            min_width: sizes.min_width,
             max_width: sizes.max_width,
         });
         let own = Style {

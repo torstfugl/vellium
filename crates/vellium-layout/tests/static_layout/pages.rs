@@ -1311,6 +1311,22 @@ fn percentages_of_cells_are_of_the_row() {
 }
 
 #[test]
+fn cells_have_no_least_height() {
+    check(&[(
+        r#"<table><tbody><tr><td style="min-height: 60px">a</td><td style="height: 30px; max-height: 9px">b</td></tr><tr><td style="min-height: 60px">c</td></tr></tbody></table>"#,
+        &[
+            ([0.0, 0.0, 26.69, 60.0], [27, 60, 27, 60]),
+            ([2.0, 2.0, 22.69, 56.0], [23, 56, 23, 56]),
+            ([2.0, 2.0, 22.69, 32.0], [23, 32, 23, 32]),
+            ([2.0, 2.0, 10.34, 32.0], [10, 32, 10, 32]),
+            ([14.34, 2.0, 10.34, 32.0], [10, 32, 10, 32]),
+            ([2.0, 36.0, 22.69, 22.0], [23, 22, 23, 22]),
+            ([2.0, 36.0, 10.34, 22.0], [10, 22, 10, 22]),
+        ],
+    )]);
+}
+
+#[test]
 fn rows_scroll_to_what_sticks_out_of_their_cells() {
     check(&[
         (
