@@ -367,11 +367,12 @@ impl View {
 
     fn settle(&self, id: ax::NodeId, mut bounds: ax::Rect) -> ax::Rect {
         if self.nudged.contains(&id) {
+            // Wider, a node that ends where the view starts would come into it.
             // One without a width stays that way, or AccessKit would show it.
             if bounds.x0 == bounds.x1 {
-                bounds.x0 = bounds.x0.next_up();
+                bounds.x0 = bounds.x0.next_down();
             }
-            bounds.x1 = bounds.x1.next_up();
+            bounds.x1 = bounds.x1.next_down();
         }
         bounds
     }

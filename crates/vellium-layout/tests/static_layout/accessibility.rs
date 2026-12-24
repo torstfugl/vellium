@@ -639,3 +639,26 @@ fn a_role_tells_of_the_nodes_out_of_view_below_it() {
         client.check(&mut engine, &edits);
     }
 }
+
+/// A node that ends where the view starts stays out of it when it gets a
+/// change of its own, or the one before it would come in.
+#[test]
+fn a_node_next_to_the_view_brings_in_no_other() {
+    let pack = Fixture::new("body { margin: 0 } p { position: absolute; width: 100px }").pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    let [_, _, last] = ["-300px", "-100px", "10px"].map(|left| {
+        let block = edits.element(super::BODY, "p", &[]);
+        edits.inline_style(block, "left", left);
+        edits.text(block, "text");
+        block
+    });
+    let mut client = Client::new();
+    for left in ["10px", "-600px", "10px", "-600px"] {
+        edits.inline_style(last, "left", left);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        client.update(&mut engine);
+        client.check(&mut engine, &edits);
+    }
+}
