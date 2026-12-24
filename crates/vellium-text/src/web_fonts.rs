@@ -5,9 +5,15 @@
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::sync::{Arc, OnceLock};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
-use parley::{FontContext, fontique};
+use parley::{
+    FontContext,
+    fontique::{self, Blob},
+};
 use skrifa::{FontRef, raw::types::Tag};
 use style::font_face::{Descriptors, Source};
 use url::Url;
@@ -209,6 +215,20 @@ pub(crate) enum Fetched {
 pub(crate) struct LazyFont {
     bytes: Arc<[u8]>,
     decoded: OnceLock<Option<fontique::Blob<u8>>>,
+    /// Another thread has been asked to decode it.
+    ahead: AtomicBool,
+}
+
+impl LazyFont {
+    fn blob(&self) -> Option<&fontique::Blob<u8>> {
+        let decode = || crate::decode_font(&self.bytes).map(|font| Blob::new(Arc::new(font)));
+        self.decoded.get_or_init(decode).as_ref()
+    }
+
+    /// Whether nothing has decoded the font or is about to.
+    fn waits(&self) -> bool {
+        self.decoded.get().is_none() && !self.ahead.load(Ordering::Relaxed)
+    }
 }
 
 impl Fetched {
@@ -218,6 +238,7 @@ impl Fetched {
             Self::Font(Arc::new(LazyFont {
                 bytes: Arc::from(bytes),
                 decoded: OnceLock::new(),
+                ahead: AtomicBool::new(false),
             }))
         } else {
             Self::Invalid
@@ -226,13 +247,26 @@ impl Fetched {
 
     pub(crate) fn blob(&self) -> Option<fontique::Blob<u8>> {
         match self {
-            Self::Font(font) => font
-                .decoded
-                .get_or_init(|| {
-                    crate::decode_font(&font.bytes).map(|font| fontique::Blob::new(Arc::new(font)))
-                })
-                .clone(),
+            Self::Font(font) => font.blob().cloned(),
             Self::Invalid => None,
+        }
+    }
+
+    pub(crate) fn waits(&self) -> bool {
+        matches!(self, Self::Font(font) if font.waits())
+    }
+
+    /// Decodes the font on another thread. Text that needs it before then
+    /// waits for that thread, or decodes it first.
+    pub(crate) fn decode_ahead(&self) {
+        if let Self::Font(font) = self
+            && font.waits()
+        {
+            font.ahead.store(true, Ordering::Relaxed);
+            let font = font.clone();
+            rayon::spawn(move || {
+                font.blob();
+            });
         }
     }
 

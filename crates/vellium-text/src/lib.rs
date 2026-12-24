@@ -4,6 +4,7 @@
 mod css;
 mod document_fonts;
 mod editing;
+mod installed;
 mod line_breaks;
 mod measure;
 mod metrics;
@@ -15,6 +16,7 @@ pub use css::{
 };
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
 pub use editing::{EditText, TextPositions};
+pub use installed::{LazyFontContext, read_installed_fonts_ahead};
 pub use line_breaks::wraps_at_edges;
 pub use measure::{CanvasAlign, CanvasBaseline, CanvasRun, CanvasText, ControlMetrics};
 pub use metrics::FontMetricsSource;
@@ -22,9 +24,10 @@ pub use raster::GlyphRasterizer;
 pub use web_fonts::{FaceSource, WebFont};
 
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
-use parley::{FontContext, FontData, LayoutContext, fontique};
+use installed::InstalledFonts;
+use parley::{FontData, LayoutContext, fontique};
 use vellium_assets::Resources;
 use vellium_types::{NodeId, render::FontInstanceId};
 
@@ -65,7 +68,8 @@ struct InstanceKey {
 }
 
 pub struct Fonts {
-    pub context: FontContext,
+    pub context: LazyFontContext,
+    installed: InstalledFonts,
     pub layout: LayoutContext<TextBrush>,
     set: Arc<document_fonts::FaceSet>,
     web: web_fonts::WebFaces,
@@ -78,28 +82,14 @@ pub struct Fonts {
     canvas_ink: outline::CanvasInkBounds,
 }
 
-/// A font context for installed fonts. Parley prunes its local source
-/// cache during shaping; contexts share one cache, so fontique can still
-/// recover a font's mapping while a font instance holds its blob.
-fn font_context() -> FontContext {
-    static SOURCES: OnceLock<fontique::SourceCache> = OnceLock::new();
-    let mut context = FontContext::new();
-    context.source_cache = SOURCES
-        .get_or_init(fontique::SourceCache::new_shared)
-        .clone();
-    context
-}
-
 impl Default for Fonts {
     fn default() -> Self {
-        let context = font_context();
+        let installed = InstalledFonts::default();
         // The metrics provider shares the system font list.
-        let metrics = Arc::new(FontMetricsSource::new(FontContext {
-            collection: context.collection.clone(),
-            source_cache: context.source_cache.clone(),
-        }));
+        let metrics = Arc::new(FontMetricsSource::new(installed.clone()));
         Self {
-            context,
+            context: installed.lazy_context(),
+            installed,
             layout: LayoutContext::new(),
             set: Arc::default(),
             web: Default::default(),
@@ -136,9 +126,9 @@ impl Fonts {
         if self.set.rules == faces && self.set.documents == document_fonts {
             return false;
         }
-        // Rebuild registrations when active faces change. Keep the source
-        // cache and its backing mappings across the collection replacement.
-        self.context.collection = FontContext::new().collection;
+        // Rebuild registrations when active faces change. The new context has
+        // the same source cache, with its backing mappings.
+        self.context = self.installed.lazy_context();
         let set = document_fonts::FaceSet::new(resources, faces, document_fonts, &self.set);
         self.web.sync(&set);
         self.document_blobs = set

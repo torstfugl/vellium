@@ -1092,6 +1092,16 @@ impl DocumentEngine for StaticDocument<'_> {
         let changes = self.document.take_layout_changes();
         self.font_loads
             .start_used(&self.document, &changes, self.cascade.resources())?;
+        if self.layout.fonts.has_waiting_fonts() {
+            let styles: Vec<_> = changes
+                .styles
+                .iter()
+                .filter_map(|&node| self.document.computed_style(node))
+                .collect();
+            self.layout
+                .fonts
+                .decode_ahead(styles.iter().map(|style| style.get_font()));
+        }
         let layout_start = self.measure_timings.then(Instant::now);
         let keep = self.layout_input == Some(layout_input) && !self.full_layout;
         self.layout.update(

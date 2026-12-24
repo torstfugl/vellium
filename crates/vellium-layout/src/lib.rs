@@ -30,6 +30,7 @@ pub use engine::StaticDocument;
 pub use font_loads::FontCompletion;
 pub use splice::SpliceFallback;
 pub use stacks::StackFallback;
+pub use vellium_text::read_installed_fonts_ahead;
 pub use vellium_types::engine::ImageEvent;
 pub use worker_pool::configure_worker_pool;
 mod css;

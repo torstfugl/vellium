@@ -17,6 +17,7 @@ stylo.workspace = true
 skrifa = "=0.44.0"
 swash = "=0.2.10"
 url = "2.5"
+rayon = "1.12"
 wuff = { version = "=0.2.9", default-features = false, features = ["brotli"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

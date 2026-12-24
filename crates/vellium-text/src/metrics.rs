@@ -24,6 +24,7 @@ use style::values::computed::font::{FontStyle, GenericFontFamily, QueryFontMetri
 use style::values::computed::{CSSPixelLength, Length};
 
 use crate::document_fonts::{Face, FaceSet, FontRequest, covers};
+use crate::installed::InstalledFonts;
 use crate::web_fonts::FaceSource;
 
 /// Answers Stylo's font metrics queries. It is shared between the style
@@ -44,8 +45,8 @@ struct State {
     set: Arc<FaceSet>,
     /// The web fonts changed since the cached answers were checked.
     stale: bool,
-    /// Installed fonts. A default provider reads them on the first query
-    /// that reaches them.
+    installed: InstalledFonts,
+    /// Made on the first query that reaches the installed fonts.
     context: Option<FontContext>,
     local: HashMap<String, Option<fontique::Blob<u8>>>,
     documents: HashMap<u32, (Arc<[u8]>, fontique::Blob<u8>)>,
@@ -133,12 +134,10 @@ struct Unscaled {
 }
 
 impl FontMetricsSource {
-    /// A provider that finds installed fonts through `context`, which can
-    /// share another collection's system font list as a clone of it.
-    pub(crate) fn new(context: FontContext) -> Self {
+    pub(crate) fn new(installed: InstalledFonts) -> Self {
         Self {
             state: Mutex::new(State {
-                context: Some(context),
+                installed,
                 ..State::default()
             }),
         }
@@ -328,7 +327,7 @@ impl State {
     }
 
     fn context(&mut self) -> &mut FontContext {
-        self.context.get_or_insert_with(crate::font_context)
+        self.context.get_or_insert_with(|| self.installed.context())
     }
 
     fn local(&mut self, name: &str) -> Option<fontique::Blob<u8>> {
@@ -582,6 +581,62 @@ mod tests {
     fn data_url(bytes: &[u8]) -> url::Url {
         let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
         url::Url::parse(&format!("data:font/woff2;base64,{encoded}")).unwrap()
+    }
+
+    #[test]
+    fn fonts_decode_ahead_only_for_the_styles_that_use_them() {
+        let document_url = url::Url::parse("https://app.test/").unwrap();
+        let resources = vellium_assets::Resources {
+            pack: None,
+            blob_resolver: None,
+            document_url: &document_url,
+        };
+        let face = |family: &str, bytes, weight| WebFont {
+            family: family.into(),
+            attributes: FaceAttributes {
+                weight: [weight; 2],
+                ..Default::default()
+            },
+            sources: vec![crate::FaceSource::Url(data_url(bytes))],
+        };
+        let mut fonts = Fonts::default();
+        let rules = vec![face("Web Face", SANS, 400.0), face("Other", MONO, 400.0)];
+        fonts.sync_web_fonts(resources, rules, &[]);
+        let waits = |fonts: &Fonts, bytes| fonts.set.fetched[&data_url(bytes)].waits();
+        fonts.decode_ahead([font(&["Missing"])].iter());
+        assert!(waits(&fonts, SANS) && waits(&fonts, MONO));
+        fonts.decode_ahead([font(&["Missing", "web face", "Other"])].iter());
+        assert!(!waits(&fonts, SANS) && waits(&fonts, MONO));
+
+        // Text waits for the other thread and gets its font.
+        let decoded = fonts.set.fetched[&data_url(SANS)].blob().unwrap();
+        assert_eq!(decoded.data(), &*crate::decode_font(SANS).unwrap());
+    }
+
+    #[test]
+    fn documents_share_installed_fonts_but_no_registered_ones() {
+        crate::read_installed_fonts_ahead();
+        let names = |fonts: &mut Fonts| -> Vec<String> {
+            let names = fonts.context.collection.family_names();
+            let mut names: Vec<_> = names.map(str::to_owned).collect();
+            names.sort();
+            names
+        };
+        let (mut first, mut second) = (Fonts::default(), Fonts::default());
+        let installed = names(&mut second);
+        assert_eq!(names(&mut first), installed);
+        let bytes = Arc::new(crate::decode_font(SANS).unwrap());
+        first
+            .context
+            .collection
+            .register_fonts(fontique::Blob::new(bytes), None);
+        assert!(names(&mut first).contains(&"Liberation Sans".into()));
+        assert_eq!(names(&mut second), installed);
+        assert_eq!(names(&mut Fonts::default()), installed);
+        assert_eq!(
+            first.installed.context().collection.family_names().count(),
+            installed.len()
+        );
     }
 
     #[test]

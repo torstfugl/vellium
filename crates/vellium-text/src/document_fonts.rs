@@ -2,13 +2,20 @@
 //! CSS font matching over web font faces: the `@font-face` rules in effect and
 //! the faces script adds to `document.fonts`.
 
-use std::{borrow::Cow, cmp::Ordering, collections::HashMap, ops::RangeInclusive, sync::Arc};
+use std::{
+    borrow::Cow,
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    ops::RangeInclusive,
+    sync::Arc,
+};
 
 use parley::{FontFamily, FontFamilyName, TextStyle, fontique};
 use style::font_face::Descriptors;
-use style::values::computed::FontStyle;
+use style::properties::style_structs;
+use style::values::computed::{FontStyle, font::SingleFontFamily};
 
-use crate::{Fonts, TextBrush};
+use crate::{Fonts, TextBrush, web_fonts::Fetched};
 
 /// The descriptors CSS font matching reads from a font face.
 #[derive(Clone, Debug, PartialEq)]
@@ -484,6 +491,41 @@ impl FaceSet {
 }
 
 impl Fonts {
+    /// Whether an `@font-face` font has not been decoded.
+    pub fn has_waiting_fonts(&self) -> bool {
+        self.set.fetched.values().any(Fetched::waits)
+    }
+
+    /// Starts decoding the `@font-face` fonts that size the lines of these
+    /// styles, so text does not wait for them. Those of a `unicode-range`
+    /// without a space decode when text needs them.
+    pub fn decode_ahead<'a>(&self, styles: impl Iterator<Item = &'a style_structs::Font>) {
+        let mut seen = HashSet::new();
+        for font in styles.filter(|&font| seen.insert(std::ptr::from_ref(font))) {
+            let request = FontRequest::from_font(font);
+            for family in font.font_family.families.list.iter() {
+                let SingleFontFamily::FamilyName(family) = family else {
+                    continue;
+                };
+                let (faces, _) = self.set.match_family(&family.name, request);
+                let primary = faces
+                    .into_iter()
+                    .find(|&face| covers(self.set.coverage(face), u32::from(' ')));
+                let Some(Face::Rule(index)) = primary else {
+                    continue;
+                };
+                // The same source text loads first, an installed one included.
+                let source = self.set.rules[index].sources.first();
+                if let Some(crate::FaceSource::Url(url)) = source
+                    && let Some(font) = self.set.fetched.get(url)
+                {
+                    font.decode_ahead();
+                }
+                break;
+            }
+        }
+    }
+
     /// The line strut uses the primary font, the face that covers a space,
     /// including web font faces.
     pub fn primary_style(
