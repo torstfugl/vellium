@@ -54,6 +54,16 @@ struct ChildListChanges {
     following: BTreeSet<NodeId>,
 }
 
+/// The text in UTF-8. Names and most attributes are ASCII, which needs no decoding.
+fn utf8(units: &[u16]) -> String {
+    if units.iter().fold(0, |all, unit| all | unit) < 0x80 {
+        let bytes = units.iter().map(|&unit| unit as u8).collect();
+        String::from_utf8(bytes).expect("ASCII")
+    } else {
+        String::from_utf16_lossy(units)
+    }
+}
+
 /// Only changed DOM payloads are copied. Existing Stylo data is preserved
 /// across success and never touched by a batch that fails validation.
 struct Changes<'a> {
@@ -578,11 +588,11 @@ impl Changes<'_> {
         match op {
             Opcode::DefineAtom => self.define_atom(a, c, string(b)?),
             Opcode::CreateElement => {
-                let name = LocalName::from(String::from_utf16_lossy(&self.atom(b, &[1])?.value));
+                let name = LocalName::from(utf8(&self.atom(b, &[1])?.value));
                 let namespace = if c == 0 {
                     ns!()
                 } else {
-                    Namespace::from(String::from_utf16_lossy(&self.atom(c, &[4])?.value))
+                    Namespace::from(utf8(&self.atom(c, &[4])?.value))
                 };
                 self.create(
                     id,
@@ -951,10 +961,7 @@ impl Changes<'_> {
             let (namespace, name) = qualified(&atom.value).expect("validated name atom");
             (Namespace::from(namespace), LocalName::from(name))
         } else {
-            (
-                ns!(),
-                LocalName::from(String::from_utf16_lossy(&atom.value)),
-            )
+            (ns!(), LocalName::from(utf8(&atom.value)))
         };
         let style_attr = namespace == ns!() && name == markup5ever::local_name!("style");
         let src_attr = namespace == ns!() && name == markup5ever::local_name!("src");
@@ -973,7 +980,7 @@ impl Changes<'_> {
                 namespace,
                 name,
                 value: value.into(),
-                scalar: String::from_utf16_lossy(value),
+                scalar: utf8(value),
             };
             if let Some(index) = old {
                 element.attrs[index] = attr;
@@ -1380,6 +1387,15 @@ mod tests {
             writer.record(op, 0, a, b, c).unwrap();
         }
         doc.apply_journal(decoder, &writer.finish()[0])
+    }
+
+    #[test]
+    fn utf8_text_is_what_decoding_gives() {
+        for text in ["", "class", "\0\u{7f}", "caf\u{e9}", "\u{80}", "a\u{1f600}"] {
+            let units: Vec<_> = text.encode_utf16().collect();
+            assert_eq!(utf8(&units), text);
+        }
+        assert_eq!(utf8(&[0x61, 0xd800]), "a\u{fffd}");
     }
 
     #[test]
