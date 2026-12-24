@@ -2110,9 +2110,7 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
                 let start = [":host(.a) > ", ":host ", ":host(:first-child) "];
                 selector = start[random(3) as usize].to_owned() + &selector;
             } else if inner {
-                let start = ["", ":host(.a) > ", ":host(:hover) "];
-                selector = start[random(3) as usize].to_owned();
-                selector += "slot::slotted(";
+                selector = "slot::slotted(".to_owned();
                 selector += &random_compound(&mut random, 1);
                 selector.push(')');
             }

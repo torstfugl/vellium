@@ -4618,10 +4618,11 @@ fn striped_scroller(scene: &mut Scene, parent: FragmentId, rect: Rect, content: 
     }));
     let id = node.id;
     for row in 0..20 {
+        // Whole steps of a channel, since a half can round either way.
         let shade = if row % 2 == 0 {
-            color(0.9, 0.0, 0.0)
+            color(230.0 / 255.0, 0.0, 0.0)
         } else {
-            color(0.0, 0.0, 0.9)
+            color(0.0, 0.0, 230.0 / 255.0)
         };
         scene.add(
             id,
@@ -4668,4 +4669,167 @@ fn a_small_scroller_shows_in_the_blurs_around_it() {
             assert_tiles_equal(&mut gpu, &frame);
         }
     }
+}
+
+/// A box that can blur, fade, blend or filter what is behind it, in one of
+/// eight ways.
+fn random_effect(random: &mut impl FnMut(u32) -> f32, style: &mut PaintValues) {
+    match random(8) as u32 {
+        0 | 1 => style.properties.filters = random_filters(random),
+        2 | 3 => {
+            style.properties.backdrop_filters = random_filters(random);
+            style.art.background_color.alpha = 0.3;
+        }
+        4 => style.properties.blend = BLENDS[1 + random(5) as usize],
+        5 => style.properties.opacity = 0.25 + random(3) / 4.0,
+        _ => {}
+    }
+}
+
+/// Scrollers of all sizes, some in others, that scroll inside, under, over and
+/// beside filters, backdrop filters and blend modes.
+#[test]
+fn random_scrolls_among_effects_match_a_full_draw() {
+    let Some(mut gpu) = gpu() else { return };
+    let (mut kept, mut drawn) = (0, 0);
+    let mut failures = Vec::new();
+    for seed in faded_seeds() {
+        let mut state = 0x9e37_79b9_u32.wrapping_mul(seed + 1);
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state % below) as f32
+        };
+        let scale = [1.0, 1.0, 1.0, 1.5, 2.0][seed as usize % 5];
+        // In every third scene the only effects are in the scrollers, and most
+        // of the time out of view.
+        let hidden = seed % 3 == 0;
+        // More than one tile in each direction.
+        let mut scene = Scene::new([1100, 700], scale, solid(color(0.8, 0.8, 0.8)));
+        let mut cells = vec![[0.0, 0.0, 1100.0, 700.0].map(|side: f32| side / scale as f32)];
+        // Beside each other, since a scroller that something covers moves no
+        // pixels.
+        for _ in 0..2 + random(5) as usize {
+            let at = random(cells.len() as u32) as usize;
+            let [x, y, w, h] = cells[at];
+            // Often near where the tiles meet, so that an effect shows in a tile
+            // that the scroller beside it is not in.
+            let cut = |random: &mut dyn FnMut(u32) -> f32, from: f32, side: f32| {
+                let tile = 512.0 / scale as f32 - from + random(80) - 40.0;
+                let part = side * (random(7) + 1.0) / 8.0;
+                let near = tile > 0.0 && tile < side && random(3) > 0.0;
+                (if near { tile } else { part }).round()
+            };
+            let [first, second] = if w > h {
+                let w1 = cut(&mut random, x, w);
+                [[x, y, w1, h], [x + w1, y, w - w1, h]]
+            } else {
+                let h1 = cut(&mut random, y, h);
+                [[x, y, w, h1], [x, y + h1, w, h - h1]]
+            };
+            cells[at] = first;
+            cells.push(second);
+        }
+        let mut boxes = Vec::new();
+        let mut scrollers = Vec::new();
+        for (index, &[x, y, w, h]) in cells.iter().enumerate() {
+            let inset = random(3) * 4.0;
+            let [w, h] = [w, h].map(|side| (side - 2.0 * inset).floor().max(1.0));
+            let rect = Rect::new((x + inset).ceil(), (y + inset).ceil(), w, h);
+            if index > 0 && random(2) == 0.0 {
+                let mut style = solid(color(random(255) / 255.0, random(255) / 255.0, 0.2));
+                style.art.background_color.alpha = [1.0, 0.5, 0.0][random(3) as usize];
+                if !hidden {
+                    random_effect(&mut random, &mut style);
+                }
+                boxes.push(scene.add(ROOT, rect, style).id);
+                continue;
+            }
+            let mut around = ROOT;
+            if !hidden && random(3) == 0.0 {
+                let mut style = PaintValues::default();
+                random_effect(&mut random, &mut style);
+                around = scene.add(ROOT, rect, style).id;
+            }
+            let content = rect.size.height + 60.0 + random(600);
+            let id = striped_scroller(&mut scene, around, rect, content);
+            scrollers.push(id);
+            // What scrolls in it: boxes with effects, or another scroller.
+            for _ in 0..random(3) as usize {
+                let inner = Rect::new(
+                    rect.origin.x + random(w as u32),
+                    rect.origin.y + random(content as u32),
+                    random(w as u32) + 1.0,
+                    random(h as u32) + 1.0,
+                );
+                if random(3) == 0.0 {
+                    let content = inner.size.height + 100.0;
+                    scrollers.push(striped_scroller(&mut scene, id, inner, content));
+                } else {
+                    let mut style = solid(color(0.2, random(255) / 255.0, 0.2));
+                    random_effect(&mut random, &mut style);
+                    boxes.push(scene.add(id, inner, style).id);
+                }
+            }
+        }
+        // Small ones over the borders of the cells.
+        for _ in 0..if hidden { 0 } else { random(3) as usize } {
+            let [x, y, w, h] = cells[random(cells.len() as u32) as usize];
+            let rect = Rect::new(
+                x + w - random(60),
+                y + h - random(60),
+                random(80) + 1.0,
+                random(80) + 1.0,
+            );
+            let mut style = solid(color(random(255) / 255.0, 0.8, 0.2));
+            random_effect(&mut random, &mut style);
+            boxes.push(scene.add(ROOT, rect, style).id);
+        }
+        let mut previous = scene.commit(ResourceSeq(0));
+        if let Some(differences) = tile_differences(&mut gpu, &previous) {
+            failures.push(format!("seed {seed}, frame 1: {differences}"));
+            continue;
+        }
+        let mut id = scrollers[0];
+        for step in 2..9 {
+            if random(3) == 0.0 {
+                id = scrollers[random(scrollers.len() as u32) as usize];
+            }
+            for _ in 0..1 + random(8) as u32 / 7 {
+                let node = scene.tree.nodes.get_mut(&id).unwrap();
+                let scroll = node.scroll.as_mut().unwrap();
+                let most = scroll.content.size.height - scroll.scrollport.size.height;
+                let by = [1.0, 6.0, 20.0, 30.0, 40.0, 60.0, 200.0, 0.5][random(8) as usize];
+                let by = if random(2) == 0.0 { by } else { -by };
+                let to = (scroll.offset.y + by).clamp(0.0, most);
+                scroll.moved.y += to - scroll.offset.y;
+                scroll.offset.y = to;
+                scroll.generation += 1;
+                if random(3) == 0.0 {
+                    id = scrollers[random(scrollers.len() as u32) as usize];
+                }
+            }
+            if random(6) == 0.0 && !boxes.is_empty() {
+                let id = boxes[random(boxes.len() as u32) as usize];
+                let node = scene.tree.nodes.get_mut(&id).unwrap();
+                let style = Arc::make_mut(&mut node.style);
+                style.art.background_color = color(random(255) / 255.0, 0.4, 0.4);
+            }
+            let mut next = scene.commit(ResourceSeq(0));
+            next.id = FrameId(step);
+            next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
+            if let Some(differences) = tile_differences(&mut gpu, &next) {
+                failures.push(format!("seed {seed}, frame {step}: {differences}"));
+                break;
+            }
+            let stats = gpu.tile_stats();
+            kept += usize::from(stats.reused + stats.shifted > 0);
+            drawn += 1;
+            previous = next;
+        }
+    }
+    let count = failures.len();
+    assert!(count == 0, "{count} failed\n{}", failures.join("\n"));
+    assert!(kept > drawn / 60, "{kept} of {drawn} kept pixels");
 }
