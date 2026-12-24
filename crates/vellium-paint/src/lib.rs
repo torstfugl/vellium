@@ -11,6 +11,7 @@ mod drag_image;
 mod frame;
 mod gradient;
 mod hit;
+mod planes;
 mod properties;
 mod retained;
 mod scrollbar;
@@ -33,6 +34,7 @@ pub use drag_image::{
 pub use frame::*;
 pub use gradient::resolve_gradient;
 pub use hit::*;
+pub use planes::{COPLANAR, Plane, plane_depth, planes, planes_of};
 pub use properties::*;
 pub use scrollbar::{
     Scrollbar, ScrollbarArrow, ScrollbarGeometry, ScrollbarInteraction, ScrollbarMark,

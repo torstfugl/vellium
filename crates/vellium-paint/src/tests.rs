@@ -585,6 +585,56 @@ fn nested_positioned_auto_boxes_keep_preorder_in_the_outer_context() {
     assert_eq!(order, [2, 3, 4]);
 }
 
+/// The numbers are what Chromium's `elementFromPoint` gives.
+#[test]
+fn the_nearest_plane_of_a_3d_context_takes_the_hit() {
+    let at = |z: f32| {
+        let mut transform = crate::properties::IDENTITY;
+        transform[3][2] = z;
+        Some(transform)
+    };
+    let plane = |z, preserve_3d| PaintValues {
+        transform: at(z),
+        preserve_3d,
+        ..ink()
+    };
+    // The planes 3 to 6 are in 2, and 5 passes the depth of 6 on or not.
+    let hits = |outer: PaintValues, [a, b, c]: [f32; 3], deep| {
+        let tree = tree([
+            fragment(1, None, &[2, 7], PaintValues::default()),
+            fragment(2, Some(1), &[3, 4, 5], outer),
+            fragment(3, Some(2), &[], plane(a, false)),
+            fragment(4, Some(2), &[], plane(b, false)),
+            fragment(5, Some(2), &[6], plane(c, deep)),
+            fragment(6, Some(5), &[], plane(-30.0, false)),
+            fragment(7, Some(1), &[], PaintValues::default()),
+        ]);
+        let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+        let (hits, trees) = (&frame.hit_test, &frame.property_trees);
+        let all = hit_test_tree_all(hits, trees, point(50.0, 50.0));
+        assert_eq!(all[..4], [6, 5, 4, 3].map(node));
+        hit_test_tree(hits, trees, point(50.0, 50.0))
+    };
+    let deep = || plane(0.0, true);
+    assert_eq!(hits(deep(), [9.0, 5.0, 1.0], false), Some(node(3)));
+    assert_eq!(hits(deep(), [1.0, 9.0, 5.0], false), Some(node(4)));
+    // A flat plane has all that is in it, and one that is deep has not.
+    assert_eq!(hits(deep(), [1.0, 5.0, 9.0], false), Some(node(6)));
+    assert_eq!(hits(deep(), [1.0, 5.0, 9.0], true), Some(node(5)));
+    // The later one is on top in the same plane.
+    assert_eq!(hits(deep(), [5.0, 5.0, 1.0], false), Some(node(4)));
+    // The box around is a plane as well.
+    assert_eq!(hits(deep(), [-9.0, -5.0, -7.0], false), Some(node(2)));
+    // Without a 3D context, or in one seen from behind.
+    assert_eq!(hits(ink(), [9.0, 5.0, 1.0], false), Some(node(6)));
+    let mut behind = deep();
+    behind.transform = behind.transform.map(|mut transform| {
+        transform[2][2] = -1.0;
+        transform
+    });
+    assert_eq!(hits(behind, [9.0, 5.0, 1.0], false), Some(node(2)));
+}
+
 #[test]
 fn positioned_boxes_cover_the_outlines_of_the_context_around_them() {
     let outlined = |position| PaintValues {

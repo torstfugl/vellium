@@ -2,22 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use vellium_paint::{DisplayItem, InversePlane, Matrix, PropertyTrees, TransformId};
+use vellium_paint::{
+    COPLANAR, DisplayItem, Matrix, Plane, PropertyTrees, TransformId, plane_depth, planes,
+    planes_of,
+};
 use vellium_types::{Rect, fragment::FragmentId};
-
-#[derive(Clone, Copy)]
-struct Plane {
-    context: TransformId,
-    transform: TransformId,
-    /// A node in the plane that the whole context lies flat in.
-    around: Option<TransformId>,
-}
-
-/// The plane of a transform node and those around it, from the inside out.
-fn planes_of(planes: &[Option<Plane>], transform: TransformId) -> impl Iterator<Item = Plane> {
-    let plane = |id: TransformId| planes[id.0 as usize];
-    std::iter::successors(plane(transform), move |inner| plane(inner.around?))
-}
 
 pub(super) fn paint_order(
     items: &[DisplayItem],
@@ -25,24 +14,9 @@ pub(super) fn paint_order(
     matrices: &[Matrix],
     warned: &mut HashSet<FragmentId>,
 ) -> Vec<usize> {
-    let mut planes: Vec<Option<Plane>> = vec![None; matrices.len()];
-    for (i, node) in properties.transforms.iter().enumerate().skip(1) {
-        let parent = node.parent.0 as usize;
-        let transform = TransformId(i as u32);
-        planes[i] = match planes[parent] {
-            Some(plane) if properties.transforms[parent].preserve_3d && !node.flattens => {
-                Some(Plane { transform, ..plane })
-            }
-            around if node.preserve_3d => Some(Plane {
-                context: transform,
-                transform,
-                around: around.map(|_| node.parent),
-            }),
-            around => around,
-        };
-    }
+    let planes = planes(&properties.transforms);
     let mut order: Vec<_> = (0..items.len()).collect();
-    if !planes.iter().any(Option::is_some) {
+    if planes.is_empty() {
         return order;
     }
     let crossing = intersections(items, matrices, &planes);
@@ -131,9 +105,6 @@ fn sort_level(
     }
 }
 
-/// Planes closer than this many pixels count as one.
-const COPLANAR: f64 = 1e-2;
-
 /// How near the center of an item is, on the plane of a transform node.
 fn depth_in(item: &DisplayItem, matrices: &[Matrix], plane: usize) -> f32 {
     let x = item.bounds.origin.x + item.bounds.size.width * 0.5;
@@ -151,16 +122,6 @@ fn depth_in(item: &DisplayItem, matrices: &[Matrix], plane: usize) -> f32 {
     let z = m[0][2] * x + m[1][2] * y + m[3][2];
     let w = m[0][3] * x + m[1][3] * y + m[3][3];
     z / w.max(1e-6)
-}
-
-/// Z/W of a plane, which is affine in projected X/W and Y/W. `None` if the
-/// plane is seen from its edge.
-fn plane_depth(world: Matrix) -> Option<[f64; 3]> {
-    let InversePlane(inverse) = InversePlane::new(world)?;
-    let z = [world[0][2], world[1][2], world[3][2]].map(f64::from);
-    Some(std::array::from_fn(|column| {
-        (0..3).map(|i| z[i] * inverse[i][column]).sum()
-    }))
 }
 
 type Point = [f64; 2];

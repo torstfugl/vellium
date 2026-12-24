@@ -13,6 +13,7 @@ use vellium_types::{
 use crate::{
     ClipId, ClipShape, CommittedFrame, FillRule, Matrix, PropertyRefs, PropertyTrees, RoundedRect,
     input::MirrorRead,
+    planes::{COPLANAR, Plane, plane_depth, planes, planes_of},
     properties::{StickyNode, flatten, has_depth, multiply, translation},
 };
 
@@ -384,10 +385,28 @@ fn hit_region<'a>(
     scrolls: &[crate::ScrollNode],
     point: Point,
 ) -> Option<&'a HitRegion> {
-    tree.regions
-        .iter()
-        .rev()
-        .find(|region| region.pointer_events && region_contains(region, properties, scrolls, point))
+    let mut hits = tree.regions.iter().rev().filter(|region| {
+        region.pointer_events && region_contains(region, properties, scrolls, point)
+    });
+    let last = hits.next()?;
+    // What is in a 3D context is right after each other in paint order, and
+    // only that can be nearer.
+    let context = |region: &HitRegion| {
+        let planes = planes_of(&properties.planes, region.props.transform);
+        planes.last().map(|plane| plane.context)
+    };
+    let Some(around) = context(last) else {
+        return Some(last);
+    };
+    hits.take_while(|region| context(region) == Some(around))
+        .fold(last, |top, region| {
+            if properties.is_nearer(region, top, point) {
+                region
+            } else {
+                top
+            }
+        })
+        .into()
 }
 
 fn region_contains(
@@ -416,6 +435,8 @@ pub struct ResolvedHitProperties {
     world: Box<[Matrix]>,
     inverse: Box<[Option<InversePlane>]>,
     clips: Arc<[crate::ClipNode]>,
+    /// See [`crate::planes`].
+    planes: Box<[Option<Plane>]>,
 }
 
 impl ResolvedHitProperties {
@@ -426,7 +447,31 @@ impl ResolvedHitProperties {
             world,
             inverse,
             clips: properties.clips.clone(),
+            planes: planes(&properties.transforms),
         }
+    }
+
+    /// Whether a region is in a plane in front of that of another one at a
+    /// point, in the outermost 3D context in which their planes differ.
+    fn is_nearer(&self, region: &HitRegion, other: &HitRegion, point: Point) -> bool {
+        let planes = |region: &HitRegion| {
+            let mut planes: Vec<_> = planes_of(&self.planes, region.props.transform).collect();
+            planes.reverse();
+            planes
+        };
+        let (own, others) = (planes(region), planes(other));
+        let differs = own
+            .iter()
+            .zip(&others)
+            .find(|(own, other)| own.transform != other.transform)
+            .filter(|(own, other)| own.context == other.context);
+        let depth = |plane: &Plane| {
+            let [x, y, z] = plane_depth(self.world[plane.transform.0 as usize])?;
+            Some(x * f64::from(point.x) + y * f64::from(point.y) + z)
+        };
+        differs
+            .and_then(|(own, other)| Some(depth(own)? - depth(other)?))
+            .is_some_and(|nearer| nearer > COPLANAR)
     }
 
     fn inside_clip(&self, mut clip: ClipId, point: Point) -> bool {
