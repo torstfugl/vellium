@@ -1186,7 +1186,7 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 .map(|mut children| {
                     children.sort_unstable();
                     children.dedup();
-                    (id, children)
+                    (id, document.with_siblings_in_order(&children))
                 });
             let matched = matches!(
                 data.restyle_kind(&self.0),
@@ -1614,6 +1614,27 @@ impl Document {
                 }
             }
         }
+    }
+
+    /// Some of the children of an element, from sorted ids. Those beside each
+    /// other come in the order of the tree, since the visit of a changed one is
+    /// what tells the siblings after it to match again.
+    fn with_siblings_in_order(&self, children: &[NodeId]) -> Vec<NodeId> {
+        let listed = |child: &NodeRef<'_>| children.binary_search(&child.0.id).is_ok();
+        let elements = children.iter().filter_map(|&id| self.node(id)).map(NodeRef);
+        elements
+            .filter(|child| {
+                !child
+                    .prev_sibling_element()
+                    .is_some_and(|prev| listed(&prev))
+            })
+            .flat_map(|first| {
+                std::iter::successors(Some(first), |child| {
+                    child.next_sibling_element().filter(listed)
+                })
+            })
+            .map(|child| child.0.id)
+            .collect()
     }
 
     /// What the rules in effect see of the siblings before an element.
