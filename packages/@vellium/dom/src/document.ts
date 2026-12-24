@@ -3715,6 +3715,11 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean
   const multiline = implementsNode(control, HTMLTextAreaElement);
   const root = event.ctrlKey || event.metaKey;
   const forward = ["ArrowRight", "ArrowDown", "End", "PageDown"].includes(event.key);
+  const old = caretStates.get(control);
+  // Where a line wraps, a selection starts on the line after and ends on the one
+  // before. As in Chromium, Shift with up or down has it the other way around.
+  const upstream = (offset: number, swapped = false) => start === end ? old?.upstream ?? false :
+    lineStart(value, offset) !== offset && (offset === end) !== swapped;
   let to: { offset: number; upstream: boolean; x: number | null } = { offset: focus, upstream: false, x: null };
   if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
     if (word) to.offset = wordFrom(control, focus, forward);
@@ -3724,19 +3729,23 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean
     if (event.key.startsWith("Page")) return;
     to.offset = forward ? value.length : 0;
   } else if (event.key === "Home" || event.key === "End") {
-    const at = { upstream: caretStates.get(control)?.upstream ?? false, x: null };
+    const at = { upstream: upstream(focus), x: null };
     if (root) to.offset = forward ? value.length : 0;
     else to = moveByLine(control, focus, "lineboundary", forward, at);
   } else {
     const page = event.key.startsWith("Page");
     if (root && page) return;
-    // Without Shift, a selection's end that the key points to moves.
-    to = { upstream: false, x: null, ...caretStates.get(control), offset: event.shiftKey ? focus : forward ? end : start };
+    // Without Shift, macOS moves from the end of a selection that the key points to.
+    const from = event.shiftKey || !documents.get(control.ownerDocument)!.platform?.mac ? focus : forward ? end : start;
+    to = { upstream: upstream(from, event.shiftKey), x: old?.x ?? null, offset: from };
+    if (to.upstream && start !== end) to.x ??= moveByLine(control, from, "line", forward, { upstream: false, x: null }).x;
     const paragraph = lineStart(value, to.offset);
     for (let line = page ? pageLines(control) : 1; line > 0;) {
-      const { offset } = to;
-      to = moveByLine(control, offset, "line", forward, to);
-      // With Control the arrows go to the next paragraph.
+      const next = moveByLine(control, to.offset, "line", forward, to);
+      // With Control the arrows go to the next paragraph. As in Chromium they stop
+      // where the next line has the caret at the offset at which this one ends.
+      if (root && next.offset === to.offset) break;
+      to = next;
       if (!root || lineStart(value, to.offset) !== paragraph || to.offset === (forward ? value.length : 0)) line--;
     }
     // A page that ends on the last line goes to its end, and to the start on the first.
@@ -3744,7 +3753,10 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean
     if (page && moveByLine(control, to.offset, "lineboundary", forward, to).offset === edge) to.offset = edge;
   }
   const from = event.shiftKey ? anchor : to.offset;
-  moveSelection(control, from, to.offset, { upstream: to.upstream && from === to.offset, x: to.x, press: null });
+  const wraps = to.upstream && !event.shiftKey;
+  // A key that moves nothing leaves the place that the next line keeps.
+  const stays = from === anchor && to.offset === focus && wraps === (old?.upstream ?? false);
+  moveSelection(control, from, to.offset, { upstream: wraps, x: to.x ?? (stays ? old?.x ?? null : null), press: null });
 }
 
 /** macOS's Control+A and Control+E in a field, as moveToParagraphEdge in a host. */

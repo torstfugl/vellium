@@ -8,6 +8,7 @@ const line = "alpha beta, gamma-delta  don't foo.bar 3.14 end";
 const wrapped = "alpha beta gamma delta epsilon zeta\nshort\n\nverylongwordwithoutanybreaksatall x";
 const input = value => `<input id=h value="${value}">`;
 const area = (value, attributes = "rows=6") => `<textarea id=h cols=20 ${attributes}>${value}</textarea>`;
+const narrow = `<textarea id=h rows=9 style="width:78px;padding:0;overflow:hidden">|aa bb cc dd\nee ff gg hh\nii jj kk ll</textarea>`;
 const at = (x, y = 12) => ({ id: "h", x, y });
 
 const presses = [input(line), area(`${line}\n\nsecond line`, "rows=4")].flatMap(field =>
@@ -43,6 +44,13 @@ test("keys in fields move and delete as in Chromium", {
   [area(`|${wrapped}`), "shift+End", "shift+ArrowDown", "shift+Home", "ArrowDown"],
   [area(`|${wrapped}`), "ctrl+End", "Home", "End", "ArrowUp", "End", "ctrl+ArrowDown", "ctrl+ArrowUp", "ctrl+shift+ArrowUp"],
   [input("a|bc"), "ArrowDown", "ArrowUp", "shift+ArrowDown", "PageUp"],
+  // A selection that ends where a line wraps ends on the line before, but with Shift and up or down on the one after.
+  // Where the next line has the caret at the same offset, Control goes no further.
+  ...["ArrowUp", "ArrowDown", "Home", "End", "ctrl+ArrowUp", "ctrl+ArrowDown"].flatMap(key => [key, `shift+${key}`]).flatMap(key =>
+    ["forward", "backward"].map(direction =>
+      [narrow, { run: `host.setSelectionRange(${direction === "forward" ? "15, 18" : "18, 21"}, "${direction}")` }, key])),
+  // A key that moves nothing leaves the place that up and down keep.
+  [narrow.replace("|", "").replace("cc", "c|c"), "ctrl+ArrowUp", "Home", "End", "ctrl+ArrowDown", "End", "End", "ArrowUp"],
   // Words.
   [input("one two| three"), "ctrl+Backspace", "ctrl+Delete", "ctrl+z"],
   [input("one [two] three"), "ctrl+Backspace"],
