@@ -1258,3 +1258,36 @@ fn a_scrollbar_gets_as_narrow_as_an_edited_box() {
     engine.update_layout(&frame).unwrap();
     assert_eq!(sizes(&mut engine, &frame, middle), [17, 43, 11, 43]);
 }
+
+/// The percentages of an absolute box are of the padding box around it, which
+/// need not be its parent's. The sizes are Chromium's.
+#[test]
+fn scrollbars_of_an_absolute_box_leave_room_by_its_containing_block() {
+    let pack = Fixture::new(
+        "body { margin: 0 } .around { position: relative; padding: 6px }
+         .port { position: absolute; overflow: scroll; height: 20px }",
+    )
+    .pack();
+    let frame = input(ScrollbarTheme::Fluent);
+    for (around, between, width, expected) in [
+        (25, 25, "30%", (0, 5)),
+        (25, 25, "100%", (22, 5)),
+        (125, 10, "10%", (0, 5)),
+        (200, 10, "10%", (6, 5)),
+    ] {
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let style = format!("width: {around}px");
+        let outer = edits.element(BODY, "div", &[("class", "around"), ("style", &style)]);
+        let style = format!("width: {between}px");
+        let between = edits.element(outer, "div", &[("style", &style)]);
+        let style = format!("width: {width}");
+        let port = edits.element(between, "div", &[("class", "port"), ("style", &style)]);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&frame).unwrap();
+        let [_, _, x, y] = sizes(&mut engine, &frame, port);
+        assert_eq!((x, y), expected, "{around}px, {width}");
+    }
+}

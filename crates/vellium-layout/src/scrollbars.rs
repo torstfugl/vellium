@@ -339,9 +339,20 @@ impl Candidate {
         }
         // A specified box can be narrower than its scrollbar. Preserve its
         // authored padding and share any remaining inline space between gutters.
-        let basis = node.parent.filter(|_| measure).map(|parent| {
-            let l = &tree[parent].layout;
-            l.size - l.padding.sum_axes() - l.border.sum_axes()
+        // Out of flow, percentages are of the padding box around it.
+        let absolute = matches!(
+            node.style.position,
+            taffy::Position::Absolute | taffy::Position::Fixed
+        );
+        let around = node.containing.filter(|_| absolute).or(node.parent);
+        let basis = around.filter(|_| measure).map(|around| {
+            let l = &tree[around].layout;
+            let padding = if absolute {
+                taffy::Size::ZERO
+            } else {
+                l.padding.sum_axes()
+            };
+            l.size - padding - l.border.sum_axes()
         });
         let Some(css) = &node.css else {
             let Size { width, height } = viewport;
