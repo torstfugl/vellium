@@ -68,6 +68,8 @@ const BUFFER: u32 = 64 * 1024;
 const FLUSH_LIMIT: Duration = Duration::from_secs(2);
 /// How often a write retries while the pipe's buffer is full.
 const WRITE_RETRY: Duration = Duration::from_millis(5);
+/// How often a read looks for the next request while it waits.
+const READ_RETRY: Duration = Duration::from_millis(1);
 
 pub(crate) struct Listener {
     pipe: File,
@@ -205,10 +207,30 @@ pub(crate) struct Stream<'a> {
 }
 
 impl Read for Stream<'_> {
-    /// Reads what is available. With nothing to read it waits [`IO_POLL`]
-    /// and reports `WouldBlock`, like a Unix socket's read timeout; a client
+    /// Reads what is available. With nothing to read for [`IO_POLL`] it
+    /// reports `WouldBlock`, like a Unix socket's read timeout; a client
     /// that has closed its end reads as end of file.
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let deadline = Instant::now() + IO_POLL;
+        let mut available = self.available()?;
+        while available == Some(0) {
+            if Instant::now() >= deadline {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            thread::sleep(READ_RETRY);
+            available = self.available()?;
+        }
+        let Some(available) = available else {
+            return Ok(0);
+        };
+        let len = buf.len().min(available as usize);
+        (&self.listener.pipe).read(&mut buf[..len])
+    }
+}
+
+impl Stream<'_> {
+    /// How many bytes are waiting, or `None` once the client has closed its end.
+    fn available(&self) -> io::Result<Option<u32>> {
         let mut available = 0u32;
         // SAFETY: the handle is a valid pipe handle; no buffer is passed, so
         // only the count of available bytes is written.
@@ -225,16 +247,11 @@ impl Read for Stream<'_> {
         if peeked == 0 {
             let error = io::Error::last_os_error();
             return match error.raw_os_error().map(|code| code as u32) {
-                Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA) => Ok(0),
+                Some(ERROR_BROKEN_PIPE | ERROR_NO_DATA) => Ok(None),
                 _ => Err(error),
             };
         }
-        if available == 0 {
-            thread::sleep(IO_POLL);
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let len = buf.len().min(available as usize);
-        (&self.listener.pipe).read(&mut buf[..len])
+        Ok(Some(available))
     }
 }
 
@@ -389,6 +406,36 @@ mod tests {
             }
         }
         panic!("no client connected");
+    }
+
+    #[test]
+    fn a_request_that_comes_during_a_read_is_read_right_away() {
+        let path = name("prompt");
+        let listener = Listener::bind(&path).unwrap();
+        let mut client = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut stream = accept(&listener);
+        let waits: Vec<_> = (0..5)
+            .map(|_| {
+                let sender = thread::spawn({
+                    let mut client = client.try_clone().unwrap();
+                    move || {
+                        thread::sleep(Duration::from_millis(5));
+                        client.write_all(b"x").unwrap();
+                        Instant::now()
+                    }
+                });
+                assert_eq!(stream.read(&mut [0; 8]).unwrap(), 1);
+                let read = Instant::now();
+                read.saturating_duration_since(sender.join().unwrap())
+            })
+            .collect();
+        let shortest = waits.iter().min().unwrap();
+        assert!(*shortest < IO_POLL / 2, "{waits:?}");
+        client.flush().unwrap();
     }
 
     #[test]
