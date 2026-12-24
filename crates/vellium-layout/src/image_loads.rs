@@ -94,6 +94,9 @@ impl ImageLoads {
                 .or_default()
                 .insert(source.target, source.generation);
         }
+        if local.is_empty() {
+            return;
+        }
         let decoded: Vec<_> = local
             .into_par_iter()
             .map(|(url, resource)| (url, DecodedImage::decode(resource)))

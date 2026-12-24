@@ -495,14 +495,17 @@ impl<'a> Geometry<'a> {
             }
             if takes_transform(item) {
                 let props = &item.style.properties;
-                let reference = self.tree.resolve(item.id, transform_reference_box(item));
-                let origin = reference_point(reference, props.transform_origin);
-                let shift = euclid::vec3(origin.x, origin.y, props.transform_origin_z);
-                let local = own_transform(item);
-                transform = transform
-                    .then_translate(-shift)
-                    .then(&local)
-                    .then_translate(shift);
+                // Few boxes have one, and where they are takes a walk up the tree.
+                if !props.transform.is_empty() {
+                    let reference = self.tree.resolve(item.id, transform_reference_box(item));
+                    let origin = reference_point(reference, props.transform_origin);
+                    let shift = euclid::vec3(origin.x, origin.y, props.transform_origin_z);
+                    let local = own_transform(item);
+                    transform = transform
+                        .then_translate(-shift)
+                        .then(&local)
+                        .then_translate(shift);
+                }
                 let depth = [transform.m13, transform.m23, transform.m43];
                 if depth != [0.0; 3]
                     && !around(self.tree, item).is_some_and(PropertyValues::has_depth_inside)
