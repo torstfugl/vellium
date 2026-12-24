@@ -3,6 +3,7 @@
 
 mod css;
 mod document_fonts;
+mod edge_sides;
 mod editing;
 mod installed;
 mod line_breaks;
@@ -15,6 +16,7 @@ pub use css::{
     base_direction, style, text_align, text_align_last, vertical_align, white_space_collapse,
 };
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
+pub use edge_sides::{EdgeSides, EdgedBox, edge_sides};
 pub use editing::{EditText, LineMove, TextPositions, ValueCaret};
 pub use installed::{LazyFontContext, read_installed_fonts_ahead};
 pub use line_breaks::wraps_at_edges;

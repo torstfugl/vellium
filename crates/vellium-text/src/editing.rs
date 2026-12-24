@@ -236,7 +236,9 @@ impl TextPositions {
         let line_end = {
             let metrics = line.metrics();
             let shown = metrics.offset + metrics.advance - metrics.hanging_advance;
-            metrics.inline_max_coord.max(metrics.inline_min_coord + shown)
+            metrics
+                .inline_max_coord
+                .max(metrics.inline_min_coord + shown)
         };
         let line = match by {
             LineMove::Up => index.checked_sub(1),

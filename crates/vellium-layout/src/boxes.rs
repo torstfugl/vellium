@@ -537,16 +537,21 @@ impl<'a, 'b> Builder<'a, 'b> {
         tokens: &mut Vec<Token>,
     ) {
         let left = start != style.direction.is_rtl();
-        let (padding, border, margin) = if left {
-            (style.padding.left, style.border.left, style.margin.left)
-        } else {
-            (style.padding.right, style.border.right, style.margin.right)
+        let has_edge = |left: bool| {
+            let (padding, border, margin) = if left {
+                (style.padding.left, style.border.left, style.margin.left)
+            } else {
+                (style.padding.right, style.border.right, style.margin.right)
+            };
+            padding != taffy::LengthPercentage::ZERO
+                || border != taffy::LengthPercentage::ZERO
+                || (margin != taffy::LengthPercentageAuto::ZERO
+                    && margin != taffy::LengthPercentageAuto::AUTO)
         };
-        if padding == taffy::LengthPercentage::ZERO
-            && border == taffy::LengthPercentage::ZERO
-            && (margin == taffy::LengthPercentageAuto::ZERO
-                || margin == taffy::LengthPercentageAuto::AUTO)
-        {
+        if !has_edge(left) {
+            if has_edge(!left) {
+                tokens.push(Token::NoEdge { start });
+            }
             return;
         }
         let edge = self.tree.add(
@@ -557,7 +562,121 @@ impl<'a, 'b> Builder<'a, 'b> {
             Content::InlineEdge(left),
         );
         self.tree[edge].claims = taffy::ContainingBlockClaims::NONE;
-        tokens.push(Token::Edge { id: edge, start });
+        tokens.push(Token::Edge {
+            id: edge,
+            start,
+            mark: None,
+        });
+    }
+
+    /// Puts the edges of inline boxes on their sides in a paragraph with text
+    /// from right to left. Others have them in the order of the text.
+    fn turn_edges(&mut self, css: &Css, tokens: &mut [Token]) {
+        if !tokens
+            .iter()
+            .any(|token| matches!(token, Token::Edge { .. }))
+        {
+            return;
+        }
+        let base = vellium_text::base_direction(*css.get_direction(), *css.get_unicode_bidi());
+        let right_to_left = |token: &Token| match token {
+            Token::Text { units, .. } => units.iter().any(|&unit| is_from_right(unit)),
+            Token::Bidi(controls) => controls.encode_utf16().any(is_from_right),
+            _ => false,
+        };
+        if base != parley::BaseDirection::Rtl && !tokens.iter().any(right_to_left) {
+            return;
+        }
+        let mut text = String::new();
+        // The boxes, each with the tokens at its two ends, and the open ones.
+        let mut boxes: Vec<(vellium_text::EdgedBox, [Option<usize>; 2])> = Vec::new();
+        let mut open = Vec::new();
+        for (index, token) in tokens.iter().enumerate() {
+            let start = match token {
+                Token::Text { units, .. } => {
+                    text.push_str(&String::from_utf16_lossy(units));
+                    continue;
+                }
+                Token::Break { .. } => {
+                    text.push('\n');
+                    continue;
+                }
+                Token::Box { .. } => {
+                    text.push('\u{fffc}');
+                    continue;
+                }
+                Token::Bidi(controls) => {
+                    text.push_str(controls);
+                    continue;
+                }
+                Token::Edge { start, .. } | Token::NoEdge { start } => *start,
+                _ => continue,
+            };
+            if start {
+                open.push(boxes.len());
+            }
+            let known = if start { None } else { open.pop() };
+            let known = known.unwrap_or_else(|| {
+                let edged = vellium_text::EdgedBox {
+                    start: None,
+                    end: None,
+                    rtl: false,
+                };
+                boxes.push((edged, [None; 2]));
+                boxes.len() - 1
+            });
+            let (edged, ends) = &mut boxes[known];
+            ends[usize::from(!start)] = Some(index);
+            if start {
+                edged.start = Some(text.len());
+            } else {
+                edged.end = Some(text.len());
+            }
+            if let Token::Edge { id, .. } = token {
+                edged.rtl = self.tree[*id].style.direction.is_rtl();
+            }
+        }
+        let edged: Vec<_> = boxes.iter().map(|(edged, _)| *edged).collect();
+        let sides = vellium_text::edge_sides(&text, base, &edged);
+        for ((edged, ends), sides) in boxes.into_iter().zip(sides) {
+            if sides.left_first == edged.rtl {
+                self.swap_edges(tokens, ends);
+            }
+            for (end, side) in ends.into_iter().zip(sides.marks) {
+                if let Some(Token::Edge { mark, .. }) = end.map(|end| &mut tokens[end]) {
+                    *mark = side;
+                }
+            }
+        }
+    }
+
+    /// Has the tokens at the ends of an inline box stand for the other edges.
+    fn swap_edges(&mut self, tokens: &mut [Token], ends: [Option<usize>; 2]) {
+        let mut edges = ends.map(|end| match end.map(|end| &tokens[end]) {
+            Some(&Token::Edge { id, .. }) => Some(id),
+            _ => None,
+        });
+        if let [Some(first), Some(last)] = ends {
+            if edges.iter().any(Option::is_none) {
+                // The only edge goes to the other end.
+                tokens.swap(first, last);
+                for (place, first) in [(first, true), (last, false)] {
+                    if let Token::Edge { start, .. } | Token::NoEdge { start } = &mut tokens[place]
+                    {
+                        *start = first;
+                    }
+                }
+                return;
+            }
+        } else {
+            // What goes on in another paragraph keeps its edges in order.
+            edges = [None; 2];
+        }
+        for edge in edges.into_iter().flatten() {
+            if let Content::InlineEdge(left) = &mut self.tree[edge].content {
+                *left = !*left;
+            }
+        }
     }
 
     /// Keeps the place of an inline box with nothing in it, such as an empty
@@ -725,6 +844,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         if tokens.is_empty() {
             return;
         }
+        self.turn_edges(css, tokens);
         let inline = Inline::new(std::mem::take(tokens));
         // Relative inline boxes go on after the block that ends this line.
         tokens.extend(self.movers.iter().cloned().map(Token::Relative));
@@ -1477,6 +1597,23 @@ fn cell_align(css: &Css) -> crate::table::Align {
         }
         _ => Align::Baseline,
     }
+}
+
+/// Whether text with this in it can go from right to left: Hebrew, Arabic and
+/// the scripts beside them, or a control for such text.
+fn is_from_right(unit: u16) -> bool {
+    matches!(
+        unit,
+        0x590..=0x8ff
+            | 0x200f
+            | 0x202b
+            | 0x202e
+            | 0x2067
+            | 0xd802..=0xd803
+            | 0xd83a..=0xd83b
+            | 0xfb1d..=0xfdff
+            | 0xfe70..=0xfeff
+    )
 }
 
 /// Whether a box was block-level before its position made it so.

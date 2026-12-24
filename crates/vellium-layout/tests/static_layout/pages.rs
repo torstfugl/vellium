@@ -1401,3 +1401,101 @@ fn spaces_collapse_around_the_edges_of_inline_boxes() {
         ),
     ]);
 }
+
+#[test]
+fn inline_boxes_have_their_edges_on_both_sides_of_text_in_any_direction() {
+    check(&[
+        (
+            r#"<div dir="rtl">every <span style="border: 2px solid; border-left-width: 6px; padding: 0 3px 0 9px; margin: 0 1px 0 4px">note</span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([589.8, -1.0, 49.2, 21.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div dir="rtl">every <span style="border: 2px solid; border-left-width: 6px">note <i style="padding-left: 9px">b</i></span> end</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([552.08, -1.0, 58.72, 21.0], [0, 0, 0, 0]),
+                ([591.45, 1.0, 17.34, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div dir="rtl" style="width: 60px"><span style="border-left: 6px solid; border-right: 2px solid">note keeps</span></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 40.0], [60, 40, 60, 40]),
+                ([13.97, 1.0, 46.03, 37.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div dir="rtl">שלום <span style="border: 2px solid; border-left-width: 6px; padding: 0 3px 0 9px">עולם</span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([552.41, -1.0, 50.45, 21.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>every <span dir="rtl" style="border: 2px solid; border-left-width: 6px; padding: 0 3px 0 9px">note</span> b</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([40.86, -1.0, 49.2, 21.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div dir="rtl">every <span dir="ltr" style="border: 2px solid; border-left-width: 6px; padding: 0 3px 0 9px">note</span> b</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([578.28, -1.0, 49.2, 21.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div dir="rtl">every <span dir="ltr" style="border-left: 6px solid; padding: 0 3px 0 9px">note שלום</span> b</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([543.14, 1.0, 84.34, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div dir="rtl"><span style="border-left: 6px solid; padding: 0 3px 0 9px">note שלום b</span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([543.14, 1.0, 96.86, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div dir="rtl">a<span style="border-left: 6px solid; padding: 0 3px 0 9px"></span>b</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([613.66, 1.0, 18.0, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div dir="rtl" style="width: 60px"><span dir="ltr" style="border-left: 6px solid; border-right: 2px solid">note keeps</span></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 40.0], [60, 40, 60, 40]),
+                ([17.97, 1.0, 42.03, 37.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>a <span style="border-left: 6px solid; padding: 0 3px 0 9px">שלום</span> b</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([12.52, 1.0, 50.97, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>שלום <span style="border-left: 6px solid; padding: 0 3px 0 9px">עולם</span> שלום</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([37.14, 1.0, 48.45, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div>שלום a<span style="border-left: 6px solid; padding: 0 3px 0 9px">b עולם</span> שלום</div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([45.48, 1.0, 98.11, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+    ]);
+}

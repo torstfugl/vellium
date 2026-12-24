@@ -40,8 +40,14 @@ pub(crate) enum Token {
         replaced: Option<NodeId>,
         around: AlignedIn,
     },
+    /// `mark` is a character with a direction to put on both sides of it.
     Edge {
         id: Id,
+        start: bool,
+        mark: Option<char>,
+    },
+    /// The other end of an inline box that has only one edge.
+    NoEdge {
         start: bool,
     },
     /// An absolutely positioned box at its place among inline content.
@@ -588,7 +594,8 @@ impl Inline {
                         ahead_of_space += 1;
                     }
                 }
-                Token::Edge { id, start } => {
+                Token::NoEdge { .. } => {}
+                Token::Edge { id, start, mark } => {
                     // At the end of a line the space goes, and the edge does
                     // not keep it.
                     if goes_on.as_ref().is_some_and(|goes_on| goes_on[place])
@@ -601,9 +608,11 @@ impl Inline {
                         ahead_of_space = 0;
                     }
                     opened = start;
+                    result.text_mut().extend(mark);
                     result.push_object(id, InlineBoxKind::InFlow, relative);
                     result.objects.last_mut().expect("the new object").edge = Some(start);
                     result.text_mut().push('\u{fffc}');
+                    result.text_mut().extend(mark);
                 }
                 Token::Box {
                     id,

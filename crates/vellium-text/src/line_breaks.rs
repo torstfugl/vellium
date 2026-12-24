@@ -6,7 +6,7 @@ use parley::{Brush, TextStyle, WhiteSpaceCollapse};
 use parley_engine::{Analysis, AnalysisDataSources, AnalysisOptions, Analyzer, LineBreakConfig};
 
 /// The character of a box in the text of a paragraph.
-const OBJECT: char = '\u{fffc}';
+pub(crate) const OBJECT: char = '\u{fffc}';
 /// A combining mark as long as `OBJECT`. Lines wrap around one as if it was
 /// not there.
 const MARK: &str = "\u{20d0}";
@@ -65,12 +65,17 @@ pub fn wraps_at_edges<B: Brush>(
     let mut place = None;
     let mut edges = edges.iter().peekable();
     for ((at, char), info) in text.char_indices().zip(analysis.char_info()) {
+        // The mark ahead of an edge that ends a box goes with it.
+        let ends_next = matches!(char, '\u{200e}' | '\u{200f}')
+            && edges
+                .peek()
+                .is_some_and(|&&(edge, starts)| edge == at + char.len_utf8() && !starts);
         let edge = edges.next_if(|edge| edge.0 == at);
         gap.push(at);
         can_wrap |= info.is_soft_wrap_opportunity();
         let ends = match edge {
             Some(&(_, starts)) => !starts,
-            None => matches!(char, '\u{202c}' | '\u{2069}'),
+            None => ends_next || matches!(char, '\u{202c}' | '\u{2069}'),
         };
         if !ends {
             place.get_or_insert(at);
@@ -142,6 +147,7 @@ mod tests {
             ("a(\u{fffc})b", vec![1, 10]),
             ("a\n(b)\nc", vec![]),
             ("a \u{2067}(b)\u{2069} c", vec![2]),
+            ("(漢\u{200e})\u{200e}字", vec![12]),
         ] {
             assert_eq!(wraps(text), expected, "{text}");
         }
