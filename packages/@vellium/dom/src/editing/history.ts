@@ -6,9 +6,10 @@ import { childrenOf } from "../document.js";
 import type { Element, Node, Text } from "../document.js";
 import { MutationObserver } from "../mutation.js";
 import { nodeLength, StaticRange } from "../range.js";
-import { documentSelection } from "../selection.js";
+import { documentSelection, selectionEdited } from "../selection.js";
+import { blockOf } from "./copy.js";
 import { editingState } from "./host.js";
-import { isText } from "./text.js";
+import { canonicalCaret, isText } from "./text.js";
 
 /** What an edit does. Typing joins the step before it, until the selection moves. */
 export type EditKind = "insert" | "delete" | "other";
@@ -101,6 +102,8 @@ export function recordEdit(host: Element, kind: EditKind, apply: () => boolean, 
   const changes = changesOf(observer.takeRecords(), host);
   observer.disconnect();
   if (changes.length === 0) return changed;
+  const after = ends(host);
+  if (before !== null && !same(before, after)) selectionEdited(host.ownerDocument);
   const history = histories.get(host) ?? { undo: [], redo: [], open: false };
   histories.set(host, history);
   const last = history.undo.at(-1);
@@ -108,10 +111,10 @@ export function recordEdit(host: Element, kind: EditKind, apply: () => boolean, 
   if (last !== undefined && history.open && (joins || kind !== "other" && last.kind !== "other" &&
       !(last.kind === "insert" && kind === "delete") && same(last.after, before))) {
     last.edits.push(changes);
-    last.after = ends(host);
+    last.after = after;
     last.kind = kind;
   } else {
-    history.undo.push({ kind, edits: [changes], before, after: ends(host) });
+    history.undo.push({ kind, edits: [changes], before, after });
     if (history.undo.length > LIMIT) history.undo.shift();
   }
   history.open = true;
@@ -179,6 +182,7 @@ export function replayHistory(host: Element, redo: boolean, time: number): boole
   const step = from.pop();
   if (step === undefined || !host.isConnected || state !== "true" && state !== "plaintext-only") return false;
   history.open = false;
+  const before = ends(host);
   if (!replay(step, host, redo)) {
     histories.delete(host);
     return false;
@@ -186,8 +190,11 @@ export function replayHistory(host: Element, redo: boolean, time: number): boole
   to.push(step);
   const at = redo ? step.after : step.before;
   if (at !== null && host.contains(at[0]) && host.contains(at[2]) && at[1] <= nodeLength(at[0]) && at[3] <= nodeLength(at[2])) {
-    selection.setBaseAndExtent(...at);
+    const caret = at[0] === at[2] && at[1] === at[3] ? canonicalCaret([at[0], at[1]], blockOf(at[0], host)) : null;
+    if (caret !== null) selection.collapse(...caret);
+    else selection.setBaseAndExtent(...at);
   }
+  if (before !== null && !same(before, ends(host))) selectionEdited(ownerDocument);
   dispatchTrustedEvent(host, new InputEvent("input", init), time);
   return false;
 }

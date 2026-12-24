@@ -6,8 +6,8 @@ import type { Element, Node } from "../document.js";
 import { nodeIndex } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { blockOf, isBlock } from "./copy.js";
-import { insertLineBreak, onLine, splitText } from "./insert.js";
-import { beside, hasContent, isElement, isLineBreak, settleSpaces } from "./text.js";
+import { insertLineBreak, onLine, outsideInline, splitText } from "./insert.js";
+import { beside, hasContent, isElement, isLineBreak, isText, settleSpaces } from "./text.js";
 import type { CaretPoint } from "./text.js";
 
 // Enter breaks the line in these instead of splitting them.
@@ -54,6 +54,8 @@ function leaveList(item: Element, host: Element): void {
 function emptyLine(from: Node, block: Element): Element {
   let content = block.ownerDocument.createElement("br") as Element;
   for (let node = isElement(from) ? from : from.parentElement!; node !== block; node = node.parentElement!) {
+    // Text typed at the edge of a link is outside it.
+    if (node.localName === "a") continue;
     const copy = copyOf(node);
     copy.append(content);
     content = copy;
@@ -136,13 +138,19 @@ export function insertParagraph(host: Element): void {
     host.replaceChildren(line, second);
     return selection.collapse(...startOf(second));
   }
+  let caret: CaretPoint | null = null;
   if (closes) right.append(heading.test(block.localName) ? ownerDocument.createElement("br") : emptyLine(point[0], block));
   else {
-    moveRest(point, block, right);
+    const within = isText(point[0]) && point[1] !== 0 && point[1] !== point[0].length;
+    moveRest(within ? point : outsideInline(outsideInline(point, inner, false), inner, true), block, right);
     settleLine(inner, host, true);
-    settleLine(inner === block ? right : right.firstElementChild!, host, false);
+    // A space that starts a node stays as it is, as in Chromium, and the caret goes after it.
+    const first = beside([right, 0], right, true);
+    if (within || first === null || isElement(first) || first.node.data[first.offset] !== " ") {
+      settleLine(inner === block ? right : right.firstElementChild!, host, false);
+    } else caret = [first.node, first.offset + 1];
   }
   if (loose) host.append(right);
   else block.parentNode!.insertBefore(right, block.nextSibling);
-  selection.collapse(...startOf(right));
+  selection.collapse(...caret ?? startOf(right));
 }

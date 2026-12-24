@@ -116,6 +116,11 @@ export function composeInHost(host: Element, kind: ImeKind, text: string,
     return false;
   }
   if (kind === "commit" && session === undefined) return text !== "" && typeText(host, text, time);
+  // A selection that went elsewhere ends the composition where it is.
+  if (session !== undefined && selectedRange(host) === null) {
+    finishHostComposition(document, time);
+    return false;
+  }
   if (kind !== "end" && (session !== undefined || text !== "")) {
     session ??= begin(host, time);
     update(session, text, kind === "update" && selection !== null ? selection : [text.length, text.length], time);

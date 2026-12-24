@@ -5,6 +5,7 @@ import { childrenOf, Element, Text } from "../document.js";
 import type { Node } from "../document.js";
 import { atoms, blockOf, computed, isBlock } from "./copy.js";
 import { editingState } from "./host.js";
+import { nodeIndex } from "../range.js";
 
 export type CaretPoint = [Node, number];
 
@@ -46,6 +47,19 @@ export function beside([node, offset]: CaretPoint, container: Node, forward: boo
     current = next;
     next = childrenOf(current)[forward ? 0 : childrenOf(current).length - 1] ?? null;
   }
+}
+
+/** Where a caret at the start of a node goes in Chromium: after what stands before it on the line. */
+export function canonicalCaret(point: CaretPoint, container: Node): CaretPoint {
+  if (!isText(point[0]) || point[1] !== 0) return point;
+  const before = beside(point, container, false);
+  if (before === null) return point;
+  if (!isElement(before)) {
+    const broken = before.node.data[before.offset] === "\n" && preservesSpaces(before.node);
+    return broken ? point : [before.node, before.offset + 1];
+  }
+  return !isAtom(before) || before.localName === "br" || isBlock(before) || before.hasAttribute("contenteditable") ? point :
+    [before.parentNode!, nodeIndex(before) + 1];
 }
 
 /** The character beside a caret on its line, or null at the line's edge. */

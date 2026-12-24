@@ -10,7 +10,7 @@ import { StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { blockOf, documentClip } from "./copy.js";
-import { deleteSelection, deletionRange } from "./delete.js";
+import { deleteBeside, deleteSelection, deletionRange, keepTypingStyle, typingStyle } from "./delete.js";
 import type { DeletionUnit } from "./delete.js";
 import { recordEdit, replayHistory } from "./history.js";
 import type { EditKind } from "./history.js";
@@ -24,7 +24,8 @@ import { insertAtSelection } from "./paste.js";
 import { hasContent, isLineBreak, preservesSpaces } from "./text.js";
 
 type Edit = {
-  inputType: string;
+  /** The edit's name, given the selection. */
+  inputType(selection: Range): string;
   data: string | null;
   kind: EditKind;
   /** What the edit replaces, given the selection. */
@@ -56,7 +57,7 @@ export function revealCaret(host: Element): void {
 function run(host: Element, { inputType, data, kind, range, apply }: Edit, time: number, scripted = false): boolean {
   const selected = selectedRange(host);
   if (selected === null) return false;
-  const init = { inputType, data, bubbles: true, composed: true };
+  const init = { inputType: inputType(selected), data, bubbles: true, composed: true };
   // Chromium sends no beforeinput for an edit that the page itself commands.
   if (!scripted && !dispatchTrustedEvent(host, new InputEvent("beforeinput", {
     ...init, cancelable: true, targetRanges: isPlaintext(host) ? [] : [new StaticRange(range(selected))],
@@ -73,7 +74,7 @@ function run(host: Element, { inputType, data, kind, range, apply }: Edit, time:
 export function typeText(host: Element, text: string, time: number, scripted = false, allowed = () => true): boolean {
   const normalized = text.replace(/\r\n?/g, "\n");
   return run(host, {
-    inputType: "insertText", data: text, kind: "insert", range: selection => typingRange(selection, host),
+    inputType: () => "insertText", data: text, kind: "insert", range: selection => typingRange(selection, host),
     apply(range) {
       if (!allowed() || normalized === "" && range.collapsed) return false;
       if (normalized === "") deleteSelection(range, host);
@@ -101,11 +102,14 @@ export function runCommand(host: Element, command: EditingCommand, time: number,
   if (deletion !== null) {
     const forward = deletion[2] === "Forward";
     return run(host, {
-      inputType: command, data: null, kind: "delete",
+      // Whatever the key, a selection is content.
+      inputType: selection => selection.collapsed ? command : `deleteContent${deletion[2]}`, data: null, kind: "delete",
       range: selection => selection.collapsed ?
         deletionRange(host, [selection.startContainer, selection.startOffset], units[deletion[1]], forward) : selection,
       apply(range) {
         if (range.collapsed) return !forward && removeEmptyBlock(host, range);
+        const beside = selectedRange(host)!.collapsed ? deleteBeside(range, host, forward) : null;
+        if (beside !== null) return beside;
         deleteSelection(range, host);
         return true;
       },
@@ -114,11 +118,13 @@ export function runCommand(host: Element, command: EditingCommand, time: number,
   const plaintext = isPlaintext(host);
   const lineBreak = plaintext || command === "insertLineBreak";
   return run(host, {
-    inputType: lineBreak ? "insertLineBreak" : command, data: null, kind: "insert", range: selection => typingRange(selection, host),
+    inputType: () => lineBreak ? "insertLineBreak" : command, data: null, kind: "insert", range: selection => typingRange(selection, host),
     apply(range) {
       if (!range.collapsed) deleteSelection(range, host);
+      const styles = typingStyle(host);
       if (lineBreak) insertLineBreak(host, plaintext || preservesSpaces(documentSelection(host.ownerDocument).anchorNode!));
       else insertParagraph(host);
+      keepTypingStyle(host, styles);
       return true;
     },
   }, time, scripted);

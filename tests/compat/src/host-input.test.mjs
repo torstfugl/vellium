@@ -1,0 +1,100 @@
+// SPDX-License-Identifier: MIT
+// Movement, presses and edits in editing hosts, as Chromium has them.
+
+import test from "node:test";
+import { compareInput } from "./input-parity.mjs";
+
+const host = (html, attributes = "contenteditable") => `<div id=h ${attributes}>${html}</div>`;
+const table = (...rows) => `<table><tbody>${rows.map(cells => `<tr>${cells.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+const options = { skip: process.env.VELLIUM_GPU_TESTS !== "1" || process.platform !== "linux", timeout: 180_000 };
+const wrapped = "The quick brown fox jumps over the lazy dog and then sleeps for a while";
+const mixed = '<p id=p>alpha beta, foo.bar 3.14 a:b</p><p id=q>second <b>bo</b>ld <a href="#x">link text</a></p>';
+const at = (id, offset) => ({ id, at: offset });
+
+test("undo and redo give every edit back", options, () => compareInput([
+  "<p>ab|cd</p>", "<p>x <a href=x>li|nk</a> y</p>", "<p>a[b</p><p>mid</p><p>c]d</p>", "<p>a| b</p>", "a|<div>b</div>",
+  "<ol><li>a</li><li>|<br></li><li>c</li></ol>",
+].map(markup => [host(markup), "Enter", "ctrl+z", "ctrl+y", "ctrl+z"])));
+
+test("deletion keeps tables, rules and the lines it does not touch", options, () => compareInput([
+  ...["Backspace", "x"].flatMap(key => [
+    table(["a[a", "bb", "c]c"]), table(["a[a", "bb"], ["cc", "dd"], ["ee", "f]f"]), `<p>x[y</p>${table(["aa", "b]b"])}`,
+    `${table(["aa", "b[b"])}<p>x]y</p>`, `<p>x[y</p>${table(["aa"])}<p>z]w</p>`,
+  ].map(markup => [host(markup), key])),
+  [host(table(["[aa", "bb]"])), "Backspace"],
+  [host(table(["a|", "b"])), "Delete"],
+  [host(table(["a", "|b"])), "Backspace"],
+  [host(`<p>a</p>${table(["|b"])}`), "Backspace"],
+  [host(`${table(["b"])}<p>|a</p>`), "Backspace"],
+  [host("<p>a</p><hr><p>|b</p>"), "Backspace", "Backspace"],
+  [host("<p>a|</p><hr><p>b</p>"), "Delete", "Delete"],
+  // Only the first line joins the block before it.
+  [host("<p>a</p><p>|b<br>c</p>"), "Backspace"],
+  [host("<p>a|</p><p>b<br>c</p>"), "Delete"],
+  [host("<p>a</p><div>|b<p>c</p></div>"), "Backspace"],
+  [host("<p>a</p><p>|<br>c</p>"), "Backspace"],
+  [host("<p>a</p><pre>|b\nc</pre>"), "Backspace"],
+  [host("<ul><li>a</li><li>|b<ul><li>c</li></ul></li></ul>"), "Backspace"],
+  // Whatever the key, a selection is content. A word ends at a line break.
+  [host("<p>a[b</p><p>c]d</p>"), "ctrl+Backspace"],
+  [host("<p>[ab]</p>"), "ctrl+Delete"],
+  [host("<p>a<br>|b</p>"), "Backspace"],
+  // The range is beside what goes, in the node that holds it.
+  [host("<p>x <a href=x>|link</a> y</p>"), "Backspace"],
+  [host("<p>x <a href=x>link|</a> y</p>"), "ctrl+Delete"],
+  [host("<p>a<img width=20 height=20>|b</p>"), "ctrl+Backspace"],
+]));
+
+test("text and breaks at the edge of formatting go where Chromium puts them", options, () => compareInput([
+  [host("<p>a <b>b|</b> c</p>"), "Backspace", "x", "y"],
+  [host("<p>a <strong><i>b|</i></strong> c</p>"), "Backspace", "x"],
+  [host("<p>a <b>[b]</b> c</p>"), "Backspace", "x"],
+  [host("<p>a <a href=x>b|</a> c</p>"), "Backspace", "x"],
+  [host("<p>a <b>b|</b> c</p>"), "Backspace", "ArrowLeft", "x"],
+  [host("<p>x <a href=x>|link</a> y</p>"), "Enter"],
+  [host("<p>x <a href=x>link|</a> y</p>"), "Enter"],
+  [host("<p>a <b>b|</b> c</p>"), "Enter"],
+  [host("<p>x <a href=x>|link</a> y</p>"), "shift+Enter"],
+  [host("<p>x <a href=x>link|</a> y</p>"), "shift+Enter"],
+  [host("<p>a <b>b</b>| c</p>"), "shift+Enter"],
+  [host("<p><b>|ab</b></p>"), "shift+Enter"],
+  [host("<p>a| b</p>"), "shift+Enter"],
+  [host("<pre>a\n|b</pre>"), "shift+Enter"],
+  [host("<p>ab|</p>", 'contenteditable style="white-space:pre-wrap"'), "shift+Enter", "x"],
+]));
+
+test("keys move the caret as in Chromium", options, () => compareInput([
+  [host(`<p>|${wrapped}</p><p>second</p>`), "End", "ArrowRight", "End", "Home", "shift+End", "shift+Home"],
+  [host(`<p>|${wrapped}</p><p>second</p>`), "PageDown", "PageUp", "shift+PageDown", "shift+PageUp"],
+  // Only a key that turns the caret into a selection sends selectstart.
+  [host("<p>on|e two</p>"), "shift+ArrowRight", "shift+ArrowRight", "ArrowLeft", "ctrl+shift+ArrowRight"],
+  [host("<p>a|b</p>"),
+    { run: "host.addEventListener('selectstart', event => event.preventDefault())" }, "shift+ArrowRight"],
+  // A block without height holds no caret.
+  [host("<p>one |two</p><p></p><p>three four</p>"), "ctrl+ArrowRight", "ctrl+ArrowRight", "ArrowUp"],
+  [host("<p>one two|</p><p></p><p>three</p>"), "ArrowRight", "ArrowLeft"],
+  // Breaks end words, lines and paragraphs.
+  [host("<p>|ab<br>cd ef<br><br> gh</p>"), "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowLeft"],
+  [host("<pre>|ab  cd\n\n  ef</pre>"), "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowLeft", "ctrl+ArrowLeft"],
+  [host("<pre>a|b\n  cd\n\nef</pre>"), "End", "ArrowRight", "End"],
+  [host("<p>a|b<br>cd<br><br>ef</p>"), "ctrl+ArrowDown", "ctrl+ArrowDown"],
+  [host(`${table(["a|a", "bb"], ["cc", "dd"])}<p>end</p>`), "ctrl+ArrowDown"],
+  // Words are ICU's, which split at a full stop between letters.
+  ...["ab.cd x", "ab:cd x", "ab\u2019cd x", "12.34 x", "12:34 x"].map(text => [host(`|${text}`), "ctrl+ArrowRight"]),
+  // A caret at the start of a node is after what stands before it.
+  [host("<p>a|b <b>bold</b></p>"), "ArrowRight", "ArrowRight", "shift+ArrowRight", "ArrowLeft"],
+  [host("<p>a|b<img width=20 height=20>cd</p>"), "ArrowRight", "ArrowRight"],
+]));
+
+test("presses select as in Chromium", options, () => compareInput([
+  ...[0, 6, 10, 12, 15, 16, 20].flatMap(offset => [1, 2, 3].map(count => [host(mixed), { click: at("p", offset), count }])),
+  ...[7, 9, 13].flatMap(offset => [1, 2].map(count => [host(mixed), { click: at("q", offset), count }])),
+  // Shift goes on by what the click before it took.
+  ...[1, 2, 3].map(count => [host(mixed), { click: at("p", 8), count }, { click: at("q", 4), hold: "shift" }, { click: at("p", 2), hold: "shift" }]),
+  // The other button moves the caret, but not off the selection it presses on.
+  [host(mixed), { click: at("p", 4) }, { click: at("p", 9), button: 2 }],
+  [host(mixed), { click: at("p", 8), count: 2 }, { click: at("p", 7), button: 2 }],
+  // Text of the page itself.
+  [`<p id=p>alpha beta</p>`, { click: at("p", 8), count: 2 }, "shift+ArrowRight", "shift+ArrowLeft"],
+  [`<p id=p>alpha beta</p>`, { click: at("p", 8), count: 2 }, { click: at("p", 7) }],
+]));

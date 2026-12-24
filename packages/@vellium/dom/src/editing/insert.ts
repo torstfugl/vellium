@@ -5,9 +5,10 @@ import { childrenOf } from "../document.js";
 import type { Element, Node, Text } from "../document.js";
 import { newRange, nodeIndex } from "../range.js";
 import type { Range } from "../range.js";
-import { documentSelection } from "../selection.js";
+import { documentSelection, selectionEdited } from "../selection.js";
 import { blockOf, isBlock } from "./copy.js";
-import { atLineEdge, deleteSelection, placeholderAt } from "./delete.js";
+import { atLineEdge, deleteSelection, placeholderAt, typingStyle } from "./delete.js";
+import { editingState } from "./host.js";
 import { beside, dropHiddenSpaces, isAtom, isElement, isLineBreak, isText, settleSpaces } from "./text.js";
 import type { CaretPoint } from "./text.js";
 
@@ -63,7 +64,12 @@ function typingCaret(range: Range, host: Element): CaretPoint {
 /** What typed text replaces, as its beforeinput event reports it. */
 export function typingRange(range: Range, host: Element): Range {
   const { ownerDocument } = host;
-  const [node, offset] = typingCaret(range, host);
+  let [node, offset] = typingCaret(range, host);
+  const before = isText(node) && offset === 0 ? beside([node, offset], blockOf(node, host), false) : null;
+  // The caret after replaced content is reported beside it.
+  if (isElement(before) && isAtom(before) && before.localName !== "br" && before.getAttribute("contenteditable") === null) {
+    [node, offset] = [before.parentNode!, nodeIndex(before) + 1];
+  }
   return range.collapsed ? newRange(ownerDocument, node, offset, node, offset) :
     newRange(ownerDocument, node, offset, range.endContainer, range.endOffset);
 }
@@ -86,14 +92,39 @@ function textAt([node, offset]: CaretPoint): [Text, number] {
   return [text, 0];
 }
 
+/** An empty Text node at a point, inside copies of formatting that is listed from the inside out. */
+function styledText(point: CaretPoint, styles: Element[]): [Text, number] {
+  const text = styles[0].ownerDocument.createTextNode("");
+  let content: Node = text;
+  for (const style of styles) {
+    const copy = style.cloneNode(false);
+    copy.appendChild(content);
+    content = copy;
+  }
+  const [parent, next] = splitText(point);
+  parent.insertBefore(content, next);
+  return [text, 0];
+}
+
+/** The line feed in a Text node of its own that keeps a caret's last line open. */
+function feedPlaceholder(point: CaretPoint, host: Element): Text | null {
+  const container = blockOf(point[0], host);
+  const next = beside(point, container, true);
+  if (next === null || isElement(next) || next.node.data !== "\n" || editingState(host) === "plaintext-only" ||
+      !atLineEdge(point, container, false) || beside([next.node, 1], container, true) !== null) return null;
+  return next.node;
+}
+
 /**
  * Put one line of text in place of a range, in the Text node it continues,
  * and leave the caret after it. Returns where the text starts.
  */
 export function insertText(range: Range, host: Element, data: string): [Text, number] {
+  const styles = range.collapsed ? typingStyle(host) : [];
   const point = typingPoint(range, host);
   const placeholder = range.collapsed ? placeholderAt(point, blockOf(point[0], host)) : null;
-  const [text, at] = textAt(point);
+  const feed = range.collapsed && placeholder === null ? feedPlaceholder(point, host) : null;
+  const [text, at] = styles.length === 0 ? textAt(point) : styledText(point, styles);
   const start = range.collapsed ? dropHiddenSpaces(text, at, host) : at;
   const end = start + data.length;
   if (range.startContainer === text && range.endContainer === text) {
@@ -106,6 +137,8 @@ export function insertText(range: Range, host: Element, data: string): [Text, nu
     }
   }
   placeholder?.remove();
+  if (feed === text) text.deleteData(end, 1);
+  else feed?.remove();
   settleSpaces(text, end, host);
   if (/\S/.test(data)) settleSpaces(text, start, host);
   documentSelection(host.ownerDocument).collapse(text, end);
@@ -120,12 +153,34 @@ export function splitText([node, offset]: CaretPoint): [Node, Node | null] {
   return [node.parentNode!, node.splitText(offset)];
 }
 
+/** A point at the start of inline elements, or at their end, moved out of them. */
+export function outsideInline(point: CaretPoint, block: Element, end: boolean): CaretPoint {
+  let [node, offset] = point;
+  while (node !== block && (end ? offset === (isText(node) ? node.length : childrenOf(node).length) : offset === 0)) {
+    [node, offset] = [node.parentNode!, nodeIndex(node) + (end ? 1 : 0)];
+  }
+  return [node, offset];
+}
+
+/** Where a line breaks: after the text before the caret, but outside a link that ends there. */
+function breakPoint(point: CaretPoint, block: Element): CaretPoint {
+  if (isText(point[0]) && point[1] !== 0 && point[1] !== point[0].length) return point;
+  const before = beside(point, block, false);
+  if (before === null) return point;
+  if (isElement(before) || atLineEdge(point, block, false)) return outsideInline(point, block, false);
+  const edge = linkEdge(before.node, before.offset + 1);
+  return edge !== null && edge.end ? [edge.link.parentNode!, nodeIndex(edge.link) + 1] : [before.node, before.offset + 1];
+}
+
 /** Break the line at a collapsed selection, with an LF in its own Text node or with a BR. */
 export function insertLineBreak(host: Element, lineFeed: boolean): void {
   const selection = documentSelection(host.ownerDocument);
-  const point = onLine([selection.anchorNode!, selection.anchorOffset]);
-  const container = blockOf(point[0], host);
+  const caret = onLine([selection.anchorNode!, selection.anchorOffset]);
+  const container = blockOf(caret[0], host);
+  const point = breakPoint(caret, container);
   const { ownerDocument } = host;
+  // Chromium puts a BR where a preserved line starts, though not in plain text.
+  if (lineFeed && editingState(host) !== "plaintext-only" && atLineEdge(caret, container, false)) lineFeed = false;
   const lineBreak = (): Node => lineFeed ? ownerDocument.createTextNode("\n") : ownerDocument.createElement("br");
   // The last break in a block shows only when another one follows it.
   const last = beside(point, container, true);
@@ -133,7 +188,11 @@ export function insertLineBreak(host: Element, lineFeed: boolean): void {
   const [parent, next] = splitText(point);
   const inserted = parent.insertBefore(lineBreak(), next);
   if (open) parent.insertBefore(lineBreak(), next);
-  const following = inserted.nextSibling;
-  if (isText(following)) selection.collapse(following, 0);
-  else selection.collapse(parent, nodeIndex(inserted) + 1);
+  const following = beside([parent, nodeIndex(inserted) + 1], container, true);
+  if (following !== null && !isElement(following)) {
+    settleSpaces(following.node, following.offset, host);
+    selection.collapse(following.node, following.offset);
+    // The caret passed the break and came back to where it was in its node.
+    selectionEdited(ownerDocument);
+  } else selection.collapse(parent, nodeIndex(inserted) + 1);
 }
