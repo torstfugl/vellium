@@ -1166,10 +1166,16 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
         // It goes on by words, as the double click before it did.
         r#"[1,0,2,6,"forward"]"#
     };
+    // On Windows a double click takes the space after the word too.
+    let word_end = if cfg!(target_os = "windows") {
+        "2,1"
+    } else {
+        "1,3"
+    };
     dispatch(&mut runner, mark, middle, Down, 2, false);
     assert_eq!(
         runner.eval("result()").unwrap(),
-        format!(r#"[1,0,1,3,"{}"]"#, dir("forward"))
+        format!(r#"[1,0,{word_end},"{}"]"#, dir("forward"))
     );
     dispatch(&mut runner, paragraph, last, Move, 2, false);
     assert_eq!(

@@ -344,12 +344,16 @@ impl Emitter<'_, '_> {
                             item.span_metrics().ascent + item.span_metrics().descent,
                         );
                         let mut inside = text_box;
-                        if css.is_some_and(|css| {
-                            matches!(
-                                css.get_inherited_text().white_space_collapse,
-                                Collapse::Collapse | Collapse::PreserveBreaks
-                            )
-                        }) {
+                        // Without such a space a box can reach further than its
+                        // line, before a negative margin.
+                        if metrics.hanging_advance > 0.0
+                            && css.is_some_and(|css| {
+                                matches!(
+                                    css.get_inherited_text().white_space_collapse,
+                                    Collapse::Collapse | Collapse::PreserveBreaks
+                                )
+                            })
+                        {
                             let left = text_box.origin.x.max(kept[0]);
                             let right = text_box.max_x().min(kept[1]);
                             inside.origin.x = left.min(kept[1]);
