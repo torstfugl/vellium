@@ -226,9 +226,6 @@ fn differs(edited: &[String], built: &[String]) -> Option<String> {
             .collect()
     };
     let (a, b): (Vec<String>, Vec<String>) = (lines(edited), lines(built));
-    if a.len() != b.len() {
-        return Some(format!("{} lines, not {}", a.len(), b.len()));
-    }
     let mut owner = String::new();
     for (a, b) in a.iter().zip(&b) {
         if !a.starts_with(' ') {
@@ -239,7 +236,7 @@ fn differs(edited: &[String], built: &[String]) -> Option<String> {
             return Some(format!("{owner}\n  edited {a}\n  built  {b}"));
         }
     }
-    None
+    (a.len() != b.len()).then(|| format!("{} lines, not {}", a.len(), b.len()))
 }
 
 /// Runs a seed, and gives the edits up to the first frame that differs.
