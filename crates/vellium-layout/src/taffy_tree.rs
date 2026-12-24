@@ -397,7 +397,14 @@ impl BoxTree<'_> {
             return None;
         }
         let size = node.style.size.width;
-        if input.sizing_mode == SizingMode::InherentSize && !size.is_auto() {
+        let by_content = size.is_auto()
+            || [
+                Dimension::min_content(),
+                Dimension::max_content(),
+                Dimension::fit_content(),
+            ]
+            .contains(&size);
+        if input.sizing_mode == SizingMode::InherentSize && !by_content {
             return None;
         }
         let mut measure = |width| {

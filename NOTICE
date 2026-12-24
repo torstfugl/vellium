@@ -34,7 +34,8 @@ vendor/parley_engine/PATCHES.md for the local changes to macOS font metrics,
 line break overrides and shared text.
 
 Taffy 0.16.0 by the Taffy developers, used under MIT, in vendor/taffy. Commit
-497de49c200daee81a18ce627bec98d5340ae57a.
+497de49c200daee81a18ce627bec98d5340ae57a. See vendor/taffy/PATCHES.md for the
+local changes to block and flex layout.
 
 wgpu-hal 30.0.2 by the gfx-rs developers, MIT OR Apache-2.0, in
 vendor/wgpu-hal. The licence texts remain with the source. See

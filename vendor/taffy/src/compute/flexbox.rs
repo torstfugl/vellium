@@ -841,6 +841,11 @@ fn generate_anonymous_flex_items(
     } else {
         constants.node_inner_size.with_main(constants.dir, None)
     };
+    // Vellium: the same goes for a height in the cross axis.
+    let percent_resolution_size = Size {
+        height: percent_resolution_size.height.filter(|_| constants.is_column || constants.has_definite_cross_size),
+        ..percent_resolution_size
+    };
 
     // Allocate once, for the child count, when the first item is generated (some children may not generate one)
     let child_count = tree.child_count(node);
@@ -1050,7 +1055,9 @@ fn determine_flex_base_size(
                 dir,
                 ckd.cross(dir).maybe_clamp(transferred_min_size.cross(dir), transferred_max_size.cross(dir)),
             );
+            // Vellium: a size such as `min-content` does not stretch.
             if child.align_self == AlignSelf::STRETCH
+                && (child.size_style.cross(dir).is_auto() || child.size_style.cross(dir).is_stretch())
                 && !child.margin_is_auto.cross_start(constants.dir)
                 && !child.margin_is_auto.cross_end(constants.dir)
                 && ckd.cross(dir).is_none()
@@ -1065,6 +1072,13 @@ fn determine_flex_base_size(
         };
 
         let box_sizing_adjustment = child.box_sizing_adjustment(&child_style).main(dir);
+        // Vellium: percentages of the main size are zero while the item is measured, and its padding
+        // still takes that much then.
+        let unmeasured_padding = child.padding.main_axis_sum(dir)
+            - child_style
+                .padding()
+                .resolve_or_zero(child_parent_size.width, |val, basis| tree.calc(val, basis))
+                .main_axis_sum(dir);
         // Percentage flex basis values resolve against the container's inner main size, but only
         // if that size is definite. A known main size which is derived from the container's own
         // content is treated as indefinite here.
@@ -1197,7 +1211,7 @@ fn determine_flex_base_size(
                 SizingMode::ContentSize,
                 dir.main_axis(),
                 Line::FALSE,
-            );
+            ) + unmeasured_padding;
         };
 
         // Floor flex-basis by the padding_border_sum (floors inner_flex_basis at zero)
@@ -1239,7 +1253,7 @@ fn determine_flex_base_size(
                     SizingMode::ContentSize,
                     dir.main_axis(),
                     Line::FALSE,
-                )
+                ) + unmeasured_padding
             };
 
             // 4.5. Automatic Minimum Size of Flex Items
@@ -1470,6 +1484,14 @@ fn item_known_dimension_definiteness(constants: &AlgoConstants, item: &FlexItem)
     Size { width: true, height: true }.with_main(dir, main_is_definite).with_cross(dir, cross_is_definite)
 }
 
+/// Vellium: the size that an item resolves its own percentages against. The height of a column that is
+/// as high as its content is no such size, though it is known by the time the items are laid out.
+#[inline]
+fn item_parent_size(constants: &AlgoConstants) -> Size<Option<f32>> {
+    let Size { width, height } = constants.node_inner_size;
+    Size { width, height: height.filter(|_| constants.is_row || constants.has_definite_main_size) }
+}
+
 /// Determine the container's main size (if not already known)
 fn determine_container_main_size(
     tree: &mut impl LayoutFlexboxContainer,
@@ -1559,6 +1581,15 @@ fn determine_container_main_size(
                     .unwrap_or(0.0);
                 longest_line_length + main_content_box_inset
             }
+            // Vellium: the height of a column is the sum of the items' hypothetical sizes, as in Chromium.
+            // An item with a flex basis of 0 and no minimum adds nothing, whatever its height or content.
+            AvailableSpace::MinContent | AvailableSpace::MaxContent if constants.is_column => {
+                let line_length = |line: &FlexLine| {
+                    line.items.iter().map(|item| item.hypothetical_outer_size.height).sum::<f32>()
+                        + sum_axis_gaps(constants.gap.height, line.items.len())
+                };
+                lines.iter().map(line_length).fold(0.0, f32_max) + main_content_box_inset
+            }
             AvailableSpace::MinContent | AvailableSpace::MaxContent => {
                 // Define a base main_size variable. This is mutated once for iteration over the outer
                 // loop over the flex lines as:
@@ -1617,7 +1648,8 @@ fn determine_container_main_size(
                                     + item.border.main_axis_sum(constants.dir);
                                 let inner_main_size = pref.max(item_pb_main);
                                 if constants.is_row {
-                                    (inner_main_size + margin_sum).maybe_clamp(style_min, style_max)
+                                    // Vellium: an item that cannot shrink is no smaller than its flex basis.
+                                    inner_main_size.min(max_main_size).max(min_main_size) + margin_sum
                                 } else {
                                     (inner_main_size.max(item.flex_basis) + margin_sum)
                                         .maybe_clamp(style_min, style_max)
@@ -1700,7 +1732,8 @@ fn determine_container_main_size(
                                 // Ultimately, this was not found by reading the spec, but by trial and error fixing tests to align with Webkit/Firefox output.
                                 // (see the `flex_basis_unconstraint_row` and `flex_basis_uncontraint_column` generated tests which demonstrate this)
                                 if constants.is_row {
-                                    (inner_main_size + margin_sum).maybe_clamp(style_min, style_max)
+                                    // Vellium: an item that cannot shrink is no smaller than its flex basis.
+                                    inner_main_size.min(max_main_size).max(min_main_size) + margin_sum
                                 } else {
                                     (inner_main_size.max(item.flex_basis) + margin_sum)
                                         .maybe_clamp(style_min, style_max)
@@ -2067,7 +2100,7 @@ fn determine_hypothetical_cross_size(
                         height: if constants.is_row { child_cross } else { child.target_size.height.into() },
                     },
                     known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-                    parent_size: constants.node_inner_size,
+                    parent_size: item_parent_size(constants),
                     available_space: Size {
                         width: if constants.is_row { child_available_main } else { child_available_cross },
                         height: if constants.is_row { child_available_cross } else { child_available_main },
@@ -2136,7 +2169,7 @@ fn calculate_children_base_lines(
                         },
                     },
                     known_dimensions_are_definite: item_known_dimension_definiteness(constants, child),
-                    parent_size: constants.node_inner_size,
+                    parent_size: item_parent_size(constants),
                     // The available space passed to the child excludes the child's margins
                     available_space: Size {
                         width: if constants.is_row {
@@ -2607,7 +2640,6 @@ fn calculate_flex_item(
     constants: &AlgoConstants,
 ) {
     let container_size = constants.container_size;
-    let node_inner_size = constants.node_inner_size;
     let direction = constants.dir;
     let layout_direction = constants.layout_direction;
     let item_known_dimension_definiteness = item_known_dimension_definiteness(constants, item);
@@ -2619,7 +2651,7 @@ fn calculate_flex_item(
             axis: RequestedAxis::Both,
             known_dimensions: item.target_size.map(|s| s.into()),
             known_dimensions_are_definite: item_known_dimension_definiteness,
-            parent_size: node_inner_size,
+            parent_size: item_parent_size(constants),
             // The available space passed to the child excludes the child's margins
             available_space: (container_size - item.margin.sum_axes()).map(|s| s.max(0.0).into()),
             vertical_margins_are_collapsible: Line::FALSE,

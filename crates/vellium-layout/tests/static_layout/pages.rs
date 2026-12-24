@@ -512,3 +512,207 @@ fn a_cell_is_no_wider_than_its_max_width() {
         ),
     ]);
 }
+
+#[test]
+fn margins_stay_in_a_box_that_max_height_cuts_off() {
+    check(&[
+        (
+            r#"<div><div style="max-height: 30px"><div style="height: 130px; margin-bottom: 15px"></div></div><div style="height: 10px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 40.0], [640, 40, 640, 130]),
+                ([0.0, 0.0, 640.0, 30.0], [640, 30, 640, 130]),
+                ([0.0, 0.0, 640.0, 130.0], [640, 130, 640, 130]),
+                ([0.0, 30.0, 640.0, 10.0], [640, 10, 640, 10]),
+            ],
+        ),
+        (
+            r#"<div><div style="max-height: 30px; margin-bottom: 10px"><div style="height: 130px; margin-bottom: 15px"></div></div><div style="height: 10px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 50.0], [640, 50, 640, 130]),
+                ([0.0, 0.0, 640.0, 30.0], [640, 30, 640, 130]),
+                ([0.0, 0.0, 640.0, 130.0], [640, 130, 640, 130]),
+                ([0.0, 40.0, 640.0, 10.0], [640, 10, 640, 10]),
+            ],
+        ),
+        (
+            r#"<div><div style="max-height: 30px"><div style="height: 30px; margin-bottom: 15px"></div></div><div style="height: 10px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 55.0], [640, 55, 640, 55]),
+                ([0.0, 0.0, 640.0, 30.0], [640, 30, 640, 30]),
+                ([0.0, 0.0, 640.0, 30.0], [640, 30, 640, 30]),
+                ([0.0, 45.0, 640.0, 10.0], [640, 10, 640, 10]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn space_between_packs_to_the_start_of_a_reversed_row_or_column() {
+    check(&[
+        (
+            r#"<div style="height: 60px; display: flex; flex-direction: column-reverse; justify-content: space-between"><div style="flex: none; height: 40px"></div><div style="flex: none; height: 50px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 60.0], [640, 60, 640, 60]),
+                ([0.0, 20.0, 640.0, 40.0], [640, 40, 640, 40]),
+                ([0.0, -30.0, 640.0, 50.0], [640, 50, 640, 50]),
+            ],
+        ),
+        (
+            r#"<div style="width: 60px; display: flex; flex-direction: row-reverse; justify-content: space-between"><div style="flex: none; width: 40px"></div><div style="flex: none; width: 50px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 0.0], [60, 0, 60, 0]),
+                ([20.0, 0.0, 40.0, 0.0], [40, 0, 40, 0]),
+                ([-30.0, 0.0, 50.0, 0.0], [50, 0, 50, 0]),
+            ],
+        ),
+        (
+            r#"<div style="height: 60px; width: 60px; display: flex; flex-wrap: wrap-reverse; align-content: space-between"><div style="flex: none; width: 40px; height: 50px"></div><div style="flex: none; width: 50px; height: 50px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 60.0], [60, 60, 60, 60]),
+                ([0.0, 10.0, 40.0, 50.0], [40, 50, 40, 50]),
+                ([0.0, -40.0, 50.0, 50.0], [50, 50, 50, 50]),
+            ],
+        ),
+        (
+            r#"<div style="height: 60px; display: flex; flex-direction: column-reverse; justify-content: space-around"><div style="flex: none; height: 40px"></div><div style="flex: none; height: 50px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 60.0], [640, 60, 640, 90]),
+                ([0.0, 50.0, 640.0, 40.0], [640, 40, 640, 40]),
+                ([0.0, 0.0, 640.0, 50.0], [640, 50, 640, 50]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_column_is_as_high_as_what_its_items_start_from() {
+    check(&[
+        (
+            r#"<div style="display: flex; flex-direction: column"><div style="height: 89px; flex: 1"></div><div style="height: 10px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 10.0], [640, 10, 640, 10]),
+                ([0.0, 0.0, 640.0, 0.0], [640, 0, 640, 0]),
+                ([0.0, 0.0, 640.0, 10.0], [640, 10, 640, 10]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column"><div style="flex: 1 1 0px; min-height: 0">text</div><div style="height: 10px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 10.0], [640, 10, 640, 20]),
+                ([0.0, 0.0, 640.0, 0.0], [640, 0, 640, 20]),
+                ([0.0, 0.0, 640.0, 10.0], [640, 10, 640, 10]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column"><div style="flex: 1; min-height: 0">text</div><div style="height: 10px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 30.0], [640, 30, 640, 30]),
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 20.0, 640.0, 10.0], [640, 10, 640, 10]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column"><div style="height: 130px; flex: 1 1 40px"></div><div style="height: 10px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 50.0], [640, 50, 640, 50]),
+                ([0.0, 0.0, 640.0, 40.0], [640, 40, 640, 40]),
+                ([0.0, 40.0, 640.0, 10.0], [640, 10, 640, 10]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn percentages_of_a_height_that_is_not_definite_are_none() {
+    check(&[
+        (
+            r#"<div style="display: flex; flex-direction: column"><div style="min-height: 100%; display: flex"></div><div style="height: 20px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 0.0, 640.0, 0.0], [640, 0, 640, 0]),
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column"><div style="min-height: 100%; display: grid"></div><div style="height: 20px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 0.0, 640.0, 0.0], [640, 0, 640, 0]),
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column"><div style="display: flex"><div style="height: 100%"></div><div style="height: 20px"></div></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 0.0, 0.0, 0.0], [0, 0, 0, 0]),
+                ([0.0, 0.0, 0.0, 20.0], [0, 20, 0, 20]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column; height: 100px"><div style="display: flex; flex: 1"><div style="height: 100%"></div><div style="height: 20px"></div></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 100.0], [640, 100, 640, 100]),
+                ([0.0, 0.0, 640.0, 100.0], [640, 100, 640, 100]),
+                ([0.0, 0.0, 0.0, 100.0], [0, 100, 0, 100]),
+                ([0.0, 0.0, 0.0, 20.0], [0, 20, 0, 20]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn flex_items_take_percentages_of_padding_into_account() {
+    check(&[
+        (
+            r#"<div style="display: flex"><div style="padding: 0 5%">block</div><div style="padding: 0 5%; box-sizing: border-box">a</div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 0.0, 99.03, 20.0], [99, 20, 99, 20]),
+                ([99.03, 0.0, 72.34, 20.0], [72, 20, 72, 20]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; width: 90px"><div style="padding: 0 20%">block</div><div style="padding: 0 5%">keeps a b</div></div>"#,
+            &[
+                ([0.0, 0.0, 90.0, 40.0], [90, 40, 120, 40]),
+                ([0.0, 0.0, 71.03, 40.0], [71, 40, 71, 40]),
+                ([71.03, 0.0, 49.03, 40.0], [49, 40, 49, 40]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn flex_boxes_sized_by_their_content_keep_what_cannot_shrink() {
+    check(&[
+        (
+            r#"<div style="display: inline-flex"><div style="flex: 0 0 40px">a</div><div style="flex: 0 1 40px">a</div><div style="flex: 1 0 40px">a</div></div>"#,
+            &[
+                ([0.0, 0.0, 88.34, 20.0], [88, 20, 88, 20]),
+                ([0.0, 0.0, 40.0, 20.0], [40, 20, 40, 20]),
+                ([40.0, 0.0, 8.34, 20.0], [8, 20, 8, 20]),
+                ([48.34, 0.0, 40.0, 20.0], [40, 20, 40, 20]),
+            ],
+        ),
+        (
+            r#"<div style="display: inline-flex; width: max-content"><div style="flex: 1 1 40px">a</div></div>"#,
+            &[
+                ([0.0, 0.0, 8.34, 20.0], [8, 20, 8, 20]),
+                ([0.0, 0.0, 8.34, 20.0], [8, 20, 8, 20]),
+            ],
+        ),
+        (
+            r#"<div style="display: inline-grid; width: min-content">aa bbbb</div>"#,
+            &[([0.0, 0.0, 33.38, 40.0], [33, 40, 33, 40])],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column"><div style="width: min-content">aa bbbb</div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 40.0], [640, 40, 640, 40]),
+                ([0.0, 0.0, 33.38, 40.0], [33, 40, 33, 40]),
+            ],
+        ),
+    ]);
+}

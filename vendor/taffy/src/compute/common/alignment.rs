@@ -64,7 +64,8 @@ pub(crate) fn apply_alignment_fallback(
     if num_items <= 1 || free_space <= 0.0 {
         (keyword, is_safe) = match keyword {
             AlignContentKeyword::Stretch => (AlignContentKeyword::FlexStart, is_safe),
-            AlignContentKeyword::SpaceBetween => (AlignContentKeyword::FlexStart, true),
+            // Vellium: Chromium packs these to the start of the flex direction, also on overflow.
+            AlignContentKeyword::SpaceBetween => (AlignContentKeyword::FlexStart, false),
             AlignContentKeyword::SpaceAround | AlignContentKeyword::SpaceEvenly => (AlignContentKeyword::Center, true),
             other => (other, is_safe),
         };
