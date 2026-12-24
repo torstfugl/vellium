@@ -2,21 +2,28 @@
 // Undo and redo in an editing host: the tree changes of each edit, and the selections around them.
 
 import { dispatchTrustedEvent, InputEvent } from "../events.js";
-import type { Element, Node } from "../document.js";
+import { childrenOf } from "../document.js";
+import type { Element, Node, Text } from "../document.js";
 import { MutationObserver } from "../mutation.js";
 import { nodeLength, StaticRange } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { editingState } from "./host.js";
-import { isElement, isText } from "./text.js";
+import { isText } from "./text.js";
 
 /** What an edit does. Typing joins the step before it, until the selection moves. */
 export type EditKind = "insert" | "delete" | "other";
 type Ends = readonly [anchor: Node, anchorOffset: number, focus: Node, focusOffset: number];
-type Change =
-  | { target: Node; before: string; after: string }
-  | { target: Element; attribute: string; before: string | null; after: string | null }
-  | { target: Node; added: Node[]; removed: Node[]; next: Node | null };
-type Step = { kind: EditKind; changes: Change[]; before: Ends | null; after: Ends | null };
+type Change = {
+  target: Node;
+  /** Whether the target was in the host before and after the edit, once either is known. */
+  inside: { before?: boolean; after?: boolean };
+} & (
+  | { attribute: string | null; before: string | null; after: string | null }
+  /** The children between two siblings the edit left alone. A null list belongs to an element the edit made. */
+  | { previous: Node | null; next: Node | null; before: Node[] | null; after: Node[] }
+);
+/** The edits of a step, in order. */
+type Step = { kind: EditKind; edits: Change[][]; before: Ends | null; after: Ends | null };
 type History = { undo: Step[]; redo: Step[]; open: boolean };
 
 const histories = new WeakMap<Element, History>();
@@ -27,21 +34,62 @@ function ends(host: Element): Ends | null {
   return anchorNode === null || focusNode === null ? null : [anchorNode, anchorOffset, focusNode, focusOffset];
 }
 
+function valueOf(target: Node, attribute: string | null): string | null {
+  return attribute === null ? target.nodeValue : (target as Element).getAttribute(attribute);
+}
+
 const same = (a: Ends | null, b: Ends | null): boolean => a !== null && b !== null && a.every((value, index) => value === b[index]);
 
-/** The changes an edit made, with the value each one left behind. */
-function changesOf(records: ReturnType<MutationObserver["takeRecords"]>): Change[] {
-  const later = new Map<Node, Map<string | null, string | null>>();
-  return records.reverse().map(({ type, target, attributeName, oldValue, addedNodes, removedNodes, nextSibling }): Change => {
-    if (type === "childList") return { target, added: [...addedNodes], removed: [...removedNodes], next: nextSibling };
-    const values = later.get(target) ?? new Map<string | null, string | null>();
-    later.set(target, values);
-    const after = values.has(attributeName) ? values.get(attributeName)! :
-      isElement(target) ? target.getAttribute(attributeName!) : target.nodeValue;
-    values.set(attributeName, oldValue);
-    return isElement(target) ? { target, attribute: attributeName!, before: oldValue, after } :
-      { target, before: oldValue ?? "", after: after ?? "" };
-  }).reverse();
+/** What an edit changed, by node. An edit builds and rearranges elements outside the host too, so the order says nothing. */
+function changesOf(records: ReturnType<MutationObserver["takeRecords"]>, host: Element): Change[] {
+  const changes: Change[] = [];
+  const lists = new Map<Node, Node[]>();
+  const values = new Map<Node, Set<string | null>>();
+  const known = new Set<Node>();
+  const made = new Set<Node>();
+  const insideNow = (target: Node) => ({ after: host.contains(target) });
+  for (const { type, target, attributeName, oldValue, addedNodes, removedNodes } of records) {
+    if (type === "childList") {
+      lists.set(target, []);
+      for (const node of removedNodes) known.add(node);
+      for (const node of addedNodes) if (!known.has(node)) made.add(node);
+      continue;
+    }
+    const seen = values.get(target) ?? new Set<string | null>();
+    values.set(target, seen);
+    if (seen.has(attributeName)) continue;
+    seen.add(attributeName);
+    changes.push({ target, attribute: attributeName, before: oldValue, after: valueOf(target, attributeName), inside: insideNow(target) });
+  }
+  for (const target of lists.keys()) lists.set(target, [...childrenOf(target)]);
+  for (const { type, target, addedNodes, removedNodes, nextSibling } of records.toReversed()) {
+    if (type !== "childList") continue;
+    const added = new Set(addedNodes);
+    const list = lists.get(target)!.filter(node => !added.has(node));
+    const at = nextSibling === null ? -1 : list.indexOf(nextSibling);
+    list.splice(at === -1 ? list.length : at, 0, ...removedNodes);
+    lists.set(target, list);
+  }
+  for (const node of made) {
+    lists.delete(node);
+    if (isText(node)) continue;
+    const after = [...childrenOf(node)];
+    changes.push({ target: node, previous: null, next: null, before: null, after, inside: insideNow(node) });
+    // A set visits what is added to it on the way.
+    for (const child of after) if (!known.has(child)) made.add(child);
+  }
+  for (const [target, before] of lists) {
+    const after = childrenOf(target);
+    const shorter = Math.min(before.length, after.length);
+    let start = 0;
+    let end = 0;
+    while (start < shorter && before[start] === after[start]) start++;
+    while (end < shorter - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+    if (start === before.length && start === after.length) continue;
+    changes.push({ target, previous: after[start - 1] ?? null, next: after[after.length - end] ?? null,
+      before: before.slice(start, before.length - end), after: after.slice(start, after.length - end), inside: insideNow(target) });
+  }
+  return changes;
 }
 
 /** Run an edit of the host and remember how to take it back. Returns what it returned. */
@@ -50,7 +98,7 @@ export function recordEdit(host: Element, kind: EditKind, apply: () => boolean, 
   const observer = new MutationObserver(() => {});
   observer.observe(host, { subtree: true, childList: true, characterDataOldValue: true, attributeOldValue: true });
   const changed = apply();
-  const changes = changesOf(observer.takeRecords());
+  const changes = changesOf(observer.takeRecords(), host);
   observer.disconnect();
   if (changes.length === 0) return changed;
   const history = histories.get(host) ?? { undo: [], redo: [], open: false };
@@ -59,11 +107,11 @@ export function recordEdit(host: Element, kind: EditKind, apply: () => boolean, 
   // A deletion right after typed text is a step of its own, as in Chromium.
   if (last !== undefined && history.open && (joins || kind !== "other" && last.kind !== "other" &&
       !(last.kind === "insert" && kind === "delete") && same(last.after, before))) {
-    last.changes.push(...changes);
+    last.edits.push(changes);
     last.after = ends(host);
     last.kind = kind;
   } else {
-    history.undo.push({ kind, changes, before, after: ends(host) });
+    history.undo.push({ kind, edits: [changes], before, after: ends(host) });
     if (history.undo.length > LIMIT) history.undo.shift();
   }
   history.open = true;
@@ -71,35 +119,48 @@ export function recordEdit(host: Element, kind: EditKind, apply: () => boolean, 
   return changed;
 }
 
-/** Take one change back, or make it again. False where the page changed the same nodes since. */
-function apply(change: Change, host: Element, redo: boolean): boolean {
+/** Whether a change's target still is as an edit, or its undoing, left it. */
+function untouched(change: Change, host: Element, side: "before" | "after"): boolean {
   const { target } = change;
-  if (!host.contains(target)) return false;
-  if ("added" in change) {
-    const [out, into] = redo ? [change.removed, change.added] : [change.added, change.removed];
-    const { next } = change;
-    if (out.some(node => node.parentNode !== target) || next !== null && next.parentNode !== target) return false;
-    for (const node of out) (node as Node & { remove(): void }).remove();
-    for (const node of into) target.insertBefore(node, next);
-    return true;
+  if (change.inside[side] === true && !host.contains(target)) return false;
+  if ("attribute" in change) return valueOf(target, change.attribute) === change[side];
+  const nodes = change[side];
+  if (nodes === null) return true;
+  let node = change.previous === null ? target.firstChild : change.previous.nextSibling;
+  if (change.previous !== null && change.previous.parentNode !== target) return false;
+  for (const expected of nodes) {
+    if (node !== expected) return false;
+    node = node.nextSibling;
   }
-  const [from, to] = redo ? [change.before, change.after] : [change.after, change.before];
-  if ("attribute" in change) {
-    if (change.target.getAttribute(change.attribute) !== from) return false;
-    if (to === null) change.target.removeAttribute(change.attribute);
-    else change.target.setAttribute(change.attribute, to);
-    return true;
+  return node === change.next;
+}
+
+/** Take one edit back, or make it again. False where the page changed the same nodes since. */
+function apply(changes: Change[], host: Element, redo: boolean): boolean {
+  const [from, to] = redo ? ["before", "after"] as const : ["after", "before"] as const;
+  if (!changes.every(change => untouched(change, host, from))) return false;
+  // Every node leaves its place before any takes a new one, so none is put inside itself.
+  for (const change of changes) {
+    if ("attribute" in change || change[to] === null) continue;
+    for (const node of change[from] ?? [...childrenOf(change.target)]) change.target.removeChild(node);
   }
-  if (!isText(target) || target.data !== from) return false;
-  target.data = to!;
+  for (const change of changes) {
+    const { target } = change;
+    if (!("attribute" in change)) {
+      for (const node of change[to] ?? []) target.insertBefore(node, change.next);
+    } else if (change.attribute === null) (target as Text).data = change[to]!;
+    else if (change[to] === null) (target as Element).removeAttribute(change.attribute);
+    else (target as Element).setAttribute(change.attribute, change[to]);
+  }
+  for (const change of changes) change.inside[to] = host.contains(change.target);
   return true;
 }
 
 function replay(step: Step, host: Element, redo: boolean): boolean {
-  const changes = redo ? step.changes : step.changes.toReversed();
-  const failed = changes.findIndex(change => !apply(change, host, redo));
+  const edits = redo ? step.edits : step.edits.toReversed();
+  const failed = edits.findIndex(changes => !apply(changes, host, redo));
   if (failed === -1) return true;
-  for (const change of changes.slice(0, failed).reverse()) apply(change, host, !redo);
+  for (const changes of edits.slice(0, failed).reverse()) apply(changes, host, !redo);
   return false;
 }
 

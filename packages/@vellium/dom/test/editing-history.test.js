@@ -61,6 +61,25 @@ test("undo restores removed elements and the selection that was replaced", () =>
   assert.equal(edit.host.getElementsByTagName("b")[0], bold);
 });
 
+test("redo brings back what an edit moved into elements it made", () => {
+  // Undoing used to leave the text with the paragraph, and redoing then lost it.
+  for (const [markup, ...keys] of [["<p>ab|cd</p>", "Enter"], ["<p>a <b>b|c</b> d</p>", "Enter"], ["<p>a| b</p>", "Enter"],
+    ["<p>ab|cd</p>", "Enter", "x", "Enter"], ["<ul><li>a</li><li>|<br></li><li>c</li></ul>", "Enter"], ["ab|cd", "Enter", "Enter"],
+    ["<p>ab[</p><p>]c<b>d</b></p>", "Backspace"], ["<ul><li>a[</li></ul><p>]c</p>", "Backspace", "Enter"], ["<p>a[b</p><p>c]d</p>", "Enter"]]) {
+    const edit = editor(markup);
+    const before = state(edit);
+    for (const key of keys) edit.key(key);
+    const after = state(edit);
+    assert.notEqual(after[0], before[0]);
+    for (let round = 0; round < 3; round++) {
+      for (const _ of keys) undo(edit);
+      assert.deepEqual(state(edit), before, markup);
+      for (const _ of keys) redo(edit);
+      assert.deepEqual(state(edit), after, markup);
+    }
+  }
+});
+
 test("undo sends cancelable beforeinput, then input", () => {
   const edit = editor("a|");
   edit.key("x");
