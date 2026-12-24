@@ -50,6 +50,7 @@
     "web-animations/timing-model/timelines/update-and-send-events.html::Sorts cancel events by composite order": "Pinned Chromium fails this assertion."
   },
   "node": {
+    "pointerevents/persistentDeviceId/get-persistendeviceid-from-pointer-mouse-event.tentative.html": "PointerEvent.persistentDeviceId (tentative) is not implemented",
     "pointerevents/persistentDeviceId/pointer-event-has-persistentdeviceid-from-pointer-event-init.tentative.html": "PointerEvent.persistentDeviceId (tentative) is not implemented",
     "uievents/ui_event_pseudo_target.html": "UIEvent.pseudoTarget is not implemented"
   },
