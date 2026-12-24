@@ -116,7 +116,11 @@ impl<'engine> DocumentRunner<'engine> {
         self.shutdown.check()
     }
 
-    pub(super) fn run_tasks(&mut self, deadline: Instant) -> Result<(), DocumentError> {
+    pub(super) fn run_tasks(
+        &mut self,
+        deadline: Instant,
+        waiting: &mut dyn FnMut() -> bool,
+    ) -> Result<(), DocumentError> {
         self.shutdown.check()?;
         self.pump_v8(deadline);
         let count = 1 + self.children.len();
@@ -129,11 +133,12 @@ impl<'engine> DocumentRunner<'engine> {
             } else {
                 &mut self.children[index - 1]
             };
-            self.isolate
-                .enter(realm, |scope, realm| realm.ready(scope, deadline, limit))?;
+            self.isolate.enter(realm, |scope, realm| {
+                realm.ready(scope, deadline, limit, waiting)
+            })?;
             self.shutdown.check()?;
             self.next_turn = (index + 1) % count;
-            if (self.realm.clock)() >= deadline {
+            if (self.realm.clock)() >= deadline || waiting() {
                 break;
             }
         }
@@ -151,7 +156,10 @@ impl<'engine> DocumentRunner<'engine> {
             .min()
     }
 
-    pub(super) fn run_idle(&mut self) -> Result<(), DocumentError> {
+    pub(super) fn run_idle(
+        &mut self,
+        waiting: &mut dyn FnMut() -> bool,
+    ) -> Result<(), DocumentError> {
         self.sync_frame_tree();
         let mut budget = MAX_IDLE_PERIOD_MS;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
@@ -179,9 +187,10 @@ impl<'engine> DocumentRunner<'engine> {
                 if !realm.is_active(scope) {
                     return;
                 }
-                if let Err(error) = realm
-                    .tasks
-                    .run_idle(scope, remaining.as_secs_f64() * 1000.0)
+                if let Err(error) =
+                    realm
+                        .tasks
+                        .run_idle_until(scope, remaining.as_secs_f64() * 1000.0, waiting)
                 {
                     report_message(scope, &error.to_string());
                 }

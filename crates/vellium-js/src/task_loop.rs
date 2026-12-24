@@ -258,6 +258,17 @@ impl TaskLoop {
     /// Each callback and its microtask checkpoint complete before the deadline
     /// is checked again, as for timers.
     pub fn run_idle(&self, scope: &mut PinScope<'_, '_>, budget_ms: f64) -> Result<(), TaskError> {
+        self.run_idle_until(scope, budget_ms, &mut || false)
+    }
+
+    /// Like `run_idle`, but the period also ends once the host has something
+    /// that goes first.
+    pub(crate) fn run_idle_until(
+        &self,
+        scope: &mut PinScope<'_, '_>,
+        budget_ms: f64,
+        waiting: &mut dyn FnMut() -> bool,
+    ) -> Result<(), TaskError> {
         let Some(start) = self.idle_wakeup(scope) else {
             return Ok(());
         };
@@ -275,6 +286,7 @@ impl TaskLoop {
         call(scope, begin, &[deadline.into()])?;
         let next = Local::new(scope, &self.next_idle);
         while scope.get_current_context().get_microtask_queue().is_some()
+            && !waiting()
             && let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?)
         {
             crate::errors::call_reporting(scope, callback, &[]);
@@ -296,7 +308,28 @@ impl TaskLoop {
         deadline_ms: f64,
         max_tasks: usize,
     ) -> Result<usize, TaskError> {
-        Ok(self.run_ready_with(scope, deadline_ms, max_tasks, &mut report_failures()))
+        self.run_ready_until(scope, deadline_ms, max_tasks, &mut || false)
+    }
+
+    /// Like `run_ready`, but stops between two tasks once the host has
+    /// something that goes first.
+    pub(crate) fn run_ready_until(
+        &self,
+        scope: &mut PinScope<'_, '_>,
+        deadline_ms: f64,
+        max_tasks: usize,
+        waiting: &mut dyn FnMut() -> bool,
+    ) -> Result<usize, TaskError> {
+        let mut count = 0;
+        while count < max_tasks
+            && self.run_ready_with(scope, deadline_ms, 1, &mut report_failures()) != 0
+        {
+            count += 1;
+            if waiting() {
+                break;
+            }
+        }
+        Ok(count)
     }
 
     /// Like `run_ready`, but `invoke` calls each callback and reports its

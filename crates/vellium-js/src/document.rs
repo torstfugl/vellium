@@ -219,6 +219,24 @@ pub enum DocumentTask {
     Shutdown,
 }
 
+/// Whether the user waits for a message, so that timers, posted tasks and idle
+/// callbacks that are ready make way for it.
+fn goes_first(message: &DocumentTask) -> bool {
+    use vellium_types::host::{Input, PointerKind};
+    match message {
+        DocumentTask::Frame(_) | DocumentTask::Shutdown => true,
+        // A move waits for the next frame.
+        DocumentTask::Input { task, .. } => !matches!(
+            task.input,
+            Input::Pointer {
+                kind: PointerKind::Move,
+                ..
+            }
+        ),
+        _ => false,
+    }
+}
+
 /// Heap observations do not wake the document or move its next deadline.
 fn receive_work(
     receiver: &Receiver<DocumentTask>,
@@ -606,6 +624,8 @@ impl<'engine> DocumentRunner<'engine> {
         let mut pending: Option<QueuedInput> = None;
         loop {
             self.shutdown.check()?;
+            // The last turn stopped for what came in during it.
+            let left = !messages.is_empty();
             let app_wait = self.next_wakeup();
             let before_wait = Instant::now();
             // A frame that is already wanted goes before the collection. It
@@ -615,6 +635,7 @@ impl<'engine> DocumentRunner<'engine> {
                 .into_iter()
                 .chain(idle_pumps.wait(before_wait))
                 .chain(idle_collection.wait(before_wait).filter(|_| may_collect))
+                .chain(left.then_some(Duration::ZERO))
                 .min();
             let first = receive_work(receiver, wait, || self.isolate.heap_sample());
             match first {
@@ -627,6 +648,7 @@ impl<'engine> DocumentRunner<'engine> {
                 Err(RecvTimeoutError::Timeout) => {
                     messages.extend(receiver.try_iter().take(MAX_TASKS))
                 }
+                Err(RecvTimeoutError::Disconnected) if left => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
             if messages
@@ -818,7 +840,10 @@ impl<'engine> DocumentRunner<'engine> {
                 if pending.is_some() {
                     self.realm.demand.request_frame();
                 }
-                self.run_ready()?;
+                self.run_ready_until(&mut || {
+                    messages.extend(receiver.try_iter().take(MAX_TASKS));
+                    messages.iter().any(goes_first)
+                })?;
                 if accessibility_action && self.accessibility.requested() {
                     self.flush_accessibility_actions()?;
                 }
@@ -834,6 +859,12 @@ impl<'engine> DocumentRunner<'engine> {
     /// nothing else ready it ends in an idle period, kept to the task budget
     /// while a frame is wanted so that idle callbacks cannot delay it.
     pub fn run_ready(&mut self) -> Result<(), DocumentError> {
+        self.run_ready_until(&mut || false)
+    }
+
+    /// Like `run_ready`, but ends between two callbacks once there is
+    /// something in the queue that goes first.
+    fn run_ready_until(&mut self, waiting: &mut dyn FnMut() -> bool) -> Result<(), DocumentError> {
         let now = (self.realm.clock)();
         if self
             .next_caret_blink
@@ -842,8 +873,8 @@ impl<'engine> DocumentRunner<'engine> {
             self.next_caret_blink = None;
             self.realm.demand.request(FrameRequest::CaretBlink);
         }
-        self.run_tasks(now + TASK_BUDGET)?;
-        self.run_idle()
+        self.run_tasks(now + TASK_BUDGET, waiting)?;
+        self.run_idle(waiting)
     }
 
     fn update_viewport(
@@ -1430,7 +1461,8 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn commit_frame(&mut self, tick: FrameTick) -> Result<FrameResult, DocumentError> {
-        self.run_tasks(tick.commit_deadline.min((self.realm.clock)() + TASK_BUDGET))?;
+        let budget = (self.realm.clock)() + TASK_BUDGET;
+        self.run_tasks(tick.commit_deadline.min(budget), &mut || false)?;
         self.animation_callbacks(tick)?;
         let resize = self.enter(|scope, realm| realm.prepare_render(scope))?;
         let had_children = !self.children.is_empty();
@@ -1662,6 +1694,7 @@ impl Realm {
         scope: &mut PinScope<'_, '_>,
         deadline: Instant,
         limit: usize,
+        waiting: &mut dyn FnMut() -> bool,
     ) -> Result<(), DocumentError> {
         for _ in 0..limit {
             if !self.is_active(scope) {
@@ -1719,7 +1752,7 @@ impl Realm {
             }
         }
         let deadline = millis(deadline, self.origin);
-        if let Err(error) = self.tasks.run_ready(scope, deadline, limit) {
+        if let Err(error) = self.tasks.run_ready_until(scope, deadline, limit, waiting) {
             report_message(scope, &error.to_string());
         }
         if loader::advance_served(scope) {
