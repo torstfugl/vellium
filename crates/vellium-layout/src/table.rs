@@ -549,7 +549,15 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     let extras = inline_spacing + inset.left + inset.right;
     let min_sum: f32 = columns.iter().map(|column| column.min).sum();
     let table_min = min_sum + extras;
-    let table_max = max_content(&columns).max(min_sum) + extras;
+    // The share that columns want of the table does not widen what a flex or
+    // grid box or a cell around it gets for its content.
+    let intrinsic = !matches!(input.available_space.width, AvailableSpace::Definite(_));
+    let content_max = if intrinsic && in_flex_grid_or_cell(tree, id) {
+        columns.iter().map(|column| column.max).sum()
+    } else {
+        max_content(&columns)
+    };
+    let table_max = content_max.max(min_sum) + extras;
     let width = input.known_dimensions.width.unwrap_or_else(|| {
         css_width
             .unwrap_or(match input.available_space.width {
@@ -953,6 +961,15 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     output
 }
 
+fn in_flex_grid_or_cell(tree: &BoxTree<'_>, id: Id) -> bool {
+    std::iter::successors(tree[id].parent, |&around| tree[around].parent).any(|around| {
+        let around = &tree[around];
+        let display = around.style.display;
+        // The content of a table is taken out while it is laid out.
+        around.cell.is_some() || matches!(display, taffy::Display::Flex | taffy::Display::Grid)
+    })
+}
+
 /// Merges the cells' width contributions into column constraints. Fixed
 /// table layout takes the columns from the first row's cell widths alone.
 fn column_constraints(
@@ -1167,6 +1184,9 @@ fn cell_constraint(tree: &mut BoxTree<'_>, child: Id, cell: &Cell) -> Column {
     }
 }
 
+/// The width that Chromium gives a table that no width is enough for.
+const WIDEST: f32 = 1_000_000.0;
+
 /// The columns' max-content width, widened so that percentage columns get
 /// their share of it.
 fn max_content(columns: &[Column]) -> f32 {
@@ -1182,14 +1202,19 @@ fn max_content(columns: &[Column]) -> f32 {
                 total = total.max(column.max / share);
             }
         }
-        if percent < 1.0 {
-            let rest: f32 = columns
-                .iter()
-                .filter(|column| column.percent.is_none())
-                .map(|column| column.max)
-                .sum();
-            total = total.max(rest / (1.0 - percent));
-        }
+        let rest: f32 = columns
+            .iter()
+            .filter(|column| column.percent.is_none())
+            .map(|column| column.max)
+            .sum();
+        // Without a share left for the rest, no width is enough.
+        total = total.max(if percent < 1.0 {
+            rest / (1.0 - percent)
+        } else if rest > 0.0 {
+            WIDEST
+        } else {
+            0.0
+        });
     }
     total
 }

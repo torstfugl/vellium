@@ -107,6 +107,8 @@ pub(crate) struct BoxNode {
     /// What the parent asked when it last placed this box.
     pub asked: Option<Question>,
     pub baselines: Baselines,
+    /// Being measured as if it had no `aspect-ratio`.
+    pub without_ratio: bool,
     pub details: DetailedLayoutInfo<style::Atom>,
     pub claims: ContainingBlockClaims,
     pub marker_outside: bool,
@@ -547,6 +549,7 @@ impl<'a> BoxTree<'a> {
             cache: Results::default(),
             asked: None,
             baselines: Baselines::NONE,
+            without_ratio: false,
             details: DetailedLayoutInfo::None,
             claims,
             marker_outside: false,

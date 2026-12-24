@@ -634,6 +634,16 @@ impl Size<Option<f32>> {
             None => self,
         }
     }
+
+    /// Vellium: [`Self::maybe_apply_aspect_ratio`] for minimum and maximum sizes, which the ratio carries
+    /// over only to an axis without a size of its own.
+    pub(crate) fn transfer_limits(self, aspect_ratio: Option<f32>, size: Size<crate::Dimension>) -> Size<Option<f32>> {
+        let transferred = self.maybe_apply_aspect_ratio(aspect_ratio);
+        Size {
+            width: if size.width.is_auto() { transferred.width } else { self.width },
+            height: if size.height.is_auto() { transferred.height } else { self.height },
+        }
+    }
 }
 
 impl<T> Size<Option<T>> {

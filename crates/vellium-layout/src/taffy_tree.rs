@@ -24,6 +24,7 @@ type Id = taffy::NodeId;
 pub(crate) struct Container<'a> {
     style: &'a CssStyle,
     claims: ContainingBlockClaims,
+    without_ratio: bool,
 }
 
 macro_rules! forward {
@@ -36,6 +37,9 @@ impl CoreStyle for Container<'_> {
     type CustomIdent = Atom;
     fn is_containing_block(&self) -> ContainingBlockClaims {
         self.claims
+    }
+    fn aspect_ratio(&self) -> Option<f32> {
+        self.style.aspect_ratio.filter(|_| !self.without_ratio)
     }
 
     forward!(CoreStyle;
@@ -52,7 +56,6 @@ impl CoreStyle for Container<'_> {
         size -> Size<Dimension>,
         min_size -> Size<LengthPercentageAuto>,
         max_size -> Size<LengthPercentageAuto>,
-        aspect_ratio -> Option<f32>,
         margin -> Rect<LengthPercentageAuto>,
         padding -> Rect<LengthPercentage>,
         border -> Rect<LengthPercentage>,
@@ -149,6 +152,7 @@ impl LayoutPartialTree for BoxTree<'_> {
         Container {
             style: &self[id].style,
             claims: self[id].claims,
+            without_ratio: self[id].without_ratio,
         }
     }
     fn resolve_calc_value(&self, handle: CalcHandle, basis: f32) -> f32 {
@@ -252,6 +256,10 @@ impl BoxTree<'_> {
             }
             input.known_dimensions.width = Some(width);
             input.known_dimensions_are_definite.width = true;
+        }
+        if let Some(height) = tree.height_by_ratio(id, &input) {
+            input.known_dimensions.height = Some(height);
+            input.known_dimensions_are_definite.height = true;
         }
         let mut output = match &tree[id].content {
             Content::Inline(_) => tree.inline_layout(id, input),
@@ -377,6 +385,94 @@ impl BoxTree<'_> {
                 .height
                 .or(block.then_some(empty.size.height)),
         })
+    }
+
+    /// The height that `aspect-ratio` gives a container, which grows with what
+    /// is in it unless it scrolls or has a `min-height` (CSS Sizing 4 § 4.3).
+    fn height_by_ratio(&mut self, id: Id, input: &LayoutInput) -> Option<f32> {
+        use taffy::{RequestedAxis, RunMode, SizingMode};
+
+        let node = &self[id];
+        let ratio = node.style.aspect_ratio.filter(|_| !node.without_ratio)?;
+        if !matches!(node.content, Content::Container)
+            || !node.style.size.height.is_auto()
+            || node.style.position.is_out_of_flow()
+            || input.run_mode == RunMode::ComputeSize && input.axis == RequestedAxis::Horizontal
+        {
+            return None;
+        }
+        // A block has the height from its own ratio already. In a flex or grid
+        // box it can come from the box.
+        let in_flow_of_block = node.parent.is_some_and(|parent| {
+            let parent = &self[parent];
+            matches!(parent.content, Content::Container | Content::Segment(_))
+                && matches!(parent.style.display, Display::Block | Display::FlowRoot)
+        });
+        if input.known_dimensions.height.is_some() && !in_flow_of_block {
+            return None;
+        }
+        let calcs = Rc::clone(&self.calcs);
+        let resolve = |handle, basis| calcs.resolve(handle, basis);
+        let style = node.style.clone();
+        let padding = style
+            .padding
+            .resolve_or_zero(input.parent_size.width, resolve);
+        let border = style
+            .border
+            .resolve_or_zero(input.parent_size.width, resolve);
+        let edges = (padding + border).sum_axes();
+        let outside = match style.box_sizing {
+            taffy::BoxSizing::ContentBox => edges,
+            taffy::BoxSizing::BorderBox => Size::ZERO,
+        };
+        let limit = |size: LengthPercentageAuto, basis: Option<f32>, outside: f32| -> Option<f32> {
+            let size: Option<f32> = size.maybe_resolve(basis, resolve);
+            size.map(|size| size + outside)
+        };
+        let clamp = |value: f32, min: Option<f32>, max: Option<f32>| {
+            let value = max.map_or(value, |max| value.min(max));
+            min.map_or(value, |min| value.max(min))
+        };
+        let width = input.known_dimensions.width.or_else(|| {
+            let width = style
+                .size
+                .width
+                .maybe_resolve(input.parent_size.width, resolve)
+                .filter(|_| input.sizing_mode == SizingMode::InherentSize)?;
+            let basis = input.parent_size.width;
+            Some(clamp(
+                width + outside.width,
+                limit(style.min_size.width, basis, outside.width),
+                limit(style.max_size.width, basis, outside.width),
+            ))
+        })?;
+        let basis = input.parent_size.height;
+        let max = limit(style.max_size.height, basis, outside.height);
+        let height = clamp(
+            (width - outside.width).max(0.0) / ratio + outside.height,
+            limit(style.min_size.height, basis, outside.height),
+            max,
+        )
+        .max(edges.height);
+        if style.overflow.y.is_scroll_container() || !style.min_size.height.is_auto() {
+            return Some(height);
+        }
+        self[id].without_ratio = true;
+        let content = self.compute_uncached(
+            id,
+            LayoutInput {
+                run_mode: RunMode::ComputeSize,
+                axis: RequestedAxis::Vertical,
+                known_dimensions: Size {
+                    width: Some(width),
+                    height: None,
+                },
+                ..*input
+            },
+            None,
+        );
+        self[id].without_ratio = false;
+        Some(height.max(clamp(content.size.height, None, max)))
     }
 
     /// The `fit-content` width of a container whose parent leaves the width

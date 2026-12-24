@@ -19,5 +19,7 @@ with `Vellium:` marks it. The tests are in
 - `flexbox.rs`: a row sized by its content is no narrower than the flex basis
   of items that cannot shrink.
 - `flexbox.rs`: an item with a width such as `min-content` does not stretch.
+- `block.rs`, `flexbox.rs`, `geometry.rs`: `aspect-ratio` carries a minimum or
+  maximum size over to the other axis only if that has no size of its own.
 - `alignment.rs`: `space-between` packs items that overflow to the start of the
   flex direction, not to the start of the box.
