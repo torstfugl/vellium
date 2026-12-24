@@ -73,6 +73,14 @@ impl Element {
         })
     }
 
+    pub(crate) fn can_be_disabled(&self) -> bool {
+        self.namespace == ns!(html)
+            && matches!(
+                &*self.name,
+                "button" | "fieldset" | "input" | "optgroup" | "option" | "select" | "textarea"
+            )
+    }
+
     /// A snapshot without a state write uses the packed HTML defaults.
     /// Once journaled, both true and false bits supersede those defaults.
     pub(crate) fn form_state(&self) -> u32 {
@@ -97,14 +105,7 @@ impl Element {
         };
         default(checkable, S::CHECKED, "checked");
         default(name == "option", S::SELECTED, "selected");
-        default(
-            matches!(
-                name,
-                "button" | "fieldset" | "input" | "optgroup" | "option" | "select" | "textarea"
-            ),
-            S::DISABLED,
-            "disabled",
-        );
+        default(self.can_be_disabled(), S::DISABLED, "disabled");
         default(
             matches!(name, "input" | "textarea"),
             S::READ_ONLY,

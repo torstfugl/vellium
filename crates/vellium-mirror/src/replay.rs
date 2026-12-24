@@ -504,6 +504,8 @@ impl Document {
             _ => None,
         };
         let mut snapshots = BTreeSet::new();
+        // The controls that an element around them can have disabled.
+        let mut disabled_in = Vec::new();
         for entry in slots.values() {
             let Slot::Live(dom) = entry else { continue };
             let id = dom.id;
@@ -539,9 +541,20 @@ impl Document {
                         continue;
                     };
                     snapshots.insert(child);
+                    if node.element().is_some_and(Element::can_be_disabled) {
+                        disabled_in.push(child);
+                    }
                     pending.extend(node.children.iter().copied());
                 }
             }
+        }
+        if let Some(tracking) = &mut self.accessibility
+            && !disabled_in.is_empty()
+        {
+            let changes = &mut tracking.changes;
+            changes.nodes.extend(&disabled_in);
+            changes.properties.extend(disabled_in);
+            changes.pending = true;
         }
         for id in snapshots {
             if self.snapshots.contains_key(&id) {

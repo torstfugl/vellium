@@ -296,10 +296,7 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
         if matches!(name, "a" | "area") && has("href") {
             state.insert(ElementState::UNVISITED);
         }
-        if matches!(
-            name,
-            "button" | "fieldset" | "input" | "optgroup" | "option" | "select" | "textarea"
-        ) {
+        if element.can_be_disabled() {
             if inherited_disabled {
                 state.insert(ElementState::DISABLED);
             }

@@ -522,9 +522,12 @@ fn nodes_that_come_go_and_move_match_a_new_projection() {
         }
         // The others have a node put into a light child without a slot, a
         // hidden modal dialog, a text that is no longer exposed in a paragraph
-        // that stays, a name from a hidden element, and an inline box around a
-        // block that moves with what is around it.
-        Err(_) => (0..20).chain([23, 112, 320, 464, 910_029]).collect(),
+        // that stays, a name from a hidden element, an inline box around a
+        // block that moves with what is around it, and a field in a `fieldset`
+        // that gets disabled.
+        Err(_) => (0..20)
+            .chain([23, 112, 320, 464, 910_029, 920_035])
+            .collect(),
     };
     let (mut patches, mut steps) = (0, 0);
     for seed in seeds {
@@ -644,6 +647,42 @@ fn nodes_follow_what_comes_and_goes_beside_them() {
         3,
         "an element with the same ID"
     );
+}
+
+/// A disabled `fieldset` disables the fields in it, but for those in its first
+/// legend, and an `optgroup` its options.
+#[test]
+fn fields_follow_the_fieldset_around_them() {
+    let pack = Fixture::new(CSS).pack();
+    let [mut fieldset, mut legend, mut group] = [0; 3];
+    let mut scene = Scene::new(&pack, |edits| {
+        fieldset = edits.element(super::BODY, "fieldset", &[]);
+        legend = edits.element(fieldset, "legend", &[]);
+        edits.element(legend, "input", &[]);
+        let inside = edits.element(fieldset, "div", &[]);
+        for tag in ["input", "button", "textarea"] {
+            edits.element(inside, tag, &[]);
+        }
+        let select = edits.element(inside, "select", &[("size", "3")]);
+        group = edits.element(select, "optgroup", &[]);
+        let option = edits.element(group, "option", &[]);
+        edits.text(option, "one");
+    });
+    let disabled = ElementState::DISABLED.bits();
+    for state in [disabled, 0] {
+        for element in [group, fieldset] {
+            scene
+                .edits
+                .record(Opcode::SetState, element, state, disabled);
+            scene.update();
+        }
+    }
+    scene
+        .edits
+        .record(Opcode::SetState, fieldset, disabled, disabled);
+    scene.update();
+    let first = scene.edits.create("legend");
+    scene.pass_through(fieldset, first, legend);
 }
 
 /// The role of a node can depend on one that lost its own.
