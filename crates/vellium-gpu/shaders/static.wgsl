@@ -103,6 +103,10 @@ fn local_pixel(inverse: array<vec4f, 3>, at: vec2f, w: f32) -> f32 {
     return max(length(dx), length(dy)) / viewport.scale;
 }
 
+fn mask_texel(texels: vec4f, at: vec2f) -> f32 {
+    return textureLoad(path_atlas, vec2i(texels.xy + at), 0).a;
+}
+
 fn clip_amount(mut_id: u32, stop: u32, root: vec3f) -> f32 {
     var amount = 1.0;
     var id = mut_id;
@@ -116,11 +120,18 @@ fn clip_amount(mut_id: u32, stop: u32, root: vec3f) -> f32 {
         if clip.flags.y == 2u {
             if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) { return 0.0; }
             let texels = clip.texels;
-            let texel = texels.xy + clamp(uv * texels.zw, vec2f(0.5), texels.zw - 0.5);
+            let texel = clamp(uv * texels.zw, vec2f(0.5), texels.zw - 0.5);
             if clip.flags.z != 0u {
-                amount *= textureLoad(path_atlas, vec2i(floor(texel)), 0).a;
+                amount *= mask_texel(texels, floor(texel));
             } else {
-                amount *= textureSampleLevel(path_atlas, linear_sampler, texel / vec2f(textureDimensions(path_atlas)), 0.0).a;
+                // A sampler rounds its weights by the mask's place in the
+                // atlas, which other paths in the frame decide.
+                let low = floor(texel - 0.5);
+                let high = min(low + 1.0, texels.zw - 1.0);
+                let t = texel - 0.5 - low;
+                let top = mix(mask_texel(texels, low), mask_texel(texels, vec2f(high.x, low.y)), t.x);
+                let bottom = mix(mask_texel(texels, vec2f(low.x, high.y)), mask_texel(texels, high), t.x);
+                amount *= mix(top, bottom, t.y);
             }
         } else if clip.flags.y == 3u {
             return 0.0;
