@@ -290,6 +290,53 @@ fn renders_propagated_canvas_and_box_geometry() {
     assert_eq!(rgba.at(59, 19), rgba.at(0, 0));
 }
 
+/// As in Chromium, both lines are whole pixels wide and the gap takes the rest.
+#[test]
+fn double_borders_have_sharp_lines_at_every_width() {
+    let Some(mut gpu) = gpu() else { return };
+    for (width, line) in [
+        (3, 1),
+        (4, 1),
+        (5, 2),
+        (6, 2),
+        (7, 2),
+        (8, 3),
+        (10, 3),
+        (11, 4),
+    ] {
+        let mut scene = Scene::new([50, 50], 1.0, solid(color(1.0, 1.0, 1.0)));
+        let mut style = PaintValues::default();
+        let side = BorderSide {
+            style: BorderStyle::Double,
+            color: color(0.0, 0.0, 0.0),
+        };
+        style.box_paint.border = Edges {
+            top: side,
+            right: side,
+            bottom: side,
+            left: side,
+        };
+        let all = width as f32;
+        scene
+            .add(ROOT, Rect::new(5.0, 5.0, 40.0, 40.0), style)
+            .border = Edges {
+            top: all,
+            right: all,
+            bottom: all,
+            left: all,
+        };
+        let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        for at in 0..width {
+            let black = at < line || at >= width - line;
+            let expected = if black { [0, 0, 0, 255] } else { WHITE };
+            for (x, y) in [(5 + at, 25), (25, 5 + at), (44 - at, 25), (25, 44 - at)] {
+                assert_eq!(pixels.at(x, y), expected, "{width} px, {at} px in");
+            }
+        }
+        assert_eq!(pixels.at(5 + width, 25), WHITE);
+    }
+}
+
 #[test]
 fn a_blurred_box_shadow_accounts_for_the_finite_width_and_height() {
     let Some(mut gpu) = gpu() else { return };

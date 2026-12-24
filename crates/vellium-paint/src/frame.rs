@@ -974,13 +974,64 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             self.push(shape.rect, Primitive::Shadow { shape, shadow });
         }
         if style.border.iter().any(|side| side.visible()) {
+            self.border(shape, style.border);
+        }
+    }
+
+    /// Draws a border. Each line of a double one is a border of its own, whole
+    /// CSS pixels wide as in Chromium, and the gap takes what is over.
+    fn border(&mut self, shape: RoundedRect, mut sides: [BorderSide; 4]) {
+        let mut lines = [0.0; 4];
+        for (side, line) in sides.iter_mut().zip(&mut lines) {
+            if side.style == BorderStyle::Double {
+                // Snapped widths are within half a pixel of the CSS width.
+                let width = side.width.round();
+                if width < 3.0 {
+                    side.style = BorderStyle::Solid;
+                } else {
+                    *line = ((width + 1.0) / 3.0).floor();
+                }
+            }
+        }
+        if lines != [0.0; 4] {
+            let line = |i: usize| BorderSide {
+                width: lines[i],
+                style: BorderStyle::Solid,
+                ..sides[i]
+            };
+            // Sides with another style keep their room at the corners.
+            let room = |i: usize| BorderSide {
+                style: BorderStyle::None,
+                ..sides[i]
+            };
+            let doubled = |i: usize| lines[i] > 0.0;
+            let outer = std::array::from_fn(|i| if doubled(i) { line(i) } else { room(i) });
+            let inner = std::array::from_fn(|i| {
+                if doubled(i) {
+                    line(i)
+                } else {
+                    Default::default()
+                }
+            });
+            let inside = shape.inset(std::array::from_fn(|i| sides[i].width - lines[i]));
             self.push(
                 shape.rect,
                 Primitive::Border {
                     shape,
-                    sides: style.border,
+                    sides: outer,
                 },
             );
+            self.push(
+                inside.rect,
+                Primitive::Border {
+                    shape: inside,
+                    sides: inner,
+                },
+            );
+            sides = std::array::from_fn(|i| if doubled(i) { room(i) } else { sides[i] });
+        }
+        if sides.iter().any(|side| side.visible()) {
+            self.push(shape.rect, Primitive::Border { shape, sides });
         }
     }
 
@@ -1177,13 +1228,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                     *radius = own;
                 }
             }
-            self.push(
-                shape.rect,
-                Primitive::Border {
-                    shape,
-                    sides: [outline.side; 4],
-                },
-            );
+            self.border(shape, [outline.side; 4]);
         }
     }
 
@@ -1192,7 +1237,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         if let FragmentContent::Collapsed(borders) = &fragment.content {
             for &(rect, sides) in borders {
                 let shape = RoundedRect::new(rect, [Size::default(); 4]);
-                self.push(rect, Primitive::Border { shape, sides });
+                self.border(shape, sides);
             }
         }
     }
