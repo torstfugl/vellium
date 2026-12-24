@@ -333,10 +333,13 @@ impl Emitter<'_, '_> {
                             content_box.size,
                             data.style.direction.is_rtl(),
                         ),
-                        Replacement::Svg => FragmentContent::Svg(Arc::new(
-                            crate::svg::geometry(self.document, owner, content_box.size)
-                                .unwrap_or_default(),
-                        )),
+                        Replacement::Svg => {
+                            let xml = crate::svg::markup(self.document, owner, content_box.size);
+                            let drawing = self.drawings.entry(xml).or_insert_with_key(|xml| {
+                                Arc::new(vellium_assets::svg_geometry(xml).unwrap_or_default())
+                            });
+                            FragmentContent::Svg(Arc::clone(drawing))
+                        }
                         Replacement::IFrame | Replacement::EmptyImage => FragmentContent::None,
                     },
                     Content::Part(part)

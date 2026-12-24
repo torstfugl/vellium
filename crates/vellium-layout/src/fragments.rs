@@ -16,7 +16,7 @@ use vellium_types::{
     NodeId, Point, Rect, Size,
     fragment::{
         Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, InsertionCaret,
-        PaintColor, PaintValues, PointerEvents, PropertyValues,
+        PaintColor, PaintValues, PointerEvents, PropertyValues, SvgGeometry,
     },
 };
 
@@ -243,6 +243,8 @@ pub(crate) struct Emitter<'a, 'b> {
     out: &'a mut Output,
     empty_paint: Arc<PaintValues>,
     paints: Paints,
+    /// Inline SVGs by their markup. A page repeats its icons.
+    drawings: HashMap<String, Arc<SvgGeometry>>,
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -266,6 +268,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             out,
             empty_paint: Arc::default(),
             paints: Paints::default(),
+            drawings: HashMap::new(),
         }
     }
 

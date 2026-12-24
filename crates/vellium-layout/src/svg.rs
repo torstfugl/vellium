@@ -8,18 +8,16 @@ use style::{
 };
 use vellium_mirror::Document;
 use vellium_text::Fonts;
-use vellium_types::{
-    NodeId, Rect, Size,
-    fragment::{MirrorRead, SvgGeometry},
-};
+use vellium_types::{NodeId, Rect, Size, fragment::MirrorRead};
 
-pub(crate) fn geometry(document: &Document, root: NodeId, size: Size) -> Option<SvgGeometry> {
-    if size.width <= 0.0 || size.height <= 0.0 {
-        return None;
-    }
+/// What an inline SVG draws at a size, as a document of its own. Empty when the
+/// size is.
+pub(crate) fn markup(document: &Document, root: NodeId, size: Size) -> String {
     let mut xml = String::new();
-    write_node(document, root, Some(size), None, &mut xml);
-    vellium_assets::svg_geometry(&xml)
+    if size.width > 0.0 && size.height > 0.0 {
+        write_node(document, root, Some(size), None, &mut xml);
+    }
+    xml
 }
 
 pub(crate) fn bounds(

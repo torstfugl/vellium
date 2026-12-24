@@ -1215,6 +1215,37 @@ fn sizes_viewbox_only_inline_svg_and_resolves_current_color() {
 }
 
 #[test]
+fn icons_that_look_the_same_share_what_they_draw() {
+    let mut fixture = Fixture::new(".blue { color: blue } .large { width: 40px }");
+    let ns = "http://www.w3.org/2000/svg".encode_utf16();
+    let ns = fixture
+        .journal
+        .intern(AtomKind::Namespace, &ns.collect::<Vec<_>>())
+        .unwrap();
+    let mut icon = |class: &str| {
+        let row = fixture.element(BODY, "div", &[("class", class)]);
+        let size: &[_] = match class {
+            "large" => &[("viewBox", "0 0 8 8"), ("width", "40")],
+            _ => &[("viewBox", "0 0 8 8"), ("width", "8")],
+        };
+        let svg = fixture.element_ns(row, "svg", size, ns);
+        let path = [("d", "M0 0H8V8Z"), ("fill", "currentColor")];
+        fixture.element_ns(svg, "path", &path, ns);
+        svg
+    };
+    let icons = ["", "", "blue", "large"].map(&mut icon);
+    let tree = layout(&fixture.pack());
+    let [first, second, blue, large] = icons.map(|svg| match &find(&tree, svg).content {
+        FragmentContent::Svg(drawing) => drawing.clone(),
+        other => panic!("expected a drawing, got {other:?}"),
+    });
+    assert_eq!(first.paths.len(), 1);
+    assert!(std::sync::Arc::ptr_eq(&first, &second));
+    assert_ne!(first.paths[0].fill, blue.paths[0].fill);
+    assert_ne!(first, large);
+}
+
+#[test]
 fn resolves_svg_paints_from_presentation_attributes_and_css() {
     use vellium_types::fragment::SvgPaint;
 
