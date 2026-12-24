@@ -631,6 +631,10 @@ pub enum Query<'a> {
     /// The CSS transitions and animations in effect, as `QueryValue::String`
     /// with the JSON that vellium-dom's `animation/css.ts` reads.
     CssAnimations(NodeId),
+    /// The grip of a resizable box when the client point is on it, as
+    /// `QueryValue::String` with the JSON that vellium-dom's `resize.ts` reads,
+    /// and an empty one when it is not.
+    ResizeGrip(NodeId, Point),
     CaretMove(CaretMove),
     CaretRect(NodeId, u32),
     CaretInField(NodeId, Point),

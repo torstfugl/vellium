@@ -221,7 +221,7 @@ fn host_ime_updates_replace_preedit_and_dispatch_input_events_in_order() {
     );
 }
 
-fn real_runner<'a>(
+pub(super) fn real_runner<'a>(
     pack: &'a Arc<Pack>,
     bundle: Option<Vec<u8>>,
     origin: Instant,
@@ -256,13 +256,13 @@ fn real_runner<'a>(
     (runner, receiver)
 }
 
-fn fixture_pack() -> Arc<Pack> {
+pub(super) fn fixture_pack() -> Arc<Pack> {
     Arc::new(
         Pack::open(&File::open(key("tests/fixtures/pack/basic.appended.bin")).unwrap()).unwrap(),
     )
 }
 
-fn get_node(runner: &mut DocumentRunner<'_>, pack: &Pack, id: &str) -> NodeId {
+pub(super) fn get_node(runner: &mut DocumentRunner<'_>, pack: &Pack, id: &str) -> NodeId {
     let root = DocumentRunner::document_id(pack.document_bytes().unwrap()).unwrap();
     let value = runner
         .eval(&format!(

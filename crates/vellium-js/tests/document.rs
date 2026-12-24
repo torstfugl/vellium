@@ -51,6 +51,8 @@ mod platform_tests;
 mod react_dom_lane_tests;
 #[path = "document/reopen.rs"]
 mod reopen_tests;
+#[path = "document/resize.rs"]
+mod resize_tests;
 #[path = "document/scroll_reuse.rs"]
 mod scroll_reuse_tests;
 #[path = "document/selectors.rs"]
@@ -548,6 +550,7 @@ impl DocumentEngine for Engine {
                     .map(str::to_owned)
                     .collect(),
             )),
+            Query::ResizeGrip(..) => Ok(QueryValue::String(String::new())),
             Query::BoundingRect(_) => Ok(QueryValue::Rect(RECT)),
             Query::ClientRects(BODY) => Ok(QueryValue::Rects(vec![RECT])),
             Query::BoxMetrics(BODY) => Ok(QueryValue::BoxMetrics(BoxMetrics {

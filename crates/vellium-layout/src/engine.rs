@@ -1372,6 +1372,7 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::SvgComputedTextLength(id)
             | Query::FocusScroll(id)
             | Query::CaretRect(id, _)
+            | Query::ResizeGrip(id, _)
             | Query::CaretInField(id, _) => id,
             Query::ComputedStyle { node, .. } | Query::TextRects { node, .. } => node,
             Query::Selector { scope, .. } => scope,
@@ -1567,6 +1568,9 @@ impl DocumentEngine for StaticDocument<'_> {
                     self.content_client_rect(fragment, rect)
                 };
                 QueryValue::Rect(rect)
+            }
+            Query::ResizeGrip(_, point) => {
+                QueryValue::String(self.geometry().resize_grip(node, point).unwrap_or_default())
             }
             Query::CaretInField(_, point) => {
                 let field = self

@@ -19,6 +19,12 @@ use crate::{
 
 fn resize_grip(node: &BoxNode, multiline: bool) -> Option<ResizeGrip> {
     let css = node.css.as_ref()?;
+    // Of the replaced boxes only frames have one.
+    if let Content::Replaced(replaced) = &node.content
+        && !matches!(replaced.1, Replacement::IFrame)
+    {
+        return None;
+    }
     // Chromium turns `overflow: visible` on a textarea into `auto`.
     let scrolls =
         |overflow: Overflow| overflow.is_scrollable() || multiline && overflow == Overflow::Visible;

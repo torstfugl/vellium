@@ -11,6 +11,8 @@ import { editingKey } from "./editing/typing.js";
 import { scrollByKey } from "./keyboard-scroll.js";
 import { dragSlider, pressSlider, releaseSlider } from "./range-input.js";
 import type { SliderDrag } from "./range-input.js";
+import { dragGrip, pressGrip } from "./resize.js";
+import type { GripDrag } from "./resize.js";
 import { documentSelection, moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
@@ -65,6 +67,7 @@ type Pointer = {
   auxPress: ClickPress | null;
   selection: PointerSelection | DocumentPress | null;
   slider: SliderDrag | null;
+  grip: GripDrag | null;
   /** The press landed on selected text, which keeps its selection until the release. */
   onSelection: boolean;
   buttons: number;
@@ -244,7 +247,7 @@ class InputController {
     let pointer = this.pointers.get(id);
     if (pointer === undefined) {
       if (stale || type === "pointercancel" || type === "pointerup") return false;
-      pointer = { hover: [], hoverRemoved: false, active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, buttons: 0,
+      pointer = { hover: [], hoverRemoved: false, active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, grip: null, buttons: 0,
         onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, last: null };
       this.pointers.set(id, pointer);
     }
@@ -346,11 +349,14 @@ class InputController {
     if (target !== null && mouse && type === "pointermove" && !touch) {
       canceled = !dispatchTrustedEvent(target, new MouseEvent("mousemove", { ...init, ...pointerEvents, ...movement, button: 0 }), time) || canceled;
     }
+    let gripped = pressed && !touch && mouse && !pointer.scrollbar && fields.button === 0 && !controlClick;
     if (target !== null && !disabled && mouse && (pressed && !touch || type === "pointerup" && touch && pointer.down !== null)) {
       const allowed = dispatchTrustedEvent(target, new MouseEvent("mousedown", { ...init, ...pointerEvents, detail,
         button: touch ? 0 : fields.button, buttons: touch ? 1 : fields.buttons,
       }), time);
-      if (allowed && !pointer.scrollbar && fields.button === 0 && !controlClick && target.isConnected) {
+      gripped &&= allowed;
+      if (gripped) pointer.grip = pressGrip(target, fields.x, fields.y);
+      if (allowed && pointer.grip === null && !pointer.scrollbar && fields.button === 0 && !controlClick && target.isConnected) {
         if (fields.shiftKey) extendingSelection(this.document, () => focusFromPointer(this.document, target, time));
         else focusFromPointer(this.document, target, time, true, fields);
         // A press on a draggable source arms a drag instead of a text selection.
@@ -372,6 +378,9 @@ class InputController {
         this.pressAside(target, fields, time);
       }
       canceled ||= !allowed;
+    } else if (target !== null && gripped) {
+      // A disabled field gets no mouse events and can still be resized.
+      pointer.grip = pressGrip(target, fields.x, fields.y);
     }
     // Windows opens the context menu on release. macOS also recognizes a
     // Control-primary press and keeps its original button and modifier fields.
@@ -382,6 +391,7 @@ class InputController {
       canceled = !dispatchTrustedEvent(target, new MouseEvent("mouseup", { ...init, ...pointerEvents, detail, button: fields.button }), time) || canceled;
     }
     if (type === "pointerup" && fields.isPrimary) popoverHooks.pointer(this.document, "pointerup", target ?? this.document);
+    if (type === "pointermove" && mouse && pointer.grip !== null) dragGrip(pointer.grip, fields.x, fields.y);
     if (type === "pointermove" && mouse && pointer.slider !== null) dragSlider(pointer.slider, fields.x, time);
     if (type === "pointermove" && mouse && !canceled && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
       if ("control" in pointer.selection) updatePointerSelection(pointer.selection, fields.x, fields.y);
@@ -391,6 +401,7 @@ class InputController {
       if (fields.isPrimary) this.drag.disarm();
       if (pointer.slider !== null) releaseSlider(pointer.slider, time);
       pointer.slider = null;
+      pointer.grip = null;
       const selected = pointer.selection;
       pointer.selection = null;
       pointer.pendingCapture = null;

@@ -794,6 +794,21 @@ fn append_hit_regions(
                 scrollbar: Some(crate::ScrollbarRegion { bar, viewport }),
             });
         }
+        // Over the scrollbars and all content, as in Chromium.
+        if let Some(grip) = fragment.style.resize_grip
+            && let Some(region) = build_hit_region(paint, mirror, properties)
+        {
+            let border_box = RoundedRect::new(fragment.border_box, Default::default());
+            let area = grip.area(border_box.inset(fragment.border).rect);
+            regions.push(HitRegion {
+                shape: RoundedRect::new(area, Default::default()),
+                cursor: match grip {
+                    ResizeGrip::Left => Cursor::SwResize,
+                    ResizeGrip::Right => Cursor::SeResize,
+                },
+                ..region
+            });
+        }
     }
 }
 

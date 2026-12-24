@@ -355,6 +355,58 @@ impl<'a> Geometry<'a> {
         })
     }
 
+    /// The grip of a resizable box at a client point: the box's size, the size
+    /// that `width` and `height` set, the axes that can change, the side that
+    /// the grip is on, and the matrix from the client to the box.
+    pub(crate) fn resize_grip(&self, owner: NodeId, point: Point) -> Option<String> {
+        use crate::css::stylo::BoxSizing;
+        use style::values::computed::Resize;
+        let (fragment, side) = self.boxes(owner).find_map(|fragment| {
+            let grip = fragment.style.box_paint.resize_grip?;
+            Some((fragment, grip))
+        })?;
+        let local = self.document_point(fragment, point)?;
+        let padding_box = self
+            .tree
+            .resolve(fragment.id, inset(fragment.border_box, fragment.border));
+        if !side.area(padding_box).contains(local) {
+            return None;
+        }
+        let css = self.document.computed_style(owner)?;
+        let border_box = fragment.border_box.size;
+        let own = if *css.get_box_sizing() == BoxSizing::BorderBox {
+            border_box
+        } else {
+            let inside = inset(fragment.border_box, fragment.border);
+            // The scrollbars are in it, as `width` has room for them.
+            inset(inside, fragment.padding).size
+        };
+        let (x, y) = match css.get_box().resize {
+            Resize::None => return None,
+            Resize::Both => (true, true),
+            Resize::Horizontal | Resize::Inline => (true, false),
+            Resize::Vertical | Resize::Block => (false, true),
+        };
+        let left = side == vellium_types::fragment::ResizeGrip::Left;
+        let m = self.client_plane(fragment).inverse()?;
+        Some(format!(
+            r#"{{"box":[{},{}],"own":[{},{}],"axes":[{x},{y}],"left":{left},"map":[{},{},{},{},{},{},{},{},{}]}}"#,
+            border_box.width,
+            border_box.height,
+            own.width,
+            own.height,
+            m.m11,
+            m.m21,
+            m.m41,
+            m.m12,
+            m.m22,
+            m.m42,
+            m.m14,
+            m.m24,
+            m.m44,
+        ))
+    }
+
     /// The projection on the fragment's own plane, including a 3D tilt.
     /// It maps from the space of the fragment's own geometry.
     pub(crate) fn client_plane(&self, fragment: &Fragment) -> euclid::default::Transform3D<f32> {

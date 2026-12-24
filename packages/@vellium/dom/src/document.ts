@@ -6568,6 +6568,11 @@ function readFromEngine<T>(node: Node, read: (bindings: DocumentBindings, id: nu
   return tracer === undefined ? read(bindings, id) : tracer.read(() => read(bindings, id));
 }
 
+/** Whether an engine lays the document of `node` out and can be read. */
+export function hasLayout(node: Node): boolean {
+  return documents.get(ownerOf(node))!.bindings !== undefined;
+}
+
 export function nativeRead(node: Node, kind: number, argument?: unknown): unknown {
   return readFromEngine(node, (bindings, id) => bindings.query(kind, kind === 6 ? 0 : id, argument));
 }

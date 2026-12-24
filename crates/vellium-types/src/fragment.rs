@@ -870,6 +870,20 @@ pub enum ResizeGrip {
     Right,
 }
 
+impl ResizeGrip {
+    /// The part of the padding box that takes hold of the grip.
+    pub fn area(self, padding_box: Rect) -> Rect {
+        let side = 15.0;
+        let x = match self {
+            Self::Left => padding_box.origin.x,
+            Self::Right => padding_box.max_x() - side,
+        };
+        Rect::new(x, padding_box.max_y() - side, side, side)
+            .intersection(&padding_box)
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum BackgroundClip {
     #[default]

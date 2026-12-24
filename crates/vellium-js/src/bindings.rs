@@ -599,7 +599,7 @@ fn prepare_query(
             id: unsigned(arg)?,
         },
         24 => return Some(Request::Highlights(id, string(scope, arg)?)),
-        6 | 12 | 20 | 21 => {
+        6 | 12 | 20 | 21 | 26 => {
             let arg = Local::<v8::Object>::try_from(arg).ok()?;
             let x = Local::<v8::Number>::try_from(get(scope, arg, "x")?)
                 .ok()?
@@ -616,6 +616,8 @@ fn prepare_query(
                 return None;
             } else if kind == 12 {
                 Query::CaretInField(id, point)
+            } else if kind == 26 {
+                Query::ResizeGrip(id, point)
             } else {
                 use vellium_types::engine::PointerUnit;
                 let unit = match unsigned(get(scope, arg, "clickCount")?)? {
