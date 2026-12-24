@@ -1437,6 +1437,83 @@ fn an_insert_restyles_the_has_anchors_that_look_at_siblings() {
     assert_eq!(first, 14.0);
 }
 
+/// An editor's `* + *` reaches one element past a new block, also beside rules
+/// that count the children of something else.
+#[test]
+fn an_insert_restyles_as_far_as_sibling_selectors_reach() {
+    const ROWS: u32 = 400;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let middle = 1000 + ROWS;
+    for (rules, limit, second) in [
+        (
+            [
+                ".list > * + * { width: 12px }",
+                ".other > * ~ * { width: 9px }",
+            ],
+            12,
+            12.0,
+        ),
+        (
+            [
+                ".list > .new + * + * { width: 13px }",
+                ".other div:nth-child(2n) { width: 9px }",
+            ],
+            16,
+            13.0,
+        ),
+        (
+            [".list > .new ~ * { width: 14px }", "p { width: 9px }"],
+            2000,
+            14.0,
+        ),
+        (
+            [".list :is(.new ~ *) { width: 15px }", "p { width: 9px }"],
+            2000,
+            15.0,
+        ),
+    ] {
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        let mut setup = vec![
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::SheetInsert, 900, 1, 1),
+            record(Opcode::CreateElement, 100, 6, 1),
+            record(Opcode::SetAttr, 100, CLASS, 2),
+            record(Opcode::Insert, BODY, 100, CARD),
+        ];
+        for row in (1000..1000 + 2 * ROWS).step_by(2) {
+            setup.extend([
+                record(Opcode::CreateElement, row, 6, 1),
+                record(Opcode::CreateElement, row + 1, 7, 1),
+                record(Opcode::Insert, row, row + 1, 0),
+                record(Opcode::Insert, 100, row, 0),
+            ]);
+        }
+        let setup = batch_bytes(&setup, &[rules[0], rules[1], "list"]);
+        document.apply_journal(&mut decoder, &setup).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let insert = batch_bytes(
+            &[
+                record(Opcode::CreateElement, 200, 6, 1),
+                record(Opcode::SetAttr, 200, CLASS, 0),
+                record(Opcode::Insert, 100, 200, middle),
+            ],
+            &["new"],
+        );
+        document.apply_journal(&mut decoder, &insert).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let restyled = document.restyled_elements();
+        assert!(restyled < limit, "{}: {restyled} elements", rules[0]);
+        assert_eq!(width(&document, middle + 2), second, "{}", rules[0]);
+        let remove = batch_bytes(&[record(Opcode::Remove, 100, 200, 0)], &[]);
+        document.apply_journal(&mut decoder, &remove).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert!(document.restyled_elements() < limit, "{}", rules[0]);
+    }
+}
+
 /// More children than a restyle keeps a list of, put into a list that has
 /// styles, and as many as it does keep.
 #[test]

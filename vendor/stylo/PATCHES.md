@@ -116,3 +116,12 @@ combinators, such as `.g` in `.d div + .g`, and notes the dependence on
 siblings where the element matches one. In
 `invalidation/element/element_wrapper.rs`, the old state of an element ignores
 the flags.
+
+## Say how far a child list change reaches among the siblings after it
+
+`invalidation/element/sibling_reach.rs` is new. Stylo marks a parent for
+`+`, `~` and `:nth-*()` alike, so that an inserted or removed child restyles
+all siblings after it. `CascadeData` in `stylist.rs` now also keeps the most
+`+` in one selector, and the selectors that count siblings with the part of
+each that the parent has to match. The embedding then restyles only as many
+siblings as `+` reaches, where nothing counts the children of the parent.

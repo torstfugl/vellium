@@ -1586,6 +1586,40 @@ impl Document {
         }
     }
 
+    /// How many siblings after a change among the children of `parent` can match
+    /// other rules for it, or `None` for all of them.
+    fn sibling_reach(&self, stylist: &Stylist, parent: NodeRef<'_>) -> Option<usize> {
+        use selectors::context::{
+            MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
+        };
+        let parent = parent.as_element()?;
+        // A rule can have matched the parent as it was before.
+        let mut around = std::iter::successors(Some(parent), TNode::parent_element);
+        if around.any(|element| self.snapshots.contains_key(&element.0.id)) {
+            return None;
+        }
+        let mut caches = SelectorCaches::default();
+        let mut context = MatchingContext::new(
+            MatchingMode::Normal,
+            None,
+            &mut caches,
+            self.quirks,
+            NeedsSelectorFlags::No,
+            MatchingForInvalidation::No,
+        );
+        let document = stylist.iter_origins().map(|(data, _)| data);
+        let shadow = self.shadow_styles.values().map(|data| &**data);
+        let mut reach = 0;
+        for data in document.chain(shadow) {
+            let siblings = data.sibling_reach();
+            if siblings.counts_children_of(parent, &mut context) {
+                return None;
+            }
+            reach = reach.max(siblings.adjacent());
+        }
+        Some(reach)
+    }
+
     /// Changed child lists can alter sibling selectors. Relative selectors can
     /// also affect ancestors or their neighboring branches.
     fn invalidate_structure(
@@ -1641,11 +1675,20 @@ impl Document {
                 } else if parent_flags
                     .contains(ElementSelectorFlags::HAS_SLOW_SELECTOR_LATER_SIBLINGS)
                 {
+                    let reach = self.sibling_reach(stylist, parent);
                     for node in edit.following.iter().filter_map(|&id| self.node(id)) {
                         let node = NodeRef(node);
-                        if node.parent_node() == Some(parent)
-                            && following_hinted.borrow_mut().insert(node.0.id)
-                        {
+                        if node.parent_node() != Some(parent) {
+                            continue;
+                        }
+                        if let Some(reach) = reach {
+                            let after = std::iter::successors(Some(node), |sibling| {
+                                sibling.next_sibling_element()
+                            });
+                            for sibling in after.take(reach) {
+                                hint(sibling, subtree);
+                            }
+                        } else if following_hinted.borrow_mut().insert(node.0.id) {
                             hint(node, subtree);
                             mark_following(node);
                         }

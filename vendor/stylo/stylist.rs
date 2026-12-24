@@ -24,6 +24,7 @@ use crate::invalidation::element::invalidation_map::{
     AdditionalRelativeSelectorInvalidationMap, Dependency, DependencyInvalidationKind,
     InvalidationMap, ScopeDependencyInvalidationKind, note_selector_for_invalidation,
 };
+use crate::invalidation::element::sibling_reach::SiblingReach;
 use crate::invalidation::media_queries::{
     EffectiveMediaQueryResults, MediaListKey, ToMediaListKey,
 };
@@ -3434,6 +3435,9 @@ pub struct CascadeData {
 
     additional_relative_selector_invalidation_map: AdditionalRelativeSelectorInvalidationMap,
 
+    /// How far changes to a child list reach among the siblings after them.
+    sibling_reach: SiblingReach,
+
     /// The attribute local names that appear in attribute selectors.  Used
     /// to avoid taking element snapshots when an irrelevant attribute changes.
     /// (We don't bother storing the namespace, since namespaced attributes are
@@ -3578,6 +3582,7 @@ impl CascadeData {
             relative_selector_invalidation_map: InvalidationMap::new(),
             additional_relative_selector_invalidation_map:
                 AdditionalRelativeSelectorInvalidationMap::new(),
+            sibling_reach: SiblingReach::default(),
             nth_of_mapped_ids: PrecomputedHashSet::default(),
             nth_of_class_dependencies: PrecomputedHashSet::default(),
             nth_of_attribute_dependencies: PrecomputedHashSet::default(),
@@ -3690,6 +3695,11 @@ impl CascadeData {
         &self,
     ) -> &AdditionalRelativeSelectorInvalidationMap {
         &self.additional_relative_selector_invalidation_map
+    }
+
+    /// Returns how far a change to a child list reaches among the siblings after it.
+    pub fn sibling_reach(&self) -> &SiblingReach {
+        &self.sibling_reach
     }
 
     /// Returns whether the given ElementState bit is relied upon by a selector
@@ -4057,6 +4067,8 @@ impl CascadeData {
             }
 
             if rebuild_kind.should_rebuild_invalidation() {
+                self.sibling_reach
+                    .note(&rule.selector, containing_rule_state.scope_is_effective());
                 let mut scope_dependencies = note_selector_for_invalidation(
                     &rule.selector,
                     quirks_mode,
@@ -4890,6 +4902,7 @@ impl CascadeData {
         self.invalidation_map.clear();
         self.relative_selector_invalidation_map.clear();
         self.additional_relative_selector_invalidation_map.clear();
+        self.sibling_reach.clear();
         self.attribute_dependencies.clear();
         self.container_attr_function_dependencies.clear();
         self.container_unparsed_attr_function_dependency = ContainerAttributeDependencyKind::None;

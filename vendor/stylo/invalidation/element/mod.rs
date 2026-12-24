@@ -10,4 +10,5 @@ pub mod invalidation_map;
 pub mod invalidator;
 pub mod relative_selector;
 pub mod restyle_hints;
+pub mod sibling_reach;
 pub mod state_and_attributes;
