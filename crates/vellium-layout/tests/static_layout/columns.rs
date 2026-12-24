@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: MIT
 //! `<col>` and `<colgroup>`, and the heights of row groups. The numbers are
 //! Chromium's.
+use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId,
     engine::{DocumentEngine, Query, QueryValue},
     fragment::{BorderStyle, FragmentContent},
+    render::resource_channel,
 };
 
 use super::{
     Fixture,
     editor::Edits,
+    incremental::{Random, dump},
     inline_tests::{Page, build},
+    query_tests::input,
 };
 
 const CSS: &str = "body { margin: 0 } table { border-spacing: 2px } td { padding: 0 }
@@ -224,9 +228,7 @@ fn a_column_draws_its_background_in_each_cell_that_starts_in_it() {
         let built = build(&mut fixture, &markup);
         let pack = fixture.pack();
         let mut page = Page::open(&pack, built);
-        page.engine
-            .update_layout(&super::query_tests::input())
-            .unwrap();
+        page.engine.update_layout(&input()).unwrap();
         let id = NodeId::from_raw(page.ids["a"]);
         let tree = page.engine.snapshot().0;
         let drawn = tree.nodes.values().find(|fragment| fragment.owner == id);
@@ -257,4 +259,141 @@ fn drawn_first(
     table: &vellium_types::fragment::Fragment,
 ) -> Option<NodeId> {
     Some(tree.nodes.get(table.children.first()?)?.owner)
+}
+
+/// Random edits of a table with columns that draw, and with inline boxes of
+/// both directions in its cells, give what a full layout gives.
+/// `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds than the usual few.
+#[test]
+fn random_edits_to_tables_with_columns_match_a_full_layout() {
+    const COLUMNS: [&str; 5] = [
+        "",
+        "background: red",
+        "background: linear-gradient(red, blue); width: 50px",
+        "width: 30px",
+        "visibility: hidden; background: lime",
+    ];
+    const ROWS: [&str; 5] = [
+        "",
+        "position: relative; top: 3px",
+        "transform: translate(9px, 4px)",
+        "background: yellow",
+        "height: 40px",
+    ];
+    const CELLS: [&str; 7] = [
+        "",
+        "padding: 10%",
+        "visibility: hidden",
+        "position: relative; left: 10%",
+        "width: 70px; vertical-align: bottom",
+        "direction: rtl",
+        "border-radius: 4px; padding-left: 5%",
+    ];
+    const INLINE: [&str; 5] = [
+        "",
+        "padding: 0 3px 0 9px; border: 1px solid",
+        "direction: rtl; margin-left: 5px",
+        "direction: rtl; unicode-bidi: isolate; padding-left: 7px",
+        "border-left: 4px solid",
+    ];
+    const TEXTS: [&str; 6] = [
+        "note",
+        " every note ",
+        "שלום",
+        "note שלום b",
+        "",
+        "שלום עולם 12 a",
+    ];
+    /// An element with the styles it can have.
+    type Styled = (u32, &'static [&'static str]);
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..30".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let pack = Fixture::new(
+        "body { margin: 0; font: 15px/20px sans-serif } .shared { border-collapse: collapse }
+         .shared td { border: 3px solid }",
+    )
+    .pack();
+    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+        let engine = |full| {
+            let (send, updates) = resource_channel();
+            std::mem::forget(updates);
+            let url = "https://app.test/index.html".parse().unwrap();
+            let engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+            engine.with_full_layout(full)
+        };
+        let (mut updated, mut reference) = (engine(false), engine(true));
+        let mut edits = Edits::new();
+        let class = ["", "shared"][random.below(2)];
+        let table = edits.element(super::BODY, "table", &[("class", class)]);
+        let group = edits.element(table, "colgroup", &[]);
+        let mut styled: Vec<Styled> = vec![(group, &COLUMNS)];
+        for _ in 0..3 {
+            styled.push((edits.element(group, "col", &[]), &COLUMNS));
+        }
+        let mut texts = Vec::new();
+        let mut rows = Vec::new();
+        let row =
+            |edits: &mut Edits, styled: &mut Vec<Styled>, texts: &mut Vec<u32>, before: u32| {
+                let row = edits.create("tr");
+                for _ in 0..3 {
+                    let cell = edits.element(row, "td", &[]);
+                    texts.push(edits.text(cell, "a "));
+                    let inline = edits.element(cell, "span", &[("style", INLINE[1])]);
+                    texts.push(edits.text(inline, "b"));
+                    texts.push(edits.text(cell, " c"));
+                    styled.push((cell, &CELLS));
+                    styled.push((inline, &INLINE));
+                }
+                styled.push((row, &ROWS));
+                edits.insert(table, row, before);
+                row
+            };
+        for _ in 0..3 {
+            rows.push(row(&mut edits, &mut styled, &mut texts, 0));
+        }
+        let mut log = Vec::new();
+        for step in 0..30 {
+            for _ in 0..=random.below(3) {
+                match random.below(12) {
+                    0 => {
+                        let before = random.pick(&rows);
+                        rows.push(row(&mut edits, &mut styled, &mut texts, before));
+                        log.push(format!("a row before {before}"));
+                    }
+                    1 => {
+                        let last = rows.pop().filter(|_| !rows.is_empty());
+                        if let Some(last) = last {
+                            edits.remove(table, last);
+                            log.push(format!("no row {last}"));
+                        } else {
+                            rows.push(row(&mut edits, &mut styled, &mut texts, 0));
+                        }
+                    }
+                    2..=4 => {
+                        let (text, new) = (random.pick(&texts), random.pick(&TEXTS));
+                        edits.set_text(text, new);
+                        log.push(format!("text {text} = {new:?}"));
+                    }
+                    _ => {
+                        let (node, styles) = styled[random.below(styled.len())];
+                        let style = styles[random.below(styles.len())];
+                        edits.attribute(node, "style", style);
+                        log.push(format!("style {node} = {style}"));
+                    }
+                }
+            }
+            edits.flush(&mut [&mut updated, &mut reference]);
+            let [new, expected] = [&mut updated, &mut reference].map(|engine| {
+                engine.update_layout(&input()).unwrap();
+                dump(engine.snapshot().0)
+            });
+            let differs = new.lines().zip(expected.lines()).find(|(a, b)| a != b);
+            assert!(
+                new == expected,
+                "seed {seed}, step {step}: {differs:?}\n{}",
+                log.join("\n")
+            );
+        }
+    }
 }
