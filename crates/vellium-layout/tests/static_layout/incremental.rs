@@ -958,6 +958,33 @@ fn table_cells_stay_on_their_baseline_when_something_beside_the_table_changes() 
     assert_eq!(new_empty_y - new_table_y, empty_y - table_y);
 }
 
+/// A button measures what is in it for a baseline and lays it out for that.
+/// When two boxes are built again, laying out the first can leave the second
+/// at such a width.
+#[test]
+fn two_restyled_boxes_keep_the_widths_they_were_placed_with() {
+    let pack = Fixture::new("body { margin: 0; font: 15px/1.5 sans-serif }").pack();
+    let mut run = Run::new(&pack, 0);
+    let edits = &mut run.edits;
+    let outer = edits.element(super::BODY, "button", &[]);
+    edits.text(outer, "wo rd");
+    let [first, second] = ["button", "table"].map(|tag| {
+        let parent = edits.element(outer, tag, &[]);
+        edits.text(parent, "wo rd");
+        let block = edits.element(parent, "div", &[]);
+        edits.text(block, "wo rd");
+        block
+    });
+    run.update();
+    run.edits.inline_style(first, "justify-items", "center");
+    run.edits.inline_style(second, "text-indent", "1em");
+    run.update();
+    assert_eq!(
+        dump(run.updated.snapshot().0),
+        dump(run.reference.snapshot().0)
+    );
+}
+
 /// A change to the root element that leaves its style makes new boxes for it
 /// and the body, whose background still goes on the viewport alone.
 #[test]

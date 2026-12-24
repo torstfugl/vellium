@@ -33,17 +33,20 @@ pub(crate) struct Question {
     pub in_block: bool,
 }
 
+impl Question {
+    /// Whether a full layout for the other question gives the same.
+    pub fn is_like(&self, other: &Self) -> bool {
+        same_layout(&self.input, &other.input)
+    }
+}
+
 impl Results {
     pub fn get(&self, input: &LayoutInput) -> Option<LayoutOutput> {
         match input.run_mode {
             RunMode::PerformLayout => self
                 .full
                 .as_ref()
-                .filter(|full| {
-                    same_constraints(&full.question.input, input)
-                        && full.question.input.axis == input.axis
-                        && full.question.input.parent_size == input.parent_size
-                })
+                .filter(|full| same_layout(&full.question.input, input))
                 .map(|full| full.output.clone()),
             RunMode::ComputeSize => self
                 .sizes
@@ -79,6 +82,10 @@ impl Results {
     pub fn clear(&mut self) {
         *self = Self::default();
     }
+}
+
+fn same_layout(a: &LayoutInput, b: &LayoutInput) -> bool {
+    same_constraints(a, b) && a.axis == b.axis && a.parent_size == b.parent_size
 }
 
 /// Whether two inputs leave the box the same space. A known dimension makes

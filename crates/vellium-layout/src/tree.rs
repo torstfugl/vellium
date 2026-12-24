@@ -420,6 +420,7 @@ impl<'a> BoxTree<'a> {
         while let Some(id) = next {
             let parent = self.boxes.layout_parent(id);
             let node = &mut self[id];
+            let asked = node.asked;
             let old = std::mem::take(&mut node.cache);
             // A table moves the contents of its cells after laying them out.
             // A box that takes a percentage of the height was also laid out
@@ -441,6 +442,14 @@ impl<'a> BoxTree<'a> {
                         .oof_candidates
                         .iter()
                         .all(|candidate| self[candidate.node].asked.is_some());
+            }
+            // The last full layout only measured the box if another one was
+            // built again before it, and `settle` has yet to put it back.
+            if let Some(asked) = asked
+                && old.full.is_some_and(|full| !full.question.is_like(&asked))
+            {
+                self[id].asked = Some(asked);
+                self.speculative.push(id);
             }
             // The box that places an out-of-flow one is not its parent.
             placed_by.retain(|&block| block != id);
