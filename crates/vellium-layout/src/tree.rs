@@ -170,6 +170,8 @@ pub(crate) enum Content {
     Container,
     Segment(Box<stacks::Segment>),
     Table(Box<table::Table>),
+    /// A row or row group. The table lays it out with the cells in it.
+    Part(Box<table::PartContent>),
     InlineEdge(bool),
     Inline(Box<Inline>),
     Replaced(Box<(IntrinsicSize, Replacement)>),
@@ -301,6 +303,13 @@ pub(crate) fn exceeds(start: f32, end: f32, port: f32, room: f32) -> bool {
     (end.max(port) - start.min(0.0)).round() > (port + room).round()
 }
 
+impl Content {
+    /// Whether a table places the boxes in this one.
+    pub fn holds_cells(&self) -> bool {
+        matches!(self, Self::Table(_) | Self::Part(_))
+    }
+}
+
 impl BoxNode {
     /// The scrollable overflow, with the transforms in the box.
     pub fn reached_overflow(&self) -> taffy::Rect<f32> {
@@ -377,6 +386,15 @@ impl<'a> BoxTree<'a> {
             .map_or(&node.children, |stack| &stack.top)
     }
 
+    /// The table around a cell, a row or a row group.
+    pub fn table_of_cell(&self, node: &BoxNode) -> Option<Id> {
+        let mut parent = node.parent?;
+        while matches!(self[parent].content, Content::Part(_)) {
+            parent = self[parent].parent?;
+        }
+        matches!(self[parent].content, Content::Table(_)).then_some(parent)
+    }
+
     /// Lays out again what a size-only computation left in another state
     /// than the one its parent used.
     pub fn settle(&mut self) {
@@ -389,11 +407,9 @@ impl<'a> BoxTree<'a> {
                     continue;
                 };
                 // Only the table can move the content of a cell to its line.
-                if let Some(parent) = node.parent
-                    && matches!(self[parent].content, Content::Table(_))
-                {
-                    self[parent].cache.full = None;
-                    id = parent;
+                if let Some(table) = self.table_of_cell(node) {
+                    self[table].cache.full = None;
+                    id = table;
                 }
                 pending.push((self.boxes.depth(id), usize::from(id)));
             }
@@ -429,7 +445,7 @@ impl<'a> BoxTree<'a> {
                 && !node.escapes.percent
                 && !old.forgot
                 && old.full.is_some()
-                && parent.is_none_or(|id| !matches!(self[id].content, Content::Table(_)));
+                && parent.is_none_or(|id| !self[id].content.holds_cells());
             for answer in old.sizes.iter().chain(old.full.as_deref()) {
                 if !same {
                     break;

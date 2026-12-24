@@ -30,11 +30,11 @@ use style::{
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_types::fragment::{
     ArtValues, BackgroundClip, BackgroundImage, BackgroundLayer, BorderSide, BorderStyle,
-    BoxPaintValues, ColorSpace, Containment, Cursor, DisplayKind, Edges, GeometryBox, Gradient,
-    GradientGeometry, GradientStop, HueInterpolation, ImageRendering, ImageSize, InteractionValues,
-    LengthPercentage, ObjectFit, Outline, Overflow, OverscrollBehavior, PaintColor, PaintValues,
-    PointerEvents, Position2D, PositionKind, RadialExtent, Repeat, StackingValues, StopPosition,
-    Visibility,
+    BoxPaintValues, CellArea, ColorSpace, Containment, Cursor, DisplayKind, Edges, GeometryBox,
+    Gradient, GradientGeometry, GradientStop, HueInterpolation, ImageRendering, ImageSize,
+    InteractionValues, LengthPercentage, ObjectFit, Outline, Overflow, OverscrollBehavior,
+    PaintColor, PaintValues, PointerEvents, Position2D, PositionKind, RadialExtent, Repeat,
+    StackingValues, StopPosition, Visibility,
 };
 
 /// Project one specified/computed background image. `image-set()` stores the
@@ -138,7 +138,10 @@ pub(crate) fn project(
     let box_style = css.get_box();
     let border = css.get_border();
     let outline = css.get_outline();
-    let contain = box_style.contain;
+    let contain = match crate::css::is_table_part(box_style.display) {
+        true => Contain::empty(),
+        false => box_style.contain,
+    };
     let position = css.get_position();
     let border_side = |style, shade: &Color| BorderSide {
         style: border_style(style),
@@ -214,12 +217,7 @@ pub(crate) fn project(
                 bottom: border.border_bottom_color.is_currentcolor(),
                 left: border.border_left_color.is_currentcolor(),
             },
-            radii: [
-                radius(&border.border_top_left_radius),
-                radius(&border.border_top_right_radius),
-                radius(&border.border_bottom_right_radius),
-                radius(&border.border_bottom_left_radius),
-            ],
+            radii: radii(border),
             outline: Outline {
                 width: outline.outline_width.0.to_f32_px(),
                 offset: outline.outline_offset.to_f32_px(),
@@ -252,6 +250,32 @@ pub(crate) fn project(
         properties: effects::project(css, border_size, padding_size, content_size),
         interaction: interaction(css),
     }
+}
+
+/// The widths of the borders of a style.
+pub(crate) fn border_widths(css: &ComputedValues) -> Edges<f32> {
+    let border = css.get_border();
+    let width =
+        |style: style::values::specified::BorderStyle,
+         width: &style::values::computed::BorderSideWidth| match style.none_or_hidden() {
+            true => 0.0,
+            false => width.0.to_f32_px(),
+        };
+    Edges {
+        top: width(border.border_top_style, &border.border_top_width),
+        right: width(border.border_right_style, &border.border_right_width),
+        bottom: width(border.border_bottom_style, &border.border_bottom_width),
+        left: width(border.border_left_style, &border.border_left_width),
+    }
+}
+
+fn radii(border: &style::properties::style_structs::Border) -> [Position2D; 4] {
+    [
+        radius(&border.border_top_left_radius),
+        radius(&border.border_top_right_radius),
+        radius(&border.border_bottom_right_radius),
+        radius(&border.border_bottom_left_radius),
+    ]
 }
 
 fn clip(value: Clip) -> BackgroundClip {
@@ -609,21 +633,48 @@ fn object_fit(value: style::values::specified::position::ObjectFit) -> ObjectFit
     }
 }
 
+pub(crate) fn has_background(css: &ComputedValues) -> bool {
+    let background = css.get_background();
+    let color = background
+        .background_color
+        .resolve_to_absolute(css.get_color());
+    let mut images = background.background_image.0.iter();
+    color.alpha != 0.0 || images.any(|image| !matches!(image, Image::None))
+}
+
+/// The area of a table cell, which the backgrounds of the row and the row group
+/// around it fill. A hidden cell has none.
+pub(crate) fn cell_area(rect: vellium_types::Rect, css: &ComputedValues) -> Option<CellArea> {
+    use style::computed_values::visibility::T as Visibility;
+    let radii = radii(css.get_border());
+    (*css.get_visibility() == Visibility::Visible).then(|| CellArea {
+        rect,
+        radii: (radii != <[Position2D; 4]>::default()).then(|| Box::new(radii)),
+    })
+}
+
+/// Whether a table row or row group needs a box of its own for what this style
+/// does to it.
+pub(crate) fn shows_part(css: &ComputedValues) -> bool {
+    let outline = css.get_outline();
+    has_background(css)
+        || effects::shows(css)
+        || css.get_box().position != style::computed_values::position::T::Static
+        || !css.get_effects().box_shadow.0.is_empty()
+        || !matches!(
+            outline.outline_style,
+            style::values::specified::outline::OutlineStyle::BorderStyle(
+                style::values::specified::BorderStyle::None
+            )
+        )
+}
+
 pub(crate) fn has_inline_box(css: &ComputedValues) -> bool {
     use style::Zero;
     let border = css.get_border();
     let pad = css.get_padding();
     let margin = css.get_margin();
-    let background = css.get_background();
-    let color = background
-        .background_color
-        .resolve_to_absolute(css.get_color());
-    color.alpha != 0.0
-        || background
-            .background_image
-            .0
-            .iter()
-            .any(|image| !matches!(image, Image::None))
+    has_background(css)
         || !border.border_top_style.none_or_hidden()
         || !border.border_right_style.none_or_hidden()
         || !border.border_bottom_style.none_or_hidden()

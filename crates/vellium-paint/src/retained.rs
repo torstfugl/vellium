@@ -256,7 +256,10 @@ fn redraws_alone(paint: &PaintFragment, new: &Fragment) -> bool {
     let draws_plainly = |content: &FragmentContent| {
         matches!(
             content,
-            FragmentContent::None | FragmentContent::EditingRect(_) | FragmentContent::Text(_)
+            FragmentContent::None
+                | FragmentContent::Cells(_)
+                | FragmentContent::EditingRect(_)
+                | FragmentContent::Text(_)
         )
     };
     let places_others =

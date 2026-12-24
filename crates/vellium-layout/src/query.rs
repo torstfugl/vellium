@@ -8,8 +8,8 @@ use vellium_types::{
     NodeId, Point, Rect,
     engine::BoxMetrics,
     fragment::{
-        DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, GeometryBox, Position2D,
-        PositionKind, PropertyValues,
+        DisplayKind, Edges, Fragment, FragmentId, FragmentKind, FragmentTree, GeometryBox,
+        Position2D, PositionKind, PropertyValues,
     },
 };
 
@@ -130,7 +130,7 @@ pub(crate) struct Geometry<'a> {
 }
 
 impl<'a> Geometry<'a> {
-    pub fn boxes(&self, owner: NodeId) -> impl Iterator<Item = &'a Fragment> + use<'a> {
+    pub fn boxes(&self, owner: NodeId) -> impl Iterator<Item = &'a Fragment> + Clone + use<'a> {
         let nodes = &self.tree.nodes;
         self.index
             .0
@@ -361,9 +361,10 @@ impl<'a> Geometry<'a> {
         }
     }
 
-    pub fn box_metrics(&self, owner: NodeId) -> BoxMetrics {
-        let boxes = self.boxes(owner);
-        let Some(first) = self.boxes(owner).next() else {
+    /// `part` stands for a table row or row group without a box.
+    pub fn box_metrics(&self, owner: NodeId, part: Option<&Fragment>) -> BoxMetrics {
+        let boxes = self.boxes(owner).chain(part);
+        let Some(first) = boxes.clone().next() else {
             return BoxMetrics::default();
         };
         let bounds = bounding(boxes.map(|f| self.tree.resolve(f.id, f.border_box)));
@@ -377,7 +378,7 @@ impl<'a> Geometry<'a> {
                     let border = if is_inline_slice(f) {
                         Default::default()
                     } else {
-                        f.border
+                        self.part_border(f.owner).unwrap_or(f.border)
                     };
                     self.tree.resolve(f.id, inset(f.border_box, border)).origin
                 });
@@ -441,7 +442,8 @@ impl<'a> Geometry<'a> {
         let right = past(scroll.max_x(), client.max_x(), scrolls || !rtl);
         let top = past(client.origin.y, scroll.origin.y, scrolls);
         let bottom = past(scroll.max_y(), client.max_y(), true);
-        let round = |value: f32| value.round() as i32;
+        // Halves round up, also below zero.
+        let round = |value: f32| (value + 0.5).floor() as i32;
         BoxMetrics {
             offset_parent,
             offset_top: round(top_left.y - origin.y),
@@ -473,6 +475,13 @@ impl<'a> Geometry<'a> {
                 round(top + client.size.height + bottom)
             },
         }
+    }
+
+    /// The borders in the style of a table row or row group, which has none but
+    /// starts the offsets of the boxes in it inside of them, as in Chromium.
+    fn part_border(&self, owner: NodeId) -> Option<Edges<f32>> {
+        let css = self.document.computed_style(owner)?;
+        crate::css::is_table_part(*css.get_display()).then(|| crate::paint::border_widths(&css))
     }
 
     /// The containing block that a relative inline box makes of its pieces, of
@@ -718,7 +727,7 @@ pub(crate) fn needs_used_value(property: &str) -> bool {
 pub(crate) fn computed_style(
     document: &Document,
     cascade: &vellium_style::Cascade<'_>,
-    geometry: Option<&Geometry<'_>>,
+    (geometry, part): (Option<&Geometry<'_>>, Option<&Fragment>),
     owner: NodeId,
     pseudo: Option<vellium_types::engine::Pseudo>,
     property: &str,
@@ -772,7 +781,7 @@ pub(crate) fn computed_style(
                     .find(|fragment| fragment.owner == owner && fragment.kind == kind)
             })
         } else {
-            geometry.boxes(owner).next()
+            geometry.boxes(owner).next().or(part)
         }
     });
     let resolve = |longhand: LonghandId| {

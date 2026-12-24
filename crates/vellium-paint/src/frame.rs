@@ -942,7 +942,14 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             self.push(bounds, Primitive::Shadow { shape, shadow });
         }
         if !style.background_propagated {
-            self.background();
+            match &self.fragment.content {
+                FragmentContent::Cells(cells) => {
+                    for &cell in cells {
+                        self.background(|_, _| cell);
+                    }
+                }
+                _ => self.background(Self::background_area),
+            }
         }
         for &shadow in style.shadows.iter().rev().filter(|s| s.inset) {
             let shape = self.area(BoxArea::Padding);
@@ -967,9 +974,9 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         }
     }
 
-    fn background(&mut self) {
+    fn background(&mut self, shape: impl Fn(&Self, BoxArea) -> RoundedRect) {
         let style = &self.fragment.style;
-        let background = self.background_area(style.background_clip);
+        let background = shape(self, style.background_clip);
         if style.background.rgba[3] > 0.0 && style.background_clip != BoxArea::Text {
             self.push(
                 background.rect,
@@ -983,7 +990,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             if layer.area == BoxArea::Text {
                 continue;
             }
-            let shape = self.background_area(layer.area);
+            let shape = shape(self, layer.area);
             self.push(
                 shape.rect,
                 Primitive::BackgroundImage {
@@ -998,7 +1005,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
     fn content(&mut self, resource_updates: ResourceSeq) {
         let fragment = self.fragment;
         match &fragment.content {
-            FragmentContent::None => {}
+            FragmentContent::None | FragmentContent::Cells(_) => {}
             FragmentContent::EditingRect(color) => {
                 let rect = fragment.border_box;
                 self.push(

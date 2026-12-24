@@ -81,6 +81,8 @@ pub enum FragmentContent {
         bitmap_size: [u32; 2],
     },
     Svg(Arc<[SvgPath]>),
+    /// The cells of a table row or row group.
+    Cells(Box<[crate::RoundedRect]>),
 }
 
 #[derive(Debug)]

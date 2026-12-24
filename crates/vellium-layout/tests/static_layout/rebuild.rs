@@ -97,7 +97,9 @@ const TAGS: [&str; 30] = [
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-const DECLARATIONS: [Declaration; 135] = [
+const DECLARATIONS: [Declaration; 137] = [
+    ("will-change", "opacity"),
+    ("outline", "1px solid red"),
     ("display", "block"),
     ("display", "inline"),
     ("display", "inline-block"),

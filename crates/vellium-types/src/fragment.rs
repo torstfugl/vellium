@@ -517,9 +517,26 @@ pub enum FragmentContent {
     None,
     EditingRect(PaintColor),
     Text(Box<[PositionedRun]>),
-    Image { key: ImageKey, intrinsic_size: Size },
-    Canvas { id: NodeId, bitmap_size: [u32; 2] },
+    Image {
+        key: ImageKey,
+        intrinsic_size: Size,
+    },
+    Canvas {
+        id: NodeId,
+        bitmap_size: [u32; 2],
+    },
     Svg(Arc<SvgGeometry>),
+    /// The cells of a table row or row group, which draws its background in
+    /// each of them.
+    Cells(Box<[CellArea]>),
+}
+
+/// The border box of a table cell from that of a row or row group around it.
+#[derive(Clone, Debug)]
+pub struct CellArea {
+    pub rect: Rect,
+    /// Clockwise from the top left. `None` for square corners.
+    pub radii: Option<Box<[Position2D; 4]>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1285,6 +1302,8 @@ pub struct PropertyValues {
     /// The box is right in an inline one, which is always flat.
     pub in_inline: bool,
     pub will_change_transform: bool,
+    /// `will-change` names a property that can make a stacking context.
+    pub will_change_context: bool,
     pub clip: Option<Clip>,
     pub opacity: f32,
     pub filters: Box<[Filter]>,
@@ -1334,6 +1353,7 @@ impl Default for PropertyValues {
             grouped: false,
             in_inline: false,
             will_change_transform: false,
+            will_change_context: false,
             clip: None,
             opacity: 1.0,
             filters: Box::default(),

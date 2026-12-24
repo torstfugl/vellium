@@ -461,7 +461,7 @@ impl BoxTree<'_> {
                 sum.rect = NOTHING;
                 origin = Point::ZERO;
             }
-            Content::Container | Content::Table(_) => {
+            Content::Container | Content::Table(_) | Content::Part(_) => {
                 if scrolls {
                     sum.limits = reachable(size, layout.scrollable_overflow_rect.is_reversed());
                 }

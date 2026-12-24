@@ -678,7 +678,8 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         isolation: stacking.isolation,
         stacking_containment: stacking.containment.layout
             || stacking.containment.paint
-            || props.preserve_3d,
+            || props.preserve_3d
+            || props.will_change_context && display != input::Display::Inline,
         visible: stacking.visibility == css::Visibility::Visible,
         background: color(art.background_color),
         background_propagated: box_paint.background_propagated,
@@ -778,6 +779,20 @@ fn content(
             selection_color(&fragment.style.art, *fill, active),
         )),
         css::FragmentContent::None => input::FragmentContent::None,
+        css::FragmentContent::Cells(cells) => {
+            let cells = cells.iter().map(|cell| {
+                let rect = Rect {
+                    origin: border.origin.offset(cell.rect.origin),
+                    size: cell.rect.size,
+                };
+                let corners = cell.radii.as_deref();
+                RoundedRect::new(
+                    rect,
+                    corners.map_or_else(Default::default, |corners| radii(*corners, rect.size)),
+                )
+            });
+            input::FragmentContent::Cells(cells.collect())
+        }
         css::FragmentContent::Canvas { id, bitmap_size } => input::FragmentContent::Canvas {
             id: *id,
             bitmap_size: *bitmap_size,

@@ -66,6 +66,8 @@ mod shadow_tests;
 mod splice_tests;
 #[path = "static_layout/stacks.rs"]
 mod stack_tests;
+#[path = "static_layout/table_rows.rs"]
+mod table_row_tests;
 #[path = "static_layout/tables.rs"]
 mod table_tests;
 #[path = "static_layout/text_scale.rs"]

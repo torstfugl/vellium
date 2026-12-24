@@ -5,8 +5,8 @@ use style::values::specified::box_::Overflow;
 use vellium_types::{
     Point, Rect, Size,
     fragment::{
-        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues, PositionKind,
-        ResizeGrip, ScrollFrame, StickyConstraints,
+        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues, PointerEvents,
+        PositionKind, ResizeGrip, ScrollFrame, StickyConstraints,
     },
 };
 
@@ -33,6 +33,13 @@ fn resize_grip(node: &BoxNode, multiline: bool) -> Option<ResizeGrip> {
         })
 }
 
+/// Leaves out what does not apply to a table row or row group. As in Chromium,
+/// only its cells take hits.
+fn row_paint(style: &mut PaintValues) {
+    style.box_paint.overflow = Default::default();
+    style.interaction.pointer_events = PointerEvents::None;
+}
+
 impl Emitter<'_, '_> {
     /// Makes a box's own fragment. Without `repaint` only its place changed,
     /// and the fragment keeps its paint values and content.
@@ -57,8 +64,16 @@ impl Emitter<'_, '_> {
                 height: layout.size.height,
             },
         };
-        if let Content::Table(table) = &data.content {
-            crate::table::record_parts(table, id, rect, &mut self.out.table_parts);
+        let part = match &data.content {
+            Content::Part(part) => Some(part.index),
+            _ => None,
+        };
+        let table = match part {
+            Some(_) => self.tree.table_of_cell(data),
+            None => Some(node),
+        };
+        if let Some(Content::Table(table)) = table.map(|table| &self.tree[table].content) {
+            crate::table::record_parts(table, part, id, rect, &mut self.out.table_parts);
         }
         if data.anonymous {
             self.out.anonymous.insert(id);
@@ -105,6 +120,9 @@ impl Emitter<'_, '_> {
         }
         if let Some([x, y]) = data.used_overflow {
             (overflow_x, overflow_y) = (x, y);
+        }
+        if part.is_some() {
+            (overflow_x, overflow_y) = (Overflow::Visible, Overflow::Visible);
         }
         let editable = matches!(
             &data.content,
@@ -230,6 +248,9 @@ impl Emitter<'_, '_> {
                 if data.is_generated_inline() {
                     untransformed(&mut style.properties);
                 }
+                if part.is_some() {
+                    row_paint(&mut style);
+                }
                 style.box_paint.scrollbars = data.scrollbars.clone();
                 if let Some(overflow) = data.used_overflow {
                     style.box_paint.overflow = overflow.map(paint::overflow);
@@ -298,6 +319,14 @@ impl Emitter<'_, '_> {
                         )),
                         Replacement::IFrame | Replacement::EmptyImage => FragmentContent::None,
                     },
+                    Content::Part(part)
+                        if data
+                            .css
+                            .as_ref()
+                            .is_some_and(|css| paint::has_background(css)) =>
+                    {
+                        FragmentContent::Cells(part.areas.as_slice().into())
+                    }
                     _ => FragmentContent::None,
                 };
                 let style = match &data.css {

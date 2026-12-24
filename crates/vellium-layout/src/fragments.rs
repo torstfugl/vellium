@@ -333,12 +333,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
             .fragment
             .filter(|_| !on_line)
             .and_then(|parent| self.fragments.nodes.get(&parent));
+        let in_part = node
+            .parent
+            .is_some_and(|parent| matches!(self.tree[parent].content, Content::Part(_)));
         let context = Context {
             parent: around.fragment,
             containing: containing
                 .and_then(|block| self.tree[block].emission.fragment)
                 .or(node.containing_inline)
                 .or(match parent {
+                    // The table contains the cells in its rows too.
+                    Some(part) if in_part => part.containing_block,
                     Some(group) if group.kind == FragmentKind::Group => group.containing_block,
                     _ => around.fragment,
                 }),
@@ -402,14 +407,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         below: Option<Vec<Id>>,
     ) {
         let data = &self.fragments.nodes[&fragment];
-        let layout = &self.tree[id].layout;
+        let node = &self.tree[id];
+        let content = match (&node.content, node.emission.context) {
+            // Sticky cells and rows stay in the table.
+            (Content::Part(_), Some(context)) => context.content,
+            _ => inset(
+                inset(data.border_box, edges(node.layout.border)),
+                edges(node.layout.padding),
+            ),
+        };
         let around = Around {
             fragment: Some(fragment),
             origin,
-            content: inset(
-                inset(data.border_box, edges(layout.border)),
-                edges(layout.padding),
-            ),
+            content,
             scroll_owner: data
                 .scroll
                 .as_deref()
@@ -729,7 +739,7 @@ pub(crate) fn untransformed(properties: &mut PropertyValues) {
     properties.preserve_3d = false;
 }
 
-fn simple_fragment(
+pub(crate) fn simple_fragment(
     id: FragmentId,
     owner: NodeId,
     kind: FragmentKind,
@@ -759,7 +769,7 @@ fn simple_fragment(
     }
 }
 
-fn edges(rect: taffy::Rect<f32>) -> Edges<f32> {
+pub(crate) fn edges(rect: taffy::Rect<f32>) -> Edges<f32> {
     Edges {
         top: rect.top,
         right: rect.right,

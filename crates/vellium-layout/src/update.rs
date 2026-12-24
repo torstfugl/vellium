@@ -84,13 +84,14 @@ impl LayoutEngine {
                     boxes: &tree.boxes,
                     principals: &principals,
                     units: HashSet::new(),
+                    parts: Vec::new(),
                     splices: HashMap::new(),
                     rejected: Default::default(),
                     seen: HashSet::new(),
                 };
                 let keeps = dirty.collect(changes);
                 tree.counts.splices_rejected = dirty.rejected;
-                keeps.then_some((dirty.units, dirty.splices, changes))
+                keeps.then_some((dirty.units, dirty.parts, dirty.splices, changes))
             }
             _ => None,
         };
@@ -113,12 +114,14 @@ impl LayoutEngine {
             rebuilt: Vec::new(),
             spliced: Vec::new(),
             answering: Vec::new(),
+            parts_moved: false,
             carried,
         };
         let full = dirty.is_none();
         let root = match (dirty, kept_root) {
-            (Some((units, splices, changes)), Some(root)) => {
+            (Some((units, parts, splices, changes)), Some(root)) => {
                 update.rebuild(&mut tree, &units, splices);
+                update.restyle_parts(&mut tree, &parts);
                 // Decorations reach text from wherever it is now.
                 for &node in changes.decorated.iter().chain(&changes.moved) {
                     mark_text_stale(document, &update.principals, &mut tree.boxes, node);
@@ -145,6 +148,7 @@ impl LayoutEngine {
             rebuilt,
             spliced,
             answering,
+            parts_moved,
             mut carried,
             ..
         } = update;
@@ -156,7 +160,7 @@ impl LayoutEngine {
         }
         tree.update_stacks(&fresh, &rebuilt, spliced, !self.flat_stacks);
         let boxes_done = timer();
-        if full || !answering.is_empty() {
+        if full || parts_moved || !answering.is_empty() {
             scrollbars::layout(
                 &mut tree, &mut bars, &fresh, &answering, root, document, cascade, viewport, theme,
                 full, &carried,
@@ -286,6 +290,8 @@ struct Dirty<'a, 'c> {
     principals: &'a Principals,
     /// Elements whose own box has to be built again.
     units: HashSet<NodeId>,
+    /// Table rows and row groups whose new style moves nothing in the table.
+    parts: Vec<NodeId>,
     /// Long stacks that only gained or lost children, by their element.
     splices: HashMap<NodeId, (Splice, &'c ChildChanges)>,
     /// Child list changes that build a long stack again, by reason.
@@ -388,7 +394,9 @@ impl<'c> Dirty<'_, 'c> {
             (Some(old), Some(new)) => same_placement(old, new),
             _ => false,
         };
-        if placed_alike {
+        if placed_alike && self.keeps_table(node, css.as_ref()) {
+            self.parts.push(node);
+        } else if placed_alike {
             self.mark(node);
         } else {
             self.units.insert(node);
@@ -396,6 +404,23 @@ impl<'c> Dirty<'_, 'c> {
                 self.mark_parent(node);
             }
         }
+    }
+
+    /// Whether an element has the box of a table row or row group, which can
+    /// take a new style without a new layout of the table.
+    fn keeps_table(&self, node: NodeId, new: Option<&Css>) -> bool {
+        let Some(part) = self.principals.get(&node).map(|&id| &self.boxes[id]) else {
+            return false;
+        };
+        let (Content::Part(_), Some(old), Some(new)) = (&part.content, &part.css, new) else {
+            return false;
+        };
+        let (a, b) = (old.get_position(), new.get_position());
+        crate::paint::shows_part(new)
+            && a.height == b.height
+            && [&a.top, &a.right, &a.bottom, &a.left] == [&b.top, &b.right, &b.bottom, &b.left]
+            // An anonymous cell takes its style from the part.
+            && !part.children.iter().any(|&child| self.boxes[child].anonymous)
     }
 
     fn mark_parent(&mut self, node: NodeId) {
@@ -416,8 +441,8 @@ impl<'c> Dirty<'_, 'c> {
                 // depends on the elements beside it, and a list item puts
                 // its marker in the block it begins with.
                 let parent = self.boxes[id].parent;
-                let in_table = parent
-                    .is_some_and(|parent| matches!(self.boxes[parent].content, Content::Table(_)));
+                let in_table =
+                    parent.is_some_and(|parent| self.boxes[parent].content.holds_cells());
                 if !in_table
                     && !self.boxes[id].hangs_marker
                     && self.document.html_element(node) != Some("legend")
@@ -466,6 +491,8 @@ struct Update<'a> {
     /// The rebuilt and the spliced boxes, outer ones first. Each may answer
     /// its parent differently now.
     answering: Vec<Id>,
+    /// Whether a table row or row group got another style in its place.
+    parts_moved: bool,
     carried: Carried,
 }
 
@@ -586,6 +613,23 @@ impl Update<'_> {
             tree.boxes.touch(id);
             self.rebuilt.push(id);
             self.answering.push(id);
+        }
+    }
+
+    /// Gives table rows and row groups their new style where the table around
+    /// them was not built again.
+    fn restyle_parts(&mut self, tree: &mut BoxTree<'_>, parts: &[NodeId]) {
+        for owner in parts {
+            let Some(&id) = self.principals.get(owner) else {
+                continue;
+            };
+            if tree[id].epoch == tree.boxes.epoch {
+                continue;
+            }
+            tree[id].css = self.document.computed_style(*owner);
+            tree.transformed.note(id, &tree.boxes[id]);
+            tree.boxes.mark_stale(id);
+            self.parts_moved = true;
         }
     }
 

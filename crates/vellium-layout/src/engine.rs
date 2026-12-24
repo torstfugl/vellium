@@ -23,7 +23,9 @@ use vellium_types::{
         MeasureText, MediaState, ParsedDocument, ParsedNode, PointerMedia, Query, QueryValue,
         ResizeBox, ResizeDelivery, ScrollerOffset, SelectMode, TextMetrics,
     },
-    fragment::{FragmentId, FragmentTree, MirrorRead},
+    fragment::{
+        DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, MirrorRead, PaintValues,
+    },
     journal::{Opcode, Record},
     render::{FrameDemand, ResourceSender, ResourceUpdate, Viewport},
 };
@@ -365,6 +367,22 @@ impl<'pack> StaticDocument<'pack> {
             self.cascade.resources(),
         );
     }
+    /// What the box of a table row or row group without one would be.
+    fn part_fragment(&self, owner: NodeId) -> Option<Fragment> {
+        let &(around, rect) = self.layout.out.table_parts.get(&owner)?;
+        let mut style = PaintValues::default();
+        style.stacking.display = DisplayKind::Block;
+        Some(crate::fragments::simple_fragment(
+            around,
+            owner,
+            FragmentKind::Box,
+            around,
+            rect,
+            0.0,
+            style.into(),
+        ))
+    }
+
     fn geometry(&self) -> Geometry<'_> {
         Geometry {
             document: &self.document,
@@ -1462,13 +1480,19 @@ impl DocumentEngine for StaticDocument<'_> {
                     })
                     .map_or(QueryValue::Void, QueryValue::Rect)
             }
-            Query::BoxMetrics(_) => QueryValue::BoxMetrics(self.geometry().box_metrics(node)),
+            Query::BoxMetrics(_) => {
+                let part = self.part_fragment(node);
+                QueryValue::BoxMetrics(self.geometry().box_metrics(node, part.as_ref()))
+            }
             Query::ComputedStyle {
                 pseudo, property, ..
             } => QueryValue::String(query::computed_style(
                 &self.document,
                 &self.cascade,
-                (!style_only).then(|| self.geometry()).as_ref(),
+                (
+                    (!style_only).then(|| self.geometry()).as_ref(),
+                    self.part_fragment(node).filter(|_| !style_only).as_ref(),
+                ),
                 node,
                 pseudo,
                 property,

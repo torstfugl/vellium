@@ -832,8 +832,11 @@ impl<'a, 'b> Builder<'a, 'b> {
                     grid.parts.push(crate::table::Part {
                         owner: node,
                         rows: grid.rows.len()..grid.rows.len(),
+                        is_group: true,
                     });
                     let group_css = self.document.computed_style(node).expect("styled group");
+                    let around = grid.around(table);
+                    grid.group_box = self.part_box(&mut grid, group, node, &group_css, around);
                     for child in self.table_children(node) {
                         self.table_item(table, &mut grid, child, node, &group_css, Some(group));
                     }
@@ -852,6 +855,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             cells: grid.cells,
             columns: grid.columns,
             parts: grid.parts,
+            boxes: grid.boxes,
             tracks: Default::default(),
         }));
     }
@@ -905,6 +909,9 @@ impl<'a, 'b> Builder<'a, 'b> {
             .size
             .height;
         grid.start_row(Some(row), height, group);
+        let part = grid.parts.len() - 1;
+        let around = grid.around(table);
+        grid.row_box = self.part_box(grid, part, row, &css, around);
         for child in self.table_children(row) {
             if self.table_display(child) == Some(DisplayInside::TableCell) {
                 self.end_anonymous_cell(table, grid);
@@ -917,6 +924,51 @@ impl<'a, 'b> Builder<'a, 'b> {
             }
         }
         self.end_anonymous_cell(table, grid);
+    }
+
+    /// Whether an animation from the page's script or its styles runs on it.
+    fn is_animated(&self, owner: NodeId) -> bool {
+        let set = |set: &style::animation::ElementAnimationSet| !set.is_empty();
+        self.document.with_animation_set(owner, None, set) == Some(true)
+    }
+
+    /// Makes a box in `around` for a row or row group that needs one, which is
+    /// one that moves, that has an effect or that draws something.
+    fn part_box(
+        &mut self,
+        grid: &mut TableGrid,
+        part: usize,
+        owner: NodeId,
+        css: &Css,
+        around: Id,
+    ) -> Option<Id> {
+        if !crate::paint::shows_part(css) && !self.is_animated(owner) {
+            return None;
+        }
+        let style = Rc::get_mut(&mut self.tree.calcs)
+            .expect("styles are projected before layout")
+            .style(css);
+        // The table sizes it, and it has no edges of its own.
+        let style = Style {
+            direction: style.direction,
+            position: style.position,
+            inset: style.inset,
+            ..Default::default()
+        };
+        let id = self.tree.add(
+            owner,
+            FragmentKind::Box,
+            Some(css.clone()),
+            style,
+            Content::Part(Box::new(crate::table::PartContent {
+                index: part,
+                areas: Vec::new(),
+            })),
+        );
+        self.principals.insert(owner, id);
+        self.tree[around].children.push(id);
+        grid.boxes.push((part, id));
+        Some(id)
     }
 
     /// Wraps the content collected outside cells in an anonymous cell.
@@ -1040,7 +1092,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         if **style != own {
             node.style = Rc::new(own);
         }
-        self.tree[table].children.push(child);
+        let around = grid.around(table);
+        self.tree[around].children.push(child);
     }
 
     fn svg_dimension(&self, id: NodeId, name: &str, pixels: Option<f32>) -> Dimension {
@@ -1127,6 +1180,9 @@ struct TableGrid {
     rows: Vec<crate::table::Row>,
     cells: Vec<crate::table::Cell>,
     parts: Vec<crate::table::Part>,
+    boxes: Vec<(usize, Id)>,
+    group_box: Option<Id>,
+    row_box: Option<Id>,
     columns: usize,
     /// The next column to try in the current row.
     column: usize,
@@ -1145,6 +1201,11 @@ struct TableGrid {
 }
 
 impl TableGrid {
+    /// The innermost box around the next cell or row.
+    fn around(&self, table: Id) -> Id {
+        self.row_box.or(self.group_box).unwrap_or(table)
+    }
+
     fn start_row(&mut self, owner: Option<NodeId>, height: Dimension, group: Option<usize>) {
         let index = self.rows.len();
         self.rows.push(crate::table::Row { height });
@@ -1152,6 +1213,7 @@ impl TableGrid {
             self.parts.push(crate::table::Part {
                 owner,
                 rows: index..index + 1,
+                is_group: false,
             });
         }
         if let Some(group) = group {
@@ -1159,6 +1221,7 @@ impl TableGrid {
         }
         self.column = 0;
         self.anonymous_row = false;
+        self.row_box = None;
     }
 
     /// Cells span rows only within their row group.
@@ -1170,6 +1233,8 @@ impl TableGrid {
         self.group_cells = self.cells.len();
         self.occupied.clear();
         self.anonymous_row = false;
+        self.group_box = None;
+        self.row_box = None;
     }
 }
 

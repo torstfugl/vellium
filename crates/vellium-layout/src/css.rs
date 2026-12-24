@@ -71,6 +71,18 @@ fn position(input: stylo::Position) -> taffy::Position {
     }
 }
 
+/// Whether a box is a table row or row group, to which containment and
+/// `overflow` do not apply.
+pub(crate) fn is_table_part(display: stylo::Display) -> bool {
+    matches!(
+        display.inside(),
+        stylo::DisplayInside::TableRow
+            | stylo::DisplayInside::TableRowGroup
+            | stylo::DisplayInside::TableHeaderGroup
+            | stylo::DisplayInside::TableFooterGroup
+    )
+}
+
 fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool {
     use style::values::computed::{
         Perspective, Rotate, Scale, Translate, transform::TransformStyle,
@@ -95,15 +107,13 @@ fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool {
     ) {
         return true;
     }
-    if box_style
-        .contain
-        .intersects(Contain::LAYOUT | Contain::PAINT)
-    {
-        return true;
-    }
-    if box_style
-        .container_type
-        .intersects(ContainerType::SIZE | ContainerType::INLINE_SIZE)
+    if !is_table_part(box_style.display)
+        && (box_style
+            .contain
+            .intersects(Contain::LAYOUT | Contain::PAINT)
+            || box_style
+                .container_type
+                .intersects(ContainerType::SIZE | ContainerType::INLINE_SIZE))
     {
         return true;
     }

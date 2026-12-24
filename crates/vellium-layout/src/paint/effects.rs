@@ -13,6 +13,7 @@ use style::{
     },
     values::generics::transform::get_normalized_vector_and_angle,
 };
+use style_traits::ToCss;
 use vellium_types::{
     Point, Size,
     fragment::{
@@ -140,6 +141,12 @@ pub(super) fn project(
             .will_change
             .bits
             .contains(WillChangeBits::TRANSFORM),
+        will_change_context: geometry.will_change.bits.intersects(
+            WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
+                | WillChangeBits::TRANSFORM
+                | WillChangeBits::PERSPECTIVE
+                | WillChangeBits::OPACITY,
+        ),
         clip: super::shapes::clip(css.get_clip_path(), border, padding, content),
         opacity: effects.opacity,
         filters: filters(&effects.filter.0, css.get_color()),
@@ -147,6 +154,44 @@ pub(super) fn project(
         blend: blend(effects.mix_blend_mode),
         ..Default::default()
     }
+}
+
+/// Whether a transform, an effect or a clip applies to a box with this style,
+/// or an animation or transition can give it one.
+pub(super) fn shows(css: &ComputedValues) -> bool {
+    let geometry = css.get_box();
+    let effects = css.get_effects();
+    let ui = css.get_ui();
+    let will_change = WillChangeBits::TRANSFORM
+        | WillChangeBits::PERSPECTIVE
+        | WillChangeBits::OPACITY
+        | WillChangeBits::POSITION
+        | WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
+        | WillChangeBits::FIXPOS_CB_NON_SVG;
+    has_transform(css)
+        || geometry.transform_style == TransformStyle::Preserve3d
+        || !matches!(geometry.perspective, Perspective::None)
+        || geometry.isolation == style::computed_values::isolation::T::Isolate
+        || geometry.will_change.bits.intersects(will_change)
+        || effects.opacity != 1.0
+        || !effects.filter.0.is_empty()
+        || !effects.backdrop_filter.0.is_empty()
+        || effects.mix_blend_mode != CssBlend::Normal
+        || !matches!(css.get_clip_path(), ClipPath::None)
+        || ui
+            .animation_name_iter()
+            .any(|name| name.as_atom().is_some())
+        || ui
+            .transition_property_iter()
+            .enumerate()
+            .any(|(index, property)| {
+                ui.transition_duration_mod(index).seconds() > 0.0
+                    && (property.is_all()
+                        || matches!(
+                            property.to_css_string().as_str(),
+                            "transform" | "translate" | "rotate" | "scale" | "opacity" | "filter"
+                        ))
+            })
 }
 
 /// Whether a grouping property of css-transforms-2 makes `transform-style`

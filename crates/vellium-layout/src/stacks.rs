@@ -817,8 +817,7 @@ fn stack_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
         return Some(StackFallback::ExcludedKind);
     };
     let in_table_or_root = node.parent.is_none_or(|parent| {
-        matches!(tree[parent].content, Content::Table(_))
-            || tree[parent].kind == FragmentKind::Viewport
+        tree[parent].content.holds_cells() || tree[parent].kind == FragmentKind::Viewport
     });
     if node.kind != FragmentKind::Box || node.anonymous || in_table_or_root {
         return Some(StackFallback::ExcludedKind);
