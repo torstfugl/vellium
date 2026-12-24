@@ -45,5 +45,5 @@ pub use shared::{
     build_hit_test, build_hit_test_for_document, build_window_frame,
     build_window_frame_with_overlays, resolve_length, resolve_position, window_ime_area,
 };
-pub use spread::{backdrop_bounds, effect_order, outsets};
+pub use spread::{backdrop_bounds, blur_kernel, effect_order, outsets};
 pub use visible::{reaches, shows_effects, visible_items};

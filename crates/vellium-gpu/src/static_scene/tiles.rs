@@ -11,7 +11,7 @@ use vellium_types::{
     render::{ResourceSeq, Viewport},
 };
 
-use super::targets::Target;
+use super::targets::{Surface, Target};
 
 pub(super) const TILE_SIZE: u32 = 512;
 pub(super) const TEXTURE_BUDGET: u64 = 256 * 1024 * 1024;
@@ -36,7 +36,7 @@ pub(super) struct TileCache {
 /// to what is over that. It holds only areas that were drawn before.
 pub(super) struct Below {
     pub id: EffectId,
-    pub target: Target,
+    pub surface: Surface,
     pub areas: Vec<PixelRect>,
 }
 

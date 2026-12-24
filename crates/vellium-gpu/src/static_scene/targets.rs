@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, sync::Arc};
 
-use super::tiles::PixelRect;
+use super::tiles::{self, PixelRect, intersection};
 use crate::{SCENE_FORMAT, extent};
 
 #[derive(Clone, Debug)]
@@ -12,6 +12,36 @@ pub(super) struct Target {
     pub view: wgpu::TextureView,
     /// Shared by the clones, so [`Targets`] can tell when all are gone.
     lease: Arc<()>,
+}
+
+/// A target that shows an area of the window from its top left corner on. It
+/// can be larger than the area.
+#[derive(Clone, Debug)]
+pub(super) struct Surface {
+    pub target: Target,
+    pub area: PixelRect,
+}
+
+impl Surface {
+    /// Where an area of the window is in the target.
+    pub fn within(&self, [x, y, width, height]: PixelRect) -> PixelRect {
+        [x - self.area[0], y - self.area[1], width, height]
+    }
+
+    pub fn texture_size(&self) -> [u32; 2] {
+        [self.target.texture.width(), self.target.texture.height()]
+    }
+
+    /// Copy areas into another surface, as far as both show them.
+    pub fn copy(&self, encoder: &mut wgpu::CommandEncoder, to: &Self, areas: &[PixelRect]) {
+        let shown = areas
+            .iter()
+            .filter_map(|&area| intersection(intersection(area, self.area)?, to.area));
+        for area in shown {
+            let [x, y, ..] = self.within(area);
+            tiles::copy(encoder, &self.target, [x, y], &to.target, to.within(area));
+        }
+    }
 }
 
 /// The targets of the last frame, for the next one to draw into. A frame with
@@ -31,6 +61,24 @@ impl Targets {
     /// A target for an effect layer, with whatever an earlier layer left in it.
     pub fn layer(&self, device: &wgpu::Device, size: [u32; 2]) -> Target {
         self.take(device, size, &[])
+    }
+
+    /// Like `layer`, for an area of a window of this size. Sizes go in steps, so
+    /// that an area that grows or moves finds the target of the last frame.
+    ///
+    /// It starts on the grid of tiles that lavapipe draws in. Off that grid,
+    /// lavapipe 25.2 left some pixels of a quad out, one draw in many thousand.
+    pub fn part(&self, device: &wgpu::Device, area: PixelRect, window: [u32; 2]) -> Surface {
+        const STEP: u32 = 256;
+        const TILE: u32 = 64;
+        let [x, y, width, height] = area;
+        let [left, top] = [x % TILE, y % TILE];
+        let area = [x - left, y - top, width + left, height + top];
+        let size = [0, 1].map(|axis| area[axis + 2].next_multiple_of(STEP).min(window[axis]));
+        Surface {
+            target: self.layer(device, size),
+            area,
+        }
     }
 
     /// A target for the whole scene, with whatever an earlier one left in it.
@@ -137,19 +185,5 @@ impl Target {
             })],
             ..Default::default()
         })
-    }
-
-    /// Another target with the same pixels in some areas. The rest is whatever
-    /// an earlier layer left.
-    pub fn copy(
-        &self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
-        targets: &Targets,
-        areas: &[PixelRect],
-    ) -> Self {
-        let target = targets.layer(device, [self.texture.width(), self.texture.height()]);
-        super::copy_areas(encoder, self, &target, areas);
-        target
     }
 }

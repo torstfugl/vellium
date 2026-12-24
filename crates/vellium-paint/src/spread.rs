@@ -6,15 +6,12 @@ use vellium_types::{Rect, render::Viewport};
 
 use crate::{EffectId, Filter, Frame, Matrix, PropertyTrees, project_bounds};
 
-/// How far a blur reads, in device pixels, as `gaussian` in `effects.wgsl` has
-/// it. One sample more, as a GPU can round its division up.
-fn blur_reach(sigma: f32) -> f32 {
-    if sigma <= 0.0 {
-        return 0.0;
-    }
-    let radius = (sigma * 3.0).ceil();
-    let step = (radius / 64.0).ceil();
-    ((radius / step).ceil() + 1.0) * step
+/// The kernel of a blur in device pixels: the distance between its samples, and
+/// how many there are on each side.
+pub fn blur_kernel(sigma: f32) -> [f32; 2] {
+    let radius = (sigma.max(0.0) * 3.0).ceil();
+    let step = (radius / 64.0).ceil().max(1.0);
+    [step, (radius / step).ceil()]
 }
 
 /// How many device pixels a pixel's color travels at most on its way through
@@ -24,7 +21,8 @@ pub fn outsets(filters: &[Filter], scale: f32) -> [u32; 4] {
     let limit = |reach: f32| reach.clamp(0.0, 1e6) as u32;
     let mut all = [0; 4];
     for filter in filters {
-        let blur = blur_reach(filter.sigma() * scale);
+        let [step, taps] = blur_kernel(filter.sigma() * scale);
+        let blur = step * taps;
         let sides = match filter {
             Filter::Blur(_) => [blur; 4],
             Filter::DropShadow(shadow) | Filter::TextShadow(shadow) => {

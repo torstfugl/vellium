@@ -26,7 +26,6 @@ struct Clip {
 }
 
 struct RasterViewport {
-    css_size: vec2f,
     scale: f32,
 }
 
@@ -43,6 +42,14 @@ struct PaintTransform {
 @group(0) @binding(5) var linear_sampler: sampler;
 @group(1) @binding(0) var image: texture_2d<f32>;
 
+// The area of the window that the target shows.
+struct Place {
+    origin: vec2f,
+    texture_size: vec2f,
+}
+
+@group(2) @binding(0) var<uniform> place: Place;
+
 struct Vertex {
     @builtin(position) position: vec4f,
     @location(0) @interpolate(flat) index: u32,
@@ -54,7 +61,14 @@ fn vertex(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) index:
     let bounds = items[index].bounds;
     let point = bounds.xy + corners[vertex_id] * bounds.zw;
     let world = transforms[items[index].flags.x].forward * vec4f(point, 0.0, 1.0);
-    let ndc = world.xy * (vec2f(2.0, -2.0) / viewport.css_size) + vec2f(-world.w, world.w);
+    var pixel = world.xy * viewport.scale;
+    if world.w > 0.0 {
+        // The rasterizer rounds corners to 1/256 pixel. Round them here, or
+        // the size of the target would decide the ones halfway between two.
+        pixel = floor(pixel / world.w * 256.0 + 0.5) / 256.0 * world.w;
+    }
+    let ndc = (pixel - place.origin * world.w) * (vec2f(2.0, -2.0) / place.texture_size)
+        + vec2f(-world.w, world.w);
     return Vertex(vec4f(ndc, 0.0, world.w), index);
 }
 
@@ -383,7 +397,7 @@ fn shade(in: Vertex) -> vec4f {
     let item = items[in.index];
     // From the pixel's own position, since triangle varying interpolation
     // can round differently when a smaller area is drawn.
-    let root = vec3f(in.position.xy / viewport.scale, 1.0);
+    let root = vec3f((in.position.xy + place.origin) / viewport.scale, 1.0);
     let inverse = transforms[item.flags.x].inverse;
     let w = dot(inverse[2].xyz, root);
     if w <= 0.0 { return vec4f(0.0); }

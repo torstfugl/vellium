@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 
 use bytemuck::{Pod, Zeroable};
-use vellium_paint::Filter;
+use vellium_paint::{Filter, blur_kernel};
 use vellium_types::fragment::BlendMode;
 use wgpu::util::DeviceExt;
 
 use super::{
     color::{premul, srgb},
-    targets::{Target, Targets},
+    targets::{Surface, Target, Targets},
     texture_entry,
     tiles::PixelRect,
 };
@@ -19,6 +19,8 @@ pub(super) struct Params {
     options: [u32; 4],
     values: [f32; 4],
     color: [f32; 4],
+    bounds: [i32; 4],
+    offset: [i32; 4],
 }
 
 impl Params {
@@ -71,8 +73,16 @@ impl Params {
         Self {
             options: [9, 0, 0, 0],
             values: [alpha, origin[0] as f32, origin[1] as f32, 0.0],
-            color: [0.0; 4],
+            ..Self::zeroed()
         }
+    }
+
+    /// For drawing the pixels of one surface at their places in another.
+    pub fn between(mut self, from: &Surface, to: &Surface) -> Self {
+        for axis in 0..2 {
+            self.offset[axis] = to.area[axis] as i32 - from.area[axis] as i32;
+        }
+        self
     }
 }
 
@@ -245,9 +255,9 @@ impl Effects {
         &'a self,
         (device, targets): (&'a wgpu::Device, &'a Targets),
         encoder: &'a mut wgpu::CommandEncoder,
-        source: Target,
+        source: Surface,
         areas: &'a [PixelRect],
-        scale: f32,
+        (window, scale): ([u32; 2], f32),
         backdrop: bool,
     ) -> Filters<'a> {
         Filters {
@@ -257,6 +267,7 @@ impl Effects {
             encoder,
             source,
             areas,
+            window,
             scale,
             backdrop,
         }
@@ -325,13 +336,17 @@ impl Effects {
         );
         let filters: Vec<_> = filters.iter().copied().map(Filter::from).collect();
         let targets = Targets::default();
+        let area = [0, 0, size[0], size[1]];
         let filtered = self
             .filter(
                 (device, &targets),
                 &mut encoder,
-                premultiplied,
-                &[[0, 0, size[0], size[1]]],
-                1.0,
+                Surface {
+                    target: premultiplied,
+                    area,
+                },
+                &[area],
+                (size, 1.0),
                 false,
             )
             .apply(&filters);
@@ -340,7 +355,7 @@ impl Effects {
             device,
             &mut encoder,
             &straight,
-            [&filtered.view; 3],
+            [&filtered.target.view; 3],
             Params {
                 options: [7, 0, 0, 0],
                 ..Params::zeroed()
@@ -357,16 +372,17 @@ pub(super) struct Filters<'a> {
     device: &'a wgpu::Device,
     targets: &'a Targets,
     encoder: &'a mut wgpu::CommandEncoder,
-    source: Target,
+    source: Surface,
     /// The only pixels that have to be right in the end, with those they come
     /// from. The rest stays transparent.
     areas: &'a [PixelRect],
+    window: [u32; 2],
     scale: f32,
     backdrop: bool,
 }
 
 impl Filters<'_> {
-    pub fn apply(mut self, filters: &[Filter]) -> Target {
+    pub fn apply(mut self, filters: &[Filter]) -> Surface {
         for operation in filters {
             match *operation {
                 Filter::Blur(_) => self.source = self.blur(operation.sigma()),
@@ -382,8 +398,9 @@ impl Filters<'_> {
                             0.0,
                         ],
                         color: premul(srgb(shadow.color)),
+                        ..Params::zeroed()
                     };
-                    self.source = self.pass(params, &blurred.view);
+                    self.source = self.pass(params, &blurred.target.view);
                 }
                 _ => {
                     let (kind, value) = match *operation {
@@ -404,7 +421,7 @@ impl Filters<'_> {
                             options: [1, kind, 0, 0],
                             ..Params::opacity(value)
                         },
-                        &self.source.view.clone(),
+                        &self.source.target.view.clone(),
                     );
                 }
             }
@@ -412,43 +429,56 @@ impl Filters<'_> {
         self.source
     }
 
-    fn blur(&mut self, sigma: f32) -> Target {
+    fn blur(&mut self, sigma: f32) -> Surface {
         if sigma <= 0.0 {
             return self.source.clone();
         }
+        let sigma = sigma * self.scale;
+        let [step, taps] = blur_kernel(sigma);
         let mut params = Params {
             options: [2, 0, self.backdrop as u32, 0],
-            ..Params::opacity(sigma * self.scale)
+            values: [sigma, step, taps, 0.0],
+            ..Params::zeroed()
         };
-        let horizontal = self.pass(params, &self.source.view.clone());
+        let horizontal = self.pass(params, &self.source.target.view.clone());
         params.options[1] = 1;
-        self.pass_from(&horizontal.view, params, &horizontal.view)
+        let view = &horizontal.target.view;
+        self.pass_from(view, params, view)
     }
 
-    fn pass(&mut self, params: Params, secondary: &wgpu::TextureView) -> Target {
-        self.pass_from(&self.source.view.clone(), params, secondary)
+    fn pass(&mut self, params: Params, secondary: &wgpu::TextureView) -> Surface {
+        self.pass_from(&self.source.target.view.clone(), params, secondary)
     }
 
     fn pass_from(
         &mut self,
         source: &wgpu::TextureView,
-        params: Params,
+        mut params: Params,
         secondary: &wgpu::TextureView,
-    ) -> Target {
-        let texture = &self.source.texture;
-        let target = self
+    ) -> Surface {
+        // Outside the surface a group is transparent, but a backdrop goes on
+        // as far as the window.
+        let [x, y, width, height] = self.source.area.map(|side| side as i32);
+        let [window_width, window_height] = self.window.map(|side| side as i32);
+        params.bounds = if self.backdrop {
+            [-x, -y, window_width - x, window_height - y]
+        } else {
+            [0, 0, width, height]
+        };
+        let surface = self
             .targets
-            .layer(self.device, [texture.width(), texture.height()]);
+            .part(self.device, self.source.area, self.window);
         let bind = self
             .effects
             .bind(self.device, [source, secondary, secondary], params);
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
-        let mut pass = target.pass(self.encoder, clear);
+        let mut pass = surface.target.pass(self.encoder, clear);
         for &area in self.areas {
-            self.effects.run(&mut pass, &bind, false, Some(area));
+            self.effects
+                .run(&mut pass, &bind, false, Some(surface.within(area)));
         }
         drop(pass);
-        target
+        surface
     }
 }
 

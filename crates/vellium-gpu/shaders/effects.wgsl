@@ -8,6 +8,12 @@ struct Params {
     options: vec4u,
     values: vec4f,
     color: vec4f,
+    // The pixels of the inputs that a filter may read, from the first two up to
+    // the others. What is outside them is transparent, or for a backdrop like
+    // the nearest one inside.
+    bounds: vec4i,
+    // From a pixel of the target to the same one of the inputs.
+    offset: vec4i,
 }
 
 @group(0) @binding(3) var<uniform> params: Params;
@@ -23,8 +29,7 @@ fn straight(p: vec4f) -> vec3f {
 }
 
 fn sample_backdrop(p: vec2i) -> vec4f {
-    let dimensions = vec2i(textureDimensions(backdrop));
-    if any(p < vec2i(0)) || any(p >= dimensions) { return vec4f(0.0); }
+    if any(p < params.bounds.xy) || any(p >= params.bounds.zw) { return vec4f(0.0); }
     return textureLoad(backdrop, p, 0);
 }
 
@@ -88,10 +93,10 @@ fn blend(b: vec3f, s: vec3f, mode: u32) -> vec3f {
 
 fn gaussian(p: vec2i, sigma: f32, vertical: bool, clamp_edges: bool) -> vec4f {
     if sigma <= 0.0 { return textureLoad(source, p, 0); }
-    let radius = ceil(sigma * 3.0);
-    let step = max(1.0, ceil(radius / 64.0));
-    let taps = i32(ceil(radius / step));
-    let dim = vec2i(textureDimensions(source));
+    let step = params.values.y;
+    let taps = i32(params.values.z);
+    let low = params.bounds.xy;
+    let high = params.bounds.zw;
     var total = vec4f(0.0);
     var weight = 0.0;
     for (var i = -taps; i <= taps; i++) {
@@ -100,8 +105,8 @@ fn gaussian(p: vec2i, sigma: f32, vertical: bool, clamp_edges: bool) -> vec4f {
         let offset = select(vec2i(i32(d), 0), vec2i(0, i32(d)), vertical);
         let q = p + offset;
         if clamp_edges {
-            total += textureLoad(source, clamp(q, vec2i(0), dim - 1), 0) * w;
-        } else if all(q >= vec2i(0)) && all(q < dim) {
+            total += textureLoad(source, clamp(q, low, high - 1), 0) * w;
+        } else if all(q >= low) && all(q < high) {
             total += textureLoad(source, q, 0) * w;
         }
         weight += w;
@@ -150,7 +155,7 @@ fn opacity(p: vec2i) -> f32 {
 
 @fragment
 fn draw(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let p = vec2i(position.xy);
+    let p = vec2i(position.xy) + params.offset.xy;
     if params.options.x == 9u {
         let q = p - vec2i(i32(round(params.values.y)), i32(round(params.values.z)));
         let dim = vec2i(textureDimensions(source));

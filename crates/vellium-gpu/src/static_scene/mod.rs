@@ -41,7 +41,7 @@ use self::{
     paths::Paths,
     regions::{Regions, backdrop_sources, grown, parts},
     resources::Resources,
-    targets::{Target, Targets},
+    targets::{Surface, Target, Targets},
     tiles::{Below, PixelRect, TEXTURE_BUDGET, TileCache, Update, intersection, union},
 };
 use crate::{
@@ -498,7 +498,10 @@ impl StaticRenderer {
                 let shows = backdrop.flat_map(|area| parts(needed, area)).next();
                 let kept = kept.get_or_insert_with(|| Below {
                     id,
-                    target: Target::new(&self.device, viewport.device),
+                    surface: Surface {
+                        target: Target::new(&self.device, viewport.device),
+                        area: whole_window(frame),
+                    },
                     areas: Vec::new(),
                 });
                 if shows.is_some() {
@@ -526,8 +529,15 @@ impl StaticRenderer {
             .bind(&self.device, &data, viewport.device, scale)?;
         // What a backdrop filter needs around the areas can have something else
         // over it in the target, so it is drawn on the side.
-        let beside =
-            (regions.inside[0] != areas).then(|| self.targets.layer(&self.device, viewport.device));
+        let window = whole_window(frame);
+        let scene = Surface {
+            target: target.clone(),
+            area: window,
+        };
+        let around = regions.inside[0].iter().copied().reduce(union);
+        let beside = around
+            .filter(|_| regions.inside[0] != areas)
+            .map(|area| self.targets.part(&self.device, area, viewport.device));
         let mut passes = Passes {
             device: &self.device,
             encoder,
@@ -541,11 +551,10 @@ impl StaticRenderer {
             size: viewport.device,
             scale,
         };
-        let drawn = beside.as_ref().unwrap_or(target);
-        let window = whole_window(frame);
+        let drawn = beside.as_ref().unwrap_or(&scene);
         passes.group(EffectId(0), drawn, window, &data.batches, load);
         if let Some(beside) = beside {
-            copy_areas(encoder, &beside, target, &areas);
+            beside.copy(encoder, &scene, &areas);
         }
         Ok(())
     }
@@ -1016,6 +1025,7 @@ pub(super) fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 struct Raster {
     layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
+    place_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
 }
@@ -1071,9 +1081,17 @@ impl Raster {
             label: Some("vellium static draw textures"),
             entries: &[texture_entry(0)],
         });
+        let place_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("vellium static draw place"),
+            entries: &[buffer(
+                0,
+                wgpu::ShaderStages::VERTEX_FRAGMENT,
+                wgpu::BufferBindingType::Uniform,
+            )],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("vellium static draw layout"),
-            bind_group_layouts: &[Some(&layout), Some(&texture_layout)],
+            bind_group_layouts: &[Some(&layout), Some(&texture_layout), Some(&place_layout)],
             immediate_size: 0,
         });
         let shader = Self::shader(device);
@@ -1114,9 +1132,18 @@ impl Raster {
         Self {
             layout,
             texture_layout,
+            place_layout,
             pipeline,
             sampler,
         }
+    }
+
+    fn layouts(&self) -> [Option<&wgpu::BindGroupLayout>; 3] {
+        [
+            Some(&self.layout),
+            Some(&self.texture_layout),
+            Some(&self.place_layout),
+        ]
     }
 
     fn bind<'a>(
@@ -1126,7 +1153,7 @@ impl Raster {
         [width, height]: [u32; 2],
         scale: f32,
     ) -> Result<BoundRaster<'a>, Error> {
-        let viewport = [width as f32 / scale, height as f32 / scale, scale, 0.0];
+        let window = [0, 0, width, height];
         let transforms: Vec<_> = data
             .matrices
             .iter()
@@ -1148,7 +1175,14 @@ impl Raster {
             contents.extend_from_slice(bytes);
             Ok((offset, wgpu::BufferSize::new(bytes.len() as u64)))
         };
-        let viewport = place("vellium viewport", bytemuck::bytes_of(&viewport))?;
+        let viewport = place(
+            "vellium viewport",
+            bytemuck::bytes_of(&[scale, 0.0, 0.0, 0.0]),
+        )?;
+        let place_of_window = place(
+            "vellium window",
+            bytemuck::bytes_of(&placement(window, [width, height])),
+        )?;
         let matrices = place("vellium transforms", bytemuck::cast_slice(&transforms))?;
         let clips = place("vellium clips", bytemuck::cast_slice(&data.clips))?;
         let instances = place("vellium instances", bytemuck::cast_slice(&data.instances))?;
@@ -1183,6 +1217,11 @@ impl Raster {
                 },
             ],
         });
+        let window_place = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("vellium static draw window"),
+            layout: &self.place_layout,
+            entries: &[bound(0, place_of_window)],
+        });
         let textures = data
             .textures
             .iter()
@@ -1198,50 +1237,83 @@ impl Raster {
             })
             .collect();
         Ok(BoundRaster {
-            pipeline: &self.pipeline,
+            raster: self,
             bindings,
             textures,
+            window,
+            window_place,
         })
     }
 }
 
+/// What the shader knows of a target: the origin of its area of the window, and
+/// the size of its texture.
+fn placement([x, y, ..]: PixelRect, [width, height]: [u32; 2]) -> [f32; 4] {
+    [x as f32, y as f32, width as f32, height as f32]
+}
+
 struct BoundRaster<'a> {
-    pipeline: &'a wgpu::RenderPipeline,
+    raster: &'a Raster,
     bindings: wgpu::BindGroup,
     textures: Vec<wgpu::BindGroup>,
+    window: PixelRect,
+    /// The place of a surface that shows the whole window.
+    window_place: wgpu::BindGroup,
 }
 
 impl BoundRaster<'_> {
-    /// Draw into a target that covers the window, and change only pixels in
-    /// `area`.
-    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, batches: &[Batch], area: PixelRect) {
-        self.draw_with(self.pipeline, pass, batches, area);
+    /// What `draw` needs to draw into a surface.
+    fn place(&self, device: &wgpu::Device, surface: &Surface) -> wgpu::BindGroup {
+        let size = surface.texture_size();
+        if surface.area == self.window && size == [self.window[2], self.window[3]] {
+            return self.window_place.clone();
+        }
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("vellium static draw place"),
+            contents: bytemuck::bytes_of(&placement(surface.area, size)),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("vellium static draw place"),
+            layout: &self.raster.place_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        })
+    }
+
+    /// Draw into a surface, and change only pixels in `area` of the window.
+    fn draw(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        to: (&Surface, &wgpu::BindGroup),
+        batches: &[Batch],
+        area: PixelRect,
+    ) {
+        self.draw_with(&self.raster.pipeline, pass, to, batches, area);
     }
 
     fn draw_with(
         &self,
         pipeline: &wgpu::RenderPipeline,
         pass: &mut wgpu::RenderPass<'_>,
+        (surface, place): (&Surface, &wgpu::BindGroup),
         batches: &[Batch],
         area: PixelRect,
     ) {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &self.bindings, &[]);
+        pass.set_bind_group(2, place, &[]);
         for batch in batches {
-            let Some([x, y, w, h]) = intersection(batch.scissor, area) else {
+            let Some(shown) = intersection(batch.scissor, area) else {
                 continue;
             };
+            let [x, y, w, h] = surface.within(shown);
             pass.set_scissor_rect(x, y, w, h);
             pass.set_bind_group(1, &self.textures[batch.texture], &[]);
             pass.draw(0..4, batch.indices.clone());
         }
-    }
-}
-
-/// Copy areas between two targets of the window's size.
-fn copy_areas(encoder: &mut wgpu::CommandEncoder, from: &Target, to: &Target, areas: &[PixelRect]) {
-    for &area in areas {
-        tiles::copy(encoder, from, [area[0], area[1]], to, area);
     }
 }
 
@@ -1267,7 +1339,7 @@ impl Passes<'_> {
     fn group(
         &mut self,
         group: EffectId,
-        target: &Target,
+        target: &Surface,
         limit: PixelRect,
         mut batches: &[Batch],
         mut load: wgpu::LoadOp<wgpu::Color>,
@@ -1278,7 +1350,7 @@ impl Passes<'_> {
         if let Some((below, true)) = self.below
             && group == EffectId(0)
         {
-            copy_areas(self.encoder, &below.target, target, &areas);
+            below.surface.copy(self.encoder, target, &areas);
             let under = |batch: &&Batch| self.child_of(group, batch.effect) != Some(below.id);
             batches = &batches[batches.iter().take_while(under).count()..];
         }
@@ -1321,9 +1393,10 @@ impl Passes<'_> {
     }
 
     /// Clear a target that no pass has drawn to yet.
-    fn start(&mut self, target: &Target, load: &mut wgpu::LoadOp<wgpu::Color>) {
+    fn start(&mut self, target: &Surface, load: &mut wgpu::LoadOp<wgpu::Color>) {
         if !matches!(load, wgpu::LoadOp::Load) {
-            drop(target.pass(self.encoder, std::mem::replace(load, wgpu::LoadOp::Load)));
+            let load = std::mem::replace(load, wgpu::LoadOp::Load);
+            drop(target.target.pass(self.encoder, load));
         }
     }
 
@@ -1346,7 +1419,7 @@ impl Passes<'_> {
 
     fn round(
         &mut self,
-        target: &Target,
+        target: &Surface,
         areas: &[PixelRect],
         round: Round<'_>,
         load: &mut wgpu::LoadOp<wgpu::Color>,
@@ -1356,12 +1429,16 @@ impl Passes<'_> {
         }
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let mut composites = Vec::new();
-        if !round.layers.is_empty() {
-            let shared = self.targets.layer(self.device, self.size);
-            let mut pass = shared.pass(self.encoder, clear);
+        let drawn = round.layers.iter();
+        let drawn = drawn.flat_map(|layer| parts(areas, layer.area));
+        if let Some(around) = drawn.reduce(union) {
+            let shared = self.targets.part(self.device, around, self.size);
+            let place = self.raster.place(self.device, &shared);
+            let mut pass = shared.target.pass(self.encoder, clear);
             for layer in &round.layers {
                 for area in parts(areas, layer.area) {
-                    self.raster.draw(&mut pass, layer.batches, area);
+                    self.raster
+                        .draw(&mut pass, (&shared, &place), layer.batches, area);
                 }
             }
             drop(pass);
@@ -1371,29 +1448,34 @@ impl Passes<'_> {
                 .filter_map(|layer| Some((layer.mask?, layer.area)))
                 .flat_map(|(mask, area)| parts(areas, area).map(move |area| (mask, area)))
                 .collect();
-            let mask = (!masks.is_empty()).then(|| self.mask(&masks));
+            let mask = (!masks.is_empty()).then(|| self.mask(around, &masks));
             composites.extend(round.layers.iter().map(|layer| {
                 let mask = mask.as_ref().filter(|_| layer.mask.is_some());
-                let mask_view = mask.map_or(&shared.view, |mask| &mask.view);
+                let shared_view = &shared.target.view;
+                let mask_view = mask.map_or(shared_view, |mask| &mask.target.view);
                 self.effects.bind(
                     self.device,
-                    [&shared.view, &shared.view, mask_view],
-                    Params::opacity(layer.opacity).with_mask(mask.is_some()),
+                    [shared_view, shared_view, mask_view],
+                    Params::opacity(layer.opacity)
+                        .with_mask(mask.is_some())
+                        .between(&shared, target),
                 )
             }));
         }
-        let mut pass = target.pass(self.encoder, std::mem::replace(load, wgpu::LoadOp::Load));
+        let place = self.raster.place(self.device, target);
+        let load = std::mem::replace(load, wgpu::LoadOp::Load);
+        let mut pass = target.target.pass(self.encoder, load);
         for step in &round.steps {
             match *step {
                 Step::Draw(batches) => {
                     for &area in areas {
-                        self.raster.draw(&mut pass, batches, area);
+                        self.raster.draw(&mut pass, (target, &place), batches, area);
                     }
                 }
                 Step::Composite(index) => {
                     for area in parts(areas, round.layers[index].area) {
-                        self.effects
-                            .run(&mut pass, &composites[index], true, Some(area));
+                        let area = Some(target.within(area));
+                        self.effects.run(&mut pass, &composites[index], true, area);
                     }
                 }
             }
@@ -1411,11 +1493,11 @@ impl Passes<'_> {
         None
     }
 
-    /// Rasterize mask instances, each in its own area. The rest stays
-    /// transparent, so callers sample a mask only inside its area.
-    fn mask(&mut self, masks: &[(u32, PixelRect)]) -> Target {
-        let mask = self.targets.layer(self.device, self.size);
-        let [w, h] = self.size;
+    /// Rasterize mask instances, each in its own part of an area. The rest stays
+    /// transparent, so callers sample a mask only inside those.
+    fn mask(&mut self, area: PixelRect, masks: &[(u32, PixelRect)]) -> Surface {
+        let mask = self.targets.part(self.device, area, self.size);
+        let place = self.raster.place(self.device, &mask);
         let batches: Vec<_> = masks
             .iter()
             .map(|&(index, scissor)| Batch {
@@ -1425,12 +1507,23 @@ impl Passes<'_> {
                 scissor,
             })
             .collect();
-        self.raster.draw(
-            &mut mask.pass(self.encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
-            &batches,
-            [0, 0, w, h],
-        );
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut pass = mask.target.pass(self.encoder, clear);
+        self.raster.draw(&mut pass, (&mask, &place), &batches, area);
+        drop(pass);
         mask
+    }
+
+    /// Another surface with the same pixels in some parts of its area. Outside
+    /// the first one they are transparent.
+    fn copy(&mut self, from: &Surface, area: PixelRect, areas: &[PixelRect]) -> Surface {
+        let copy = self.targets.part(self.device, area, self.size);
+        if intersection(area, from.area) != Some(area) {
+            let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+            drop(copy.target.pass(self.encoder, clear));
+        }
+        from.copy(self.encoder, &copy, areas);
+        copy
     }
 
     /// The device pixels that can have a color in the target of group `id`
@@ -1462,7 +1555,13 @@ impl Passes<'_> {
     }
 
     /// Draw a group on its own and bring it into some areas of its parent.
-    fn isolated(&mut self, id: EffectId, parent: &Target, around: &[PixelRect], batches: &[Batch]) {
+    fn isolated(
+        &mut self,
+        id: EffectId,
+        parent: &Surface,
+        around: &[PixelRect],
+        batches: &[Batch],
+    ) {
         let effect = &self.nodes[id.0 as usize];
         let masks = self.data.masks[id.0 as usize];
         let window = [0, 0, self.size[0], self.size[1]];
@@ -1473,9 +1572,9 @@ impl Passes<'_> {
                 masks.backdrop.zip(self.regions.backdrops[id.0 as usize])
         {
             let shown: Vec<_> = parts(around, backdrop).collect();
-            if !shown.is_empty() {
-                let areas = backdrop_sources(&shown, &effect.backdrop, self.scale, window);
-                let original = parent.copy(self.device, self.encoder, self.targets, &areas);
+            let areas = backdrop_sources(&shown, &effect.backdrop, self.scale, window);
+            if let Some(area) = areas.iter().copied().reduce(union) {
+                let original = self.copy(parent, area, &areas);
                 let filtered = self
                     .effects
                     .filter(
@@ -1483,22 +1582,22 @@ impl Passes<'_> {
                         self.encoder,
                         original.clone(),
                         &areas,
-                        self.scale,
+                        (self.size, self.scale),
                         true,
                     )
                     .apply(&effect.backdrop);
                 let masks: Vec<_> = shown.iter().map(|&area| (index, area)).collect();
-                let mask = self.mask(&masks);
+                let mask = self.mask(area, &masks);
                 let bind = self.effects.bind(
                     self.device,
-                    [&filtered.view, &original.view, &mask.view],
-                    Params::backdrop(effect.opacity),
+                    [&filtered, &original, &mask].map(|surface| &surface.target.view),
+                    Params::backdrop(effect.opacity).between(&original, parent),
                 );
                 self.composite(parent, &bind, false, &shown);
             }
         }
         if let Some((below, false)) = below {
-            copy_areas(self.encoder, parent, &below.target, around);
+            parent.copy(self.encoder, &below.surface, around);
         }
         let Some(ink) = self.ink(id, batches) else {
             return;
@@ -1509,13 +1608,18 @@ impl Passes<'_> {
             .into_iter()
             .flat_map(|area| parts(around, area))
             .collect();
-        if shown.is_empty() {
+        let areas: Vec<_> = parts(&self.regions.inside[id.0 as usize], reach).collect();
+        let Some(area) = areas
+            .iter()
+            .copied()
+            .reduce(union)
+            .filter(|_| !shown.is_empty())
+        else {
             return;
-        }
-        let group = self.targets.layer(self.device, self.size);
+        };
+        let group = self.targets.part(self.device, area, self.size);
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         self.group(id, &group, reach, batches, clear);
-        let areas: Vec<_> = parts(&self.regions.inside[id.0 as usize], reach).collect();
         let filtered = self
             .effects
             .filter(
@@ -1523,28 +1627,28 @@ impl Passes<'_> {
                 self.encoder,
                 group,
                 &areas,
-                self.scale,
+                (self.size, self.scale),
                 false,
             )
             .apply(&effect.filters);
         let mask = masks.composite.map(|index| {
             let masks: Vec<_> = shown.iter().map(|&area| (index, area)).collect();
-            self.mask(&masks)
+            self.mask(area, &masks)
         });
-        let mask_view = mask.as_ref().map_or(&filtered.view, |mask| &mask.view);
         let plain = effect.blend == BlendMode::Normal;
         let (backdrop, params) = if plain {
             (filtered.clone(), Params::opacity(effect.opacity))
         } else {
             (
-                parent.copy(self.device, self.encoder, self.targets, &shown),
+                self.copy(parent, area, &shown),
                 Params::blend(effect.blend, effect.opacity),
             )
         };
+        let mask_view = mask.as_ref().unwrap_or(&filtered);
         let bind = self.effects.bind(
             self.device,
-            [&filtered.view, &backdrop.view, mask_view],
-            params.with_mask(mask.is_some()),
+            [&filtered, &backdrop, mask_view].map(|surface| &surface.target.view),
+            params.with_mask(mask.is_some()).between(&filtered, parent),
         );
         self.composite(parent, &bind, plain, &shown);
     }
@@ -1552,14 +1656,15 @@ impl Passes<'_> {
     /// Bring what is bound into some areas of a target.
     fn composite(
         &mut self,
-        target: &Target,
+        target: &Surface,
         bind: &wgpu::BindGroup,
         over: bool,
         areas: &[PixelRect],
     ) {
-        let mut pass = target.pass(self.encoder, wgpu::LoadOp::Load);
+        let mut pass = target.target.pass(self.encoder, wgpu::LoadOp::Load);
         for &area in areas {
-            self.effects.run(&mut pass, bind, over, Some(area));
+            self.effects
+                .run(&mut pass, bind, over, Some(target.within(area)));
         }
     }
 }

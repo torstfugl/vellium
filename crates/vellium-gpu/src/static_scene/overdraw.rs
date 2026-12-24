@@ -2,7 +2,11 @@
 //! The overdraw overlay: every draw of the frame is counted per pixel in an
 //! 8-bit target, then mapped to a heat map that is composited over the scene.
 
-use super::{Raster, instances::Batch, targets::Target};
+use super::{
+    Raster,
+    instances::Batch,
+    targets::{Surface, Target},
+};
 use crate::{SCENE_FORMAT, extent};
 
 pub(super) struct Overdraw {
@@ -18,7 +22,7 @@ impl Overdraw {
         let static_shader = Raster::shader(device);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("vellium overdraw count layout"),
-            bind_group_layouts: &[Some(&raster.layout), Some(&raster.texture_layout)],
+            bind_group_layouts: &raster.layouts(),
             immediate_size: 0,
         });
         let add = wgpu::BlendComponent {
@@ -133,6 +137,10 @@ impl Overdraw {
             view_formats: &[],
         });
         let counts_view = counts.create_view(&Default::default());
+        let heat = Surface {
+            target: Target::new(device, size),
+            area: [0, 0, size[0], size[1]],
+        };
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("vellium overdraw count pass"),
@@ -147,10 +155,9 @@ impl Overdraw {
                 })],
                 ..Default::default()
             });
-            let all = [0, 0, size[0], size[1]];
-            raster.draw_with(&self.count, &mut pass, batches, all);
+            let place = raster.place(device, &heat);
+            raster.draw_with(&self.count, &mut pass, (&heat, &place), batches, heat.area);
         }
-        let heat = Target::new(device, size);
         let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("vellium overdraw resolve"),
             layout: &self.resolve_layout,
@@ -159,11 +166,13 @@ impl Overdraw {
                 resource: wgpu::BindingResource::TextureView(&counts_view),
             }],
         });
-        let mut pass = heat.pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+        let mut pass = heat
+            .target
+            .pass(encoder, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
         pass.set_pipeline(&self.resolve);
         pass.set_bind_group(0, &bindings, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
-        heat
+        heat.target
     }
 }

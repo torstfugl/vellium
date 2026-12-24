@@ -1926,6 +1926,29 @@ fn effect_layers_share_their_textures() {
 }
 
 #[test]
+fn a_small_effect_takes_small_textures() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([1600, 1200], 1.0, PaintValues::default());
+    let mut style = solid(color(0.0, 0.0, 1.0));
+    style.properties.filters = Box::new([Filter::Blur(4.0)]);
+    style.properties.backdrop_filters = Box::new([Filter::Blur(4.0)]);
+    scene.add(ROOT, Rect::new(900.0, 700.0, 100.0, 60.0), style);
+    let mut targets = || {
+        scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        let report = gpu.device().generate_allocator_report()?;
+        let targets = report.allocations.iter();
+        let targets = targets.filter(|a| a.name == "vellium static render target");
+        Some(targets.map(|a| a.size).sum::<u64>())
+    };
+    let Some(bytes) = targets() else { return };
+    let window = 1600 * 1200 * 4;
+    assert!(
+        (window..window * 5 / 4).contains(&bytes),
+        "{bytes} bytes for a window of {window}"
+    );
+}
+
+#[test]
 fn canvas_filters_are_per_draw_and_restore_across_submits() {
     let Some(mut gpu) = gpu() else { return };
     let id = NodeId::new(2, 0).unwrap();
