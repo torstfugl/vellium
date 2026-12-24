@@ -3,7 +3,7 @@
 
 The source is from the crates.io release at Taffy commit
 `497de49c200daee81a18ce627bec98d5340ae57a`, without its examples. The archive
-has no licence text. Its manifest says MIT.
+has no licence text, so `LICENSE` is from that commit.
 
 Each change makes the layout that of Chromium 159, and a comment that starts
 with `Vellium:` marks it. The tests are in
