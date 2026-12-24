@@ -2386,6 +2386,104 @@ fn random_changes_among_effects_match_a_full_draw() {
     assert!(partial > drawn / 3, "{partial} of {drawn} drawn in part");
 }
 
+/// Boxes that turn and move in depth, in contexts of their own and in each
+/// other's. A box that moves can bring others to the front.
+#[test]
+fn random_moves_in_a_3d_space_match_a_full_draw() {
+    let Some(mut gpu) = gpu() else { return };
+    let (mut partial, mut drawn) = (0, 0);
+    for seed in faded_seeds() {
+        let mut state = 0x9e37_79b9_u32.wrapping_mul(seed + 1);
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state % below) as f32
+        };
+        let place = |random: &mut dyn FnMut(u32) -> f32| -> Box<[Transform]> {
+            let (sin, cos) = (random(5) / 5.0).sin_cos();
+            let [x, y, z] = [
+                random(40) - 20.0,
+                random(40) - 20.0,
+                random(9) * 10.0 - 40.0,
+            ];
+            Box::new([Transform::Matrix(if random(2) == 0.0 {
+                [
+                    [cos, 0.0, -sin, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [sin, 0.0, cos, 0.0],
+                    [x, y, z, 1.0],
+                ]
+            } else {
+                [
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [x, y, z, 1.0],
+                ]
+            })])
+        };
+        let mut scene = Scene::new([1100, 300], 1.0, solid(color(0.9, 0.9, 0.9)));
+        let mut ids = Vec::new();
+        for _ in 0..4 {
+            let mut style = PaintValues::default();
+            style.properties.preserve_3d = random(4) != 0.0;
+            if random(2) == 0.0 {
+                style.properties.perspective = Some(300.0 + random(300));
+            }
+            let mut parents = vec![
+                scene
+                    .add(
+                        ROOT,
+                        Rect::new(random(900), random(200), 150.0, 100.0),
+                        style,
+                    )
+                    .id,
+            ];
+            for _ in 0..2 + random(5) as u32 {
+                let parent = parents[random(parents.len() as u32) as usize];
+                let at = scene.tree.nodes[&parent].border_box.origin;
+                let rect = Rect::new(
+                    at.x + random(60),
+                    at.y + random(60),
+                    20.0 + random(80),
+                    20.0 + random(60),
+                );
+                let mut style = solid(color(random(255) / 255.0, random(255) / 255.0, 0.3));
+                style.properties.transform = place(&mut random);
+                style.properties.preserve_3d = random(3) == 0.0;
+                if random(6) == 0.0 {
+                    style.properties.opacity = 0.5;
+                }
+                let id = scene.add(parent, rect, style).id;
+                parents.push(id);
+                ids.push(id);
+            }
+        }
+        let mut previous = scene.commit(ResourceSeq(0));
+        for step in 2..9 {
+            let id = ids[random(ids.len() as u32) as usize];
+            let node = scene.tree.nodes.get_mut(&id).unwrap();
+            let style = Arc::make_mut(&mut node.style);
+            match random(4) as u32 {
+                0 => node.border_box.size.width = 20.0 + random(80),
+                1 => style.art.background_color = color(random(255) / 255.0, 0.5, 0.5),
+                _ => style.properties.transform = place(&mut random),
+            }
+            let mut next = scene.commit(ResourceSeq(0));
+            next.id = FrameId(step);
+            next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
+            if let Some(differences) = tile_differences(&mut gpu, &next) {
+                panic!("seed {seed}, frame {step}: {differences}");
+            }
+            partial += usize::from(gpu.tile_stats().reused > 0);
+            drawn += 1;
+            previous = next;
+        }
+    }
+    assert!(partial > drawn / 2, "{partial} of {drawn} drawn in part");
+}
+
 /// What is outside the viewport is left out before anything is prepared, so a
 /// larger viewport has to show the same pixels where the two overlap.
 #[test]

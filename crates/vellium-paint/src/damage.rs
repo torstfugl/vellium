@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_types::{
     Rect,
     render::{ResourceSeq, Viewport},
@@ -11,7 +11,7 @@ use vellium_types::{
 use crate::{
     CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, PropertyRefs, PropertyTrees,
     hit::world_transforms,
-    properties::has_depth,
+    planes, planes_of,
     spread::{Change, spread},
 };
 
@@ -24,8 +24,7 @@ struct Moved {
 }
 
 impl Moved {
-    /// `None` if the trees differ in more than the values of their nodes, or
-    /// boxes in a 3D space moved, which can change what is in front.
+    /// `None` if the trees differ in more than the values of their nodes.
     fn between(old: &PropertyTrees, next: &PropertyTrees, after: &[Matrix]) -> Option<Self> {
         if old.transforms.len() != next.transforms.len()
             || old.clips.len() != next.clips.len()
@@ -36,11 +35,13 @@ impl Moved {
         }
         let before = world_transforms(old);
         let transforms: Vec<_> = before.iter().zip(after).map(|(a, b)| a != b).collect();
-        let deep = |trees: &PropertyTrees| {
-            let mut nodes = trees.transforms.iter();
-            nodes.any(|node| node.preserve_3d || has_depth(&node.local))
+        let kept_apart = |trees: &PropertyTrees| -> Vec<_> {
+            let nodes = trees.transforms.iter();
+            nodes
+                .map(|node| (node.parent, node.preserve_3d, node.flattens))
+                .collect()
         };
-        if transforms.contains(&true) && (deep(old) || deep(next)) {
+        if transforms.contains(&true) && kept_apart(old) != kept_apart(next) {
             return None;
         }
         // Parents come before their children, and the first node has none.
@@ -170,6 +171,7 @@ pub fn drawn_damage(
     for index in 1..places.len() {
         places[index] = places[index].max(places[index - 1]);
     }
+    add_contexts(old, &mut changed_old, next, &mut changed_next);
     let mut changes = Vec::new();
     let mut add = |item: &DisplayItem, world: &[Matrix], at: usize| {
         let matrix = world[item.properties.transform.0 as usize];
@@ -202,6 +204,38 @@ pub fn drawn_damage(
             rects: rects.into(),
         },
         None => Damage::Full,
+    }
+}
+
+/// What is in front in a 3D context depends on all of its boxes, so the change
+/// of one can show in any other.
+fn add_contexts(
+    old: &Frame,
+    changed_old: &mut Vec<usize>,
+    next: &Frame,
+    changed_next: &mut Vec<usize>,
+) {
+    let planes = planes(&next.property_trees.transforms);
+    if planes.is_empty() {
+        return;
+    }
+    let context = |frame: &Frame, index: usize| {
+        let transform = frame.display_list[index].properties.transform;
+        planes_of(&planes, transform)
+            .last()
+            .map(|plane| plane.context)
+    };
+    let olds = changed_old.iter().map(|&index| context(old, index));
+    let nexts = changed_next.iter().map(|&index| context(next, index));
+    let contexts: FxHashSet<_> = olds.chain(nexts).flatten().collect();
+    if contexts.is_empty() {
+        return;
+    }
+    for (frame, changed) in [(old, changed_old), (next, changed_next)] {
+        let among = |&index: &usize| context(frame, index).is_some_and(|c| contexts.contains(&c));
+        changed.extend((0..frame.display_list.len()).filter(among));
+        changed.sort_unstable();
+        changed.dedup();
     }
 }
 
