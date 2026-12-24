@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    ClipShape, DisplayItem, Primitive, RoundedRect, build_resolved_frame, hit_test_tree,
-    hit_test_tree_all, input::*,
+    BorderSide, BorderStyle, ClipShape, DisplayItem, Primitive, RoundedRect, build_resolved_frame,
+    hit_test_tree, hit_test_tree_all, input::*,
 };
 use kurbo::Shape;
 use rustc_hash::FxHashMap;
@@ -583,6 +583,47 @@ fn nested_positioned_auto_boxes_keep_preorder_in_the_outer_context() {
     let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
     let order: Vec<_> = frame.display_list.iter().map(|item| item.id.0.0).collect();
     assert_eq!(order, [2, 3, 4]);
+}
+
+#[test]
+fn positioned_boxes_cover_the_outlines_of_the_context_around_them() {
+    let outlined = |position| PaintValues {
+        position,
+        z_index: Some(0),
+        outline: Some(Outline {
+            side: BorderSide {
+                width: 2.0,
+                style: BorderStyle::Solid,
+                color: crate::PaintColor::srgb([1.0; 4]),
+                current_color: false,
+            },
+            offset: 0.0,
+        }),
+        ..ink()
+    };
+    let tree = tree([
+        fragment(1, None, &[2], PaintValues::default()),
+        fragment(2, Some(1), &[3, 4], outlined(Position::Relative)),
+        fragment(3, Some(2), &[], outlined(Position::Relative)),
+        fragment(4, Some(2), &[], outlined(Position::Static)),
+    ]);
+    let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+    let items = frame.display_list.iter().map(|item| {
+        let Primitive::Border { shape, .. } = &item.primitive else {
+            return (item.id.0.0, false);
+        };
+        assert_eq!(shape.radii, [Size::default(); 4]);
+        (item.id.0.0, true)
+    });
+    let expected = [
+        (2, false),
+        (4, false),
+        (4, true),
+        (2, true),
+        (3, false),
+        (3, true),
+    ];
+    assert_eq!(items.collect::<Vec<_>>(), expected);
 }
 
 #[test]

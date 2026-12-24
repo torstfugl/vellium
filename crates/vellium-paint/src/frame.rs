@@ -1145,7 +1145,13 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             && outline.side.visible()
         {
             let extent = outline.side.width + outline.offset;
-            let shape = self.decoration.inset([-extent; 4]);
+            let mut shape = self.decoration.inset([-extent; 4]);
+            // A square corner has a square outline.
+            for (radius, own) in shape.radii.iter_mut().zip(self.decoration.radii) {
+                if own == Size::default() {
+                    *radius = own;
+                }
+            }
             self.push(
                 shape.rect,
                 Primitive::Border {

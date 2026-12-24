@@ -87,13 +87,14 @@ impl Context {
         Self::emit_entries(contexts, &context.floats, emit);
         root(Phase::Content, emit);
         Self::emit_entries(contexts, &context.inline, emit);
+        // As in Chromium, positioned boxes cover the outlines too.
+        Self::emit_entries(contexts, &context.outlines, emit);
+        root(Phase::Outline, emit);
         Self::emit_entries(contexts, &context.positioned, emit);
         for &(_, index) in &context.positive {
             Self::emit(contexts, index, emit);
         }
-        Self::emit_entries(contexts, &context.outlines, emit);
         root(Phase::Chrome, emit);
-        root(Phase::Outline, emit);
     }
 
     fn emit_entries(contexts: &[Self], entries: &[Entry], emit: &mut impl FnMut(usize, Phase)) {
