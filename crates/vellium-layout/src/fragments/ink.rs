@@ -1,25 +1,92 @@
 // SPDX-License-Identifier: MIT
 //! The ink overflow of group fragments, which lets paint skip the groups
 //! that cannot reach the screen.
+use rustc_hash::FxHashMap;
 use vellium_types::{
     Point, Rect,
     fragment::{
         BorderStyle, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, Fragments,
-        PathCommand, PositionKind,
+        FragmentsSeen, PathCommand, PositionKind,
     },
 };
 
 use super::inset;
 use crate::text_flow::union;
 
+/// The ink of each block right in a group, so that an edit in one block does
+/// not go through the glyphs of all the others in its group.
+#[derive(Debug, Default)]
+pub(super) struct BlockInk {
+    seen: FragmentsSeen,
+    blocks: FxHashMap<FragmentId, Option<Rect>>,
+}
+
+impl BlockInk {
+    /// [`group_ink`], which looks only at the blocks that changed.
+    pub fn group(&mut self, nodes: &Fragments, id: FragmentId) -> Option<Rect> {
+        self.follow(nodes);
+        let children = nodes.get(&id).map_or(&[][..], |group| &group.children);
+        let ink = joined(children.iter().map(|&child| {
+            *self
+                .blocks
+                .entry(child)
+                .or_insert_with(|| ink_below(nodes, vec![child]))
+        }));
+        debug_assert_eq!(ink, group_ink(nodes, id));
+        ink
+    }
+
+    /// Forgets the blocks in which something changed.
+    fn follow(&mut self, nodes: &Fragments) {
+        let changes = nodes.changes_since(self.seen);
+        if changes.is_none_or(|changes| changes.len() > self.blocks.len().max(256)) {
+            self.blocks.clear();
+        } else {
+            for &id in changes.unwrap_or_default() {
+                // One that is gone changed the children of its parent.
+                let mut next = Some(id);
+                while let Some(id) = next {
+                    self.blocks.remove(&id);
+                    next = nodes
+                        .get(&id)
+                        .and_then(|fragment| fragment.parent)
+                        .filter(|parent| {
+                            let parent = nodes.get(parent);
+                            parent.is_some_and(|parent| parent.kind != FragmentKind::Group)
+                        });
+                }
+            }
+        }
+        self.seen = nodes.seen();
+    }
+}
+
 /// What the fragments below group `id` paint, in its space. A group below it
 /// gives its own ink. `None` when something there has no bounds.
-pub(super) fn group_ink(nodes: &Fragments, id: FragmentId) -> Option<Rect> {
+fn group_ink(nodes: &Fragments, id: FragmentId) -> Option<Rect> {
+    let children = nodes.get(&id).map(|group| &group.children);
+    joined(
+        children
+            .into_iter()
+            .flatten()
+            .map(|&child| ink_below(nodes, vec![child])),
+    )
+}
+
+/// `None` when one of them has no bounds.
+fn joined(inks: impl Iterator<Item = Option<Rect>>) -> Option<Rect> {
+    let mut all: Option<Rect> = None;
+    for ink in inks {
+        let ink = ink?;
+        all = Some(all.map_or(ink, |all| union(all, ink)));
+    }
+    Some(all.unwrap_or_default())
+}
+
+/// What some fragments and those below them paint.
+fn ink_below(nodes: &Fragments, mut pending: Vec<FragmentId>) -> Option<Rect> {
     let mut ink: Option<Rect> = None;
     let mut add = |rect: Rect| ink = Some(ink.map_or(rect, |ink| union(ink, rect)));
-    let mut pending = nodes
-        .get(&id)
-        .map_or_else(Vec::new, |group| group.children.to_vec());
     while let Some(id) = pending.pop() {
         let Some(fragment) = nodes.get(&id) else {
             continue;
@@ -256,5 +323,61 @@ mod tests {
         };
         assert_eq!(set(Box::new([moving])), None);
         assert_eq!(set(Box::default()), Some(inner));
+    }
+
+    #[test]
+    fn a_change_in_one_block_reads_only_that_block_again() {
+        let fragment = |id, kind, parent, rect| {
+            super::super::simple_fragment(
+                FragmentId(id),
+                NodeId::NONE,
+                kind,
+                FragmentId(parent),
+                rect,
+                0.0,
+                Arc::new(PaintValues::default()),
+            )
+        };
+        let at = |y: f32| Rect::new(0.0, y, 50.0, 20.0);
+        let mut nodes = Fragments::default();
+        let mut group = fragment(2, FragmentKind::Group, 1, at(0.0));
+        group.children = (3..6).map(FragmentId).collect();
+        nodes.insert(FragmentId(2), group);
+        for block in 3..6 {
+            let mut outer = fragment(block, FragmentKind::Box, 2, at(20.0 * block as f32));
+            outer.children = Box::new([FragmentId(block + 10)]);
+            nodes.insert(FragmentId(block), outer);
+            let line = fragment(
+                block + 10,
+                FragmentKind::Line,
+                block,
+                at(20.0 * block as f32),
+            );
+            nodes.insert(FragmentId(block + 10), line);
+        }
+        let mut inks = BlockInk::default();
+        let group = FragmentId(2);
+        assert_eq!(inks.group(&nodes, group), group_ink(&nodes, group));
+        assert_eq!(inks.blocks.len(), 3);
+
+        // The line of the second block sticks out, and is gone again.
+        nodes
+            .get_mut(&FragmentId(14))
+            .unwrap()
+            .border_box
+            .size
+            .width = 90.0;
+        inks.follow(&nodes);
+        assert!(!inks.blocks.contains_key(&FragmentId(4)));
+        assert_eq!(inks.blocks.len(), 2);
+        assert_eq!(inks.group(&nodes, group).unwrap().size.width, 90.0);
+        nodes.remove(&FragmentId(14));
+        nodes.get_mut(&FragmentId(4)).unwrap().children = Box::default();
+        assert_eq!(inks.group(&nodes, group).unwrap().size.width, 50.0);
+
+        // Another tree has a log of its own.
+        let other = nodes.clone();
+        inks.follow(&other);
+        assert!(inks.blocks.is_empty());
     }
 }

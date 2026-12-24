@@ -101,6 +101,7 @@ pub(crate) struct Output {
     removed: Vec<Arc<Fragment>>,
     /// Groups that moved across since the last `take_changes`.
     shifted: Vec<FragmentId>,
+    ink: ink::BlockInk,
 }
 
 /// What the document selection added to the fragments of the paragraphs.
@@ -596,7 +597,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             // The ink is in the group's own space, so a group that only
             // moves keeps it.
-            let ink = ink::group_ink(&self.fragments.nodes, fragment);
+            let ink = self.out.ink.group(&self.fragments.nodes, fragment);
             if self.fragments.nodes[&fragment].ink_overflow() != ink {
                 self.fragments
                     .nodes
