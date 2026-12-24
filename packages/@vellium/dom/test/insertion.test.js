@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: MIT
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import v8 from "node:v8";
+import vm from "node:vm";
+import { bootstrapDocument, installDOM } from "@vellium/dom";
+import { ElementState, Journal, Opcode, RECORD_BYTES } from "@vellium/dom/journal";
+import { journalFor, nodeId } from "../dist/document.js";
+
+const names = ["div", "span", "input", "select", "option", "style", "label", "p", "svg", "x-late"];
+
+/** A repeatable source of numbers below `limit`. */
+function numbers(seed) {
+  let state = seed;
+  return limit => {
+    state = Math.imul(state ^ state >>> 15, 0x2c1b3c6d) + 0x9e3779b9 | 0;
+    return (state >>> 8) % limit;
+  };
+}
+
+/** The same edits by the methods that take the short way and by those that never do. */
+const quick = {
+  add: (parent, child, before) => before ? parent.insertBefore(child, before) : parent.appendChild(child),
+  text: (element, value) => { element.textContent = value; },
+};
+const general = {
+  add: (parent, child, before) => before ? before.before(child) : parent.append(child),
+  text: (element, value) => {
+    if (element.replaceChildren === undefined) element.data = value;
+    else element.replaceChildren(...(value === "" ? [] : [value]));
+  },
+};
+
+function edit(seed, { add, text }) {
+  const global = {};
+  const document = installDOM(global);
+  const next = numbers(seed);
+  const { body } = document;
+  const nodes = [body];
+  const log = [];
+  const name = node => node === null ? null : nodes.includes(node) ? nodes.indexOf(node) : node.data ?? node.localName;
+  let observer;
+  for (let step = 0; step < 160; step++) {
+    const parent = nodes[next(nodes.length)];
+    const kind = next(12);
+    if (kind === 0 && observer === undefined) {
+      observer = new global.MutationObserver(() => {});
+      observer.observe(body, { childList: true, subtree: true });
+    } else if (kind === 1) {
+      text(parent, next(3) === 0 ? "" : `text ${step}`);
+    } else if (kind === 2) {
+      nodes[next(nodes.length)].remove?.();
+    } else if (kind === 3 && parent.localName === "div" && parent.shadowRoot === null) {
+      nodes.push(parent.attachShadow({ mode: "open" }));
+    } else {
+      let child = nodes[next(nodes.length)];
+      if (kind > 5) {
+        const tag = names[next(names.length)];
+        child = kind === 6 ? document.createTextNode(`node ${step}`) : tag === "svg" ?
+          document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+        if (tag === "input" && kind !== 6) {
+          child.setAttribute("type", "radio");
+          child.setAttribute("name", "group");
+          child.checked = true;
+        }
+        nodes.push(child);
+      }
+      const children = parent.childNodes;
+      const before = next(2) === 0 ? null : children[next(children.length + 1)] ?? null;
+      if (before === child || parent.append === undefined) continue;
+      try {
+        add(parent, child, before);
+      } catch (error) {
+        log.push(error.name);
+      }
+    }
+    log.push(body.outerHTML);
+  }
+  for (const record of observer?.takeRecords() ?? []) {
+    log.push([name(record.target), [...record.addedNodes].map(name), [...record.removedNodes].map(name),
+      name(record.previousSibling), name(record.nextSibling)]);
+  }
+  for (const node of nodes) log.push([node.checked, node.value, node.localName === "style" && node.sheet !== null]);
+  return { log, journal: new Uint8Array(journalFor(document).snapshot()) };
+}
+
+test("a new node goes in the same way whichever method inserts it", () => {
+  for (let seed = 1; seed <= 150; seed++) {
+    const [short, long] = [quick, general].map(way => edit(seed, way));
+    assert.deepEqual(short.log, long.log, `seed ${seed}`);
+    assert.deepEqual(short.journal, long.journal, `the journal of seed ${seed}`);
+  }
+});
+
+test("inserting rejects what is no node, no child and an ancestor", () => {
+  const document = installDOM({});
+  const outer = document.createElement("div");
+  const inner = outer.appendChild(document.createElement("p"));
+  const other = document.createElement("i");
+  assert.throws(() => outer.appendChild(outer), { name: "HierarchyRequestError" });
+  assert.throws(() => inner.appendChild(outer), { name: "HierarchyRequestError" });
+  assert.throws(() => inner.attachShadow({ mode: "open" }).appendChild(outer), { name: "HierarchyRequestError" });
+  assert.throws(() => outer.insertBefore(other, document.createElement("b")), { name: "NotFoundError" });
+  assert.throws(() => outer.insertBefore(other, "p"), TypeError);
+  assert.throws(() => outer.appendChild("p"), TypeError);
+  assert.throws(() => outer.appendChild(document), { name: "HierarchyRequestError" });
+  assert.equal(outer.outerHTML, "<div><p></p></div>");
+});
+
+test("elements that react to being inserted are found however deep they were built", () => {
+  const document = installDOM({});
+  const radio = () => {
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "one";
+    input.checked = true;
+    const wrapper = document.createElement("div");
+    wrapper.appendChild(document.createElement("span")).appendChild(input);
+    return [wrapper, input];
+  };
+  const [first, a] = radio();
+  const [second, b] = radio();
+  document.body.appendChild(first);
+  assert.equal(a.checked, true);
+  document.body.appendChild(second);
+  assert.deepEqual([a.checked, b.checked], [false, true]);
+
+  const host = document.createElement("section");
+  const style = document.createElement("style");
+  style.textContent = "p { color: red }";
+  host.appendChild(document.createElement("div")).appendChild(style);
+  assert.equal(style.sheet, null);
+  document.body.appendChild(host);
+  assert.notEqual(style.sheet, null);
+  host.remove();
+  assert.equal(style.sheet, null);
+});
+
+test("a custom element defined after its tree was built is upgraded when that is inserted", () => {
+  const global = {};
+  const document = installDOM(global);
+  const tree = document.createElement("div");
+  tree.appendChild(document.createElement("p")).appendChild(document.createElement("x-later"));
+  let connected = 0;
+  global.customElements.define("x-later", class extends global.HTMLElement { connectedCallback() { connected++; } });
+  document.body.appendChild(tree);
+  assert.equal(connected, 1);
+});
+
+test("attribute names keep their case rules", () => {
+  const document = installDOM({});
+  const div = document.createElement("DIV");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  for (const element of [div, svg]) {
+    element.setAttribute("viewBox", "1");
+    element.setAttribute("viewbox", "2");
+  }
+  assert.deepEqual(div.getAttributeNames(), ["viewbox"]);
+  assert.deepEqual(svg.getAttributeNames(), ["viewBox", "viewbox"]);
+  assert.equal(div.getAttribute("VIEWBOX"), "2");
+  assert.equal(svg.getAttribute("VIEWBOX"), null);
+  assert.equal(div.getAttributeNS(undefined, "viewbox"), "2");
+  assert.throws(() => div.setAttribute("a b", ""), { name: "InvalidCharacterError" });
+  assert.throws(() => document.createElement("a b"), { name: "InvalidCharacterError" });
+  assert.throws(() => document.createElementNS(null, "xmlns"), { name: "NamespaceError" });
+  assert.throws(() => document.createElementNS("http://www.w3.org/2000/xmlns/", "a"), { name: "NamespaceError" });
+});
+
+test("a node of another document is adopted", () => {
+  const document = installDOM({});
+  const other = document.implementation.createHTMLDocument("");
+  const child = other.createElement("p");
+  child.appendChild(other.createTextNode("x"));
+  document.body.appendChild(document.createElement("div")).appendChild(child);
+  assert.equal(child.ownerDocument, document);
+  assert.equal(child.firstChild.ownerDocument, document);
+});
+
+test("disabled and readonly attributes set the state of a control", () => {
+  const document = installDOM({});
+  const states = () => {
+    const batch = new DataView(journalFor(document).snapshot());
+    const found = [];
+    for (let at = 16; at < 16 + batch.getUint32(0, true); at += RECORD_BYTES) {
+      if (batch.getUint8(at) === Opcode.SetState) found.push([batch.getUint32(at + 8, true), batch.getUint32(at + 12, true)]);
+    }
+    return found;
+  };
+  const { Disabled, ReadOnly } = ElementState;
+  const input = document.createElement("input");
+  const before = states().length;
+  input.setAttribute("disabled", "");
+  input.setAttribute("readonly", "");
+  input.removeAttribute("disabled");
+  assert.deepEqual(states().slice(before), [[Disabled, Disabled], [ReadOnly, ReadOnly], [0, Disabled]]);
+});
+
+test("a collected tree is released from its root down", async () => {
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc");
+  const released = [];
+  const journal = new Journal((buffer, length) => {
+    const batch = new DataView(buffer, 0, length);
+    for (let at = 16; at < 16 + batch.getUint32(0, true); at += RECORD_BYTES) {
+      if (batch.getUint8(at) === Opcode.Release) released.push(batch.getUint32(at + 4, true));
+    }
+    return batch.getUint32(0, true) / RECORD_BYTES;
+  });
+  const document = bootstrapDocument(journal, 1, 0, []);
+  const ids = (() => {
+    const root = document.createElement("div");
+    const child = root.appendChild(document.createElement("p"));
+    return [root, child, child.appendChild(document.createTextNode("x"))].map(nodeId);
+  })();
+  for (let turn = 0; turn < 20 && released.length < 3; turn++) {
+    gc();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    journal.flush();
+  }
+  assert.deepEqual(released, ids);
+});

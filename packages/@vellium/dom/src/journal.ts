@@ -253,13 +253,12 @@ export class Journal {
     const offsetsStart = HEADER_BYTES + this.#recordBytes;
     const stringsStart = offsetsStart + (this.#strings.length + 1) * 4;
     view.setUint32(offsetsStart, 0, true);
+    // Every platform Vellium runs on stores the low byte first, as the wire does.
+    const units = new Uint16Array(view.buffer, stringsStart, this.#codeUnits);
     let unitsWritten = 0;
     for (let index = 0; index < this.#strings.length; index++) {
       const value = this.#strings[index];
-      for (let unit = 0; unit < value.length; unit++) {
-        view.setUint16(stringsStart + unitsWritten * 2, value.charCodeAt(unit), true);
-        unitsWritten++;
-      }
+      for (let unit = 0; unit < value.length; unit++) units[unitsWritten++] = value.charCodeAt(unit);
       view.setUint32(offsetsStart + (index + 1) * 4, unitsWritten, true);
     }
     return stringsStart + unitsWritten * 2;

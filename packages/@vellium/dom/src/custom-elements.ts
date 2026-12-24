@@ -66,12 +66,13 @@ function scheduleMicrotask(callback: () => void): void {
 
 const pcenChar = "-.0-9_a-z\\u00b7\\u00c0-\\u00d6\\u00d8-\\u00f6\\u00f8-\\u037d\\u037f-\\u1fff\\u200c\\u200d" +
   "\\u203f\\u2040\\u2070-\\u218f\\u2c00-\\u2fef\\u3001-\\ud7ff\\uf900-\\ufdcf\\ufdf0-\\ufffd\\u{10000}-\\u{effff}";
-const potentialName = new RegExp(`^[a-z][${pcenChar}]*-[${pcenChar}]*$`, "u");
+let potentialName: RegExp | undefined;
 const reservedNames = new Set(["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri",
   "font-face-format", "font-face-name", "missing-glyph"]);
 
 export function isValidCustomElementName(name: string): boolean {
-  return potentialName.test(name) && !reservedNames.has(name);
+  if (!name.includes("-") || reservedNames.has(name)) return false;
+  return (potentialName ??= new RegExp(`^[a-z][${pcenChar}]*-[${pcenChar}]*$`, "u")).test(name);
 }
 
 function enqueueElement(element: Element): void {

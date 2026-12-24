@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import v8 from "node:v8";
 import vm from "node:vm";
-import { createDocument } from "../dist/document.js";
+import { createDocument, installDOM } from "../dist/document.js";
 import { Journal, RECORD_BYTES } from "../dist/journal.js";
 import { CSSStyleDeclaration } from "../dist/style.js";
 
@@ -47,4 +47,26 @@ test("a styled element stays within its memory budget", () => {
   gc();
   const each = (process.memoryUsage().heapUsed - before) / elements.length;
   assert.ok(each < 950, `${each.toFixed()} bytes an element; the budget is 950`);
+});
+
+test("declarations set one by one read the same as their text", () => {
+  const values = ["1px", "red", "var(--a, 2px)", "url(a;b)", "calc(1px + 2%)", "\"a;b\"", "a/* b */c", "rgb(1 2 3 / 4%)", ""];
+  const names = ["color", "--Tone", "--größe", "width", "background-image", "font-family", "scrollbar-width", "float"];
+  let seed = 7;
+  const next = limit => (seed = seed * 48271 % 2147483647) % limit;
+  for (let round = 0; round < 200; round++) {
+    const document = installDOM({});
+    const [first, second] = [0, 1].map(() => document.body.appendChild(document.createElement("div")));
+    for (let step = 0; step < 12; step++) {
+      const element = next(4) === 0 ? second : first;
+      const [name, value] = [names[next(names.length)], values[next(values.length)]];
+      if (next(9) === 0) element.setAttribute("style", `width: 3px; ${name}: ${value}`);
+      else element.style.setProperty(name, value, next(5) === 0 ? "important" : "");
+      const copy = document.createElement("div");
+      copy.setAttribute("style", element.getAttribute("style") ?? "");
+      assert.deepEqual([...names, "height"].map(name => [element.style.getPropertyValue(name), element.style.getPropertyPriority(name)]),
+        [...names, "height"].map(name => [copy.style.getPropertyValue(name), copy.style.getPropertyPriority(name)]));
+      assert.equal(element.style.cssText, copy.style.cssText);
+    }
+  }
 });

@@ -31,7 +31,7 @@ import { hasTransientActivation } from "./activation.js";
 import { sliderKey, syncSlider } from "./range-input.js";
 import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
 import { NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
-import { MutationObserver, MutationRecord, observeDetachedSubtree, queueMutation, signalSlotChange } from "./mutation.js";
+import { MutationObserver, MutationRecord, observeDetachedSubtree, observing, queueMutation, signalSlotChange } from "./mutation.js";
 import {
   AbstractRange, createRange, installRangeGeometry, NodeRange, Range, rangesAfterInsert, rangesBeforeRemove, rangesMergeText,
   rangesReplaceData, rangesSplitText, StaticRange,
@@ -81,6 +81,8 @@ type NodeState = {
   type: number;
   owner: Document | null;
   parent: Node | null;
+  /** The node, or one in it, does something when it is inserted or removed. */
+  reacts: boolean;
   children?: Node[];
   /** The elements in `children`, when something has asked for them. */
   childElements?: Element[];
@@ -112,6 +114,9 @@ export function implementsNode<T>(value: unknown, type: Function & { prototype: 
 }
 
 const noChildren: readonly Node[] = [];
+
+/** What some page of these realms has made, so that others skip its bookkeeping. */
+const made = shared("document.made", () => ({ selects: false, shadows: false }));
 
 type Allocator = { nextSlot: number };
 const allocators = new WeakMap<Journal, Allocator>();
@@ -231,8 +236,9 @@ function childElements(node: Node): readonly Element[] {
   return state.childElements ??= (state.children ?? []).filter(child => implementsNode(child, Element));
 }
 
+/** Only a document has no owner. */
 export function ownerOf(node: Node): Document {
-  return implementsNode(node, Document) ? node : nodeState(node).owner!;
+  return nodeState(node).owner ?? node as Document;
 }
 
 export function defaultDocument(): Document {
@@ -241,6 +247,21 @@ export function defaultDocument(): Document {
 
 function lowerAscii(text: string): string {
   return text.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+const MAX_KNOWN_NAMES = 1024;
+/** Lowercase names by those that script passed and that are valid. A page uses few, thousands of times. */
+const elementNamesKnown = new Map<string, string>();
+const attributeNamesKnown = new Map<string, string>();
+
+function htmlName(name: string, element: boolean): string {
+  const known = element ? elementNamesKnown : attributeNamesKnown;
+  let lower = known.get(name);
+  if (lower === undefined) {
+    lower = validateLocalName(lowerAscii(name), element);
+    if (known.size < MAX_KNOWN_NAMES) known.set(name, lower);
+  }
+  return lower;
 }
 
 function upperAscii(text: string): string {
@@ -324,7 +345,7 @@ export class Node extends EventTarget {
     if (node !== this) aliasEventTarget(this, node);
     // V8 keeps the properties an object starts with inside it, and puts later ones in a second one.
     const state: NodeState = {
-      id, type, owner, parent: null, value, interfaces: nodeInterfaces, tracked: undefined, attributes: undefined,
+      id, type, owner, parent: null, reacts: false, value, interfaces: nodeInterfaces, tracked: undefined, attributes: undefined,
     };
     nodes.set(node, state);
     if (owner !== null) rememberNode(documents.get(owner)!.journal, state, node, true);
@@ -379,7 +400,7 @@ export class Node extends EventTarget {
     }
     return fallback;
   }
-  get isConnected(): boolean { return implementsNode(shadowIncludingRoot(this), Document); }
+  get isConnected(): boolean { return nodeState(shadowIncludingRoot(this)).type === NodeType.Document; }
 
   get childNodes(): NodeList<Node> {
     let list = nodeLists.get(this);
@@ -450,6 +471,9 @@ export class Node extends EventTarget {
     if (this.nodeValue !== null) this.nodeValue = value;
     else if (implementsNode(this, Element) || implementsNode(this, DocumentFragment)) {
       const text = value == null ? "" : String(value);
+      const state = nodeState(this);
+      if (text !== "" && state.type === ELEMENT && !state.reacts && !state.children?.length &&
+          insertNew(this, new Text(text, ownerOf(this)), null)) return;
       this.replaceChildren(...(text === "" ? [] : [text]));
     }
   }
@@ -458,7 +482,7 @@ export class Node extends EventTarget {
 
   insertBefore<T extends Node>(child: T, before: Node | null): T {
     if (arguments.length < 2) throw new TypeError("insertBefore requires a child and reference");
-    mutate(this, [child], before ?? null);
+    if (!insertNew(this, child, before ?? null)) mutate(this, [child], before ?? null);
     return child;
   }
 
@@ -848,6 +872,7 @@ function shadowState(root: ShadowRoot): ShadowRootState { return shadowStates.ge
 export class ShadowRoot extends DocumentFragment {
   constructor(token: symbol, host: Element, init: ShadowRootInit) {
     if (token !== shadowToken) throw new TypeError("Illegal constructor");
+    made.shadows = true;
     const owner = host.ownerDocument;
     const id = allocate(owner);
     super(owner, id);
@@ -986,6 +1011,9 @@ function validateLocalName(name: string, element: boolean): string {
 }
 
 function qualifiedName(namespace: string | null, qualified: string): { prefix: string | null; localName: string } {
+  if (qualified !== "xmlns" && /^[A-Za-z_][\w.-]*$/.test(qualified) && namespace !== XMLNS_NAMESPACE) {
+    return { prefix: null, localName: qualified };
+  }
   const qname = /^[\p{L}_][\p{L}\p{N}\p{M}_\-.\u00b7]*(?::[\p{L}_][\p{L}\p{N}\p{M}_\-.\u00b7]*)?$/u;
   if (!qname.test(qualified)) fail("InvalidCharacterError", "Invalid qualified name");
   const split = qualified.indexOf(":");
@@ -1019,7 +1047,7 @@ class ElementStyle implements InlineStyle {
   commit(text: string, changes: StyleChanges): void {
     const element = this.#element;
     const oldValue = this.read();
-    storeAttribute(element, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text });
+    storeAttribute(element, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text }, STYLE_KEY);
     if (oldValue === null) unsyncedStyles.add(element);
     const journal = journalFor(element);
     if (journal !== null) {
@@ -1033,6 +1061,9 @@ class ElementStyle implements InlineStyle {
   }
 }
 
+/** HTML elements that `treeChanged` has something to do for. */
+const reactingElements = new Set(["input", "style", "link", "script", "iframe"]);
+
 export class Element extends ParentNode {
   readonly localName: string;
   readonly namespaceURI: string | null;
@@ -1045,12 +1076,19 @@ export class Element extends ParentNode {
     this.localName = localName;
     this.namespaceURI = namespace;
     this.prefix = prefix;
+    if (namespace === HTML_NAMESPACE) {
+      if (reactingElements.has(localName)) nodeState(this).reacts = true;
+      else if (localName === "select") made.selects = true;
+    }
   }
 
   override get ownerDocument(): Document { return nodeState(this).owner!; }
 
   #html(): boolean { return this.namespaceURI === HTML_NAMESPACE && documents.get(this.ownerDocument)!.html; }
-  #normalName(name: string): string { return this.#html() ? lowerAscii(String(name)) : String(name); }
+  #normalName(name: string): string {
+    name = String(name);
+    return this.#html() ? attributeNamesKnown.get(name) ?? lowerAscii(name) : name;
+  }
 
   override get nodeName(): string { return this.tagName; }
   get tagName(): string {
@@ -1164,10 +1202,13 @@ export class Element extends ParentNode {
   hasAttribute(name: string): boolean { return this.getAttribute(name) !== null; }
   hasAttributeNS(namespace: string | null, localName: string): boolean { return this.getAttributeNS(namespace, localName) !== null; }
 
-  #namedAttribute(name: string): Attribute | undefined {
-    name = this.#normalName(name);
+  #namedAttribute(name: string): Attribute | undefined { return this.#normalAttribute(this.#normalName(name)); }
+
+  #normalAttribute(name: string): Attribute | undefined {
     if (name === "style") unsyncedStyles.delete(this);
-    for (const attribute of nodeState(this).attributes?.values() ?? []) if (attribute.name === name) return attribute;
+    const attributes = nodeState(this).attributes;
+    if (attributes !== undefined) for (const attribute of attributes.values()) if (attribute.name === name) return attribute;
+    return undefined;
   }
 
   getAttribute(qualifiedName: string): string | null { return this.#namedAttribute(qualifiedName)?.value ?? null; }
@@ -1178,9 +1219,10 @@ export class Element extends ParentNode {
 
   setAttribute(name: string, value: string): void {
     if (arguments.length < 2) throw new TypeError("setAttribute requires name and value");
-    name = validateLocalName(this.#normalName(name), false);
-    const { localName, prefix, namespaceURI } = this.#namedAttribute(name) ?? { localName: name, prefix: null, namespaceURI: null };
-    writeAttribute(this, { name, localName, prefix, namespaceURI, value: String(value) });
+    name = this.#html() ? htmlName(String(name), false) : validateLocalName(String(name), false);
+    const previous = this.#normalAttribute(name);
+    writeAttribute(this, previous === undefined ? { name, localName: name, prefix: null, namespaceURI: null, value: String(value) } :
+      { ...previous, value: String(value) });
   }
 
   setAttributeNS(namespace: string | null, name: string, value: string): void {
@@ -2094,6 +2136,9 @@ function isBuiltinInterface(constructor: Function): boolean {
   return builtinInterfaces.has(constructor);
 }
 
+/** The attributes that `HTMLElement` does something for. */
+const watchedAttributes = new Set(["popover", "popovertarget", "contenteditable", "href", "disabled", "readonly"]);
+
 export class HTMLElement extends Element {
   declare onclick: Handler;
   declare oninput: Handler;
@@ -2190,6 +2235,7 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
+    if (!watchedAttributes.has(name)) return;
     if (name === "popover" || name === "popovertarget") popoverHooks.attributeChanged(this, name);
     if (name === "contenteditable") {
       const parent = this.parentElement;
@@ -4228,18 +4274,35 @@ export function defineElementInterface(type: typeof HTMLElement, ...localNames: 
   builtinInterfaces = undefined;
 }
 
+/** Marks the nodes above one that reacts, so that a change to any of them looks for it. */
+function noteReacting(parent: Node): void {
+  for (let node: Node | null = parent; node !== null;) {
+    const state = nodeState(node);
+    if (state.reacts) return;
+    state.reacts = true;
+    node = state.parent ?? state.host ?? null;
+  }
+}
+
 function treeChanged(parent: Node, child: Node, inserted: boolean): void {
-  documents.get(ownerOf(parent))!.windowElements = undefined;
+  const owner = ownerOf(parent);
+  documents.get(owner)!.windowElements = undefined;
   if (nodeState(parent).editable) updateEditability(child, inserted);
-  selectionTreeChanged(ownerOf(parent));
-  for (let node: Node | null = parent; node !== null; node = node.parentNode) {
-    if (implementsNode(node, HTMLSelectElement)) {
-      node.updateSelection();
-      break;
+  selectionTreeChanged(owner);
+  if (made.selects) {
+    for (let node: Node | null = parent; node !== null; node = node.parentNode) {
+      if (implementsNode(node, HTMLSelectElement)) {
+        node.updateSelection();
+        break;
+      }
     }
   }
+  const reacts = customElementsActive.enabled || nodeState(child).reacts;
   if (inserted) {
-    insertedIntoSlots(parent, child);
+    if (made.shadows) insertedIntoSlots(parent, child);
+    // A framework builds its tree from the leaves up, so each node would be
+    // visited again for every one above it.
+    if (!reacts) return;
     const connected = customElementsActive.enabled && child.isConnected;
     if (implementsNode(child, HTMLInputElement)) {
       child.syncRadioGroup();
@@ -4270,12 +4333,12 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     if (modals?.length) {
       for (const dialog of [...modals]) if (shadowIncludingContains(child, dialog)) leaveModal(dialog);
     }
-    removedFromSlots(parent, child);
+    if (made.shadows) removedFromSlots(parent, child);
     const parentConnected = customElementsActive.enabled && parent.isConnected;
     if (implementsNode(child, HTMLIFrameElement)) disconnectFrame(child);
     if (isSheetOwner(child)) removeSheet(child);
     customElementRemoved(child, parentConnected);
-    for (const node of shadowIncludingDescendants(child)) {
+    if (reacts) for (const node of shadowIncludingDescendants(child)) {
       if (implementsNode(node, HTMLIFrameElement)) disconnectFrame(node);
       if (isSheetOwner(node)) removeSheet(node);
       customElementRemoved(node, parentConnected);
@@ -4418,7 +4481,7 @@ function removedFromSlots(parent: Node, child: Node): void {
 
 /** The attribute change steps of slottables' `slot` and of slots' `name`. */
 function slotAttributeChanged(element: Element, name: string, oldValue: string | null, value: string | null): void {
-  if ((oldValue ?? "") === (value ?? "")) return;
+  if (name !== "slot" && name !== "name" || (oldValue ?? "") === (value ?? "")) return;
   if (name === "slot") {
     const assigned = nodeState(element).assignedSlot;
     if (assigned) assignSlottables(assigned);
@@ -4681,7 +4744,7 @@ export class Document extends ParentNode {
   createElement(name: string, _options?: unknown): Element {
     if (arguments.length === 0) throw new TypeError("createElement requires a name");
     const { html } = documents.get(this)!;
-    const localName = validateLocalName(html ? lowerAscii(String(name)) : String(name), true);
+    const localName = html ? htmlName(String(name), true) : validateLocalName(String(name), true);
     const namespace = html ? HTML_NAMESPACE : null;
     const definition = lookupDefinition(this, namespace, localName);
     if (definition !== null) return constructCustomElement(this, definition, localName, null);
@@ -5184,7 +5247,17 @@ ceReactions(Attr.prototype, ["value", "nodeValue"]);
 ceReactions(NamedNodeMap.prototype, ["setNamedItem", "setNamedItemNS", "removeNamedItem", "removeNamedItemNS"]);
 ceReactions(Range.prototype, ["deleteContents", "extractContents", "cloneContents", "insertNode", "surroundContents", "createContextualFragment"]);
 
-function attributeKey(namespace: string | null, localName: string): string { return `${namespace ?? ""}\0${localName}`; }
+const plainKeys = new Map<string, string>();
+
+function attributeKey(namespace: string | null, localName: string): string {
+  if (namespace) return `${namespace}\0${localName}`;
+  let key = plainKeys.get(localName);
+  if (key === undefined) {
+    key = `\0${localName}`;
+    if (plainKeys.size < MAX_KNOWN_NAMES) plainKeys.set(localName, key);
+  }
+  return key;
+}
 
 function attributeAtomFor(journal: Journal, attribute: Attribute): number {
   return attribute.namespaceURI === null ? journal.intern(AtomKind.Attribute, attribute.name) :
@@ -5206,15 +5279,13 @@ function attributesFor(element: Element, key: string): Map<string, Attribute> | 
   return nodeState(element).attributes;
 }
 
-function storeAttribute(element: Element, attribute: Attribute): void {
+function storeAttribute(element: Element, attribute: Attribute, key: string): void {
   matchVersion++;
   if (namesElement(attribute)) elementNames.add(attribute.value);
   const attributes = nodeState(element).attributes ??= new Map();
-  const key = attributeKey(attribute.namespaceURI, attribute.localName);
-  const added = !attributes.has(key);
+  const style = key !== STYLE_KEY && !attributes.has(key) ? attributes.get(STYLE_KEY) : undefined;
   attributes.set(key, attribute);
-  const style = attributes.get(STYLE_KEY);
-  if (added && key !== STYLE_KEY && style !== undefined && unsyncedStyles.has(element)) {
+  if (style !== undefined && unsyncedStyles.has(element)) {
     attributes.delete(STYLE_KEY);
     attributes.set(STYLE_KEY, style);
   }
@@ -5229,8 +5300,9 @@ function invalidateWindowName(element: Element, attribute: Attribute): void {
 }
 
 function writeAttribute(element: Element, attribute: Attribute, initial = false): void {
-  const oldValue = initial ? null : element.getAttributeNS(attribute.namespaceURI, attribute.localName);
-  storeAttribute(element, attribute);
+  const key = attributeKey(attribute.namespaceURI, attribute.localName);
+  const oldValue = initial ? null : attributesFor(element, key)?.get(key)?.value ?? null;
+  storeAttribute(element, attribute, key);
   invalidateWindowName(element, attribute);
   const journal = journalFor(element);
   if (journal !== null) {
@@ -5457,6 +5529,43 @@ function adoptSubtree(targetDoc: Document, root: Node): void {
   }
 }
 
+/**
+ * Inserts an element or text that is in no tree into an element of the same
+ * document, as a framework does for each node it makes. Returns whether it
+ * did: `mutate` handles, and rejects, everything else.
+ */
+function insertNew(parent: Node, child: Node, before: Node | null): boolean {
+  const state = nodes.get(child);
+  const parentState = nodeState(parent);
+  if (state === undefined || state.type !== ELEMENT && state.type !== TEXT || state.parent !== null ||
+      parentState.type !== ELEMENT || state.owner !== parentState.owner ||
+      parentState.reacts && implementsNode(parent, HTMLStyleElement)) return false;
+  if (state.children !== undefined || state.shadow !== undefined) {
+    if (shadowIncludingContains(child, parent)) return false;
+  } else if (child === parent) return false;
+  const siblings = parentState.children ??= [];
+  let index = siblings.length;
+  if (before === null) siblings.push(child);
+  else {
+    if (nodes.get(before)?.parent !== parent) return false;
+    index = siblings.indexOf(before);
+    rangesAfterInsert(parent, index);
+    siblings.splice(index, 0, child);
+  }
+  matchVersion++;
+  parentState.childElements = undefined;
+  state.parent = parent;
+  if (state.tracked !== undefined) state.tracked.parent = nodeId(parent);
+  if (state.reacts) noteReacting(parent);
+  journalFor(parent)?.record(Opcode.Insert, nodeId(parent), nodeId(child), before === null ? 0 : nodeId(before));
+  treeChanged(parent, child, true);
+  if (observing.started) {
+    // Inserting can run script, such as that of an inline script element.
+    queueMutation(parent, { type: "childList", added: [child], removed: [], previous: child.previousSibling, next: before });
+  }
+  return true;
+}
+
 function mutate(parent: Node, incoming: readonly Node[], before: Node | null, removed: readonly Node[] = []): void {
   if (!implementsNode(parent, ParentNode)) fail("HierarchyRequestError", "This node cannot have children");
   if (before !== null) {
@@ -5547,6 +5656,7 @@ function linkFreshChild(parent: Node, parentState: NodeState, child: Node): numb
   parentState.childElements = undefined;
   state.parent = parent;
   if (state.tracked !== undefined) state.tracked.parent = parentState.id;
+  if (state.reacts) noteReacting(parent);
   return state.id;
 }
 
@@ -5597,6 +5707,7 @@ function insert(parent: Node, child: Node, before: Node | null): void {
   matchVersion++;
   parentState.childElements = undefined;
   childState.parent = parent;
+  if (childState.reacts) noteReacting(parent);
   // A standalone document gets its journal ID on its first insertion.
   if (childState.tracked !== undefined) childState.tracked.parent = nodeId(parent);
 
@@ -5634,7 +5745,7 @@ function applyAttribute(node: Node, atom: JournalAtom, value: string | null): vo
     matchVersion++;
   } else {
     const prefix = namespace !== "" && name.includes(":") ? name.slice(0, name.indexOf(":")) : null;
-    storeAttribute(node, { name, localName, value, namespaceURI: namespace || null, prefix });
+    storeAttribute(node, { name, localName, value, namespaceURI: namespace || null, prefix }, attributeKey(namespace, localName));
   }
   if (implementsNode(node, HTMLImageElement) && namespace === "" && localName === "src") node[imageSourceChanged]();
 }

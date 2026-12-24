@@ -5,6 +5,8 @@ import { DOMException } from "./events.js";
 type Declaration = { value: string; important: boolean };
 export type StyleChanges = ReadonlyMap<string, Declaration>;
 export type InlineStyle = {
+  /** Tells owners apart in `written`, without keeping them alive. */
+  serial?: number;
   read(): string | null;
   commit(text: string, changes: StyleChanges): void;
   computed?(property: string): string;
@@ -81,14 +83,19 @@ function canonical(name: string): string {
   return name.startsWith("--") ? name : name.toLowerCase();
 }
 
+const namedProperties = new Map([["cssFloat", "float"]]);
+
 function namedProperty(name: string): string {
-  if (name === "cssFloat") return "float";
-  const css = name.replace(/[A-Z]/g, value => "-" + value.toLowerCase());
-  return css.startsWith("webkit-") || css.startsWith("ms-") ? "-" + css : css;
+  const known = namedProperties.get(name);
+  if (known !== undefined) return known;
+  let css = name.replace(/[A-Z]/g, value => "-" + value.toLowerCase());
+  if (css.startsWith("webkit-") || css.startsWith("ms-")) css = "-" + css;
+  if (namedProperties.size < 1024) namedProperties.set(name, css);
+  return css;
 }
 
 function supported(name: string, { descriptors }: InlineStyle): boolean {
-  return descriptors?.has(name) ?? (properties.has(name) || /^--[\w\p{L}-]+$/u.test(name));
+  return descriptors?.has(name) ?? (properties.has(name) || /^--[\w-]+$/.test(name) || /^--[\w\p{L}-]+$/u.test(name));
 }
 
 /** Separators inside strings and CSS functions belong to their token. */
@@ -132,6 +139,22 @@ function parse(owner: InlineStyle, text: string | null = owner.read()): Map<stri
     }
   }
   return result;
+}
+
+// Script sets the declarations of an element one after another. This has those
+// of the last write, for the text that they were written as.
+let written: { serial: number; text: string; values: Map<string, Declaration> } | undefined;
+let nextSerial = 0;
+
+/** The declarations to add one to. The caller commits them or leaves them as they are. */
+function editable(owner: InlineStyle): Map<string, Declaration> {
+  const text = owner.read();
+  return written !== undefined && written.serial === owner.serial && written.text === text ? written.values : parse(owner, text);
+}
+
+/** Whether parsing the text that has this declaration gives the same one again. */
+function survives(name: string, value: string): boolean {
+  return /^[\w\s.,%#()+-]+$/.test(value) && !name.startsWith("scrollbar-");
 }
 
 function serialize(values: ReadonlyMap<string, Declaration>): string {
@@ -226,13 +249,16 @@ export class CSSStyleDeclaration {
     }
     if (priority !== "" && priority !== "important" || /!\s*important\s*$/i.test(value) ||
         [...declarations(value)].length !== 1 || /^(?:NaN|Infinity)(?:px)?$/.test(value)) return;
-    const values = parse(owner);
+    const values = editable(owner);
     const parsed = specified(owner, name, value);
     if (parsed === null) return;
     const declaration = { value: parsed, important: priority === "important" };
     if (values.get(name)?.value === parsed && values.get(name)?.important === declaration.important) return;
+    // Any other declaration is still what parsing gave.
     values.set(name, declaration);
-    owner.commit(serialize(values), new Map([[name, declaration]]));
+    const text = serialize(values);
+    written = survives(name, parsed) ? { serial: owner.serial ??= nextSerial++, text, values } : undefined;
+    owner.commit(text, new Map([[name, declaration]]));
   }
 
   removeProperty(name: string): string {

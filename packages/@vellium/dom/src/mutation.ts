@@ -61,6 +61,8 @@ type Registration = {
 
 const states = shared("mutation.states", () => new WeakMap<MutationObserver, ObserverState>());
 const observed = shared("mutation.observed", () => new WeakMap<Node, Set<Registration>>());
+/** Whether anything was ever observed. Until then a change needs no walk up its ancestors. */
+export const observing = shared("mutation.observing", () => ({ started: false }));
 const pending = new Set<MutationObserver>();
 // DOM's signal slots: slots whose assigned nodes changed, notified with the
 // mutation observers.
@@ -101,6 +103,7 @@ export class MutationObserver {
       throw new TypeError("Inconsistent mutation observer options");
     }
 
+    observing.started = true;
     const state = states.get(this)!;
     let registrations = observed.get(target);
     if (registrations === undefined) observed.set(target, registrations = new Set());
@@ -168,6 +171,7 @@ export function signalSlotChange(slot: Node): void {
 }
 
 export function queueMutation(target: Node, change: Change): void {
+  if (!observing.started) return;
   let interested: Map<MutationObserver, string | null> | undefined;
   for (let node: Node | null = target; node !== null; node = node.parentNode) {
     const registrations = observed.get(node);
@@ -192,6 +196,7 @@ export function queueMutation(target: Node, change: Change): void {
 }
 
 export function observeDetachedSubtree(target: Node, parent: Node): void {
+  if (!observing.started) return;
   for (let node: Node | null = parent; node !== null; node = node.parentNode) {
     const sources = observed.get(node);
     if (sources === undefined) continue;
