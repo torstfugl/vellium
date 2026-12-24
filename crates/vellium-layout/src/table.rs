@@ -675,6 +675,15 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             edge += width + spacing.width;
         }
     }
+    // Percentages of cells, in their padding and offsets, are of the rows.
+    let row_width =
+        widths.iter().sum::<f32>() + spacing.width * column_count.saturating_sub(1) as f32;
+    // Chromium measures the rows with the spacing around them in it.
+    let measured_width = row_width + 2.0 * spacing.width;
+    let percent_padding: Vec<bool> = children
+        .iter()
+        .map(|&child| pads_by_percent(&tree[child].style))
+        .collect();
     let span_width = |cell: &Cell| {
         let range = cell.column..(cell.column + cell.columns).min(column_count);
         widths[range.clone()].iter().sum::<f32>()
@@ -693,8 +702,9 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         })
         .collect();
     let mut measures = Vec::with_capacity(table.cells.len());
-    for (cell, &child) in table.cells.iter().zip(&children) {
+    for ((cell, &child), &by_percent) in table.cells.iter().zip(&children).zip(&percent_padding) {
         let width = span_width(cell);
+        let basis = if by_percent { measured_width } else { width };
         // Size-only results are cached without baselines, so cells on the
         // baseline are measured with a full layout.
         let run_mode = if cell.align == Align::Baseline {
@@ -717,7 +727,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
                     height: true,
                 },
                 parent_size: Size {
-                    width: Some(width),
+                    width: Some(basis),
                     height: None,
                 },
                 available_space: Size {
@@ -728,8 +738,8 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             },
         );
         let style = &tree[child].style;
-        let padding = style.padding.resolve_or_zero(Some(width), resolve);
-        let border = style.border.resolve_or_zero(Some(width), resolve);
+        let padding = style.padding.resolve_or_zero(Some(basis), resolve);
+        let border = style.border.resolve_or_zero(Some(basis), resolve);
         let adjustment = match style.box_sizing {
             BoxSizing::ContentBox => {
                 padding.top + padding.bottom + border.top + border.bottom
@@ -917,6 +927,11 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         };
         let y = tops[cell.row];
         let size = Size { width, height };
+        let by_percent = percent_padding[order];
+        let basis = if by_percent { row_width } else { width };
+        let style = &tree[child].style;
+        let padding = style.padding.resolve_or_zero(Some(basis), resolve);
+        let border = style.border.resolve_or_zero(Some(basis), resolve);
         // Percentages in a cell resolve against a height set on it, or on the
         // table where the cell is taller than its content, as in Chromium.
         let definite = definite_height && height > measure.content + 0.01
@@ -932,13 +947,24 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
                     width: true,
                     height: definite,
                 },
-                parent_size: size.map(Some),
+                parent_size: Size {
+                    width: Some(basis),
+                    height: Some(height),
+                },
                 available_space: size.map(AvailableSpace::Definite),
                 vertical_margins_are_collapsible: Line::FALSE,
             },
         );
+        let mut measure = *measure;
+        if by_percent {
+            let style = &tree[child].style;
+            let measured = style.padding.resolve_or_zero(Some(measured_width), resolve);
+            measure.content -= measured.vertical_axis_sum() - padding.vertical_axis_sum();
+            measure.baseline -= measured.top - padding.top;
+            measure.end -= measured.bottom - padding.bottom;
+        }
         let content = if definite {
-            filled_height(tree, child, measure, size)
+            filled_height(tree, child, &measure, size, basis)
         } else {
             measure.content
         };
@@ -952,12 +978,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         };
         shift_content(tree, child, offset);
         let style = &tree[child].style;
-        let padding = style.padding.resolve_or_zero(Some(width), resolve);
-        let border = style.border.resolve_or_zero(Some(width), resolve);
         let relative = crate::relative_offset(
             style,
             Size {
-                width: Some(target),
+                width: Some(row_width),
                 height: None,
             },
             rtl,
@@ -1040,7 +1064,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         );
         include(overflow, reach);
     }
-    parts.place(tree, target, rtl, &mut overflow_rect, &mut candidates);
+    parts.place(tree, row_width, rtl, &mut overflow_rect, &mut candidates);
     // Cells are placed in the border-box frame; overflow is relative to the
     // padding box.
     let overflow_rect = overflow_rect.map_or(Rect::ZERO, |rect| Rect {
@@ -1509,9 +1533,29 @@ fn grow_among(heights: &mut [f32], mut candidates: Vec<bool>, amount: f32) {
     share_among(heights, &weights, &candidates, amount);
 }
 
+fn pads_by_percent(style: &BoxStyle) -> bool {
+    use taffy::style::ExpandedLengthPercentage as Expanded;
+    let Rect {
+        left,
+        right,
+        top,
+        bottom,
+    } = style.padding;
+    [left, right, top, bottom]
+        .iter()
+        .any(|side| !matches!(side.expand(), Expanded::Length(_)))
+}
+
 /// The height of a laid out cell's content with the cell's own edges. It
 /// differs from the measured one when a percentage of the cell is in it.
-fn filled_height(tree: &BoxTree<'_>, cell: Id, measure: &Measure, size: Size<f32>) -> f32 {
+/// `width` is what percentages in its padding are of.
+fn filled_height(
+    tree: &BoxTree<'_>,
+    cell: Id,
+    measure: &Measure,
+    size: Size<f32>,
+    width: f32,
+) -> f32 {
     let node = &tree[cell];
     let in_flow = || {
         let children = node.children.iter().map(|&child| &tree[child]);
@@ -1521,11 +1565,8 @@ fn filled_height(tree: &BoxTree<'_>, cell: Id, measure: &Measure, size: Size<f32
         return measure.content;
     }
     let resolve = |handle, basis| tree.calcs.resolve(handle, basis);
-    let padding = node
-        .style
-        .padding
-        .resolve_or_zero(Some(size.width), resolve);
-    let border = node.style.border.resolve_or_zero(Some(size.width), resolve);
+    let padding = node.style.padding.resolve_or_zero(Some(width), resolve);
+    let border = node.style.border.resolve_or_zero(Some(width), resolve);
     let basis = Size {
         width: size.width - padding.left - padding.right - border.left - border.right,
         height: size.height - padding.top - padding.bottom - border.top - border.bottom,
