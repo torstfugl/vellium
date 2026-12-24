@@ -235,6 +235,68 @@ const DECLARATIONS: [Declaration; 135] = [
     ("content", "'gen '"),
 ];
 
+/// What the mixed pages use far more than the others: gutters, boxes out of
+/// flow, transforms, tables and what they are placed by.
+const MIXED: [Declaration; 52] = [
+    ("scrollbar-gutter", "stable"),
+    ("scrollbar-gutter", "stable"),
+    ("scrollbar-gutter", "stable both-edges"),
+    ("scrollbar-gutter", "auto"),
+    ("scrollbar-width", "thin"),
+    ("scrollbar-width", "none"),
+    ("overflow", "auto"),
+    ("overflow", "auto"),
+    ("overflow", "auto"),
+    ("overflow", "scroll"),
+    ("overflow", "hidden auto"),
+    ("overflow-x", "auto"),
+    ("overflow-y", "scroll"),
+    ("overflow", "visible"),
+    ("position", "absolute"),
+    ("position", "absolute"),
+    ("position", "absolute"),
+    ("position", "relative"),
+    ("position", "fixed"),
+    ("position", "static"),
+    ("inset", "0"),
+    ("inset", "auto"),
+    ("right", "0"),
+    ("bottom", "0"),
+    ("top", "50%"),
+    ("left", "60px"),
+    ("width", "100%"),
+    ("width", "120px"),
+    ("width", "40px"),
+    ("height", "100%"),
+    ("height", "45px"),
+    ("height", "110px"),
+    ("transform", "translate(30px, -12px)"),
+    ("transform", "translate(50%, 50%)"),
+    ("transform", "scale(1.5)"),
+    ("transform", "rotate(90deg)"),
+    ("transform", "none"),
+    ("translate", "15px 40px"),
+    ("transform-origin", "0 0"),
+    // Not `transform`, below which text keeps the scale it was first drawn at.
+    ("will-change", "opacity"),
+    ("display", "table"),
+    ("display", "table-cell"),
+    ("display", "table-row"),
+    ("display", "inline-table"),
+    ("display", "flex"),
+    ("display", "grid"),
+    ("display", "inline-block"),
+    ("display", "block"),
+    ("vertical-align", "bottom"),
+    ("flex-direction", "row-reverse"),
+    ("direction", "rtl"),
+    ("direction", "ltr"),
+];
+
+const MIXED_TAGS: [&str; 8] = [
+    "div", "div", "div", "canvas", "canvas", "table", "td", "textarea",
+];
+
 const PSEUDOS: [&str; 6] = [
     "::before",
     "::before",
@@ -672,15 +734,13 @@ fn overflows(
             continue;
         };
         let (port, content, gutter) = (scroll.scrollport, scroll.content, scroll.gutter);
+        // The root element's style decides on the viewport's scrollbars.
+        let styled = if name == DOCUMENT { super::HTML } else { name };
         // The caret at the end of a line of a field can stick out.
         let caret = match model.nodes[&name].kind {
             Kind::Element("textarea") => 1.0,
             _ => 0.0,
         };
-        let over = [
-            content.size.width > port.size.width + caret + 0.01,
-            content.size.height > port.size.height + 0.01,
-        ];
         let has = [gutter.bottom > 0.0, gutter.left + gutter.right > 0.0];
         let new = plain
             .get(&(name, fragment.kind as u8))
@@ -698,11 +758,31 @@ fn overflows(
                 value
             })
         };
+        let [thickness, stable] = computed(styled, ["scrollbar-width", "scrollbar-gutter"]);
+        let tall = content.size.height > port.size.height + 0.01;
+        // A gutter without a scrollbar in it is room for the content.
+        let empty = if stable.starts_with("stable") {
+            let scrolled = tall || computed(styled, OVERFLOW)[1] == "scroll";
+            let edges = if stable.ends_with("both-edges") {
+                2.0
+            } else {
+                1.0
+            };
+            let gutters = gutter.left + gutter.right;
+            gutters * if scrolled { 1.0 - 1.0 / edges } else { 1.0 }
+        } else {
+            0.0
+        };
+        let over = [
+            content.size.width > port.size.width + empty + caret + 0.01,
+            tall,
+        ];
         // A field scrolls its text without scrollbars.
         let auto = match (fragment.kind, &model.nodes[&name].kind) {
             (_, Kind::Element("input")) | (FragmentKind::Before | FragmentKind::After, _) => {
                 [false; 2]
             }
+            _ if thickness == "none" => [false; 2],
             (FragmentKind::Viewport, _) => {
                 let [html, body] = [super::HTML, super::BODY].map(|name| computed(name, OVERFLOW));
                 let from = if html == ["visible", "visible"] {
@@ -718,7 +798,7 @@ fn overflows(
         };
         // What a transform moves out by less than half a pixel does not count.
         let rounded = [
-            content.size.width.round() > port.size.width.round(),
+            content.size.width.round() > (port.size.width + empty).round(),
             content.size.height.round() > port.size.height.round(),
         ];
         for axis in 0..2 {
@@ -1768,6 +1848,9 @@ struct Author<'a> {
     next: u32,
     /// A child list long enough for segments, which many edits go to.
     stack: Option<u32>,
+    /// Whether to put what is in `MIXED` in many places, and to edit the
+    /// elements at the top.
+    mixed: bool,
 }
 
 impl Author<'_> {
@@ -1830,8 +1913,16 @@ impl Author<'_> {
 
     fn declarations(&mut self) -> Vec<Declaration> {
         (0..=self.random.below(3))
-            .map(|_| self.random.pick(&DECLARATIONS))
+            .map(|_| self.declaration())
             .collect()
+    }
+
+    fn declaration(&mut self) -> Declaration {
+        if self.mixed && self.random.below(3) != 0 {
+            self.random.pick(&MIXED)
+        } else {
+            self.random.pick(&DECLARATIONS)
+        }
     }
 
     fn rule(&mut self) -> (&'static str, String, Vec<Declaration>) {
@@ -1861,7 +1952,11 @@ impl Author<'_> {
             self.push(Op::Text(name, words));
             return name;
         }
-        let tag = self.random.pick(&TAGS);
+        let tag = if self.mixed && self.random.below(3) == 0 {
+            self.random.pick(&MIXED_TAGS)
+        } else {
+            self.random.pick(&TAGS)
+        };
         self.push(Op::Element(name, tag));
         if self.random.below(3) != 0 {
             let classes = self.classes();
@@ -1877,6 +1972,11 @@ impl Author<'_> {
                     let words = self.words();
                     self.push(Op::Attribute(name, "placeholder", Some(words)));
                 }
+                None
+            }
+            "canvas" => {
+                let width = self.random.pick(&["20", "90", "400"]);
+                self.push(Op::Attribute(name, "width", Some(width.into())));
                 None
             }
             "br" => None,
@@ -1966,7 +2066,49 @@ impl Author<'_> {
         self.push(Op::Frame(true, true));
     }
 
+    /// An edit that reaches far, or one that meets what other edits keep.
+    fn mixed_edit(&mut self) {
+        let element = self.element();
+        let top = self.random.pick(&[super::HTML, super::BODY, super::BODY]);
+        match self.random.below(10) {
+            0 | 1 => {
+                let classes = self.classes();
+                self.push(Op::Attribute(top, "class", Some(classes)));
+            }
+            2 => {
+                let (name, value) = self.declaration();
+                let value = if self.random.below(2) == 0 { "" } else { value };
+                self.push(Op::Style(top, name, value));
+            }
+            3 => {
+                let width = self.random.pick(&["20", "90", "400"]);
+                self.push(Op::Attribute(element, "width", Some(width.into())));
+            }
+            4 | 5 => {
+                let y = self.random.below(80) as f32 * 1.5;
+                let x = self.random.below(4) as f32 * 9.0;
+                for name in self.model.up(element).collect::<Vec<_>>() {
+                    self.push(Op::Scroll(name, x, y));
+                }
+            }
+            6 | 7 => {
+                let (node, parent) = (self.element(), self.parent());
+                let before = self.before(parent);
+                self.push(Op::Insert(parent, node, before));
+            }
+            _ => {
+                let (name, value) = self.random.pick(&MIXED);
+                let value = if self.random.below(4) == 0 { "" } else { value };
+                self.push(Op::Style(element, name, value));
+            }
+        }
+    }
+
     fn edit(&mut self) {
+        if self.mixed && self.random.below(3) == 0 {
+            self.mixed_edit();
+            return;
+        }
         let element = self.element();
         match self.random.below(40) {
             0..=4 => {
@@ -2082,7 +2224,7 @@ impl Author<'_> {
                 }
             }
             25..=28 => {
-                let (name, value) = self.random.pick(&DECLARATIONS);
+                let (name, value) = self.declaration();
                 let value = if self.random.below(4) == 0 { "" } else { value };
                 self.push(Op::Style(element, name, value));
             }
@@ -2158,7 +2300,7 @@ impl Author<'_> {
 
 const STEPS: usize = 16;
 
-fn write(pack: &Pack, seed: u64) -> Vec<Op> {
+fn write(pack: &Pack, seed: u64, mixed: bool) -> Vec<Op> {
     let mut author = Author {
         random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
         model: Model::new(),
@@ -2166,6 +2308,7 @@ fn write(pack: &Pack, seed: u64) -> Vec<Op> {
         ops: Vec::new(),
         next: FIRST,
         stack: None,
+        mixed,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -2312,17 +2455,17 @@ fn report(ops: &[Op], Failure(kind, text): &Failure) -> String {
     format!("{kind}: {text}\n{ops}")
 }
 
-#[test]
-fn random_edits_give_what_a_new_document_gives() {
-    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS");
-    let usual = seeds.is_err();
-    let seeds = seeds.unwrap_or_else(|_| "5..9".into());
+/// Runs the seeds that a variable names, or else the usual ones.
+fn run_seeds(variable: &str, usual: &str, mixed: bool) {
+    let seeds = std::env::var(variable);
+    let is_usual = seeds.is_err();
+    let seeds = seeds.unwrap_or_else(|_| usual.into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let pack = Fixture::new("").pack();
     let mut paths = Paths::default();
     let mut failures = Vec::new();
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
-        let ops = write(&pack, seed);
+        let ops = write(&pack, seed, mixed);
         if let Some(failure) = outcome(&pack, &ops, 0, &mut paths) {
             let (ops, failure) = reduce(&pack, ops, failure);
             eprintln!("seed {seed}, {}", report(&ops, &failure));
@@ -2339,6 +2482,18 @@ fn random_edits_give_what_a_new_document_gives() {
         patched,
         kept_bars: _,
     } = paths;
-    let ran = partial > frames / 2 && spliced > 0 && repainted > 5 && patched > 5;
-    assert!(ran || !usual, "{paths:?}");
+    // Edits at the top lay out the whole page.
+    let enough = if mixed { frames / 8 } else { frames / 2 };
+    let ran = partial > enough && (mixed || spliced > 0) && repainted > 5 && patched > 5;
+    assert!(ran || !is_usual, "{paths:?}");
+}
+
+#[test]
+fn random_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_LAYOUT_SEEDS", "5..9", false);
+}
+
+#[test]
+fn mixed_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_MIXED_SEEDS", "5..9", true);
 }
