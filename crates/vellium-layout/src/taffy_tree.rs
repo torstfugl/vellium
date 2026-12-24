@@ -396,6 +396,11 @@ impl BoxTree<'_> {
         let ratio = node.style.aspect_ratio.filter(|_| !node.without_ratio)?;
         if !matches!(node.content, Content::Container)
             || !node.style.size.height.is_auto()
+                && !(input.parent_size.height.is_none()
+                    && matches!(
+                        node.style.size.height.expand(),
+                        taffy::style::ExpandedDimension::Percent(_)
+                    ))
             || node.style.position.is_out_of_flow()
             || input.run_mode == RunMode::ComputeSize && input.axis == RequestedAxis::Horizontal
         {

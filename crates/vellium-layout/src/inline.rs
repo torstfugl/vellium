@@ -755,6 +755,12 @@ impl Inline {
         lines.fold(0.0, f32::max)
     }
 
+    /// The width of the widest line in the last layout.
+    pub(crate) fn text_width(&self) -> f32 {
+        let layout = self.layout.as_ref();
+        layout.map_or(0.0, |layout| self.width(layout))
+    }
+
     pub(crate) fn line_count(&self, layout: &TextLayout<TextBrush>) -> usize {
         let count = layout.len();
         // A final preserved segment break ends its line. Only an editing
@@ -1340,8 +1346,22 @@ impl BoxTree<'_> {
                 .collect();
             for (line_index, line) in layout.lines().enumerate() {
                 for positioned in line.items() {
-                    let parley::PositionedLayoutItem::InlineBox(item) = positioned else {
-                        continue;
+                    let item = match positioned {
+                        parley::PositionedLayoutItem::InlineBox(item) => item,
+                        parley::PositionedLayoutItem::GlyphRun(run) => {
+                            // Text can be higher than its line, and scrolls
+                            // that far.
+                            let bottom = run.baseline() + run.span_metrics().descent;
+                            if bottom > line.metrics().block_max_coord {
+                                boxes_reach.add(Rect {
+                                    left: run.offset(),
+                                    right: run.offset() + run.advance(),
+                                    top: line.metrics().block_min_coord,
+                                    bottom,
+                                });
+                            }
+                            continue;
+                        }
                     };
                     if item.kind == InlineBoxKind::OutOfFlow {
                         use taffy::{AxisStaticEdge, AxisStaticPosition, OofCandidate};

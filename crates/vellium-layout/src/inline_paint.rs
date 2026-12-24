@@ -167,7 +167,7 @@ impl Slices {
                 .unwrap_or_else(|| {
                     self.0.push(Slice {
                         owner,
-                        own_height: paint::has_own_height(&css),
+                        own_height: paint::has_own_height(&css) || has_blocks(document, owner),
                         around,
                         css,
                         x: [f32::INFINITY, f32::NEG_INFINITY],
@@ -306,6 +306,17 @@ impl Slices {
             })
             .collect()
     }
+}
+
+/// Whether an inline box has blocks right in it.
+fn has_blocks(document: &Document, owner: NodeId) -> bool {
+    use style::values::specified::box_::DisplayOutside;
+    document.flat_children(owner).iter().any(|&child| {
+        document.computed_style(child).is_some_and(|css| {
+            !css.get_box().position.is_absolutely_positioned()
+                && css.get_display().outside() == DisplayOutside::Block
+        })
+    })
 }
 
 impl Slice {

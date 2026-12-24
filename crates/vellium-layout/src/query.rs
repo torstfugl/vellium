@@ -249,20 +249,39 @@ impl<'a> Geometry<'a> {
                 self.add_blocks(child, moved, areas);
             } else if display.outside() != DisplayOutside::Inline
                 && let Some(block) = self.boxes(child).next()
-                && let Some(around) = block.parent.and_then(|id| self.tree.nodes.get(&id))
+                && let Some(around) = self.around_block(block)
             {
                 let content = inset(usable_padding_box(around), around.padding);
+                // Both can be in a group of their own.
+                let shift = self.tree.origin(around.id).x - self.tree.origin(block.id).x;
                 let mut area = block.border_box;
                 // A relative block moves without the area around it.
                 area.origin.y -= self.relative_offset(child, &css).y;
-                area.origin.x = content.origin.x + moved.x;
+                area.origin.x = content.origin.x + shift + moved.x;
                 area.size.width = content.size.width;
                 if area.size.height == 0.0 {
                     area.size.width = 0.0;
                 }
-                areas.push((block, area));
+                // Nor does its transform change that area.
+                if takes_transform(block) {
+                    area = self.tree.resolve(block.id, area);
+                    let start = self.tree.origin(around.id);
+                    let offset = around.scroll.as_deref().map(|scroll| scroll.offset);
+                    let offset = offset.unwrap_or_default();
+                    area.origin.x -= start.x + offset.x;
+                    area.origin.y -= start.y + offset.y;
+                    areas.push((around, area));
+                } else {
+                    areas.push((block, area));
+                }
             }
         }
+    }
+
+    /// The box whose content box a block is in.
+    fn around_block(&self, block: &Fragment) -> Option<&'a Fragment> {
+        self.ancestors(block)
+            .find(|around| around.kind != FragmentKind::Group)
     }
 
     pub fn ancestors(&self, fragment: &Fragment) -> impl Iterator<Item = &'a Fragment> + use<'a> {
@@ -509,7 +528,7 @@ impl<'a> Geometry<'a> {
                     self.tree.resolve(f.id, inset(f.border_box, border)).origin
                 });
         let top_left = self.tree.resolve(first.id, area).origin;
-        let inline = first.owner != owner || is_inline_slice(first);
+        let inline = self.is_inline_box(owner) && !first.kind.is_replaced();
         let html_root = self.document.html_element(owner) == Some("html")
             && self.document.quirks() != style::context::QuirksMode::Quirks;
         let quirks_body = self.document.html_element(owner) == Some("body")

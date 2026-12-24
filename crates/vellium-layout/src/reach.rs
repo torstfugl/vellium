@@ -273,10 +273,22 @@ impl BoxTree<'_> {
             [edges.top, edges.bottom] = ends(&grid.rows);
         } else {
             let mut end = FlowEnd::new(padding.top - origin.y);
-            for &child in self.layout_children(id) {
-                if self.in_flow(child) {
-                    edges = edges.union(self.margin_box(child, id, &mut end));
-                }
+            let mut in_flow = self
+                .layout_children(id)
+                .iter()
+                .copied()
+                .filter(|&child| self.in_flow(child));
+            for child in in_flow.clone() {
+                edges = edges.union(self.margin_box(child, id, &mut end));
+            }
+            // In a box with only text, the padding comes after the text also
+            // where that sticks out.
+            if let (Some(child), None) = (in_flow.next(), in_flow.next())
+                && let Content::Inline(inline) = &self[child].content
+            {
+                let width = inline.text_width();
+                edges.right = edges.right.max(edges.left + width);
+                edges.left = edges.left.min(edges.right - width);
             }
         }
         let edges = moved(edges, origin);

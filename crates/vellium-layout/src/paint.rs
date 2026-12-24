@@ -703,7 +703,10 @@ pub(crate) fn shows_part(css: &ComputedValues) -> bool {
 
 /// Whether an inline box has its own height, whatever is in it.
 pub(crate) fn has_own_height(css: &ComputedValues) -> bool {
+    let margin = css.get_margin();
     has_inline_box(css)
+        || !style::Zero::is_zero(&margin.margin_top)
+        || !style::Zero::is_zero(&margin.margin_bottom)
         || css.get_effects().opacity != 1.0
         || !css.get_outline().outline_style.none_or_hidden()
 }

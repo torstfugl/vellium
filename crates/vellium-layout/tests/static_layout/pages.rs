@@ -916,3 +916,81 @@ fn shifts_of_nested_inline_boxes_add_up() {
         ),
     ]);
 }
+
+#[test]
+fn padding_follows_text_that_sticks_out_of_a_scroller() {
+    check(&[
+        (
+            r#"<div style="width: 40px; padding: 10px; overflow: hidden; white-space: pre">continues a the b</div>"#,
+            &[([0.0, 0.0, 60.0, 40.0], [60, 40, 134, 40])],
+        ),
+        (
+            r#"<pre style="width: 40px; margin: 0; padding: 10px; overflow: hidden; font: inherit"><code style="font: inherit">continues a the b</code></pre>"#,
+            &[
+                ([0.0, 0.0, 60.0, 40.0], [60, 40, 134, 40]),
+                ([10.0, 11.0, 114.27, 17.0], [0, 0, 0, 0]),
+            ],
+        ),
+        (
+            r#"<div style="width: 40px; padding: 10px; overflow: hidden"><i style="display: inline-block; width: 90px; height: 5px"></i></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 40.0], [60, 40, 110, 40]),
+                ([10.0, 20.0, 90.0, 5.0], [90, 5, 90, 5]),
+            ],
+        ),
+        (
+            r#"<div style="width: 40px; padding: 10px; overflow: hidden">continues<div>a</div></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 60.0], [60, 60, 74, 60]),
+                ([10.0, 30.0, 40.0, 20.0], [40, 20, 40, 20]),
+            ],
+        ),
+        (
+            r#"<div style="width: 40px; padding: 10px; overflow: hidden"><div>continues</div></div>"#,
+            &[
+                ([0.0, 0.0, 60.0, 40.0], [60, 40, 74, 40]),
+                ([10.0, 10.0, 40.0, 20.0], [40, 20, 64, 20]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn text_higher_than_its_line_counts_in_what_scrolls() {
+    check(&[
+        (
+            r#"<div style="font-size: 28px; line-height: 1; overflow: auto">while</div>"#,
+            &[([0.0, 0.0, 640.0, 28.0], [625, 28, 625, 29])],
+        ),
+        (
+            r#"<div style="font-size: 28px; line-height: 20px">a</div>"#,
+            &[([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 25])],
+        ),
+        (
+            r#"<div style="font-size: 28px; line-height: normal; overflow: auto">while</div>"#,
+            &[([0.0, 0.0, 640.0, 32.0], [640, 32, 640, 32])],
+        ),
+    ]);
+}
+
+#[test]
+fn a_transform_of_a_block_does_not_move_the_inline_box_around_it() {
+    check(&[
+        (
+            r#"<div><span><div style="height: 20px; transform: translateX(50px)"></div></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 690, 20]),
+                ([0.0, 0.0, 640.0, 20.0], [0, 0, 0, 0]),
+                ([50.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+        (
+            r#"<div style="padding: 10px"><span>a<div style="height: 20px; transform: scale(2)"></div></span></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 60.0], [640, 60, 940, 60]),
+                ([10.0, 11.0, 620.0, 39.0], [0, 0, 0, 0]),
+                ([-300.0, 20.0, 1240.0, 40.0], [620, 20, 620, 20]),
+            ],
+        ),
+    ]);
+}
