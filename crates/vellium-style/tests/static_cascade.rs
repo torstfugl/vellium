@@ -63,6 +63,30 @@ fn cascades_packed_styles_in_tree_order_and_reacts_to_viewport_media() {
 }
 
 #[test]
+fn a_packed_sheet_follows_its_link_when_that_changes_before_the_first_update() {
+    let pack = fixture();
+    let update = |attribute: u32, value: &str| {
+        let (mut doc, mut decoder, mut cascade) = load(&pack);
+        let edit = batch_bytes(&[record(Opcode::SetAttr, LINK, attribute, 0)], &[value]);
+        doc.apply_journal(&mut decoder, &edit).unwrap();
+        cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+        let first = width(&doc, CARD);
+        // Every sheet is parsed again.
+        cascade.set_preferences(&vellium_types::engine::MediaState {
+            color_scheme: vellium_types::engine::ColorScheme::Dark,
+            ..Default::default()
+        });
+        cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+        assert_eq!(width(&doc, CARD), first);
+        first
+    };
+    let (rel, media) = (10, 11);
+    assert_eq!(update(media, "(min-width: 700px)"), 280.0);
+    assert_eq!(update(media, "(min-width: 900px)"), 160.0);
+    assert_eq!(update(rel, "icon"), 160.0);
+}
+
+#[test]
 fn cascades_scrollbar_gutter_and_supports_valid_values() {
     use style::values::computed::ScrollbarGutter as Gutter;
     let pack = fixture();

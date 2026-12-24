@@ -20,7 +20,7 @@ use style::parser::ParserContext;
 use style::properties::{ComputedValues, style_structs::Font};
 use style::queries::values::PrefersColorScheme;
 use style::servo_arc::Arc;
-use style::shared_lock::{StylesheetGuards, ToCssWithGuard};
+use style::shared_lock::{SharedRwLock, StylesheetGuards, ToCssWithGuard};
 use style::stylesheets::{
     AllRules, AllowImportRules, CssRule, CssRuleType, CustomMediaEvaluator, CustomMediaMap,
     DocumentStyleSheet, InsertRuleContext, Origin, Stylesheet,
@@ -70,6 +70,8 @@ impl std::error::Error for LoadError {}
 pub struct Cascade<'a> {
     pack: &'a Pack,
     packed_links: BTreeMap<NodeId, vellium_assets::Script<'a>>,
+    /// The sheets of the packed links that no update has used yet.
+    ahead: BTreeMap<NodeId, std::thread::JoinHandle<(Source, DocumentStyleSheet)>>,
     blob_resolver: Option<std::sync::Arc<vellium_assets::BlobResolver>>,
     document_url: Url,
     media: MediaData,
@@ -166,6 +168,7 @@ impl<'a> Cascade<'a> {
             .filter(|entry| entry.kind == ScriptKind::ExternalStylesheet)
             .map(|entry| (entry.node, entry))
             .collect();
+        cascade.parse_ahead(&document);
         Ok((document, decoder, cascade))
     }
 
@@ -205,6 +208,7 @@ impl<'a> Cascade<'a> {
             Self {
                 pack,
                 packed_links: BTreeMap::new(),
+                ahead: BTreeMap::new(),
                 blob_resolver: None,
                 document_url,
                 media,
@@ -908,17 +912,10 @@ impl<'a> Cascade<'a> {
                         )
                     } else {
                         let (asset, url) = if let Some(entry) = self.packed_links.get(&id) {
-                            let path = entry.payload.to_string_lossy();
-                            let Some(asset) = self.pack.entry(&path) else {
+                            let Some(packed) = self.packed_sheet(entry) else {
                                 continue;
                             };
-                            let base = entry.base_url.to_string_lossy();
-                            let url = self
-                                .document_url
-                                .join(&base)
-                                .and_then(|base| base.join(&path))
-                                .unwrap_or_else(|_| self.document_url.clone());
-                            (asset, url)
+                            packed
                         } else {
                             // A link inserted after load: same-origin hrefs read the pack,
                             // as same-origin fetches do. Anything else does not load.
@@ -934,12 +931,7 @@ impl<'a> Cascade<'a> {
                             };
                             (asset, url)
                         };
-                        (
-                            String::from_utf8_lossy(&asset.bytes)
-                                .trim_start_matches('\u{feff}')
-                                .to_owned(),
-                            url,
-                        )
+                        (asset_text(&asset.bytes), url)
                     }
                 }
                 _ => continue,
@@ -981,6 +973,12 @@ impl<'a> Cascade<'a> {
             inline_styles,
         }
     }
+}
+
+fn asset_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .trim_start_matches('\u{feff}')
+        .to_owned()
 }
 
 /// A constructed stylesheet's rule text.
@@ -1152,8 +1150,18 @@ fn slider_parts(css: &str) -> std::borrow::Cow<'_, str> {
 }
 
 fn parse_sheet(source: &Source, document: &Document, origin: Origin) -> DocumentStyleSheet {
-    let lock = document.style_lock();
-    let quirks = document.quirks();
+    let sheet = parse_rules(source, document.style_lock(), document.quirks(), origin);
+    judge_supports(source, &sheet);
+    sheet
+}
+
+/// Parses a sheet without taking the lock, which the document's thread can hold.
+fn parse_rules(
+    source: &Source,
+    lock: &SharedRwLock,
+    quirks: QuirksMode,
+    origin: Origin,
+) -> DocumentStyleSheet {
     let url = source.url.clone().into();
     let mut context = ParserContext::new(
         origin,
@@ -1179,15 +1187,18 @@ fn parse_sheet(source: &Source, document: &Document, origin: Origin) -> Document
         quirks,
         AllowImportRules::No,
     );
+    DocumentStyleSheet(Arc::new(sheet))
+}
+
+fn judge_supports(source: &Source, sheet: &DocumentStyleSheet) {
     if source
         .css
         .as_bytes()
         .windows(b"@supports".len())
         .any(|window| window.eq_ignore_ascii_case(b"@supports"))
     {
-        support::judge_supports_rules(&sheet);
+        support::judge_supports_rules(&sheet.0);
     }
-    DocumentStyleSheet(Arc::new(sheet))
 }
 
 fn media_context(url: &style::stylesheets::UrlExtraData, quirks: QuirksMode) -> ParserContext<'_> {

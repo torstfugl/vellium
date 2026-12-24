@@ -4,7 +4,9 @@
 use style::stylesheets::{DocumentStyleSheet, Origin};
 use vellium_mirror::Document;
 
-use super::{Cascade, Source, parse_sheet};
+use url::Url;
+
+use super::{Cascade, Source, asset_text, judge_supports, parse_rules, parse_sheet};
 
 /// A source that only ever grows is parsed again as a whole after this many
 /// additions.
@@ -15,6 +17,61 @@ const MAX_PARTS: usize = 32;
 pub(super) type Parts = Vec<DocumentStyleSheet>;
 
 impl Cascade<'_> {
+    /// Parses the packed stylesheets on other threads, while the document's
+    /// thread starts the page.
+    pub(super) fn parse_ahead(&mut self, document: &Document) {
+        for (&node, entry) in &self.packed_links {
+            let Some((asset, url)) = self.packed_sheet(entry) else {
+                continue;
+            };
+            let media = document.attribute(node, "media");
+            let media = media.map(String::from_utf16_lossy).unwrap_or_default();
+            let (lock, quirks) = (document.style_lock().clone(), document.quirks());
+            let parse = move || {
+                let source = Source {
+                    css: asset_text(&asset.bytes),
+                    url,
+                    media,
+                    inline_owner: None,
+                    owner: Some(node),
+                    whole_rules: false,
+                };
+                let sheet = parse_rules(&source, &lock, quirks, Origin::Author);
+                (source, sheet)
+            };
+            let thread = std::thread::Builder::new().name("vellium-css".into());
+            if let Ok(thread) = thread.spawn(parse) {
+                self.ahead.insert(node, thread);
+            }
+        }
+    }
+
+    /// The file a packed link names, and its URL.
+    pub(super) fn packed_sheet(
+        &self,
+        entry: &vellium_assets::Script<'_>,
+    ) -> Option<(vellium_assets::Asset<'_>, Url)> {
+        let path = entry.payload.to_string_lossy();
+        let asset = self.pack.entry(&path)?;
+        let base = entry.base_url.to_string_lossy();
+        let url = self
+            .document_url
+            .join(&base)
+            .and_then(|base| base.join(&path))
+            .unwrap_or_else(|_| self.document_url.clone());
+        Some((asset, url))
+    }
+
+    /// The sheet [`Self::parse_ahead`] made of the same source.
+    fn take_ahead(&mut self, source: &Source) -> Option<DocumentStyleSheet> {
+        let thread = self.ahead.remove(&source.owner?)?;
+        let (parsed, sheet) = thread.join().ok()?;
+        (parsed == *source).then(|| {
+            judge_supports(source, &sheet);
+            sheet
+        })
+    }
+
     /// Parses the sources that changed and takes over the sheets of the rest.
     /// Returns whether the selectors of the changed rules tell which elements
     /// they reach. Otherwise the whole document has to be restyled.
@@ -74,7 +131,9 @@ impl Cascade<'_> {
         source: &Source,
         next: Option<&DocumentStyleSheet>,
     ) -> DocumentStyleSheet {
-        let sheet = parse_sheet(source, document, Origin::Author);
+        let sheet = self
+            .take_ahead(source)
+            .unwrap_or_else(|| parse_sheet(source, document, Origin::Author));
         self.resolve_sheet_media(document, &sheet, &source.url);
         let guard = document.style_lock().read();
         match next {
