@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- Transforms, positions and effects on table rows, row groups and cells. A row
+     draws its background in each cell, and collapsed borders stay behind. -->
+<html>
+<meta charset="utf-8">
+<title>Table rows that move</title>
+<style>
+  body { margin: 0; background: white; }
+  .case { position: absolute; width: 180px; height: 110px; }
+  table { border-spacing: 4px; background: #ddd; }
+  td, th { width: 32px; height: 20px; padding: 0; background: rgba(0, 0, 255, 0.2); }
+  .collapse { border-collapse: collapse; }
+  .collapse td { border: 2px solid #333; }
+  .bright { background: linear-gradient(90deg, red, lime); }
+  .gold { background: gold; }
+  .clear td { background: none; }
+</style>
+<div class="case" style="left: 20px; top: 20px">
+  <table><tr class="bright"><td><td><td><tr class="gold" style="transform: translate(12px, 6px)"><td><td><td></table>
+</div>
+<div class="case" style="left: 200px; top: 20px">
+  <table><tr class="bright" style="opacity: 0.5"><td><td><td><tr style="filter: invert(1)"><td><td><td></table>
+</div>
+<div class="case" style="left: 380px; top: 20px">
+  <table>
+    <tr class="bright" style="position: relative; z-index: 1; top: 14px; left: 10px"><td><td><td>
+    <tr class="gold"><td><td><td>
+  </table>
+</div>
+<div class="case" style="left: 560px; top: 20px">
+  <table>
+    <tbody class="gold" style="transform: scale(1.25); transform-origin: 0 0"><tr><td><td><td>
+    <tbody><tr class="bright" style="transform: translateY(8px)"><td><td><td>
+  </table>
+</div>
+<div class="case" style="left: 20px; top: 130px">
+  <table class="clear">
+    <tr class="gold"><td style="position: relative; top: 8px"><td style="transform: translateY(8px); background: rgba(0, 0, 255, 0.4)"><td style="border-radius: 10px">
+    <tr class="bright"><td><td style="visibility: hidden"><td>
+  </table>
+</div>
+<div class="case" style="left: 200px; top: 130px">
+  <table>
+    <tr class="bright"><td rowspan="2"><td><td>
+    <tr class="gold" style="clip-path: inset(3px 12px)"><td><td>
+  </table>
+</div>
+<div class="case" style="left: 380px; top: 130px">
+  <table>
+    <tr style="outline: 3px solid green"><td><td><td>
+    <tr style="box-shadow: 4px 4px red"><td><td><td>
+  </table>
+</div>
+<div class="case" style="left: 560px; top: 130px">
+  <table>
+    <tr class="gold" style="position: relative"><td><td><td>
+      <div style="position: absolute; right: 0; bottom: 0; width: 50px; height: 8px; background: teal"></div>
+    <tr><td><td><td>
+  </table>
+</div>
+<div class="case" style="left: 20px; top: 240px">
+  <table class="collapse"><tr class="bright"><td><td><td><tr class="gold"><td><td><td></table>
+</div>
+<div class="case" style="left: 200px; top: 240px">
+  <table class="collapse"><tr class="bright" style="transform: translate(12px, 8px)"><td><td><td><tr><td><td><td></table>
+</div>
+<div class="case" style="left: 380px; top: 240px">
+  <table class="collapse">
+    <tbody class="gold" style="position: relative; left: 10px; top: 6px"><tr><td><td><td>
+    <tbody><tr><td><td><td>
+  </table>
+</div>
+<div class="case" style="left: 560px; top: 240px">
+  <table class="collapse" style="border: 6px solid black">
+    <tr style="border: 4px solid red"><td><td style="border: 4px solid blue"><td>
+    <tr><td style="border-style: hidden"><td><td style="border-width: 6px">
+  </table>
+</div>
+<div class="case" style="left: 20px; top: 360px; height: 80px; overflow: hidden scroll; scrollbar-width: none" id="scroller">
+  <table>
+    <thead style="position: sticky; top: 0; z-index: 1"><tr class="gold"><th><th><th>
+    <tbody>
+      <tr class="bright" style="transform: translateY(-12px)"><td><td><td>
+      <tr><td><td><td>
+      <tr><td><td><td>
+      <tr><td><td><td>
+      <tr><td><td><td>
+  </table>
+</div>
+<div class="case" style="left: 200px; top: 360px">
+  <table style="direction: rtl" class="collapse">
+    <tr><td style="border: 6px solid red"><td><td>
+    <tr class="gold" style="transform: rotate(180deg)"><td><td><td>
+  </table>
+</div>
+<script>
+  document.getElementById("scroller").scrollTop = 20;
+</script>
+</html>
