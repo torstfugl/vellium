@@ -263,7 +263,9 @@ impl BoxTree<'_> {
         }
         let mut output = match &tree[id].content {
             Content::Inline(_) => tree.inline_layout(id, input),
-            Content::Part(_) => unreachable!("a table lays out its rows"),
+            Content::Part(_) | Content::Column(_) => {
+                unreachable!("a table lays out its rows and columns")
+            }
             Content::InlineEdge(_) | Content::InlineMark => {
                 unreachable!("inline edges are measured by Parley")
             }

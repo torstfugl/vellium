@@ -5,8 +5,9 @@ use style::values::specified::box_::Overflow;
 use vellium_types::{
     Point, Rect, Size,
     fragment::{
-        BackgroundClip, Edges, Fragment, FragmentContent, FragmentId, FragmentKind, PaintValues,
-        PointerEvents, PositionKind, ResizeGrip, ScrollFrame, StickyConstraints, Visibility,
+        BackgroundClip, DisplayKind, Edges, Fragment, FragmentContent, FragmentId, FragmentKind,
+        PaintValues, PointerEvents, PositionKind, ResizeGrip, ScrollFrame, StickyConstraints,
+        Visibility,
     },
 };
 
@@ -50,6 +51,17 @@ fn row_paint(style: &mut PaintValues) {
         style.stacking.visibility = Visibility::Visible;
         style.box_paint.outline = Default::default();
     }
+}
+
+/// Leaves only the background of a table column, which is all it draws.
+fn column_paint(style: &mut PaintValues) {
+    let paint = std::mem::take(style);
+    style.stacking.display = DisplayKind::Block;
+    style.interaction.pointer_events = PointerEvents::None;
+    style.art.color = paint.art.color;
+    style.art.background_color = paint.art.background_color;
+    style.box_paint.backgrounds = paint.box_paint.backgrounds;
+    style.box_paint.background_clip = paint.box_paint.background_clip;
 }
 
 impl Emitter<'_, '_> {
@@ -273,6 +285,9 @@ impl Emitter<'_, '_> {
                 if part.is_some() {
                     row_paint(&mut style);
                 }
+                if matches!(data.content, Content::Column(_)) {
+                    column_paint(&mut style);
+                }
                 if self.tree.shares_borders(data) {
                     // The table draws them, and the backgrounds of the cells stay
                     // inside.
@@ -365,6 +380,9 @@ impl Emitter<'_, '_> {
                             .is_some_and(|css| paint::has_background(css)) =>
                     {
                         FragmentContent::Cells(part.areas.as_slice().into())
+                    }
+                    Content::Column(column) => {
+                        FragmentContent::Cells(column.areas.as_slice().into())
                     }
                     Content::Table(table) => table
                         .borders(self.tree)

@@ -488,6 +488,7 @@ impl BoxTree<'_> {
             }
             Content::Replaced(..)
             | Content::Control(_)
+            | Content::Column(_)
             | Content::InlineEdge(_)
             | Content::InlineMark => return None,
         }

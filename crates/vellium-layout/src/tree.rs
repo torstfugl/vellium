@@ -174,6 +174,9 @@ pub(crate) enum Content {
     Table(Box<table::Table>),
     /// A row or row group. The table lays it out with the cells in it.
     Part(Box<table::PartContent>),
+    /// The background of a table column or column group. These come before all
+    /// else in the table.
+    Column(Box<table::PartContent>),
     InlineEdge(bool),
     /// The place on the line of an inline box with nothing in it.
     InlineMark,

@@ -902,6 +902,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             ..TableGrid::default()
         };
         self.table_columns(&mut grid, &children);
+        self.column_boxes(table, &grid);
         for node in ordered {
             match self.table_display(node) {
                 Some(
@@ -996,6 +997,31 @@ impl<'a, 'b> Builder<'a, 'b> {
                     });
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Makes boxes for the columns that draw a background, those of groups
+    /// under those of the columns in them.
+    fn column_boxes(&mut self, table: Id, grid: &TableGrid) {
+        for is_group in [true, false] {
+            for (index, column) in grid.column_parts.iter().enumerate() {
+                if column.is_group != is_group || !crate::paint::has_background(&column.css) {
+                    continue;
+                }
+                let id = self.tree.add(
+                    column.owner,
+                    FragmentKind::Box,
+                    Some(column.css.clone()),
+                    Style::default(),
+                    Content::Column(Box::new(crate::table::PartContent {
+                        index,
+                        areas: Vec::new(),
+                    })),
+                );
+                // Its element has the place that the table knows.
+                self.tree[id].anonymous = true;
+                self.tree[table].children.push(id);
             }
         }
     }

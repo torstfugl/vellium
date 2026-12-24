@@ -188,3 +188,73 @@ fn a_row_group_with_a_height_gives_it_to_its_rows() {
     assert_eq!(rect(&mut page, "y"), [2., 42., 20., 30.]);
     assert_eq!(rect(&mut page, "z"), [2., 74., 20., 124.]);
 }
+
+/// The areas are those that Chromium fills, from the column's own place.
+#[test]
+fn a_column_draws_its_background_in_each_cell_that_starts_in_it() {
+    let red = "background: red";
+    let cases: &[(&str, &str, &str, &[[f32; 4]])] = &[
+        ("", red, "", &[[0., 0., 20., 10.], [0., 12., 20., 10.]]),
+        (
+            "",
+            red,
+            "position: relative; left: 9px",
+            &[[9., 0., 20., 10.], [0., 12., 20., 10.]],
+        ),
+        (
+            "",
+            red,
+            "transform: translateX(9px)",
+            &[[0., 0., 20., 10.], [0., 12., 20., 10.]],
+        ),
+        ("", red, "visibility: hidden", &[[0., 12., 20., 10.]]),
+        (
+            "",
+            "visibility: hidden; opacity: 0.5; border-radius: 9px; background: red",
+            "",
+            &[[0., 0., 20., 10.], [0., 12., 20., 10.]],
+        ),
+        ("", "width: 20px", "", &[]),
+    ];
+    for &(table, column, cell, expected) in cases {
+        let mut fixture = Fixture::new(CSS);
+        let markup = format!(
+            r#"<table id="t" style="{table}"><col id="a" style="{column}"></col><tr id="r"><td id="x" style="{cell}"><div></div></td><td><div></div></td></tr><tr><td colspan="1"><div></div></td></tr></table>"#
+        );
+        let built = build(&mut fixture, &markup);
+        let pack = fixture.pack();
+        let mut page = Page::open(&pack, built);
+        page.engine
+            .update_layout(&super::query_tests::input())
+            .unwrap();
+        let id = NodeId::from_raw(page.ids["a"]);
+        let tree = page.engine.snapshot().0;
+        let drawn = tree.nodes.values().find(|fragment| fragment.owner == id);
+        let areas = drawn.map_or_else(Vec::new, |fragment| {
+            let FragmentContent::Cells(cells) = &fragment.content else {
+                panic!("the cells of a column");
+            };
+            assert_eq!(fragment.style.properties.opacity, 1.0);
+            let rects = cells.iter().map(|cell| cell.rect);
+            rects
+                .map(|r| [r.origin.x, r.origin.y, r.size.width, r.size.height])
+                .collect()
+        });
+        assert_eq!(areas, expected, "{markup}");
+        // The column still has its place, and all it draws is under the rows.
+        assert_eq!(rect(&mut page, "a"), [2., 2., 20., 22.], "{markup}");
+        let tree = page.engine.snapshot().0;
+        let table = NodeId::from_raw(page.ids["t"]);
+        let table = tree.nodes.values().find(|f| f.owner == table).unwrap();
+        if let Some(first) = drawn_first(tree, table).filter(|_| !expected.is_empty()) {
+            assert_eq!(first, id, "{markup}");
+        }
+    }
+}
+
+fn drawn_first(
+    tree: &vellium_types::fragment::FragmentTree,
+    table: &vellium_types::fragment::Fragment,
+) -> Option<NodeId> {
+    Some(tree.nodes.get(table.children.first()?)?.owner)
+}

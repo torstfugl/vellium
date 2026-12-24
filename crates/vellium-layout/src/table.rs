@@ -77,7 +77,8 @@ impl ColumnSizes {
     }
 }
 
-/// A column or column group. It has no box, only a place and borders to share.
+/// A column or column group. It has a place and borders to share, and a box
+/// only to draw its background.
 #[derive(Debug)]
 pub(crate) struct ColumnPart {
     pub(crate) owner: NodeId,
@@ -130,10 +131,10 @@ pub(crate) struct Tracks {
     end: f32,
 }
 
-/// What a row or row group keeps besides its box.
+/// What a row, a row group or a column keeps besides its box.
 #[derive(Debug)]
 pub(crate) struct PartContent {
-    /// Its index in the table's parts.
+    /// Its index in the table's parts, or in those of its columns.
     pub(crate) index: usize,
     /// Where it draws its background: in the place and shape of each cell.
     pub(crate) areas: Vec<CellArea>,
@@ -533,14 +534,12 @@ pub(crate) fn set_style(tree: &mut BoxTree<'_>, id: Id, style: Rc<BoxStyle>) {
 /// The boxes of a table's cells in the order of the table's list, from its own
 /// box and those of its rows and row groups.
 fn cells_in(tree: &BoxTree<'_>, id: Id, table: &Table) -> Vec<Id> {
-    if table.boxes.is_empty() {
-        return tree[id].children.clone();
-    }
     let mut cells = Vec::with_capacity(table.cells.len());
     let mut pending: Vec<Id> = tree[id].children.iter().rev().copied().collect();
     while let Some(id) = pending.pop() {
         match tree[id].content {
             Content::Part(_) => pending.extend(tree[id].children.iter().rev()),
+            Content::Column(_) => {}
             _ => cells.push(id),
         }
     }
@@ -1065,6 +1064,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         include(overflow, reach);
     }
     parts.place(tree, row_width, rtl, &mut overflow_rect, &mut candidates);
+    place_columns(tree, id, table, &children);
     // Cells are placed in the border-box frame; overflow is relative to the
     // padding box.
     let overflow_rect = overflow_rect.map_or(Rect::ZERO, |rect| Rect {
@@ -1091,6 +1091,59 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         },
     });
     output
+}
+
+/// Places the boxes of the columns, with the cells that start in each. As in
+/// Chromium they draw their backgrounds in all of such a cell.
+fn place_columns(tree: &mut BoxTree<'_>, id: Id, table: &Table, cells: &[Id]) {
+    for index in 0..tree[id].children.len() {
+        let column = tree[id].children[index];
+        let Content::Column(content) = &tree[column].content else {
+            break;
+        };
+        let columns = &table.column_parts[content.index].columns;
+        let rect = table.tracks.column_rect(columns);
+        let areas = table.cells.iter().zip(cells);
+        let areas = areas.filter(|(cell, _)| columns.contains(&cell.column));
+        let areas = areas.filter_map(|(_, &cell)| {
+            let layout = tree[cell].layout;
+            let mut area = CssRect::new(
+                layout.location.x - rect.origin.x,
+                layout.location.y - rect.origin.y,
+                layout.size.width,
+                layout.size.height,
+            );
+            let mut parent = tree[cell].parent;
+            while let Some(part) = parent.filter(|&part| part != id) {
+                area.origin.x += tree[part].layout.location.x;
+                area.origin.y += tree[part].layout.location.y;
+                parent = tree[part].parent;
+            }
+            if table.collapsed.is_some() {
+                area = crate::fragments::inset(area, crate::fragments::edges(layout.border));
+            }
+            cell_area(area, tree[cell].css.as_ref()?)
+        });
+        let areas = areas.collect();
+        tree.set_unrounded_layout(
+            column,
+            &Layout {
+                location: Point {
+                    x: rect.origin.x,
+                    y: rect.origin.y,
+                },
+                size: Size {
+                    width: rect.size.width,
+                    height: rect.size.height,
+                },
+                ..Layout::new()
+            },
+        );
+        if let Content::Column(content) = &mut tree[column].content {
+            content.areas = areas;
+        }
+        tree.boxes.mark_stale(column);
+    }
 }
 
 /// Whether a table is in a flex or grid box or a cell, at any depth. Its width
