@@ -19,7 +19,7 @@ use style::context::{
     QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters, SharedStyleContext,
     StyleContext,
 };
-use style::data::{ElementDataMut, ElementDataRef, RestyleKind};
+use style::data::{ElementDataMut, ElementDataRef, ElementStyles, RestyleKind};
 use style::dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot};
 use style::global_style_data::GLOBAL_STYLE_DATA;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -2099,7 +2099,18 @@ impl Document {
         pseudo: &PseudoElement,
         stylist: &Stylist,
     ) -> Option<Arc<ComputedValues>> {
-        let originating = self.computed_style(id)?;
+        let originating = match self.computed_style(id) {
+            Some(css) => css,
+            None => {
+                let styles = self.undisplayed_styles(id, stylist)?;
+                if pseudo.is_eager()
+                    && let Some(css) = styles.pseudos.get(pseudo)
+                {
+                    return Some(css.clone());
+                }
+                styles.primary().clone()
+            }
+        };
         if let Some(css) = self.pseudo_style(id, *pseudo) {
             return Some(css);
         }
@@ -2130,6 +2141,40 @@ impl Document {
             &guards,
             Some(&originating),
             Some(node),
+        ))
+    }
+
+    /// The styles of an element that no restyle reaches, since something around it is not displayed.
+    pub fn undisplayed_styles(&self, id: NodeId, stylist: &Stylist) -> Option<ElementStyles> {
+        let _layout = LayoutThread::enter();
+        let _tree = TraversalTree::new(self);
+        let element = NodeRef(self.node(id)?).as_element()?;
+        let guard = self.style_lock.read();
+        let snapshot_map = SnapshotMap::new();
+        let shared = SharedStyleContext {
+            traversal_flags: style::traversal_flags::TraversalFlags::empty(),
+            stylist,
+            options: GLOBAL_STYLE_DATA.options.clone(),
+            guards: StylesheetGuards {
+                author: &guard,
+                ua_or_user: &guard,
+            },
+            visited_styles_enabled: false,
+            animations: self.motion.sets.clone(),
+            current_time_for_animations: self.motion.now,
+            snapshot_map: &snapshot_map,
+            registered_speculative_painters: &NoPaintWorklets,
+        };
+        let mut context = style::context::StyleContext {
+            shared: &shared,
+            thread_local: &mut style::context::ThreadLocalStyleContext::new(),
+        };
+        Some(style::traversal::resolve_style(
+            &mut context,
+            element,
+            style::stylist::RuleInclusion::All,
+            None,
+            None,
         ))
     }
 

@@ -119,6 +119,9 @@ test("copied and pasted formatting is Chromium's", options, () => compareInput([
   [host("<p>a[b]c</p>"), "ctrl+c", "ctrl+shift+v"],
   [host("<p>a[b]c</p>"), "ctrl+Insert", "shift+Delete", "shift+Insert"],
   ["<input id=h type=password value='a[b]c'>", "ctrl+c", "ctrl+x"],
+  // Slate reads the lines of what is copied from a container that is not displayed.
+  ["<div hidden><p id=p>a</p><ul><li id=l>b</li></ul></div><div id=h></div>",
+    { run: "host.textContent = ['p', 'l'].map(id => getComputedStyle(document.getElementById(id)).display)" }],
 ].map(([markup, ...steps]) => [markup, ...steps, { run: "log.length = 0" }])));
 
 test("a composition ends where it is and is one step to undo", options, () => compareInput([

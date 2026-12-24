@@ -4054,3 +4054,38 @@ fn inherited_style_reads_leave_dirty_geometry_for_the_first_used_value() {
     );
     assert_ne!(generation, doc.snapshot().0.generation);
 }
+
+#[test]
+fn elements_inside_one_that_is_not_displayed_have_computed_styles() {
+    let mut fixture = Fixture::new(
+        "div { display: none; color: rgb(1, 2, 3) } p { font-weight: 700 } p::before { content: 'x'; color: rgb(4, 5, 6) }",
+    );
+    let hidden = fixture.element(BODY, "div", &[]);
+    let paragraph = fixture.element(hidden, "p", &[]);
+    let bold = fixture.element(paragraph, "b", &[("style", "width: 50%")]);
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    for (node, pseudo, property, expected) in [
+        (hidden, None, "display", "none"),
+        (paragraph, None, "display", "block"),
+        (paragraph, None, "color", "rgb(1, 2, 3)"),
+        (paragraph, Some(Pseudo::Before), "color", "rgb(4, 5, 6)"),
+        (bold, None, "display", "inline"),
+        (bold, None, "font-weight", "700"),
+        (bold, None, "width", "50%"),
+    ] {
+        let query = Query::ComputedStyle {
+            node: id(node),
+            pseudo,
+            property,
+        };
+        assert_eq!(
+            engine.query(&input(), query).unwrap(),
+            QueryValue::String(expected.to_owned()),
+            "{property}"
+        );
+    }
+}

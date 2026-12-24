@@ -587,7 +587,10 @@ impl<'a> Cascade<'a> {
         }
         match pseudo {
             Some(pseudo) => document.query_pseudo_style(node, pseudo, &self.stylist),
-            None => document.computed_style(node),
+            None => document.computed_style(node).or_else(|| {
+                let styles = document.undisplayed_styles(node, &self.stylist)?;
+                Some(styles.primary().clone())
+            }),
         }
     }
 
