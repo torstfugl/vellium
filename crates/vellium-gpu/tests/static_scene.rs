@@ -4702,8 +4702,8 @@ fn random_scrolls_among_effects_match_a_full_draw() {
             (state % below) as f32
         };
         let scale = [1.0, 1.0, 1.0, 1.5, 2.0][seed as usize % 5];
-        // In every third scene the only effects are in the scrollers, and most
-        // of the time out of view.
+        // In every third scene the only effects are in the scrollers, and out of
+        // view until those scroll.
         let hidden = seed % 3 == 0;
         // More than one tile in each direction.
         let mut scene = Scene::new([1100, 700], scale, solid(color(0.8, 0.8, 0.8)));
@@ -4757,9 +4757,10 @@ fn random_scrolls_among_effects_match_a_full_draw() {
             scrollers.push(id);
             // What scrolls in it: boxes with effects, or another scroller.
             for _ in 0..random(3) as usize {
+                let above = if hidden { h + random(40) } else { 0.0 };
                 let inner = Rect::new(
                     rect.origin.x + random(w as u32),
-                    rect.origin.y + random(content as u32),
+                    rect.origin.y + above + random((content - above) as u32),
                     random(w as u32) + 1.0,
                     random(h as u32) + 1.0,
                 );
@@ -4831,5 +4832,5 @@ fn random_scrolls_among_effects_match_a_full_draw() {
     }
     let count = failures.len();
     assert!(count == 0, "{count} failed\n{}", failures.join("\n"));
-    assert!(kept > drawn / 60, "{kept} of {drawn} kept pixels");
+    assert!(kept > drawn / 20, "{kept} of {drawn} kept pixels");
 }
