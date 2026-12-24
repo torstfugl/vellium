@@ -1403,6 +1403,15 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
 
 /// Where the retained scene and a full draw differ.
 fn tile_differences(gpu: &mut StaticRenderer, frame: &CommittedFrame) -> Option<String> {
+    tile_differences_over(gpu, frame, 0)
+}
+
+/// Where they differ by more than some steps of a channel.
+fn tile_differences_over(
+    gpu: &mut StaticRenderer,
+    frame: &CommittedFrame,
+    steps: u8,
+) -> Option<String> {
     let cached = gpu.render_cached_rgba(frame).unwrap();
     let full = gpu.render_rgba(frame).unwrap();
     if cached == full {
@@ -1415,7 +1424,11 @@ fn tile_differences(gpu: &mut StaticRenderer, frame: &CommittedFrame) -> Option<
         .iter()
         .zip(full.as_chunks::<4>().0)
         .enumerate()
-        .filter(|(_, (cached, full))| cached != full);
+        .filter(|(_, (cached, full))| {
+            let mut channels = cached.iter().zip(*full);
+            channels.any(|(cached, full)| cached.abs_diff(*full) > steps)
+        });
+    differences.clone().next()?;
     let sample: Vec<_> = differences
         .clone()
         .take(8)
@@ -2766,7 +2779,7 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
         gpu.tile_stats(),
         TileStats {
             rasterized: 3,
-            shifted: 3,
+            shifted: 6,
             reused: 0
         }
     );
@@ -2802,7 +2815,7 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
         gpu.tile_stats(),
         TileStats {
             rasterized: 5,
-            shifted: 1,
+            shifted: 6,
             reused: 0
         }
     );
@@ -4837,6 +4850,331 @@ fn random_scrolls_among_effects_match_a_full_draw() {
     let count = failures.len();
     assert!(count == 0, "{count} failed\n{}", failures.join("\n"));
     assert!(kept > drawn / 30, "{kept} of {drawn} kept pixels");
+}
+
+/// Adds a box that keeps its identity from one scene to the next.
+fn put(
+    scene: &mut Scene,
+    parent: FragmentId,
+    id: u64,
+    rect: Rect,
+    style: PaintValues,
+) -> &mut Fragment {
+    let id = FragmentId(id);
+    let around = scene.tree.nodes.get_mut(&parent).unwrap();
+    around.children = [&*around.children, &[id]].concat().into();
+    let node = fragment(id, Some(parent), rect, style);
+    scene.tree.nodes.insert(id, node);
+    scene.tree.nodes.get_mut(&id).unwrap()
+}
+
+fn scroll_in(node: &mut Fragment, content: f32, offset: f32) {
+    let rect = node.border_box;
+    node.scroll = Some(Box::new(ScrollFrame {
+        owner: node.owner,
+        offset: Point { x: 0.0, y: offset },
+        generation: offset.to_bits().into(),
+        moved: Default::default(),
+        scrollport: rect,
+        content: Rect::new(rect.origin.x, rect.origin.y, rect.size.width, content),
+        gutter: Default::default(),
+        scroll_x: false,
+        scroll_y: true,
+        clip_x: true,
+        clip_y: true,
+    }));
+}
+
+/// A note as an editor shows it: only the rows near the view are there, those
+/// that come and go above it change the offset, and there are boxes around the
+/// scrollport, over it and in its corners.
+#[test]
+fn random_rows_that_come_and_go_while_a_page_scrolls_match_a_full_draw() {
+    let Some(mut gpu) = gpu() else { return };
+    let font = FontInstanceId(4);
+    let (sender, receiver) = resource_channel();
+    let mut keys = std::collections::HashSet::new();
+    let mut prefix = ResourceSeq(0);
+    let (mut kept, mut drawn) = (0, 0);
+    let mut failures = Vec::new();
+    for seed in faded_seeds() {
+        let mut state = 0x9e37_79b9_u32.wrapping_mul(seed + 1);
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state % below) as f32
+        };
+        let scale = [1.0, 2.0, 1.25, 1.5][seed as usize % 4];
+        let css = [1100.0, 700.0].map(|side: f32| (side / scale as f32).floor());
+        let around = [0.0, 4.0, 20.0][random(3) as usize];
+        let round = [0.0, 9.0, 30.0][random(3) as usize];
+        let line = random(3);
+        let (shadow, overlay, fade) = (random(2) == 0.0, random(4), random(3) == 0.0);
+        let port = Rect::new(
+            around + 160.0,
+            around + 40.0,
+            css[0] - 2.0 * around - 160.0,
+            css[1] - 2.0 * around - 40.0,
+        );
+        // Where the first row is, how high each is and what it shows.
+        let mut top = port.origin.y + 3000.0;
+        let mut first = 1000_u64;
+        let mut rows: Vec<(f32, u32)> = (0..30)
+            .map(|_| (20.0 + random(90) + random(4) / 4.0, random(9) as u32))
+            .collect();
+        let mut offset = 3000.0;
+        let mut previous: Option<CommittedFrame> = None;
+        for step in 1..10 {
+            let mut scene = Scene::new([1100, 700], scale, solid(color(0.1, 0.1, 0.1)));
+            scene.viewport.css = Size {
+                width: 1100.0 / scale as f32,
+                height: 700.0 / scale as f32,
+            };
+            let mut panel = solid(color(0.15, 0.2, 0.25));
+            panel.box_paint.radii = [position(0.0, 0.0); 4].map(|_| Position2D {
+                x: length(round),
+                y: length(round),
+            });
+            let side = BorderSide {
+                style: BorderStyle::Solid,
+                color: color(0.6, 0.6, 0.6),
+            };
+            panel.box_paint.border = Edges {
+                top: side,
+                right: side,
+                bottom: side,
+                left: side,
+            };
+            panel.box_paint.overflow = [Overflow::Hidden, Overflow::Auto];
+            if shadow {
+                panel.art.box_shadows = Box::new([Shadow {
+                    offset: point(3.0, 5.0),
+                    blur: 12.0,
+                    spread: 1.0,
+                    color: color(0.0, 0.0, 0.0),
+                    inset: false,
+                }]);
+            }
+            let node = put(&mut scene, ROOT, 2, port, panel);
+            node.border = Edges {
+                top: line,
+                right: line,
+                bottom: line,
+                left: line,
+            };
+            scroll_in(node, 20000.0, offset);
+            let mut group = FragmentId(2);
+            if fade {
+                let mut style = PaintValues::default();
+                style.properties.opacity = 0.75;
+                let all = Rect::new(port.origin.x, port.origin.y, port.size.width, 20000.0);
+                group = put(&mut scene, group, 3, all, style).id;
+            }
+            let mut y = top;
+            for (index, &(height, kind)) in rows.iter().enumerate() {
+                let id = (first + index as u64) * 10;
+                let rect = Rect::new(port.origin.x + 30.0, y, 300.0, height - 4.0);
+                y += height;
+                let shade = color(0.3 + (id % 7) as f32 / 10.0, 0.4, 0.5);
+                let mut style = PaintValues::default();
+                match kind {
+                    0 => {
+                        style = solid(shade);
+                        style.box_paint.radii = [Position2D {
+                            x: length(6.0),
+                            y: length(5.0),
+                        }; 4];
+                        put(&mut scene, group, id, rect, style);
+                    }
+                    1 => {
+                        style.box_paint.border = Edges {
+                            top: side,
+                            right: side,
+                            bottom: side,
+                            left: side,
+                        };
+                        let line = Edges {
+                            top: 1.0,
+                            right: 1.0,
+                            bottom: 1.0,
+                            left: 1.0,
+                        };
+                        put(&mut scene, group, id, rect, style).border = line;
+                    }
+                    2 => {
+                        style.box_paint.overflow = [Overflow::Hidden, Overflow::Auto];
+                        let node = put(&mut scene, group, id, rect, style);
+                        scroll_in(node, height * 2.0, 0.0);
+                        let node = node.id;
+                        put(&mut scene, node, id + 1, rect, solid(shade));
+                    }
+                    3 => {
+                        style.box_paint.radii = [Position2D {
+                            x: length(8.0),
+                            y: length(8.0),
+                        }; 4];
+                        style.box_paint.overflow = [Overflow::Hidden, Overflow::Hidden];
+                        let node = put(&mut scene, group, id, rect, style);
+                        scroll_in(node, height, 0.0);
+                        let node = node.id;
+                        put(&mut scene, node, id + 1, rect, solid(shade));
+                    }
+                    4 => {
+                        let node = put(&mut scene, group, id, rect, style);
+                        node.kind = FragmentKind::Replaced;
+                        node.content = svg_rect(Rect::new(0.5, 0.25, 14.0, 14.0), shade);
+                    }
+                    5 => {
+                        style = solid(shade);
+                        style.properties.filters = Box::new([Filter::Blur(5.0)]);
+                        put(&mut scene, group, id, rect, style);
+                    }
+                    _ => {
+                        // A virtual list can move its rows to where they are.
+                        let mut rect = rect;
+                        if kind == 8 {
+                            let by = rect.origin.y.floor() - 7.0;
+                            rect.origin.y -= by;
+                            style.properties.transform = Box::new([Transform::Matrix([
+                                [1.0, 0.0, 0.0, 0.0],
+                                [0.0, 1.0, 0.0, 0.0],
+                                [0.0, 0.0, 1.0, 0.0],
+                                [0.0, by, 0.0, 1.0],
+                            ])]);
+                        }
+                        let node = put(&mut scene, group, id, rect, style);
+                        let baseline = rect.origin.y + 12.3;
+                        let glyphs: Box<[_]> = (0..30)
+                            .map(|i| PositionedGlyph {
+                                glyph_id: (id as u32 + i) % 3,
+                                position: point(rect.origin.x + 8.3 * i as f32, baseline),
+                                cluster: i,
+                            })
+                            .collect();
+                        for glyph in &glyphs {
+                            let position = GlyphKey::snap(glyph.position, scale);
+                            let key = GlyphKey::for_position(font, glyph.glyph_id, position, scale);
+                            if keys.insert(key) {
+                                let shade = 60 * glyph.glyph_id as u8;
+                                prefix = sender
+                                    .send(ResourceUpdate::PutGlyph {
+                                        key,
+                                        bitmap: solid_bitmap([6, 9], [shade, 80, 0, 255]),
+                                        bearing: [0, 9],
+                                    })
+                                    .unwrap();
+                            }
+                        }
+                        node.kind = FragmentKind::Text;
+                        node.content = FragmentContent::Text(Box::new([PositionedRun {
+                            font,
+                            scale: 1.0,
+                            baseline,
+                            bidi_level: 0,
+                            source_ranges: Box::new([]),
+                            decoration_spans: Box::new([]),
+                            glyphs,
+                        }]));
+                    }
+                }
+            }
+            for index in 0..overlay as u64 {
+                let rect = Rect::new(
+                    port.origin.x + 100.0 + 210.0 * index as f32,
+                    port.origin.y + 60.0 + 90.0 * index as f32,
+                    70.0,
+                    25.0,
+                );
+                let mut style = solid(color(0.9, 0.8, 0.1));
+                match index {
+                    0 => style.box_paint.radii = [position(0.5, 0.5); 4],
+                    1 => {
+                        style.properties.backdrop_filters = Box::new([Filter::Blur(4.0)]);
+                        style.art.background_color.alpha = 0.2;
+                    }
+                    _ => style.properties.opacity = 0.5,
+                }
+                put(&mut scene, ROOT, 5 + index, rect, style);
+            }
+
+            gpu.drain_resources(&receiver).unwrap();
+            let mut next = scene.commit(prefix);
+            next.id = FrameId(step);
+            if let Some(previous) = &previous {
+                next.frame.damage =
+                    frame_damage(previous, next.viewport, &next.frame, sender.changed());
+            }
+            // At this scale an f32 can't hold the place of most device pixels,
+            // and where a soft edge moves to can round it the other way.
+            let steps = u8::from(scale == 1.25);
+            if let Some(differences) = tile_differences_over(&mut gpu, &next, steps) {
+                failures.push(format!("seed {seed}, frame {step}: {differences}"));
+                break;
+            }
+            kept += usize::from(gpu.tile_stats().shifted > 0);
+            drawn += 1;
+            previous = Some(next);
+
+            let whole = |by: f32| ((f64::from(by) * scale).round() / scale) as f32;
+            offset += whole([0.0, 7.0, 31.0, 90.0, -40.0][random(5) as usize]);
+            match random(4) as u32 {
+                0 => {
+                    let (height, kind) = (20.0 + random(200) / 8.0, random(9) as u32);
+                    rows.insert(0, (height, kind));
+                    first -= 1;
+                    // What the page thought was there was not as high.
+                    let guess = whole(height + random(40));
+                    top += guess - height;
+                    offset += guess;
+                    // The sums of many heights are a little off.
+                    top += random(3) / 256.0;
+                    rows.pop();
+                }
+                1 => {
+                    top += rows.remove(0).0;
+                    first += 1;
+                    rows.push((20.0 + random(90), random(9) as u32));
+                }
+                2 => {
+                    let at = random(rows.len() as u32) as usize;
+                    rows[at].1 = random(9) as u32;
+                }
+                _ => {}
+            }
+        }
+    }
+    let count = failures.len();
+    assert!(count == 0, "{count} failed\n{}", failures.join("\n"));
+    assert!(kept > drawn / 3, "{kept} of {drawn} moved pixels");
+}
+
+/// The blur of a card below the scrollport reaches into it.
+#[test]
+fn a_blurred_card_next_to_a_scrollport_shows_its_change_inside() {
+    let Some(mut gpu) = gpu() else { return };
+    let port = Rect::new(0.0, 0.0, 600.0, 590.0);
+    let mut previous: Option<CommittedFrame> = None;
+    for step in 0..4_u8 {
+        let mut scene = Scene::new([600, 600], 1.0, solid(color(1.0, 1.0, 1.0)));
+        let mut style = solid(color(0.9, 0.9, 0.9));
+        style.box_paint.overflow = [Overflow::Hidden, Overflow::Auto];
+        let node = put(&mut scene, ROOT, 2, port, style);
+        scroll_in(node, 2000.0, 3.0 * f32::from(step));
+        let shade = [0.0, 0.0, 1.0, 1.0][usize::from(step)];
+        let mut style = solid(color(1.0, shade, 0.0));
+        style.properties.filters = Box::new([Filter::Blur(10.0)]);
+        let card = Rect::new(100.0, 602.0, 300.0, 200.0);
+        put(&mut scene, FragmentId(2), 3, card, style);
+        let mut next = scene.commit(ResourceSeq(0));
+        next.id = FrameId(u64::from(step) + 1);
+        if let Some(previous) = &previous {
+            next.frame.damage = frame_damage(previous, next.viewport, &next.frame, ResourceSeq(0));
+        }
+        assert_tiles_equal(&mut gpu, &next);
+        assert!(step == 0 || gpu.tile_stats().shifted > 0);
+        previous = Some(next);
+    }
 }
 
 /// The insides of borders and shadows, clips that cut nothing off and boxes

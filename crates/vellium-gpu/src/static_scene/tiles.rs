@@ -3,15 +3,18 @@
 use std::sync::Arc;
 
 use vellium_paint::{
-    ClipId, ClipShape, CommittedFrame, Damage, EffectId, Matrix, Primitive, ScrollId, ScrollNode,
-    TransformId, chrome_damage, drawn_damage, project_bounds, shows_effects, world_transforms,
+    CommittedFrame, Damage, EffectId, Primitive, ScrollId, ScrollNode, Scrolled, chrome_damage,
+    drawn_damage, scrolled,
 };
 use vellium_types::{
-    Rect, Size,
+    Rect,
     render::{ResourceSeq, Viewport},
 };
 
-use super::targets::{Surface, Target};
+use super::{
+    regions::parts,
+    targets::{Surface, Target},
+};
 
 pub(super) const TILE_SIZE: u32 = 512;
 pub(super) const TEXTURE_BUDGET: u64 = 256 * 1024 * 1024;
@@ -85,10 +88,31 @@ pub(super) enum Update {
     Keep,
     /// Draw this part of the tile again.
     Rasterize(PixelRect),
+    /// Move pixels into the tile. Some of them can be drawn again after that.
     Shift {
         source: [u32; 2],
         destination: PixelRect,
     },
+}
+
+/// What the next frame changes in the scene.
+pub(super) struct Updates {
+    pub tiles: Vec<Update>,
+    /// What to draw once the pixels have moved, in areas that share none.
+    pub areas: Vec<PixelRect>,
+}
+
+impl Updates {
+    fn new(tiles: Vec<Update>) -> Self {
+        let areas = tiles.iter().filter_map(|update| match *update {
+            Update::Rasterize(area) => Some(area),
+            _ => None,
+        });
+        Self {
+            areas: joined(areas.collect()),
+            tiles,
+        }
+    }
 }
 
 impl TileCache {
@@ -120,12 +144,12 @@ impl TileCache {
         self.below = None;
     }
 
-    fn all(&self) -> Vec<Update> {
+    fn all(&self) -> Updates {
         let all = |tile: &Tile| Update::Rasterize(tile.area);
-        self.tiles.iter().map(all).collect()
+        Updates::new(self.tiles.iter().map(all).collect())
     }
 
-    fn damaged(&self, damage: &[PixelRect]) -> Vec<Update> {
+    fn damaged(&self, damage: &[PixelRect]) -> Updates {
         let update = |tile: &Tile| {
             damage
                 .iter()
@@ -133,11 +157,25 @@ impl TileCache {
                 .reduce(union)
                 .map_or(Update::Keep, Update::Rasterize)
         };
-        self.tiles.iter().map(update).collect()
+        Updates::new(self.tiles.iter().map(update).collect())
+    }
+
+    fn moved(&self, motion: &Motion, areas: Vec<PixelRect>) -> Updates {
+        let update = |tile: &Tile| {
+            motion.shift(tile.area).unwrap_or_else(|| {
+                parts(&areas, tile.area)
+                    .reduce(union)
+                    .map_or(Update::Keep, Update::Rasterize)
+            })
+        };
+        Updates {
+            tiles: self.tiles.iter().map(update).collect(),
+            areas,
+        }
     }
 
     /// `changed` is the last resource update that changes frames already drawn.
-    pub fn updates(&self, frame: &CommittedFrame, changed: ResourceSeq) -> Vec<Update> {
+    pub fn updates(&self, frame: &CommittedFrame, changed: ResourceSeq) -> Updates {
         let Some(old) = &self.previous else {
             return self.all();
         };
@@ -147,22 +185,15 @@ impl TileCache {
             return self.all();
         }
         if a.property_trees == b.property_trees && same_items(old, frame) {
-            return vec![Update::Keep; self.tiles.len()];
+            return Updates::new(vec![Update::Keep; self.tiles.len()]);
         }
         if let Some(damage) = scrollbar_state_damage(old, frame) {
             return self.damaged(&damage);
         }
-        if let Some(motion) = scroll_motion(old, frame) {
-            // An effect can show what moved in tiles that the scroller is not
-            // in, and a scroll can move its items without its clip.
-            if shows_effects(b, frame.viewport) {
-                return self.all();
-            }
-            return self
-                .tiles
-                .iter()
-                .map(|tile| motion.update(tile.area))
-                .collect();
+        if let Some(scroll) = scrolled(old, frame.viewport, b, changed)
+            && let Some((motion, areas)) = motion(&scroll, frame.viewport)
+        {
+            return self.moved(&motion, areas);
         }
         let damage = match &b.damage {
             Damage::Rects { base, .. }
@@ -244,18 +275,79 @@ pub(super) fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Opt
     (right > x && bottom > y).then(|| [x, y, right - x, bottom - y])
 }
 
+/// The most areas that a scroll draws again one by one.
+const MAX_AREAS: usize = 10;
+
+/// Few areas that share no pixel and hold all of the given ones.
+fn separate(mut areas: Vec<PixelRect>) -> Vec<PixelRect> {
+    // Finding the best pair takes long among very many.
+    if areas.len() > 64 {
+        areas.sort_unstable_by_key(|&[x, y, ..]| [y, x]);
+        let run = areas.len().div_ceil(64);
+        let bounds = |run: &[PixelRect]| run.iter().copied().reduce(union);
+        areas = areas.chunks(run).filter_map(bounds).collect();
+    }
+    let size = |[_, _, width, height]: PixelRect| i64::from(width) * i64::from(height);
+    while areas.len() > 1 {
+        let pairs = (1..areas.len()).flat_map(|b| (0..b).map(move |a| (a, b)));
+        // How many pixels that neither has a union would add.
+        let waste = |&(a, b): &(usize, usize)| {
+            let (a, b) = (areas[a], areas[b]);
+            size(union(a, b)) - size(a) - size(b) + intersection(a, b).map_or(0, size)
+        };
+        let Some((a, b)) = pairs.min_by_key(waste) else {
+            break;
+        };
+        if areas.len() <= MAX_AREAS && waste(&(a, b)) > 0 {
+            break;
+        }
+        let other = areas.swap_remove(b);
+        areas[a] = union(areas[a], other);
+    }
+    let mut apart: Vec<PixelRect> = Vec::new();
+    for area in areas {
+        let mut left = vec![area];
+        for &taken in &apart {
+            left = left
+                .into_iter()
+                .flat_map(|area| without(area, taken))
+                .collect();
+        }
+        apart.extend(left);
+    }
+    joined(apart)
+}
+
+/// The parts of an area around another one.
+fn without(area: PixelRect, taken: PixelRect) -> impl Iterator<Item = PixelRect> {
+    let [x, y, width, height] = area;
+    let parts = match intersection(area, taken) {
+        None => [area, [0; 4], [0; 4], [0; 4]],
+        Some([left, top, w, h]) => {
+            let (right, bottom) = (left + w, top + h);
+            [
+                [x, y, width, top - y],
+                [x, bottom, width, y + height - bottom],
+                [x, top, left - x, h],
+                [right, top, x + width - right, h],
+            ]
+        }
+    };
+    parts.into_iter().filter(|&[_, _, w, h]| w > 0 && h > 0)
+}
+
+/// Pixels that move inside a scrollport.
 struct Motion {
-    port: PixelRect,
+    /// Where they end up.
     common: PixelRect,
     delta: [i64; 2],
-    chrome: Vec<PixelRect>,
 }
 
 impl Motion {
     fn new(port: PixelRect, delta: [i64; 2]) -> Option<Self> {
         let [x, y, w, h] = port.map(i64::from);
         let [dx, dy] = delta;
-        if dx <= -w || dx >= w || dy <= -h || dy >= h || delta == [0; 2] {
+        if dx <= -w || dx >= w || dy <= -h || dy >= h {
             return None;
         }
         let common = [
@@ -264,40 +356,18 @@ impl Motion {
             (w - dx.abs()) as u32,
             (h - dy.abs()) as u32,
         ];
-        Some(Self {
-            port,
-            common,
-            delta,
-            chrome: Vec::new(),
-        })
+        Some(Self { common, delta })
     }
 
-    fn update(&self, tile: PixelRect) -> Update {
-        let hits_chrome = |area| {
-            self.chrome
-                .iter()
-                .any(|bar| intersection(area, *bar).is_some())
-        };
-        if hits_chrome(tile) {
-            return Update::Rasterize(tile);
-        }
-        let Some(part) = intersection(tile, self.port) else {
-            return Update::Keep;
-        };
-        if intersection(tile, self.common) != Some(part) {
-            return Update::Rasterize(tile);
-        }
-        let source = [
-            (i64::from(part[0]) - self.delta[0]) as u32,
-            (i64::from(part[1]) - self.delta[1]) as u32,
-        ];
-        if hits_chrome([source[0], source[1], part[2], part[3]]) {
-            return Update::Rasterize(tile);
-        }
-        Update::Shift {
-            source,
-            destination: part,
-        }
+    fn shift(&self, tile: PixelRect) -> Option<Update> {
+        let destination = intersection(tile, self.common)?;
+        Some(Update::Shift {
+            source: [
+                (i64::from(destination[0]) - self.delta[0]) as u32,
+                (i64::from(destination[1]) - self.delta[1]) as u32,
+            ],
+            destination,
+        })
     }
 }
 
@@ -340,166 +410,25 @@ fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option
     Some(damage.into_iter().filter_map(pixels).collect())
 }
 
-/// A scrollport can move already-composited pixels when only its content
-/// moves, and every stationary item covering it is spatially uniform.
-fn scroll_motion(old: &CommittedFrame, next: &CommittedFrame) -> Option<Motion> {
-    if !same_items(old, next) {
-        return None;
-    }
-    let a = &old.frame.property_trees;
-    let b = &next.frame.property_trees;
-    if !a.same_structure(b)
-        || a.scrolls.len() != b.scrolls.len()
-        || a.transforms.iter().any(|node| node.sticky.is_some())
-    {
-        return None;
-    }
-    let mut changed = a
-        .scrolls
-        .iter()
-        .zip(&*b.scrolls)
-        .enumerate()
-        .filter(|(_, (a, b))| a != b);
-    let (index, (previous, scroller)) = changed.next()?;
-    if changed.next().is_some() || index == 0 {
-        return None;
-    }
-    let mut geometry = scroller.clone();
-    geometry.initial_offset = previous.initial_offset;
-    geometry.generation = previous.generation;
-    geometry.moved = previous.moved;
-    geometry.scrollbar_interaction = previous.scrollbar_interaction;
-    if &geometry != previous {
-        return None;
-    }
-    let id = ScrollId(index as u32);
-    let world = world_transforms(b);
-    let space = world[scroller.space.0 as usize];
-    if !translation_only(space) {
-        return None;
-    }
-    let port = project_bounds(scroller.scrollport, space)?;
-    let port_pixels = pixel_bounds(port, next.viewport, true)?;
-    let viewport_rect = Rect::new(0.0, 0.0, next.viewport.css.width, next.viewport.css.height);
-    // Reused source pixels must have been visible in the previous scene.
-    if !contains(viewport_rect, port) {
-        return None;
-    }
-    let scale = next.viewport.scale;
-    let delta = [
-        f64::from(previous.initial_offset.x - scroller.initial_offset.x) * scale,
-        f64::from(previous.initial_offset.y - scroller.initial_offset.y) * scale,
-    ];
-    // Far down a page, an f32 offset can't sit exactly on a device pixel.
-    let offsets = [previous.initial_offset, scroller.initial_offset];
-    let largest = offsets.map(|at| f64::from(at.x.abs().max(at.y.abs())));
-    let slack = (largest[0].max(largest[1]) * scale * f64::from(f32::EPSILON)).max(1e-4);
-    if delta
-        .iter()
-        .any(|n| !n.is_finite() || (n - n.round()).abs() > slack)
-    {
-        return None;
-    }
-    let mut motion = Motion::new(port_pixels, delta.map(|n| n.round() as i64))?;
-
-    let moving = |mut transform: TransformId| {
-        while transform != TransformId(0) {
-            let node = &b.transforms[transform.0 as usize];
-            if node.scroll == id {
-                return true;
-            }
-            transform = node.parent;
-        }
-        false
-    };
-    let stationary_clip = |mut clip: ClipId| -> Option<bool> {
-        let mut clips_to_port = false;
-        while clip != ClipId(0) {
-            let node = &b.clips[clip.0 as usize];
-            if !moving(node.space) {
-                let rect = match &node.shape {
-                    Some(ClipShape::Rect(rect)) => *rect,
-                    Some(ClipShape::RoundedRect(shape)) if shape.radii == [Size::default(); 4] => {
-                        shape.rect
-                    }
-                    _ => return None,
-                };
-                let transform = world[node.space.0 as usize];
-                if !translation_only(transform) {
-                    return None;
-                }
-                let clip_bounds = project_bounds(rect, transform)?;
-                if !contains(clip_bounds, port) {
-                    return None;
-                }
-                clips_to_port |= clip_bounds == port;
-            }
-            clip = node.parent;
-        }
-        Some(clips_to_port)
-    };
-
-    for item in next.frame.display_list.iter() {
-        let props = item.properties;
-        if moving(props.transform) {
-            if !stationary_clip(props.clip)? {
-                return None;
-            }
-        } else {
-            let transform = world[props.transform.0 as usize];
-            let bounds = project_bounds(item.ink()?, transform)?;
-            let fringe = (2.0 / scale) as f32;
-            let ink = Rect::new(
-                bounds.origin.x - fringe,
-                bounds.origin.y - fringe,
-                bounds.size.width + 2.0 * fringe,
-                bounds.size.height + 2.0 * fringe,
-            );
-            // The chrome is stationary but its pixels change with the thumb.
-            // Neither a source nor a destination containing it can be copied.
-            if matches!(&item.primitive, Primitive::Scrollbar { scroll, .. } if *scroll == id) {
-                if let Some(area) = pixel_bounds(ink, next.viewport, false) {
-                    motion.chrome.push(area);
-                }
-                continue;
-            }
-            if let Some(overlap) = ink.intersection(&port)
-                && overlap.size.width > 0.0
-                && overlap.size.height > 0.0
-            {
-                let Primitive::RoundedRect { shape, .. } = item.primitive else {
-                    return None;
-                };
-                if shape.radii != [Size::default(); 4]
-                    || !translation_only(transform)
-                    || !contains(bounds, port)
-                {
-                    return None;
-                }
-                stationary_clip(props.clip)?;
-            }
-        }
-    }
-    Some(motion)
+/// The pixels that a scroll moves, and all that has to be drawn after that.
+/// `None` if little would stay.
+fn motion(scroll: &Scrolled, viewport: Viewport) -> Option<(Motion, Vec<PixelRect>)> {
+    let port = pixel_bounds(scroll.port, viewport, true)?;
+    let motion = Motion::new(port, scroll.by)?;
+    let redraw = scroll.redraw.iter();
+    let areas = redraw
+        .filter_map(|&rect| pixel_bounds(rect, viewport, false))
+        .chain(without(port, motion.common));
+    let areas = separate(areas.collect());
+    let size = |[_, _, width, height]: PixelRect| u64::from(width) * u64::from(height);
+    let drawn: u64 = areas.iter().copied().map(size).sum();
+    let [width, height] = viewport.device.map(u64::from);
+    (drawn * 4 <= width * height * 3).then_some((motion, areas))
 }
 
 fn same_items(a: &CommittedFrame, b: &CommittedFrame) -> bool {
     Arc::ptr_eq(&a.frame.display_list, &b.frame.display_list)
         || a.frame.display_list == b.frame.display_list
-}
-
-fn contains(outer: Rect, inner: Rect) -> bool {
-    outer.origin.x <= inner.origin.x
-        && outer.origin.y <= inner.origin.y
-        && outer.max_x() >= inner.max_x()
-        && outer.max_y() >= inner.max_y()
-}
-
-fn translation_only(matrix: Matrix) -> bool {
-    matrix[0] == [1.0, 0.0, 0.0, 0.0]
-        && matrix[1] == [0.0, 1.0, 0.0, 0.0]
-        && matrix[2] == [0.0, 0.0, 1.0, 0.0]
-        && matrix[3][3] == 1.0
 }
 
 pub(super) fn copy(

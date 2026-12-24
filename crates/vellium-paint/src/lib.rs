@@ -3,6 +3,7 @@
 
 pub mod display_items;
 
+mod aligned;
 mod animation;
 mod counts;
 mod damage;
@@ -15,6 +16,7 @@ mod planes;
 mod properties;
 mod retained;
 mod scrollbar;
+mod scrolled;
 mod shared;
 mod spread;
 mod stacking;
@@ -40,6 +42,7 @@ pub use properties::*;
 pub use scrollbar::{
     Scrollbar, ScrollbarArrow, ScrollbarGeometry, ScrollbarInteraction, ScrollbarMark,
 };
+pub use scrolled::{Scrolled, scrolled};
 pub use shared::{
     ProjectionCache, SelectionPaint, build_culled_hit_test, build_frame, build_frame_for_document,
     build_hit_test, build_hit_test_for_document, build_window_frame,

@@ -9,11 +9,11 @@ use vellium_types::{
 };
 
 use crate::{
-    CommittedFrame, Damage, DisplayItem, EffectId, Frame, Matrix, Primitive, PropertyRefs,
-    PropertyTrees,
+    CommittedFrame, Damage, DisplayItem, EffectId, Frame, Matrix, Primitive, PropertyTrees,
+    aligned::aligned,
     hit::world_transforms,
     planes, planes_of,
-    spread::{Change, effect_order, spread},
+    spread::{Change, Drawn, effect_order, spread},
 };
 
 /// What draws somewhere else or in another way though its item is the same.
@@ -22,6 +22,8 @@ struct Moved {
     transforms: Vec<bool>,
     clips: Vec<bool>,
     effects: Vec<bool>,
+    /// The scroll nodes, for their scrollbars.
+    scrolls: Vec<bool>,
 }
 
 impl Moved {
@@ -30,7 +32,7 @@ impl Moved {
         if old.transforms.len() != next.transforms.len()
             || old.clips.len() != next.clips.len()
             || old.effects.len() != next.effects.len()
-            || old.scrolls != next.scrolls
+            || old.scrolls.len() != next.scrolls.len()
         {
             return None;
         }
@@ -65,11 +67,17 @@ impl Moved {
             transforms,
             clips,
             effects,
+            scrolls: (old.scrolls.iter().zip(&*next.scrolls))
+                .map(|(a, b)| a != b)
+                .collect(),
         })
     }
 
-    fn has(&self, refs: PropertyRefs) -> bool {
-        self.transforms[refs.transform.0 as usize]
+    fn has(&self, item: &DisplayItem) -> bool {
+        let refs = item.properties;
+        let bar = matches!(item.primitive, Primitive::Scrollbar { scroll, .. }
+            if self.scrolls[scroll.0 as usize]);
+        bar || self.transforms[refs.transform.0 as usize]
             || self.clips[refs.clip.0 as usize]
             || self.effects[refs.effect.0 as usize]
     }
@@ -101,6 +109,8 @@ pub fn drawn_damage(
     if old.focus != next.focus || previous.viewport != viewport || changed > old.resource_updates {
         return Damage::Full;
     }
+    let both = aligned(old, next);
+    let [old, next] = both.as_ref().map_or([old, next], |[old, next]| [old, next]);
     let world = world_transforms(&next.property_trees);
     let moved = if old.property_trees == next.property_trees {
         None
@@ -117,90 +127,15 @@ pub fn drawn_damage(
             rects: Box::new([]),
         };
     }
-    // Most items keep their place from either end of the list, and only
-    // those between have to be looked up.
-    let (olds, nexts) = (&old.display_list, &next.display_list);
-    let same = |(a, b): &(&DisplayItem, &DisplayItem)| (a.document, a.id) == (b.document, b.id);
-    let start = olds.iter().zip(nexts.iter()).take_while(same).count();
-    let end = olds[start..]
-        .iter()
-        .rev()
-        .zip(nexts[start..].iter().rev())
-        .take_while(same)
-        .count();
-    let mut before: FxHashMap<_, _> = olds[start..olds.len() - end]
-        .iter()
-        .enumerate()
-        .map(|(index, item)| ((item.document, item.id), start + index))
-        .collect();
     let before_world = moved.as_ref().map_or(&world, |moved| &moved.before);
-    let same_list = Arc::ptr_eq(olds, nexts);
-    let mut last = None;
-    // The items that draw differently, from the old list and the new one, each
-    // with its place in the new one as `Change` has it.
-    let mut changed_old = Vec::new();
-    let mut changed_next = Vec::new();
-    let mut places = vec![0; olds.len()];
-    for (index, next) in nexts.iter().enumerate() {
-        let kept = if index < start {
-            Some(index)
-        } else if index >= nexts.len() - end {
-            Some(index + olds.len() - nexts.len())
-        } else if let Some(index) = before.remove(&(next.document, next.id)) {
-            if last.is_some_and(|last| index < last) {
-                return Damage::Full;
-            }
-            last = Some(index);
-            Some(index)
-        } else {
-            None
-        };
-        let Some(old) = kept else {
-            changed_next.push(index);
-            continue;
-        };
-        places[old] = index + 1;
-        let moves = moved.as_ref().is_some_and(|m| m.has(next.properties));
-        if moves || (!same_list && &olds[old] != next) {
-            changed_old.push(old);
-            changed_next.push(index);
-        }
-    }
-    for (index, old) in olds.iter().enumerate().take(olds.len() - end).skip(start) {
-        if before.contains_key(&(old.document, old.id)) {
-            changed_old.push(index);
-        }
-    }
-    for index in 1..places.len() {
-        places[index] = places[index].max(places[index - 1]);
-    }
-    add_contexts(old, &mut changed_old, next, &mut changed_next);
-    let mut changes = Vec::new();
-    let mut add = |item: &DisplayItem, world: &[Matrix], at: usize| {
-        let matrix = world[item.properties.transform.0 as usize];
-        let Some(bounds) = item.ink().and_then(|ink| project_bounds(ink, matrix)) else {
-            return false;
-        };
-        // A path's sprite can snap to the pixel beside it, and the corner of a
-        // turned box has its soft edge further out.
-        let turned = matrix[0][1] != 0.0 || matrix[1][0] != 0.0;
-        let fringe = if turned || matches!(item.primitive, Primitive::Path(_)) {
-            2.0
-        } else {
-            1.0
-        };
-        changes.extend(change(item, bounds, fringe, at, viewport));
-        true
-    };
-    let known = changed_old
-        .iter()
-        .all(|&index| add(&olds[index], before_world, places[index]))
-        && changed_next
-            .iter()
-            .all(|&index| add(&nexts[index], &world, index + 1));
-    if !known {
+    let Some(changes) = differences(
+        (old, before_world),
+        (next, &world),
+        moved.as_ref(),
+        viewport,
+    ) else {
         return Damage::Full;
-    }
+    };
     match spread((old, before_world), (next, &world), viewport, changes) {
         Some(rects) => Damage::Rects {
             base: previous.id,
@@ -208,6 +143,131 @@ pub fn drawn_damage(
         },
         None => Damage::Full,
     }
+}
+
+/// Which items two display lists share.
+pub(crate) struct Matched {
+    /// The place in the old list of each item in the next one that was there.
+    pub kept: Vec<Option<usize>>,
+    /// The items of the old list that left.
+    pub gone: Vec<usize>,
+    /// The place in the next list of each item of the old one, as [`Change`]
+    /// has it.
+    pub places: Vec<usize>,
+}
+
+impl Matched {
+    /// `None` if the shared items are in another order.
+    pub fn find(olds: &[DisplayItem], nexts: &[DisplayItem]) -> Option<Self> {
+        // Most items keep their place from either end of the list, and only
+        // those between have to be looked up.
+        let same = |(a, b): &(&DisplayItem, &DisplayItem)| (a.document, a.id) == (b.document, b.id);
+        let start = olds.iter().zip(nexts).take_while(same).count();
+        let end = olds[start..]
+            .iter()
+            .rev()
+            .zip(nexts[start..].iter().rev())
+            .take_while(same)
+            .count();
+        let mut before: FxHashMap<_, _> = olds[start..olds.len() - end]
+            .iter()
+            .enumerate()
+            .map(|(index, item)| ((item.document, item.id), start + index))
+            .collect();
+        let mut last = None;
+        let mut kept = Vec::with_capacity(nexts.len());
+        let mut places = vec![0; olds.len()];
+        for (index, next) in nexts.iter().enumerate() {
+            let old = if index < start {
+                Some(index)
+            } else if index >= nexts.len() - end {
+                Some(index + olds.len() - nexts.len())
+            } else if let Some(index) = before.remove(&(next.document, next.id)) {
+                if last.is_some_and(|last| index < last) {
+                    return None;
+                }
+                last = Some(index);
+                Some(index)
+            } else {
+                None
+            };
+            if let Some(old) = old {
+                places[old] = index + 1;
+            }
+            kept.push(old);
+        }
+        let left = |&index: &usize| {
+            let old = &olds[index];
+            before.contains_key(&(old.document, old.id))
+        };
+        let gone = (start..olds.len() - end).filter(left).collect();
+        for index in 1..places.len() {
+            places[index] = places[index].max(places[index - 1]);
+        }
+        Some(Self { kept, gone, places })
+    }
+}
+
+/// The items that draw differently. `None` if where they draw is unknown or the
+/// order of the others changed.
+fn differences(
+    (old, before_world): Drawn<'_>,
+    (next, world): Drawn<'_>,
+    moved: Option<&Moved>,
+    viewport: Viewport,
+) -> Option<Vec<Change>> {
+    let (olds, nexts) = (&old.display_list, &next.display_list);
+    let Matched { kept, gone, places } = Matched::find(olds, nexts)?;
+    let same_list = Arc::ptr_eq(olds, nexts);
+    // The items that draw differently, from the old list and the new one, each
+    // with its place in the new one as `Change` has it.
+    let mut changed_old = Vec::new();
+    let mut changed_next = Vec::new();
+    for (index, (next, kept)) in nexts.iter().zip(kept).enumerate() {
+        let Some(old) = kept else {
+            changed_next.push(index);
+            continue;
+        };
+        let moves = moved.is_some_and(|m| m.has(next));
+        if moves || (!same_list && &olds[old] != next) {
+            changed_old.push(old);
+            changed_next.push(index);
+        }
+    }
+    changed_old.extend(gone);
+    add_contexts(old, &mut changed_old, next, &mut changed_next);
+    let mut changes = Vec::new();
+    let mut add = |item: &DisplayItem, world: &[Matrix], at: usize| {
+        let Some(area) = drawn_area(item, world, viewport) else {
+            return false;
+        };
+        let effect = item.properties.effect;
+        changes.extend(in_window(area, viewport).map(|area| Change { at, effect, area }));
+        true
+    };
+    let known = changed_old
+        .iter()
+        .all(|&index| add(&olds[index], before_world, places[index]))
+        && changed_next
+            .iter()
+            .all(|&index| add(&nexts[index], world, index + 1));
+    known.then_some(changes)
+}
+
+/// Where an item leaves pixels, with the edge that antialiasing gives it.
+/// `None` if that has no bounds.
+pub(crate) fn drawn_area(item: &DisplayItem, world: &[Matrix], viewport: Viewport) -> Option<Rect> {
+    let matrix = world[item.properties.transform.0 as usize];
+    let bounds = project_bounds(item.ink()?, matrix)?;
+    // A path's sprite can snap to the pixel beside it, and the corner of a
+    // turned box has its soft edge further out.
+    let turned = matrix[0][1] != 0.0 || matrix[1][0] != 0.0;
+    let fringe = if turned || matches!(item.primitive, Primitive::Path(_)) {
+        2.0
+    } else {
+        1.0
+    };
+    Some(grown(bounds, fringe / viewport.scale as f32))
 }
 
 /// What is in front in a 3D context depends on all of its boxes, so the change
@@ -249,19 +309,25 @@ fn change(
     at: usize,
     viewport: Viewport,
 ) -> Option<Change> {
-    let fringe = fringe / viewport.scale as f32;
-    let area = Rect::new(
-        bounds.origin.x - fringe,
-        bounds.origin.y - fringe,
-        bounds.size.width + 2.0 * fringe,
-        bounds.size.height + 2.0 * fringe,
-    );
-    let window = Rect::new(0.0, 0.0, viewport.css.width, viewport.css.height);
     Some(Change {
         at,
         effect: item.properties.effect,
-        area: area.intersection(&window)?,
+        area: in_window(grown(bounds, fringe / viewport.scale as f32), viewport)?,
     })
+}
+
+fn grown(rect: Rect, by: f32) -> Rect {
+    Rect::new(
+        rect.origin.x - by,
+        rect.origin.y - by,
+        rect.size.width + 2.0 * by,
+        rect.size.height + 2.0 * by,
+    )
+}
+
+fn in_window(area: Rect, viewport: Viewport) -> Option<Rect> {
+    let window = Rect::new(0.0, 0.0, viewport.css.width, viewport.css.height);
+    area.intersection(&window)
 }
 
 /// Whether all that is drawn before an effect group is the same in two frames,
@@ -287,7 +353,7 @@ pub fn same_below(old: &Frame, next: &Frame, id: EffectId) -> bool {
     }
     same_trees
         || Moved::between(trees[0], trees[1], &world_transforms(trees[1]))
-            .is_some_and(|moved| !below.iter().any(|item| moved.has(item.properties)))
+            .is_some_and(|moved| !below.iter().any(|item| moved.has(item)))
 }
 
 /// The damage of items that draw differently though nothing in the frame's

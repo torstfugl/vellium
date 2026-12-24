@@ -816,7 +816,10 @@ impl StaticRenderer {
             .take()
             .filter(|cache| cache.viewport == viewport)
             .unwrap_or_else(|| TileCache::new(&self.device, viewport, self.supports_view_formats));
-        let updates = cache.updates(frame, self.resources.changed());
+        let tiles::Updates {
+            tiles: updates,
+            areas,
+        } = cache.updates(frame, self.resources.changed());
         let changed = updates.iter().any(|update| *update != Update::Keep);
         let shifts = updates
             .iter()
@@ -840,9 +843,10 @@ impl StaticRenderer {
             Vec::new()
         };
         let mut stats = TileStats {
-            rasterized: updates
+            rasterized: cache
+                .tiles
                 .iter()
-                .filter(|update| matches!(update, Update::Rasterize(_)))
+                .filter(|tile| parts(&areas, tile.area).next().is_some())
                 .count(),
             ..TileStats::default()
         };
@@ -855,7 +859,6 @@ impl StaticRenderer {
             cache.below = None;
             self.submit_frame(encoder)?;
         } else if changed {
-            let mut areas = Vec::new();
             let mut encoder = self.device.create_command_encoder(&Default::default());
             // Copies from the old scene complete before anything is put back
             // into it, including when the scroll shift overlaps.
@@ -866,7 +869,7 @@ impl StaticRenderer {
             for (tile, update) in cache.tiles.iter_mut().zip(&updates) {
                 match *update {
                     Update::Keep => stats.reused += 1,
-                    Update::Rasterize(area) => areas.push(area),
+                    Update::Rasterize(_) => {}
                     Update::Shift {
                         source,
                         destination,
@@ -891,7 +894,6 @@ impl StaticRenderer {
                 }
             }
             if !areas.is_empty() {
-                let areas = tiles::joined(areas);
                 let kept = cache.previous.as_ref().filter(|_| keeps_below);
                 self.paint(
                     frame,
