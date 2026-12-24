@@ -334,16 +334,29 @@ impl Flows {
 
 impl Flow {
     /// Step from text over up to `edges` padded or bordered inline edges.
-    fn past_edges(&self, mut byte: usize, edges: usize, upstream: bool) -> usize {
+    fn past_edges(&self, byte: usize, edges: usize, upstream: bool) -> usize {
         const EDGE: char = '\u{fffc}';
+        // In text of both directions an edge has a mark on both sides.
+        const MARKS: [char; 2] = ['\u{200e}', '\u{200f}'];
+        let (before, after) = self.text.split_at(byte);
+        let mut rest = if upstream { after } else { before };
         for _ in 0..edges {
-            if upstream && self.text[byte..].starts_with(EDGE) {
-                byte += EDGE.len_utf8();
-            } else if !upstream && self.text[..byte].ends_with(EDGE) {
-                byte -= EDGE.len_utf8();
-            }
+            let past = if upstream {
+                let next = rest.strip_prefix(MARKS).unwrap_or(rest);
+                next.strip_prefix(EDGE)
+                    .map(|next| next.strip_prefix(MARKS).unwrap_or(next))
+            } else {
+                let next = rest.strip_suffix(MARKS).unwrap_or(rest);
+                next.strip_suffix(EDGE)
+                    .map(|next| next.strip_suffix(MARKS).unwrap_or(next))
+            };
+            rest = past.unwrap_or(rest);
         }
-        byte
+        if upstream {
+            self.text.len() - rest.len()
+        } else {
+            rest.len()
+        }
     }
 
     fn selection_span(
