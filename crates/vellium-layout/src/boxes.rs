@@ -436,8 +436,9 @@ impl<'a, 'b> Builder<'a, 'b> {
             let child = self.make_box(owner, style);
             tokens.push(self.atomic(child, css, self.is_replaced(owner).then_some(owner)));
         } else {
-            let relative =
-                style.get_box().position == style::computed_values::position::T::Relative;
+            let relative = style.get_box().position
+                == style::computed_values::position::T::Relative
+                || crate::paint::groups_inline(&style);
             if relative {
                 let taffy = Rc::get_mut(&mut self.tree.calcs)
                     .expect("styles are projected before layout")
@@ -503,7 +504,9 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// block-level one among inline content is, so that the text around it
     /// does not break, as is one that a relative inline box can contain.
     fn stays_on_line(&self, css: &Css, tokens: &[Token]) -> bool {
-        !was_block(css) || !self.movers.is_empty() || tokens.iter().any(Token::is_content)
+        !was_block(css)
+            || self.movers.iter().any(Mover::is_relative)
+            || tokens.iter().any(Token::is_content)
     }
 
     /// Form controls are atomic, but normal grid alignment stretches them

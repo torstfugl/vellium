@@ -651,6 +651,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         D::InlineBlock | D::InlineFlex | D::InlineGrid => input::Display::InlineBlock,
         _ => input::Display::Block,
     };
+    let takes_transform = display != input::Display::Inline || fragment.kind.is_replaced();
     let reference = reference_box(fragment, border, props.transform_box);
     let origin = resolve_position(props.transform_origin, reference.size);
     let transforms = !props.transform.is_empty() || !props.animations.is_empty();
@@ -679,7 +680,8 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         stacking_containment: stacking.containment.layout
             || stacking.containment.paint
             || props.preserve_3d
-            || props.will_change_context && display != input::Display::Inline,
+            || props.will_change_effect
+            || props.will_change_context && takes_transform,
         visible: stacking.visibility == css::Visibility::Visible,
         background: color(art.background_color),
         background_propagated: box_paint.background_propagated,

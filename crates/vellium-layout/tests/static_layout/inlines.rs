@@ -1095,3 +1095,36 @@ fn an_inline_box_is_drawn_without_its_transform() {
         "{animations:?}"
     );
 }
+
+/// The second box covers the end of the first unless the inline box around that
+/// one holds its level. A transform does not apply to inline boxes.
+#[test]
+fn inline_boxes_with_effects_hold_the_levels_of_what_is_in_them() {
+    for (style, holds) in [
+        ("", false),
+        ("will-change: transform", false),
+        ("will-change: isolation, z-index", false),
+        ("will-change: opacity", true),
+        ("will-change: filter", true),
+        ("will-change: backdrop-filter", true),
+        ("opacity: 0.5", true),
+        ("filter: blur(0px)", true),
+        ("isolation: isolate", true),
+        ("mix-blend-mode: multiply", true),
+        ("position: relative; z-index: 0", true),
+    ] {
+        let mut fixture = sans_page(".on { left: 0; bottom: 0; width: 6px; height: 5px }");
+        let markup = format!(
+            r#"<div style="height: 30px"></div><div id="d" style="position: relative">a <span id="s" style="{style}">b <b id="b" style="position: relative; z-index: 5">cccc</b><i id="a" class="on"></i></span><i id="i" style="position: relative; z-index: 1; margin-left: -15px">dddd</i></div>"#
+        );
+        let built = build(&mut fixture, &markup);
+        let pack = fixture.pack();
+        let mut page = Page::open(&pack, built);
+        let shared = page.rects("i")[0];
+        let top = page.hits(shared.origin.x + 3.0, shared.origin.y + 6.0)[0];
+        assert_eq!(top == page.ids["i"], holds, "{style}");
+        // Only a relative one contains absolute boxes.
+        let left = page.rects("a")[0].origin.x;
+        assert_eq!(left > 0.0, style.contains("relative"), "{style}");
+    }
+}

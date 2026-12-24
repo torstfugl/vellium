@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 pub(crate) mod effects;
-pub(crate) use effects::animated_value;
+pub(crate) use effects::{animated_value, groups_inline};
 mod shapes;
 
 use std::sync::Arc;

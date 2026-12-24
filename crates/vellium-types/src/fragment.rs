@@ -1337,6 +1337,9 @@ pub struct PropertyValues {
     pub will_change_transform: bool,
     /// `will-change` names a property that can make a stacking context.
     pub will_change_context: bool,
+    /// `will-change` names an effect, which makes a stacking context on inline
+    /// boxes too.
+    pub will_change_effect: bool,
     pub clip: Option<Clip>,
     pub opacity: f32,
     pub filters: Box<[Filter]>,
@@ -1387,6 +1390,7 @@ impl Default for PropertyValues {
             in_inline: false,
             will_change_transform: false,
             will_change_context: false,
+            will_change_effect: false,
             clip: None,
             opacity: 1.0,
             filters: Box::default(),

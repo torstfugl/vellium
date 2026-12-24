@@ -2,7 +2,9 @@
 //! Inline boxes with `position: relative` that are not atomic, such as the
 //! `<sup>` of most CSS resets. Lines are laid out as if they were static.
 //! What is inside one then moves by its offset, and the absolute boxes in it
-//! are placed against it.
+//! are placed against it. A static one with an effect such as `opacity` is
+//! here too, since the effect is one for all that is in it. It moves nothing
+//! and places nothing.
 use std::{collections::BTreeMap, rc::Rc};
 
 use parley::{InlineBoxKind, Layout as TextLayout, PositionedLayoutItem};
@@ -20,7 +22,8 @@ use crate::{
     tree::{BoxTree, Content},
 };
 
-/// The element of a relative inline box, with the style that moves it.
+/// The element of a relative inline box, or one with an effect, with the style
+/// that moves it.
 #[derive(Clone, Debug)]
 pub(crate) struct Mover {
     pub owner: NodeId,
@@ -43,6 +46,11 @@ impl Mover {
         }
     }
 
+    /// Whether it places the absolute boxes in it.
+    pub fn is_relative(&self) -> bool {
+        self.css.get_box().position == style::computed_values::position::T::Relative
+    }
+
     /// The offset in a containing block of the size `basis`.
     pub fn offset(
         &self,
@@ -50,20 +58,26 @@ impl Mover {
         rtl: bool,
         calcs: &Calcs,
     ) -> vellium_types::Point {
+        if !self.is_relative() {
+            return vellium_types::Point::default();
+        }
         let Point { x, y } = crate::relative_offset(&self.style, basis, rtl, calcs);
         vellium_types::Point { x, y }
     }
 
     pub fn takes_percent_of_height(&self) -> bool {
         let inset = self.style.inset;
-        crate::stacks::is_percent(inset.top) || crate::stacks::is_percent(inset.bottom)
+        self.is_relative()
+            && (crate::stacks::is_percent(inset.top) || crate::stacks::is_percent(inset.bottom))
     }
 
     /// The element and its level, where it makes a stacking context.
     pub fn level(&self) -> Option<(NodeId, i32)> {
         match self.css.get_position().z_index {
-            style::values::computed::ZIndex::Integer(index) => Some((self.owner, index)),
-            style::values::computed::ZIndex::Auto => None,
+            style::values::computed::ZIndex::Integer(index) if self.is_relative() => {
+                Some((self.owner, index))
+            }
+            _ => crate::paint::groups_inline(&self.css).then_some((self.owner, 0)),
         }
     }
 }
@@ -189,7 +203,7 @@ impl BoxTree<'_> {
         node.claims = crate::css::containing_block_claims(
             node.css.as_ref().expect("a block-level box's style"),
         );
-        node.claims.absolute |= !movers.is_empty();
+        node.claims.absolute |= movers.iter().any(Mover::is_relative);
         node.cache.clear();
         self.boxes.mark_stale(id);
     }
@@ -468,6 +482,13 @@ impl BoxTree<'_> {
             let Some(own) = waiting.remove(&index) else {
                 continue;
             };
+            if !relative.mover.is_relative() {
+                match relative.around {
+                    Some(around) => waiting.entry(around).or_default().extend(own),
+                    None => own.into_iter().for_each(|candidate| rest.push(candidate)),
+                }
+                continue;
+            }
             let Some(area) = relative.area(basis, rtl, &calcs) else {
                 continue;
             };

@@ -147,6 +147,11 @@ pub(super) fn project(
                 | WillChangeBits::PERSPECTIVE
                 | WillChangeBits::OPACITY,
         ),
+        // The second is that of the filters.
+        will_change_effect: geometry
+            .will_change
+            .bits
+            .intersects(WillChangeBits::OPACITY | WillChangeBits::FIXPOS_CB_NON_SVG),
         clip: super::shapes::clip(css.get_clip_path(), border, padding, content),
         opacity: effects.opacity,
         filters: filters(&effects.filter.0, css.get_color()),
@@ -192,6 +197,25 @@ pub(super) fn shows(css: &ComputedValues) -> bool {
                             "transform" | "translate" | "rotate" | "scale" | "opacity" | "filter"
                         ))
             })
+}
+
+/// Whether an inline box has all that is in it in one stacking context, though
+/// it is not positioned. A transform does not apply to it, so neither does the
+/// `will-change` of one.
+pub(crate) fn groups_inline(css: &ComputedValues) -> bool {
+    let effects = css.get_effects();
+    let geometry = css.get_box();
+    effects.opacity != 1.0
+        || !effects.filter.0.is_empty()
+        || !effects.backdrop_filter.0.is_empty()
+        || effects.mix_blend_mode != CssBlend::Normal
+        || !matches!(css.get_clip_path(), ClipPath::None)
+        || geometry.isolation == style::computed_values::isolation::T::Isolate
+        // The second is that of the filters.
+        || geometry
+            .will_change
+            .bits
+            .intersects(WillChangeBits::OPACITY | WillChangeBits::FIXPOS_CB_NON_SVG)
 }
 
 /// Whether a grouping property of css-transforms-2 makes `transform-style`
