@@ -1117,3 +1117,99 @@ fn a_table_takes_content_widths_and_shares_of_at_most_all_of_it() {
         ),
     ]);
 }
+
+fn width(engine: &mut StaticDocument<'_>, node: u32) -> f32 {
+    let query = Query::BoundingRect(NodeId::from_raw(node));
+    let QueryValue::Rect(rect) = engine.query(&input(), query).unwrap() else {
+        panic!("a rect");
+    };
+    rect.size.width
+}
+
+#[test]
+fn a_table_is_measured_again_when_a_box_far_around_it_becomes_flex_or_no_longer_is() {
+    let pack = Fixture::new("body { margin: 0; font: 15px/20px monospace }").pack();
+    let build = |display: &str| {
+        let (send, updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let outer = edits.element(BODY, "div", &[("style", &format!("display: {display}"))]);
+        let wide = edits.element(outer, "div", &[("style", "width: 400px")]);
+        let inline = edits.element(wide, "div", &[("style", "display: inline-block")]);
+        let table = edits.element(inline, "table", &[]);
+        let group = edits.element(table, "tbody", &[]);
+        let row = edits.element(group, "tr", &[]);
+        let cell = edits.element(row, "td", &[("style", "width: 100%")]);
+        edits.text(cell, "a");
+        let cell = edits.element(row, "td", &[]);
+        edits.text(cell, "b");
+        edits.flush(&mut [&mut engine]);
+        let measured = width(&mut engine, table);
+        (engine, edits, outer, table, measured, updates)
+    };
+    let block = build("block").4;
+    assert_eq!(block, 400.0);
+    for display in ["flex", "grid"] {
+        let (mut engine, mut edits, outer, table, inside, _updates) = build(display);
+        assert!(inside < 50.0, "{inside}");
+        for (display, expected) in [("block", block), (display, inside)] {
+            edits.inline_style(outer, "display", display);
+            edits.flush(&mut [&mut engine]);
+            assert_eq!(width(&mut engine, table), expected, "{display}");
+        }
+    }
+}
+
+#[test]
+fn boxes_that_fit_their_content_do_not_multiply_the_work_of_those_around_them() {
+    let pack = Fixture::new("body { margin: 0; font: 15px/20px monospace }").pack();
+    let calls = |depth: usize| {
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let styles = [
+            "display: flex; flex-direction: column; align-items: center",
+            "display: flex; padding: 3px",
+            "display: grid; justify-items: start",
+        ];
+        let inner = (0..depth).fold(BODY, |around, index| {
+            edits.element(around, "div", &[("style", styles[index % styles.len()])])
+        });
+        let text = edits.text(inner, &"some words that wrap ".repeat(9));
+        edits.flush(&mut [&mut engine]);
+        width(&mut engine, inner);
+        edits.set_text(text, &"some other words that wrap ".repeat(9));
+        edits.flush(&mut [&mut engine]);
+        width(&mut engine, inner);
+        engine.layout_counts().taffy_calls
+    };
+    let (shallow, deep) = (calls(12), calls(24));
+    assert!(deep < shallow * 3, "{shallow} calls, then {deep}");
+}
+
+#[test]
+fn a_calculated_height_in_percent_does_not_make_a_box_with_a_ratio_grow() {
+    let pack = Fixture::new("body { margin: 0 }").pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let boxes = ["100%", "calc(100% - 8px)"].map(|height| {
+        let style = "display: flex; aspect-ratio: 1; width: 100px";
+        let around = edits.element(BODY, "div", &[("style", style)]);
+        let style = format!("height: {height}; width: 10px");
+        let inner = edits.element(around, "div", &[("style", &style)]);
+        edits.element(inner, "div", &[("style", "height: 150px")]);
+        around
+    });
+    edits.flush(&mut [&mut engine]);
+    for node in boxes {
+        let query = Query::BoundingRect(NodeId::from_raw(node));
+        let QueryValue::Rect(rect) = engine.query(&input(), query).unwrap() else {
+            panic!("a rect");
+        };
+        assert_eq!(rect.size.height, 100.0);
+    }
+}

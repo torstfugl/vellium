@@ -416,12 +416,7 @@ impl BoxTree<'_> {
     fn has_percent_heights(&self, id: Id) -> bool {
         self[id].children.iter().any(|&child| {
             let style = &self[child].style;
-            let percent = matches!(
-                style.size.height.expand(),
-                taffy::style::ExpandedDimension::Percent(_)
-            ) || crate::stacks::is_percent(style.min_size.height)
-                || crate::stacks::is_percent(style.max_size.height);
-            percent && !style.position.is_out_of_flow()
+            crate::stacks::has_percent_height(style) && !style.position.is_out_of_flow()
                 || matches!(self[child].content, Content::Inline(_))
                     && self.has_percent_heights(child)
         })

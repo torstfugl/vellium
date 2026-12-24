@@ -26,6 +26,9 @@ use crate::{
     tree::{BoxTree, Boxes, Content},
 };
 
+/// The tables, each with whether it is in a flex or grid box or a cell.
+type Tables = HashMap<Id, bool>;
+
 /// What layout keeps of the last update.
 #[derive(Debug)]
 pub(crate) struct Retained {
@@ -36,6 +39,7 @@ pub(crate) struct Retained {
     bars: Bars,
     /// Sticky boxes, whose constraints follow their scroll container.
     sticky: HashSet<Id>,
+    tables: Tables,
     transformed: Transformed,
     viewport: Size,
 }
@@ -65,6 +69,7 @@ impl LayoutEngine {
         let mut principals = Principals::new();
         let mut bars = Bars::default();
         let mut sticky = HashSet::new();
+        let mut tables = Tables::new();
         let mut kept_root = None;
         if let Some(old) = &mut retained {
             self.out.clear_marks(&mut old.boxes, fragments);
@@ -74,6 +79,7 @@ impl LayoutEngine {
             principals = std::mem::take(&mut old.principals);
             bars = std::mem::take(&mut old.bars);
             sticky = std::mem::take(&mut old.sticky);
+            tables = std::mem::take(&mut old.tables);
             tree.transformed = std::mem::take(&mut old.transformed);
             kept_root = Some(old.root);
         }
@@ -108,6 +114,8 @@ impl LayoutEngine {
             principals,
             bars,
             sticky,
+            tables,
+            kept_inside: false,
             out: &mut self.out,
             fragments,
             fresh: Vec::new(),
@@ -122,6 +130,7 @@ impl LayoutEngine {
             (Some((units, parts, splices, changes)), Some(root)) => {
                 update.rebuild(&mut tree, &units, splices);
                 update.restyle_parts(&mut tree, &parts);
+                update.check_tables(&mut tree);
                 // Decorations reach text from wherever it is now.
                 for &node in changes.decorated.iter().chain(&changes.moved) {
                     mark_text_stale(document, &update.principals, &mut tree.boxes, node);
@@ -137,6 +146,7 @@ impl LayoutEngine {
                 let none = HashSet::new();
                 let root = update.builder(&mut tree, &none).build(viewport);
                 update.adopt(&mut tree, root);
+                update.check_tables(&mut tree);
                 root
             }
         };
@@ -144,6 +154,7 @@ impl LayoutEngine {
             principals,
             mut bars,
             sticky,
+            tables,
             fresh,
             rebuilt,
             spliced,
@@ -227,6 +238,7 @@ impl LayoutEngine {
             principals,
             bars,
             sticky,
+            tables,
             transformed,
             viewport,
         });
@@ -484,6 +496,9 @@ struct Update<'a> {
     principals: Principals,
     bars: Bars,
     sticky: HashSet<Id>,
+    tables: Tables,
+    /// Whether a new box took over an older one.
+    kept_inside: bool,
     out: &'a mut crate::fragments::Output,
     fragments: &'a FragmentTree,
     /// The boxes this update built.
@@ -709,7 +724,33 @@ impl Update<'_> {
                 tree[child].segment = None;
                 if tree[child].fresh {
                     pending.push(child);
+                } else {
+                    self.kept_inside = true;
                 }
+            }
+        }
+    }
+
+    /// Has the tables measured again that came into a flex or grid box or a
+    /// cell or out of one. The boxes between can all be older ones.
+    fn check_tables(&mut self, tree: &mut BoxTree<'_>) {
+        for &id in &self.fresh {
+            if tree
+                .boxes
+                .get(id)
+                .is_some_and(|node| matches!(node.content, Content::Table(_)))
+            {
+                self.tables
+                    .insert(id, crate::table::in_flex_grid_or_cell(tree, id));
+            }
+        }
+        if !self.kept_inside {
+            return;
+        }
+        for (&id, inside) in &mut self.tables {
+            let now = crate::table::in_flex_grid_or_cell(tree, id);
+            if std::mem::replace(inside, now) != now {
+                tree.boxes.invalidate(id);
             }
         }
     }
@@ -732,6 +773,7 @@ impl Update<'_> {
             }
             self.bars.remove(id);
             self.sticky.remove(&id);
+            self.tables.remove(&id);
             tree.transformed.forget(id);
             if self.principals.get(&node.owner) == Some(&id) {
                 self.principals.remove(&node.owner);

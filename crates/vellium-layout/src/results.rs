@@ -4,8 +4,10 @@
 //! same answers, nothing around it needs another layout.
 use taffy::{LayoutInput, LayoutOutput, RequestedAxis, RunMode};
 
-/// As many measurements as Taffy keeps for a node.
-const SIZES: usize = 9;
+/// Flex boxes in one another ask the inner ones in ever more ways. One that
+/// forgets an answer measures all that is in it again, and so does each box
+/// around it. Most boxes keep one or two.
+const SIZES: usize = 64;
 
 #[derive(Debug, Default)]
 pub(crate) struct Results {
@@ -71,7 +73,6 @@ impl Results {
                     self.sizes.remove(0);
                     self.forgot = true;
                 }
-                // Most boxes have one or two.
                 self.sizes.reserve_exact(1);
                 self.sizes.push(answer);
             }

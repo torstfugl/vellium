@@ -19,7 +19,7 @@ use super::{Around, Emitter, caret, highlight, simple_fragment};
 use crate::{
     Id, decorations, editing,
     inline::Inline,
-    inline_paint::{PaintedSlice, Slices},
+    inline_paint::{PaintedSlice, Slices, WithBlocks},
     relative::Piece,
     text_flow::{Displaced, Flow},
     tree::{Content, Context, Emission},
@@ -176,6 +176,7 @@ impl Emitter<'_, '_> {
             (line.min(line_count.saturating_sub(1)), index, place)
         });
         let mut next_piece = 0;
+        let mut with_blocks = WithBlocks::new();
         for (line_index, line) in layout.lines().take(line_count).enumerate() {
             let metrics = line.metrics();
             let line_box = Rect::new(
@@ -187,7 +188,7 @@ impl Emitter<'_, '_> {
             let line_id = self.out.ids.next(owner, FragmentKind::Line);
             let mut parts = Parts::new(line_id);
             let mut glyph_cursor = HashMap::new();
-            let mut slices = Slices::default();
+            let mut slices = Slices::new(&mut with_blocks);
             let parent_kind = self.fragments.nodes[&parent].kind;
             let marker = inline
                 .overflow_marker

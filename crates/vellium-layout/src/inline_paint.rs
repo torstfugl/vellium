@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use std::collections::HashMap;
+
 use style::values::computed::CSSPixelLength;
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
@@ -10,8 +12,14 @@ use vellium_types::{
 
 use crate::{Css, paint, relative::Piece};
 
-#[derive(Default)]
-pub(crate) struct Slices(Vec<Slice>);
+pub(crate) struct Slices<'a> {
+    list: Vec<Slice>,
+    with_blocks: &'a mut WithBlocks,
+}
+
+/// Whether the inline boxes of a paragraph have blocks right in them. Each
+/// line asks, and looking takes longer with everything that is in the box.
+pub(crate) type WithBlocks = HashMap<NodeId, bool>;
 
 struct Slice {
     owner: NodeId,
@@ -39,7 +47,14 @@ pub(crate) struct PaintedSlice {
     pub style: PaintValues,
 }
 
-impl Slices {
+impl<'a> Slices<'a> {
+    pub fn new(with_blocks: &'a mut WithBlocks) -> Self {
+        Self {
+            list: Vec::new(),
+            with_blocks,
+        }
+    }
+
     pub fn edge(
         &mut self,
         document: &Document,
@@ -96,7 +111,7 @@ impl Slices {
     /// Gives the inline boxes with no text of their own a height.
     /// `height` gets the baseline of text in them, if that is theirs too.
     pub fn set_heights(&mut self, mut height: impl FnMut(&Css, Option<f32>) -> [f32; 2]) {
-        for slice in &mut self.0 {
+        for slice in &mut self.list {
             if slice.y.is_none() {
                 slice.y = Some(height(&slice.css, slice.baseline));
             }
@@ -116,14 +131,14 @@ impl Slices {
             around: None,
             own_height: true,
         };
-        match self.0.iter_mut().find(|slice| slice.owner == owner) {
+        match self.list.iter_mut().find(|slice| slice.owner == owner) {
             Some(old) => {
                 *old = Slice {
                     around: old.around,
                     ..slice
                 }
             }
-            None => self.0.push(slice),
+            None => self.list.push(slice),
         }
     }
 
@@ -157,17 +172,21 @@ impl Slices {
         }
         let mut around: Option<usize> = None;
         for (owner, css, aligned) in ancestors.into_iter().rev() {
-            if let Some(around) = around.map(|around| &mut self.0[around]) {
+            if let Some(around) = around.map(|around| &mut self.list[around]) {
                 around.own_height |= !paint::shares_lines(&around.css, &css);
             }
             let index = self
-                .0
+                .list
                 .iter()
                 .position(|slice| slice.owner == owner)
                 .unwrap_or_else(|| {
-                    self.0.push(Slice {
+                    self.list.push(Slice {
                         owner,
-                        own_height: paint::has_own_height(&css) || has_blocks(document, owner),
+                        own_height: paint::has_own_height(&css)
+                            || *self
+                                .with_blocks
+                                .entry(owner)
+                                .or_insert_with(|| has_blocks(document, owner)),
                         around,
                         css,
                         x: [f32::INFINITY, f32::NEG_INFINITY],
@@ -175,9 +194,9 @@ impl Slices {
                         edges: [false; 2],
                         baseline: None,
                     });
-                    self.0.len() - 1
+                    self.list.len() - 1
                 });
-            apply(&mut self.0[index], aligned);
+            apply(&mut self.list[index], aligned);
             around = Some(index);
         }
     }
@@ -185,12 +204,12 @@ impl Slices {
     /// The top and bottom edges of the boxes that others can cover, if there
     /// are any with their own height.
     fn outer_heights(&self, containing_width: f32) -> Vec<Option<[f32; 2]>> {
-        let mut outer: Vec<_> = self.0.iter().map(|slice| slice.y).collect();
-        if self.0.iter().all(|slice| slice.around.is_none()) {
+        let mut outer: Vec<_> = self.list.iter().map(|slice| slice.y).collect();
+        if self.list.iter().all(|slice| slice.around.is_none()) {
             return outer;
         }
         // Those around others come before them.
-        for (index, slice) in self.0.iter().enumerate().rev() {
+        for (index, slice) in self.list.iter().enumerate().rev() {
             if slice.own_height
                 && let Some(y) = &mut outer[index]
             {
@@ -198,7 +217,7 @@ impl Slices {
                 *y = [y[0] - top, y[1] + bottom];
             }
             if let (Some(around), Some(y)) = (slice.around, outer[index])
-                && !self.0[around].own_height
+                && !self.list[around].own_height
                 && let Some(covered) = &mut outer[around]
             {
                 *covered = [covered[0].min(y[0]), covered[1].max(y[1])];
@@ -216,7 +235,7 @@ impl Slices {
         images: &mut ImageCatalog,
     ) -> Vec<PaintedSlice> {
         let outer = self.outer_heights(containing_width);
-        self.0
+        self.list
             .into_iter()
             .zip(outer)
             .filter_map(|(slice, outer)| Some((slice.y?, outer, slice)))

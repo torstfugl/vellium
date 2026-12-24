@@ -910,14 +910,16 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
 }
 
 fn takes_percent_of_height(style: &taffy::Style<style::Atom>) -> bool {
+    has_percent_height(style) || is_percent(style.inset.top) || is_percent(style.inset.bottom)
+}
+
+pub(crate) fn has_percent_height(style: &taffy::Style<style::Atom>) -> bool {
     use taffy::style::ExpandedDimension;
     !matches!(
         style.size.height.expand(),
         ExpandedDimension::Length(_) | ExpandedDimension::Auto
     ) || is_percent(style.min_size.height)
         || is_percent(style.max_size.height)
-        || is_percent(style.inset.top)
-        || is_percent(style.inset.bottom)
 }
 
 pub(crate) fn is_percent(value: taffy::LengthPercentageAuto) -> bool {

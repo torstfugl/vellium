@@ -982,7 +982,9 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     output
 }
 
-fn in_flex_grid_or_cell(tree: &BoxTree<'_>, id: Id) -> bool {
+/// Whether a table is in a flex or grid box or a cell, at any depth. Its width
+/// can depend on that, so `Update::check_tables` looks for changes.
+pub(crate) fn in_flex_grid_or_cell(tree: &BoxTree<'_>, id: Id) -> bool {
     std::iter::successors(tree[id].parent, |&around| tree[around].parent).any(|around| {
         let around = &tree[around];
         let display = around.style.display;
