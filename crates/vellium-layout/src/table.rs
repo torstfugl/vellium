@@ -1152,9 +1152,11 @@ fn cell_constraint(tree: &mut BoxTree<'_>, child: Id, cell: &Cell) -> Column {
             None,
         ),
     };
-    let min = content_min.max(css_min.unwrap_or(0.0)).max(edges.sum);
+    let mut min = content_min.max(css_min.unwrap_or(0.0)).max(edges.sum);
     let mut max = width.unwrap_or(content_max).max(min);
     if let Some(css_max) = css_max {
+        // `max-width` also holds for the content, but not against `min-width`.
+        min = min.min(css_max).max(css_min.unwrap_or(0.0)).max(edges.sum);
         max = max.min(css_max).max(min);
     }
     Column {

@@ -559,6 +559,8 @@ impl<'a> Geometry<'a> {
             .document
             .computed_style(owner)
             .is_some_and(|css| *css.get_direction() == style::computed_values::direction::T::Rtl);
+        // The size of a table is that of its border box.
+        let whole = first.style.stacking.display == DisplayKind::Table;
         let past = |edge: f32, start: f32, counts| match counts {
             true => (edge - start).max(0.0),
             false => 0.0,
@@ -587,8 +589,16 @@ impl<'a> Geometry<'a> {
                             .map_or(0.0, |scroll| scroll.gutter.left),
                 )
             },
-            client_width: if inline { 0 } else { round(client.size.width) },
-            client_height: if inline { 0 } else { round(client.size.height) },
+            client_width: match (inline, whole) {
+                (true, _) => 0,
+                (_, true) => round(first.border_box.size.width),
+                _ => round(client.size.width),
+            },
+            client_height: match (inline, whole) {
+                (true, _) => 0,
+                (_, true) => round(first.border_box.size.height),
+                _ => round(client.size.height),
+            },
             scroll_width: if inline {
                 0
             } else {

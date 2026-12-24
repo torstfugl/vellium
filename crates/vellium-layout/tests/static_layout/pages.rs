@@ -452,3 +452,63 @@ fn percentages_in_a_box_as_wide_as_its_content_use_that_width() {
         ),
     ]);
 }
+
+#[test]
+fn rows_have_a_client_size_and_tables_count_their_border() {
+    check(&[
+        (
+            r#"<table style="border: 3px solid"><tbody><tr><td style="width: 20px; height: 20px"></td><td style="width: 30px"></td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 66.0, 32.0], [66, 32, 60, 26]),
+                ([5.0, 5.0, 56.0, 22.0], [56, 22, 56, 22]),
+                ([5.0, 5.0, 56.0, 22.0], [56, 22, 56, 22]),
+                ([5.0, 5.0, 22.0, 22.0], [22, 22, 22, 22]),
+                ([29.0, 5.0, 32.0, 22.0], [32, 22, 32, 22]),
+            ],
+        ),
+        (
+            r#"<table style="overflow: hidden; width: 90px; height: 50px"><tbody><tr><td></td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 90.0, 50.0], [90, 50, 90, 50]),
+                ([2.0, 2.0, 86.0, 46.0], [86, 46, 86, 46]),
+                ([2.0, 2.0, 86.0, 46.0], [86, 46, 86, 46]),
+                ([2.0, 2.0, 86.0, 46.0], [86, 46, 86, 46]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_cell_is_no_wider_than_its_max_width() {
+    check(&[
+        (
+            r#"<table><tbody><tr><td style="max-width: 30px; overflow: hidden">continues</td><td>aa</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 56.69, 26.0], [57, 26, 57, 26]),
+                ([2.0, 2.0, 52.69, 22.0], [53, 22, 53, 22]),
+                ([2.0, 2.0, 52.69, 22.0], [53, 22, 53, 22]),
+                ([2.0, 2.0, 32.0, 22.0], [32, 22, 66, 22]),
+                ([36.0, 2.0, 18.69, 22.0], [19, 22, 19, 22]),
+            ],
+        ),
+        (
+            r#"<table><tbody><tr><td style="max-width: 60px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">aaaa bbbb cccc dddd</td><td>aa</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 86.69, 26.0], [87, 26, 87, 26]),
+                ([2.0, 2.0, 82.69, 22.0], [83, 22, 83, 22]),
+                ([2.0, 2.0, 82.69, 22.0], [83, 22, 83, 22]),
+                ([2.0, 2.0, 62.0, 22.0], [62, 22, 145, 22]),
+                ([66.0, 2.0, 18.69, 22.0], [19, 22, 19, 22]),
+            ],
+        ),
+        (
+            r#"<table><tbody><tr><td style="max-width: 30px; min-width: 50px; overflow: hidden">continues</td></tr></tbody></table>"#,
+            &[
+                ([0.0, 0.0, 56.0, 26.0], [56, 26, 56, 26]),
+                ([2.0, 2.0, 52.0, 22.0], [52, 22, 52, 22]),
+                ([2.0, 2.0, 52.0, 22.0], [52, 22, 52, 22]),
+                ([2.0, 2.0, 52.0, 22.0], [52, 22, 66, 22]),
+            ],
+        ),
+    ]);
+}
