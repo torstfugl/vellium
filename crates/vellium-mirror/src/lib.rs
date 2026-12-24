@@ -82,8 +82,10 @@ pub struct Document {
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
     holders: RefCell<holders::Holders>,
     /// The styles that scripts read since the last change and no restyle gives.
-    queried: RefCell<HashMap<(NodeId, Option<PseudoElement>), Arc<ComputedValues>>>,
+    queried: RefCell<QueriedStyles>,
 }
+
+type QueriedStyles = HashMap<(NodeId, Option<PseudoElement>), Arc<ComputedValues>>;
 
 /// A range that `::highlight(name)` styles.
 #[derive(Clone, Copy, Debug, PartialEq)]
