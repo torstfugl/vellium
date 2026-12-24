@@ -209,7 +209,6 @@
     "uievents/order-of-events/mouse-events/mousemove-across.html": "the recorded event sequence differs from Chromium (not investigated yet)",
     "uievents/order-of-events/mouse-events/mousemove-between.html": "the recorded event sequence differs from Chromium (not investigated yet)",
     "uievents/order-of-events/mouse-events/wheel-basic.html": "the recorded event sequence differs from Chromium (not investigated yet)",
-    "uievents/order-of-events/mouse-events/wheel-multiple-sources-deadlock.html": "wheel events from test-control input differ from Chromium (not investigated yet)",
     "uievents/order-of-events/mouse-events/wheel-scrolling.html": "wheel events from test-control input differ from Chromium (not investigated yet)",
     "uievents/textInput/api.html": "TextEvent and the textInput event are not implemented",
     "html/webappapis/scripting/processing-model-2/integration-with-the-javascript-job-queue/promise-job-incumbent.html::Sanity check: this all works as expected with no promises involved": "The entry page synchronously calls a function defined in the incumbent iframe. Vellium uses the entered or microtask context for MessageEvent.source (the entry page). Chromium reports the iframe.",
