@@ -39,7 +39,7 @@ use vellium_js::{
 use vellium_paint::HitSnapshot;
 use vellium_types::{
     Size,
-    host::{AppWindowId, Input, InputTask, WindowVisibilityUpdate},
+    host::{AppWindowId, Input, InputTask, KeyKind, PointerKind, WindowVisibilityUpdate},
     native::{NativeDispatcher, OpenWindowReply, WindowOp, WindowOptions},
     render::{FrameTick, Viewport, WindowFrameId},
 };
@@ -1325,7 +1325,7 @@ enum WindowAction {
 
 #[cfg(target_os = "macos")]
 fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
-    use vellium_types::host::{KeyKind, Modifiers};
+    use vellium_types::host::Modifiers;
     let Input::Key {
         kind: KeyKind::Down,
         key,
@@ -2256,6 +2256,8 @@ fn run_render(
     let mut debugger_paused = false;
     let mut memory_visibility = WindowVisibilityUpdate::default();
     let mut wake_after_latch = false;
+    // An input came that should not wait for a refresh that needs no frame.
+    let mut eager = false;
     let mut idle = None;
     let mut presentations: VecDeque<PresentedFrame> = VecDeque::new();
     let mut probes: Vec<PresentationProbe> = Vec::new();
@@ -2364,6 +2366,7 @@ fn run_render(
                     && pending.is_none()
                 {
                     let tick = clock.tick(at, viewport);
+                    eager = false;
                     pending = Some(tick);
                     last_tick = pending;
                     // A redraw can be needed just to present a late commit.
@@ -2397,9 +2400,11 @@ fn run_render(
                     timeline.wheel(task.time);
                 }
                 timeline.input(&task, channel.sent_sequence());
+                let awaited = is_awaited(&task.input);
                 let result =
                     pipeline.dispatch_input(channel.sender(), task, mouse, snapshot, decision);
                 request_frame = result.is_ok();
+                eager |= awaited && request_frame;
                 if let Some(reply) = reply {
                     control::send(reply, result.map(|()| json!({ "ok": true })));
                 }
@@ -2440,7 +2445,7 @@ fn run_render(
                 if !debugger_paused
                     && pending.is_none()
                     && let Some(tick) = last_tick
-                    && !wake_window(proxy, &clock, tick)
+                    && !wake_window(proxy, &clock, tick, eager)
                 {
                     break;
                 }
@@ -2457,7 +2462,7 @@ fn run_render(
             wake_after_latch = pending.is_some();
             if !wake_after_latch && let Some(tick) = last_tick {
                 document_redraw = true;
-                if !wake_window(proxy, &clock, tick) {
+                if !wake_window(proxy, &clock, tick, eager) {
                     break;
                 }
             }
@@ -2465,7 +2470,7 @@ fn run_render(
         let Some(tick) = pending else { continue };
         let ready = if presented {
             // Waiting longer for a document that has finished only adds latency.
-            committed && !channel.busy() || Instant::now() >= tick.commit_deadline
+            channel.is_ready(tick, Instant::now())
         } else {
             committed || retry_start.is_some_and(|at| Instant::now() >= at)
         };
@@ -2716,7 +2721,9 @@ fn run_render(
         document_redraw |= request_frame || channel.wake.requested();
         // Committed can arrive just before the latch, after the deadline.
         // Retry that commit without forcing another document animation tick.
-        if (document_redraw || pipeline.has_pending_frame()) && !wake_window(proxy, &clock, tick) {
+        if (document_redraw || pipeline.has_pending_frame())
+            && !wake_window(proxy, &clock, tick, eager)
+        {
             break;
         }
     }
@@ -2867,10 +2874,20 @@ impl Awake {
 /// Longer than one round of the event loop normally takes.
 const MODAL_AFTER: Duration = Duration::from_millis(50);
 
-fn wake_window(proxy: &WindowProxy, clock: &FrameClock, tick: FrameTick) -> bool {
-    proxy.send(WindowUpdate::RequestRedraw(
-        clock.next_redraw(tick, Instant::now()),
-    ))
+fn wake_window(proxy: &WindowProxy, clock: &FrameClock, tick: FrameTick, eager: bool) -> bool {
+    let at = clock.next_redraw(tick, Instant::now(), eager);
+    proxy.send(WindowUpdate::RequestRedraw(at))
+}
+
+/// Whether the user waits to see what an input does. A device can send the
+/// other ones faster than the display refreshes.
+fn is_awaited(input: &Input) -> bool {
+    match input {
+        Input::Key { kind, .. } => *kind == KeyKind::Down,
+        Input::Ime { .. } => true,
+        Input::Pointer { kind, .. } => matches!(kind, PointerKind::Down | PointerKind::Up),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

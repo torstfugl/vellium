@@ -137,8 +137,13 @@ impl FrameClock {
         }
     }
 
-    pub fn next_redraw(&self, tick: FrameTick, now: Instant) -> Instant {
-        if self.self_paced || self.minimum_interval.is_some() || self.unpresented {
+    /// When to redraw after `tick`. The display still waits for a frame after
+    /// a tick that presented nothing, so what the user did, `eager`, need not
+    /// wait for the next one. Each such input brings at most one tick.
+    pub fn next_redraw(&self, tick: FrameTick, now: Instant, eager: bool) -> Instant {
+        if eager && self.unpresented && self.minimum_interval.is_none() {
+            now
+        } else if self.self_paced || self.minimum_interval.is_some() || self.unpresented {
             tick.present_at.max(now)
         } else {
             now
@@ -228,6 +233,12 @@ impl TickChannel {
         self.send_ready()
     }
 
+    /// Whether to draw for `tick` now. Without a tick in the document there is
+    /// no commit to wait for, as when the last one missed its deadline.
+    pub fn is_ready(&self, tick: FrameTick, now: Instant) -> bool {
+        !self.busy || now >= tick.commit_deadline
+    }
+
     pub fn discard_pending(&mut self) {
         self.latest = None;
     }
@@ -297,7 +308,7 @@ mod tests {
         assert_eq!(first.present_at, now + Duration::from_millis(10));
         assert!(first.vsync < first.commit_deadline && first.commit_deadline < first.present_at);
         assert_eq!(
-            clock.next_redraw(first, first.commit_deadline),
+            clock.next_redraw(first, first.commit_deadline, false),
             first.present_at
         );
         clock.presented(first.present_at, Duration::from_millis(1));
@@ -311,7 +322,7 @@ mod tests {
             clock.tick(present, viewport(2)).present_at - present,
             Duration::from_millis(10)
         );
-        assert_eq!(FrameClock::new(false).next_redraw(first, now), now);
+        assert_eq!(FrameClock::new(false).next_redraw(first, now, false), now);
     }
 
     #[test]
@@ -334,15 +345,53 @@ mod tests {
         let now = Instant::now();
         let mut clock = FrameClock::new(false);
         let tick = clock.tick(now, viewport(1));
-        assert_eq!(clock.next_redraw(tick, now), now);
+        assert_eq!(clock.next_redraw(tick, now, false), now);
         clock.skipped_present();
-        assert_eq!(clock.next_redraw(tick, now), tick.present_at);
+        assert_eq!(clock.next_redraw(tick, now, false), tick.present_at);
         assert_eq!(
-            clock.next_redraw(tick, tick.present_at + DEFAULT_REFRESH),
+            clock.next_redraw(tick, tick.present_at + DEFAULT_REFRESH, false),
             tick.present_at + DEFAULT_REFRESH
         );
         clock.presented(now, Duration::from_millis(1));
-        assert_eq!(clock.next_redraw(tick, now), now);
+        assert_eq!(clock.next_redraw(tick, now, false), now);
+    }
+
+    #[test]
+    fn a_key_after_a_tick_that_showed_nothing_does_not_wait() {
+        let start = Instant::now();
+        let key = start + Duration::from_millis(3);
+        for self_paced in [true, false] {
+            let mut clock = FrameClock::new(self_paced);
+            let tick = clock.tick(start, viewport(1));
+            clock.presented(start, Duration::from_millis(1));
+            // This frame fills the refresh.
+            let paced = if self_paced { tick.present_at } else { key };
+            assert_eq!(clock.next_redraw(tick, key, true), paced);
+            clock.skipped_present();
+            assert_eq!(clock.next_redraw(tick, key, true), key);
+            assert_eq!(clock.next_redraw(tick, key, false), tick.present_at);
+            let next = clock.tick(key, viewport(1));
+            assert!(next.commit_deadline > key + Duration::from_millis(8));
+            clock.limit_refresh(Some(DEFAULT_REFRESH));
+            assert_eq!(clock.next_redraw(tick, key, true), tick.present_at);
+        }
+    }
+
+    #[test]
+    fn a_redraw_waits_for_the_document_only_while_it_has_a_tick() {
+        let now = Instant::now();
+        let mut clock = FrameClock::new(true);
+        let (send, _receive) = mpsc::channel();
+        let mut channel = TickChannel::new(send, FrameWake::default());
+        let late = clock.tick(now, viewport(1));
+        assert!(channel.offer(late));
+        assert!(!channel.is_ready(late, now));
+        assert!(channel.is_ready(late, late.commit_deadline));
+        // The commit comes after that, and the next redraw brings no tick.
+        assert!(channel.committed());
+        let now = late.commit_deadline + Duration::from_millis(1);
+        let redraw = clock.tick(now, viewport(1));
+        assert!(channel.is_ready(redraw, now));
     }
 
     #[test]
@@ -361,7 +410,7 @@ mod tests {
             let wake = previous_target + Duration::from_micros(600);
             let tick = clock.tick(wake, viewport(1));
             assert_eq!(tick.present_at, previous_target + refresh);
-            assert_eq!(clock.next_redraw(tick, wake), tick.present_at);
+            assert_eq!(clock.next_redraw(tick, wake, false), tick.present_at);
             clock.skipped_present();
         }
 
@@ -396,7 +445,7 @@ mod tests {
             let wake = previous_target + Duration::from_micros(1800);
             let tick = clock.tick(wake, viewport(1));
             assert_eq!(tick.present_at, previous_target + refresh);
-            assert_eq!(clock.next_redraw(tick, wake), tick.present_at);
+            assert_eq!(clock.next_redraw(tick, wake, false), tick.present_at);
             clock.presented(tick.commit_deadline + encode, encode);
         }
 
