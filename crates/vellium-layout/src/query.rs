@@ -611,6 +611,25 @@ impl<'a> Geometry<'a> {
             && self.document.quirks() != style::context::QuirksMode::Quirks;
         let quirks_body = self.document.html_element(owner) == Some("body")
             && self.document.quirks() == style::context::QuirksMode::Quirks;
+        // Halves round up, also below zero.
+        let round = |value: f32| (value + 0.5).floor() as i32;
+        let css = self.document.computed_style(owner);
+        let css = css.as_deref();
+        let rtl = css
+            .is_some_and(|css| *css.get_direction() == style::computed_values::direction::T::Rtl);
+        let is_table = css.is_some_and(|css| {
+            css.get_display().inside() == style::values::specified::box_::DisplayInside::Table
+        });
+        let collapses = is_table
+            && css.is_some_and(|css| {
+                *css.get_border_collapse() == style::computed_values::border_collapse::T::Collapse
+            });
+        // The borders of a table count in its client area.
+        let client_size = |inside: f32, all: f32| match (inline, is_table) {
+            (true, _) => 0,
+            (_, true) => round(all),
+            _ => round(inside),
+        };
         let client = if html_root || quirks_body {
             let viewport = self.viewport();
             let mut rect = viewport.border_box;
@@ -635,7 +654,21 @@ impl<'a> Geometry<'a> {
             }
             rect
         } else {
-            usable_padding_box(first)
+            let mut rect = usable_padding_box(first);
+            if collapses {
+                // What a table scrolls starts inside of its shared borders and
+                // reaches over those at the end.
+                let edge = first.border_box;
+                let start = if rtl { edge.origin.x } else { rect.origin.x };
+                let end = if rtl { rect.max_x() } else { edge.max_x() };
+                rect = Rect::new(
+                    start,
+                    rect.origin.y,
+                    end - start,
+                    edge.max_y() - rect.origin.y,
+                );
+            }
+            rect
         };
         let source = if html_root || quirks_body {
             self.viewport()
@@ -652,12 +685,6 @@ impl<'a> Geometry<'a> {
             .scroll
             .as_deref()
             .is_some_and(|frame| frame.scroll_x || frame.scroll_y);
-        let rtl = self
-            .document
-            .computed_style(owner)
-            .is_some_and(|css| *css.get_direction() == style::computed_values::direction::T::Rtl);
-        // The size of a table is that of its border box.
-        let whole = first.style.stacking.display == DisplayKind::Table;
         let past = |edge: f32, start: f32, counts| match counts {
             true => (edge - start).max(0.0),
             false => 0.0,
@@ -666,8 +693,6 @@ impl<'a> Geometry<'a> {
         let right = past(scroll.max_x(), client.max_x(), scrolls || !rtl);
         let top = past(client.origin.y, scroll.origin.y, scrolls);
         let bottom = past(scroll.max_y(), client.max_y(), true);
-        // Halves round up, also below zero.
-        let round = |value: f32| (value + 0.5).floor() as i32;
         BoxMetrics {
             offset_parent,
             offset_top: round(top_left.y - origin.y),
@@ -686,16 +711,8 @@ impl<'a> Geometry<'a> {
                             .map_or(0.0, |scroll| scroll.gutter.left),
                 )
             },
-            client_width: match (inline, whole) {
-                (true, _) => 0,
-                (_, true) => round(first.border_box.size.width),
-                _ => round(client.size.width),
-            },
-            client_height: match (inline, whole) {
-                (true, _) => 0,
-                (_, true) => round(first.border_box.size.height),
-                _ => round(client.size.height),
-            },
+            client_width: client_size(client.size.width, first.border_box.size.width),
+            client_height: client_size(client.size.height, first.border_box.size.height),
             scroll_width: if inline {
                 0
             } else {

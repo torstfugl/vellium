@@ -4,7 +4,12 @@
 
 use vellium_types::{Rect, fragment::FragmentTree};
 
-use super::{BODY, Fixture, find, layout};
+use super::{
+    BODY, Fixture, find,
+    inline_tests::{Page, build},
+    layout,
+    offset_tests::metrics,
+};
 
 const CSS: &str = "
     body { margin: 0; font: 20px/30px monospace }
@@ -213,4 +218,45 @@ fn keeps_fractional_vertical_align_lengths_of_inline_blocks() {
     let baseline = rect(&tree, marker).origin.y;
     assert_eq!(rect(&tree, lowered).origin.y, baseline + 2.5 - 20.0);
     assert_eq!(rect(&tree, raised).origin.y, baseline - 7.25 - 20.0);
+}
+
+#[test]
+fn the_client_size_of_a_table_has_its_borders() {
+    let base = "body { margin: 0 } table { border-spacing: 2px } td { padding: 0 }
+        td div { width: 20px; height: 10px }";
+    let collapse = "border-collapse: collapse; border-style: solid; border-width: 6px 8px 2px 4px";
+    // clientLeft, clientTop, offset, client and scroll sizes.
+    for (style, expected) in [
+        ("border: 10px solid", [10, 10, 44, 34, 44, 34, 24, 14]),
+        (collapse, [2, 3, 32, 18, 32, 18, 30, 15]),
+    ] {
+        for (direction, scroll) in [("ltr", expected[6]), ("rtl", expected[6])] {
+            // The scrolled width starts at the right edge there.
+            let scroll = if direction == "rtl" && style == collapse {
+                scroll - 2
+            } else {
+                scroll
+            };
+            let mut fixture = Fixture::new(base);
+            let markup = format!(
+                r#"<table id="t" style="{style}; direction: {direction}"><tr><td><div></div></td></tr></table>"#
+            );
+            let built = build(&mut fixture, &markup);
+            let pack = fixture.pack();
+            let m = metrics(&mut Page::open(&pack, built), "t");
+            let mut expected = expected;
+            expected[6] = scroll;
+            let found = [
+                m.client_left,
+                m.client_top,
+                m.offset_width,
+                m.offset_height,
+                m.client_width,
+                m.client_height,
+                m.scroll_width,
+                m.scroll_height,
+            ];
+            assert_eq!(found, expected, "{style} {direction}");
+        }
+    }
 }
