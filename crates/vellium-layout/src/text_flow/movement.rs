@@ -10,6 +10,7 @@ use std::{
     ops::Range,
 };
 
+use rustc_hash::FxHashMap;
 use unicode_segmentation::UnicodeSegmentation;
 use vellium_mirror::Document;
 use vellium_types::{
@@ -35,9 +36,11 @@ pub enum EditingPlatform {
 
 type Order = (usize, u64);
 
-/// How much text on either side of the caret is indexed first, in UTF-16
-/// units, and how much more each time that is not enough.
+/// How much text on either side of the caret is indexed first for a move over
+/// a character or word, in UTF-16 units, and for one over lines and more.
+const NEAR: usize = 128;
 const REACH: usize = 512;
+/// How much more is indexed each time that is not enough.
 const GROWTH: usize = 16;
 /// What a node counts for beside its text.
 const NODE: usize = 8;
@@ -88,12 +91,12 @@ fn walk(
 /// inside the child without rewalking the tree on each keystroke. The nodes
 /// of a part of the document and those around it have them.
 #[derive(Debug)]
-struct OrderIndex(HashMap<NodeId, Range<usize>>);
+struct OrderIndex(FxHashMap<NodeId, Range<usize>>);
 
 impl OrderIndex {
     /// Ranks the nodes from `first` to `last`, and lists them in order.
     fn new(doc: &Document, first: NodeId, last: NodeId) -> (Self, Vec<NodeId>) {
-        let mut order = HashMap::<NodeId, Range<usize>>::new();
+        let mut order = FxHashMap::<NodeId, Range<usize>>::default();
         let mut around: Vec<_> =
             std::iter::successors(doc.parent(first), |&node| doc.parent(node)).collect();
         around.reverse();
@@ -851,29 +854,33 @@ impl Flows {
             }
             let end = doc.children(scope)?.len() as u32;
             let at = (scope, if forward { end } else { 0 });
-            return self.navigate(geometry, &[at], whole, |nav| {
+            return self.navigate(geometry, &[at], (!whole).then_some(NEAR), |nav| {
                 nav.outermost(doc, request.scope, scope, forward)
             });
         }
-        self.navigate(geometry, &around, whole, |nav| {
+        let reach = match request.granularity {
+            CaretGranularity::Character | CaretGranularity::Word => NEAR,
+            _ => REACH,
+        };
+        self.navigate(geometry, &around, (!whole).then_some(reach), |nav| {
             nav.moved(geometry, platform, request)
         })
     }
 
     /// Asks the index around some carets, and a larger one as long as the
-    /// answer depends on text that it leaves out.
+    /// answer depends on text that it leaves out. Without a `reach` it has all
+    /// text from the start.
     fn navigate<T>(
         &mut self,
         geometry: &Geometry<'_>,
         around: &[Caret],
-        whole: bool,
+        mut reach: Option<usize>,
         ask: impl Fn(&Navigation) -> Option<T>,
     ) -> Option<T> {
         let doc = geometry.document;
-        let mut reach = (!whole).then_some(REACH);
         let mut kept = self.movement.take().filter(|nav| {
             let knows = |&at| nav.order.point(doc, at).is_some();
-            nav.cut == [false; 2] || !whole && around.iter().all(knows)
+            nav.cut == [false; 2] || reach.is_some() && around.iter().all(knows)
         });
         loop {
             let nav = match kept.take() {

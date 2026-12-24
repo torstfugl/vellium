@@ -5836,7 +5836,7 @@ function adoptSubtree(targetDoc: Document, root: Node): void {
  * did: `mutate` handles, and rejects, everything else.
  */
 function insertNew(parent: Node, child: Node, before: Node | null): boolean {
-  const state = nodes.get(child);
+  const state = nodes.find(child);
   const parentState = nodeState(parent);
   if (state === undefined || state.type !== ELEMENT && state.type !== TEXT || state.parent !== null ||
       parentState.type !== ELEMENT || state.owner !== parentState.owner ||
@@ -5848,13 +5848,14 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   let index = siblings.length;
   if (before === null) siblings.push(child);
   else {
-    if (nodes.get(before)?.parent !== parent) return false;
-    index = siblings.indexOf(before);
+    if (nodes.find(before)?.parent !== parent) return false;
+    index = childIndex(before);
     rangesAfterInsert(parent, index);
     siblings.splice(index, 0, child);
   }
   matchVersion++;
   parentState.childElements = undefined;
+  state.place = index;
   state.parent = parent;
   if (state.tracked !== undefined) state.tracked.parent = nodeId(parent);
   if (state.reacts) noteReacting(parent);

@@ -258,8 +258,13 @@ fn a_move_indexes_the_text_around_the_caret() {
     ] {
         for text in [texts[0], texts[750], texts[1499]] {
             let size = size(id(text), direction, granularity);
+            let limit = if granularity == G::Character {
+                900
+            } else {
+                3000
+            };
             assert!(
-                (1..3000).contains(&size),
+                (1..limit).contains(&size),
                 "{granularity:?} {direction:?}: {size}"
             );
         }

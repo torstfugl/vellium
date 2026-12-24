@@ -10,7 +10,8 @@ impl Flows {
         caret: CaretPosition,
         whole: bool,
     ) -> CaretPosition {
-        self.navigate(geometry, &[(caret.node, caret.offset)], whole, |nav| {
+        let reach = (!whole).then_some(super::NEAR);
+        self.navigate(geometry, &[(caret.node, caret.offset)], reach, |nav| {
             Some(nav.canonical(geometry.document, caret))
         })
         .unwrap_or(caret)
@@ -26,7 +27,8 @@ impl Flows {
         host: Option<vellium_types::NodeId>,
         whole: bool,
     ) -> Option<HitSelection> {
-        self.navigate(geometry, &[(caret.node, caret.offset)], whole, |nav| {
+        let reach = (!whole).then_some(super::REACH);
+        self.navigate(geometry, &[(caret.node, caret.offset)], reach, |nav| {
             nav.enclosing(geometry, caret, unit, host)
         })
     }
