@@ -133,7 +133,9 @@ fn tree_position(tree: &FragmentTree, id: FragmentId) -> Vec<usize> {
 
 /// Whether an element takes no place in the flow around it.
 fn is_out_of_flow(css: &ComputedValues) -> bool {
-    css.get_display().is_none() || css.get_box().position.is_absolutely_positioned()
+    let display = css.get_display();
+    // Without a box, an element has no position.
+    display.is_none() || !display.is_contents() && css.get_box().position.is_absolutely_positioned()
 }
 
 /// One line's piece of an inline element, which has no margins of its own.
@@ -263,7 +265,7 @@ impl<'a> Geometry<'a> {
     /// How far `position: relative` moves an element from where it was.
     fn relative_offset(&self, owner: NodeId, css: &ComputedValues) -> Point {
         use crate::css::stylo::{InsetVal, Position};
-        if css.get_box().position != Position::Relative {
+        if css.get_box().position != Position::Relative || css.get_display().is_contents() {
             return Point::default();
         }
         let around = std::iter::successors(self.document.flat_parent(owner), |&node| {

@@ -308,6 +308,22 @@ fn an_inline_box_goes_on_over_the_blocks_in_it() {
                 ([0.0, 9.0, 640.0, 20.0], [640, 20, 640, 20]),
             ],
         ),
+        (
+            r#"<span><b style="display: contents; position: fixed"><div style="width: 50px; height: 10px"></div></b></span>"#,
+            &[
+                ([0.0, 0.0, 640.0, 10.0], [0, 0, 0, 0]),
+                ([0.0, 0.0, 0.0, 0.0], [0, 0, 0, 0]),
+                ([0.0, 0.0, 50.0, 10.0], [50, 10, 50, 10]),
+            ],
+        ),
+        (
+            r#"<span><b style="display: contents; position: relative; left: 5px; top: 7px"><div style="width: 50px; height: 10px"></div></b></span>"#,
+            &[
+                ([0.0, 0.0, 640.0, 10.0], [0, 0, 0, 0]),
+                ([0.0, 0.0, 0.0, 0.0], [0, 0, 0, 0]),
+                ([0.0, 0.0, 50.0, 10.0], [50, 10, 50, 10]),
+            ],
+        ),
     ]);
 }
 
