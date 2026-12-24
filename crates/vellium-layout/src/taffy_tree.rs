@@ -387,6 +387,22 @@ impl BoxTree<'_> {
         })
     }
 
+    /// Whether a box in the flow of `id` has a height in percent. Chromium
+    /// takes it of the height that `aspect-ratio` gives, so an image that is
+    /// to fill the box does not make it grow.
+    fn has_percent_heights(&self, id: Id) -> bool {
+        self[id].children.iter().any(|&child| {
+            let style = &self[child].style;
+            !style.position.is_out_of_flow()
+                && matches!(
+                    style.size.height.expand(),
+                    taffy::style::ExpandedDimension::Percent(_)
+                )
+                || matches!(self[child].content, Content::Inline(_))
+                    && self.has_percent_heights(child)
+        })
+    }
+
     /// The height that `aspect-ratio` gives a container, which grows with what
     /// is in it unless it scrolls or has a `min-height` (CSS Sizing 4 § 4.3).
     fn height_by_ratio(&mut self, id: Id, input: &LayoutInput) -> Option<f32> {
@@ -459,7 +475,11 @@ impl BoxTree<'_> {
             max,
         )
         .max(edges.height);
-        if style.overflow.y.is_scroll_container() || !style.min_size.height.is_auto() {
+        if style.overflow.y.is_scroll_container()
+            || !style.size.height.is_auto()
+            || !style.min_size.height.is_auto()
+            || self.has_percent_heights(id)
+        {
             return Some(height);
         }
         self[id].without_ratio = true;
@@ -487,9 +507,6 @@ impl BoxTree<'_> {
     fn fit_content_width(&mut self, id: Id, input: &LayoutInput) -> Option<f32> {
         use taffy::{AvailableSpace, RequestedAxis, RunMode, SizingMode};
 
-        let AvailableSpace::Definite(available) = input.available_space.width else {
-            return None;
-        };
         let node = &self[id];
         if input.known_dimensions.width.is_some()
             || !matches!(node.content, Content::Container)
@@ -498,16 +515,13 @@ impl BoxTree<'_> {
             return None;
         }
         let size = node.style.size.width;
-        let by_content = size.is_auto()
-            || [
-                Dimension::min_content(),
-                Dimension::max_content(),
-                Dimension::fit_content(),
-            ]
-            .contains(&size);
-        if input.sizing_mode == SizingMode::InherentSize && !by_content {
-            return None;
-        }
+        let keyword = if size == Dimension::min_content() {
+            Some(AvailableSpace::MinContent)
+        } else if size == Dimension::max_content() {
+            Some(AvailableSpace::MaxContent)
+        } else {
+            None
+        };
         let mut measure = |width| {
             let question = LayoutInput {
                 run_mode: RunMode::ComputeSize,
@@ -520,11 +534,20 @@ impl BoxTree<'_> {
             };
             self.compute(id, question, None).size.width
         };
-        if size == Dimension::min_content() {
-            return Some(measure(AvailableSpace::MinContent));
+        let definite = matches!(input.available_space.width, AvailableSpace::Definite(_));
+        let inherent = input.sizing_mode == SizingMode::InherentSize;
+        if let Some(space) = keyword {
+            return (input.available_space.width != space && (inherent || definite))
+                .then(|| measure(space));
         }
+        if inherent && !size.is_auto() && size != Dimension::fit_content() {
+            return None;
+        }
+        let AvailableSpace::Definite(available) = input.available_space.width else {
+            return None;
+        };
         let max = measure(AvailableSpace::MaxContent);
-        if max <= available || size == Dimension::max_content() {
+        if max <= available {
             return Some(max);
         }
         Some(measure(AvailableSpace::MinContent).max(available).min(max))

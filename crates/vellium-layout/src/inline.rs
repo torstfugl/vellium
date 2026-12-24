@@ -1355,7 +1355,8 @@ impl BoxTree<'_> {
                             if bottom > line.metrics().block_max_coord {
                                 boxes_reach.add(Rect {
                                     left: run.offset(),
-                                    right: run.offset() + run.advance(),
+                                    // Not its width, with the space at the end.
+                                    right: run.offset() + run.advance().min(1.0),
                                     top: line.metrics().block_min_coord,
                                     bottom,
                                 });

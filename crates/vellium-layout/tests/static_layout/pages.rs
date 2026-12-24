@@ -994,3 +994,25 @@ fn a_transform_of_a_block_does_not_move_the_inline_box_around_it() {
         ),
     ]);
 }
+
+#[test]
+fn content_in_percent_does_not_make_a_box_with_a_ratio_grow() {
+    check(&[
+        (
+            r#"<div style="width: 90px; aspect-ratio: 3"><div style="height: 100%"><div style="height: 80px"></div></div></div>"#,
+            &[
+                ([0.0, 0.0, 90.0, 30.0], [90, 30, 90, 80]),
+                ([0.0, 0.0, 90.0, 30.0], [90, 30, 90, 80]),
+                ([0.0, 0.0, 90.0, 80.0], [90, 80, 90, 80]),
+            ],
+        ),
+        (
+            r#"<div style="width: 90px; aspect-ratio: 3; display: flex"><div style="height: 100%"><div style="height: 80px"></div></div></div>"#,
+            &[
+                ([0.0, 0.0, 90.0, 30.0], [90, 30, 90, 30]),
+                ([0.0, 0.0, 0.0, 30.0], [0, 30, 0, 30]),
+                ([0.0, 0.0, 0.0, 80.0], [0, 80, 0, 80]),
+            ],
+        ),
+    ]);
+}

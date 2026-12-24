@@ -207,8 +207,10 @@ impl Slices {
         outer
     }
 
+    /// `blank` says that there is no line, and then nothing has a height.
     pub fn finish(
         self,
+        blank: bool,
         containing_width: f32,
         resources: Resources<'_>,
         images: &mut ImageCatalog,
@@ -240,6 +242,7 @@ impl Slices {
                         }
                     };
                 let [left, right] = slice.edges;
+                let height = |edge: f32| if blank { 0.0 } else { edge };
                 let padding = Edges {
                     left: if left {
                         resolve(&pad.padding_left)
@@ -251,8 +254,8 @@ impl Slices {
                     } else {
                         0.0
                     },
-                    top: resolve(&pad.padding_top),
-                    bottom: resolve(&pad.padding_bottom),
+                    top: height(resolve(&pad.padding_top)),
+                    bottom: height(resolve(&pad.padding_bottom)),
                 };
                 let border = Edges {
                     left: if left {
@@ -265,8 +268,14 @@ impl Slices {
                     } else {
                         0.0
                     },
-                    top: border_width(border.border_top_style, &border.border_top_width),
-                    bottom: border_width(border.border_bottom_style, &border.border_bottom_width),
+                    top: height(border_width(
+                        border.border_top_style,
+                        &border.border_top_width,
+                    )),
+                    bottom: height(border_width(
+                        border.border_bottom_style,
+                        &border.border_bottom_width,
+                    )),
                 };
                 let rect = Rect::new(
                     slice.x[0],

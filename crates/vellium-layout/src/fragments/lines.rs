@@ -594,15 +594,21 @@ impl Emitter<'_, '_> {
             }
             let mut boxes = HashMap::new();
             let baseline = origin.y + metrics.baseline;
+            let blank = inline.text.is_empty();
             slices.set_heights(|css, own| {
-                if inline.text.is_empty() {
+                if blank {
                     return [origin.y + metrics.block_min_coord; 2];
                 }
                 let [ascent, descent] = self.tree.strut(css);
                 let baseline = own.unwrap_or(baseline);
                 [baseline - ascent, baseline + descent]
             });
-            for slice in slices.finish(containing_rect.size.width, self.resources, self.images) {
+            for slice in slices.finish(
+                blank,
+                containing_rect.size.width,
+                self.resources,
+                self.images,
+            ) {
                 let own = inline.relative_owned_by(slice.owner);
                 if let Some(relative) = own {
                     boxes.insert(relative, slice);
