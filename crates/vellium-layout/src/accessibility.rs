@@ -20,10 +20,11 @@ use vellium_types::{
 
 use crate::{
     LayoutEngine, controls,
-    query::Geometry,
+    query::{Area, Geometry},
     text_flow::{Displaced, FlowId},
 };
 
+mod cover;
 mod patch;
 mod place;
 mod view;
@@ -588,7 +589,10 @@ pub(crate) fn attach(
         }
         let mut node = ax::Node::new(role);
         node.set_value(text);
-        node.set_bounds(places.rects(space_of(fragment.owner), &[(fragment, fragment.border_box)]));
+        node.set_bounds(places.rects(
+            space_of(fragment.owner),
+            &[Area::own(fragment, fragment.border_box)],
+        ));
         tree.nodes.push((id, node));
     }
     attached.numbered.extend(ordinals.into_keys());

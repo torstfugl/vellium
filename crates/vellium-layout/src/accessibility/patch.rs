@@ -18,13 +18,15 @@ use vellium_types::{
 };
 
 use super::{
-    Attached, Part as TreePart, Placement, Stages, attach, marker_text,
+    Attached, Part as TreePart, Placement, Stages, attach,
+    cover::{self, Cover},
+    marker_text,
     place::{Places, bends, resizes, scrolls},
     view::View,
 };
 use crate::{
     LayoutEngine,
-    query::Geometry,
+    query::{Area, Geometry},
     sources::Sources,
     text_flow::{Displaced, FlowId},
 };
@@ -108,6 +110,8 @@ pub(crate) struct Projection {
     unsteady: BTreeSet<Part>,
     /// The inline boxes that go on over blocks, which can go.
     over_blocks: HashSet<NodeId>,
+    /// What the long ones of those cover.
+    covers: HashMap<NodeId, Cover>,
 }
 
 /// The nodes a change can have moved.
@@ -123,11 +127,20 @@ struct Moved {
 }
 
 impl Moved {
-    fn note(&mut self, fragment: &Fragment, geometry: &Geometry<'_>, layout: &LayoutEngine) {
+    fn note(
+        &mut self,
+        fragment: &Fragment,
+        geometry: &Geometry<'_>,
+        layout: &LayoutEngine,
+        covers: &mut HashMap<NodeId, Cover>,
+    ) {
         match fragment.kind {
             kind if is_box(kind) => {
                 self.elements.push(fragment.owner);
-                self.elements.extend(geometry.inline_boxes_around(fragment));
+                if let Some(cover) = covers.get_mut(&fragment.owner) {
+                    cover.touch(cover::Part::Slice(fragment.id));
+                }
+                self.block(fragment, geometry, covers);
             }
             FragmentKind::Line => self
                 .paragraphs
@@ -136,6 +149,21 @@ impl Moved {
                 self.generated.push(fragment.id);
             }
             _ => {}
+        }
+    }
+
+    /// Notes the inline boxes that go on over a block.
+    fn block(
+        &mut self,
+        block: &Fragment,
+        geometry: &Geometry<'_>,
+        covers: &mut HashMap<NodeId, Cover>,
+    ) {
+        for inline in geometry.inline_boxes_around(block) {
+            self.elements.push(inline);
+            if let Some(cover) = covers.get_mut(&inline) {
+                cover.touch(cover::Part::Block(block.owner));
+            }
         }
     }
 
@@ -187,6 +215,7 @@ impl Projection {
             table_parts: layout.out.table_parts.keys().copied().collect(),
             unsteady: BTreeSet::new(),
             over_blocks: HashSet::new(),
+            covers: HashMap::new(),
         };
         let mut places = projection.placement.places(geometry);
         projection.placement.follow(&places);
@@ -259,18 +288,28 @@ impl Projection {
         let space = self.placement.nodes[&owner] as usize;
         // A scroll container's node moves with it, but is in the one around.
         let mover = self.placement.mover(owner);
+        if let Some(cover) = self.covers.get_mut(&owner) {
+            if let Some(bounds) = cover.update(places, space, owner, &layout.out.anonymous) {
+                places.known.insert(owner, bounds);
+                return bounds;
+            }
+            self.covers.remove(&owner);
+        }
         let around = mover.map_or(space, |mover| mover.outer);
-        let parts = &layout.out.table_parts;
+        let areas = places.areas(owner, &layout.out.table_parts);
         let steady = owner == places.geometry.document.root()
             || mover.is_some() && places.resizes(space)
-            || places.steady_element(around, owner, parts);
-        self.unsteady(Part::Element(owner), steady);
-        if places.geometry.is_over_blocks(owner) {
+            || places.all_steady(around, &areas);
+        if areas.iter().any(|area| area.block.is_some()) {
             self.over_blocks.insert(owner);
+            if steady && let Some(cover) = Cover::new(places, &areas) {
+                self.covers.insert(owner, cover);
+            }
         } else if !self.over_blocks.is_empty() {
             self.over_blocks.remove(&owner);
         }
-        places.element(space, owner, parts)
+        self.unsteady(Part::Element(owner), steady);
+        places.rects(space, &areas)
     }
 
     fn settle_generated(
@@ -281,7 +320,7 @@ impl Projection {
     ) -> ax::Rect {
         let steady = places.steady(space, fragment, false);
         self.unsteady(Part::Generated(fragment.id), steady);
-        places.rects(space, &[(fragment, fragment.border_box)])
+        places.rects(space, &[Area::own(fragment, fragment.border_box)])
     }
 
     fn keep_generated(
@@ -396,7 +435,7 @@ impl Projection {
                     below.push_back((id, false));
                 }
             }
-            moved.note(fragment, geometry, layout);
+            moved.note(fragment, geometry, layout, &mut self.covers);
         }
         // What is in a group moves with it, and has not changed itself.
         while let Some((id, reparented)) = below.pop_front() {
@@ -411,7 +450,7 @@ impl Projection {
                         continue;
                     }
                 }
-                moved.note(fragment, geometry, layout);
+                moved.note(fragment, geometry, layout, &mut self.covers);
                 below.push_front((child, reparented));
             }
         }
@@ -420,6 +459,24 @@ impl Projection {
         }
         if !rebuilt.is_empty() || !self.removed.is_empty() {
             moved.elements.extend(&self.over_blocks);
+        }
+        for (&inline, cover) in &mut self.covers {
+            if changed.contains(&cover.around) {
+                moved.elements.push(inline);
+            }
+            for (&id, &(owner, _)) in &self.removed {
+                cover.touch_known(cover::Part::Slice(id));
+                cover.touch_known(cover::Part::Block(owner));
+            }
+            for &owner in rebuilt {
+                cover.touch_known(cover::Part::Block(owner));
+            }
+        }
+        if !self.covers.is_empty() {
+            // One can come into an inline box and stay where it was.
+            for block in rebuilt.iter().filter_map(|&id| geometry.boxes(id).next()) {
+                moved.block(block, geometry, &mut self.covers);
+            }
         }
         let boxes = self.removed.values().filter(|(_, is_box)| *is_box);
         moved.elements.extend(boxes.map(|(owner, _)| *owner));
@@ -448,6 +505,7 @@ impl Projection {
             old_runs.extend(node.children());
         }
         self.unsteady.remove(&Part::Element(owner));
+        self.covers.remove(&owner);
         self.placement.remove(owner);
     }
 

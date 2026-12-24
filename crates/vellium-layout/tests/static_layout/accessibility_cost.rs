@@ -113,3 +113,49 @@ fn structure_cost() {
         measure_list(items);
     }
 }
+
+/// A changed text in one of many blocks in a wrapper.
+fn measure_wrapper(tag: &str, blocks: usize) {
+    let pack = pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    let wrapper = edits.element(super::BODY, tag, &[]);
+    let texts: Vec<_> = (0..blocks)
+        .map(|seed| {
+            let block = edits.element(wrapper, "p", &[]);
+            edits.text(block, &sentence(seed, 5))
+        })
+        .collect();
+    let mut client = Client::new();
+    let mut update = |edits: &mut Edits, name: &str| {
+        edits.flush(&mut [&mut engine]);
+        let layout = Instant::now();
+        engine.update_layout(&input()).unwrap();
+        let layout = layout.elapsed();
+        let (looked, start) = (engine.blocks_looked_at(), Instant::now());
+        let (changed, patched) = client.take(&mut engine);
+        let time = start.elapsed();
+        let how = if patched { "patch" } else { "projection" };
+        println!(
+            "{blocks:>6} blocks in {tag:<4} {name:<8} {time:>10.2?}, layout {layout:>10.2?}, \
+             {:>6} nodes, {:>6} blocks looked at, {how}",
+            changed.len(),
+            engine.blocks_looked_at() - looked,
+        );
+    };
+    update(&mut edits, "open");
+    for words in [6, 5, 60, 5] {
+        edits.set_text(texts[blocks / 2], &sentence(1, words));
+        update(&mut edits, &format!("{words} words"));
+    }
+}
+
+#[test]
+#[ignore = "prints timings"]
+fn wrapper_cost() {
+    for blocks in [1000, 10_000] {
+        for tag in ["div", "span"] {
+            measure_wrapper(tag, blocks);
+        }
+    }
+}

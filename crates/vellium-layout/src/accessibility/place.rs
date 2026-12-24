@@ -10,7 +10,7 @@ use vellium_types::{
 };
 
 use crate::query::{
-    Geometry, bounding, own_transform, reference_point, takes_transform, transform_reference_box,
+    Area, Geometry, own_transform, reference_point, takes_transform, transform_reference_box,
 };
 
 /// A box with a node of its own that moves what is in it, by its scroll offset
@@ -107,6 +107,8 @@ pub(crate) struct Places<'a> {
     paths: FxHashMap<FragmentId, Path>,
     bases: FxHashMap<FragmentId, Base>,
     spaces: Vec<Space>,
+    /// The bounds of long inline boxes that are known already.
+    pub known: FxHashMap<NodeId, ax::Rect>,
 }
 
 /// The place of a text run. Its characters are `scale` times as wide where
@@ -187,6 +189,39 @@ fn ax_rect(rect: Rect) -> ax::Rect {
     )
 }
 
+/// The edges of nothing, which any others are around.
+pub(super) const NOWHERE: [f32; 4] = [
+    f32::INFINITY,
+    f32::INFINITY,
+    f32::NEG_INFINITY,
+    f32::NEG_INFINITY,
+];
+
+fn edges(rect: Rect) -> [f32; 4] {
+    [rect.origin.x, rect.origin.y, rect.max_x(), rect.max_y()]
+}
+
+pub(super) fn edges_rect(edges: [f32; 4]) -> ax::Rect {
+    let [x0, y0, x1, y1] = edges.map(f64::from);
+    ax::Rect::new(x0, y0, x1, y1)
+}
+
+/// The edges around two areas. One without an area does not count.
+pub(super) fn surround(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let counts = |edges: [f32; 4]| edges[0] < edges[2] && edges[1] < edges[3];
+    match (counts(a), counts(b)) {
+        (true, true) => [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ],
+        (true, false) => a,
+        (false, true) => b,
+        (false, false) => NOWHERE,
+    }
+}
+
 fn at(start: Point, rect: Rect) -> Rect {
     Rect {
         origin: start.offset(rect.origin),
@@ -210,6 +245,7 @@ impl<'a> Places<'a> {
             paths: FxHashMap::default(),
             bases: FxHashMap::default(),
             spaces: Vec::with_capacity(movers.len()),
+            known: FxHashMap::default(),
         };
         for mover in movers {
             let space = match mover {
@@ -388,22 +424,21 @@ impl<'a> Places<'a> {
         self.spaces[space].base == Some(self.spaces[space].fragment)
     }
 
-    /// [`Self::steady`] for the boxes of an element.
-    pub fn steady_element(
-        &mut self,
-        space: usize,
-        owner: NodeId,
-        parts: &crate::table::Parts,
-    ) -> bool {
-        let geometry = self.geometry;
-        if let Some((table, _)) = parts.get(&owner) {
-            return self.steady(space, &geometry.tree.nodes[table], false);
-        }
-        // An inline box also moves with the blocks in it.
-        geometry
-            .areas(owner)
+    /// [`Self::steady`] for the parts of an element.
+    pub fn all_steady(&mut self, space: usize, areas: &[Area<'_>]) -> bool {
+        areas
             .iter()
-            .all(|(fragment, _)| self.steady(space, fragment, false))
+            .all(|area| self.steady(space, area.fragment, area.inside))
+    }
+
+    /// The parts of an element. An inline box also has the blocks in it.
+    pub fn areas(&self, owner: NodeId, parts: &crate::table::Parts) -> Vec<Area<'a>> {
+        match parts.get(&owner) {
+            Some(&(table, rect)) => {
+                vec![Area::own(&self.geometry.tree.nodes[&table], rect)]
+            }
+            None => self.geometry.placed_areas(owner),
+        }
     }
 
     /// The bounds of an element.
@@ -413,40 +448,55 @@ impl<'a> Places<'a> {
         owner: NodeId,
         parts: &crate::table::Parts,
     ) -> ax::Rect {
-        let geometry = self.geometry;
-        if let Some(&(table, rect)) = parts.get(&owner) {
-            return self.rects(space, &[(&geometry.tree.nodes[&table], rect)]);
+        if let Some(bounds) = self.known.get(&owner) {
+            return *bounds;
         }
-        self.rects(space, &geometry.areas(owner))
+        self.rects(space, &self.areas(owner, parts))
     }
 
-    /// The bounds in `space` of rects in the spaces of their fragments, empty
+    /// The left, top, right and bottom edges of a steady part.
+    pub fn edges(&mut self, area: &Area<'_>) -> [f32; 4] {
+        let start = self.path(area).start;
+        edges(at(start, area.rect))
+    }
+
+    fn path(&mut self, area: &Area<'_>) -> Path {
+        match area.inside {
+            true => self.inside(area.fragment.id),
+            false => self.own(area.fragment),
+        }
+    }
+
+    /// The bounds in `space` of parts in the spaces of their fragments, empty
     /// at its start without any.
-    pub fn rects(&mut self, space: usize, rects: &[(&Fragment, Rect)]) -> ax::Rect {
+    pub fn rects(&mut self, space: usize, areas: &[Area<'_>]) -> ax::Rect {
         let geometry = self.geometry;
         let Space { base, shift, .. } = self.spaces[space];
-        let paths: Vec<_> = rects.iter().map(|(f, _)| self.own(f)).collect();
+        let paths: Vec<_> = areas.iter().map(|area| self.path(area)).collect();
         let Some(first) = paths.first() else {
             return ax::Rect::ZERO;
         };
         let same = |p: &Path| p.plain && p.base == base && p.shift == first.shift;
-        let placed = paths.iter().zip(rects);
+        let placed = paths.iter().zip(areas);
         if paths.iter().all(same) {
-            let placed = placed.map(|(path, (_, rect))| at(path.start, *rect));
-            return ax_rect(bounding(placed)) + (shift - first.shift);
+            let placed = placed.map(|(path, area)| edges(at(path.start, area.rect)));
+            let only = placed.clone().next().expect("a first part");
+            let all = placed.fold(NOWHERE, surround);
+            let all = if all == NOWHERE { only } else { all };
+            return edges_rect(all) + (shift - first.shift);
         }
         let placed: Vec<_> = placed
-            .map(|(path, &(fragment, rect))| {
+            .map(|(path, area)| {
                 let rect = if path.plain {
-                    ax_rect(at(path.start, rect)) - path.shift
+                    ax_rect(at(path.start, area.rect)) - path.shift
                 } else {
-                    ax_rect(geometry.rect_within(fragment, rect, path.base))
+                    ax_rect(geometry.rect_within(area.fragment, area.outer(), path.base))
                 };
                 let to = self.between(path.base, base);
                 to.transform_rect_bbox(rect)
             })
             .collect();
-        // As in `bounding`, one without an area counts only by itself.
+        // One without an area counts only by itself.
         let areas = placed.iter().copied().filter(|rect| !rect.is_empty());
         areas.reduce(|a, b| a.union(b)).unwrap_or(placed[0]) + shift
     }

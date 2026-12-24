@@ -683,6 +683,13 @@ impl<'pack> StaticDocument<'pack> {
         self.layout.counts
     }
 
+    /// How many blocks were looked at so far to place the inline boxes around
+    /// them.
+    #[doc(hidden)]
+    pub fn blocks_looked_at(&self) -> usize {
+        self.boxes.looked.get()
+    }
+
     /// How much text the last caret move indexed, in characters.
     #[doc(hidden)]
     pub fn caret_index_size(&self) -> usize {

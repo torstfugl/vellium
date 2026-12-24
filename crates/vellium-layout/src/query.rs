@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use style::properties::ComputedValues;
 use style::values::specified::box_::ScrollbarGutter;
@@ -19,7 +22,43 @@ use crate::fragments::{Changes, inset};
 /// The box fragments of each element in tree order, leaving out `anonymous`
 /// boxes, which layout generates for no element of their own.
 #[derive(Debug, Default)]
-pub(crate) struct BoxIndex(BTreeMap<NodeId, Vec<FragmentId>>);
+pub(crate) struct BoxIndex {
+    boxes: BTreeMap<NodeId, Vec<FragmentId>>,
+    /// The blocks looked at for the areas of the inline boxes around them.
+    pub looked: Cell<usize>,
+}
+
+/// A part of an element, with a fragment that tells the space it is in.
+#[derive(Clone, Copy)]
+pub(crate) struct Area<'a> {
+    pub fragment: &'a Fragment,
+    pub rect: Rect,
+    /// Whether it is in the fragment, and scrolls with what else is there.
+    pub inside: bool,
+    /// The block that an inline box goes on over here.
+    pub block: Option<NodeId>,
+}
+
+impl<'a> Area<'a> {
+    pub fn own(fragment: &'a Fragment, rect: Rect) -> Self {
+        Self {
+            fragment,
+            rect,
+            inside: false,
+            block: None,
+        }
+    }
+
+    /// The rect in the space of the fragment's own box.
+    pub fn outer(&self) -> Rect {
+        let mut rect = self.rect;
+        if let Some(scroll) = self.fragment.scroll.as_deref().filter(|_| self.inside) {
+            rect.origin.x -= scroll.offset.x;
+            rect.origin.y -= scroll.offset.y;
+        }
+        rect
+    }
+}
 
 impl BoxIndex {
     pub fn update(
@@ -41,10 +80,10 @@ impl BoxIndex {
             .filter(|id| anonymous.contains(id))
             .filter_map(|id| tree.nodes.get(id));
         for fragment in changes.removed.iter().map(AsRef::as_ref).chain(left) {
-            if let Some(boxes) = self.0.get_mut(&fragment.owner) {
+            if let Some(boxes) = self.boxes.get_mut(&fragment.owner) {
                 boxes.retain(|&id| id != fragment.id);
                 if boxes.is_empty() {
-                    self.0.remove(&fragment.owner);
+                    self.boxes.remove(&fragment.owner);
                 }
             }
         }
@@ -56,7 +95,7 @@ impl BoxIndex {
             if !is_box(fragment.kind) || anonymous.contains(id) {
                 continue;
             }
-            let boxes = self.0.entry(fragment.owner).or_default();
+            let boxes = self.boxes.entry(fragment.owner).or_default();
             if !boxes.contains(id) {
                 boxes.push(*id);
             }
@@ -65,7 +104,7 @@ impl BoxIndex {
             }
         }
         for owner in reordered {
-            let boxes = self.0.get_mut(&owner).expect("an indexed element");
+            let boxes = self.boxes.get_mut(&owner).expect("an indexed element");
             boxes.sort_by_cached_key(|&id| tree_position(tree, id));
         }
     }
@@ -85,6 +124,11 @@ fn tree_position(tree: &FragmentTree, id: FragmentId) -> Vec<usize> {
     }
     position.reverse();
     position
+}
+
+/// Whether an element takes no place in the flow around it.
+fn is_out_of_flow(css: &ComputedValues) -> bool {
+    css.get_display().is_none() || css.get_box().position.is_absolutely_positioned()
 }
 
 /// One line's piece of an inline element, which has no margins of its own.
@@ -134,7 +178,7 @@ impl<'a> Geometry<'a> {
     pub fn boxes(&self, owner: NodeId) -> impl Iterator<Item = &'a Fragment> + Clone + use<'a> {
         let nodes = &self.tree.nodes;
         self.index
-            .0
+            .boxes
             .get(&owner)
             .into_iter()
             .flatten()
@@ -142,20 +186,22 @@ impl<'a> Geometry<'a> {
     }
 
     /// The areas an element covers, each with a fragment in whose space it is.
-    /// Those of an inline box go on over the blocks in it, as wide as the
-    /// block around them, though the blocks are not in its fragments.
     pub fn areas(&self, owner: NodeId) -> Vec<(&'a Fragment, Rect)> {
-        let mut areas: Vec<_> = self
-            .boxes(owner)
-            .map(|fragment| (fragment, fragment.border_box))
-            .collect();
+        let areas = self.placed_areas(owner).into_iter();
+        areas.map(|area| (area.fragment, area.outer())).collect()
+    }
+
+    /// The areas an element covers. Those of an inline box go on over the
+    /// blocks in it, as wide as the block around them, though the blocks are
+    /// not in its fragments.
+    pub fn placed_areas(&self, owner: NodeId) -> Vec<Area<'a>> {
+        let boxes = self.boxes(owner);
+        let mut areas: Vec<_> = boxes.map(|f| Area::own(f, f.border_box)).collect();
         if self.is_inline_box(owner) {
             let slices = areas.len();
             self.add_blocks(owner, Point::default(), &mut areas);
             if areas.len() > slices {
-                let top = |&(fragment, area): &(&Fragment, Rect)| {
-                    self.tree.resolve(fragment.id, area).origin.y
-                };
+                let top = |area: &Area<'_>| self.tree.resolve(area.fragment.id, area.rect).origin.y;
                 areas.sort_by(|a, b| top(a).total_cmp(&top(b)));
             }
         }
@@ -197,16 +243,7 @@ impl<'a> Geometry<'a> {
         }
     }
 
-    /// Whether an inline box goes on over blocks.
-    pub fn is_over_blocks(&self, owner: NodeId) -> bool {
-        let mut areas = Vec::new();
-        if self.is_inline_box(owner) {
-            self.add_blocks(owner, Point::default(), &mut areas);
-        }
-        !areas.is_empty()
-    }
-
-    fn is_inline_box(&self, owner: NodeId) -> bool {
+    pub fn is_inline_box(&self, owner: NodeId) -> bool {
         use style::values::specified::box_::{DisplayInside, DisplayOutside};
         self.document.computed_style(owner).is_some_and(|css| {
             let display = css.get_display();
@@ -231,51 +268,97 @@ impl<'a> Geometry<'a> {
 
     /// Adds the areas of the blocks in the flow of an inline box.
     /// `moved` is how far relative inline boxes around it move them.
-    fn add_blocks(&self, owner: NodeId, moved: Point, areas: &mut Vec<(&'a Fragment, Rect)>) {
-        let moved = match self.document.computed_style(owner) {
-            Some(css) => moved.offset(self.relative_offset(owner, &css)),
-            None => moved,
-        };
-        use style::values::specified::box_::{DisplayInside, DisplayOutside};
+    fn add_blocks(&self, owner: NodeId, moved: Point, areas: &mut Vec<Area<'a>>) {
+        let moved = self.moved_in(owner, moved);
         for &child in &*self.document.flat_children(owner) {
             let Some(css) = self.document.computed_style(child) else {
                 continue;
             };
-            let display = css.get_display();
-            if display.is_none() || css.get_box().position.is_absolutely_positioned() {
+            if is_out_of_flow(&css) {
                 continue;
             }
-            if display.inside() == DisplayInside::Contents || self.is_inline_box(child) {
+            if css.get_display().is_contents() || self.is_inline_box(child) {
                 self.add_blocks(child, moved, areas);
-            } else if display.outside() != DisplayOutside::Inline
-                && let Some(block) = self.boxes(child).next()
-                && let Some(around) = self.around_block(block)
-            {
-                let content = inset(usable_padding_box(around), around.padding);
-                // Both can be in a group of their own.
-                let shift = self.tree.origin(around.id).x - self.tree.origin(block.id).x;
-                let mut area = block.border_box;
-                // A relative block moves without the area around it.
-                area.origin.y -= self.relative_offset(child, &css).y;
-                area.origin.x = content.origin.x + shift + moved.x;
-                area.size.width = content.size.width;
-                if area.size.height == 0.0 {
-                    area.size.width = 0.0;
-                }
-                // Nor does its transform change that area.
-                if takes_transform(block) {
-                    area = self.tree.resolve(block.id, area);
-                    let start = self.tree.origin(around.id);
-                    let offset = around.scroll.as_deref().map(|scroll| scroll.offset);
-                    let offset = offset.unwrap_or_default();
-                    area.origin.x -= start.x + offset.x;
-                    area.origin.y -= start.y + offset.y;
-                    areas.push((around, area));
-                } else {
-                    areas.push((block, area));
-                }
+            } else {
+                areas.extend(self.block_area(child, &css, moved));
             }
         }
+    }
+
+    /// Adds how far an inline box moves what is in it to how far those around
+    /// it do.
+    fn moved_in(&self, owner: NodeId, moved: Point) -> Point {
+        match self.document.computed_style(owner) {
+            Some(css) => moved.offset(self.relative_offset(owner, &css)),
+            None => moved,
+        }
+    }
+
+    /// The area of one block in the flow of an inline box, if it is in it.
+    pub fn area_in(&self, inline: NodeId, block: NodeId) -> Option<Area<'a>> {
+        let css = self.document.computed_style(block)?;
+        if is_out_of_flow(&css) || css.get_display().is_contents() || self.is_inline_box(block) {
+            return None;
+        }
+        let mut between = Vec::new();
+        let mut node = block;
+        while node != inline {
+            node = self.document.flat_parent(node)?;
+            let css = self.document.computed_style(node)?;
+            let around = css.get_display().is_contents() || self.is_inline_box(node);
+            if is_out_of_flow(&css) || !around {
+                return None;
+            }
+            between.push(node);
+        }
+        let around = between.into_iter().rev();
+        let moved = around.fold(Point::default(), |moved, node| self.moved_in(node, moved));
+        self.block_area(block, &css, moved)
+    }
+
+    /// The area that an inline box covers for a block in its flow.
+    fn block_area(&self, node: NodeId, css: &ComputedValues, moved: Point) -> Option<Area<'a>> {
+        use style::values::specified::box_::DisplayOutside;
+        self.index.looked.set(self.index.looked.get() + 1);
+        if css.get_display().outside() == DisplayOutside::Inline {
+            return None;
+        }
+        let block = self.boxes(node).next()?;
+        let around = self.around_block(block)?;
+        let [left, width] = Self::content_across(around);
+        // Both can be in a group of their own.
+        let shift = self.tree.origin(around.id).x - self.tree.origin(block.id).x;
+        let mut area = block.border_box;
+        // A relative block moves without the area around it.
+        area.origin.y -= self.relative_offset(node, css).y;
+        area.origin.x = left + shift + moved.x;
+        area.size.width = width;
+        if area.size.height == 0.0 {
+            area.size.width = 0.0;
+        }
+        // Nor does its transform change that area.
+        if !takes_transform(block) {
+            return Some(Area {
+                block: Some(node),
+                ..Area::own(block, area)
+            });
+        }
+        area = self.tree.resolve(block.id, area);
+        let start = self.tree.origin(around.id);
+        area.origin.x -= start.x;
+        area.origin.y -= start.y;
+        Some(Area {
+            fragment: around,
+            rect: area,
+            inside: true,
+            block: Some(node),
+        })
+    }
+
+    /// Where the content box of a box starts, and how wide it is.
+    pub fn content_across(fragment: &Fragment) -> [f32; 2] {
+        let content = inset(usable_padding_box(fragment), fragment.padding);
+        [content.origin.x, content.size.width]
     }
 
     /// The box whose content box a block is in.

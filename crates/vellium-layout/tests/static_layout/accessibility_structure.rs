@@ -119,9 +119,9 @@ struct Shadow {
 }
 
 impl Page {
-    fn new(random: &mut Random, blocks: usize, owns: bool) -> Self {
+    fn new(random: &mut Random, root: &str, blocks: usize, owns: bool) -> Self {
         let mut edits = Edits::new();
-        let root = edits.element(super::BODY, "div", &[]);
+        let root = edits.element(super::BODY, root, &[]);
         let mut page = Self {
             edits,
             root,
@@ -477,11 +477,11 @@ impl Page {
     }
 }
 
-fn run(seed: u64) -> (usize, usize) {
+fn run(seed: u64, root: &str, blocks: usize) -> (usize, usize) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let pack = Fixture::new(CSS).pack();
     let mut engine = engine(&pack);
-    let mut page = Page::new(&mut random, [6, 25][seed as usize % 2], seed % 5 == 4);
+    let mut page = Page::new(&mut random, root, blocks, seed % 5 == 4);
     let shadows = seed % 5 == 3;
     if shadows {
         page.add_shadow(seed.is_multiple_of(2));
@@ -531,11 +531,27 @@ fn nodes_that_come_go_and_move_match_a_new_projection() {
     };
     let (mut patches, mut steps) = (0, 0);
     for seed in seeds {
-        let (patched, of) = run(seed);
+        let (patched, of) = run(seed, "div", [6, 25][seed as usize % 2]);
         (patches, steps) = (patches + patched, steps + of);
     }
     eprintln!("{patches} patches in {steps} steps");
     assert!(patches * 3 > steps, "{patches} patches in {steps} steps");
+}
+
+/// The bounds of an inline box span the blocks in it, and those of a long one
+/// are kept from change to change.
+#[test]
+fn nodes_in_a_long_inline_box_match_a_new_projection() {
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS");
+    // The last one has anonymous boxes that the inline box owns.
+    let seeds = seeds.unwrap_or_else(|_| "0..4,2127..2128".into());
+    let ranges = seeds.split(',').map(|range| {
+        let (from, to) = range.split_once("..").expect("a range of seeds");
+        from.parse().unwrap()..to.parse().unwrap()
+    });
+    for seed in ranges.flatten() {
+        run(seed, "span", 60);
+    }
 }
 
 /// A document with a client, for changes that a patch has to follow.
@@ -1056,6 +1072,74 @@ fn a_text_that_turns_blank_and_back_is_patched() {
             scene.edits.set_text(text, value);
             scene.update();
             assert_eq!(scene.client.patches, step + 1, "{value:?} in {tag}");
+        }
+    }
+}
+
+/// A change in one of many blocks in an inline box looks at that block and
+/// those that move, whatever scrolls around them.
+#[test]
+fn a_change_in_a_long_inline_box_looks_at_few_blocks() {
+    let pack = Fixture::new(
+        "body { margin: 0; font: 15px/20px sans-serif } p { margin: 4px 0 }
+         #scroll { height: 200px; overflow: auto }",
+    )
+    .pack();
+    let [mut scroll, mut wrapper] = [0; 2];
+    let mut texts = Vec::new();
+    let mut scene = Scene::new(&pack, |edits| {
+        scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
+        wrapper = edits.element(scroll, "span", &[]);
+        for seed in 0..1000 {
+            let block = edits.element(wrapper, "p", &[]);
+            texts.push(edits.text(block, &sentence(seed, 5)));
+        }
+    });
+    let looked = |scene: &mut Scene<'_>, what: &str| {
+        scene.edits.flush(&mut [&mut scene.engine]);
+        scene.engine.update_layout(&input()).unwrap();
+        let (before, patches) = (scene.engine.blocks_looked_at(), scene.client.patches);
+        scene.client.update(&mut scene.engine);
+        assert_eq!(scene.client.patches, patches + 1, "{what}");
+        let looked = scene.engine.blocks_looked_at() - before;
+        assert!(looked < 100, "{what} looks at {looked} blocks");
+        scene.client.check(&mut scene.engine, &scene.edits);
+    };
+    scene.edits.set_text(texts[500], &sentence(1, 6));
+    looked(&mut scene, "a new text");
+    scene.edits.set_text(texts[995], &sentence(1, 60));
+    looked(&mut scene, "a longer text near the end");
+    let y = 90.0_f32.to_bits();
+    scene.edits.record(Opcode::ScrollTo, scroll, 0, y);
+    looked(&mut scene, "a scroll");
+    let block = scene.edits.element(wrapper, "p", &[]);
+    scene.edits.text(block, "the last one");
+    looked(&mut scene, "a new block");
+    scene.edits.remove(wrapper, block);
+    looked(&mut scene, "a block that goes");
+}
+
+/// The blocks can stay as they are when the box around them gets wider, but
+/// the inline box covers its whole width.
+#[test]
+fn an_inline_box_is_as_wide_as_the_box_around_its_blocks() {
+    let pack = Fixture::new("p { width: 50px; height: 9px }").pack();
+    for blocks in [3, 60] {
+        let mut around = 0;
+        let mut scene = Scene::new(&pack, |edits| {
+            around = edits.element(super::BODY, "div", &[("style", "width: 200px")]);
+            let wrapper = edits.element(around, "span", &[]);
+            for _ in 0..blocks {
+                edits.element(wrapper, "p", &[]);
+            }
+        });
+        for style in [
+            "width: 300px",
+            "width: 300px; padding: 0 9px 0 0",
+            "width: 80px",
+        ] {
+            scene.edits.attribute(around, "style", style);
+            scene.update();
         }
     }
 }
