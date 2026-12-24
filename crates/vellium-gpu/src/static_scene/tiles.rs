@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use vellium_paint::{
-    ClipId, ClipShape, CommittedFrame, Damage, Matrix, Primitive, ScrollId, TransformId,
-    drawn_damage, project_bounds, world_transforms,
+    ClipId, ClipShape, CommittedFrame, Damage, Matrix, Primitive, ScrollId, ScrollNode,
+    TransformId, chrome_damage, drawn_damage, project_bounds, world_transforms,
 };
 use vellium_types::{
     Rect, Size,
@@ -29,9 +29,6 @@ pub(super) struct TileCache {
     pub tiles: Vec<Tile>,
     pub previous: Option<CommittedFrame>,
     pub viewport: Viewport,
-    /// Whether the scene holds pixels that a filter, a backdrop or a blend mode
-    /// can have changed.
-    pub spreads: bool,
 }
 
 pub(super) struct Tile {
@@ -82,7 +79,6 @@ impl TileCache {
             tiles,
             previous: None,
             viewport,
-            spreads: false,
         }
     }
 
@@ -185,7 +181,7 @@ pub(super) fn joined(areas: Vec<PixelRect>) -> Vec<PixelRect> {
     joined
 }
 
-fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Option<PixelRect> {
+pub(super) fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Option<PixelRect> {
     let scale = viewport.scale;
     let [mut x, mut y, mut right, mut bottom] =
         [rect.origin.x, rect.origin.y, rect.max_x(), rect.max_y()]
@@ -270,7 +266,7 @@ impl Motion {
 }
 
 /// A hover or fade changes pixels inside the retained chrome item, including
-/// pixels its previous thumb covered. Effects can spread ink beyond that item.
+/// pixels its previous thumb covered.
 fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option<Vec<PixelRect>> {
     let a = &old.frame.property_trees;
     let b = &next.frame.property_trees;
@@ -292,29 +288,20 @@ fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option
     if slots.is_empty() {
         return None;
     }
-    let world = world_transforms(b);
-    let mut damage = Vec::new();
-    let fringe = (1.0 / next.viewport.scale) as f32;
-    for item in next.frame.display_list.iter() {
-        if let Primitive::Scrollbar { scroll, bar } = &item.primitive
-            && slots.iter().any(|(id, a, b)| {
-                id == scroll
-                    && a.scrollbar_interaction[bar.slot()] != b.scrollbar_interaction[bar.slot()]
-            })
-        {
-            let rect = project_bounds(item.bounds, world[item.properties.transform.0 as usize])?;
-            let ink = Rect::new(
-                rect.origin.x - fringe,
-                rect.origin.y - fringe,
-                rect.size.width + 2. * fringe,
-                rect.size.height + 2. * fringe,
-            );
-            if let Some(area) = pixel_bounds(ink, next.viewport, false) {
-                damage.push(area);
-            }
-        }
-    }
-    Some(damage)
+    let items = next.frame.display_list.iter().enumerate();
+    let changed = items.filter_map(|(index, item)| {
+        let Primitive::Scrollbar { scroll, bar } = &item.primitive else {
+            return None;
+        };
+        let differs = |(id, a, b): &(ScrollId, &ScrollNode, &ScrollNode)| {
+            id == scroll
+                && a.scrollbar_interaction[bar.slot()] != b.scrollbar_interaction[bar.slot()]
+        };
+        slots.iter().any(differs).then_some(index)
+    });
+    let damage = chrome_damage(&old.frame, &next.frame, next.viewport, changed)?;
+    let pixels = |rect| pixel_bounds(rect, next.viewport, false);
+    Some(damage.into_iter().filter_map(pixels).collect())
 }
 
 /// A scrollport can move already-composited pixels when only its content

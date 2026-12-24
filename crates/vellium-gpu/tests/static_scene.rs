@@ -1401,29 +1401,36 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
     assert_eq!(past_container.at(8, 8), WHITE);
 }
 
-#[track_caller]
-fn assert_tiles_equal(gpu: &mut StaticRenderer, frame: &CommittedFrame) {
+/// Where the retained scene and a full draw differ.
+fn tile_differences(gpu: &mut StaticRenderer, frame: &CommittedFrame) -> Option<String> {
     let cached = gpu.render_cached_rgba(frame).unwrap();
     let full = gpu.render_rgba(frame).unwrap();
-    if cached != full {
-        let width = frame.viewport.device[0] as usize;
-        let differences = cached
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(full.as_chunks::<4>().0)
-            .enumerate()
-            .filter(|(_, (cached, full))| cached != full);
-        let sample: Vec<_> = differences
-            .clone()
-            .take(8)
-            .map(|(i, (a, b))| (i % width, i / width, a, b))
-            .collect();
-        panic!(
-            "{} different pixels (x, y, cached, full): {:?}",
-            differences.count(),
-            sample
-        );
+    if cached == full {
+        return None;
+    }
+    let width = frame.viewport.device[0] as usize;
+    let differences = cached
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(full.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|(_, (cached, full))| cached != full);
+    let sample: Vec<_> = differences
+        .clone()
+        .take(8)
+        .map(|(i, (a, b))| (i % width, i / width, a, b))
+        .collect();
+    let count = differences.count();
+    Some(format!(
+        "{count} different pixels (x, y, cached, full): {sample:?}"
+    ))
+}
+
+#[track_caller]
+fn assert_tiles_equal(gpu: &mut StaticRenderer, frame: &CommittedFrame) {
+    if let Some(differences) = tile_differences(gpu, frame) {
+        panic!("{differences}");
     }
 }
 
@@ -2136,15 +2143,19 @@ fn a_change_beside_a_faded_box_draws_only_its_own_tiles() {
     style(&mut scene, faded, &green);
     assert_eq!(update(&scene, &mut gpu), 1);
 
-    // A filter can bring the change to other pixels.
+    // A filter brings a change as far as it reaches.
     style(&mut scene, faded, &|values| {
         values.properties.filters = Box::new([Filter::Blur(4.0)])
     });
-    assert_eq!(update(&scene, &mut gpu), 6);
+    assert_eq!(update(&scene, &mut gpu), 1);
     style(&mut scene, changed, &|values| {
         values.art.background_color = color(0.0, 0.0, 0.0)
     });
-    assert_eq!(update(&scene, &mut gpu), 6);
+    assert_eq!(update(&scene, &mut gpu), 1);
+    style(&mut scene, faded, &|values| {
+        values.properties.filters = Box::new([Filter::Blur(70.0)])
+    });
+    assert_eq!(update(&scene, &mut gpu), 2);
 }
 
 /// `VELLIUM_GPU_SEEDS=100..200` runs other seeds than the usual few.
@@ -2235,6 +2246,144 @@ fn random_changes_among_faded_boxes_match_a_full_draw() {
     }
     let drawn = faded_seeds().len() * 4;
     assert!(partial > drawn / 2, "{partial} of {drawn} drawn in part");
+}
+
+fn random_filters(random: &mut impl FnMut(u32) -> f32) -> Box<[Filter]> {
+    let filter = |random: &mut dyn FnMut(u32) -> f32| match random(7) as u32 {
+        0..3 => Filter::Blur(random(40) / 4.0),
+        3 | 4 => Filter::DropShadow(Shadow {
+            offset: point(random(200) / 4.0 - 25.0, random(200) / 4.0 - 25.0),
+            blur: random(20) / 4.0,
+            spread: 0.0,
+            color: color(random(2), 0.0, random(2)),
+            inset: false,
+        }),
+        5 => Filter::Invert(random(5) / 4.0),
+        _ => Filter::Saturate(random(8) / 4.0),
+    };
+    (0..=random(5) as u32 / 3).map(|_| filter(random)).collect()
+}
+
+const BLENDS: [BlendMode; 6] = [
+    BlendMode::Normal,
+    BlendMode::Multiply,
+    BlendMode::Difference,
+    BlendMode::ColorDodge,
+    BlendMode::Luminosity,
+    BlendMode::PlusLighter,
+];
+
+/// Blurs, shadows, backdrops and blend modes in each other and over each other,
+/// with clips. A frame that draws a part of them has to show what they show
+/// when all is drawn.
+#[test]
+fn random_changes_among_effects_match_a_full_draw() {
+    let Some(mut gpu) = gpu() else { return };
+    let (mut partial, mut drawn) = (0, 0);
+    for seed in faded_seeds() {
+        let mut state = 0x9e37_79b9_u32.wrapping_mul(seed + 1);
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state % below) as f32
+        };
+        let scale = [1.0, 1.25, 1.5, 2.0][seed as usize % 4];
+        let mut scene = Scene::new([700, 300], scale, solid(color(0.9, 0.9, 0.9)));
+        let [width, height] = [700.0 / scale as f32, 300.0 / scale as f32];
+        let mut ids = vec![ROOT];
+        for _ in 0..8 + random(16) as u32 {
+            let mut style = solid(color(random(255) / 255.0, random(255) / 255.0, 0.3));
+            style.art.background_color.alpha = [1.0, 1.0, 0.5, 0.0][random(4) as usize];
+            style.box_paint.radii = [position(random(6) / 10.0, random(6) / 10.0); 4];
+            if random(4) == 0.0 {
+                style.properties.opacity = 0.25 + random(2) / 4.0;
+            }
+            if random(4) == 0.0 {
+                style.properties.filters = random_filters(&mut random);
+            }
+            if random(4) == 0.0 {
+                style.properties.backdrop_filters = random_filters(&mut random);
+            }
+            if random(6) == 0.0 {
+                style.properties.blend = BLENDS[random(6) as usize];
+            }
+            if random(5) == 0.0 {
+                style.properties.transform = Box::new([turned(random(628) / 100.0)]);
+            }
+            if random(6) == 0.0 {
+                let inset = length(random(20));
+                style.properties.clip = Some(Clip {
+                    reference_box: GeometryBox::Border,
+                    shape: ClipShape::Inset {
+                        edges: Edges {
+                            left: inset,
+                            top: inset,
+                            right: inset,
+                            bottom: length(0.0),
+                        },
+                        radii: [position(0.2, 0.2); 4],
+                    },
+                });
+            }
+            let most = if random(5) == 0.0 { 1.0 } else { 0.25 };
+            let rect = Rect::new(
+                random(width as u32) - 20.0 + random(4) / 4.0,
+                random(height as u32) - 20.0 + random(4) / 4.0,
+                random((width * most) as u32) + 1.0,
+                random((height * most) as u32) + 1.0,
+            );
+            let parent = ids[random(ids.len() as u32) as usize];
+            let id = if random(5) == 0.0 {
+                clip_box(&mut scene, parent, rect, style)
+            } else {
+                scene.add(parent, rect, style).id
+            };
+            ids.push(id);
+        }
+        let mut previous = scene.commit(ResourceSeq(0));
+        if let Some(differences) = tile_differences(&mut gpu, &previous) {
+            panic!("seed {seed}: {differences}");
+        }
+        for step in 2..8 {
+            let id = ids[random(ids.len() as u32 - 1) as usize + 1];
+            let node = scene.tree.nodes.get_mut(&id).unwrap();
+            let style = Arc::make_mut(&mut node.style);
+            match random(8) as u32 {
+                0 if style.properties.opacity != 1.0 => {
+                    style.properties.opacity = 0.2 + random(6) / 10.0;
+                }
+                1 if !style.properties.transform.is_empty() => {
+                    style.properties.transform = Box::new([turned(random(628) / 100.0)]);
+                }
+                2 if !style.properties.filters.is_empty() => {
+                    style.properties.filters = random_filters(&mut random);
+                }
+                3 if !style.properties.backdrop_filters.is_empty() => {
+                    style.properties.backdrop_filters = random_filters(&mut random);
+                }
+                4 if style.properties.blend != BlendMode::Normal => {
+                    style.properties.blend = BLENDS[1 + random(5) as usize];
+                }
+                5 => node.border_box.origin.x += random(60) - 30.0,
+                6 => style.art.background_color.alpha = random(3) / 2.0,
+                _ => {
+                    let [red, blue] = [random(255) / 255.0, random(255) / 255.0];
+                    style.art.background_color = color(red, 0.5, blue);
+                }
+            }
+            let mut next = scene.commit(ResourceSeq(0));
+            next.id = FrameId(step);
+            next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
+            if let Some(differences) = tile_differences(&mut gpu, &next) {
+                panic!("seed {seed}, frame {step}: {differences}");
+            }
+            partial += usize::from(gpu.tile_stats().reused > 0);
+            drawn += 1;
+            previous = next;
+        }
+    }
+    assert!(partial > drawn / 3, "{partial} of {drawn} drawn in part");
 }
 
 /// What is outside the viewport is left out before anything is prepared, so a

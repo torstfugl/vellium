@@ -3,6 +3,7 @@
 
 use std::{cell::RefCell, sync::Arc};
 
+use super::tiles::{self, PixelRect};
 use crate::{SCENE_FORMAT, extent};
 
 #[derive(Clone, Debug)]
@@ -138,19 +139,20 @@ impl Target {
         })
     }
 
+    /// Another target with the same pixels in some areas. The rest is whatever
+    /// an earlier layer left.
     pub fn copy(
         &self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         targets: &Targets,
-        size: [u32; 2],
+        areas: &[PixelRect],
     ) -> Self {
-        let target = targets.layer(device, size);
-        encoder.copy_texture_to_texture(
-            self.texture.as_image_copy(),
-            target.texture.as_image_copy(),
-            self.texture.size(),
-        );
+        let target = targets.layer(device, [self.texture.width(), self.texture.height()]);
+        for &area in areas {
+            let [x, y, ..] = area;
+            tiles::copy(encoder, self, [x, y], &target, area);
+        }
         target
     }
 }

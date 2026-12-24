@@ -1476,7 +1476,8 @@ fn picture(side: &Side<'_>, frame: &Frame, size: Size) -> [Vec<String>; 2] {
     let area = [0, 0, viewport.device[0], viewport.device[1]];
     let order = fragment_order(side.engine.snapshot().0);
     let mut fonts = Vec::new();
-    let visible = vellium_paint::visible_items(frame, &matrices, viewport, area);
+    let areas = vec![Some(area); frame.property_trees.effects.len()];
+    let visible = vellium_paint::visible_items(frame, &matrices, viewport, &areas);
     let items = frame.display_list.iter().zip(visible);
     let items = items.filter(|(item, visible)| *visible && shows(item.bounds, item.properties));
     let items = items.map(|(item, _)| {

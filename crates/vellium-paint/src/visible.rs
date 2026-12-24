@@ -55,18 +55,19 @@ impl DisplayItem {
     }
 }
 
-/// Whether each item can reach a part of the window, in device pixels.
+/// Whether each item can reach the part of the window that its effect group
+/// draws, in device pixels.
 pub fn visible_items(
     frame: &Frame,
     matrices: &[Matrix],
     viewport: Viewport,
-    area: [u32; 4],
+    areas: &[Option<[u32; 4]>],
 ) -> Vec<bool> {
-    frame
-        .display_list
-        .iter()
-        .map(|item| shows(item, matrices, viewport, area))
-        .collect()
+    let shown = |item: &DisplayItem| {
+        areas[item.properties.effect.0 as usize]
+            .is_some_and(|area| shows(item, matrices, viewport, area))
+    };
+    frame.display_list.iter().map(shown).collect()
 }
 
 fn shows(item: &DisplayItem, matrices: &[Matrix], viewport: Viewport, area: [u32; 4]) -> bool {
@@ -78,30 +79,6 @@ fn shows(item: &DisplayItem, matrices: &[Matrix], viewport: Viewport, area: [u32
 /// Whether anything in view is drawn through an effect. Effect nodes of
 /// transparent elements and of elements scrolled away draw nothing.
 pub fn shows_effects(frame: &Frame, viewport: Viewport) -> bool {
-    shows_drawn_through(frame, viewport, |effect| effect != EffectId(0))
-}
-
-/// Whether anything in view is drawn through a filter, a backdrop filter or a
-/// blend mode. A change to it can reach pixels that it does not draw itself.
-pub fn shows_spreading_effects(frame: &Frame, viewport: Viewport) -> bool {
-    let effects = &frame.property_trees.effects;
-    shows_drawn_through(frame, viewport, |mut effect| {
-        while effect != EffectId(0) {
-            let node = &effects[effect.0 as usize];
-            if !node.is_plain() {
-                return true;
-            }
-            effect = node.parent;
-        }
-        false
-    })
-}
-
-fn shows_drawn_through(
-    frame: &Frame,
-    viewport: Viewport,
-    matches: impl Fn(EffectId) -> bool,
-) -> bool {
     let trees = &frame.property_trees;
     if trees.effects.len() == 1 {
         return false;
@@ -109,7 +86,7 @@ fn shows_drawn_through(
     let mut drawn = frame
         .display_list
         .iter()
-        .filter(|item| matches(item.properties.effect))
+        .filter(|item| item.properties.effect != EffectId(0))
         .peekable();
     if drawn.peek().is_none() {
         return false;

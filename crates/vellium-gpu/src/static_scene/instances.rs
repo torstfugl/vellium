@@ -659,6 +659,8 @@ impl Prepared {
         };
         self.instances[batch.indices.start as usize..batch.indices.end as usize]
             .iter()
+            // The item of a backdrop filter only marks its place.
+            .filter(|instance| instance.flags[2] != 0 || instance.colors[0] != [0.0; 4])
             .filter_map(|instance| {
                 let [x, y, w, h] = instance.bounds;
                 let world = self.matrices[instance.flags[0] as usize];
@@ -718,11 +720,31 @@ impl Prepared {
     }
 }
 
-fn clip_stop(clips: &[vellium_paint::ClipNode], mut clip: ClipId, ancestor: ClipId) -> ClipId {
+pub(super) fn clip_stop(
+    clips: &[vellium_paint::ClipNode],
+    mut clip: ClipId,
+    ancestor: ClipId,
+) -> ClipId {
     while clip != ancestor && clip != ClipId(0) {
         clip = clips[clip.0 as usize].parent;
     }
     clip
+}
+
+/// The part of an area that a clip can leave, or `None` if it leaves nothing.
+pub(super) fn clip_box(
+    area: PixelRect,
+    clip: &vellium_paint::ClipNode,
+    world: Matrix,
+    scale: f32,
+) -> Option<PixelRect> {
+    let shape = match &clip.shape {
+        Some(ClipShape::Rect(rect)) => *rect,
+        Some(ClipShape::RoundedRect(shape)) => shape.rect,
+        _ => return Some(area),
+    };
+    let bounds = scissor_rect(area, snap_box(shape, world, scale), world, scale);
+    (bounds[2] > 0 && bounds[3] > 0).then_some(bounds)
 }
 
 fn rect(rect: Rect) -> [f32; 4] {

@@ -10,7 +10,9 @@ use vellium_types::{
 
 use crate::{
     CommittedFrame, Damage, DisplayItem, Frame, Matrix, Primitive, PropertyRefs, PropertyTrees,
-    hit::world_transforms, properties::has_depth, visible::shows_spreading_effects,
+    hit::world_transforms,
+    properties::has_depth,
+    spread::{Change, spread},
 };
 
 /// What draws somewhere else or in another way though its item is the same.
@@ -111,12 +113,6 @@ pub fn drawn_damage(
             rects: Box::new([]),
         };
     }
-    // A changed item can affect other pixels through blur, blending or a
-    // backdrop filter. Invalidate the whole frame until those effects have
-    // layer bounds and dependency tracking.
-    if shows_spreading_effects(old, viewport) || shows_spreading_effects(next, viewport) {
-        return Damage::Full;
-    }
     // Most items keep their place from either end of the list, and only
     // those between have to be looked up.
     let (olds, nexts) = (&old.display_list, &next.display_list);
@@ -131,13 +127,51 @@ pub fn drawn_damage(
     let mut before: FxHashMap<_, _> = olds[start..olds.len() - end]
         .iter()
         .enumerate()
-        .map(|(index, item)| ((item.document, item.id), (index, item)))
+        .map(|(index, item)| ((item.document, item.id), start + index))
         .collect();
     let before_world = moved.as_ref().map_or(&world, |moved| &moved.before);
     let same_list = Arc::ptr_eq(olds, nexts);
     let mut last = None;
-    let mut rects = Vec::new();
-    let mut add = |item: &DisplayItem, world: &[Matrix]| {
+    // The items that draw differently, from the old list and the new one, each
+    // with its place in the new one as `Change` has it.
+    let mut changed_old = Vec::new();
+    let mut changed_next = Vec::new();
+    let mut places = vec![0; olds.len()];
+    for (index, next) in nexts.iter().enumerate() {
+        let kept = if index < start {
+            Some(index)
+        } else if index >= nexts.len() - end {
+            Some(index + olds.len() - nexts.len())
+        } else if let Some(index) = before.remove(&(next.document, next.id)) {
+            if last.is_some_and(|last| index < last) {
+                return Damage::Full;
+            }
+            last = Some(index);
+            Some(index)
+        } else {
+            None
+        };
+        let Some(old) = kept else {
+            changed_next.push(index);
+            continue;
+        };
+        places[old] = index + 1;
+        let moves = moved.as_ref().is_some_and(|m| m.has(next.properties));
+        if moves || (!same_list && &olds[old] != next) {
+            changed_old.push(old);
+            changed_next.push(index);
+        }
+    }
+    for (index, old) in olds.iter().enumerate().take(olds.len() - end).skip(start) {
+        if before.contains_key(&(old.document, old.id)) {
+            changed_old.push(index);
+        }
+    }
+    for index in 1..places.len() {
+        places[index] = places[index].max(places[index - 1]);
+    }
+    let mut changes = Vec::new();
+    let mut add = |item: &DisplayItem, world: &[Matrix], at: usize| {
         let matrix = world[item.properties.transform.0 as usize];
         let Some(bounds) = item.ink().and_then(|ink| project_bounds(ink, matrix)) else {
             return false;
@@ -149,58 +183,68 @@ pub fn drawn_damage(
             2.0
         } else {
             1.0
-        } / viewport.scale as f32;
-        let bounds = Rect::new(
-            bounds.origin.x - fringe,
-            bounds.origin.y - fringe,
-            bounds.size.width + 2.0 * fringe,
-            bounds.size.height + 2.0 * fringe,
-        );
-        if let Some(visible) = bounds.intersection(&Rect::new(
-            0.0,
-            0.0,
-            viewport.css.width,
-            viewport.css.height,
-        )) {
-            rects.push(visible);
-        }
+        };
+        changes.extend(change(item, bounds, fringe, at, viewport));
         true
     };
-    for (index, next) in nexts.iter().enumerate() {
-        let kept = if index < start {
-            Some(&olds[index])
-        } else if index >= nexts.len() - end {
-            Some(&olds[index + olds.len() - nexts.len()])
-        } else if let Some((index, old)) = before.remove(&(next.document, next.id)) {
-            if last.is_some_and(|last| index < last) {
-                return Damage::Full;
-            }
-            last = Some(index);
-            Some(old)
-        } else {
-            None
-        };
-        if let Some(old) = kept {
-            let moves = moved.as_ref().is_some_and(|m| m.has(next.properties));
-            if (moves || (!same_list && old != next))
-                && !(add(old, before_world) && add(next, &world))
-            {
-                return Damage::Full;
-            }
-        } else if !add(next, &world) {
-            return Damage::Full;
-        }
+    let known = changed_old
+        .iter()
+        .all(|&index| add(&olds[index], before_world, places[index]))
+        && changed_next
+            .iter()
+            .all(|&index| add(&nexts[index], &world, index + 1));
+    if !known {
+        return Damage::Full;
     }
-    // Visit removals in their original paint order for deterministic damage.
-    for old in &olds[start..olds.len() - end] {
-        if before.contains_key(&(old.document, old.id)) && !add(old, before_world) {
-            return Damage::Full;
-        }
+    match spread((old, before_world), (next, &world), viewport, changes) {
+        Some(rects) => Damage::Rects {
+            base: previous.id,
+            rects: rects.into(),
+        },
+        None => Damage::Full,
     }
-    Damage::Rects {
-        base: previous.id,
-        rects: rects.into_boxed_slice(),
+}
+
+fn change(
+    item: &DisplayItem,
+    bounds: Rect,
+    fringe: f32,
+    at: usize,
+    viewport: Viewport,
+) -> Option<Change> {
+    let fringe = fringe / viewport.scale as f32;
+    let area = Rect::new(
+        bounds.origin.x - fringe,
+        bounds.origin.y - fringe,
+        bounds.size.width + 2.0 * fringe,
+        bounds.size.height + 2.0 * fringe,
+    );
+    let window = Rect::new(0.0, 0.0, viewport.css.width, viewport.css.height);
+    Some(Change {
+        at,
+        effect: item.properties.effect,
+        area: area.intersection(&window)?,
+    })
+}
+
+/// The damage of items that draw differently though nothing in the frame's
+/// trees moved, such as a scrollbar under the pointer. They are given by their
+/// places in the list. `None` if it has no bounds.
+pub fn chrome_damage(
+    old: &Frame,
+    next: &Frame,
+    viewport: Viewport,
+    items: impl Iterator<Item = usize>,
+) -> Option<Vec<Rect>> {
+    let world = world_transforms(&next.property_trees);
+    let mut changes = Vec::new();
+    for index in items {
+        let item = &next.display_list[index];
+        let matrix = world[item.properties.transform.0 as usize];
+        let bounds = project_bounds(item.bounds, matrix)?;
+        changes.extend(change(item, bounds, 1.0, index + 1, viewport));
     }
+    spread((old, &world), (next, &world), viewport, changes)
 }
 
 pub fn project_bounds(rect: Rect, matrix: Matrix) -> Option<Rect> {

@@ -246,7 +246,7 @@ impl Effects {
         (device, targets): (&'a wgpu::Device, &'a Targets),
         encoder: &'a mut wgpu::CommandEncoder,
         source: Target,
-        size: [u32; 2],
+        areas: &'a [PixelRect],
         scale: f32,
         backdrop: bool,
     ) -> Filters<'a> {
@@ -256,7 +256,7 @@ impl Effects {
             targets,
             encoder,
             source,
-            size,
+            areas,
             scale,
             backdrop,
         }
@@ -330,7 +330,7 @@ impl Effects {
                 (device, &targets),
                 &mut encoder,
                 premultiplied,
-                size,
+                &[[0, 0, size[0], size[1]]],
                 1.0,
                 false,
             )
@@ -358,7 +358,9 @@ pub(super) struct Filters<'a> {
     targets: &'a Targets,
     encoder: &'a mut wgpu::CommandEncoder,
     source: Target,
-    size: [u32; 2],
+    /// The only pixels that have to be right in the end, with those they come
+    /// from. The rest stays transparent.
+    areas: &'a [PixelRect],
     scale: f32,
     backdrop: bool,
 }
@@ -367,15 +369,10 @@ impl Filters<'_> {
     pub fn apply(mut self, filters: &[Filter]) -> Target {
         for operation in filters {
             match *operation {
-                Filter::Blur(sigma) => self.source = self.blur(sigma),
+                Filter::Blur(_) => self.source = self.blur(operation.sigma()),
                 Filter::DropShadow(shadow) | Filter::TextShadow(shadow) => {
                     let shadow_only = matches!(operation, Filter::TextShadow(_));
-                    let sigma = if shadow_only {
-                        shadow.blur * 0.5
-                    } else {
-                        shadow.blur
-                    };
-                    let blurred = self.blur(sigma);
+                    let blurred = self.blur(operation.sigma());
                     let params = Params {
                         options: [3, shadow_only as u32, 0, 0],
                         values: [
@@ -425,28 +422,32 @@ impl Filters<'_> {
         };
         let horizontal = self.pass(params, &self.source.view.clone());
         params.options[1] = 1;
-        let vertical = self.targets.layer(self.device, self.size);
-        self.effects.draw(
-            self.device,
-            self.encoder,
-            &vertical,
-            [&horizontal.view; 3],
-            params,
-            false,
-        );
-        vertical
+        self.pass_from(&horizontal.view, params, &horizontal.view)
     }
 
     fn pass(&mut self, params: Params, secondary: &wgpu::TextureView) -> Target {
-        let target = self.targets.layer(self.device, self.size);
-        self.effects.draw(
-            self.device,
-            self.encoder,
-            &target,
-            [&self.source.view, secondary, secondary],
-            params,
-            false,
-        );
+        self.pass_from(&self.source.view.clone(), params, secondary)
+    }
+
+    fn pass_from(
+        &mut self,
+        source: &wgpu::TextureView,
+        params: Params,
+        secondary: &wgpu::TextureView,
+    ) -> Target {
+        let texture = &self.source.texture;
+        let target = self
+            .targets
+            .layer(self.device, [texture.width(), texture.height()]);
+        let bind = self
+            .effects
+            .bind(self.device, [source, secondary, secondary], params);
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut pass = target.pass(self.encoder, clear);
+        for &area in self.areas {
+            self.effects.run(&mut pass, &bind, false, Some(area));
+        }
+        drop(pass);
         target
     }
 }

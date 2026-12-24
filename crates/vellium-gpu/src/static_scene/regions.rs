@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: MIT
+//! Which pixels each effect group has to draw so that some of the window comes
+//! out right.
+
+use vellium_paint::{
+    ClipId, CommittedFrame, EffectId, EffectNode, Filter, Matrix, backdrop_bounds, effect_order,
+    outsets,
+};
+
+use super::{
+    instances::{clip_box, clip_stop},
+    tiles::{PixelRect, intersection, pixel_bounds, union},
+    whole_window,
+};
+
+/// Lists of areas that share no pixel, by effect. The first is the scene.
+pub(super) struct Regions {
+    /// What the group draws of itself. A backdrop filter in it can need more
+    /// than the group shows.
+    pub inside: Vec<Vec<PixelRect>>,
+    /// What has to be right in the group around it once it is drawn there.
+    pub outside: Vec<Vec<PixelRect>>,
+    /// The bounds of its clips up to those of the group around it.
+    pub clips: Vec<Option<PixelRect>>,
+    /// Where its backdrop filter shows, inside its clips.
+    pub backdrops: Vec<Option<PixelRect>>,
+    /// How far its own filters spread its pixels.
+    pub spread: Vec<[u32; 4]>,
+}
+
+impl Regions {
+    /// `areas` share no pixel. More than those are drawn when a backdrop filter
+    /// needs what is around them.
+    pub fn new(frame: &CommittedFrame, matrices: &[Matrix], areas: Vec<PixelRect>) -> Self {
+        let trees = &frame.frame.property_trees;
+        let effects = &trees.effects;
+        let window = whole_window(frame);
+        let scale = frame.viewport.scale as f32;
+        let mut regions = Self {
+            inside: vec![Vec::new(); effects.len()],
+            outside: vec![Vec::new(); effects.len()],
+            clips: vec![Some(window); effects.len()],
+            backdrops: vec![None; effects.len()],
+            spread: vec![[0; 4]; effects.len()],
+        };
+        regions.inside[0] = areas;
+        if effects.len() == 1 {
+            return regions;
+        }
+        for (index, effect) in effects.iter().enumerate().skip(1) {
+            let around = effects[effect.parent.0 as usize].clip;
+            let stop = clip_stop(&trees.clips, effect.clip, around);
+            let mut clip = effect.clip;
+            let bounds = &mut regions.clips[index];
+            while clip != stop && clip != ClipId(0) {
+                let node = &trees.clips[clip.0 as usize];
+                let world = matrices[node.space.0 as usize];
+                *bounds = bounds.and_then(|bounds| clip_box(bounds, node, world, scale));
+                clip = node.parent;
+            }
+            if !effect.backdrop.is_empty() {
+                let id = EffectId(index as u32);
+                let shown = backdrop_bounds(trees, matrices, id, frame.viewport)
+                    .map_or(Some(window), |rect| {
+                        pixel_bounds(rect, frame.viewport, false)
+                    });
+                regions.backdrops[index] = shown.zip(*bounds).and_then(|(a, b)| intersection(a, b));
+            }
+            regions.spread[index] = outsets(&effect.filters, scale);
+        }
+        let Some(order) = effect_order(&frame.frame) else {
+            // A group in pieces is drawn anew for each.
+            let areas = if effects.iter().all(EffectNode::is_plain) {
+                regions.inside[0].clone()
+            } else {
+                vec![window]
+            };
+            regions.inside.fill(areas.clone());
+            regions.outside.fill(areas);
+            return regions;
+        };
+        let mut children = vec![Vec::new(); effects.len()];
+        for (id, _) in order {
+            children[effects[id.0 as usize].parent.0 as usize].push(id.0 as usize);
+        }
+        // Parents come before their children in the tree.
+        for (group, children) in children.iter().enumerate() {
+            let mut needed = std::mem::take(&mut regions.inside[group]);
+            for &child in children.iter().rev() {
+                let effect = &effects[child];
+                let shown: Vec<_> = regions.clips[child]
+                    .iter()
+                    .flat_map(|&clip| parts(&needed, clip))
+                    .collect();
+                regions.inside[child] = sources(&shown, regions.spread[child], window);
+                regions.outside[child].clone_from(&needed);
+                if let Some(backdrop) = regions.backdrops[child] {
+                    let shown: Vec<_> = parts(&needed, backdrop).collect();
+                    needed.extend(backdrop_sources(&shown, &effect.backdrop, scale, window));
+                    needed = apart(needed);
+                }
+            }
+            regions.inside[group] = needed;
+        }
+        regions
+    }
+}
+
+/// What a backdrop filter reads of the group around it.
+pub(super) fn backdrop_sources(
+    shown: &[PixelRect],
+    filters: &[Filter],
+    scale: f32,
+    window: PixelRect,
+) -> Vec<PixelRect> {
+    sources(shown, outsets(filters, scale), window)
+}
+
+/// The pixels whose color can get into `shown` through a filter that spreads
+/// them by `outsets`.
+fn sources(shown: &[PixelRect], outsets: [u32; 4], window: PixelRect) -> Vec<PixelRect> {
+    let [left, top, right, bottom] = outsets;
+    let from = |&area| grown(area, [right, bottom, left, top], window);
+    apart(shown.iter().map(from).collect())
+}
+
+/// An area with more on the left, top, right and bottom, as far as the window.
+pub(super) fn grown(
+    [x, y, width, height]: PixelRect,
+    [left, top, right, bottom]: [u32; 4],
+    window: PixelRect,
+) -> PixelRect {
+    let [from_x, from_y] = [x.saturating_sub(left), y.saturating_sub(top)];
+    let to_x = (x + width).saturating_add(right).min(window[2]);
+    let to_y = (y + height).saturating_add(bottom).min(window[3]);
+    [from_x, from_y, to_x - from_x, to_y - from_y]
+}
+
+/// The parts of an area that are in others.
+pub(super) fn parts(others: &[PixelRect], area: PixelRect) -> impl Iterator<Item = PixelRect> {
+    others
+        .iter()
+        .filter_map(move |&other| intersection(area, other))
+}
+
+/// One area in place of each few that share pixels.
+fn apart(areas: Vec<PixelRect>) -> Vec<PixelRect> {
+    let mut apart: Vec<PixelRect> = Vec::new();
+    for mut area in areas {
+        while let Some(at) = apart
+            .iter()
+            .position(|&other| intersection(area, other).is_some())
+        {
+            area = union(area, apart.swap_remove(at));
+        }
+        apart.push(area);
+    }
+    apart
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_shadow_takes_its_pixels_from_the_other_side() {
+        let window = [0, 0, 100, 100];
+        assert_eq!(
+            sources(&[[50, 50, 10, 10]], [2, 0, 12, 7], window),
+            [[38, 43, 24, 17]]
+        );
+        assert_eq!(sources(&[[0, 95, 10, 5]], [4; 4], window), [[0, 91, 14, 9]]);
+    }
+
+    #[test]
+    fn areas_that_share_pixels_become_one() {
+        let areas = vec![
+            [0, 0, 10, 10],
+            [40, 0, 10, 10],
+            [10, 0, 5, 5],
+            [5, 5, 38, 2],
+        ];
+        assert_eq!(apart(areas), [[0, 0, 50, 10]]);
+    }
+}
