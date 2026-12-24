@@ -1334,6 +1334,8 @@ pub struct PropertyValues {
     pub grouped: bool,
     /// The box is right in an inline one, which is always flat.
     pub in_inline: bool,
+    /// `backface-visibility: hidden`: nothing shows from behind.
+    pub backface_hidden: bool,
     pub will_change_transform: bool,
     /// `will-change` names a property that can make a stacking context.
     pub will_change_context: bool,
@@ -1388,6 +1390,7 @@ impl Default for PropertyValues {
             preserve_3d: false,
             grouped: false,
             in_inline: false,
+            backface_hidden: false,
             will_change_transform: false,
             will_change_context: false,
             will_change_effect: false,

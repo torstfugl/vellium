@@ -355,7 +355,6 @@ pub const GAPS: &[Gap] = &[
             "border-image-source",
             "border-image-slice",
             "border-image-width",
-            "backface-visibility",
             "transform-box",
             "clip",
         ],
@@ -382,7 +381,6 @@ const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["column-width", "column-count", "columns"], &["auto"]),
     (&["clip"], &["auto"]),
     (&["transform-box"], &["border-box"]),
-    (&["backface-visibility"], &["visible"]),
     (&["writing-mode"], &["horizontal-tb"]),
     (&["text-orientation"], &["mixed"]),
     (&["zoom"], &["1", "100%"]),
@@ -902,9 +900,9 @@ p { clear: none; writing-mode: horizontal-tb; }
         );
         assert_eq!(
             property("-webkit-backface-visibility").support,
-            Support::Ignored(Consumer::Paint)
+            Support::Supported
         );
-        assert_eq!(ignored("-webkit-backface-visibility", "visible"), None);
+        assert_eq!(ignored("-webkit-backface-visibility", "hidden"), None);
 
         assert_eq!(property("columns").kind, PropertyKind::Shorthand);
         assert_eq!(

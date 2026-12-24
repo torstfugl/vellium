@@ -743,6 +743,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         animations: Arc::from(&*props.animations),
         perspective,
         preserve_3d: props.keeps_depth(),
+        backface_hidden: props.backface_hidden && takes_transform,
         in_inline: props.in_inline,
         clip: props
             .clip

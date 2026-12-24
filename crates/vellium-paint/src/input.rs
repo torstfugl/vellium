@@ -171,6 +171,8 @@ pub struct PaintValues {
     pub perspective: Option<Matrix>,
     /// The used `transform-style`, which a grouping property makes flat.
     pub preserve_3d: bool,
+    /// Nothing shows from behind.
+    pub backface_hidden: bool,
     /// The box is right in an inline one, which is always flat.
     pub in_inline: bool,
     pub clip: Option<ClipShape>,
@@ -218,6 +220,7 @@ impl Default for PaintValues {
             animations: Arc::from([]),
             perspective: None,
             preserve_3d: false,
+            backface_hidden: false,
             in_inline: false,
             clip: None,
             opacity: 1.0,

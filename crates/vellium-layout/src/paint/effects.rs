@@ -137,6 +137,7 @@ pub(super) fn project(
         preserve_3d: geometry.transform_style == TransformStyle::Preserve3d,
         grouped: grouped(css),
         in_inline: false,
+        backface_hidden: hides_backface(css),
         will_change_transform: geometry
             .will_change
             .bits
@@ -161,6 +162,10 @@ pub(super) fn project(
     }
 }
 
+fn hides_backface(css: &ComputedValues) -> bool {
+    css.get_box().backface_visibility == style::computed_values::backface_visibility::T::Hidden
+}
+
 /// Whether a transform, an effect or a clip applies to a box with this style,
 /// or an animation or transition can give it one.
 pub(super) fn shows(css: &ComputedValues) -> bool {
@@ -174,6 +179,7 @@ pub(super) fn shows(css: &ComputedValues) -> bool {
         | WillChangeBits::STACKING_CONTEXT_UNCONDITIONAL
         | WillChangeBits::FIXPOS_CB_NON_SVG;
     has_transform(css)
+        || hides_backface(css)
         || geometry.transform_style == TransformStyle::Preserve3d
         || !matches!(geometry.perspective, Perspective::None)
         || geometry.isolation == style::computed_values::isolation::T::Isolate

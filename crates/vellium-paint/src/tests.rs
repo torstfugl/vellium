@@ -635,6 +635,57 @@ fn the_nearest_plane_of_a_3d_context_takes_the_hit() {
     assert_eq!(hits(behind, [9.0, 5.0, 1.0], false), Some(node(2)));
 }
 
+/// What hides its backface takes no hits from behind, nor does what is in its
+/// plane. The 3D context around decides, as in Chromium.
+#[test]
+fn hidden_backfaces_leave_nothing_to_hit() {
+    // About the vertical line in the middle of each box.
+    let turned = |[x, _, z, _]: [f32; 4]| {
+        let mut transform = crate::properties::IDENTITY;
+        transform[0][0] = x;
+        transform[2][2] = z;
+        transform[3][0] = 50.0 - 50.0 * x;
+        Some(transform)
+    };
+    let behind = turned([-1.0, 0.0, -1.0, 0.0]);
+    let mirrored = turned([-1.0, 0.0, 1.0, 0.0]);
+    let plane = |transform, preserve_3d, backface_hidden| PaintValues {
+        transform,
+        preserve_3d,
+        backface_hidden,
+        ..ink()
+    };
+    let top = |outer: PaintValues, middle: PaintValues, inner: PaintValues| {
+        let tree = tree([
+            fragment(1, None, &[2], PaintValues::default()),
+            fragment(2, Some(1), &[3], outer),
+            fragment(3, Some(2), &[4], middle),
+            fragment(4, Some(3), &[], inner),
+        ]);
+        let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+        hit_test_tree(&frame.hit_test, &frame.property_trees, point(50.0, 50.0))
+    };
+    let flat = || plane(None, false, false);
+    let hidden = |transform| plane(transform, false, true);
+    assert_eq!(top(flat(), flat(), hidden(None)), Some(node(4)));
+    assert_eq!(top(flat(), flat(), hidden(behind)), Some(node(3)));
+    assert_eq!(top(flat(), flat(), hidden(mirrored)), Some(node(4)));
+    // A turned parent counts only in a 3D context, and turning back helps.
+    let deep = |transform| plane(transform, true, false);
+    let turned = || plane(behind, false, false);
+    assert_eq!(top(flat(), turned(), hidden(None)), Some(node(4)));
+    assert_eq!(top(flat(), deep(behind), hidden(None)), Some(node(3)));
+    assert_eq!(top(flat(), deep(behind), hidden(behind)), Some(node(4)));
+    assert_eq!(top(deep(behind), deep(None), hidden(None)), Some(node(3)));
+    assert_eq!(top(deep(behind), flat(), hidden(None)), Some(node(4)));
+    // What has no transform of its own is hidden with the box around it.
+    assert_eq!(top(flat(), hidden(behind), flat()), Some(node(2)));
+    assert_eq!(top(flat(), hidden(behind), turned()), Some(node(4)));
+    let deep_hidden = || plane(behind, true, true);
+    assert_eq!(top(flat(), deep_hidden(), flat()), Some(node(2)));
+    assert_eq!(top(flat(), deep_hidden(), turned()), Some(node(4)));
+}
+
 #[test]
 fn positioned_boxes_cover_the_outlines_of_the_context_around_them() {
     let outlined = |position| PaintValues {

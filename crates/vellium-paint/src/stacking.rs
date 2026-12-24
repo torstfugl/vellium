@@ -145,8 +145,10 @@ pub(crate) fn paint_order(
             continue;
         };
         let style = &fragment.style;
-        let positioned = style.position != Position::Static;
-        let level = if positioned || style.flex_or_grid_item {
+        let is_positioned = style.position != Position::Static;
+        // Chromium paints a box that hides its backface on its own as well.
+        let positioned = is_positioned || style.backface_hidden;
+        let level = if is_positioned || style.flex_or_grid_item {
             style.z_index
         } else {
             None

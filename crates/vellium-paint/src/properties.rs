@@ -118,6 +118,15 @@ impl From<vellium_types::fragment::Filter> for Filter {
     }
 }
 
+/// Whether what a transform holds shows from behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backface {
+    /// As what is around it.
+    Inherited,
+    Visible,
+    Hidden,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransformNode {
     pub fragment: Option<FragmentId>,
@@ -130,6 +139,7 @@ pub struct TransformNode {
     pub preserve_3d: bool,
     /// The parent passes no depth on to this node.
     pub flattens: bool,
+    pub backface: Backface,
 }
 
 /// The box right around a fragment, for the depth of the fragment in it.
@@ -578,6 +588,7 @@ impl PropertyBuilder {
                 sticky: None,
                 preserve_3d: false,
                 flattens: false,
+                backface: Backface::Inherited,
             }],
             clips: vec![ClipNode {
                 parent: ClipId(0),
@@ -704,6 +715,7 @@ impl PropertyBuilder {
             || animated_transform
             || fragment.sticky.is_some()
             || style.preserve_3d
+            || style.backface_hidden
         {
             let local = own_transform(fragment);
             decoration.transform = self.transform(TransformNode {
@@ -723,6 +735,13 @@ impl PropertyBuilder {
                 }),
                 preserve_3d: style.preserve_3d,
                 flattens: around.flat || style.in_inline,
+                backface: if style.backface_hidden {
+                    Backface::Hidden
+                } else if style.transform.is_some() || animated_transform || style.preserve_3d {
+                    Backface::Visible
+                } else {
+                    Backface::Inherited
+                },
             });
         }
         if let Some(shape) = &style.clip {
@@ -780,6 +799,7 @@ impl PropertyBuilder {
                 sticky: None,
                 preserve_3d: style.preserve_3d,
                 flattens: !style.preserve_3d,
+                backface: Backface::Inherited,
             });
         }
         if self.descendants.insert(fragment.id, descendants).is_some() {
@@ -821,6 +841,7 @@ impl PropertyBuilder {
             sticky: None,
             preserve_3d: false,
             flattens: false,
+            backface: Backface::Inherited,
         });
         refs
     }
@@ -930,6 +951,7 @@ impl PropertyBuilder {
                 sticky: None,
                 preserve_3d: fragment.style.preserve_3d,
                 flattens: false,
+                backface: Backface::Inherited,
             });
         }
         refs

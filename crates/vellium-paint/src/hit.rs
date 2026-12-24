@@ -14,7 +14,7 @@ use crate::{
     ClipId, ClipShape, CommittedFrame, FillRule, Matrix, PropertyRefs, PropertyTrees, RoundedRect,
     input::MirrorRead,
     planes::{COPLANAR, Plane, plane_depth, planes, planes_of},
-    properties::{StickyNode, flatten, has_depth, multiply, translation},
+    properties::{Backface, StickyNode, flatten, has_depth, multiply, translation},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -564,7 +564,60 @@ pub fn world_transforms(properties: &PropertyTrees) -> Vec<Matrix> {
         }
         world.push(local);
     }
+    hide_backfaces(properties, &mut world);
     world
+}
+
+/// Leaves no room for what shows its back and hides it, so that nothing is
+/// drawn or hit there.
+fn hide_backfaces(properties: &PropertyTrees, world: &mut [Matrix]) {
+    let nodes = &properties.transforms;
+    if !nodes.iter().any(|node| node.backface == Backface::Hidden) {
+        return;
+    }
+    // The transform in the 3D context around, which decides what side shows.
+    let mut within: Vec<Matrix> = Vec::with_capacity(nodes.len());
+    let mut hidden: Vec<bool> = Vec::with_capacity(nodes.len());
+    for (node, world) in nodes.iter().zip(world) {
+        let parent = node.parent.0 as usize;
+        let around = within.get(parent).filter(|_| !node.flattens);
+        within.push(around.map_or(node.local, |&around| multiply(around, node.local)));
+        // As in Chromium, a transform of its own gives a box its own side, also
+        // in a flat parent.
+        let hides = match node.backface {
+            Backface::Inherited => hidden.get(parent).is_some_and(|&hidden| hidden),
+            Backface::Visible => false,
+            Backface::Hidden => faces_away(&within[within.len() - 1]),
+        };
+        hidden.push(hides);
+        if hides {
+            *world = [[0.0; 4], [0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, 1.0]];
+        }
+    }
+}
+
+/// Whether the plane z = 0 shows its back, as Chromium's
+/// `gfx::Transform::IsBackFaceVisible` tells. A mirrored plane does not.
+fn faces_away(matrix: &Matrix) -> bool {
+    let m = matrix.map(|column| column.map(f64::from));
+    // The determinant without a column and a row.
+    let minor = |column: usize, row: usize| {
+        let rest = |without: usize| {
+            let mut all = (0..4).filter(move |&index| index != without);
+            std::array::from_fn::<_, 3, _>(|_| all.next().unwrap_or_default())
+        };
+        let ([a, b, c], [x, y, z]) = (rest(column), rest(row));
+        m[a][x] * (m[b][y] * m[c][z] - m[b][z] * m[c][y])
+            - m[b][x] * (m[a][y] * m[c][z] - m[a][z] * m[c][y])
+            + m[c][x] * (m[a][y] * m[b][z] - m[a][z] * m[b][y])
+    };
+    let determinant: f64 = (0..4)
+        .map(|column| {
+            let sign = if column % 2 == 0 { 1.0 } else { -1.0 };
+            sign * m[column][0] * minor(column, 0)
+        })
+        .sum();
+    minor(2, 2) * determinant < 0.0
 }
 
 fn sticky_offset(sticky: StickyNode, port: Rect, scroll: Point) -> Point {
