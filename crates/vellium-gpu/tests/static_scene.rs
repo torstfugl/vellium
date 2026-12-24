@@ -2312,6 +2312,15 @@ fn random_changes_among_effects_match_a_full_draw() {
                 style.properties.transform = Box::new([turned(random(628) / 100.0)]);
             }
             if random(6) == 0.0 {
+                let points = [[0.0, 0.1], [0.9, 0.0], [1.0, 0.8], [0.3, 1.0]];
+                style.properties.clip = Some(Clip {
+                    reference_box: GeometryBox::Border,
+                    shape: ClipShape::Polygon {
+                        points: points.map(|[x, y]| position(x, y)).into(),
+                        fill_rule: FillRule::NonZero,
+                    },
+                });
+            } else if random(6) == 0.0 {
                 let inset = length(random(20));
                 style.properties.clip = Some(Clip {
                     reference_box: GeometryBox::Border,
@@ -4370,5 +4379,50 @@ fn text_beside_a_scrollport_keeps_its_pixels_while_the_port_scrolls() {
         frame.frame.property_trees.scrolls[1].generation = step;
         assert_tiles_equal(&mut gpu, &frame);
         assert!(gpu.tile_stats().shifted > 0);
+    }
+}
+
+/// Paths too large for the CPU go to Vello. One that stays as it is has to keep
+/// its pixels while another beside it changes its size and with it the places
+/// of all.
+#[test]
+fn a_large_clip_path_keeps_its_pixels_while_another_changes() {
+    let Some(mut gpu) = gpu() else { return };
+    let star = |radius: f32, points: u32| Clip {
+        reference_box: GeometryBox::Border,
+        shape: ClipShape::Polygon {
+            points: (0..points)
+                .map(|i| {
+                    let angle = i as f32 * 2.0 * std::f32::consts::TAU / points as f32;
+                    Position2D {
+                        x: length(radius * (1.0 + angle.cos())),
+                        y: length(radius * (1.0 + angle.sin())),
+                    }
+                })
+                .collect(),
+            fill_rule: FillRule::NonZero,
+        },
+    };
+    let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
+    let mut style = solid(color(0.1, 0.2, 0.7));
+    style.properties.clip = Some(star(210.3, 23));
+    scene.add(ROOT, Rect::new(20.25, 20.5, 440.0, 440.0), style);
+    let mut style = solid(color(0.7, 0.2, 0.1));
+    style.properties.clip = Some(star(150.0, 11));
+    let other = scene
+        .add(ROOT, Rect::new(550.0, 20.0, 520.0, 520.0), style)
+        .id;
+    let mut previous = scene.commit(ResourceSeq(0));
+    assert_tiles_equal(&mut gpu, &previous);
+    for step in 2..12 {
+        let node = scene.tree.nodes.get_mut(&other).unwrap();
+        let radius = 150.0 + 13.7 * step as f32;
+        Arc::make_mut(&mut node.style).properties.clip = Some(star(radius, 11));
+        let mut next = scene.commit(ResourceSeq(0));
+        next.id = FrameId(step);
+        next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
+        assert_tiles_equal(&mut gpu, &next);
+        assert!(gpu.tile_stats().reused > 0);
+        previous = next;
     }
 }

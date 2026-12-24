@@ -307,7 +307,9 @@ impl Paths {
             let bounds = job.bounds;
             let at = [origin.x as u32, origin.y as u32];
             let local = Affine::translate(-job.origin) * job.pixel_grid;
-            if !small.draw(job.source, local, job.size, at) {
+            if !small.draw(job.source, local, job.size, at)
+                && !small.keep_large(job.source, local, job.size, at)
+            {
                 let atlas = Affine::translate((f64::from(at[0]), f64::from(at[1])));
                 job.source.draw(&mut scene, atlas * local);
                 vello_draws = true;
@@ -340,6 +342,7 @@ impl Paths {
             format: SCENE_FORMAT,
             usage: wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -363,7 +366,7 @@ impl Paths {
             )?;
         }
         // Vello clears the whole atlas, so these come after it.
-        small.upload(device, queue, atlas, !vello_draws);
+        small.upload(device, queue, atlas);
         Ok(paths)
     }
 }

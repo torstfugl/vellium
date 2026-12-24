@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Draws icons and other small paths on the CPU. Most pages have nothing
-//! larger, and then the window needs no Vello renderer.
+//! larger, and then the window needs no Vello renderer. Also keeps what Vello
+//! drew of the larger ones.
 
 use std::{
     hash::{Hash, Hasher},
@@ -32,10 +33,28 @@ pub(super) struct SmallPaths {
     tools: Option<(RenderContext, Resources)>,
     sprites: FxHashMap<Key, Vec<Sprite>>,
     /// This frame's sprites and their atlas positions.
-    placed: Vec<Placed>,
-    /// The last frame's atlas and what is in it, if that is sprites alone.
-    atlas: Option<(wgpu::Texture, Vec<Placed>)>,
+    placed: Placement,
+    /// Where this frame's atlas takes Vello's sprites from the last one, with
+    /// the place there first.
+    copies: Vec<([u32; 2], [u32; 2], [u32; 2])>,
+    /// The last frame's atlas and what is in it.
+    atlas: Option<(wgpu::Texture, Placement)>,
     over_budget: bool,
+}
+
+#[derive(Default, PartialEq)]
+struct Placement {
+    small: Vec<Placed>,
+    /// Vello's sprites, with the matrix and the size they were drawn with.
+    large: Vec<Large>,
+}
+
+#[derive(PartialEq)]
+struct Large {
+    shape: Shape,
+    matrix: Affine,
+    size: [u32; 2],
+    at: [u32; 2],
 }
 
 #[derive(Debug)]
@@ -137,6 +156,9 @@ impl SmallPaths {
                 sum.saturating_add(width * height)
             });
         self.over_budget = pixels > MAX_FRAME_PIXELS;
+        // A frame that failed can have left some.
+        self.placed = Placement::default();
+        self.copies.clear();
     }
 
     /// Draws a path for the atlas position `at`. False leaves it to Vello.
@@ -174,8 +196,37 @@ impl SmallPaths {
         let sprite = &mut same_place[index];
         sprite.used = true;
         let rgba = Arc::clone(&sprite.rgba);
-        self.placed.push(Placed { at, size, rgba });
+        self.placed.small.push(Placed { at, size, rgba });
         true
+    }
+
+    /// Takes one of Vello's sprites for the atlas position `at` from the last
+    /// frame. False if Vello has to draw it. A path comes out of Vello with
+    /// other rounding in another place of the atlas, so one that is drawn anew
+    /// would not match its pixels in the scene.
+    pub(super) fn keep_large(
+        &mut self,
+        source: Source<'_>,
+        matrix: Affine,
+        size: [u32; 2],
+        at: [u32; 2],
+    ) -> bool {
+        let sprite = Large {
+            shape: Shape::new(source),
+            matrix,
+            size,
+            at,
+        };
+        let same = |last: &&Large| {
+            last.size == size && last.matrix == matrix && last.shape == sprite.shape
+        };
+        let last = self.atlas.as_ref().map(|(_, placed)| &placed.large);
+        let kept = last
+            .and_then(|last| last.iter().find(same))
+            .map(|last| last.at);
+        self.placed.large.push(sprite);
+        self.copies.extend(kept.map(|from| (from, at, size)));
+        kept.is_some()
     }
 
     /// Ends the frame if the last one left an atlas of this size with the same
@@ -185,26 +236,36 @@ impl SmallPaths {
         if atlas.size() != size || *placed != self.placed {
             return None;
         }
-        self.placed.clear();
+        self.placed = Placement::default();
+        self.copies.clear();
         self.forget_unused();
         self.atlas.as_ref().map(|(atlas, _)| atlas)
     }
 
-    /// Ends the frame: fills the atlas and forgets what it did not use. The
-    /// next frame may take the atlas again if it is `ours` alone.
+    /// Ends the frame: fills the atlas and forgets what it did not use.
     pub(super) fn upload(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         atlas: wgpu::Texture,
-        ours: bool,
     ) {
         let placed = std::mem::take(&mut self.placed);
-        if !placed.is_empty() {
+        let copies = std::mem::take(&mut self.copies);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        if let Some((last, _)) = &self.atlas {
+            for (from, to, size) in &copies {
+                encoder.copy_texture_to_texture(
+                    place(last, *from),
+                    place(&atlas, *to),
+                    crate::extent(size[0], size[1]),
+                );
+            }
+        }
+        if !placed.small.is_empty() {
             // One buffer for all of them: wgpu gives each texture write a
             // buffer of its own, which takes 64 KiB on Direct3D 12.
             let mut rows = Vec::new();
-            for Placed { size, rgba, .. } in &placed {
+            for Placed { size, rgba, .. } in &placed.small {
                 for row in rgba.chunks_exact(size[0] as usize * 4) {
                     rows.extend_from_slice(row);
                     rows.resize(rows.len().next_multiple_of(ROW_ALIGNMENT), 0);
@@ -215,13 +276,12 @@ impl SmallPaths {
                 contents: &rows,
                 usage: wgpu::BufferUsages::COPY_SRC,
             });
-            let mut encoder = device.create_command_encoder(&Default::default());
             let mut offset = 0;
             for Placed {
                 at: [x, y],
                 size: [width, height],
                 ..
-            } in &placed
+            } in &placed.small
             {
                 let bytes_per_row = (width * 4).next_multiple_of(ROW_ALIGNMENT as u32);
                 encoder.copy_buffer_to_texture(
@@ -233,17 +293,16 @@ impl SmallPaths {
                             rows_per_image: None,
                         },
                     },
-                    wgpu::TexelCopyTextureInfo {
-                        origin: wgpu::Origin3d { x: *x, y: *y, z: 0 },
-                        ..atlas.as_image_copy()
-                    },
+                    place(&atlas, [*x, *y]),
                     crate::extent(*width, *height),
                 );
                 offset += u64::from(bytes_per_row) * u64::from(*height);
             }
+        }
+        if !copies.is_empty() || !placed.small.is_empty() {
             queue.submit([encoder.finish()]);
         }
-        self.atlas = ours.then_some((atlas, placed));
+        self.atlas = Some((atlas, placed));
         self.forget_unused();
     }
 
@@ -252,6 +311,13 @@ impl SmallPaths {
             same_place.retain_mut(|sprite| std::mem::take(&mut sprite.used));
             !same_place.is_empty()
         });
+    }
+}
+
+fn place(texture: &wgpu::Texture, [x, y]: [u32; 2]) -> wgpu::TexelCopyTextureInfo<'_> {
+    wgpu::TexelCopyTextureInfo {
+        origin: wgpu::Origin3d { x, y, z: 0 },
+        ..texture.as_image_copy()
     }
 }
 
@@ -291,7 +357,7 @@ mod tests {
         assert!(paths.draw(source, Affine::IDENTITY, [5, 5], [7, 9]));
         assert!(!paths.draw(source, Affine::IDENTITY, [257, 256], [0, 0]));
 
-        let Placed { at, rgba, .. } = &paths.placed[0];
+        let Placed { at, rgba, .. } = &paths.placed.small[0];
         assert_eq!(*at, [7, 9]);
         let pixel = |x: usize, y: usize| &rgba[(y * 5 + x) * 4..][..4];
         assert_eq!(pixel(0, 0), [0, 0, 0, 0]);
@@ -308,7 +374,7 @@ mod tests {
             // Layout makes an equal path again when its element moves.
             let path = square(2.0);
             assert!(paths.draw(Source::Clip(&path, rule), matrix, [4, 4], [0, 0]));
-            Arc::clone(&paths.placed.last().unwrap().rgba)
+            Arc::clone(&paths.placed.small.last().unwrap().rgba)
         };
         let first = draw(FillRule::NonZero, Affine::IDENTITY);
         assert!(Arc::ptr_eq(
