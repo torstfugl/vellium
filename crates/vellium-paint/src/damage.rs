@@ -59,7 +59,10 @@ impl Moved {
         for (a, b) in old.effects.iter().zip(&*next.effects) {
             let above = effects.get(b.parent.0 as usize) == Some(&true);
             effects.push(
-                above || a != b || transforms[b.space.0 as usize] || clips[b.clip.0 as usize],
+                above
+                    || !a.draws_like(b)
+                    || transforms[b.space.0 as usize]
+                    || clips[b.clip.0 as usize],
             );
         }
         Some(Self {

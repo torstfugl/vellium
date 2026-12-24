@@ -223,6 +223,18 @@ impl EffectNode {
     pub fn is_plain(&self) -> bool {
         self.filters.is_empty() && self.backdrop.is_empty() && self.blend == BlendMode::Normal
     }
+
+    /// Whether two groups treat what is in them the same. The bounds only
+    /// matter to a backdrop filter, and grow with a page that is still loading.
+    pub(crate) fn draws_like(&self, other: &Self) -> bool {
+        self == other
+            || self.backdrop.is_empty()
+                && *self
+                    == Self {
+                        bounds: self.bounds,
+                        ..other.clone()
+                    }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

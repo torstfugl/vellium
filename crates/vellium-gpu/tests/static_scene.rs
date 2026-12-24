@@ -5228,3 +5228,37 @@ fn a_framed_panel_over_the_window_shows_its_edges_and_nothing_under_it() {
     assert_eq!(pixels.at(345, 120), RED);
     assert_eq!(pixels.at(360, 120), [0, 255, 0, 255]);
 }
+
+/// A page that is still loading below the view changes the height of the group
+/// around it all the time.
+#[test]
+fn a_faded_page_that_grows_below_the_window_draws_nothing_again() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut previous: Option<CommittedFrame> = None;
+    for step in 0..3_u8 {
+        let mut scene = Scene::new([600, 600], 1.0, solid(color(1.0, 1.0, 1.0)));
+        let height = 3000.0 + 500.0 * f32::from(step);
+        let mut style = PaintValues::default();
+        style.properties.opacity = 0.5;
+        put(
+            &mut scene,
+            ROOT,
+            2,
+            Rect::new(0.0, 0.0, 600.0, height),
+            style,
+        );
+        let group = FragmentId(2);
+        let shown = Rect::new(20.0, 20.0, 500.0, 500.0);
+        put(&mut scene, group, 3, shown, solid(color(0.2, 0.4, 0.6)));
+        let below = Rect::new(20.0, 1000.0, 500.0, height - 1000.0);
+        put(&mut scene, group, 4, below, solid(color(0.6, 0.4, 0.2)));
+        let mut next = scene.commit(ResourceSeq(0));
+        next.id = FrameId(u64::from(step) + 1);
+        if let Some(previous) = &previous {
+            next.frame.damage = frame_damage(previous, next.viewport, &next.frame, ResourceSeq(0));
+        }
+        assert_tiles_equal(&mut gpu, &next);
+        assert!(step == 0 || gpu.tile_stats().rasterized == 0);
+        previous = Some(next);
+    }
+}
