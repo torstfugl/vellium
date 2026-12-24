@@ -21,3 +21,10 @@ Limits
 - Key to pixel uses GDI screen capture, not DXGI duplication. `summary.md` prints the floor measured against a plain window that only flips its colour.
 - Private bytes and commit are the same number on Windows for these processes. Both are reported.
 - Needs the .NET SDK for the `native/` helper, built on first use into `.build/`.
+
+## Keys in a note editor
+
+`key-latency/` is a page of its own: a ProseMirror editor with React around it,
+made the way Tiptap apps are. `key-latency/run.mjs` types in it through the
+control interface and prints how long each kind of key takes until its frame is
+submitted. It runs headless on any system, and says at its top how to start it.
