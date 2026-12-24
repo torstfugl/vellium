@@ -3,7 +3,7 @@
 
 import { childrenOf } from "../document.js";
 import type { Element, Node, Text } from "../document.js";
-import { newRange, nodeIndex } from "../range.js";
+import { newRange, nodeIndex, releaseRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection, selectionMoves } from "../selection.js";
 import { backspaceStart, clusterEnd } from "./characters.js";
@@ -268,6 +268,7 @@ export function deleteSelection(range: Range, host: Element, settleSpaces = true
   else deletion.deleteContents();
   let [node, offset]: CaretPoint = host.contains(startContainer) ? [startContainer, startOffset] :
     [deletion.startContainer, deletion.startOffset];
+  releaseRange(deletion);
   let emptied: Node = endContainer;
   while (!across && emptied !== host && host.contains(emptied) && !hasContent(emptied) && !emptied.contains(node) && !(isElement(emptied) && isBlock(emptied))) {
     const parent: Node = emptied.parentNode!;

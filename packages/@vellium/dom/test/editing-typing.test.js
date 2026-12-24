@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { editor, record } from "./fixtures/editing.js";
+import { liveRangeCount } from "../dist/range.js";
 
 /** Press the keys on marked markup: the markup that follows, and the caret. */
 function pressed(markup, keys, options) {
@@ -310,4 +311,15 @@ test("the formatting of deleted text is gone once the caret has moved", () => {
   kept.key("Backspace");
   kept.key("c");
   assert.equal(kept.host.innerHTML, "<p>a<b>c</b></p>");
+});
+
+test("the ranges that a key makes for itself are not kept up to date for longer", () => {
+  const edit = editor("<p>one| two</p>");
+  const kept = key => {
+    const before = liveRangeCount();
+    for (let count = 0; count < 20; count++) edit.key(key);
+    return (liveRangeCount() - before) / 20;
+  };
+  assert.deepEqual([kept("a"), kept("Backspace")], [1, 1]);
+  assert.equal(edit.host.innerHTML, "<p>one two</p>");
 });

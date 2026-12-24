@@ -6,7 +6,7 @@ import type { Element } from "../document.js";
 import { dispatchTrustedEvent, InputEvent } from "../events.js";
 import type { KeyboardEvent } from "../events.js";
 import type { HostOS } from "../navigator-identity.js";
-import { StaticRange } from "../range.js";
+import { releaseRange, StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { blockOf, documentClip } from "./copy.js";
@@ -55,19 +55,29 @@ export function revealCaret(host: Element): void {
 
 /** Run one edit between its events. Returns whether a listener canceled it. */
 function run(host: Element, { inputType, data, kind, range, apply }: Edit, time: number, scripted = false): boolean {
-  const selected = selectedRange(host);
+  // Ranges made here, which no script sees.
+  const own: Range[] = [];
+  const mine = (made: Range | null): Range | null => {
+    if (made !== null) own.push(made);
+    return made;
+  };
+  const selected = mine(selectedRange(host));
   if (selected === null) return false;
-  const init = { inputType: inputType(selected), data, bubbles: true, composed: true };
-  // Chromium sends no beforeinput for an edit that the page itself commands.
-  if (!scripted && !dispatchTrustedEvent(host, new InputEvent("beforeinput", {
-    ...init, cancelable: true, targetRanges: isPlaintext(host) ? [] : [new StaticRange(range(selected))],
-  }), time)) return true;
-  // A listener may have moved the selection or ended editing.
-  const live = selectedRange(host);
-  if (live === null || !recordEdit(host, kind, () => apply(range(live)))) return false;
-  dispatchTrustedEvent(host, new InputEvent("input", init), time);
-  revealCaret(host);
-  return false;
+  try {
+    const init = { inputType: inputType(selected), data, bubbles: true, composed: true };
+    // Chromium sends no beforeinput for an edit that the page itself commands.
+    if (!scripted && !dispatchTrustedEvent(host, new InputEvent("beforeinput", {
+      ...init, cancelable: true, targetRanges: isPlaintext(host) ? [] : [new StaticRange(mine(range(selected))!)],
+    }), time)) return true;
+    // A listener may have moved the selection or ended editing.
+    const live = mine(selectedRange(host));
+    if (live === null || !recordEdit(host, kind, () => apply(mine(range(live))!))) return false;
+    dispatchTrustedEvent(host, new InputEvent("input", init), time);
+    revealCaret(host);
+    return false;
+  } finally {
+    own.forEach(releaseRange);
+  }
 }
 
 /** Type text over the selection. */
@@ -108,7 +118,7 @@ export function runCommand(host: Element, command: EditingCommand, time: number,
         deletionRange(host, [selection.startContainer, selection.startOffset], units[deletion[1]], forward) : selection,
       apply(range) {
         if (range.collapsed) return !forward && removeEmptyBlock(host, range);
-        const beside = selectedRange(host)!.collapsed ? deleteBeside(range, host, forward) : null;
+        const beside = documentSelection(host.ownerDocument).isCollapsed ? deleteBeside(range, host, forward) : null;
         if (beside !== null) return beside;
         deleteSelection(range, host);
         return true;

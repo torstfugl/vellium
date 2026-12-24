@@ -13,7 +13,9 @@ import { shared } from "./related-realms.js";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type RangeChange = "script" | "characterData" | "childList";
-type Points = { startNode: Node; startOffset: number; endNode: Node; endOffset: number; watch?: (cause: RangeChange) => void };
+type Points = { startNode: Node; startOffset: number; endNode: Node; endOffset: number; watch?: (cause: RangeChange) => void;
+  /** Set for a range that follows changes of the document. */
+  live?: WeakRef<Points> };
 type StaticRangeInit = { startContainer: Node; startOffset: number; endContainer: Node; endOffset: number };
 
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
@@ -134,6 +136,18 @@ export function watchRange(range: Range, watch: ((cause: RangeChange) => void) |
 export function createRange(document: Document): Range {
   nextDocument = document;
   return new Range();
+}
+
+/**
+ * Lets go of a range that no script has seen and nothing uses any more. Others
+ * stay in the set, which each edit goes through, until they are collected.
+ */
+export function releaseRange(range: Range): void {
+  const points = pointsOf(range);
+  if (points.live === undefined) return;
+  liveRanges.delete(points.live);
+  releasedRanges.unregister(points);
+  points.live = undefined;
 }
 
 /** A live range in `document` with the given boundary points, which the caller has validated. */
@@ -433,8 +447,9 @@ export class Range extends NodeRange {
     const points: Points = { startNode: document, startOffset: 0, endNode: document, endOffset: 0 };
     super(constructing, points);
     const ref = new WeakRef(points);
+    points.live = ref;
     liveRanges.add(ref);
-    releasedRanges.register(this, ref);
+    releasedRanges.register(this, ref, points);
   }
 
   get commonAncestorContainer(): Node {

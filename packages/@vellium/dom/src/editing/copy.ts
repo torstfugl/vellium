@@ -71,13 +71,14 @@ function startElement(document: Document, range: Range): Element {
 export function documentClip(document: Document): DocumentClip | null {
   const selection = documentSelection(document);
   if (selection.rangeCount === 0) return null;
-  let range = selection.getRangeAt(0).cloneRange();
-  const host = editingHostFor(range.startContainer);
-  if (host !== null && range.collapsed) {
+  const selected = selection.getRangeAt(0);
+  const host = editingHostFor(selected.startContainer);
+  let range: Range;
+  if (host !== null && selected.collapsed) {
     // A caret between blocks is on the line where it shows.
-    const [node, offset] = inLine([range.startContainer, range.startOffset]);
+    const [node, offset] = inLine([selected.startContainer, selected.startOffset]);
     range = newRange(document, node, offset, node, offset);
-  }
+  } else range = selected.cloneRange();
   return {
     target: startElement(document, range), range,
     host: host !== null && host === editingHostFor(range.endContainer) ? host : null,
