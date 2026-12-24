@@ -300,14 +300,19 @@ impl Navigation {
             || before.flow != after.flow
             || before.block != after.block
             || before.host != after.host
-            || before.visual.line != after.visual.line
         {
             return at;
         }
-        self.position(Edge {
+        let end = self.position(Edge {
             index: next - 1,
             end: true,
-        })
+        });
+        // Where the line wraps, it stays on the line it was on.
+        let wraps = before.visual.line != after.visual.line;
+        CaretPosition {
+            affinity: if wraps { at.affinity } else { end.affinity },
+            ..end
+        }
     }
 
     /// Whether a move in `direction` from `at` goes forward in the DOM.
@@ -425,8 +430,11 @@ impl Navigation {
                 .0
                 .get(&block)
                 .is_some_and(|b| b.start <= from.0 && from.0 <= b.end);
+            // At the end of a node where the line wraps, it is on the next line.
+            let wraps = req.from.affinity == Affinity::Downstream
+                && next.is_some_and(|j| self.units[j].visual.line != self.units[i].visual.line);
             if self.units[i].hi == from {
-                ends || !self.units[i].newline
+                ends || !self.units[i].newline && !wraps
             } else {
                 ends && inside
             }
@@ -724,6 +732,10 @@ impl Flows {
             moved.focus = nav.canonical(doc, moved.focus);
         } else if moved.focus != request.from {
             nav.canonicalize_extension(doc, request, &mut moved);
+            let focus = nav.order.point(doc, (moved.focus.node, moved.focus.offset));
+            if focus.is_some_and(|focus| focus > anchor) {
+                moved.focus = nav.canonical(doc, moved.focus);
+            }
         }
         // A word, line or paragraph extension on macOS stops at the anchor
         // instead of crossing it.

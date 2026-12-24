@@ -307,13 +307,21 @@ impl Flows {
             let source = source
                 .filter(|i| run.contains(i))
                 .and_then(|i| sources.get(i));
-            let byte = source.map(|source| {
-                if upstream {
-                    flow.end_of(source)
-                } else {
-                    source.byte as usize
-                }
-            });
+            let byte = match source {
+                Some(source) if upstream => Some(flow.end_of(source)),
+                Some(source) => Some(source.byte as usize),
+                // Where the line wraps after the node, the caret is on the next line.
+                None if !upstream => sources
+                    .get(run.end - 1)
+                    .map(|last| flow.end_of(last))
+                    .filter(|&end| {
+                        end < flow.text.len()
+                            && !flow.text[..end].ends_with('\n')
+                            && flow.caret(end, false).map(|caret| caret.origin.y)
+                                != flow.caret(end, true).map(|caret| caret.origin.y)
+                    }),
+                None => None,
+            };
             if let Some(rect) =
                 byte.and_then(|byte| flow.caret(flow.past_edges(byte, edges, upstream), upstream))
             {

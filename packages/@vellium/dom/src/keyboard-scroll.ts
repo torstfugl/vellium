@@ -69,7 +69,7 @@ function movePage(host: Element, forward: boolean, extend: boolean): boolean {
   const before = caretBox(document, focusNode, focusOffset);
   const scroller = scrollerFor(host, "y", forward);
   const view = document.defaultView as { innerHeight?: number } | null;
-  const height = scroller === host ? scroller.clientHeight : view?.innerHeight ?? 0;
+  const height = Math.min((host as Scroller).clientHeight, view?.innerHeight ?? Infinity);
   const page = (forward ? 1 : -1) * height * PAGE;
   const from = scroller?.scrollTop ?? 0;
   if (scroller !== null) scroller.scrollTop = from + page;
@@ -79,10 +79,17 @@ function movePage(host: Element, forward: boolean, extend: boolean): boolean {
   const middle = before.top + before.height / 2;
   const edge = forward ? middle - line / 2 + 1 : middle + line / 2 - 1;
   const edges = (host as Element & Boxed).getBoundingClientRect();
-  const y = Math.min(Math.max(edge + page - moved, edges.top + 1), edges.bottom - 1);
+  // Text that runs out of a host that does not clip it is in reach too.
+  const bottom = scroller === host ? edges.bottom : Math.max(edges.bottom, edges.top + (host as Scroller).scrollHeight);
+  const y = Math.min(Math.max(edge + page - moved, edges.top + 1), bottom - 1);
   const found = caretAt(document, before.left, y);
   if (found === null || !host.contains(found.startContainer)) return moved !== 0;
   let focus: Point = { node: found.startContainer, offset: found.startOffset, upstream: false };
+  // Between two lines, the page ends on the nearer one to the caret.
+  const reached = caretBox(document, focus.node, focus.offset);
+  if (forward ? reached.top > y : reached.bottom < y) {
+    focus = measureMove(document, focus, focus, host, "move", forward ? "backward" : "forward", "line", before.left)?.focus ?? focus;
+  }
   // A page that ends on the last line goes to its end, and to the start on the first.
   const end = (granularity: string) => measureMove(document, focus, focus, host, "move", forward ? "forward" : "backward", granularity, null)?.focus;
   const last = end("documentboundary");

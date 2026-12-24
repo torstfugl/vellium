@@ -84,6 +84,13 @@ test("keys move the caret as in Chromium", options, () => compareInput([
   // Page keys move the end of a selection that they point to.
   ...["PageUp", "PageDown"].flatMap(key => ["<p>[one t]wo</p><p>three</p>", "<p>one two</p><p>t[hr]ee</p>"].map(markup => [host(markup), key])),
   [host("<p>one two</p><p>three</p>"), { run: "host.focus(); getSelection().setBaseAndExtent(host, 0, host, 2)" }, "PageDown"],
+  // A page is the height of the host, and ends on the last line that fits.
+  ...[0, 28, 60].map(gap => [
+    host(Array.from({ length: 9 }, (_, line) => `<p style="margin:0 0 ${gap}px">${line ? "" : "|"}line ${line}</p>`).join("")), "PageDown", "PageUp"]),
+  [host(`<p>|${wrapped} ${wrapped}</p><p>end</p>`, 'contenteditable style="height:80px"'), "PageDown", "PageDown", "PageUp"],
+  // Where a line wraps at the edge of formatting, the caret is outside the formatting, but on the next line.
+  ...["", 'style="white-space:pre-wrap"'].flatMap(style => ["ArrowDown,End,Home,x", "ArrowDown,ArrowDown", "ArrowDown,shift+End", "End,x", "shift+ArrowDown"]
+    .map(keys => [host("<p>|aaaa bbbb cccc dddd eee <i>italic more words here to go</i> x</p>", `contenteditable ${style}`), ...keys.split(",")])),
   // Breaks end words, lines and paragraphs.
   [host("<p>|ab<br>cd ef<br><br> gh</p>"), "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowLeft"],
   [host("<pre>|ab  cd\n\n  ef</pre>"), "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowRight", "ctrl+ArrowLeft", "ctrl+ArrowLeft"],

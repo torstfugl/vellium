@@ -4056,6 +4056,34 @@ fn inherited_style_reads_leave_dirty_geometry_for_the_first_used_value() {
 }
 
 #[test]
+fn a_caret_after_a_wrapped_node_is_on_the_next_line() {
+    let mut fixture = Fixture::new("body { margin: 0; font: 20px/30px monospace; width: 100px }");
+    let paragraph = fixture.element(BODY, "p", &[("style", "margin: 0")]);
+    let text = fixture.text(paragraph, "aaaa bbbb");
+    let italic = fixture.element(paragraph, "i", &[]);
+    fixture.text(italic, "cccccc");
+    let last = fixture.text(paragraph, " d");
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let mut top = |node, offset| match engine
+        .query(&input(), Query::CaretRect(id(node), offset))
+        .unwrap()
+    {
+        QueryValue::Rect(rect) => (rect.origin.y / 30.0).floor(),
+        value => panic!("{value:?}"),
+    };
+    assert_eq!(top(text, 0), 0.0);
+    // The first line ends after the space.
+    assert_eq!(top(text, 5), 1.0);
+    // Nothing follows the last node, so its end is on its own line.
+    let end = top(last, 2);
+    assert_eq!(end, top(last, 1));
+}
+
+#[test]
 fn elements_inside_one_that_is_not_displayed_have_computed_styles() {
     let mut fixture = Fixture::new(
         "div { display: none; color: rgb(1, 2, 3) } p { font-weight: 700 } p::before { content: 'x'; color: rgb(4, 5, 6) }",
