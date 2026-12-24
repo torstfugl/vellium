@@ -455,6 +455,7 @@ pub(crate) fn run_packed(
         frame_demand,
     } = control;
     let stop_tasks = wake_tasks.clone();
+    vellium_layout::read_installed_fonts_ahead();
     let Some((initial, title)) = InitialViewport::receive_with_title(&tasks) else {
         shutdown.close();
         let _ = stop_tasks.send(DocumentTask::Shutdown);
