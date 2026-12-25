@@ -3366,7 +3366,7 @@ export function inputComposition(document: Document, target: number, kind: ImeKi
 }
 
 type EditState = { value: string; selection: ControlSelection };
-type HistoryEntry = { before: EditState; after: EditState; type: string };
+type HistoryEntry = { before: EditState; after: EditState; type: string; joined: boolean };
 type EditHistory = { undo: HistoryEntry[]; redo: HistoryEntry[]; grouping: boolean };
 const editingHistory = new WeakMap<TextControl, EditHistory>();
 /** The edits that go on with the step before them. */
@@ -3393,13 +3393,20 @@ function rememberEdit(control: TextControl, before: EditState, type: string): vo
   const joins = type === "deleteContentBackward" ? prior?.type === type : typingTypes.has(type);
   if (history.grouping && joins && prior?.after.value === before.value &&
       before.selection.start === before.selection.end && prior.after.selection.end === before.selection.end) {
-    prior.after = after;
-    prior.type = type;
+    // Deleting ends the step where it joins two lines or leaves one empty,
+    // but not where it only takes back the Enter that began the step.
+    const from = after.selection.start;
+    const deletes = type === "deleteContentForward" || type === "deleteContentBackward";
+    const joinsLines = deletes && before.value[type === "deleteContentForward" ? before.selection.start : before.selection.start - 1] === "\n";
+    const empty = deletes && lineStart(after.value, from) === lineEnd(after.value, from);
+    const undoesEnter = joinsLines && !prior.joined && prior.type === "insertLineBreak";
+    Object.assign(prior, { after, type, joined: true });
+    history.grouping = !(joinsLines || empty) || undoesEnter;
   } else {
-    history.undo.push({ before, after, type });
+    history.undo.push({ before, after, type, joined: false });
     if (history.undo.length > 100) history.undo.shift();
+    history.grouping = typingTypes.has(type) || /^delete(Word|SoftLine)/.test(type);
   }
-  history.grouping = typingTypes.has(type) || /^delete(Word|SoftLine)/.test(type);
   history.redo.length = 0;
 }
 

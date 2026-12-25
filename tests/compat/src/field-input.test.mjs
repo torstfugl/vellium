@@ -68,7 +68,12 @@ test("undo in fields takes back the steps that it does in Chromium", {
   ["Backspace", "Backspace", "x"], ["x", "y", "Backspace", "z"], ["Backspace", "Delete"], ["x", "Delete"], ["Delete", "x"], ["Delete", "Backspace"],
   ["Backspace", "x", "Backspace", "y"], ["x", "Enter", "y"], ["Enter", "Backspace"], ["x", "ArrowLeft", "y"], ["shift+ArrowLeft", "x", "y"],
   ["ctrl+End", "x", "ArrowRight", "y"], ["ctrl+End", "x", "End", "y"], ["shift+ArrowLeft", "Backspace", "Backspace"], ["shift+ArrowLeft", "ctrl+x", "Delete"], ["x", "ctrl+Backspace", "y"], ["ctrl+Delete", "ctrl+Delete"],
-].map(keys => [area("abc|def ghi jkl"), ...keys, "ctrl+z", "ctrl+z", "ctrl+z"])));
+].map(keys => [area("abc|def ghi jkl"), ...keys, "ctrl+z", "ctrl+z", "ctrl+z"]).concat([
+  // Deleting ends the step where it joins two lines or leaves one empty.
+  ["x", "Delete", "y"], ["Delete", "Delete", "x"], ["Delete", "x"], ["Enter", "Delete", "x"], ["Enter", "Enter", "Delete", "x"],
+  ["x", "Delete", { compose: "k" }, { commit: "漢" }], ["Backspace", "Delete", "x"], ["Home", "Backspace", "Backspace", "x"],
+  ["Backspace", "Backspace", "x"], ["Home", "Delete", "Delete", "x"], ["ArrowLeft", "Enter", "Delete", "x"],
+].map(keys => [area("a\n\nbc|\n\nde"), ...keys, "ctrl+z", "ctrl+z", "ctrl+z"]))));
 
 const focus = id => ({ run: `document.getElementById("${id}").focus()` });
 const value = { run: 'log.push(["value", host.value])' };
