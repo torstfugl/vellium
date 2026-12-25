@@ -2,8 +2,10 @@
 
 //! Document-thread task turns for V8. The clock and frame deadlines are host inputs.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fmt;
+use std::rc::Rc;
 
 use v8::{Function, Global, Local, Object, PinScope, Value};
 
@@ -28,74 +30,143 @@ impl std::error::Error for TaskError {}
 
 #[derive(Debug)]
 struct Posted {
-    order: u64,
+    place: u64,
     callback: Global<Function>,
     after_microtasks: Option<Global<Function>>,
 }
 
 struct Queue {
     clock: Box<dyn Fn() -> f64>,
-    next_order: u64,
-    /// The deadline of the next timer.
-    timer: Option<f64>,
-    /// When the queue looked for due timers, and the place among the posted
-    /// tasks of those it found.
-    seen: VecDeque<(f64, u64)>,
+    id: u64,
+    order: SharedOrder,
     posted: VecDeque<Posted>,
 }
 
-impl Queue {
-    fn order(&mut self) -> u64 {
-        let order = self.next_order;
-        self.next_order += 1;
-        order
+impl Drop for Queue {
+    fn drop(&mut self) {
+        self.order
+            .borrow_mut()
+            .lines
+            .retain(|line| line.id != self.id);
     }
 }
+
+/// What one document waits to run.
+#[derive(Debug)]
+struct Line {
+    id: u64,
+    /// The deadline of the next timer.
+    timer: Option<f64>,
+    /// The place of the first posted task.
+    posted: Option<u64>,
+}
+
+/// The order of the tasks and timers of all documents in an isolate. An
+/// editor in a frame may have its timers in the page around it.
+#[derive(Debug, Default)]
+pub(crate) struct TaskOrder {
+    next: u64,
+    /// The first place after the last posted task.
+    after_posted: u64,
+    /// When there was a look for due timers, and the place among the posted
+    /// tasks of those it found.
+    seen: VecDeque<(f64, u64)>,
+    lines: Vec<Line>,
+}
+
+pub(crate) type SharedOrder = Rc<RefCell<TaskOrder>>;
 
 enum Task {
     Timer,
     Posted(Posted),
 }
 
-impl Queue {
+impl TaskOrder {
+    fn place(&mut self) -> u64 {
+        let place = self.next;
+        self.next += 1;
+        place
+    }
+
     /// Gives the timers that are due their place, as Chromium does before each
     /// task. A timer that came due during a long task goes after what that
     /// task posted and before what the next one posts. An editor that checks
     /// the selection in a timer then gets the selectionchange first.
-    fn see_due_timers(&mut self, now: f64) {
-        if self.timer.is_none_or(|deadline| now < deadline) {
+    pub(crate) fn see_due_timers(&mut self, now: f64) {
+        let timers = self.lines.iter().filter_map(|line| line.timer);
+        let first = timers.fold(f64::INFINITY, f64::min);
+        self.seen.retain(|(time, _)| first <= *time);
+        if now < first {
             return;
         }
-        let next_order = self.next_order;
         match self.seen.back_mut() {
-            Some((time, order)) if *order + 1 == next_order => *time = now,
+            Some((time, place)) if *place >= self.after_posted => *time = now,
             _ => {
-                let order = self.order();
-                self.seen.push_back((now, order));
+                let place = self.place();
+                self.seen.push_back((now, place));
             }
         }
     }
 
-    fn next(&mut self, now: f64) -> Option<Task> {
-        self.see_due_timers(now);
-        if let Some(deadline) = self.timer
-            && let Some((_, order)) = self.seen.iter().find(|(time, _)| deadline <= *time)
-            && self
-                .posted
-                .front()
-                .is_none_or(|posted| *order < posted.order)
-        {
-            self.timer = None;
-            return Some(Task::Timer);
+    /// The place of what a document runs first, and the deadline if it is a timer.
+    fn first(&self, line: &Line) -> Option<(u64, f64)> {
+        let timer = line.timer.and_then(|deadline| {
+            let (_, place) = self.seen.iter().find(|(time, _)| deadline <= *time)?;
+            Some((*place, deadline))
+        });
+        match (timer, line.posted) {
+            (Some(timer), Some(posted)) if posted < timer.0 => Some((posted, f64::NEG_INFINITY)),
+            (None, Some(posted)) => Some((posted, f64::NEG_INFINITY)),
+            (timer, _) => timer,
         }
-        self.posted.pop_front().map(Task::Posted)
     }
 
-    fn arm(&mut self, deadline: Option<f64>) {
-        self.timer = deadline;
-        // No timer is due before the next one.
-        self.seen
-            .retain(|(time, _)| deadline.is_some_and(|deadline| deadline <= *time));
+    /// The document whose turn it is, among those that `may_run` allows.
+    pub(crate) fn turn(&mut self, now: f64, may_run: impl Fn(u64) -> bool) -> Option<u64> {
+        self.see_due_timers(now);
+        self.lines
+            .iter()
+            .filter(|line| may_run(line.id))
+            .filter_map(|line| Some((self.first(line)?, line.id)))
+            .min_by(|((a, due_a), _), ((b, due_b), _)| a.cmp(b).then(due_a.total_cmp(due_b)))
+            .map(|(_, id)| id)
+    }
+
+    fn line(&mut self, id: u64) -> &mut Line {
+        self.lines.iter_mut().find(|line| line.id == id).unwrap()
+    }
+}
+
+impl Queue {
+    fn next(&mut self, now: f64) -> Option<Task> {
+        let mut order = self.order.borrow_mut();
+        order.see_due_timers(now);
+        let line = order.lines.iter().find(|line| line.id == self.id).unwrap();
+        let (_, deadline) = order.first(line)?;
+        let line = order.line(self.id);
+        if deadline.is_finite() {
+            line.timer = None;
+            return Some(Task::Timer);
+        }
+        let task = self.posted.pop_front();
+        line.posted = self.posted.front().map(|posted| posted.place);
+        task.map(Task::Posted)
+    }
+
+    fn post(&mut self, callback: Global<Function>, after_microtasks: Option<Global<Function>>) {
+        let mut order = self.order.borrow_mut();
+        let place = order.place();
+        order.after_posted = order.next;
+        order.line(self.id).posted.get_or_insert(place);
+        self.posted.push_back(Posted {
+            place,
+            callback,
+            after_microtasks,
+        });
+    }
+
+    fn timer(&self) -> Option<f64> {
+        self.order.borrow_mut().line(self.id).timer
     }
 }
 
@@ -127,11 +198,24 @@ pub fn install_task_host<'s>(
             return Err(TaskError::Setup("could not install timing binding"));
         }
     }
+    let order = match scope.get_slot::<SharedOrder>() {
+        Some(order) => Rc::clone(order),
+        None => {
+            let order = SharedOrder::default();
+            scope.set_slot(Rc::clone(&order));
+            order
+        }
+    };
+    let id = order.borrow_mut().place();
+    order.borrow_mut().lines.push(Line {
+        id,
+        timer: None,
+        posted: None,
+    });
     scope.set_context_slot(Queue {
         clock: Box::new(clock),
-        next_order: 0,
-        timer: None,
-        seen: VecDeque::new(),
+        id,
+        order,
         posted: VecDeque::new(),
     });
     Ok(host)
@@ -166,8 +250,8 @@ fn arm_timer(
         );
         return;
     };
-    let queue = scope.context_slot_mut::<Queue>().unwrap();
-    queue.arm(deadline);
+    let queue = scope.context_slot::<Queue>().unwrap();
+    queue.order.borrow_mut().line(queue.id).timer = deadline;
 }
 
 fn queue_microtask(
@@ -204,12 +288,7 @@ pub(crate) fn enqueue_posted(
     after_microtasks: Option<Global<Function>>,
 ) {
     let queue = scope.context_slot_mut::<Queue>().unwrap();
-    let order = queue.order();
-    queue.posted.push_back(Posted {
-        order,
-        callback,
-        after_microtasks,
-    });
+    queue.post(callback, after_microtasks);
 }
 
 fn throw_type_error(scope: &mut PinScope<'_, '_>, message: &str) {
@@ -226,6 +305,9 @@ pub const MAX_IDLE_PERIOD_MS: f64 = 50.0;
 /// snapshot, or the next callback of an idle period.
 #[derive(Debug)]
 pub struct TaskLoop {
+    /// The document's name in the shared order.
+    pub(crate) id: u64,
+    pub(crate) order: SharedOrder,
     fire_timer: Global<Function>,
     begin_frame: Global<Function>,
     has_animation: Global<Function>,
@@ -240,10 +322,13 @@ pub struct TaskLoop {
 impl TaskLoop {
     /// Uses the callbacks returned by vellium-dom's installTiming in the document realm.
     pub fn new(scope: &mut PinScope<'_, '_>, timing: Local<'_, Object>) -> Result<Self, TaskError> {
-        if scope.context_slot::<Queue>().is_none() {
+        let Some(queue) = scope.context_slot::<Queue>() else {
             return Err(TaskError::Setup("install the timing host first"));
-        }
+        };
+        let (id, order) = (queue.id, Rc::clone(&queue.order));
         Ok(Self {
+            id,
+            order,
             fire_timer: binding(scope, timing, "fireTimer")?,
             begin_frame: binding(scope, timing, "beginFrame")?,
             has_animation: binding(scope, timing, "hasAnimationCallbacks")?,
@@ -261,15 +346,7 @@ impl TaskLoop {
 
     /// The next wakeup for hosts with no immediate posted work.
     pub fn next_timer_deadline(&self, scope: &mut PinScope<'_, '_>) -> Option<f64> {
-        scope.context_slot::<Queue>().unwrap().timer
-    }
-
-    /// Input runs before the tasks that wait. Timers that are due by then
-    /// still go before what the input posts.
-    pub(crate) fn before_input(&self, scope: &mut PinScope<'_, '_>) {
-        let queue = scope.context_slot_mut::<Queue>().unwrap();
-        let now = (queue.clock)();
-        queue.see_due_timers(now);
+        scope.context_slot::<Queue>().unwrap().timer()
     }
 
     pub fn has_posted_tasks(&self, scope: &mut PinScope<'_, '_>) -> bool {
@@ -307,7 +384,7 @@ impl TaskLoop {
         };
         let queue = scope.context_slot::<Queue>().unwrap();
         let now = (queue.clock)();
-        let timer = queue.timer;
+        let timer = queue.timer();
         if start > now
             || !queue.posted.is_empty()
             || timer.is_some_and(|deadline| deadline <= now)
@@ -361,28 +438,7 @@ impl TaskLoop {
         deadline_ms: f64,
         max_tasks: usize,
     ) -> Result<usize, TaskError> {
-        self.run_ready_until(scope, deadline_ms, max_tasks, &mut || false)
-    }
-
-    /// Like `run_ready`, but stops between two tasks once the host has
-    /// something that goes first.
-    pub(crate) fn run_ready_until(
-        &self,
-        scope: &mut PinScope<'_, '_>,
-        deadline_ms: f64,
-        max_tasks: usize,
-        waiting: &mut dyn FnMut() -> bool,
-    ) -> Result<usize, TaskError> {
-        let mut count = 0;
-        while count < max_tasks
-            && self.run_ready_with(scope, deadline_ms, 1, &mut report_failures()) != 0
-        {
-            count += 1;
-            if waiting() {
-                break;
-            }
-        }
-        Ok(count)
+        Ok(self.run_ready_with(scope, deadline_ms, max_tasks, &mut report_failures()))
     }
 
     /// Like `run_ready`, but `invoke` calls each callback and reports its
@@ -396,32 +452,44 @@ impl TaskLoop {
         invoke: &mut Invoke<'_>,
     ) -> usize {
         let mut count = 0;
-        while count < max_tasks && scope.get_current_context().get_microtask_queue().is_some() {
-            let queue = scope.context_slot_mut::<Queue>().unwrap();
-            let now = (queue.clock)();
-            if now >= deadline_ms {
+        while count < max_tasks {
+            let now = (scope.context_slot::<Queue>().unwrap().clock)();
+            if now >= deadline_ms || !self.run_one(scope, now, invoke) {
                 break;
-            }
-            let task = queue.next(now);
-            let (callback, after_microtasks) = match task {
-                Some(Task::Timer) => (Local::new(scope, &self.fire_timer), None),
-                Some(Task::Posted(posted)) => {
-                    (Local::new(scope, posted.callback), posted.after_microtasks)
-                }
-                None => break,
-            };
-            let completed = invoke(scope, callback, &[]);
-            crate::rejections::checkpoint(scope);
-            if completed
-                && scope.get_current_context().get_microtask_queue().is_some()
-                && let Some(after) = after_microtasks
-            {
-                let after = Local::new(scope, after);
-                invoke(scope, after, &[]);
             }
             count += 1;
         }
         count
+    }
+
+    /// Runs the first task, unless none is ready or the document was removed.
+    pub(crate) fn run_one(
+        &self,
+        scope: &mut PinScope<'_, '_>,
+        now: f64,
+        invoke: &mut Invoke<'_>,
+    ) -> bool {
+        if scope.get_current_context().get_microtask_queue().is_none() {
+            return false;
+        }
+        let task = scope.context_slot_mut::<Queue>().unwrap().next(now);
+        let (callback, after_microtasks) = match task {
+            Some(Task::Timer) => (Local::new(scope, &self.fire_timer), None),
+            Some(Task::Posted(posted)) => {
+                (Local::new(scope, posted.callback), posted.after_microtasks)
+            }
+            None => return false,
+        };
+        let completed = invoke(scope, callback, &[]);
+        crate::rejections::checkpoint(scope);
+        if completed
+            && scope.get_current_context().get_microtask_queue().is_some()
+            && let Some(after) = after_microtasks
+        {
+            let after = Local::new(scope, after);
+            invoke(scope, after, &[]);
+        }
+        true
     }
 
     /// Runs the frame's task turn and then the rAF snapshot at the tick timestamp.
@@ -475,7 +543,7 @@ pub(crate) type Invoke<'a> =
 
 /// Calls a task callback and reports each exception it throws, so a batch
 /// reports every failure and not only the first.
-fn report_failures()
+pub(crate) fn report_failures()
 -> impl for<'s> FnMut(&mut PinScope<'s, '_>, Local<'s, Function>, &[Local<'s, Value>]) -> bool {
     |scope, callback, args| crate::errors::call_reporting(scope, callback, args).is_some()
 }

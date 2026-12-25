@@ -6,7 +6,17 @@ use super::{
     Ordering, PinScope, Realm, RealmInit, ScriptSources, Sender, TASK_BUDGET, call, js_error,
     millis, native, network, report_message, wasm, worker,
 };
+use crate::task_loop::report_failures;
 use std::sync::Arc;
+
+/// The window's own document, and its frames after it.
+fn realm_at<'a>(main: &'a mut Realm, children: &'a mut [Realm], index: usize) -> &'a mut Realm {
+    if index == 0 {
+        main
+    } else {
+        &mut children[index - 1]
+    }
+}
 
 impl<'engine> DocumentRunner<'engine> {
     /// Start a packed child on the window thread. Its clock and redraw requests
@@ -130,17 +140,60 @@ impl<'engine> DocumentRunner<'engine> {
         let first = self.next_turn % count;
         for offset in 0..count.min(MAX_TASKS) {
             let index = (first + offset) % count;
-            let realm = if index == 0 {
-                &mut self.realm
-            } else {
-                &mut self.children[index - 1]
-            };
-            self.isolate.enter(realm, |scope, realm| {
-                realm.ready(scope, deadline, limit, waiting)
-            })?;
+            self.isolate.enter(
+                realm_at(&mut self.realm, &mut self.children, index),
+                |scope, realm| realm.receive(scope, deadline, limit),
+            )?;
             self.shutdown.check()?;
             self.next_turn = (index + 1) % count;
-            if (self.realm.clock)() >= deadline || waiting() {
+            if count > 1 && (self.realm.clock)() >= deadline {
+                break;
+            }
+        }
+        self.run_posted(deadline, waiting)?;
+        for index in 0..count {
+            self.isolate.enter(
+                realm_at(&mut self.realm, &mut self.children, index),
+                |scope, realm| realm.after_tasks(scope),
+            )?;
+            self.shutdown.check()?;
+        }
+        Ok(())
+    }
+
+    /// Runs the posted tasks and timers of all documents in one order.
+    fn run_posted(
+        &mut self,
+        deadline: Instant,
+        waiting: &mut dyn FnMut() -> bool,
+    ) -> Result<(), DocumentError> {
+        // Documents that were removed, whose tasks never run.
+        let mut removed = Vec::new();
+        for _ in 0..MAX_TASKS {
+            let now = (self.realm.clock)();
+            if now >= deadline {
+                break;
+            }
+            let now = millis(now, self.realm.origin);
+            let mut order = self.realm.tasks.order.borrow_mut();
+            let Some(turn) = order.turn(now, |id| !removed.contains(&id)) else {
+                break;
+            };
+            drop(order);
+            let ran = std::iter::once(&mut self.realm)
+                .chain(&mut self.children)
+                .find(|realm| realm.tasks.id == turn)
+                .is_some_and(|realm| {
+                    self.isolate.enter(realm, |scope, realm| {
+                        let mut invoke = report_failures();
+                        realm.is_active(scope) && realm.tasks.run_one(scope, now, &mut invoke)
+                    })
+                });
+            self.shutdown.check()?;
+            if !ran {
+                removed.push(turn);
+            }
+            if waiting() {
                 break;
             }
         }
@@ -159,6 +212,13 @@ impl<'engine> DocumentRunner<'engine> {
             .map(|realm| realm.tasks.idle_cost())
             .max()
             .unwrap_or_default()
+    }
+
+    /// Input runs before the tasks that wait, but timers that are due by then
+    /// still go before what the input posts.
+    pub(super) fn before_input(&self) {
+        let now = millis((self.realm.clock)(), self.realm.origin);
+        self.realm.tasks.order.borrow_mut().see_due_timers(now);
     }
 
     /// When a realm next has something to run. Idle callbacks count from

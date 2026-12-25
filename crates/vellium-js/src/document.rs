@@ -1157,6 +1157,7 @@ impl<'engine> DocumentRunner<'engine> {
         coordinates: Option<&dyn vellium_types::render::InputCoordinates>,
     ) -> Result<InputResult, DocumentError> {
         self.shutdown.check()?;
+        self.before_input();
         self.sync_frame_tree();
         use vellium_types::host::{DropInput, Input, KeyKind, PointerKind, PointerType};
         match &task.input {
@@ -1440,7 +1441,6 @@ impl<'engine> DocumentRunner<'engine> {
                 None => None,
             };
             let task = found.as_ref().unwrap_or(task);
-            realm.tasks.before_input(scope);
             let dispatcher = Local::new(scope, &realm.input);
             let decision = input::dispatch(
                 scope,
@@ -1719,12 +1719,12 @@ impl Realm {
         }
     }
 
-    fn ready(
+    /// Delivers what came in from outside the document.
+    fn receive(
         &mut self,
         scope: &mut PinScope<'_, '_>,
         deadline: Instant,
         limit: usize,
-        waiting: &mut dyn FnMut() -> bool,
     ) -> Result<(), DocumentError> {
         for _ in 0..limit {
             if !self.is_active(scope) {
@@ -1781,9 +1781,12 @@ impl Realm {
                 }
             }
         }
-        let deadline = millis(deadline, self.origin);
-        if let Err(error) = self.tasks.run_ready_until(scope, deadline, limit, waiting) {
-            report_message(scope, &error.to_string());
+        Ok(())
+    }
+
+    fn after_tasks(&mut self, scope: &mut PinScope<'_, '_>) -> Result<(), DocumentError> {
+        if !self.is_active(scope) {
+            return Ok(());
         }
         if loader::advance_served(scope) {
             self.tasks.checkpoint_after_startup(scope);

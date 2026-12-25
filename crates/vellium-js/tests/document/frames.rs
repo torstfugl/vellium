@@ -1979,3 +1979,44 @@ fn assistive_activation_uses_the_addressed_realm_and_drops_retired_targets() {
         .unwrap();
     assert_eq!(runner.eval("activations").unwrap(), "1");
 }
+
+/// An editor that the page builds in a frame has its timers in the page, and
+/// gets the selectionchange of a slow press in the frame.
+#[test]
+fn a_frame_and_its_page_run_their_tasks_in_one_order() {
+    let pack = domparser_tests::open_basic_pack();
+    let origin = Instant::now();
+    let (mut runner, _mailbox, _updates) = real_frame_runner(&pack, origin);
+    runner
+        .eval(
+            r#"
+        document.body.innerHTML = '<iframe></iframe>';
+        const frame = document.querySelector('iframe').contentWindow;
+        globalThis.order = [];
+        const post = (view, text) => {
+            const { port1, port2 } = new view.MessageChannel();
+            port1.onmessage = () => order.push(text);
+            port2.postMessage(null);
+        };
+        const busy = ms => { const until = performance.now() + ms; while (performance.now() < until); };
+        setTimeout(() => {
+            setTimeout(() => order.push('page timer'), 4);
+            frame.setTimeout(() => order.push('frame timer'), 2);
+            for (const text of ['1', '2', '3']) {
+                post(frame, 'frame ' + text);
+                post(window, 'page ' + text);
+            }
+            busy(8);
+            post(frame, 'last');
+        }, 0);
+    "#,
+        )
+        .unwrap();
+    for _ in 0..4 {
+        runner.run_ready().unwrap();
+    }
+    assert_eq!(
+        runner.eval("order.join()").unwrap(),
+        r#""frame 1,page 1,frame 2,page 2,frame 3,page 3,last,frame timer,page timer""#
+    );
+}
