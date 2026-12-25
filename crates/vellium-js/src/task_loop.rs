@@ -313,10 +313,20 @@ pub struct TaskLoop {
     has_animation: Global<Function>,
     next_animation: Global<Function>,
     idle_wakeup: Global<Function>,
+    idle_timeout: Global<Function>,
     begin_idle: Global<Function>,
     next_idle: Global<Function>,
     /// How long an idle callback can take, from those that ran, in ms.
     idle_cost: std::cell::Cell<f64>,
+}
+
+fn idle_time(scope: &mut PinScope<'_, '_>, read: &Global<Function>) -> Option<f64> {
+    let read = Local::new(scope, read);
+    let value = call(scope, read, &[]).ok()?;
+    value
+        .is_number()
+        .then(|| value.number_value(scope))
+        .flatten()
 }
 
 impl TaskLoop {
@@ -334,6 +344,7 @@ impl TaskLoop {
             has_animation: binding(scope, timing, "hasAnimationCallbacks")?,
             next_animation: binding(scope, timing, "nextAnimation")?,
             idle_wakeup: binding(scope, timing, "idleWakeup")?,
+            idle_timeout: binding(scope, timing, "idleTimeout")?,
             begin_idle: binding(scope, timing, "beginIdle")?,
             next_idle: binding(scope, timing, "nextIdle")?,
             idle_cost: std::cell::Cell::new(0.0),
@@ -355,12 +366,12 @@ impl TaskLoop {
 
     /// When the next idle period may start, while idle callbacks wait for one.
     pub fn idle_wakeup(&self, scope: &mut PinScope<'_, '_>) -> Option<f64> {
-        let wakeup = Local::new(scope, &self.idle_wakeup);
-        let value = call(scope, wakeup, &[]).ok()?;
-        value
-            .is_number()
-            .then(|| value.number_value(scope))
-            .flatten()
+        idle_time(scope, &self.idle_wakeup)
+    }
+
+    /// When the first idle callback has to run, whatever else there is to do.
+    pub(crate) fn idle_timeout(&self, scope: &mut PinScope<'_, '_>) -> Option<f64> {
+        idle_time(scope, &self.idle_timeout)
     }
 
     /// Runs an idle period if one is due and no task is ready. The period ends
@@ -368,16 +379,16 @@ impl TaskLoop {
     /// Each callback and its microtask checkpoint complete before the deadline
     /// is checked again, as for timers.
     pub fn run_idle(&self, scope: &mut PinScope<'_, '_>, budget_ms: f64) -> Result<(), TaskError> {
-        self.run_idle_until(scope, budget_ms, &mut || false)
+        self.run_idle_until(scope, budget_ms, &mut |_| false)
     }
 
     /// Like `run_idle`, but the period also ends once the host has something
-    /// that goes first.
+    /// that goes first. It is told whether a callback of the period ran.
     pub(crate) fn run_idle_until(
         &self,
         scope: &mut PinScope<'_, '_>,
         budget_ms: f64,
-        waiting: &mut dyn FnMut() -> bool,
+        waiting: &mut dyn FnMut(bool) -> bool,
     ) -> Result<(), TaskError> {
         let Some(start) = self.idle_wakeup(scope) else {
             return Ok(());
@@ -388,7 +399,7 @@ impl TaskLoop {
         if start > now
             || !queue.posted.is_empty()
             || timer.is_some_and(|deadline| deadline <= now)
-            || waiting()
+            || waiting(false)
         {
             return Ok(());
         }
@@ -398,8 +409,9 @@ impl TaskLoop {
         let deadline = v8::Number::new(scope, deadline);
         call(scope, begin, &[deadline.into()])?;
         let next = Local::new(scope, &self.next_idle);
+        let mut ran = false;
         while scope.get_current_context().get_microtask_queue().is_some() {
-            if waiting() {
+            if waiting(ran) {
                 // The callbacks that are left need not wait for the deadline.
                 let begin = Local::new(scope, &self.begin_idle);
                 let now = v8::Number::new(scope, now);
@@ -409,6 +421,7 @@ impl TaskLoop {
             let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?) else {
                 break;
             };
+            ran = true;
             let start = (scope.context_slot::<Queue>().unwrap().clock)();
             crate::errors::call_reporting(scope, callback, &[]);
             crate::rejections::checkpoint(scope);

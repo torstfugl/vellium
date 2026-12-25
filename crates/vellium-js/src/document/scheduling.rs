@@ -204,8 +204,18 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     /// How long idle callbacks wait at `now` because someone types.
-    pub(super) fn idle_pause(&self, now: Instant) -> Option<Duration> {
-        self.typing.pause(now, self.idle_cost())
+    pub(super) fn idle_pause(&mut self, now: Instant) -> Option<Duration> {
+        self.typing.gap(now)?;
+        let latest = std::iter::once(&mut self.realm)
+            .chain(&mut self.children)
+            .filter_map(|realm| {
+                self.isolate
+                    .enter(realm, |scope, realm| realm.tasks.idle_timeout(scope))
+            })
+            .min_by(f64::total_cmp)
+            .and_then(|latest| Duration::try_from_secs_f64(latest / 1000.0).ok())
+            .map(|latest| self.realm.origin + latest);
+        self.typing.pause(now, self.idle_cost(), latest)
     }
 
     /// How long an idle callback of this window can take.
@@ -276,7 +286,8 @@ impl<'engine> DocumentRunner<'engine> {
             })?;
         }
         if let Some(left) = self.typing.gap(now) {
-            budget = budget.min(left.as_secs_f64() * 1000.0);
+            // One that has to run now gets its turn also if no time is left.
+            budget = budget.min(left.as_secs_f64() * 1000.0).max(1.0);
         }
         if let Some(next) = self.realms_wakeup(None) {
             budget = budget.min(next.as_secs_f64() * 1000.0);
@@ -284,7 +295,7 @@ impl<'engine> DocumentRunner<'engine> {
         let deadline = (self.realm.clock)() + Duration::from_secs_f64(budget / 1000.0);
         let typing = &self.typing;
         let clock = self.realm.clock.clone();
-        let started = std::cell::Cell::new(false);
+        let mut started = false;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             let remaining = deadline.saturating_duration_since((realm.clock)());
             if remaining.is_zero() {
@@ -295,10 +306,13 @@ impl<'engine> DocumentRunner<'engine> {
                     return;
                 }
                 // The first one was found to fit. The next can start too late.
-                let waiting = &mut || {
+                let waiting = &mut |ran| {
+                    started |= ran;
                     waiting()
-                        || started.replace(true)
-                            && typing.pause(clock(), realm.tasks.idle_cost()).is_some()
+                        || started
+                            && typing
+                                .pause(clock(), realm.tasks.idle_cost(), None)
+                                .is_some()
                 };
                 if let Err(error) =
                     realm

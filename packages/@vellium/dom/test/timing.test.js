@@ -48,6 +48,23 @@ test("requestIdleCallback queues callbacks for idle periods and hands them an Id
   assert.equal(loop.idleWakeup(), null);
 });
 
+test("the first timeout of an idle callback is known until it runs or is cancelled", () => {
+  const { global, loop } = timing(100);
+  assert.equal(loop.idleTimeout(), null);
+  global.requestIdleCallback(() => {});
+  assert.equal(loop.idleTimeout(), null);
+  global.requestIdleCallback(() => {}, { timeout: 400 });
+  const next = global.requestIdleCallback(() => {}, { timeout: 50 });
+  assert.equal(loop.idleTimeout(), 150);
+  global.cancelIdleCallback(next);
+  assert.equal(loop.idleTimeout(), 500);
+  loop.beginIdle(140);
+  loop.nextIdle()();
+  assert.equal(loop.idleTimeout(), 500);
+  loop.nextIdle()();
+  assert.equal(loop.idleTimeout(), null);
+});
+
 test("performance records User Timing marks and measures", () => {
   const before = Date.now();
   const { clock, global } = timing(1000);

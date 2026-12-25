@@ -214,7 +214,7 @@ fn idle_callbacks_run_right_after_a_key_is_shown_and_not_before_the_next() {
     runner
         .eval(
             "globalThis.ran = [];
-             const work = () => { ran.push(1); requestIdleCallback(work); };
+             const work = () => { ran.push(1); globalThis.last = requestIdleCallback(work); };
              requestIdleCallback(work);",
         )
         .unwrap();
@@ -229,4 +229,23 @@ fn idle_callbacks_run_right_after_a_key_is_shown_and_not_before_the_next() {
     assert!(!ran(&mut runner, 2400), "the next key can come");
     assert!(!ran(&mut runner, 2699));
     assert!(ran(&mut runner, 2700));
+
+    // No time is left before the next key here. One that would have to run in
+    // the middle of it goes right after this one.
+    let request = |runner: &mut DocumentRunner<'_>, timeout: u32| {
+        let script = format!("requestIdleCallback(() => ran.push(1), {{ timeout: {timeout} }})");
+        runner.eval(&script).unwrap();
+    };
+    runner.eval("cancelIdleCallback(last); ran = []").unwrap();
+    for (frame, timeout, runs) in [(3, 400, false), (4, 50, true)] {
+        let start = 4000 + u64::from(timeout) * 10;
+        for key in 0..8 {
+            press(&mut runner, start + key * 30);
+        }
+        request(&mut runner, timeout);
+        at(start + 245);
+        runner.frame(tick(origin, frame, start + 245)).unwrap();
+        assert_eq!(ran(&mut runner, start + 246), runs, "{timeout}");
+        assert_eq!(ran(&mut runner, start + 1000), !runs);
+    }
 }

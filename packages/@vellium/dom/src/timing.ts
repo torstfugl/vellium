@@ -79,6 +79,7 @@ type TimingCallbacks = {
   hasAnimationCallbacks(): boolean;
   nextAnimation(): FrameCallback | undefined;
   idleWakeup(): number | null;
+  idleTimeout(): number | null;
   beginIdle(deadline: number): void;
   nextIdle(): (() => void) | undefined;
 };
@@ -255,7 +256,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   // requestIdleCallback: callbacks requested during an idle period wait for
   // the next one, which starts no earlier than the current one's deadline.
-  type IdleRequest = { callback: IdleCallback; timeout: number | null };
+  type IdleRequest = { callback: IdleCallback; timeout: number | null; latest: number };
   let nextIdle = 1;
   const idleRequests = new Map<number, IdleRequest>();
   const runnableIdle = new Map<number, IdleRequest>();
@@ -290,7 +291,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     if (typeof callback !== "function") throw new TypeError("requestIdleCallback requires a callback");
     const id = nextIdle++;
     const timeout = Number(options?.timeout ?? 0) >>> 0;
-    const request: IdleRequest = { callback, timeout: null };
+    const request: IdleRequest = { callback, timeout: null, latest: timeout > 0 ? host.now() + timeout : Infinity };
     idleRequests.set(id, request);
     if (timeout > 0) {
       request.timeout = internalTimer(() => {
@@ -304,6 +305,13 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   function idleWakeup(): number | null {
     return idleRequests.size === 0 && runnableIdle.size === 0 ? null : idleDeadline;
+  }
+
+  /** When the first callback has to run, idle or not. */
+  function idleTimeout(): number | null {
+    let first = Infinity;
+    for (const requests of [idleRequests, runnableIdle]) for (const { latest } of requests.values()) first = Math.min(first, latest);
+    return first === Infinity ? null : first;
   }
 
   // Start an idle period: callbacks left from the last one keep their place.
@@ -440,6 +448,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     },
     nextAnimation,
     idleWakeup,
+    idleTimeout,
     beginIdle,
     nextIdle: nextIdleCallback,
   };

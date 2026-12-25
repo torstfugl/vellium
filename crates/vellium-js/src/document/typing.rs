@@ -68,8 +68,9 @@ impl Typing {
         (since < STOPPED).then(|| between.unwrap_or(STOPPED).saturating_sub(since))
     }
 
-    /// How long a callback that can take `cost` has to wait at `now`.
-    pub fn pause(&self, now: Instant, cost: Duration) -> Option<Duration> {
+    /// How long a callback that can take `cost` has to wait at `now`. One that
+    /// has to run by `latest` would hold up some key, unless it goes now.
+    pub fn pause(&self, now: Instant, cost: Duration, latest: Option<Instant>) -> Option<Duration> {
         let since = now.saturating_duration_since(self.last?);
         if since >= STOPPED {
             return None;
@@ -80,7 +81,10 @@ impl Typing {
         // Nothing is known before the second key.
         let known = self.between.iter().any(Option::is_some);
         let fits = known && self.gap(now).is_some_and(|gap| cost < gap);
-        if self.shown && (fits || starved) {
+        let between = self.between.iter().flatten().min();
+        let next_turn = now + between.copied().unwrap_or(STOPPED);
+        let last_turn = latest.is_some_and(|latest| latest <= next_turn);
+        if self.shown && (fits || starved || last_turn) {
             return None;
         }
         Some(STOPPED - since)
@@ -103,9 +107,12 @@ mod tests {
         keys.iter()
             .map(|&at| {
                 typing.key(start + ms(at), "a");
-                assert!(typing.pause(start + ms(at), COST).is_some(), "not shown");
+                assert!(
+                    typing.pause(start + ms(at), COST, None).is_some(),
+                    "not shown"
+                );
                 typing.shown();
-                let runs = typing.pause(start + ms(at + 5), COST).is_none();
+                let runs = typing.pause(start + ms(at + 5), COST, None).is_none();
                 if runs {
                     typing.ran_idle();
                 } else {
@@ -122,9 +129,9 @@ mod tests {
         let runs = gaps(&mut typing, start, &[0, 100, 210, 290, 400]);
         assert_eq!(runs, [false, true, true, true, true]);
         // It starts too late to be done before the next key.
-        assert!(typing.pause(start + ms(445), COST).is_some());
-        assert_eq!(typing.pause(start + ms(700), COST), Some(ms(200)));
-        assert!(typing.pause(start + ms(900), COST).is_none());
+        assert!(typing.pause(start + ms(445), COST, None).is_some());
+        assert_eq!(typing.pause(start + ms(700), COST, None), Some(ms(200)));
+        assert!(typing.pause(start + ms(900), COST, None).is_none());
     }
 
     #[test]
@@ -134,6 +141,19 @@ mod tests {
         let runs = gaps(&mut typing, start, &keys);
         let ran: Vec<_> = (0..130).filter(|&key| runs[key as usize]).collect();
         assert_eq!(ran, [61, 123], "about once in two seconds");
+    }
+
+    #[test]
+    fn work_that_has_to_run_before_the_next_turn_goes_right_after_a_key() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        let long = ms(200);
+        gaps(&mut typing, start, &[0, 100, 200, 300]);
+        let pause = |at, latest| typing.pause(start + ms(at), long, Some(start + ms(latest)));
+        assert!(pause(305, 700).is_some());
+        assert!(pause(305, 400).is_none());
+        typing.key(start + ms(400), "a");
+        let latest = Some(start + ms(420));
+        assert!(typing.pause(start + ms(401), long, latest).is_some());
     }
 
     #[test]
