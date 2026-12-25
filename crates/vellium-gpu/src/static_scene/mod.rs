@@ -3,6 +3,7 @@
 mod atlas;
 mod background;
 mod color;
+mod counts;
 mod debug;
 mod depth;
 mod draw_data;
@@ -37,6 +38,7 @@ use vellium_types::{
 use wgpu::util::DeviceExt;
 
 use self::{
+    counts::{Counter, FrameCounts},
     draw_data::{DrawData, Groups, Parts},
     effects::{Effects, Params},
     instances::{Batch, Prepared, RasterTransform},
@@ -861,6 +863,11 @@ impl StaticRenderer {
                 .count(),
             ..TileStats::default()
         };
+        let drawn = FrameCounts::pixels(areas.iter().copied());
+        let moved = FrameCounts::pixels(updates.iter().filter_map(|update| match *update {
+            Update::Shift { destination, .. } => Some(destination),
+            _ => None,
+        }));
         // Without pixels to keep, one pass over the scene does it.
         let whole =
             |(tile, update): (&tiles::Tile, &Update)| *update == Update::Rasterize(tile.area);
@@ -923,6 +930,22 @@ impl StaticRenderer {
         let cached_scene = cache.scene.clone();
         self.tile_stats = stats;
         self.tiles = Some(cache);
+        if let Some(mut draw) = self.raster.counter.take() {
+            draw.filled += self
+                .effects
+                .counter
+                .take()
+                .map_or(0, |counts| counts.filled);
+            let counts = FrameCounts {
+                frame: frame.id,
+                window: viewport.device,
+                drawn,
+                moved,
+                tiles: stats,
+                draw,
+            };
+            eprintln!("{counts}");
+        }
         let drag = self.prepare_drag_overlay(frame)?;
         let debug = frame
             .frame
@@ -1057,6 +1080,7 @@ struct Raster {
     place_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
+    counter: Counter,
 }
 
 impl Raster {
@@ -1164,6 +1188,7 @@ impl Raster {
             place_layout,
             pipeline,
             sampler,
+            counter: Counter::from_env(),
         }
     }
 
@@ -1179,7 +1204,7 @@ impl Raster {
         &'a self,
         gpu: (&wgpu::Device, &wgpu::Queue),
         kept: &DrawData,
-        data: &Prepared,
+        data: &'a Prepared,
         [width, height]: [u32; 2],
         scale: f32,
     ) -> Result<BoundRaster<'a>, Error> {
@@ -1202,6 +1227,8 @@ impl Raster {
             groups: kept.upload(gpu, self, parts, &data.textures[1])?,
             textures: kept.textures(gpu.0, self, &data.textures),
             window,
+            data,
+            scale,
         })
     }
 
@@ -1271,6 +1298,8 @@ struct BoundRaster<'a> {
     groups: Groups,
     textures: Vec<wgpu::BindGroup>,
     window: PixelRect,
+    data: &'a Prepared,
+    scale: f32,
 }
 
 impl BoundRaster<'_> {
@@ -1325,6 +1354,11 @@ impl BoundRaster<'_> {
             pass.set_scissor_rect(x, y, w, h);
             pass.set_bind_group(1, &self.textures[batch.texture], &[]);
             pass.draw(0..4, batch.indices.clone());
+            if self.raster.counter.is_on() {
+                let [_, _, width, height] = self.window;
+                let counts = self.data.count(batch, shown, [width, height], self.scale);
+                self.raster.counter.add(counts);
+            }
         }
     }
 }

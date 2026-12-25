@@ -7,9 +7,10 @@ use wgpu::util::DeviceExt;
 
 use super::{
     color::{premul, srgb},
+    counts::{Counter, DrawCounts},
     targets::{Surface, Target, Targets},
     texture_entry,
-    tiles::PixelRect,
+    tiles::{PixelRect, size},
 };
 use crate::SCENE_FORMAT;
 
@@ -88,6 +89,7 @@ impl Params {
 
 #[derive(Debug)]
 pub(super) struct Effects {
+    pub counter: Counter,
     bindings: wgpu::BindGroupLayout,
     replace: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
@@ -157,6 +159,7 @@ impl Effects {
             })
         };
         Self {
+            counter: Counter::from_env(),
             replace: pipeline("vellium effect replace", None),
             over: pipeline(
                 "vellium effect over",
@@ -245,6 +248,10 @@ impl Effects {
     ) {
         if let Some([x, y, width, height]) = area {
             pass.set_scissor_rect(x, y, width, height);
+            self.counter.add(DrawCounts {
+                filled: size([x, y, width, height]),
+                ..Default::default()
+            });
         }
         pass.set_pipeline(if over { &self.over } else { &self.replace });
         pass.set_bind_group(0, bind, &[]);

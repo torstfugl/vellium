@@ -20,10 +20,11 @@ use vellium_types::{
 use super::{
     background::{Tile, tile},
     color::{RAMP_WIDTH, bevel, gradient_ramp, srgb},
+    counts::DrawCounts,
     depth,
     paths::Paths,
     resources::{Resources, texture},
-    tiles::{PixelRect, intersection, union},
+    tiles::{PixelRect, intersection, size, union},
 };
 use crate::{Error, SCENE_FORMAT, extent};
 
@@ -776,10 +777,45 @@ impl Prepared {
 
     /// The device pixels a batch can change, or `None` if there are none.
     pub fn ink(&self, batch: &Batch, size: [u32; 2], scale: f32) -> Option<PixelRect> {
+        self.quads(batch, size, scale)
+            .map(|(_, ink)| ink)
+            .reduce(union)
+    }
+
+    /// The draws of a batch in some area, for the counts of a frame.
+    pub fn count(
+        &self,
+        batch: &Batch,
+        area: PixelRect,
+        window: [u32; 2],
+        scale: f32,
+    ) -> DrawCounts {
+        let mut counts = DrawCounts::default();
+        for (instance, ink) in self.quads(batch, window, scale) {
+            let Some(shown) = intersection(ink, area) else {
+                continue;
+            };
+            counts.quads += 1;
+            counts.filled += size(shown);
+            if instance.flags[1] != instance.clip_stop[0] {
+                counts.clipped += size(shown);
+            }
+        }
+        counts
+    }
+
+    /// The draws of a batch that show, with the device pixels they can change.
+    fn quads(
+        &self,
+        batch: &Batch,
+        size: [u32; 2],
+        scale: f32,
+    ) -> impl Iterator<Item = (&Instance, PixelRect)> {
         // The rasterizer draws the pixels whose centers a quad covers, give or
         // take the 1/256 pixel it rounds corners to.
         const SLACK: f32 = 0.5 + 1.0 / 128.0;
-        let span = |start: f32, end: f32, limit: u32| {
+        let scissor = batch.scissor;
+        let span = move |start: f32, end: f32, limit: u32| {
             let clamp = |edge: f32| edge.clamp(0.0, limit as f32) as u32;
             let start = clamp((start * scale - SLACK).ceil());
             (
@@ -791,17 +827,16 @@ impl Prepared {
             .iter()
             // The item of a backdrop filter only marks its place.
             .filter(|instance| instance.flags[2] != 0 || instance.colors[0] != [0.0; 4])
-            .filter_map(|instance| {
+            .filter_map(move |instance| {
                 let [x, y, w, h] = instance.bounds;
                 let world = self.matrices[instance.flags[0] as usize];
                 let Some(quad) = project_bounds(Rect::new(x, y, w, h), world) else {
-                    return Some(batch.scissor);
+                    return Some((instance, scissor));
                 };
                 let (x, w) = span(quad.origin.x, quad.max_x(), size[0]);
                 let (y, h) = span(quad.origin.y, quad.max_y(), size[1]);
-                intersection([x, y, w, h], batch.scissor)
+                Some((instance, intersection([x, y, w, h], scissor)?))
             })
-            .reduce(union)
     }
 
     fn push_mask(

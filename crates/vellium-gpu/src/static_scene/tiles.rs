@@ -232,9 +232,13 @@ pub(super) fn union(a: PixelRect, b: PixelRect) -> PixelRect {
     [x, y, right - x, bottom - y]
 }
 
+/// How many pixels are in an area.
+pub(super) fn size([_, _, width, height]: PixelRect) -> u64 {
+    u64::from(width) * u64::from(height)
+}
+
 /// The same pixels in fewer areas, where damage crossed from tile to tile.
 pub(super) fn joined(areas: Vec<PixelRect>) -> Vec<PixelRect> {
-    let size = |[_, _, width, height]: PixelRect| u64::from(width) * u64::from(height);
     let mut joined: Vec<PixelRect> = Vec::new();
     for mut area in areas {
         while let Some(at) = joined
@@ -420,7 +424,6 @@ fn motion(scroll: &Scrolled, viewport: Viewport) -> Option<(Motion, Vec<PixelRec
         .filter_map(|&rect| pixel_bounds(rect, viewport, false))
         .chain(without(port, motion.common));
     let areas = separate(areas.collect());
-    let size = |[_, _, width, height]: PixelRect| u64::from(width) * u64::from(height);
     let drawn: u64 = areas.iter().copied().map(size).sum();
     let [width, height] = viewport.device.map(u64::from);
     (drawn * 4 <= width * height * 3).then_some((motion, areas))
