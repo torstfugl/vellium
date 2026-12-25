@@ -95,10 +95,10 @@ export function typeText(host: Element, text: string, time: number, scripted = f
   }, time, scripted);
 }
 
-/** An empty block that has nowhere to join goes. */
+/** An empty block goes if it is all there is. Otherwise it stays, since it has nowhere to join. */
 function removeEmptyBlock(host: Element, range: Range): boolean {
   const block = blockOf(range.startContainer, host);
-  if (block === host || hasContent(block) && !(block.childNodes.length === 1 && isLineBreak(block.firstChild)) ||
+  if (block === host || host.childNodes.length !== 1 || hasContent(block) && !(block.childNodes.length === 1 && isLineBreak(block.firstChild)) ||
       /^(li|t[dh])$/.test(block.localName)) return false;
   block.remove();
   return true;

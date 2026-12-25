@@ -2475,8 +2475,8 @@ function moveSelection(control: TextControl, anchor: number, focus: number, care
 /** Moves the selection and says whether it holds other text than before. */
 function placeSelection(control: TextControl, anchor: number, focus: number, caret?: CaretState): boolean {
   const { start, end } = selectionFor(control);
-  endHistoryGroup(control);
   const from = Math.min(anchor, focus), to = Math.max(anchor, focus);
+  if (from !== start || to !== end) endHistoryGroup(control);
   setTextSelection(control, from, to, focus < anchor ? "backward" : "forward", false, false, caret);
   return from !== to && (from !== start || to !== end);
 }
@@ -3436,7 +3436,8 @@ function applyEditHistory(control: TextControl, redo: boolean, time: number): bo
     setTextSelection(control, start, end, direction, false);
     return true;
   });
-  scheduleControl(control);
+  // The caret of Chromium has moved even if it is back where it was.
+  if (state.value.slice(0, end) !== value.slice(0, end)) scheduleControl(control);
   textInput(control, type, null, false, time);
   return false;
 }
@@ -3787,6 +3788,7 @@ function moveTextCaret(control: TextControl, event: KeyboardEvent, word: boolean
   const wraps = to.upstream && !event.shiftKey;
   // A key that moves nothing leaves the place that the next line keeps.
   const stays = from === anchor && to.offset === focus && wraps === (old?.upstream ?? false);
+  if (event.key === "Home" || event.key === "End") endHistoryGroup(control);
   moveSelection(control, from, to.offset, { upstream: wraps, x: to.x ?? (stays ? old?.x ?? null : null), press: null });
 }
 

@@ -33,6 +33,7 @@ const cases = [
   [host("<p>ab</p><p>|<br></p><p>cd</p>"), "Delete"],
   [host("<p>a</p><p>b|</p>"), "Enter", "Enter", "Backspace"],
   [host("<p>|<br></p>"), "Backspace"],
+  [host("<p>|<br></p><p>a</p>"), "Backspace"],
   [host("|abc"), "Backspace"],
   [host("abc|"), "Delete"],
   [host("<ul><li>a</li><li>|b</li></ul>"), "Backspace"],
@@ -107,6 +108,10 @@ const cases = [
   [host("abc|def"), "Backspace", "Delete", "x", "ctrl+z"],
   [host("abc|def"), "x", "Backspace", "y", "ctrl+z", "ctrl+z"],
   [host("one two|"), "Backspace", "ctrl+Backspace", "ctrl+z", "ctrl+z"],
+  // So does a key that moves the caret, and End also where it does not.
+  [host("abc|def"), "x", "ArrowLeft", "ArrowRight", "y", "ctrl+z"],
+  [host("abc|"), "x", "ArrowRight", "y", "ctrl+z"],
+  [host("abc|"), "x", "End", "y", "ctrl+z"],
 ];
 
 // Three clicks select up to the next line, which a composition leaves alone.

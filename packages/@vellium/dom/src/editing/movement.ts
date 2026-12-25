@@ -12,6 +12,9 @@ export const initialNavigation: Navigation = { anchorUpstream: false, upstream: 
 type WirePoint = { node: number; offset: number; upstream: boolean };
 type Moved = WirePoint & { canonicalAnchor?: WirePoint; xHint: number | null };
 
+/** Whether a key ends what Undo takes back as one, even where it moves nothing. */
+export const endsTyping = (granularity: string): boolean => granularity.endsWith("boundary");
+
 /** Measure one move. The caller decides whether to publish a new selection. */
 export function measureMove(document: Document, anchor: Point, from: Point, scope: Element | null,
   alter: string, direction: string, granularity: string, xHint: number | null): { focus: Point; canonicalAnchor: Point | null; xHint: number | null } | null {

@@ -6,14 +6,16 @@ import type { DocumentPress } from "./editing/pointer.js";
 import { selectionDragAt } from "./editing/drop.js";
 import { editingHostFor, isEditable } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
+import { closeStep } from "./editing/history.js";
 import { movementKeybinding } from "./editing/keybindings.js";
+import { endsTyping } from "./editing/movement.js";
 import { editingKey } from "./editing/typing.js";
 import { scrollByKey } from "./keyboard-scroll.js";
 import { dragSlider, pressSlider, releaseSlider } from "./range-input.js";
 import type { SliderDrag } from "./range-input.js";
 import { dragGrip, pressGrip } from "./resize.js";
 import type { GripDrag } from "./resize.js";
-import { documentSelection, moveDocumentSelection } from "./selection.js";
+import { documentSelection, moveDocumentSelection, selectionMoves } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
@@ -561,7 +563,12 @@ class InputController {
     if (target?.isConnected && this.document.defaultView && target === focusedElement(this.document, false) && editingHostFor(target) === target) {
       const os = this.os === "macos" || this.os === "windows" ? this.os : "linux";
       const move = movementKeybinding(os, "host", event);
-      if (move && moveDocumentSelection(this.document, move.alter, move.direction, move.granularity, true)) return true;
+      if (move) {
+        const moves = selectionMoves(this.document);
+        const moved = moveDocumentSelection(this.document, move.alter, move.direction, move.granularity, true);
+        if (selectionMoves(this.document) !== moves || endsTyping(move.granularity)) closeStep(target);
+        if (moved) return true;
+      }
       const edited = editingKey(target, os, event, text, time);
       if (edited !== null) return edited;
     }

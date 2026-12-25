@@ -277,8 +277,10 @@ async function settled({ inputs, editor, place, lines, done }) {
     if (!await session.perform(step)) return null;
     await session.look();
   }
-  return (await session.look())[0].text;
+  return (await session.look())[0];
 }
+
+const same = (a, b) => a.text === b.text && String(a.selection) === String(b.selection);
 
 const show = step => step.do === "key" ? `${step.ctrl ? "ctrl+" : ""}${step.shift ? "shift+" : ""}${step.key}` : JSON.stringify(step);
 
@@ -350,7 +352,7 @@ async function run(inputs, seed) {
     if (wrong !== null) {
       // An editor can lose a race in Chromium as well.
       const right = editor === "prosemirror" ? await settled(session) : undefined;
-      if (right === null || right === states[1].text && right !== states[0].text) return null;
+      if (right === null || right && same(right, states[1]) && !same(right, states[0])) return null;
       const from = [...String(wrong[1])].findIndex((character, i) => character !== [...String(wrong[2])][i]);
       const near = value => JSON.stringify(typeof value === "string" ? value.slice(Math.max(0, from - 20), from + 40) : value);
       return `${wrong[0]} is ${near(wrong[1])} and not ${near(wrong[2])}\n${story()}`;
