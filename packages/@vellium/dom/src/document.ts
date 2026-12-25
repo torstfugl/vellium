@@ -1620,8 +1620,8 @@ export function disabledControl(element: Element): boolean {
 /** Propagate a changed inherited bit through light DOM. An explicit boundary
  * with unchanged effective state also leaves its entire subtree unchanged. */
 function updateEditability(root: Node, inherited: boolean): void {
-  if (!implementsNode(root, Element) || root.namespaceURI !== HTML_NAMESPACE) return;
-  const pending: [Element, boolean][] = [[root, inherited]];
+  if (nodeState(root).type !== ELEMENT || (root as Element).namespaceURI !== HTML_NAMESPACE) return;
+  const pending: [Element, boolean][] = [[root as Element, inherited]];
   while (pending.length) {
     const [element, parentEditable] = pending.pop()!;
     const state = nodeState(element);
@@ -1631,7 +1631,7 @@ function updateEditability(root: Node, inherited: boolean): void {
     state.editable = editable;
     stateOn(element, ElementState.Editable, editable);
     for (const child of state.children ?? noChildren) {
-      if (implementsNode(child, Element) && child.namespaceURI === HTML_NAMESPACE) pending.push([child, editable]);
+      if (nodeState(child).type === ELEMENT && (child as Element).namespaceURI === HTML_NAMESPACE) pending.push([child as Element, editable]);
     }
   }
 }
@@ -5150,7 +5150,7 @@ export class Document extends ParentNode {
     const id = allocate(this);
     recordElement(this, id, name, namespace);
     const element = createElementObject(name, namespace, id, this, prefix, override);
-    if (implementsNode(element, TemplateElement)) {
+    if (name === "template" && implementsNode(element, TemplateElement)) {
       const contents = new DocumentFragment(this, undefined, id);
       templateContents.set(element, contents);
       nodeState(contents).templateContent = true;
@@ -6610,13 +6610,15 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
     return node.kind === "text" ? new Text(node.value, document) : new Comment(node.value, document);
   }
   const element = document[createElementInternal](node.localName, node.namespace, node.prefix);
+  // The names are quicker to look at than the classes.
+  const { localName } = node;
   if (markScripts && implementsNode(element, HTMLScriptElement)) parserInsertedScripts.add(element);
   for (const attr of node.attrs) {
     writeAttribute(element, {
       name: qualified(attr), localName: attr.localName, namespaceURI: attr.namespace, prefix: attr.prefix, value: attr.value,
     }, true);
   }
-  const target = implementsNode(element, TemplateElement) ? element.content! : element;
+  const target = localName === "template" && implementsNode(element, TemplateElement) ? element.content! : element;
   const parent = nodeState(target);
   // Each child is new, detached and already belongs to this document.
   for (const child of node.children) {
@@ -6625,7 +6627,7 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
     journal?.record(Opcode.Insert, parent.id, childId, 0);
     if (parent.editable) updateEditability(item, true);
   }
-  if (implementsNode(element, HTMLSelectElement)) element.updateSelection();
+  if (localName === "select" && implementsNode(element, HTMLSelectElement)) element.updateSelection();
   return element;
 }
 
