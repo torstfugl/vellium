@@ -82,6 +82,8 @@ type TimingCallbacks = {
   idleTimeout(): number | null;
   beginIdle(deadline: number): void;
   nextIdle(): (() => void) | undefined;
+  /** The original requestIdleCallback, whatever the page puts in its place. */
+  whenIdle(callback: IdleCallback, options: { timeout: number }): number;
 };
 
 
@@ -451,5 +453,6 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     idleTimeout,
     beginIdle,
     nextIdle: nextIdleCallback,
+    whenIdle: requestIdleCallback,
   };
 }

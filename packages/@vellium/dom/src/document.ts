@@ -131,9 +131,42 @@ type NodeTracker = {
   journal: Journal;
   index: Map<number, TrackedNode>;
   cleanup: FinalizationRegistry<TrackedNode>;
+  /** Nodes that were collected, for the engine to release. */
+  collected: TrackedNode[];
+  whenIdle?: WhenIdle;
   decodingImages?: Set<HTMLImageElement>;
 };
 const runtimeNodes = shared("document.runtimeNodes", () => new WeakMap<Journal, NodeTracker>());
+
+/** Runs a callback in an idle period, or once the timeout has passed. */
+type WhenIdle = (callback: () => void, options: { timeout: number }) => unknown;
+
+/** Nodes released in one idle callback, which takes a few milliseconds. */
+const RELEASED_AT_ONCE = 1024;
+
+// One garbage collection can find a whole document of nodes, and V8 reports
+// them all in one task. Releasing them there would hold up input.
+function nodeCollected(tracked: TrackedNode): void {
+  const { collected, whenIdle } = tracked.tracker;
+  if (whenIdle === undefined) return releaseCollectedNode(tracked);
+  if (collected.push(tracked) === 1) releaseWhenIdle(tracked.tracker, whenIdle);
+}
+
+function releaseWhenIdle(tracker: NodeTracker, whenIdle: WhenIdle): void {
+  whenIdle(() => {
+    const { collected, journal } = tracker;
+    try {
+      for (const tracked of collected.splice(-RELEASED_AT_ONCE)) releaseCollectedNode(tracked);
+      journal.flush();
+    } finally {
+      if (collected.length !== 0) releaseWhenIdle(tracker, whenIdle);
+    }
+  }, { timeout: 1000 });
+}
+
+export function releaseNodesWhenIdle(document: Document, timing: { whenIdle: WhenIdle }): void {
+  runtimeNodes.get(documents.get(document)!.journal!)!.whenIdle = timing.whenIdle;
+}
 
 function releaseCollectedNode(tracked: TrackedNode): void {
   const { id, tracker: { index, journal } } = tracked;
@@ -6223,7 +6256,7 @@ export function bootstrapDocument(
   const allocator = { nextSlot: (documentId & MAX_SLOT) + 1 };
   const document = new Document(journal, documentId, quirks, allocator, true);
   // Registry holdings include the node tracker and its realm. Retire both with this journal.
-  runtimeNodes.set(journal, { journal, index: new Map(), cleanup: new FinalizationRegistry(releaseCollectedNode) });
+  runtimeNodes.set(journal, { journal, index: new Map(), collected: [], cleanup: new FinalizationRegistry(nodeCollected) });
   rememberNode(journal, nodeState(document), document, false);
   const byId = new Map<number, Node>([[documentId, document]]);
   const atoms = new Map<number, JournalAtom>();

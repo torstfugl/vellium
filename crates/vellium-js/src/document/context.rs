@@ -495,6 +495,8 @@ impl<'engine> RealmInit<'_, 'engine> {
         let timing = call(scope, timing, &[global.into(), host.into()]).map_err(setup)?;
         let timing = Local::<Object>::try_from(timing).map_err(setup)?;
         let tasks = TaskLoop::new(scope, timing).map_err(setup)?;
+        let release_when_idle = function(scope, api, "releaseNodesWhenIdle")?;
+        call(scope, release_when_idle, &[document.into(), timing.into()]).map_err(setup)?;
         let install_animations = function(scope, api, "installAnimations")?;
         call(
             scope,

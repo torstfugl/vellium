@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Builds a long document of blocks, shows it, takes it out again and keeps
 /// it only when `keep` is true, the way a page opens and closes a document.
@@ -39,13 +40,15 @@ fn closing_a_document_many_times_releases_every_node_the_page_drops() {
     let engine = Engine::new(trace.clone());
     let journal = engine.journal.clone();
     let origin = Instant::now();
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = now.clone();
     let mut runner = DocumentRunner::new(
         options(origin, true),
         &fixture(&[]),
         sources(|_| None),
         Box::new(engine),
         Box::new(Paint(trace)),
-        move || origin,
+        move || origin + Duration::from_millis(clock.load(Ordering::Relaxed)),
     )
     .unwrap();
     runner.eval(PAGE).unwrap();
@@ -53,11 +56,19 @@ fn closing_a_document_many_times_releases_every_node_the_page_drops() {
     let mut close = |runner: &mut DocumentRunner<'_>, keep: bool| {
         runner.eval(&format!("cycle({keep})")).unwrap();
         frame += 1;
-        runner.frame(tick(origin, frame, 16 * frame)).unwrap();
+        runner
+            .frame(tick(origin, frame, now.load(Ordering::Relaxed)))
+            .unwrap();
         runner.eval("gc()").unwrap();
-        runner.run_ready().unwrap();
+        // Each idle period lasts up to 50 ms and releases some of the nodes.
+        for _ in 0..4 {
+            now.fetch_add(60, Ordering::Relaxed);
+            runner.run_ready().unwrap();
+        }
         frame += 1;
-        runner.frame(tick(origin, frame, 16 * frame)).unwrap();
+        runner
+            .frame(tick(origin, frame, now.load(Ordering::Relaxed)))
+            .unwrap();
         live(&journal)
     };
 
@@ -77,4 +88,47 @@ fn closing_a_document_many_times_releases_every_node_the_page_drops() {
     }
     runner.eval("kept.length = 0").unwrap();
     assert_eq!(close(&mut runner, false), settled);
+}
+
+/// One collection finds all nodes of the page. Between two parts of the
+/// release, input and frames get their turn.
+#[test]
+fn collected_nodes_are_released_in_parts() {
+    support::initialize_v8();
+    let trace = Trace::default();
+    let engine = Engine::new(trace.clone());
+    let journal = engine.journal.clone();
+    let origin = Instant::now();
+    let now = Arc::new(AtomicU64::new(0));
+    let clock = now.clone();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(engine),
+        Box::new(Paint(trace)),
+        move || origin + Duration::from_millis(clock.load(Ordering::Relaxed)),
+    )
+    .unwrap();
+    runner.eval(PAGE).unwrap();
+    let settled = live(&journal);
+    runner
+        .eval("for (let i = 0; i < 10; i++) cycle(false)")
+        .unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    let mut left = live(&journal);
+    assert_eq!(left - settled, 10 * (1 + 200 * 4));
+    runner.eval("gc()").unwrap();
+    let mut parts = 0;
+    while left > settled + 200 {
+        // An idle period lasts 50 ms, and what is left waits for the next.
+        now.fetch_add(60, Ordering::Relaxed);
+        runner.run_ready().unwrap();
+        let rest = live(&journal);
+        assert!(left - rest <= 1100, "{} at once", left - rest);
+        left = rest;
+        parts += 1;
+        assert!(parts < 100, "{left} left");
+    }
+    assert!(parts >= 8);
 }

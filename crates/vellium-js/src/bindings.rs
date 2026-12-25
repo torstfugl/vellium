@@ -240,7 +240,10 @@ impl Bridge<'_> {
         let used = staged.iter().map(|(id, _)| *id).collect();
         batch.commit();
         self.staging.consume(used);
-        self.dirty |= report.applied != 0;
+        // Only nodes that are out of the document are released.
+        self.dirty |= records
+            .iter()
+            .any(|record| !matches!(record.op, Opcode::Release));
         self.scroll_dirty |= scroll;
         let delta = self.staging.bitmap_delta(&records, &report.released);
         Ok((report.applied, delta))
