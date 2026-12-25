@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use std::sync::mpsc::Sender;
+use std::{
+    sync::mpsc::Sender,
+    time::{Duration, Instant},
+};
 
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
 use vellium_types::{
@@ -70,10 +73,41 @@ fn clipboard_read(
     args: FunctionCallbackArguments<'_>,
     _: ReturnValue,
 ) {
-    send(
-        scope,
-        unsigned(args.get(0)).map(|id| HostRequest::ClipboardRead { id }),
-    );
+    let id = unsigned(args.get(0));
+    send(scope, id.map(|id| HostRequest::ClipboardRead { id }));
+    if args.get(1).is_true()
+        && let Some(id) = id
+    {
+        scope.set_context_slot(PendingPaste {
+            request: id,
+            since: Instant::now(),
+        });
+    }
+}
+
+/// A paste that waits for the clipboard. What the user does after it must not
+/// come before the pasted text.
+#[derive(Clone, Copy)]
+pub(crate) struct PendingPaste {
+    pub request: u32,
+    since: Instant,
+}
+
+impl PendingPaste {
+    /// How long another app may take to hand over what it copied.
+    const LIMIT: Duration = Duration::from_secs(5);
+
+    pub(crate) fn current(scope: &PinScope<'_, '_>) -> Option<Self> {
+        scope.context_slot::<Self>().copied()
+    }
+
+    pub(crate) fn left(&self) -> Duration {
+        Self::LIMIT.saturating_sub(self.since.elapsed())
+    }
+
+    pub(crate) fn finish(scope: &mut PinScope<'_, '_>) {
+        scope.remove_context_slot::<Self>();
+    }
 }
 
 fn clipboard_write(

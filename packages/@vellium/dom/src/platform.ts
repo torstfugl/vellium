@@ -30,7 +30,8 @@ type FileData = [name: string, mime: string, modified: number, bytes: Bytes][];
 type Host = {
   os?: HostOS;
   arch?: HostArch;
-  clipboardRead?(request: number): void;
+  /** With `forPaste`, input waits for the reply. */
+  clipboardRead?(request: number, forPaste: boolean): void;
   clipboardWrite?(request: number, data: ClipboardData): void;
   fileOpen?(request: number, accept: string[], multiple: boolean): void;
   fileSave?(request: number, url: string, suggestedName: string): void;
@@ -129,8 +130,8 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
   function clipboardDenied<T>(): Promise<T> {
     return Promise.reject(new DOMException("Clipboard access is unavailable", "NotAllowedError"));
   }
-  function read(): Promise<ClipboardData> {
-    return canRead ? request(id => host.clipboardRead!(id)) : clipboardDenied();
+  function read(forPaste = false): Promise<ClipboardData> {
+    return canRead ? request(id => host.clipboardRead!(id, forPaste)) : clipboardDenied();
   }
   function write(data: ClipboardData): Promise<void> {
     return canWrite ? request(id => host.clipboardWrite!(id, data)) : clipboardDenied();
@@ -189,7 +190,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
     }), time);
   }
   async function paste(time: number, plain = false): Promise<void> {
-    const entries = (await editing!.read()).filter(([type]) => !plain || /^text\/plain\b/i.test(type));
+    const entries = (await editing!.read(true)).filter(([type]) => !plain || /^text\/plain\b/i.test(type));
     const focused = focusedElement(document);
     if (focused === null || !focused.isConnected) return;
     const transfer = () => pasteTransfer(entries.map(([type, bytes]) => {

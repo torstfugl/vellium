@@ -10,6 +10,8 @@ use vellium_types::host::{
 
 use super::*;
 
+const WAIT: Duration = Duration::from_secs(5);
+
 struct Harness {
     runner: DocumentRunner<'static>,
     journal: Rc<RefCell<JournalLog>>,
@@ -1192,4 +1194,65 @@ fn updater_check_reports_up_to_date_as_null_and_rejects_bad_arguments() {
         r#"["RangeError","InvalidStateError","null"]"#
     );
     assert!(h.host.try_recv().is_err());
+}
+
+/// Chromium reads the clipboard within the key, so what is typed next comes after it.
+#[test]
+fn keys_after_a_paste_wait_for_the_clipboard() {
+    let Harness {
+        mut runner,
+        host,
+        now,
+        ..
+    } = Harness::new();
+    runner
+        .eval(
+            r#"globalThis.field = document.body.appendChild(document.createElement("textarea"));
+            field.value = "ab";
+            field.focus();
+            field.setSelectionRange(1, 1);"#,
+        )
+        .unwrap();
+    let (tasks, receiver) = mpsc::channel();
+    let key = |request, key: &str, held: bool| {
+        let mut task = input_tests::key_task(now, key, "", request);
+        if cfg!(target_os = "macos") {
+            task.modifiers.meta = held;
+        } else {
+            task.modifiers.ctrl = held;
+        }
+        DocumentTask::Input {
+            task,
+            coordinates: None,
+            reply: None,
+        }
+    };
+    for message in [key(1, "v", true), key(2, "x", false), key(3, "y", false)] {
+        tasks.send(message).unwrap();
+    }
+    let (reply, value) = mpsc::channel();
+    tasks
+        .send(DocumentTask::Eval {
+            script: "field.value".into(),
+            reply,
+        })
+        .unwrap();
+    let service = std::thread::spawn(move || {
+        let HostRequest::ClipboardRead { id } = host.recv_timeout(WAIT).unwrap() else {
+            panic!("a paste reads the clipboard");
+        };
+        std::thread::sleep(Duration::from_millis(30));
+        let items: Box<[_]> = Box::new([clipboard_item("text/plain", b"123")]);
+        tasks
+            .send(DocumentTask::HostReply {
+                request: id,
+                result: Ok(HostValue::Clipboard(items)),
+            })
+            .unwrap();
+        let value = value.recv_timeout(WAIT).unwrap().unwrap();
+        tasks.send(DocumentTask::Shutdown).unwrap();
+        value
+    });
+    runner.run(receiver, |_| {}).unwrap();
+    assert_eq!(service.join().unwrap(), r#""a123xyb""#);
 }

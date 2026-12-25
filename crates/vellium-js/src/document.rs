@@ -51,7 +51,9 @@ use crate::{
     css, fonts,
     input::{self, QueuedInput},
     loader::{self, ScriptSources},
-    native, network, observer, platform, scroll,
+    native, network, observer,
+    platform::{self, PendingPaste},
+    scroll,
     task_loop::{MAX_IDLE_PERIOD_MS, TaskLoop, call},
     wasm, worker,
 };
@@ -241,6 +243,20 @@ fn is_key_or_click(message: &DocumentTask) -> bool {
     use vellium_types::host::Input;
     matches!(message, DocumentTask::Input { task, .. } if !matches!(task.input, Input::Wheel { .. }))
         && goes_first(message)
+}
+
+/// Whether a message does or shows what comes after a paste.
+fn follows_paste(message: &DocumentTask) -> bool {
+    matches!(
+        message,
+        DocumentTask::Input { .. }
+            | DocumentTask::Menu(_)
+            | DocumentTask::MenuEdit(_)
+            | DocumentTask::Accessibility(_)
+            | DocumentTask::AccessibilityDump(_)
+            | DocumentTask::Eval { .. }
+            | DocumentTask::QueryRect { .. }
+    )
 }
 
 /// Heap observations do not wake the document or move its next deadline.
@@ -631,6 +647,8 @@ impl<'engine> DocumentRunner<'engine> {
         let mut last_sequence = None;
         let mut startup_cached = false;
         let mut pending: Option<QueuedInput> = None;
+        // What came in after a paste that waits for the clipboard.
+        let mut held = VecDeque::new();
         loop {
             self.shutdown.check()?;
             // The last turn stopped for what came in during it.
@@ -646,6 +664,7 @@ impl<'engine> DocumentRunner<'engine> {
                 .chain(idle_collection.wait(before_wait).filter(|_| may_collect))
                 .chain(code_caching.wait(before_wait).filter(|_| may_collect))
                 .chain(left.then_some(Duration::ZERO))
+                .chain((!held.is_empty()).then(|| self.paste_wait().unwrap_or_default()))
                 .min();
             let first = receive_work(receiver, wait, || self.isolate.heap_sample());
             match first {
@@ -668,6 +687,10 @@ impl<'engine> DocumentRunner<'engine> {
                 return Ok(());
             }
             self.shutdown.check()?;
+            if !held.is_empty() && self.paste_wait().is_none() {
+                held.append(messages);
+                std::mem::swap(&mut held, messages);
+            }
             let tick = messages
                 .iter()
                 .filter_map(|message| match message {
@@ -708,6 +731,10 @@ impl<'engine> DocumentRunner<'engine> {
                     continue;
                 }
                 only_hints = false;
+                if follows_paste(&message) && self.paste_wait().is_some() {
+                    held.push_back(message);
+                    continue;
+                }
                 active |= matches!(message, DocumentTask::Input { .. });
                 if is_key_or_click(&message) {
                     code_caching.input(Instant::now());
@@ -783,7 +810,11 @@ impl<'engine> DocumentRunner<'engine> {
                         size,
                     } => self.image_result(target, generation, size)?,
                     DocumentTask::HostReply { request, result } => {
-                        self.host_reply(request, result)?
+                        self.host_reply(request, result)?;
+                        if self.finish_paste(request) {
+                            held.append(messages);
+                            std::mem::swap(&mut held, messages);
+                        }
                     }
                     DocumentTask::UpdaterEvent(event) => self.updater_event(&event)?,
                     DocumentTask::FullscreenChanged { fullscreen } => {
@@ -870,6 +901,23 @@ impl<'engine> DocumentRunner<'engine> {
                 idle_collection = memory::IdleCollection::after(Instant::now());
             }
         }
+    }
+
+    /// How long input still waits for a paste, while there is one.
+    fn paste_wait(&mut self) -> Option<Duration> {
+        self.with_realm(|scope, _| PendingPaste::current(scope))
+            .map(|paste| paste.left())
+            .filter(|left| !left.is_zero())
+    }
+
+    fn finish_paste(&mut self, request: u32) -> bool {
+        self.with_realm(|scope, _| {
+            let done = PendingPaste::current(scope).is_some_and(|paste| paste.request == request);
+            if done {
+                PendingPaste::finish(scope);
+            }
+            done
+        })
     }
 
     /// A bounded timer and posted-task turn, also used between frames. With
