@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::sync::Arc;
+use std::{cmp::Reverse, sync::Arc};
 
 use vellium_paint::{
     CommittedFrame, Damage, EffectId, Primitive, ScrollId, ScrollNode, Scrolled, chrome_damage,
@@ -102,19 +102,6 @@ pub(super) struct Updates {
     pub areas: Vec<PixelRect>,
 }
 
-impl Updates {
-    fn new(tiles: Vec<Update>) -> Self {
-        let areas = tiles.iter().filter_map(|update| match *update {
-            Update::Rasterize(area) => Some(area),
-            _ => None,
-        });
-        Self {
-            areas: joined(areas.collect()),
-            tiles,
-        }
-    }
-}
-
 impl TileCache {
     pub fn new(device: &wgpu::Device, viewport: Viewport, supports_view_formats: bool) -> Self {
         let [width, height] = viewport.device;
@@ -145,24 +132,18 @@ impl TileCache {
     }
 
     fn all(&self) -> Updates {
-        let all = |tile: &Tile| Update::Rasterize(tile.area);
-        Updates::new(self.tiles.iter().map(all).collect())
+        let [width, height] = self.viewport.device;
+        self.damaged(vec![[0, 0, width, height]])
     }
 
-    fn damaged(&self, damage: &[PixelRect]) -> Updates {
-        let update = |tile: &Tile| {
-            damage
-                .iter()
-                .filter_map(|&rect| intersection(tile.area, rect))
-                .reduce(union)
-                .map_or(Update::Keep, Update::Rasterize)
-        };
-        Updates::new(self.tiles.iter().map(update).collect())
+    fn damaged(&self, damage: Vec<PixelRect>) -> Updates {
+        self.moved(None, separate(damage))
     }
 
-    fn moved(&self, motion: &Motion, areas: Vec<PixelRect>) -> Updates {
+    fn moved(&self, motion: Option<&Motion>, areas: Vec<PixelRect>) -> Updates {
         let update = |tile: &Tile| {
-            motion.shift(tile.area).unwrap_or_else(|| {
+            let shift = motion.and_then(|motion| motion.shift(tile.area));
+            shift.unwrap_or_else(|| {
                 parts(&areas, tile.area)
                     .reduce(union)
                     .map_or(Update::Keep, Update::Rasterize)
@@ -184,16 +165,20 @@ impl TileCache {
         if changed > a.resource_updates {
             return self.all();
         }
+        let pixels = |rects: &[Rect]| {
+            let pixels = |&rect| pixel_bounds(rect, frame.viewport, false);
+            rects.iter().filter_map(pixels).collect()
+        };
         if a.property_trees == b.property_trees && same_items(old, frame) {
-            return Updates::new(vec![Update::Keep; self.tiles.len()]);
+            return self.damaged(Vec::new());
         }
         if let Some(damage) = scrollbar_state_damage(old, frame) {
-            return self.damaged(&damage);
+            return self.damaged(damage);
         }
         if let Some(scroll) = scrolled(old, frame.viewport, b, changed)
             && let Some((motion, areas)) = motion(&scroll, frame.viewport)
         {
-            return self.moved(&motion, areas);
+            return self.moved(Some(&motion), areas);
         }
         let damage = match &b.damage {
             Damage::Rects { base, .. }
@@ -208,11 +193,7 @@ impl TileCache {
         let Damage::Rects { rects, .. } = damage else {
             return self.all();
         };
-        let damage: Vec<_> = rects
-            .iter()
-            .filter_map(|&rect| pixel_bounds(rect, frame.viewport, false))
-            .collect();
-        self.damaged(&damage)
+        self.damaged(pixels(&rects))
     }
 }
 
@@ -279,19 +260,34 @@ pub(super) fn pixel_bounds(rect: Rect, viewport: Viewport, aligned: bool) -> Opt
     (right > x && bottom > y).then(|| [x, y, right - x, bottom - y])
 }
 
-/// The most areas that a scroll draws again one by one.
+/// The most areas that a frame draws again one by one.
 const MAX_AREAS: usize = 10;
+
+/// Drawing so many pixels more costs less than another area.
+const FEW_PIXELS: i64 = 2048;
 
 /// Few areas that share no pixel and hold all of the given ones.
 fn separate(mut areas: Vec<PixelRect>) -> Vec<PixelRect> {
-    // Finding the best pair takes long among very many.
-    if areas.len() > 64 {
-        areas.sort_unstable_by_key(|&[x, y, ..]| [y, x]);
-        let run = areas.len().div_ceil(64);
-        let bounds = |run: &[PixelRect]| run.iter().copied().reduce(union);
-        areas = areas.chunks(run).filter_map(bounds).collect();
-    }
-    let size = |[_, _, width, height]: PixelRect| i64::from(width) * i64::from(height);
+    areas.sort_unstable_by_key(|&area| Reverse(size(area)));
+    let mut large: Vec<PixelRect> = Vec::new();
+    // Many are parts of others, such as the text in a box.
+    areas.retain(|&area| {
+        let held = |&other: &PixelRect| intersection(other, area) == Some(area);
+        let kept = !large.iter().any(held);
+        if kept && large.len() < 32 {
+            large.push(area);
+            return false;
+        }
+        kept
+    });
+    // Finding the best pair takes long among very many, and a large one would
+    // take in much with any other.
+    areas.sort_unstable_by_key(|&[x, y, ..]| [y, x]);
+    let run = areas.len().div_ceil(32).max(1);
+    let bounds = |run: &[PixelRect]| run.iter().copied().reduce(union);
+    large.extend(areas.chunks(run).filter_map(bounds));
+    let mut areas = large;
+    let size = |area| size(area) as i64;
     while areas.len() > 1 {
         let pairs = (1..areas.len()).flat_map(|b| (0..b).map(move |a| (a, b)));
         // How many pixels that neither has a union would add.
@@ -302,7 +298,7 @@ fn separate(mut areas: Vec<PixelRect>) -> Vec<PixelRect> {
         let Some((a, b)) = pairs.min_by_key(waste) else {
             break;
         };
-        if areas.len() <= MAX_AREAS && waste(&(a, b)) > 0 {
+        if areas.len() <= MAX_AREAS && waste(&(a, b)) > FEW_PIXELS {
             break;
         }
         let other = areas.swap_remove(b);
@@ -454,4 +450,27 @@ pub(super) fn copy(
         },
         crate::extent(width, height),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sidebar_and_a_header_stay_apart_from_many_small_areas() {
+        let [header, sidebar] = [[0, 0, 1000, 50], [0, 50, 200, 650]];
+        let links = (0..60).map(|i| [20, 60 + i * 10, 80, 9]);
+        let text = (0..60).map(|i| [10 + i * 16, 10, 15, 20]);
+        let small = links.chain(text).flat_map(|area| [area, area]);
+        let mut areas = separate([sidebar, header].into_iter().chain(small).collect());
+        areas.sort();
+        assert_eq!(areas, [header, sidebar]);
+    }
+
+    #[test]
+    fn changes_far_apart_do_not_draw_what_is_between() {
+        let areas = separate(vec![[0, 0, 20, 20], [480, 480, 20, 20], [22, 0, 10, 20]]);
+        let drawn: u64 = areas.iter().copied().map(size).sum();
+        assert!(areas.len() == 2 && drawn < 1100, "{areas:?}");
+    }
 }

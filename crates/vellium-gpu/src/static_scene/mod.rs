@@ -869,9 +869,7 @@ impl StaticRenderer {
             _ => None,
         }));
         // Without pixels to keep, one pass over the scene does it.
-        let whole =
-            |(tile, update): (&tiles::Tile, &Update)| *update == Update::Rasterize(tile.area);
-        if changed && cache.tiles.iter().zip(&updates).all(whole) {
+        if drawn == width * height {
             let mut encoder = self.device.create_command_encoder(&Default::default());
             self.draw_scene(frame, &cache.scene, &mut encoder)?;
             cache.below = None;
