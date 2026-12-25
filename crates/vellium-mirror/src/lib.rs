@@ -117,8 +117,8 @@ pub struct LayoutChanges {
     /// Those of them with lines on their text, from themselves or an element
     /// around them, before or after the change.
     pub decorated: BTreeSet<NodeId>,
-    /// Whether the style of a selection or the color of a caret changed in
-    /// others.
+    /// Whether the style of a selection can have changed, or the color of a
+    /// caret did, in others.
     pub overlays: bool,
     /// Elements taken from one parent or slot and put in another.
     pub moved: BTreeSet<NodeId>,

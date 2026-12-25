@@ -60,13 +60,13 @@ pub enum PseudoElement {
     // Eager pseudos. Keep these in the order of eager_index().
     After,
     Before,
-    Selection,
     // Make sure the UA sheet has the !important rules some of the
     // APPLIES_TO_PLACEHOLDER properties expect!
     FirstLetter,
     FirstLine,
 
     // Non-eager pseudos.
+    Selection,
     Backdrop,
     DetailsContent,
     Marker,
@@ -163,7 +163,7 @@ impl ::selectors::parser::PseudoElement for PseudoElement {
 }
 
 /// The number of eager pseudo-elements. Keep this in sync with cascade_type.
-pub const EAGER_PSEUDO_COUNT: usize = 5;
+pub const EAGER_PSEUDO_COUNT: usize = 4;
 
 impl PseudoElement {
     /// Whether the embedding supplies part states for this scrollbar pseudo.
@@ -206,7 +206,6 @@ impl PseudoElement {
         let result = [
             PseudoElement::After,
             PseudoElement::Before,
-            PseudoElement::Selection,
             PseudoElement::FirstLetter,
             PseudoElement::FirstLine,
         ][i];
@@ -312,9 +311,9 @@ impl PseudoElement {
             PseudoElement::After
             | PseudoElement::Before
             | PseudoElement::FirstLetter
-            | PseudoElement::FirstLine
-            | PseudoElement::Selection => PseudoElementCascadeType::Eager,
-            PseudoElement::Backdrop
+            | PseudoElement::FirstLine => PseudoElementCascadeType::Eager,
+            PseudoElement::Selection
+            | PseudoElement::Backdrop
             | PseudoElement::WebkitScrollbar
             | PseudoElement::WebkitScrollbarThumb
             | PseudoElement::WebkitScrollbarTrack

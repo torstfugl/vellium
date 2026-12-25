@@ -1053,8 +1053,11 @@ struct RecalcStyle<'a>(
     Option<&'a std::sync::Mutex<Vec<NodeId>>>,
     &'a std::sync::Mutex<Vec<Restyled>>,
     Compared,
-    /// Whether an element has another style for the selection or the caret.
+    /// Whether an element can have another style for the selection, or has one
+    /// for the caret.
     &'a AtomicBool,
+    /// Whether some text of the document is selected.
+    bool,
 );
 
 /// An element that a traversal gave another style.
@@ -1166,8 +1169,8 @@ fn is_hidden(styles: &style::data::ElementStyles) -> bool {
 }
 
 /// Whether two style sets hold equal styles, so that a traversal that changed
-/// nothing leaves an element's boxes alone. The second answer is for the styles
-/// of selections and the colors of carets and the first for all others.
+/// nothing leaves an element's boxes alone. The second answer is for the colors
+/// of carets and the first for all others.
 fn same_styles(
     compared: &Compared,
     a: &style::data::ElementStyles,
@@ -1182,18 +1185,14 @@ fn same_styles(
         let colors = a.zip(b);
         colors.is_none_or(|(a, b)| a.get_caret_color() == b.get_caret_color())
     };
-    let selection = PseudoElement::Selection.eager_index();
     let mut pseudos = a.pseudos.as_array().iter().zip(b.pseudos.as_array());
-    let same_overlay = same_caret(a.primary.as_ref(), b.primary.as_ref())
-        && (0..).zip(pseudos.clone()).all(|(index, (a, b))| {
-            let (a, b) = (a.as_ref(), b.as_ref());
-            same_caret(a, b) && (index != selection || same(a, b))
-        });
+    let carets = same_caret(a.primary.as_ref(), b.primary.as_ref())
+        && pseudos
+            .clone()
+            .all(|(a, b)| same_caret(a.as_ref(), b.as_ref()));
     let others = same(a.primary.as_ref(), b.primary.as_ref())
-        && (0..)
-            .zip(&mut pseudos)
-            .all(|(index, (a, b))| index == selection || same(a.as_ref(), b.as_ref()));
-    [others, same_overlay]
+        && pseudos.all(|(a, b)| same(a.as_ref(), b.as_ref()));
+    [others, carets]
 }
 
 impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
@@ -1242,11 +1241,15 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 .get_primary()
                 .is_some_and(|css| document.reads_lazy_pseudos(id, css));
             let lazy_rules_changed = matched && reads_lazy_pseudos;
-            let [same, same_overlay] = same_styles(&self.4, &before, &data.styles);
-            if !lazy_rules_changed && same && same_overlay {
+            let [same, same_caret] = same_styles(&self.4, &before, &data.styles);
+            // Other rules can match `::selection` now, and nothing holds its
+            // style to compare.
+            let selection_changed = matched && self.6;
+            if !lazy_rules_changed && same && same_caret {
                 // Stylo cascades every child again when any value of the
                 // parent changes. The old style shows that nothing came of it.
                 data.styles = before;
+                self.5.fetch_or(selection_changed, Ordering::Relaxed);
             } else if !reads_lazy_pseudos && same {
                 // No box is made from these. What is painted over the boxes
                 // takes them from the document, other than in a field.
@@ -1568,6 +1571,8 @@ impl Document {
                         &changed,
                         Compared::default(),
                         &overlays,
+                        self.document_selection
+                            .is_some_and(|selection| selection.anchor != selection.focus),
                     ),
                     token,
                     None,
@@ -2104,7 +2109,8 @@ impl Document {
     /// - `::placeholder` of text fields,
     /// - `::-webkit-scrollbar` and its parts of scroll containers and list
     ///   boxes, and of the root and body elements for the viewport,
-    /// - `::highlight()` of any element, which it resolves in every update.
+    /// - `::highlight()` of any element, which it resolves in every update,
+    /// - `::selection` around selected text, noted as an overlay.
     ///
     /// Scripts can ask for the others, and nothing keeps the answers.
     pub fn reads_lazy_pseudos(&self, id: NodeId, css: &ComputedValues) -> bool {
@@ -2144,6 +2150,16 @@ impl Document {
         name: style::selector_parser::HighlightName,
         stylist: &Stylist,
     ) -> Option<Arc<ComputedValues>> {
+        self.lazy_style(id, &PseudoElement::Highlight(name), stylist)
+    }
+
+    /// The style of a pseudo-element that layout paints over text.
+    fn lazy_style(
+        &self,
+        id: NodeId,
+        pseudo: &PseudoElement,
+        stylist: &Stylist,
+    ) -> Option<Arc<ComputedValues>> {
         let originating = self.computed_style(id)?;
         let _layout = LayoutThread::enter();
         let _tree = TraversalTree::new(self);
@@ -2153,16 +2169,28 @@ impl Document {
             author: &guard,
             ua_or_user: &guard,
         };
-        let pseudo = PseudoElement::Highlight(name);
         stylist.lazily_compute_pseudo_element_style(
             &guards,
             node,
-            &pseudo,
+            pseudo,
             style::stylist::RuleInclusion::All,
             &originating,
             true,
-            Some(&|candidate| *candidate == pseudo),
+            Some(&|candidate| candidate == pseudo),
         )
+    }
+
+    /// The style of `::selection` on an element, if a rule matches. It is kept
+    /// until the next change.
+    pub fn selection_style(&self, id: NodeId, stylist: &Stylist) -> Option<Arc<ComputedValues>> {
+        let pseudo = PseudoElement::Selection;
+        let key = (id, Some(pseudo));
+        if let Some(style) = self.queried.borrow().get(&key) {
+            return Some(style.clone());
+        }
+        let style = self.lazy_style(id, &pseudo, stylist)?;
+        self.queried.borrow_mut().insert(key, style.clone());
+        Some(style)
     }
 
     /// The style a script reads, also of what no restyle gives one: elements

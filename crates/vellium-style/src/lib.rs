@@ -141,6 +141,14 @@ impl<'a> Cascade<'a> {
         document.highlight_style(node, name, &self.stylist)
     }
 
+    pub fn selection_style(
+        &self,
+        document: &Document,
+        node: NodeId,
+    ) -> Option<Arc<ComputedValues>> {
+        document.selection_style(node, &self.stylist)
+    }
+
     pub fn keyframes(
         &self,
         document: &Document,

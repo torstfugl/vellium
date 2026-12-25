@@ -141,7 +141,8 @@ impl Emitter<'_, '_> {
             .as_ref()
             .filter(|_| focused)
             .map_or_else(Vec::new, |positions| positions.preedit(&layout));
-        let highlight = (!selection.is_empty()).then(|| highlight::colors(self.document, owner));
+        let highlight =
+            (!selection.is_empty()).then(|| highlight::colors(self.document, self.cascade, owner));
         if let (Some(css), Some(colors)) = (&edit_style, highlight) {
             for &(rect, _) in &selection {
                 let rect = editing::place(origin, rect);

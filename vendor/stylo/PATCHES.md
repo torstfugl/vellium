@@ -90,6 +90,12 @@ names are interned, so `PseudoElement` stays `Copy`. All names share one
 index, and the embedding compares the name through
 `pseudo_element_matching_fn`.
 
+## Cascade `::selection` when asked in Servo builds
+
+In `servo/selector_parser.rs`, `::selection` is a lazy pseudo, as in Gecko.
+Pages often have a rule for it that matches all elements, and only those with
+selected text need the style.
+
 ## Say whether a `:has()` looks at siblings
 
 In `invalidation/element/invalidation_map.rs`, the map of relative selectors

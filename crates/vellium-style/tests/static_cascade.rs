@@ -2591,3 +2591,36 @@ fn styles_without_a_restyle_are_kept_until_the_next_change() {
     cascade.update(&mut document, small).unwrap();
     assert_eq!(read(&cascade, &document, INSIDE, None), "9px");
 }
+
+/// Rules for `::selection` often match every element of a page, so a restyle
+/// must not make their styles.
+#[test]
+fn the_style_of_a_selection_is_only_made_when_asked_for() {
+    use style::{color::AbsoluteColor, selector_parser::PseudoElement};
+    let pack = fixture();
+    let (mut doc, mut decoder, mut cascade) = load(&pack);
+    let mut look = |sheet: &str| {
+        let sheet = batch_bytes(&[record(Opcode::SetText, CSS, 0, 0)], &[sheet]);
+        doc.apply_journal(&mut decoder, &sheet).unwrap();
+        cascade.update(&mut doc, screen(800.0, 600.0, 1.0)).unwrap();
+        [CARD, CHILD, UNRELATED].map(|node| {
+            assert!(
+                doc.pseudo_style(id(node), PseudoElement::Selection)
+                    .is_none()
+            );
+            let css = cascade.selection_style(&doc, id(node))?;
+            // It is the same one until the next change.
+            let again = cascade.selection_style(&doc, id(node)).unwrap();
+            assert!(Arc::ptr_eq(&css, &again));
+            Some(*css.get_color())
+        })
+    };
+    let [red, blue] =
+        [[255, 0, 0], [0, 0, 255]].map(|[r, g, b]| AbsoluteColor::srgb_legacy(r, g, b, 1.0));
+    let sheet = "::selection { color: red } .card::selection { color: blue }";
+    assert_eq!(look(sheet), [Some(blue), Some(red), Some(red)]);
+    assert_eq!(
+        look(".card::selection { color: red }"),
+        [Some(red), None, None]
+    );
+}

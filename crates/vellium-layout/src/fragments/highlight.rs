@@ -8,11 +8,11 @@ use std::{
 
 use style::{
     properties::{ComputedValues, LonghandId, PropertyDeclarationId},
-    selector_parser::PseudoElement,
     servo_arc::Arc as ServoArc,
     stylesheets::Origin,
 };
 use vellium_mirror::Document;
+use vellium_style::Cascade;
 use vellium_types::{
     NodeId, Rect,
     fragment::{
@@ -99,9 +99,9 @@ fn authored(
     found
 }
 
-pub(super) fn colors(document: &Document, owner: NodeId) -> Colors {
+pub(super) fn colors(document: &Document, cascade: &Cascade<'_>, owner: NodeId) -> Colors {
     let authored = authored(document, owner, |node| {
-        document.pseudo_style(node, PseudoElement::Selection)
+        cascade.selection_style(document, node)
     });
     let normal = document
         .computed_style(owner)
@@ -217,11 +217,14 @@ fn sorted(mut wanted: Wanted) -> Wanted {
 }
 
 /// The layer of the document selection for the text of an element.
-fn selection_layer(document: &Document) -> impl FnMut(NodeId) -> Layer {
+fn selection_layer<'a>(
+    document: &'a Document,
+    cascade: &'a Cascade<'_>,
+) -> impl FnMut(NodeId) -> Layer + 'a {
     let mut styles = HashMap::new();
     move |owner| {
         *styles.entry(owner).or_insert_with(|| {
-            let colors = colors(document, owner);
+            let colors = colors(document, cascade, owner);
             Layer {
                 ink: Some((colors.ink, colors.inactive_ink)),
                 background: Some((colors.background, colors.inactive_background)),
@@ -319,7 +322,7 @@ impl Emitter<'_, '_> {
                 document,
                 spans,
                 usize::MAX,
-                selection_layer(document),
+                selection_layer(document, self.cascade),
                 &mut wanted,
             );
         }
@@ -362,7 +365,7 @@ impl Emitter<'_, '_> {
                 document,
                 spans,
                 usize::MAX,
-                selection_layer(document),
+                selection_layer(document, self.cascade),
                 &mut wanted,
             );
             (sorted(wanted), between)
