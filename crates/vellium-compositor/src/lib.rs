@@ -822,8 +822,17 @@ impl Compositor {
         };
         let mut frame = (*candidate).clone();
         let scale = frame.viewport.scale as f32;
-        self.scroll
+        let scrolled = self
+            .scroll
             .latch(&mut frame.frame.property_trees.scrolls, scale);
+        // The document found the damage where it last saw the content, which can
+        // even be outside the window.
+        let same_items = self.current.as_ref().is_some_and(|previous| {
+            Arc::ptr_eq(&previous.frame.display_list, &frame.frame.display_list)
+        });
+        if scrolled && !same_items {
+            frame.frame.damage = Damage::Full;
+        }
         // Preserve the previously latched overlay across document commits;
         // `latch_overlay` applies any newer overlay generation right after.
         frame.drag_overlay = self

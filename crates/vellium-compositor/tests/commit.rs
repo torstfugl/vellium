@@ -1792,3 +1792,38 @@ fn a_thumb_drag_past_any_coverage_is_covered_once_it_stops() {
         assert_eq!((y, blank), (14400.0, 0));
     }
 }
+
+/// The document takes a wheel into account a few frames later. The damage it
+/// finds until then is where the content was, or nowhere if that is out of view.
+#[test]
+fn damage_from_before_a_scroll_is_not_used_after_it() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let scroll = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter =
+        Painter::new(mailbox.clone(), sender).with_scroll_offsets(Arc::clone(&scroll));
+    let mut compositor =
+        Compositor::new(mailbox, Arc::default()).with_scroll_offsets(Arc::clone(&scroll));
+    let tick = tick(1, 1);
+    let mut show = |top: f32, height: f32, generation| {
+        let mut tree = scrolled(0.0, generation, 0);
+        let node = tree.nodes.get_mut(&BOX).unwrap();
+        node.border_box.origin.y = top;
+        node.border_box.size.height = height;
+        painter.commit(&tick, &tree, &Mirror).unwrap();
+        let adoption = compositor.adopt_latest(tick.viewport, ResourceSeq(0));
+        let damage = adoption.unwrap().damage.clone();
+        let scrolls = &compositor.current().unwrap().frame.property_trees.scrolls;
+        (damage, scrolls.clone())
+    };
+    let (_, scrolls) = show(210.0, 20.0, 7);
+    let (damage, _) = show(210.0, 30.0, 8);
+    assert!(matches!(damage, Damage::Rects { rects, .. } if rects.is_empty()));
+
+    let chain = [scrolls[1].owner];
+    assert!(scroll.wheel(&scrolls, &chain, [0.0, 50.0], DeltaMode::Pixel, None));
+    show(210.0, 30.0, 9);
+    let (damage, scrolls) = show(210.0, 20.0, 10);
+    assert_eq!(scrolls[1].initial_offset.y, 50.0);
+    assert_eq!(damage, Damage::Full);
+}
