@@ -58,7 +58,7 @@ function editingContext(node: Node | null): Element | null {
 const rendered = (node: Node): boolean => implementsNode(node, Element) || node.nodeType === 3 && /[^\t\n\f\r ]/.test(node.nodeValue!);
 
 /** The caret position at the start or end of a node's content. */
-function edge(node: Node, first: boolean): Point {
+export function edge(node: Node, first: boolean): Point {
   for (;;) {
     if (implementsNode(node, Element) && atoms.has(node.localName)) {
       return { node: node.parentNode!, offset: nodeIndex(node) + (first ? 0 : 1), upstream: !first };

@@ -85,6 +85,8 @@ const cases = [
   [host("a|b"), compose("に"), compose("にほ"), commit("日本")],
   [host("a|b"), compose("に"), compose("にほ", 1), commit("にほ")],
   [host("a[x]b"), compose("に"), commit("に")],
+  [host("<p>a[b</p><p>c]d</p>"), compose("に"), commit("に")],
+  [host("<p>a<b>[b]</b>c</p>"), compose("に"), commit("に")],
   [host("<p>|<br></p>"), compose("n"), compose("ni"), commit("に")],
   [host("<p>|<br></p>"), compose("n"), compose("")],
   [host("a|b"), compose("´"), commit("é")],
@@ -105,6 +107,14 @@ const cases = [
   [host("abc|def"), "Backspace", "Delete", "x", "ctrl+z"],
   [host("abc|def"), "x", "Backspace", "y", "ctrl+z", "ctrl+z"],
   [host("one two|"), "Backspace", "ctrl+Backspace", "ctrl+z", "ctrl+z"],
+];
+
+// Three clicks select up to the next line, which a composition leaves alone.
+// The target range of its events ends elsewhere in Chromium.
+const lines = [
+  [host("<p>[ab</p><p>]cd</p>"), compose("に"), commit("に")],
+  [host("<p>[ab</p><p>]cd</p>"), compose("に"), compose("")],
+  [host("<p>[ab</p><ul><li>]cd</li></ul>"), compose("に"), commit("に")],
 ];
 
 const setup = markup => `(() => {
@@ -188,8 +198,9 @@ test("edits in editing hosts match Chromium", {
     const chromium = await ChromiumDriver.launch({ distDir: work });
     drivers.push(chromium);
     const differences = [];
-    for (const entry of cases) {
+    for (const entry of [...cases, ...lines]) {
       const [actual, expected] = [await run(vellium, entry), await run(chromium, entry)];
+      if (lines.includes(entry)) delete actual.log, delete expected.log;
       try { assert.deepEqual(actual, expected); }
       catch (error) { differences.push(`${JSON.stringify(entry)}\n${error.message}`); }
     }

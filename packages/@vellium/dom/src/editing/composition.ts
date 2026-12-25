@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 // IME composition in an editing host, with the events Chromium sends.
 
-import type { Document, Element, ImeKind, Text } from "../document.js";
+import type { Document, Element, ImeKind, Node, Text } from "../document.js";
 import { CompositionEvent, dispatchTrustedEvent, InputEvent } from "../events.js";
-import { newRange, StaticRange } from "../range.js";
+import { comparePoints, newRange, StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection, publishComposition } from "../selection.js";
+import { blockOf } from "./copy.js";
 import { deleteSelection } from "./delete.js";
 import { closeStep, recordEdit } from "./history.js";
 import { insertText, typingRange } from "./insert.js";
-import { isText, settleSpaces } from "./text.js";
+import { edge } from "./pointer.js";
+import { beside, isText, settleSpaces } from "./text.js";
 import { isPlaintext, revealCaret, selectedRange, typeText } from "./typing.js";
 
 type Session = {
@@ -53,6 +55,19 @@ export function finishHostComposition(document: Document, time?: number): void {
   if (session.host.isConnected) fire(session.host, "compositionend", session.text, time);
 }
 
+/** Unlike typing, a composition over whole lines, as three clicks select them, does not take the last line break. */
+function withoutLastBreak(range: Range, host: Element): Range {
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const block = blockOf(endContainer, host);
+  if (block === host || block.contains(startContainer) || beside([endContainer, endOffset], block, false) !== null) return range;
+  let before: Node = block;
+  while (before !== host && before.previousSibling === null) before = before.parentNode!;
+  if (before === host) return range;
+  const { node, offset } = edge(before.previousSibling!, false);
+  return comparePoints(node, offset, startContainer, startOffset) < 0 ? range :
+    newRange(host.ownerDocument, startContainer, startOffset, node, offset);
+}
+
 /** Put the text in place of what was composed, or else of the selection. */
 function replace(session: Session, text: string, caret: readonly [number, number]): boolean {
   const { host } = session;
@@ -74,7 +89,7 @@ function replace(session: Session, text: string, caret: readonly [number, number
   } else {
     const selected = selectedRange(host);
     if (selected === null) return false;
-    [node, start] = insertText(selected, host, text);
+    [node, start] = insertText(withoutLastBreak(selected, host), host, text);
   }
   session.range = newRange(document, node, start, node, start + text.length);
   const [anchor, focus] = caret.map(offset => start + Math.min(offset, text.length));
