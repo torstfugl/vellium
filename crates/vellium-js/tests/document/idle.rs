@@ -115,3 +115,74 @@ fn a_key_waits_for_one_callback_and_not_for_the_ones_after_it() {
         );
     }
 }
+
+#[test]
+fn idle_callbacks_run_right_after_a_key_is_shown_or_once_typing_stops() {
+    use vellium_types::host::{Input, InputTask, KeyKind};
+    support::initialize_v8();
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    let at = |ms: u64| clock.set(origin + Duration::from_millis(ms));
+    let press = |runner: &mut DocumentRunner<'_>, ms: u64, repeat: bool| {
+        at(ms);
+        let task = InputTask {
+            document: vellium_types::DocumentId::ROOT,
+            request: 1,
+            target: NodeId::NONE,
+            find_target: false,
+            related: NodeId::NONE,
+            time: origin + Duration::from_millis(ms),
+            modifiers: Default::default(),
+            input: Input::Key {
+                kind: KeyKind::Down,
+                key: "a".into(),
+                code: "KeyA".into(),
+                location: 0,
+                repeat,
+                composing: false,
+            },
+        };
+        runner.input(&task).unwrap();
+    };
+    let ran = |runner: &mut DocumentRunner<'_>, ms: u64| {
+        at(ms);
+        runner.run_ready().unwrap();
+        runner.eval("ran.splice(0).length").unwrap() == "1"
+    };
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    runner
+        .eval(
+            "globalThis.ran = [];
+             const work = () => { ran.push(1); requestIdleCallback(work); };
+             requestIdleCallback(work);",
+        )
+        .unwrap();
+    assert!(ran(&mut runner, 1000));
+
+    press(&mut runner, 2000, false);
+    assert!(!ran(&mut runner, 2004), "the key has not been shown");
+    at(2010);
+    runner.frame(tick(origin, 2, 2016)).unwrap();
+    assert!(ran(&mut runner, 2012));
+    assert!(!ran(&mut runner, 2070), "the next key can come");
+    assert!(!ran(&mut runner, 2499));
+    assert!(ran(&mut runner, 2500));
+
+    // A key that is held down comes again too soon.
+    press(&mut runner, 3000, true);
+    at(3010);
+    runner.frame(tick(origin, 3, 3016)).unwrap();
+    assert!(!ran(&mut runner, 3012));
+    assert!(ran(&mut runner, 3500));
+}

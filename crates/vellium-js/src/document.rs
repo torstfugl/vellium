@@ -62,6 +62,21 @@ pub use crate::{
 
 const MAX_TASKS: usize = 64;
 const TASK_BUDGET: Duration = Duration::from_millis(4);
+/// Nobody presses two keys closer together, so idle work that starts this
+/// soon after one mostly is done before the next.
+const KEY_GAP: Duration = Duration::from_millis(40);
+/// Someone who has not pressed a key for this long has stopped typing.
+const TYPING_PAUSE: Duration = Duration::from_millis(500);
+
+/// The last key that was pressed.
+#[derive(Clone, Copy, Debug)]
+struct Typed {
+    at: Instant,
+    /// Whether a frame was made since.
+    shown: bool,
+    /// Whether the key is held down, so that the next one comes soon.
+    repeat: bool,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct InitialViewport {
@@ -375,6 +390,7 @@ pub struct DocumentRunner<'engine> {
     window_visible: bool,
     memory_visibility: WindowVisibilityUpdate,
     next_caret_blink: Option<Instant>,
+    typed: Option<Typed>,
     next_turn: usize,
     wake_sender: Option<Sender<DocumentTask>>,
     shutdown: DocumentShutdown,
@@ -526,6 +542,7 @@ impl<'engine> DocumentRunner<'engine> {
             window_visible: true,
             memory_visibility: WindowVisibilityUpdate::default(),
             next_caret_blink: None,
+            typed: None,
             next_turn: 0,
             wake_sender: None,
             realm,
@@ -1156,7 +1173,19 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<InputResult, DocumentError> {
         self.shutdown.check()?;
         self.sync_frame_tree();
-        use vellium_types::host::{DropInput, Input, PointerKind, PointerType};
+        use vellium_types::host::{DropInput, Input, KeyKind, PointerKind, PointerType};
+        let repeat = match &task.input {
+            Input::Key { kind, repeat, .. } => (*kind == KeyKind::Down).then_some(*repeat),
+            Input::Ime { .. } => Some(false),
+            _ => None,
+        };
+        if let Some(repeat) = repeat {
+            self.typed = Some(Typed {
+                at: (self.realm.clock)(),
+                shown: false,
+                repeat,
+            });
+        }
         if matches!(task.input, Input::Key { .. } | Input::Ime { .. })
             && !self.children.is_empty()
             && task.document == self.realm.document_id
@@ -1523,6 +1552,9 @@ impl<'engine> DocumentRunner<'engine> {
             .isolate
             .commit_window(self.realm.key, &tick, focus, menu)?;
         self.next_caret_blink = deadline;
+        if let Some(typed) = &mut self.typed {
+            typed.shown = true;
+        }
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;
@@ -1598,7 +1630,11 @@ impl<'engine> DocumentRunner<'engine> {
         let blink = self
             .next_caret_blink
             .map(|at| at.saturating_duration_since((self.realm.clock)()));
-        self.realms_wakeup(true).into_iter().chain(blink).min()
+        let idle = self.idle_pause().unwrap_or_default();
+        self.realms_wakeup(Some(idle))
+            .into_iter()
+            .chain(blink)
+            .min()
     }
 
     fn enter<T>(

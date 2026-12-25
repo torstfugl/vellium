@@ -2,9 +2,9 @@
 
 use super::{
     ChildDocumentId, DocumentEngine, DocumentError, DocumentRunner, DocumentTask, Duration,
-    FramePainter, FrameTick, InitialViewport, Instant, Local, MAX_IDLE_PERIOD_MS, MAX_TASKS,
-    Ordering, PinScope, Realm, RealmInit, ScriptSources, Sender, TASK_BUDGET, call, js_error,
-    millis, native, network, report_message, wasm, worker,
+    FramePainter, FrameTick, InitialViewport, Instant, KEY_GAP, Local, MAX_IDLE_PERIOD_MS,
+    MAX_TASKS, Ordering, PinScope, Realm, RealmInit, ScriptSources, Sender, TASK_BUDGET,
+    TYPING_PAUSE, call, js_error, millis, native, network, report_message, wasm, worker,
 };
 use std::sync::Arc;
 
@@ -145,13 +145,28 @@ impl<'engine> DocumentRunner<'engine> {
         Ok(())
     }
 
-    pub(super) fn realms_wakeup(&mut self, include_idle: bool) -> Option<Duration> {
+    /// How long idle callbacks wait while someone types. One can take longer
+    /// than its deadline, and the next key would wait for it.
+    pub(super) fn idle_pause(&self) -> Option<Duration> {
+        let typed = self.typed?;
+        let since = (self.realm.clock)().saturating_duration_since(typed.at);
+        if typed.shown && !typed.repeat && since < KEY_GAP {
+            return None;
+        }
+        TYPING_PAUSE
+            .checked_sub(since)
+            .filter(|left| !left.is_zero())
+    }
+
+    /// When a realm next has something to run. Idle callbacks count from
+    /// `idle` on, or not at all.
+    pub(super) fn realms_wakeup(&mut self, idle: Option<Duration>) -> Option<Duration> {
         self.sync_frame_tree();
         std::iter::once(&mut self.realm)
             .chain(&mut self.children)
             .filter_map(|realm| {
                 self.isolate
-                    .enter(realm, |scope, realm| realm.wakeup(scope, include_idle))
+                    .enter(realm, |scope, realm| realm.wakeup(scope, idle))
             })
             .min()
     }
@@ -160,6 +175,9 @@ impl<'engine> DocumentRunner<'engine> {
         &mut self,
         waiting: &mut dyn FnMut() -> bool,
     ) -> Result<(), DocumentError> {
+        if self.idle_pause().is_some() {
+            return Ok(());
+        }
         self.sync_frame_tree();
         let mut budget = MAX_IDLE_PERIOD_MS;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
@@ -174,7 +192,7 @@ impl<'engine> DocumentRunner<'engine> {
                 Ok(())
             })?;
         }
-        if let Some(next) = self.realms_wakeup(false) {
+        if let Some(next) = self.realms_wakeup(None) {
             budget = budget.min(next.as_secs_f64() * 1000.0);
         }
         let deadline = (self.realm.clock)() + Duration::from_secs_f64(budget / 1000.0);
@@ -249,7 +267,7 @@ impl Realm {
         });
     }
 
-    fn wakeup(&self, scope: &mut PinScope<'_, '_>, include_idle: bool) -> Option<Duration> {
+    fn wakeup(&self, scope: &mut PinScope<'_, '_>, idle: Option<Duration>) -> Option<Duration> {
         if crate::broadcast::pending(scope) || self.tasks.has_posted_tasks(scope) {
             return Some(Duration::ZERO);
         }
@@ -257,10 +275,10 @@ impl Realm {
         let until =
             |deadline: f64| Duration::try_from_secs_f64((deadline - now).max(0.0) / 1000.0).ok();
         let timer = self.tasks.next_timer_deadline(scope).and_then(until);
-        let idle = include_idle
-            .then(|| self.tasks.idle_wakeup(scope))
-            .flatten()
-            .and_then(until);
+        let idle = idle.and_then(|earliest| {
+            let wakeup = self.tasks.idle_wakeup(scope).and_then(until)?;
+            Some(wakeup.max(earliest))
+        });
         timer
             .into_iter()
             .chain(idle)
