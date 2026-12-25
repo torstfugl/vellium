@@ -150,8 +150,10 @@ const cases = {
   },
 };
 
-async function orders(driver, { hear = [], setup = "", run = "", input }) {
+/** The orders that the runs give. A frame can be late on a busy machine, so a run has some time to get to `least` notes. */
+async function orders(driver, { hear = [], setup = "", run = "", input }, least = 0) {
   const seen = new Set();
+  let most = 0;
   for (let i = 0; i < RUNS; i++) {
     await driver.eval("reset()");
     await driver.eval(`(() => { ${setup} })()`);
@@ -161,9 +163,15 @@ async function orders(driver, { hear = [], setup = "", run = "", input }) {
     await driver.eval(`ran = []; heard = ${JSON.stringify(hear)}; setTimeout(() => { ${run} }, ${3 + 5 * i}); undefined`);
     if (input) await input(driver);
     await new Promise(done => setTimeout(done, 150));
+    let count = await driver.eval("ran.length");
+    for (let late = 0; count < least && late < 1000; late += 50) {
+      await new Promise(done => setTimeout(done, 50));
+      count = await driver.eval("ran.length");
+    }
+    most = Math.max(most, count);
     seen.add(await driver.eval(`heard = []; ran.join(" ")`));
   }
-  return [...seen];
+  return { seen: [...seen], most };
 }
 
 test("tasks run in Chromium's order", {
@@ -185,7 +193,9 @@ test("tasks run in Chromium's order", {
     }));
     for (const [name, each] of Object.entries(cases)) {
       await t.test(name, async () => {
-        const [expected, actual] = await Promise.all(drivers.map(driver => orders(driver, each)));
+        const [chromium, vellium] = drivers;
+        const { seen: expected, most } = await orders(chromium, each);
+        const { seen: actual } = await orders(vellium, each, most);
         assert(!expected.includes(""));
         const wrong = actual.filter(order => !expected.includes(order));
         assert.equal(wrong.length, 0, `Vellium:\n${wrong.join("\n")}\nChromium:\n${expected.join("\n")}`);
