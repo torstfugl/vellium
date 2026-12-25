@@ -933,7 +933,8 @@ fn todo_edit_gesture_dispatches_native_double_click_and_select_all() {
     fixture.input(ctrl.clone());
     assert_eq!(
         fixture.eval("[edit.selectionStart, edit.selectionEnd, selections.length]"),
-        "[0,7,0]"
+        "[0,7,1]",
+        "a listener hears of it before the key is over"
     );
     fixture.runner.run_ready().unwrap();
     fixture.key("x", "KeyX", 1101);

@@ -164,6 +164,8 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
 }
 
 type DocumentState = {
+  /** The fields whose select event the next frame sends. */
+  selected?: TextControl[];
   /** Whether execCommand is running. */
   executing?: boolean;
   modalDialogs?: HTMLDialogElement[];
@@ -2093,7 +2095,7 @@ export function updatePointerSelection(press: PointerSelection, x: number, y: nu
 /** A press in a field reports what it selected once it is released. */
 export function endPointerSelection({ control }: PointerSelection): void {
   const { start, end } = selectionFor(control);
-  if (start !== end) queueSelect(control);
+  if (start !== end) notifySelect(control);
 }
 
 export function noteKeyboardModality(document: Document): void {
@@ -2215,9 +2217,11 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
 
 function tabFocus(document: Document, next: HTMLElement | null, time: number): void {
   // Tab selects what an input holds. A textarea gets its caret back.
-  if (next !== null && implementsNode(next, HTMLInputElement) && textControl(next)) moveSelection(next, 0, textOf(next).length);
+  const field = next !== null && implementsNode(next, HTMLInputElement) && textControl(next) ? next : null;
+  const selected = field !== null && placeSelection(field, 0, textOf(field).length);
   noteKeyboardModality(document);
   focus(document, next, false, time);
+  if (selected) notifySelect(field);
 }
 
 export function reflect(prototype: object, fields: Record<string, string>, boolean = false): void {
@@ -2422,8 +2426,24 @@ function writeSelection(element: TextControl, selection: ControlSelection): void
     (caret?.press ? SELECTION_KEEP_SCROLL : 0));
 }
 
+/** What the user selected is told at once, before the selectionchange. */
+function notifySelect(element: TextControl): void {
+  dispatchTrustedEvent(element, new Event("select", { bubbles: true }));
+}
+
+/** What a script selected is told in the next frame. */
 function queueSelect(element: TextControl): void {
-  queueDocumentTask(element.ownerDocument, () => dispatchTrustedEvent(element, new Event("select", { bubbles: true })));
+  const state = documents.get(element.ownerDocument)!;
+  (state.selected ??= []).push(element);
+  if (state.bindings === undefined) queueDocumentTask(element.ownerDocument, () => dispatchSelect(element.ownerDocument));
+}
+
+/** Chromium sends the select events with the scroll events of a frame, after selectionchange. */
+export function dispatchSelect(document: Document): void {
+  const state = documents.get(document)!;
+  const fields = state.selected ?? [];
+  state.selected = undefined;
+  for (const field of fields) notifySelect(field);
 }
 
 function setTextSelection(element: TextControl, start: number, end: number, direction?: string, notify = true, preview = false,
@@ -2449,10 +2469,16 @@ function setTextSelection(element: TextControl, start: number, end: number, dire
 
 /** A key moved the selection, which only a selection of text reports. */
 function moveSelection(control: TextControl, anchor: number, focus: number, caret?: CaretState): void {
+  if (placeSelection(control, anchor, focus, caret)) notifySelect(control);
+}
+
+/** Moves the selection and says whether it holds other text than before. */
+function placeSelection(control: TextControl, anchor: number, focus: number, caret?: CaretState): boolean {
   const { start, end } = selectionFor(control);
   endHistoryGroup(control);
-  if (anchor !== focus && (Math.min(anchor, focus) !== start || Math.max(anchor, focus) !== end)) queueSelect(control);
-  setTextSelection(control, Math.min(anchor, focus), Math.max(anchor, focus), focus < anchor ? "backward" : "forward", false, false, caret);
+  const from = Math.min(anchor, focus), to = Math.max(anchor, focus);
+  setTextSelection(control, from, to, focus < anchor ? "backward" : "forward", false, false, caret);
+  return from !== to && (from !== start || to !== end);
 }
 
 /** Queues a task on the document's event loop, or a timer or microtask outside the engine. */
@@ -6592,7 +6618,8 @@ function buildParserErrorDocument(doc: Document, message: string, line: number, 
 }
 
 export function hasPendingRecords(document: Document): boolean {
-  return (journalFor(document)?.hasPendingRecords ?? false) || highlightsChanged(document) !== undefined;
+  return (journalFor(document)?.hasPendingRecords ?? false) || documents.get(document)!.selected !== undefined ||
+    highlightsChanged(document) !== undefined;
 }
 
 export function flushDocument(document: Document): void {

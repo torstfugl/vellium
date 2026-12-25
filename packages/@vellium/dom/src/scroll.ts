@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { shared } from "./related-realms.js";
-import { connectedInputTarget, Document, Element, embeddingFrame, nativeRead, readScrollOffset, recordScroll } from "./document.js";
+import { connectedInputTarget, dispatchSelect, Document, Element, embeddingFrame, nativeRead, readScrollOffset, recordScroll } from "./document.js";
 import { dispatchTrustedEvent, Event, runDispatchTask } from "./events.js";
 import type { CSSStyleDeclaration } from "./style.js";
 
@@ -22,7 +22,7 @@ type View = { getComputedStyle(element: Element): CSSStyleDeclaration };
 type ScrollState = {
   reveal: typeof scrollIntoView;
   offsets: WeakMap<Owner, Offset>;
-  requested: WeakMap<Owner, Offset>;
+  requested: Map<Owner, Offset>;
   events: Set<Owner>;
 };
 const states = shared("scroll.states", () => new WeakMap<Document, ScrollState>());
@@ -84,6 +84,9 @@ function write(owner: Owner, options: Position): void {
   const left = options.left === undefined ? basis.left : coordinate(options.left);
   const top = options.top === undefined ? basis.top : coordinate(options.top);
   if (left === basis.left && top === basis.top) return;
+  // A script that scrolls away and back still gets an event.
+  const shown = state.offsets.get(owner) ?? zero;
+  if (state.requested.has(owner) && left === shown.left && top === shown.top) offset(owner);
   recordScroll(owner, left, top);
   // Keep both requested axes until a read flushes and gets the clamped offset.
   state.requested.set(owner, { left, top });
@@ -226,7 +229,7 @@ export function scrollAccessibility(target: Element | Document, action: string, 
 }
 
 export function installScroll(global: Record<PropertyKey, unknown>, document: Document) {
-  const state: ScrollState = { reveal: scrollIntoView, offsets: new WeakMap(), requested: new WeakMap(), events: new Set() };
+  const state: ScrollState = { reveal: scrollIntoView, offsets: new WeakMap(), requested: new Map(), events: new Set() };
   states.set(document, state);
   const elementScroll = function(this: Element, ...args: ScrollArguments) { scrollTo(scrollOwner(this), args); };
   Object.defineProperties(Element.prototype, {
@@ -268,16 +271,21 @@ export function installScroll(global: Record<PropertyKey, unknown>, document: Do
         const target = connectedInputTarget(document, entry.target);
         if (!(target instanceof Element) && target !== document) continue;
         const owner = target instanceof Element ? scrollOwner(target) : document;
+        // What a script asked for since is newer than the sample.
+        if (state.requested.has(owner)) continue;
         cache(state, owner, { left: entry.x, top: entry.y });
       }
     },
     dispatch(): void {
+      // What a script scrolled moves now, so that its event comes in this frame.
+      for (const owner of [...state.requested.keys()]) offset(owner);
       const owners = [...state.events];
       state.events.clear();
       runDispatchTask(() => {
         for (const owner of owners) {
           if (owner.isConnected) dispatchTrustedEvent(owner, new Event("scroll", { bubbles: owner === document }));
         }
+        dispatchSelect(document);
       });
     },
   };
