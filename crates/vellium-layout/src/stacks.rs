@@ -508,7 +508,7 @@ impl BoxTree<'_> {
         let mut items = self[id].children.clone();
         let numbered = items
             .iter()
-            .any(|&item| self[item].css.as_ref().is_some_and(counts_items));
+            .any(|&item| splice::holds_number(&self.boxes, item));
         let mut level = 0;
         while level == 0 || items.len() > MAX {
             let mut segments = Vec::with_capacity(items.len() / MIN + 1);

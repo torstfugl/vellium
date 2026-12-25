@@ -72,6 +72,16 @@ pub(crate) struct Splice {
     pub inserted: Vec<(Option<Id>, Vec<NodeId>)>,
 }
 
+/// Whether an item, or one on a line of text among the items, has a marker that
+/// counts the items before it.
+pub(crate) fn holds_number(boxes: &Boxes, item: Id) -> bool {
+    let counts = |id: Id| boxes[id].css.as_ref().is_some_and(counts_items);
+    match boxes[item].content {
+        Content::Inline(_) => boxes[item].children.iter().any(|&id| counts(id)),
+        _ => counts(item),
+    }
+}
+
 /// Whether a box without segments holds the boxes of its children in a list
 /// that others can go into. One in a table or right in the viewport is laid
 /// out by more than its own style.
@@ -113,10 +123,10 @@ pub(crate) fn plan(
     }
     let numbered = match &node.stack {
         Some(stack) => stack.numbered,
-        None => node.children.iter().any(|&child| {
-            let css = boxes[child].css.as_ref();
-            css.is_some_and(counts_items)
-        }),
+        None => node
+            .children
+            .iter()
+            .any(|&child| holds_number(boxes, child)),
     };
     if numbered {
         return Err(SpliceFallback::Numbered);

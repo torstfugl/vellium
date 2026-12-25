@@ -832,6 +832,33 @@ fn a_list_of_mostly_hidden_children_is_spliced() {
     check("the first shown", &mut edits, 0);
 }
 
+/// A numbered item can be on a line of text, where it is out of the flow, and
+/// still counts the items before it.
+#[test]
+fn an_item_on_a_line_counts_what_is_put_in_before_it() {
+    let css = format!("{CSS} .fixed {{ position: fixed; list-style-type: decimal }}");
+    let pack = Fixture::new(&css).pack();
+    for count in [0, 140] {
+        let mut pair = Pair::new(&pack);
+        let mut edits = Edits::new();
+        let list = edits.element(super::BODY, "div", &[]);
+        let first = edits.element(list, "li", &[]);
+        edits.text(first, "first");
+        for index in 0..count {
+            paragraph(&mut edits, list, 0, index);
+        }
+        edits.text(list, "a line");
+        edits.element(list, "li", &[("class", "fixed")]);
+        pair.check(&mut edits, &String::new);
+        for step in 0..3 {
+            let item = edits.create("li");
+            edits.text(item, "before");
+            edits.insert(list, item, first);
+            pair.check(&mut edits, &|| format!("{count} blocks, step {step}"));
+        }
+    }
+}
+
 /// Random changes to short lists that hold every kind of child, many of them
 /// hidden, in boxes of several kinds. Styles are read between some of them, so
 /// that layout sees several changes of a style as one.
