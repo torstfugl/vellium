@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+// A small change has to stay small on its way from the DOM to the GPU: a
+// letter that draws the whole window again is a fault that no picture shows.
+// Real pages do common things here, and each has a limit on the work that the
+// runtime counts for it. No limit is a time, and none grows with the page.
+//
+// Every number is in the output of a run. When a limit fails, find out why the
+// action does more, and don't raise it.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { CountingDriver } from "./work-counts.mjs";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const suffix = process.platform === "win32" ? ".exe" : "";
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Nothing at all happens on a page that is left alone. */
+const NOTHING = { drawn: 0, restyled: 0, laidOut: 0, visited: 0, shaped: 0, stacks: 0, items: 0 };
+/** The caret is a line of 2 by 20 pixels, and only the GPU hears of it. */
+const CARET = { drawn: 0.002, restyled: 0, laidOut: 0, visited: 0, shaped: 0, stacks: 0, items: 4 };
+
+/**
+ * An action runs after the ones before it. `limit` is the most it may do, by the names in work-counts.mjs, `moves`
+ * the least share of the window that a scroll has to move and not draw, and `draws` is false if it may draw nothing.
+ */
+const PAGES = [
+  {
+    name: "note", dir: "apps/lib-prosemirror/dist", ready: ".ProseMirror", sizes: [1000, 10_000],
+    load: (size) => `(() => {
+      const text = (i) => [{ type: "text", text: "Line " + i + " of the note, with a few words in it." }];
+      const block = (i) => i % 12 === 0 ? { type: "heading", content: text(i) }
+        : i % 12 === 5 ? { type: "bullet_list", content: [{ type: "list_item", content: [{ type: "paragraph", content: text(i) }] }] }
+        : { type: "paragraph", content: text(i) };
+      editor.view.dom.blur();
+      editor.load({ type: "doc", content: Array.from({ length: ${size} }, (_, i) => block(i)) });
+      editor.view.dom.children[${size / 2}].scrollIntoView({ block: "center" });
+      globalThis.line = (by) => {
+        const { left, top, bottom } = editor.view.dom.children[${size / 2} + 1 + by].getBoundingClientRect();
+        return { x: left + 120, y: (top + bottom) / 2 };
+      };
+    })()`,
+    actions: [
+      { name: "idle", run: () => wait(1000), limit: NOTHING, why: "nothing changes" },
+      { name: "click into the text", run: async (d) => d.click(await d.eval("line(0)")),
+        limit: { drawn: 0.01, laidOut: 8, visited: 80, shaped: 2, stacks: 1 },
+        why: "the caret shows. Each block gets a look, since it could inherit the outline of the note, so restyled has no limit" },
+      { name: "blink", run: () => wait(1200), limit: CARET, why: "only the caret changes" },
+      { name: "letter", run: (d) => d.type("x"), limit: { drawn: 0.03, filled: 0.08, restyled: 8, laidOut: 6, visited: 80, shaped: 2, items: 20 },
+        why: "one line changes, also with a glyph that is new" },
+      { name: "Backspace", run: (d) => d.press("Backspace"), limit: { drawn: 0.03, filled: 0.08, restyled: 8, laidOut: 6, visited: 80, shaped: 2, items: 20 },
+        why: "one line changes" },
+      { name: "Enter", run: (d) => d.press("Enter"), limit: { drawn: 0.4, filled: 1.6, restyled: 20, laidOut: 30, visited: 160, shaped: 6, stacks: 0, items: 300 },
+        why: "the lines below the caret go down, and the ones above and the paper stay" },
+      { name: "Backspace that joins", run: (d) => d.press("Backspace"), limit: { drawn: 0.4, filled: 1.6, restyled: 20, laidOut: 30, visited: 160, shaped: 6, stacks: 0, items: 300 },
+        why: "the lines below the caret go up" },
+      { name: "hide the selection", run: (d) => d.eval("editor.view.dom.classList.add('ProseMirror-hideselection')"), draws: false,
+        limit: { drawn: 0.01, laidOut: 8, visited: 80, shaped: 0, stacks: 1, items: 300 },
+        why: "ProseMirror does this when a node is selected. The note itself gets another box. Each block gets the new style, so restyled has no limit, but no box of theirs depends on it" },
+      { name: "drag a selection by a line", prepare: async (d) => { await d.eval("editor.view.dom.classList.remove('ProseMirror-hideselection')"); await press(d, "down", await d.eval("line(0)")); await press(d, "move", await d.eval("line(3)")); },
+        run: async (d) => press(d, "move", await d.eval("line(4)")),
+        limit: { drawn: 0.08, filled: 0.25, restyled: 20, laidOut: 2, visited: 80, shaped: 0, items: 300 },
+        why: "the last line of the selection and the next one change" },
+      { name: "wheel", prepare: async (d) => press(d, "up", await d.eval("line(4)")), run: (d) => d.wheel(400, 300, 0, 100), moves: 0.7,
+        limit: { drawn: 0.2, filled: 0.9, restyled: 20, laidOut: 0, visited: 8, shaped: 0, items: 500 },
+        why: "a strip of 100 pixels comes into view, and the scrollbar" },
+    ],
+  },
+  {
+    // A sticky header and a bar that blur what is under them, a sidebar, and rounded cards in a faded area.
+    name: "cards", dir: "tests/fixtures/redraw", ready: "nav a", sizes: [1000, 10_000], load: (size) => `build(${size})`,
+    actions: [
+      { name: "idle", prepare: (d) => d.move(400, 60), run: () => wait(1000), limit: NOTHING, why: "nothing changes" },
+      { name: "hover a row", prepare: (d) => d.move(60, 90), run: (d) => d.move(60, 118),
+        limit: { drawn: 0.03, filled: 0.1, restyled: 16, laidOut: 12, visited: 40, shaped: 4, items: 400 }, why: "two rows of the sidebar change" },
+      { name: "hover a card", prepare: (d) => d.move(500, 240), run: (d) => d.move(500, 340),
+        limit: { drawn: 0.3, filled: 1.8, restyled: 20, laidOut: 12, visited: 80, shaped: 4, items: 400 }, why: "two cards of 11% of the window each change" },
+      { name: "open a menu", run: (d) => d.click("#open"),
+        limit: { drawn: 0.2, filled: 1.2, restyled: 40, laidOut: 50, visited: 120, shaped: 12, items: 900 }, why: "the menu and the card that loses the pointer change" },
+      { name: "hover an item", run: (d) => d.move(260, 90),
+        limit: { drawn: 0.04, filled: 0.3, restyled: 16, laidOut: 12, visited: 40, shaped: 4, items: 400 }, why: "an item and the button change" },
+      { name: "close the menu", run: (d) => d.click("#open"),
+        limit: { drawn: 0.12, filled: 0.9, restyled: 24, laidOut: 26, visited: 60, shaped: 4, items: 900 }, why: "what was under the menu shows" },
+      { name: "a counter in a corner", run: (d) => d.eval("count.textContent = Number(count.textContent) + 1"),
+        limit: { drawn: 0.004, filled: 0.06, restyled: 4, laidOut: 8, visited: 30, shaped: 2, items: 20 }, why: "one digit changes" },
+      { name: "a picture that loads", run: (d) => d.eval("picture()"),
+        limit: { drawn: 0.01, filled: 0.1, restyled: 8, laidOut: 16, visited: 40, shaped: 2, items: 900 }, why: "a picture of 16 by 16 pixels shows" },
+      { name: "a drawing that changes", prepare: (d) => d.eval("draw()"), run: (d) => d.eval("draw()"),
+        limit: { drawn: 0.01, filled: 0.1, restyled: 0, laidOut: 0, visited: 4, shaped: 0, items: 20 }, why: "a canvas of 40 by 20 pixels changes" },
+      { name: "wheel", run: (d) => d.wheel(600, 300, 0, 100), moves: 0.7,
+        limit: { drawn: 0.55, filled: 3.6, clipped: 0.6, restyled: 0, laidOut: 0, visited: 8, shaped: 0, items: 400 },
+        why: "a strip comes into view, and the sidebar, the header and the bar are drawn over the moved pixels" },
+      { name: "cards that come below the view", run: (d) => d.eval("add(5)"),
+        limit: { drawn: 0.03, filled: 0.3, restyled: 40, laidOut: 50, visited: 200, shaped: 20, stacks: 0, items: 400 }, why: "only the scrollbar shows it" },
+      { name: "wheel while cards come below the view", prepare: (d) => d.eval("loads = true"), run: (d) => d.wheel(600, 300, 0, 100), moves: 0.7,
+        limit: { drawn: 0.55, filled: 3.6, clipped: 0.6, restyled: 40, laidOut: 50, visited: 200, shaped: 20, stacks: 0, items: 400 }, why: "as for the wheel alone" },
+      { name: "a box in a sheet over the page", prepare: (d) => d.eval("cover()"), run: (d) => d.eval(`document.querySelector("#sheet p").style.background = "#fecaca"`),
+        limit: { drawn: 0.4, filled: 1.4, clipped: 0.1, restyled: 24, laidOut: 6, visited: 40, shaped: 0, items: 400 }, why: "neither the page under the sheet nor the frames around the box show in it" },
+    ],
+  },
+  {
+    // 10,000 rows, of which it mounts those near the view.
+    name: "virtual list", dir: "apps/virtual-list/dist", ready: "[data-testid=virtual-row]",
+    actions: [
+      { name: "idle", run: () => wait(1000), limit: NOTHING, why: "nothing changes" },
+      { name: "wheel", run: (d) => d.wheel(500, 300, 0, 100), moves: 0.3,
+        limit: { drawn: 0.2, filled: 0.9, clipped: 0.25, restyled: 60, laidOut: 70, visited: 100, shaped: 30, items: 400 }, why: "two or three rows come into view" },
+      { name: "wheel again", run: (d) => d.wheel(500, 300, 0, 100), moves: 0.3,
+        limit: { drawn: 0.2, filled: 0.9, clipped: 0.25, restyled: 60, laidOut: 70, visited: 100, shaped: 30, items: 400 }, why: "two or three rows come into view" },
+    ],
+  },
+  {
+    // Monaco draws its overview of the text on a canvas, again for each letter.
+    name: "workbench", dir: "apps/workbench/dist", ready: ".monaco-editor .view-line",
+    actions: [
+      { name: "idle", run: () => wait(1000), limit: NOTHING, why: "nothing changes" },
+      { name: "blink", prepare: (d) => d.click({ x: 500, y: 200 }), run: () => wait(1200), limit: CARET, why: "only the caret changes" },
+      { name: "first letter", run: (d) => d.type("x"), limit: { drawn: 0.2, filled: 1.1, restyled: 130, laidOut: 70, visited: 220, shaped: 20, items: 1300 },
+        why: "a line, the overview, the tab and the status bar change" },
+      { name: "letter", run: (d) => d.type("x"), limit: { drawn: 0.2, filled: 1.1, restyled: 110, laidOut: 50, visited: 200, shaped: 14, items: 1300 },
+        why: "a line, the overview and the status bar change" },
+      { name: "Backspace", run: (d) => d.press("Backspace"), limit: { drawn: 0.2, filled: 1.1, restyled: 110, laidOut: 50, visited: 200, shaped: 14, items: 1300 },
+        why: "a line, the overview and the status bar change" },
+      { name: "Enter", run: (d) => d.press("Enter"), limit: { drawn: 0.75, filled: 3.4, restyled: 300, laidOut: 300, visited: 480, shaped: 100, items: 1300 },
+        why: "the lines below the caret go down, and Monaco places each one" },
+    ],
+  },
+  {
+    name: "shadcn", dir: "apps/shadcn/dist", ready: "[data-testid=open-menu]",
+    actions: [
+      { name: "idle", run: () => wait(1000), limit: NOTHING, why: "nothing changes" },
+      { name: "hover a tab", prepare: (d) => hover(d, "[data-testid=tab-security]"), run: (d) => hover(d, "[data-testid=tab-prefs]"),
+        limit: { drawn: 0.035, filled: 0.12, restyled: 20, laidOut: 10, visited: 24, shaped: 4, items: 120 }, why: "two tabs change" },
+      { name: "open a menu", run: (d) => d.click("[data-testid=open-menu]"),
+        limit: { drawn: 0.11, filled: 0.55, restyled: 420, laidOut: 400, visited: 360, shaped: 100, items: 260 },
+        why: "the menu shows. Radix gives the body another style, which lays the page out" },
+      { name: "hover an item", run: (d) => hover(d, "[data-testid=menu-item-archive]"),
+        limit: { drawn: 0.02, filled: 0.12, restyled: 40, laidOut: 8, visited: 36, shaped: 4, items: 140 }, why: "an item or two change" },
+      { name: "letter in a field", prepare: async (d) => { await d.press("Escape"); await d.waitForIdle(3); await d.click("[data-testid=input-name]"); await d.type("x"); },
+        run: (d) => d.type("x"),
+        limit: { drawn: 0.005, filled: 0.02, restyled: 4, laidOut: 8, visited: 24, shaped: 8, items: 20 }, why: "the text of the field changes" },
+    ],
+  },
+];
+
+async function hover(driver, selector) {
+  const { x, y, width, height } = await driver.queryRect(selector);
+  await driver.move(x + width / 2, y + height / 2);
+}
+
+function press(driver, kind, { x, y }) {
+  return driver.request("input.pointer", { kind, x, y, button: 0, buttons: kind === "up" ? 0 : 1, modifiers: 0, pointerId: 1 });
+}
+
+/** All counts, for a look at how far they are from their limits. */
+function shown(work) {
+  const share = ["drawn", "moved", "filled", "clipped"];
+  return Object.entries(work).map(([name, value]) => `${name} ${share.includes(name) ? `${(value * 100).toFixed(2)}%` : value}`).join(", ");
+}
+
+for (const page of PAGES) {
+  test(`${page.name}: small changes make little work`, { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 240_000 }, async (t) => {
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "redraw-guard-"));
+    let counting;
+    try {
+      const pack = path.join(work, "page.velpak");
+      execFileSync(process.env.VELLIUM_BIN ?? path.join(root, "target/debug/vellium" + suffix),
+        ["pack", path.join(root, page.dir), "--out", pack], { timeout: 15_000 });
+      counting = await CountingDriver.launch({
+        binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? path.join(root, "target/debug/vellium-runtime" + suffix),
+        args: [pack], width: 1000, height: 700, dpr: 1, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER, timeoutMs: 60_000,
+      });
+      const { driver } = counting;
+      await driver.waitForSelector(page.ready);
+      for (const size of page.sizes ?? [null]) {
+        if (size) await driver.eval(page.load(size));
+        for (const { name, prepare, run, limit, moves, draws = limit !== NOTHING, why } of page.actions) {
+          await t.test(size ? `${name}, ${size} blocks` : name, async (t) => {
+            await prepare?.(driver);
+            // The caret blinks for as long as it is there.
+            if (limit === NOTHING) await counting.settle();
+            const did = await counting.count(run);
+            t.diagnostic(shown(did));
+            if (draws) assert.ok(did.frames > 0, "it draws nothing, so this checks nothing");
+            const over = Object.entries(limit).filter(([count, most]) => did[count] > most);
+            const list = over.map(([count, most]) => `${count} is ${did[count]} and at most ${most} is allowed`);
+            if (moves && did.moved < moves) list.push(`${did.moved} of the window moved and at least ${moves} should`);
+            assert.equal(list.length, 0, `${list.join(", ")}. Expected: ${why}. Counted: ${shown(did)}`);
+          });
+        }
+      }
+    } finally {
+      await counting?.driver.close();
+      fs.rmSync(work, { recursive: true, force: true });
+    }
+  });
+}

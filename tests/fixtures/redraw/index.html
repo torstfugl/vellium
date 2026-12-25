@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html><head><meta charset="utf-8"><title>redraw</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; font: 14px/20px sans-serif; background: #f8fafc; color: #0f172a }
+  header { position: sticky; top: 0; z-index: 3; height: 48px; padding: 14px 20px; background: #ffffffcc; backdrop-filter: blur(8px); border-bottom: 1px solid #cbd5e1 }
+  #count { position: absolute; right: 20px; width: 60px; text-align: right }
+  header img, header canvas { position: absolute; top: 14px }
+  header img { right: 100px } header canvas { right: 130px }
+  #open { position: absolute; left: 220px; top: 10px; width: 80px; height: 28px }
+  #menu { position: fixed; z-index: 4; left: 220px; top: 44px; width: 180px; padding: 4px; background: #fff; border: 1px solid #cbd5e1; border-radius: 8px; box-shadow: 0 8px 16px #0003 }
+  #menu div, nav a { display: block; height: 28px; padding: 4px 8px; border-radius: 6px }
+  #menu div:hover, nav a:hover { background: #dbeafe }
+  nav { position: fixed; z-index: 2; left: 0; top: 48px; bottom: 0; width: 200px; padding: 12px; background: #f1f5f9; border-right: 1px solid #cbd5e1 }
+  main { margin-left: 200px; padding: 16px; opacity: .95 }
+  article { height: 96px; margin-bottom: 12px; padding: 12px; overflow: hidden; background: #fff; border: 1px solid #cbd5e1; border-radius: 12px; box-shadow: 0 1px 3px #0002 }
+  article:hover { background: #f0f9ff }
+  article b { display: block }
+  #sheet { position: fixed; z-index: 5; inset: 0; padding: 20px; background: #fff }
+  #sheet div { height: 100%; overflow: hidden; padding: 16px; border: 1px solid #cbd5e1; border-radius: 12px; box-shadow: 0 2px 12px #0003 }
+  #sheet p { margin: 60px; height: 300px; background: #dbeafe }
+  footer { position: fixed; z-index: 3; left: 220px; right: 20px; bottom: 12px; height: 40px; padding: 10px 16px; border-radius: 20px; background: #ffffffb0; backdrop-filter: blur(12px) }
+</style></head>
+<body>
+<header>Pages <button id="open">Menu</button><canvas width="40" height="20"></canvas><span id="count">0</span></header>
+<nav></nav>
+<main></main>
+<footer>Draft</footer>
+<script>
+const main = document.querySelector("main");
+document.querySelector("nav").innerHTML = Array.from({ length: 12 }, (_, i) => `<a>Page ${i}</a>`).join("");
+let cards = 0;
+/** Whether cards come below the view when the page scrolls, as in a list that loads more. */
+let loads = false;
+function add(count) {
+  const html = [];
+  for (const end = cards + count; cards < end; cards++) html.push(`<article><b>Card ${cards}</b><span>What card ${cards} says, in a few words.</span></article>`);
+  main.insertAdjacentHTML("beforeend", html.join(""));
+}
+function build(count) {
+  document.getElementById("sheet")?.remove();
+  main.textContent = "";
+  cards = 0;
+  loads = false;
+  add(count);
+  scrollTo(0, 0);
+}
+/** Covers the page with framed panels in each other, the last of which has a box in its middle. */
+function cover() {
+  const sheet = document.body.appendChild(document.createElement("section"));
+  sheet.id = "sheet";
+  sheet.innerHTML = "<div>".repeat(6) + "<p></p>" + "</div>".repeat(6);
+}
+function picture() {
+  const image = new Image(16, 16);
+  const color = "rgb(" + Math.floor(performance.now()) % 256 + ",0,0)";
+  image.src = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="8" fill="' + color + '"/></svg>');
+  document.querySelector("header img")?.remove();
+  document.querySelector("header").append(image);
+  return image.decode().catch(() => {}).then(() => true), true;
+}
+let strokes = 0;
+function draw() {
+  const canvas = document.querySelector("canvas").getContext("2d");
+  canvas.fillStyle = "teal";
+  canvas.fillRect(strokes++ * 7 % 40, 0, 4, 20);
+}
+addEventListener("scroll", () => { if (loads) add(5); });
+document.getElementById("open").addEventListener("click", () => {
+  const old = document.getElementById("menu");
+  if (old) return old.remove();
+  const menu = document.body.appendChild(document.createElement("div"));
+  menu.id = "menu";
+  menu.innerHTML = "<div>Open</div><div>Rename</div><div>Move</div><div>Delete</div>";
+});
+</script>
+</body></html>
