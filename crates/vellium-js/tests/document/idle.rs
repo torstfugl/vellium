@@ -227,8 +227,8 @@ fn idle_callbacks_run_right_after_a_key_is_shown_and_not_before_the_next() {
     runner.frame(tick(origin, 2, 2216)).unwrap();
     assert!(ran(&mut runner, 2212));
     assert!(!ran(&mut runner, 2400), "the next key can come");
-    assert!(!ran(&mut runner, 2699));
-    assert!(ran(&mut runner, 2700));
+    assert!(!ran(&mut runner, 3199));
+    assert!(ran(&mut runner, 3200));
 
     // No time is left before the next key here. One that would have to run in
     // the middle of it goes right after this one.
@@ -246,6 +246,6 @@ fn idle_callbacks_run_right_after_a_key_is_shown_and_not_before_the_next() {
         at(start + 245);
         runner.frame(tick(origin, frame, start + 245)).unwrap();
         assert_eq!(ran(&mut runner, start + 246), runs, "{timeout}");
-        assert_eq!(ran(&mut runner, start + 1000), !runs);
+        assert_eq!(ran(&mut runner, start + 1300), !runs);
     }
 }

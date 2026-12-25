@@ -4,8 +4,10 @@
 
 use std::time::{Duration, Instant};
 
-/// Someone who has not pressed a key for this long has stopped typing.
-const STOPPED: Duration = Duration::from_millis(500);
+/// Someone who has not pressed a key for this long has stopped typing. Gaps of
+/// half a second and more are common between words, and the idle callbacks that
+/// follow then come one after another, so that most keys would wait for one.
+const STOPPED: Duration = Duration::from_secs(1);
 /// Idle callbacks that waited this long get one turn all the same, right after
 /// a key is shown, so that they come to an end while someone types on.
 const LONGEST_WAIT: Duration = Duration::from_secs(2);
@@ -136,8 +138,8 @@ mod tests {
         assert_eq!(runs, [false, true, true, true, true]);
         // It starts too late to be done before the next key.
         assert!(typing.pause(start + ms(445), COST, None).is_some());
-        assert_eq!(typing.pause(start + ms(700), COST, None), Some(ms(200)));
-        assert!(typing.pause(start + ms(900), COST, None).is_none());
+        assert_eq!(typing.pause(start + ms(700), COST, None), Some(ms(700)));
+        assert!(typing.pause(start + ms(1400), COST, None).is_none());
     }
 
     #[test]
@@ -171,6 +173,15 @@ mod tests {
         assert_eq!(runs[1..3], [true, true]);
         assert!(runs[3..9].iter().all(|runs| !runs), "{runs:?}");
         assert!(runs[9]);
+    }
+
+    #[test]
+    fn work_does_not_start_in_a_pause_between_two_words() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        gaps(&mut typing, start, &[0, 300, 600, 1250]);
+        for late in [600, 700, 900] {
+            assert!(typing.pause(start + ms(1250 + late), COST, None).is_some());
+        }
     }
 
     #[test]
