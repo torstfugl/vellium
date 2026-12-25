@@ -38,11 +38,11 @@ pub(crate) struct Stack {
     pub numbered: bool,
 }
 
-/// A stack that gained or lost items, and the segments they were put in or
-/// taken from. Those still list the right items, however many.
+/// A box that gained or lost children, and the segments of a stack they were
+/// put in or taken from. Those still list the right items, however many.
 #[derive(Debug)]
 pub(crate) struct Spliced {
-    pub stack: Id,
+    pub parent: Id,
     pub segments: Vec<Id>,
 }
 
@@ -382,6 +382,11 @@ impl BoxTree<'_> {
             self[id].escapes = escapes(self, id);
         }
         let new: HashSet<Id> = fresh.iter().copied().collect();
+        let lists: Vec<_> = spliced
+            .iter()
+            .map(|splice| splice.parent)
+            .filter(|&id| self[id].stack.is_none())
+            .collect();
         // The other steps read the segments, so they come once all are cut.
         let flattened: Vec<_> = spliced
             .into_iter()
@@ -390,7 +395,7 @@ impl BoxTree<'_> {
         for (id, old) in before.into_iter().chain(flattened) {
             self.recheck(id, old, &new, enabled);
         }
-        for &id in fresh {
+        for &id in fresh.iter().chain(&lists) {
             self.update_stack(id, &new, enabled);
         }
     }
@@ -580,8 +585,16 @@ impl BoxTree<'_> {
     /// out flat for what it holds now. Returns a flat stack with what escaped
     /// it before.
     fn finish_splice(&mut self, splice: Spliced) -> Option<(Id, Escapes)> {
-        let Spliced { stack, segments } = splice;
+        let Spliced {
+            parent: stack,
+            segments,
+        } = splice;
         let node = &self[stack];
+        if node.stack.is_none() {
+            let old = node.escapes;
+            self[stack].escapes = escapes(self, stack);
+            return Some((stack, old));
+        }
         let reason = if node.children.len() < ENTER {
             Some(StackFallback::FewChildren)
         } else if !self[node.children[0]].escapes.solid {

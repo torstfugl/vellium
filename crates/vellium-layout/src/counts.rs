@@ -26,6 +26,8 @@ pub struct LayoutCounts {
     /// Child list changes that went into a stack's segments, and those that
     /// built the stack again, by reason.
     pub stacks_spliced: u64,
+    /// The changes that went into a box without segments.
+    pub lists_spliced: u64,
     pub splices_rejected: [u64; SpliceFallback::ALL.len()],
 }
 
@@ -62,8 +64,8 @@ impl std::fmt::Display for LayoutCounts {
         )?;
         write!(
             f,
-            "\nvellium-layout splices done={} rejected=",
-            self.stacks_spliced
+            "\nvellium-layout splices done={} lists={} rejected=",
+            self.stacks_spliced, self.lists_spliced
         )?;
         list(
             f,

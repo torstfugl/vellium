@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use vellium_layout::{LayoutCounts, SpliceFallback, StackFallback, StaticDocument};
 use vellium_types::{
     NodeId,
-    engine::DocumentEngine,
+    engine::{DocumentEngine, Query},
     fragment::{FragmentId, FragmentKind, FragmentTree},
     render::resource_channel,
 };
@@ -773,4 +773,203 @@ fn random_splices_match_a_full_layout() {
         println!("seed {seed}: {spliced} splices");
         assert!(spliced >= 10, "seed {seed}: {spliced} splices");
     }
+}
+
+/// A list with thousands of hidden children takes others in without a new box
+/// for it, and a child that is shown or hidden is one put in or taken out.
+#[test]
+fn a_list_of_mostly_hidden_children_is_spliced() {
+    let pack = Fixture::new(CSS).pack();
+    let mut pair = Pair::new(&pack);
+    let mut edits = Edits::new();
+    let list = edits.element(super::BODY, "div", &[]);
+    let nodes: Vec<_> = (0..2000)
+        .map(|index| {
+            let p = paragraph(&mut edits, list, 0, index);
+            if index >= 10 {
+                edits.attribute(p, "class", "hidden");
+            }
+            p
+        })
+        .collect();
+    pair.check(&mut edits, &String::new);
+    let mut check = |name: &str, edits: &mut Edits, spliced: u64| {
+        let counts = pair.check(edits, &|| name.into());
+        assert_eq!(counts.lists_spliced, spliced, "{name}: {counts}");
+    };
+    let live: Vec<_> = (10..50)
+        .map(|index| {
+            let p = paragraph(&mut edits, list, nodes[index], index);
+            edits.remove(list, nodes[index]);
+            p
+        })
+        .collect();
+    check("shown for hidden", &mut edits, 1);
+    let hidden: Vec<_> = live
+        .iter()
+        .map(|&p| {
+            let new = edits.create("p");
+            edits.attribute(new, "class", "hidden");
+            edits.insert(list, new, p);
+            edits.remove(list, p);
+            new
+        })
+        .collect();
+    check("hidden for shown", &mut edits, 1);
+    edits.attribute(hidden[7], "class", "");
+    edits.attribute(nodes[3], "class", "hidden");
+    edits.attribute(nodes[4], "class", "flex");
+    check("shown, hidden and another display", &mut edits, 1);
+    edits.remove(list, hidden[8]);
+    edits.attribute(hidden[9], "class", "hidden pad");
+    // Nothing that has a box.
+    check("hidden only", &mut edits, 0);
+    for &p in nodes[..10].iter().chain([&hidden[7]]) {
+        edits.attribute(p, "class", "hidden");
+    }
+    check("all hidden", &mut edits, 0);
+    edits.attribute(nodes[1999], "class", "");
+    check("the first shown", &mut edits, 0);
+}
+
+/// Random changes to short lists that hold every kind of child, many of them
+/// hidden, in boxes of several kinds. Styles are read between some of them, so
+/// that layout sees several changes of a style as one.
+fn run_lists(seed: u64) -> u64 {
+    const KINDS: [(&str, &str); 13] = [
+        ("p", ""),
+        ("p", "hidden"),
+        ("p", "hidden"),
+        ("div", "flex"),
+        ("p", "relative"),
+        ("div", "contents"),
+        ("span", ""),
+        ("p", "inline"),
+        ("p", "absolute"),
+        ("p", "cell"),
+        ("li", "decimal"),
+        ("div", "sticky"),
+        ("p", "half"),
+    ];
+    const LISTS: [&str; 12] = [
+        "",
+        "",
+        "striped",
+        "neighbor",
+        "before",
+        "before-block after",
+        "pre",
+        "flex",
+        "relative",
+        "cell",
+        "absolute",
+        "hidden",
+    ];
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let css = format!(
+        "{CSS} .sticky {{ position: sticky; top: 0 }} .half {{ height: 50% }}
+         .turned {{ transform: rotate(4deg) }}"
+    );
+    let pack = Fixture::new(&css).pack();
+    let mut pair = Pair::new(&pack);
+    let mut edits = Edits::new();
+    let scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
+    let mut lists: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut holders = HashSet::new();
+    for index in 0..4 {
+        // Some are in an item of another list.
+        let around = match lists.get(random.below(index + 1)) {
+            Some((_, nodes)) => nodes[0],
+            None => [scroll, super::BODY][random.below(2)],
+        };
+        holders.insert(around);
+        let list = edits.element(around, "div", &[("class", random.pick(&LISTS))]);
+        let nodes = (0..1 + random.below(30))
+            .map(|index| {
+                let node = edits.create("div");
+                let hidden = index > 0 && random.below(2) == 0;
+                edits.attribute(node, "class", if hidden { "hidden" } else { "" });
+                edits.text(node, &sentence(index, 3));
+                edits.insert(list, node, 0);
+                node
+            })
+            .collect();
+        lists.push((list, nodes));
+    }
+    let mut log = vec![format!("seed {seed}")];
+    let mut spliced = 0;
+    for step in 0..60 {
+        for _ in 0..=random.below(4) {
+            let which = random.below(lists.len());
+            let (list, nodes) = &mut lists[which];
+            let at = random.below(nodes.len());
+            match random.below(10) {
+                0..=2 => {
+                    let (tag, class) = random.pick(&KINDS);
+                    for _ in 0..=random.below(3) {
+                        let node = edits.create(tag);
+                        edits.attribute(node, "class", class);
+                        if random.below(4) > 0 {
+                            edits.text(node, &sentence(random.below(100), 4));
+                        }
+                        log.push(format!("insert {tag} .{class} {node} before {}", nodes[at]));
+                        edits.insert(*list, node, nodes[at]);
+                        nodes.insert(at, node);
+                    }
+                }
+                3 | 4 if nodes.len() > 1 && !holders.contains(&nodes[at]) => {
+                    let node = nodes.remove(at);
+                    log.push(format!("remove {node}"));
+                    edits.remove(*list, node);
+                    match random.below(3) {
+                        0 => edits.release(node),
+                        1 => {
+                            let (list, nodes) = &mut lists[random.below(4)];
+                            let to = random.below(nodes.len());
+                            log.push(format!("move {node} into {list} before {}", nodes[to]));
+                            edits.insert(*list, node, nodes[to]);
+                            nodes.insert(to, node);
+                        }
+                        _ => {}
+                    }
+                }
+                5..=7 => {
+                    let class = [random.pick(&KINDS).1, "hidden", "", "turned"][random.below(4)];
+                    log.push(format!("class {} = {class}", nodes[at]));
+                    edits.attribute(nodes[at], "class", class);
+                }
+                8 if random.below(4) == 0 => {
+                    let class = random.pick(&LISTS);
+                    log.push(format!("list {list} = {class}"));
+                    edits.attribute(*list, "class", class);
+                }
+                _ => {
+                    log.push("read a style".into());
+                    edits.flush(&mut [&mut pair.updated, &mut pair.reference]);
+                    for engine in [&mut pair.updated, &mut pair.reference] {
+                        let query = Query::ComputedStyle {
+                            node: NodeId::from_raw(super::BODY),
+                            pseudo: None,
+                            property: "color",
+                        };
+                        engine.query(&input(), query).unwrap();
+                    }
+                }
+            }
+        }
+        spliced += pair
+            .check(&mut edits, &|| format!("step {step}\n{}", log.join("\n")))
+            .lists_spliced;
+    }
+    spliced
+}
+
+#[test]
+fn random_changes_to_short_lists_match_a_full_layout() {
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..12".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let spliced: u64 = (from.parse().unwrap()..to.parse().unwrap())
+        .map(run_lists)
+        .sum();
+    assert!(spliced > 0, "no splices");
 }

@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: MIT
-//! Finds the changes to a long stack's child list that can go into its
-//! segments without building the stack's own box again.
+//! Finds the changes to a child list that can go into the box of the parent,
+//! or into its segments if that is a long stack, without building that box and
+//! going through all of the children again.
 use std::collections::HashSet;
 
 use style::{
     computed_values::white_space_collapse::T as Collapse, values::specified::box_::DisplayOutside,
 };
+use taffy::Display;
 use vellium_mirror::{ChildChanges, Document};
-use vellium_types::NodeId;
+use vellium_types::{NodeId, fragment::FragmentKind};
 
 use crate::{
     Id,
@@ -19,7 +21,10 @@ use crate::{
 /// Past this many separate places, building the stack again does less.
 const MAX_PLACES: usize = 64;
 
-/// Why a change to a long stack's child list builds the stack again.
+/// The same for boxes taken out of a list without segments.
+const MAX_LISTED: usize = 256;
+
+/// Why a change to a child list builds the parent's box again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpliceFallback {
     /// Markers count the items before them.
@@ -57,13 +62,30 @@ impl SpliceFallback {
     }
 }
 
-/// Boxes to take out of a stack, and elements to build boxes for.
+/// Boxes to take out of a box, and elements to build boxes for.
 #[derive(Debug)]
 pub(crate) struct Splice {
-    pub stack: Id,
+    /// The long stack or other block container.
+    pub parent: Id,
     pub removed: Vec<Id>,
     /// Elements in a row, and the kept box they come after, if any.
     pub inserted: Vec<(Option<Id>, Vec<NodeId>)>,
+}
+
+/// Whether a box without segments holds the boxes of its children in a list
+/// that others can go into. One in a table or right in the viewport is laid
+/// out by more than its own style.
+pub(crate) fn lists_blocks(document: &Document, boxes: &Boxes, id: Id) -> bool {
+    let node = &boxes[id];
+    node.stack.is_none()
+        && node.kind == FragmentKind::Box
+        && !node.anonymous
+        && !node.children.is_empty()
+        && matches!(node.style.display, Display::Block | Display::FlowRoot)
+        && node.parent.is_some_and(|parent| {
+            !boxes[parent].content.holds_cells() && boxes[parent].kind != FragmentKind::Viewport
+        })
+        && document.html_element(node.owner) != Some("legend")
 }
 
 /// The splice for changes to the children of the element with the box
@@ -89,7 +111,14 @@ pub(crate) fn plan(
     {
         return Err(SpliceFallback::ParentKind);
     }
-    if node.stack.as_ref().is_some_and(|stack| stack.numbered) {
+    let numbered = match &node.stack {
+        Some(stack) => stack.numbered,
+        None => node.children.iter().any(|&child| {
+            let css = boxes[child].css.as_ref();
+            css.is_some_and(counts_items)
+        }),
+    };
+    if numbered {
         return Err(SpliceFallback::Numbered);
     }
     let collapsing = css.get_inherited_text().white_space_collapse == Collapse::Collapse;
@@ -123,13 +152,38 @@ pub(crate) fn plan(
             })
     };
 
+    let was_hidden = |node| changes.hidden.contains(node) && !principals.contains_key(node);
+    // A hidden element parts the table cells and rows around it, and nothing
+    // tells where it was.
+    if changes.removed.iter().any(was_hidden)
+        && node.children.iter().any(|&child| {
+            let child = &boxes[child];
+            let inline = matches!(child.content, Content::Inline(_));
+            child.anonymous || inline && child.children.iter().any(|&id| boxes[id].anonymous)
+        })
+    {
+        return Err(SpliceFallback::Neighbor);
+    }
     let removed: Vec<_> = changes
         .removed
         .iter()
+        .filter(|&node| !was_hidden(node))
         .map(|&node| item(node))
         .collect::<Option<_>>()
         .ok_or(SpliceFallback::ChildKind)?;
+    if node.stack.is_none() {
+        // Each of them is looked up in the one list, which cannot get empty,
+        // as an empty box can have a line of its own.
+        if removed.len() > MAX_LISTED {
+            return Err(SpliceFallback::ManyPlaces);
+        }
+        if removed.len() == node.children.len() {
+            return Err(SpliceFallback::ParentKind);
+        }
+    }
     let gone: HashSet<_> = removed.iter().copied().collect();
+    // One that was hidden is still among the children.
+    let kept = |node| item(node).filter(|id| !gone.contains(id));
     let mut places = 0;
     for &id in &removed {
         let [before, after] = [false, true].map(|forward| boxes.beside(id, forward));
@@ -140,6 +194,8 @@ pub(crate) fn plan(
     }
     let mut inserted = Vec::new();
     let mut seen = HashSet::new();
+    // Going past all children, hidden ones too, is what a new box would do.
+    let mut steps = document.children(parent).map_or(0, <[_]>::len);
     for &node in &changes.inserted {
         if seen.contains(&node) {
             continue;
@@ -147,8 +203,9 @@ pub(crate) fn plan(
         let mut first = node;
         let mut after = None;
         while let Some(before) = document.previous_sibling(first) {
+            steps = steps.checked_sub(1).ok_or(SpliceFallback::ManyPlaces)?;
             if !changes.inserted.contains(&before) {
-                after = item(before);
+                after = kept(before);
                 if after.is_some() {
                     break;
                 }
@@ -174,7 +231,8 @@ pub(crate) fn plan(
                 } else if !has_no_box(node) {
                     return Err(SpliceFallback::ChildKind);
                 }
-            } else if item(node).is_some() {
+            } else if seen.len() == changes.inserted.len() || kept(node).is_some() {
+                // The box that follows is looked at below.
                 break;
             } else if !has_no_box(node) {
                 return Err(SpliceFallback::Neighbor);
@@ -196,7 +254,7 @@ pub(crate) fn plan(
         return Err(SpliceFallback::ManyPlaces);
     }
     Ok(Splice {
-        stack,
+        parent: stack,
         removed,
         inserted,
     })

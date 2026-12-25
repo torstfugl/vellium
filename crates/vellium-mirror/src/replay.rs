@@ -323,6 +323,16 @@ impl Document {
             edit.membership_changed |= change.membership_changed;
             edit.following.extend(change.following);
         }
+        for change in children.values_mut() {
+            let hidden = change.removed.iter().copied().filter(|&child| {
+                // A style that layout has not seen says nothing of the box.
+                !self.layout_changes.styles.contains(&child)
+                    && self
+                        .computed_style(child)
+                        .is_some_and(|css| css.get_display().is_none())
+            });
+            change.hidden = hidden.collect();
+        }
         self.snapshot_changes(&slots);
         let moved = relocated.clone();
         self.relocated.extend(relocated);

@@ -1051,11 +1051,20 @@ struct RecalcStyle<'a>(
     SharedStyleContext<'a>,
     &'a AtomicUsize,
     Option<&'a std::sync::Mutex<Vec<NodeId>>>,
-    &'a std::sync::Mutex<Vec<(NodeId, bool)>>,
+    &'a std::sync::Mutex<Vec<Restyled>>,
     Compared,
     /// Whether an element has another style for the selection or the caret.
     &'a AtomicBool,
 );
+
+/// An element that a traversal gave another style.
+struct Restyled {
+    id: NodeId,
+    /// Whether it has or had lines on its text.
+    decorated: bool,
+    /// Whether it had `display: none`.
+    hidden: bool,
+}
 
 /// The styles compared in one traversal, by their addresses. Elements that
 /// share a style mostly share the new one too.
@@ -1149,6 +1158,11 @@ parts_of_a_style! {
     table: |a, b| same(a.get_table(), b.get_table()),
     text: |a, b| same(a.get_text(), b.get_text()),
     ui: |a, b| same(a.get_ui(), b.get_ui()),
+}
+
+fn is_hidden(styles: &style::data::ElementStyles) -> bool {
+    let primary = styles.get_primary();
+    primary.is_some_and(|css| css.get_display().is_none())
 }
 
 /// Whether two style sets hold equal styles, so that a traversal that changed
@@ -1245,7 +1259,11 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                     })
                 };
                 let decorated = decorated(&before) || decorated(&data.styles);
-                self.3.lock().unwrap().push((id, decorated));
+                self.3.lock().unwrap().push(Restyled {
+                    id,
+                    decorated,
+                    hidden: is_hidden(&before),
+                });
             }
             element.0.dirty_descendants.set(false);
         }
@@ -1581,8 +1599,15 @@ impl Document {
         self.restyled_elements = visited.load(Ordering::Relaxed);
         // Marks on elements the traversal did not reach stay, without a list.
         self.dirty_children.get_mut().clear();
-        for (id, decorated) in changed.into_inner().unwrap() {
-            self.layout_changes.styles.insert(id);
+        for Restyled {
+            id,
+            decorated,
+            hidden,
+        } in changed.into_inner().unwrap()
+        {
+            if self.layout_changes.styles.insert(id) && hidden {
+                self.layout_changes.hidden.insert(id);
+            }
             if decorated {
                 self.layout_changes.decorated.insert(id);
             }

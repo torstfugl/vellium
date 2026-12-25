@@ -112,12 +112,14 @@ pub struct LayoutChanges {
     pub children: BTreeMap<NodeId, ChildChanges>,
     /// Elements whose computed or generated-content styles changed.
     pub styles: BTreeSet<NodeId>,
-    /// Whether the style of a selection or the color of a caret changed in
-    /// others.
-    pub overlays: bool,
+    /// Those of them that had `display: none` when layout last read them.
+    pub hidden: BTreeSet<NodeId>,
     /// Those of them with lines on their text, from themselves or an element
     /// around them, before or after the change.
     pub decorated: BTreeSet<NodeId>,
+    /// Whether the style of a selection or the color of a caret changed in
+    /// others.
+    pub overlays: bool,
     /// Elements taken from one parent or slot and put in another.
     pub moved: BTreeSet<NodeId>,
 }
@@ -129,6 +131,8 @@ pub struct LayoutChanges {
 pub struct ChildChanges {
     pub inserted: BTreeSet<NodeId>,
     pub removed: BTreeSet<NodeId>,
+    /// Removed elements that had `display: none` when layout last read them.
+    pub hidden: BTreeSet<NodeId>,
 }
 
 impl ChildChanges {
@@ -148,6 +152,7 @@ impl ChildChanges {
             self.remove(child);
         }
         self.inserted.extend(later.inserted);
+        self.hidden.extend(later.hidden);
     }
 }
 

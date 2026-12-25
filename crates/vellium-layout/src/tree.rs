@@ -133,6 +133,8 @@ pub(crate) struct BoxNode {
     pub label: Option<String>,
     /// The update that built this box or last kept it in a rebuilt parent.
     pub epoch: u32,
+    /// The update that built it.
+    pub built: u32,
     /// Built, but not yet linked to its parent.
     pub fresh: bool,
     pub emission: Emission,
@@ -231,12 +233,16 @@ impl Boxes {
         node.segment.or(node.parent)
     }
 
-    /// The box or segment before or after `id` on its level of a stack.
+    /// The box or segment before or after `id` in its parent or on its level
+    /// of a stack.
     pub fn beside(&self, id: Id, forward: bool) -> Option<Id> {
         let node = &self[id];
         let list = match (node.segment, node.parent) {
             (Some(segment), _) => &self[segment].children,
-            (None, Some(stack)) => &self[stack].stack.as_ref()?.top,
+            (None, Some(parent)) => match &self[parent].stack {
+                Some(stack) => &stack.top,
+                None => &self[parent].children,
+            },
             (None, None) => return None,
         };
         let at = splice::position(list, id);
@@ -568,6 +574,7 @@ impl<'a> BoxTree<'a> {
             hangs_marker: false,
             label: None,
             epoch,
+            built: epoch,
             fresh: true,
             emission: Emission {
                 stale: true,
