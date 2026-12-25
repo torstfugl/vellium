@@ -136,7 +136,10 @@ the flags.
 all siblings after it. `CascadeData` in `stylist.rs` now also keeps the most
 `+` in one selector, and the selectors that count siblings with the part of
 each that the parent has to match. The embedding then restyles only as many
-siblings as `+` reaches, where nothing counts the children of the parent.
+siblings as `+` reaches, where nothing counts the children of the parent. A
+selector that counts siblings without saying below what is asked for by
+`counts_anywhere`. One with `:host`, `::slotted()` or `::part()` is among those only
+if it also looks at siblings.
 
 ## Keep what the ancestor filter rejects for style sharing
 

@@ -1344,6 +1344,11 @@ fn an_insert_into_a_long_list_does_not_look_at_every_sibling() {
             middle,
             false,
         ),
+        (
+            ":root, :host, .c9::-webkit-slider-thumb, .list > .c1:has(> b > i:only-child) { width: 12px }",
+            middle,
+            false,
+        ),
         (".list > .c1:has(~ .c2) { width: 12px }", middle, true),
     ] {
         let (mut document, mut decoder, mut cascade) = load(&pack);
@@ -1425,7 +1430,7 @@ fn elements_that_changed_before_are_not_visited_again() {
         &setup,
         &[
             ".wide { width: 12px }",
-            ".list > .mark ~ .end { height: 7px }",
+            ".list > .mark ~ .end { width: 7px }",
             "list",
         ],
     );
@@ -1441,11 +1446,28 @@ fn elements_that_changed_before_are_not_visited_again() {
     assert!(document.restyled_elements() >= COUNT as usize);
     assert_eq!(width(&document, 1000), 12.0);
 
-    // Under such a rule the traversal looks at every child.
+    // No child is an `.end` that would look for a mark before it.
+    let class = batch_bytes(&[record(Opcode::SetAttr, 1000, CLASS, 0)], &["wide mark"]);
+    document.apply_journal(&mut decoder, &class).unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    let examined = document.examined_elements();
+    assert!(examined < 30, "{examined} elements");
+
+    // With one, the traversal looks at every child.
+    let end = [
+        record(Opcode::SetAttr, 1000, CLASS, 0),
+        record(Opcode::CreateElement, 2000, 7, 1),
+        record(Opcode::SetAttr, 2000, CLASS, 1),
+        record(Opcode::Insert, 100, 2000, 0),
+    ];
+    let end = batch_bytes(&end, &["wide", "end"]);
+    document.apply_journal(&mut decoder, &end).unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
     let last = 999 + COUNT;
     let class = batch_bytes(&[record(Opcode::SetAttr, last, CLASS, 0)], &["wide mark"]);
     document.apply_journal(&mut decoder, &class).unwrap();
     cascade.update(&mut document, media).unwrap();
+    assert_eq!(width(&document, 2000), 7.0);
     assert_eq!(width(&document, last), 12.0);
     assert!(document.examined_elements() >= COUNT as usize);
     let visited = document.restyled_elements();

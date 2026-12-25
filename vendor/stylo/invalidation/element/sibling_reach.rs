@@ -8,7 +8,7 @@ use crate::derives::*;
 use crate::dom::TElement;
 use crate::selector_parser::SelectorImpl;
 use selectors::matching::{matches_selector, MatchingContext};
-use selectors::parser::{Combinator, Component, Selector};
+use selectors::parser::{Combinator, Component, NthType, Selector};
 
 /// A selector with `~` or an `:nth-*()` that counts from the start, which can
 /// look at every sibling before an element.
@@ -35,11 +35,14 @@ pub struct SiblingReach {
 #[derive(Default)]
 struct Inner {
     adjacent: usize,
-    /// How many `:first-child` it has. The sibling after a new first child was
-    /// the first one before.
+    /// How many `:first-child` or `:only-child` it has. The sibling after a new
+    /// first child was the first one before.
     edges: usize,
     counts: bool,
     crosses: bool,
+    /// It has a `:host`, `::slotted()` or `::part()`, which take the match to
+    /// another tree.
+    other_tree: bool,
 }
 
 impl Inner {
@@ -56,7 +59,10 @@ impl Inner {
             Component::Combinator(Combinator::NextSibling) => self.adjacent += 1,
             Component::Combinator(Combinator::LaterSibling) => self.counts = true,
             Component::Combinator(_) => self.crosses = true,
-            Component::Nth(data) if data.is_simple_edge() => self.edges += 1,
+            // It matches as `:first-child:last-child` does.
+            Component::Nth(data) if data.is_simple_edge() || data.ty == NthType::OnlyChild => {
+                self.edges += 1
+            },
             Component::Nth(..) => self.counts = true,
             Component::NthOf(data) => {
                 self.counts = true;
@@ -73,11 +79,17 @@ impl Inner {
                     self.crosses = true;
                 }
             },
+            Component::Host(selector) => {
+                self.other_tree = true;
+                self.note(selector);
+            },
+            Component::Slotted(selector) => {
+                self.other_tree = true;
+                self.note([selector]);
+            },
+            Component::Part(..) => self.other_tree = true,
             // The parent of these is not one in the document tree.
-            Component::Slotted(..)
-            | Component::Part(..)
-            | Component::Host(..)
-            | Component::Scope
+            Component::Scope
             | Component::ImplicitScope
             | Component::ParentSelector => {
                 self.counts = true;
@@ -94,6 +106,7 @@ impl SiblingReach {
         let mut adjacent = 0;
         // Whether the siblings on the way to the next ancestor are counted.
         let mut counts = false;
+        let mut other_tree = false;
         let mut found = Vec::new();
         for (index, component) in selector.iter_raw_match_order().enumerate() {
             if let Component::Combinator(combinator) = component {
@@ -110,7 +123,7 @@ impl SiblingReach {
                     Combinator::NextSibling => adjacent += 1,
                     Combinator::LaterSibling => counts = true,
                     Combinator::PseudoElement => {},
-                    Combinator::SlotAssignment | Combinator::Part => self.counts_anywhere = true,
+                    Combinator::SlotAssignment | Combinator::Part => other_tree = true,
                 }
                 continue;
             }
@@ -118,9 +131,11 @@ impl SiblingReach {
             inner.component(component);
             adjacent += inner.adjacent + inner.edges;
             counts |= inner.counts;
+            other_tree |= inner.other_tree;
             self.counts_anywhere |= inner.counts && inner.crosses;
         }
-        self.counts_anywhere |= counts || scoped;
+        other_tree &= adjacent != 0 || !found.is_empty();
+        self.counts_anywhere |= counts || scoped || other_tree;
         self.adjacent = self.adjacent.max(adjacent);
         self.counting.append(&mut found);
     }
@@ -138,6 +153,11 @@ impl SiblingReach {
     /// Whether some selector can look at all siblings before an element.
     pub fn counts(&self) -> bool {
         self.counts_anywhere || !self.counting.is_empty()
+    }
+
+    /// Whether some selector counts siblings, and does not say below what.
+    pub fn counts_anywhere(&self) -> bool {
+        self.counts_anywhere
     }
 
     /// Whether a selector can look at all siblings before a child of `parent`.

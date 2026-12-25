@@ -1747,6 +1747,16 @@ impl Document {
         }) {
             return None;
         }
+        // Matching marks the parent of each element for which it gets to a `~`
+        // or an `:nth-*()`. An element that changes so that it would is visited
+        // for its own change.
+        let marks = ElementSelectorFlags::HAS_SLOW_SELECTOR
+            | ElementSelectorFlags::HAS_SLOW_SELECTOR_LATER_SIBLINGS;
+        if !parent.flags().intersects(marks)
+            && !rules.counting.iter().any(|reach| reach.counts_anywhere())
+        {
+            return Some(rules.adjacent);
+        }
         let mut caches = SelectorCaches::default();
         let mut context = MatchingContext::new(
             MatchingMode::Normal,
