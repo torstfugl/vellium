@@ -2346,6 +2346,7 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
         ("left", LonghandId::Left),
     ];
     const CLASSES: [&str; 8] = ["", "a", "b", "c", "d", "a b", "c d", "a c"];
+    let edit_strings = [&CLASSES[..], &["5px"]].concat();
     let pack = fixture();
     let media = screen(800.0, 600.0, 1.0);
     let hover = vellium_types::journal::ElementState::HOVER.bits();
@@ -2438,6 +2439,10 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
             }
             parents.insert(SHADOW, HOST);
         }
+        for (atom, property) in [(31, "width"), (32, "top")] {
+            setup.push(record(Opcode::DefineAtom, atom, strings.len() as u32, 3));
+            strings.push(property);
+        }
         let mut assigned = Vec::new();
         let mut assign = |children: &std::collections::BTreeMap<u32, Vec<u32>>,
                           records: &mut Vec<Record>| {
@@ -2472,6 +2477,14 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
                         records.push(record(Opcode::SetAttr, node, CLASS, class));
                         continue;
                     }
+                    4 if random(2) == 0 => {
+                        let value = [0, CLASSES.len() as u32][random(2) as usize];
+                        records.push(Record {
+                            flags: random(2) as u8 * STYLE_IMPORTANT,
+                            ..record(Opcode::SetStyle, node, 31 + random(2), value)
+                        });
+                        continue;
+                    }
                     3 => {
                         let value = random(2) * hover;
                         records.push(record(Opcode::SetState, node, hover, value));
@@ -2504,7 +2517,7 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
                 parents.insert(node, parent);
             }
             assign(&children, &mut records);
-            batches.push(batch_bytes(&records, &CLASSES));
+            batches.push(batch_bytes(&records, &edit_strings));
             last.push(records);
             let batch = batches.last().unwrap();
             document.apply_journal(&mut decoder, batch).unwrap();
