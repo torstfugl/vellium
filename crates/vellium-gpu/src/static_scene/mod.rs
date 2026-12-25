@@ -832,7 +832,7 @@ impl StaticRenderer {
         let tiles::Updates {
             tiles: updates,
             areas,
-        } = cache.updates(frame, self.resources.changed());
+        } = cache.updates(frame, &self.resources);
         let changed = updates.iter().any(|update| *update != Update::Keep);
         let shifts = updates
             .iter()

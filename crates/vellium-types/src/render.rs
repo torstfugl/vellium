@@ -459,16 +459,23 @@ pub enum ResourceUpdate {
 
 impl ResourceUpdate {
     /// Whether the update can change a frame that is already drawn. A new
-    /// glyph can't, because only frames sent after it use it, nor can freeing
-    /// one that they no longer use.
+    /// glyph or image can't, because a key names the same bitmap for good and
+    /// only frames sent after it use it, nor can freeing one that they no
+    /// longer use.
     pub fn changes_drawn_frames(&self) -> bool {
-        !matches!(
-            self,
-            Self::PutGlyph { .. }
-                | Self::Free {
-                    key: ResourceKey::Glyph(_)
-                }
-        )
+        matches!(self, Self::RetireDocument) || self.canvas().is_some()
+    }
+
+    /// The canvas whose bitmap the update changes.
+    pub fn canvas(&self) -> Option<NodeId> {
+        match self {
+            Self::ResizeCanvas { id, .. }
+            | Self::SubmitCanvas { id, .. }
+            | Self::Free {
+                key: ResourceKey::Canvas(id),
+            } => Some(*id),
+            _ => None,
+        }
     }
 }
 

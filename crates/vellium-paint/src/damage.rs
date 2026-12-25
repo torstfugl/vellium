@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_types::{
-    Rect,
+    DocumentId, NodeId, Rect,
     render::{ResourceSeq, Viewport},
 };
 
 use crate::{
-    BorderSide, BorderStyle, CommittedFrame, Damage, DisplayItem, EffectId, Frame, Matrix,
-    Primitive, PropertyTrees, RoundedRect,
+    BorderSide, BorderStyle, CommittedFrame, Damage, DisplayItem, EffectId, Frame, ImageSource,
+    Matrix, Primitive, PropertyTrees, RoundedRect,
     aligned::aligned,
     hit::world_transforms,
     planes, planes_of,
@@ -97,17 +97,19 @@ pub fn frame_damage(
     if previous.frame.property_trees != next.property_trees {
         return Damage::Full;
     }
-    drawn_damage(previous, viewport, next, changed)
+    drawn_damage(previous, viewport, next, changed, &FxHashSet::default())
 }
 
 /// Like [`frame_damage`], and also follows boxes that fade or move, whose
-/// property trees differ. The areas only say which pixels to draw again. Empty
+/// property trees differ, and `canvases` that have other pixels though
+/// `changed` leaves them out. The areas only say which pixels to draw again. Empty
 /// ones do not mean that the frames are the same in other ways.
 pub fn drawn_damage(
     previous: &CommittedFrame,
     viewport: Viewport,
     next: &Frame,
     changed: ResourceSeq,
+    canvases: &FxHashSet<(DocumentId, NodeId)>,
 ) -> Damage {
     let old = &previous.frame;
     if old.focus != next.focus || previous.viewport != viewport || changed > old.resource_updates {
@@ -125,7 +127,7 @@ pub fn drawn_damage(
         }
         moved
     };
-    if moved.is_none() && old.display_list == next.display_list {
+    if moved.is_none() && canvases.is_empty() && old.display_list == next.display_list {
         return Damage::Rects {
             base: previous.id,
             rects: Box::new([]),
@@ -136,6 +138,7 @@ pub fn drawn_damage(
         (old, before_world),
         (next, &world),
         moved.as_ref(),
+        canvases,
         viewport,
     ) else {
         return Damage::Full;
@@ -237,6 +240,7 @@ fn differences(
     (old, before_world): Drawn<'_>,
     (next, world): Drawn<'_>,
     moved: Option<&Moved>,
+    canvases: &FxHashSet<(DocumentId, NodeId)>,
     viewport: Viewport,
 ) -> Option<Vec<Change>> {
     let (olds, nexts) = (&old.display_list, &next.display_list);
@@ -261,7 +265,10 @@ fn differences(
             continue;
         };
         let moves = moved.is_some_and(|m| m.has(next));
-        if !moves && (same_list || &olds[old] == next) {
+        if !moves && (same_list || same_pixels(&olds[old], next)) {
+            if canvas(next).is_some_and(|id| canvases.contains(&(next.document, id))) {
+                changed_next.push(index);
+            }
             continue;
         }
         if !moves
@@ -286,6 +293,30 @@ fn differences(
         add(&nexts[index], world, index + 1, nexts[index].ink()?)?;
     }
     Some(changes)
+}
+
+/// The canvas that an item shows.
+fn canvas(item: &DisplayItem) -> Option<NodeId> {
+    match &item.primitive {
+        Primitive::Image(image) => match image.source {
+            ImageSource::Canvas { id, .. } => Some(id),
+            ImageSource::Decoded(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether two items draw the same. What a canvas holds is not in its item, and
+/// the version there goes up with every resource.
+fn same_pixels(a: &DisplayItem, b: &DisplayItem) -> bool {
+    let (Primitive::Image(x), Primitive::Image(y)) = (&a.primitive, &b.primitive) else {
+        return a == b;
+    };
+    canvas(a).is_some()
+        && canvas(a) == canvas(b)
+        && (a.document, a.id, a.bounds, a.properties) == (b.document, b.id, b.bounds, b.properties)
+        && (x.src, x.dst, x.sampling) == (y.src, y.dst, y.sampling)
+        || a == b
 }
 
 /// How far from the edges of a box its round corners show, with room for the

@@ -8,7 +8,7 @@ use std::{
 use vellium_canvas::Bitmap as CanvasBitmap;
 use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use guillotiere::{AllocId, AtlasAllocator, size2};
 use vellium_types::{
@@ -92,8 +92,11 @@ const BELT_CHUNK: u64 = 1024 * 1024;
 
 pub(super) struct Resources {
     watermark: ResourceSeq,
-    /// The last update applied that changes frames already drawn.
+    /// The last update applied that changes frames already drawn, other than
+    /// in their canvases.
     changed: ResourceSeq,
+    /// The last update applied to each canvas.
+    drawn_canvases: FxHashMap<(DocumentId, NodeId), ResourceSeq>,
     floor: ResourceSeq,
     entries: FxHashMap<(DocumentId, ResourceKey), Resource>,
     /// Whether any entry may be freed and still there.
@@ -141,6 +144,7 @@ impl Resources {
         Self {
             watermark: ResourceSeq(0),
             changed: ResourceSeq(0),
+            drawn_canvases: FxHashMap::default(),
             floor: ResourceSeq(0),
             entries: FxHashMap::default(),
             has_freed: false,
@@ -161,6 +165,15 @@ impl Resources {
 
     pub fn changed(&self) -> ResourceSeq {
         self.changed
+    }
+
+    /// The canvases that look different after `seq`.
+    pub fn canvases_since(&self, seq: ResourceSeq) -> FxHashSet<(DocumentId, NodeId)> {
+        let drawn = self.drawn_canvases.iter();
+        drawn
+            .filter(|&(_, &last)| last > seq)
+            .map(|(&canvas, _)| canvas)
+            .collect()
     }
 
     pub fn floor(&self) -> ResourceSeq {
@@ -324,6 +337,7 @@ impl Resources {
                     }
                 }
                 let changes = message.update.changes_drawn_frames();
+                let drawn = message.update.canvas().map(|id| (message.document, id));
                 self.apply_one(
                     device,
                     queue,
@@ -332,7 +346,9 @@ impl Resources {
                     &mut encoder,
                     (message, &following),
                 )?;
-                if changes {
+                if let Some(canvas) = drawn {
+                    self.drawn_canvases.insert(canvas, self.watermark);
+                } else if changes {
                     self.changed = self.watermark;
                 }
             }
@@ -904,6 +920,9 @@ impl Resources {
             });
             !versions.is_empty()
         });
+        let canvases = &self.canvases;
+        self.drawn_canvases
+            .retain(|id, last| *last > watermark || canvases.contains_key(id));
         self.floor = watermark;
         self.drop_empty_pages();
         Ok(())

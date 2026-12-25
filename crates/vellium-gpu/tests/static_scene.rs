@@ -4327,19 +4327,175 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
 
     assert!(uploads > 2, "{uploads} new glyphs");
 
-    // Any other resource can change what is already drawn.
+    // No frame drawn before can use a new gradient or image.
     let ramp = vellium_types::render::GradientKey(9);
     let ramp = ResourceUpdate::PutGradient {
         key: ramp,
         ramp: solid_bitmap([4, 1], [0, 0, 0, 255]),
     };
-    let mut next = scene.commit(sender.send(ramp).unwrap());
-    next.id = FrameId(previous.id.0 + 1);
-    next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, sender.changed());
-    assert_eq!(next.frame.damage, Damage::Full);
-    gpu.drain_resources(&receiver).unwrap();
-    assert_tiles_equal(&mut gpu, &next);
-    assert_eq!(gpu.tile_stats().rasterized, 6);
+    let image = ResourceUpdate::PutImage {
+        key: ImageKey(9),
+        bitmap: solid_bitmap([4, 4], [0, 0, 0, 255]),
+    };
+    for update in [ramp, image] {
+        let mut next = scene.commit(sender.send(update).unwrap());
+        next.id = FrameId(previous.id.0 + 1);
+        next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, sender.changed());
+        gpu.drain_resources(&receiver).unwrap();
+        assert_tiles_equal(&mut gpu, &next);
+        assert_eq!(gpu.tile_stats().rasterized, 0);
+        previous = next;
+    }
+}
+
+/// A box that grows is drawn again only at its edges, boxes that change places
+/// only where they are, and a canvas alone when it gets other pixels.
+#[test]
+fn random_boxes_that_grow_or_change_places_match_a_full_draw() {
+    let Some(mut gpu) = gpu() else { return };
+    let (sender, receiver) = resource_channel();
+    let (mut tiles, mut drawn) = (0, 0);
+    for seed in faded_seeds() {
+        let mut state = 0x9e37_79b9_u32.wrapping_mul(seed + 1);
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            (state % below) as f32
+        };
+        let scale = [1.0, 1.25, 1.5][seed as usize % 3];
+        let mut scene = Scene::new([700, 600], scale, solid(color(0.9, 0.9, 0.9)));
+        let mut boxes = Vec::new();
+        for _ in 0..12 {
+            let mut style = solid(color(random(255) / 255.0, random(255) / 255.0, 0.3));
+            if random(3) == 0.0 {
+                style.art.background_color.alpha = 0.5;
+            }
+            if random(2) == 0.0 {
+                style.box_paint.radii = [position(random(4) / 20.0, random(4) / 20.0); 4];
+                if random(2) == 0.0 {
+                    let radius = random(24);
+                    let across = [radius, random(24)][random(2) as usize];
+                    style.box_paint.radii = [Position2D {
+                        x: length(across),
+                        y: length(radius),
+                    }; 4];
+                }
+            }
+            let border = random(3) * random(5);
+            let side = |shade: f32| BorderSide {
+                style: BorderStyle::Solid,
+                color: color(shade, 0.0, shade),
+            };
+            let shade = random(4) / 4.0;
+            style.box_paint.border = Edges {
+                top: side(shade),
+                right: side(1.0 - shade),
+                bottom: side(shade),
+                left: side(shade),
+            };
+            if random(3) == 0.0 {
+                style.art.box_shadows = Box::new([Shadow {
+                    offset: point(random(20) - 10.0, random(20) - 10.0),
+                    blur: random(24),
+                    spread: random(12) - 4.0,
+                    color: color(0.0, random(2), 0.0),
+                    inset: random(4) == 0.0,
+                }]);
+            }
+            if random(6) == 0.0 {
+                style.properties.backdrop_filters = Box::new([Filter::Blur(random(20) / 4.0)]);
+            }
+            if random(6) == 0.0 {
+                style.properties.opacity = 0.5;
+            }
+            let rect = Rect::new(
+                random(400) + random(4) / 4.0,
+                random(300) + random(4) / 4.0,
+                random(200) + 1.0,
+                random(200) + 1.0,
+            );
+            let item = scene.add(ROOT, rect, style);
+            item.border = Edges {
+                top: border,
+                right: border,
+                bottom: random(5),
+                left: border,
+            };
+            boxes.push(item.id);
+        }
+        let canvas = NodeId::new(900 + seed, 0).unwrap();
+        let size = [60, 40];
+        sender
+            .send(ResourceUpdate::ResizeCanvas { id: canvas, size })
+            .unwrap();
+        let rect = Rect::new(random(400), random(300), 60.0, 40.0);
+        canvas_fragment(&mut scene, canvas, rect, size);
+        boxes.push(FragmentId(scene.tree.nodes.len() as u64));
+        let mut previous = scene.commit(sender.watermark());
+        gpu.drain_resources(&receiver).unwrap();
+        if let Some(differences) = tile_differences(&mut gpu, &previous) {
+            panic!("seed {seed}: {differences}");
+        }
+        for step in 2..12 {
+            let mut edits = Vec::new();
+            for _ in 0..=random(3) as u32 / 2 {
+                let kind = random(6) as u32;
+                let id = boxes[random(12) as usize];
+                edits.push((kind, id));
+                match kind {
+                    0 => {
+                        let [definition, select] =
+                            canvas_paint([random(255) as u8, random(255) as u8, 0, 255]);
+                        let rect = [random(30), random(20), 25.0, 20.0].map(f64::from);
+                        sender
+                            .send(ResourceUpdate::SubmitCanvas {
+                                id: canvas,
+                                stream: canvas_stream(&[
+                                    definition,
+                                    select,
+                                    (14, canvas_rect(rect)),
+                                ]),
+                            })
+                            .unwrap();
+                    }
+                    1 | 2 => {
+                        let mut children = scene.tree.nodes[&ROOT].children.to_vec();
+                        let taken = children.remove(random(13) as usize);
+                        children.insert(random(13) as usize, taken);
+                        scene.tree.nodes.get_mut(&ROOT).unwrap().children = children.into();
+                    }
+                    _ => {
+                        let rect = &mut scene.tree.nodes.get_mut(&id).unwrap().border_box;
+                        let by = random(120) / 4.0 - 10.0;
+                        match random(5) as u32 {
+                            0 | 1 => rect.size.height = (rect.size.height + by).max(1.0),
+                            2 => rect.size.width = (rect.size.width + by).max(1.0),
+                            3 => {
+                                rect.origin.y -= by;
+                                rect.size.height = (rect.size.height + by).max(1.0);
+                            }
+                            _ => rect.origin.x += by,
+                        }
+                    }
+                }
+            }
+            let mut next = scene.commit(sender.watermark());
+            next.id = FrameId(step);
+            next.frame.damage =
+                frame_damage(&previous, next.viewport, &next.frame, sender.changed());
+            gpu.drain_resources(&receiver).unwrap();
+            // The shader measures from the middle of a box, so a soft edge that stays
+            // can round the other way once the box is wider.
+            if let Some(differences) = tile_differences_over(&mut gpu, &next, 1) {
+                panic!("seed {seed} step {step} {edits:?}: {differences}");
+            }
+            tiles += 4;
+            drawn += gpu.tile_stats().rasterized;
+            previous = next;
+        }
+    }
+    assert!(drawn < tiles * 3 / 4, "{drawn} of {tiles} tiles drawn");
 }
 
 /// Edits, hovers and scrolls of a page without a background, painted from the

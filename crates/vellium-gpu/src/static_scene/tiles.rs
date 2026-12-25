@@ -6,13 +6,11 @@ use vellium_paint::{
     CommittedFrame, Damage, EffectId, Primitive, ScrollId, ScrollNode, Scrolled, chrome_damage,
     drawn_damage, scrolled,
 };
-use vellium_types::{
-    Rect,
-    render::{ResourceSeq, Viewport},
-};
+use vellium_types::{Rect, render::Viewport};
 
 use super::{
     regions::parts,
+    resources::Resources,
     targets::{Surface, Target},
 };
 
@@ -155,20 +153,30 @@ impl TileCache {
         }
     }
 
-    /// `changed` is the last resource update that changes frames already drawn.
-    pub fn updates(&self, frame: &CommittedFrame, changed: ResourceSeq) -> Updates {
+    pub fn updates(&mut self, frame: &CommittedFrame, resources: &Resources) -> Updates {
         let Some(old) = &self.previous else {
             return self.all();
         };
         let a = &old.frame;
         let b = &frame.frame;
+        let changed = resources.changed();
         if changed > a.resource_updates {
             return self.all();
         }
+        let canvases = resources.canvases_since(a.resource_updates);
         let pixels = |rects: &[Rect]| {
             let pixels = |&rect| pixel_bounds(rect, frame.viewport, false);
             rects.iter().filter_map(pixels).collect()
         };
+        if !canvases.is_empty() {
+            let damage = drawn_damage(old, frame.viewport, b, changed, &canvases);
+            // One of them can be under the group that this is kept for.
+            self.below = None;
+            return match damage {
+                Damage::Rects { rects, .. } => self.damaged(pixels(&rects)),
+                Damage::Full => self.all(),
+            };
+        }
         if a.property_trees == b.property_trees && same_items(old, frame) {
             return self.damaged(Vec::new());
         }
@@ -188,7 +196,7 @@ impl TileCache {
             }
             // Something fades or moves, or frames between these two were never
             // drawn.
-            _ => drawn_damage(old, frame.viewport, b, changed),
+            _ => drawn_damage(old, frame.viewport, b, changed, &canvases),
         };
         let Damage::Rects { rects, .. } = damage else {
             return self.all();
