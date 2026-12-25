@@ -1486,8 +1486,16 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn commit_frame(&mut self, tick: FrameTick) -> Result<FrameResult, DocumentError> {
-        let budget = (self.realm.clock)() + TASK_BUDGET;
-        self.run_tasks(tick.commit_deadline.min(budget), &mut || false)?;
+        let now = (self.realm.clock)();
+        let budget = now + TASK_BUDGET;
+        // A frame that is late anyway leaves the tasks their turn, or slow
+        // frames in a row would keep selectionchange and timers from running.
+        let deadline = if tick.commit_deadline <= now {
+            budget
+        } else {
+            tick.commit_deadline.min(budget)
+        };
+        self.run_tasks(deadline, &mut || false)?;
         self.animation_callbacks(tick)?;
         let resize = self.enter(|scope, realm| realm.prepare_render(scope))?;
         let had_children = !self.children.is_empty();

@@ -1193,3 +1193,30 @@ fn timers_that_came_due_before_a_key_run_before_what_the_key_posts() {
         r#""key,task,early,from key,late""#
     );
 }
+
+#[test]
+fn a_late_frame_runs_the_tasks_that_wait() {
+    support::initialize_v8();
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner
+        .eval("globalThis.order = []; onkeydown = () => order.push('key'); setTimeout(() => order.push('timer'), 0);")
+        .unwrap();
+    clock.set(origin + Duration::from_millis(100));
+    let late = tick(origin, 1, 16);
+    assert!(late.commit_deadline < clock.get());
+    runner.frame(late).unwrap();
+    runner.input(&key_task(origin, "a", "KeyA", 100)).unwrap();
+    assert_eq!(runner.eval("order.join()").unwrap(), r#""timer,key""#);
+}
