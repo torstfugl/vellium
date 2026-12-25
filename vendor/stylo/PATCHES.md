@@ -133,5 +133,17 @@ compounds behind the first combinator. A rule such as
 `:where(.gap > :not(:last-child))`, which utility stylesheets have by the
 hundred, has its only combinator inside of `:where()`, so it was matched in
 full against every element. In `stylist.rs`, a selector that is one compound
-now takes the hashes from the one selector in its `:where()` or `:is()`. The
-results of the selectors for style sharing also get their room at once.
+now takes the hashes from the one selector in its `:where()` or `:is()`.
+
+## Keep what the ancestor filter rejects for style sharing
+
+Upstream candidate. Before an element shares the style of another, both are
+matched against all selectors that look at more than the element itself. Each
+utility for the children of an element, such as `.divide > * + *`, is one that
+every element has to be checked for. In `stylist.rs`, the selectors that the
+filter does not reject are now kept with the hashes in the filter, so that
+elements with the same ancestors do not go through the others again. Each
+rebuild of the selectors gets a new number, which the kept ones are looked up
+by. `selector_map.rs` can look up the entries for any element apart from the
+others, `bloom.rs` tells the hashes in the filter, and in `sharing/mod.rs` the
+results are the positions of the selectors that match and not a bit for each.

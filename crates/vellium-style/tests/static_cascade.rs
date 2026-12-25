@@ -2123,6 +2123,31 @@ fn random_selector(random: &mut dyn FnMut(u32) -> u32, inside: u32, most: u32) -
     selector
 }
 
+fn style_seeds(usual: &str) -> (u32, u32) {
+    let seeds = std::env::var("VELLIUM_STYLE_SEEDS").unwrap_or_else(|_| usual.into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    (from.parse().unwrap(), to.parse().unwrap())
+}
+
+/// Rules as a utility stylesheet has them, which every element is checked for
+/// before it shares a style. Some match in a test's lists and most do not.
+fn filler_rules() -> Vec<String> {
+    let class = |index: u32| match index {
+        0 => "a".to_owned(),
+        1 => "b".to_owned(),
+        _ => format!("z{index}"),
+    };
+    (0..24)
+        .map(|index| match index % 2 {
+            0 => format!(
+                ":where(.{} > :not(:last-child)) {{ --f: {index} }}",
+                class(index / 2)
+            ),
+            _ => format!(".{} > * + * {{ --f: {index} }}", class(index / 2)),
+        })
+        .collect()
+}
+
 /// A rule styles the elements that a query finds with its selector. The query
 /// looks at each element by itself, without the filter of what its ancestors
 /// have and without sharing styles.
@@ -2133,8 +2158,9 @@ fn random_rules_style_what_a_query_finds() {
     const CLASSES: [&str; 6] = ["", "a", "b", "c", "a b", "c d"];
     let pack = fixture();
     let url = Url::parse("https://pack.test/index.html").unwrap().into();
+    let (from, to) = style_seeds("0..150");
     let mut found = 0;
-    for seed in 0..150_u32 {
+    for seed in from..to {
         let mut state = (seed + 1).wrapping_mul(0x9e37_79b9) | 1;
         let mut random = move |below: u32| {
             state ^= state << 13;
@@ -2165,15 +2191,14 @@ fn random_rules_style_what_a_query_finds() {
             .enumerate()
             .map(|(index, selector)| format!("{selector} {{ --r{index}: 1 }}"))
             .collect();
-        let strings: Vec<&str> = CLASSES
-            .into_iter()
-            .chain(rules.iter().map(String::as_str))
-            .collect();
+        let fillers = filler_rules();
+        let sheet: Vec<&str> = rules.iter().chain(&fillers).map(String::as_str).collect();
+        let strings = [&CLASSES[..], &sheet].concat();
         let mut setup = vec![
             record(Opcode::CreateSheet, 900, u32::MAX, 0),
             record(Opcode::AdoptSheet, 1, 900, 0),
         ];
-        for index in 0..rules.len() as u32 {
+        for index in 0..sheet.len() as u32 {
             let text = CLASSES.len() as u32 + index;
             setup.push(record(Opcode::SheetInsert, 900, index, text));
         }
@@ -2223,7 +2248,7 @@ fn random_rules_style_what_a_query_finds() {
             }
         }
     }
-    assert!(found > 10_000, "{found} matches");
+    assert!(found > 60 * (to - from) as usize, "{found} matches");
 }
 
 /// Rules made of random selectors, on lists in lists with a shadow tree, give
@@ -2253,10 +2278,10 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
     let pack = fixture();
     let media = screen(800.0, 600.0, 1.0);
     let hover = vellium_types::journal::ElementState::HOVER.bits();
-    let seeds = std::env::var("VELLIUM_STYLE_SEEDS").unwrap_or_else(|_| "0..60".into());
-    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let (from, to) = style_seeds("0..60");
     let mut failures = Vec::new();
-    for seed in from.parse::<u32>().unwrap()..to.parse().unwrap() {
+    let fillers = filler_rules();
+    for seed in from..to {
         let mut state = (seed + 1).wrapping_mul(0x9e37_79b9) | 1;
         let mut random = move |below: u32| {
             state ^= state << 13;
@@ -2284,6 +2309,9 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
                 selector.push(')');
             }
             rules.push((inner, format!("{selector} {{ {property}: 7px }}")));
+        }
+        if seed % 4 == 3 {
+            rules.extend(fillers.iter().map(|rule| (false, rule.clone())));
         }
         let mut strings: Vec<&str> = CLASSES.to_vec();
         let mut setup = vec![

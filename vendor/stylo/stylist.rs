@@ -7,6 +7,7 @@
 use crate::AllocErr;
 use crate::ArcSlice;
 use crate::FxHashMap;
+use crate::bloom::StyleBloom;
 use crate::applicable_declarations::{
     ApplicableDeclarationBlock, ApplicableDeclarationList, CascadePriority, ScopeProximity,
 };
@@ -84,7 +85,6 @@ use dom::{DocumentState, ElementState};
 use malloc_size_of::MallocUnconditionalShallowSizeOf;
 use malloc_size_of::{MallocShallowSizeOf, MallocSizeOf, MallocSizeOfOps};
 use selectors::attr::{CaseSensitivity, NamespaceConstraint};
-use selectors::bloom::BloomFilter;
 use selectors::matching::{
     MatchingContext, MatchingMode, NeedsSelectorFlags, SelectorCaches, SubjectOrPseudoElement,
     matches_complex_selector, matches_selector, selector_may_match,
@@ -96,11 +96,14 @@ use selectors::parser::{
 };
 use selectors::visitor::{SelectorListKind, SelectorVisitor};
 use servo_arc::{Arc, ArcBorrow, ThinArc};
-use smallbitvec::SmallBitVec;
+
 use smallvec::SmallVec;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 use std::mem;
+use std::rc::Rc;
+use std::sync::atomic::{self, AtomicUsize};
 use std::sync::{LazyLock, Mutex};
 use style_traits::ParsingMode;
 
@@ -1953,7 +1956,7 @@ impl Stylist {
     pub fn match_revalidation_selectors<E>(
         &self,
         element: E,
-        bloom: Option<&BloomFilter>,
+        bloom: Option<&StyleBloom<E>>,
         selector_caches: &mut SelectorCaches,
         needs_selector_flags: NeedsSelectorFlags,
     ) -> RevalidationResult
@@ -1961,7 +1964,7 @@ impl Stylist {
         E: TElement,
     {
         let mut matching_context = MatchingContext::new_for_revalidation(
-            bloom,
+            bloom.map(StyleBloom::filter),
             selector_caches,
             self.quirks_mode,
             needs_selector_flags,
@@ -1970,32 +1973,20 @@ impl Stylist {
         // Note that, by the time we're revalidating, we're guaranteed that the
         // candidate and the entry have the same id, classes, and local name.
         // This means we're guaranteed to get the same rulehash buckets for all
-        // the lookups, which means that the bitvecs are comparable. We verify
-        // this in the caller by asserting that the bitvecs are same-length.
-        let mut result = RevalidationResult {
-            selectors_matched: SmallBitVec::with_capacity(self.num_revalidation_selectors()),
-            ..Default::default()
-        };
-        let mut relevant_attributes = &mut result.relevant_attributes;
-        let selectors_matched = &mut result.selectors_matched;
+        // the lookups, which means that the positions are comparable.
+        let mut result = RevalidationResult::default();
+        let mut position = 0;
 
         let matches_document_rules =
             element.each_applicable_non_document_style_rule_data(|data, host| {
                 matching_context.with_shadow_host(Some(host), |matching_context| {
-                    data.selectors_for_cache_revalidation.lookup(
+                    data.match_revalidation_selectors(
                         element,
                         self.quirks_mode,
-                        Some(&mut relevant_attributes),
-                        |selector_and_hashes| {
-                            selectors_matched.push(matches_selector(
-                                &selector_and_hashes.selector,
-                                selector_and_hashes.selector_offset,
-                                Some(&selector_and_hashes.hashes),
-                                element,
-                                matching_context,
-                            ));
-                            true
-                        },
+                        bloom,
+                        matching_context,
+                        &mut result,
+                        &mut position,
                     );
                 })
             });
@@ -2005,20 +1996,13 @@ impl Stylist {
                 continue;
             }
 
-            data.selectors_for_cache_revalidation.lookup(
+            data.match_revalidation_selectors(
                 element,
                 self.quirks_mode,
-                Some(&mut relevant_attributes),
-                |selector_and_hashes| {
-                    selectors_matched.push(matches_selector(
-                        &selector_and_hashes.selector,
-                        selector_and_hashes.selector_offset,
-                        Some(&selector_and_hashes.hashes),
-                        element,
-                        &mut matching_context,
-                    ));
-                    true
-                },
+                bloom,
+                &mut matching_context,
+                &mut result,
+                &mut position,
             );
         }
 
@@ -2592,6 +2576,63 @@ impl MallocSizeOf for ExtraStyleData {
         n += self.pages.shallow_size_of(ops);
         n
     }
+}
+
+/// From this many revalidation selectors for any element, those that the
+/// ancestor filter rejects are kept for the next one with the same ancestors.
+const MIN_FILTERED: usize = 16;
+
+/// How many filters `unrejected` keeps. A traversal goes through a level of the
+/// tree at a time, so it needs those of a few levels.
+const MAX_FILTERS: usize = 16;
+
+/// The selectors that an ancestor filter did not reject.
+struct Filtered {
+    /// The `CascadeData::revalidation_id` of the selectors.
+    id: usize,
+    /// What the filter was made from.
+    hashes: SmallVec<[u32; 32]>,
+    unrejected: Rc<[u32]>,
+}
+
+/// The indices of the revalidation selectors that can match an element with
+/// these ancestors. Siblings have the same, and so do the elements in the many
+/// blocks of a list, which have the same tags and classes around them.
+fn unrejected<E: TElement>(
+    id: usize,
+    bloom: &StyleBloom<E>,
+    selectors: &[RevalidationSelectorAndHashes],
+) -> Rc<[u32]> {
+    thread_local! {
+        static KEPT: RefCell<Vec<Filtered>> = const { RefCell::new(Vec::new()) };
+    }
+    let hashes = bloom.hashes();
+    KEPT.with_borrow_mut(|kept| {
+        let known = kept
+            .iter()
+            .position(|kept| kept.id == id && *kept.hashes == *hashes);
+        if let Some(index) = known {
+            kept[..=index].rotate_right(1);
+        } else {
+            let filter = bloom.filter();
+            let unrejected = selectors
+                .iter()
+                .zip(0..)
+                .filter(|(selector, _)| selector_may_match(&selector.hashes, filter))
+                .map(|(_, index)| index)
+                .collect();
+            kept.truncate(MAX_FILTERS - 1);
+            kept.insert(
+                0,
+                Filtered {
+                    id,
+                    hashes: hashes.into(),
+                    unrejected,
+                },
+            );
+        }
+        Rc::clone(&kept[0].unrejected)
+    })
 }
 
 /// The hashes that the ancestors of an element the selector matches must have.
@@ -3522,6 +3563,9 @@ pub struct CascadeData {
     #[ignore_malloc_size_of = "Arc"]
     selectors_for_cache_revalidation: SelectorMap<RevalidationSelectorAndHashes>,
 
+    /// Another number for each set of `selectors_for_cache_revalidation`.
+    revalidation_id: usize,
+
     /// A map with all the animations at this `CascadeData`'s origin, indexed
     /// by name.
     animations: LayerOrderedMap<KeyframesAnimation>,
@@ -3622,6 +3666,7 @@ impl CascadeData {
             document_state_dependencies: DocumentState::empty(),
             mapped_ids: PrecomputedHashSet::default(),
             selectors_for_cache_revalidation: SelectorMap::new(),
+            revalidation_id: 0,
             animations: Default::default(),
             custom_property_registrations: Default::default(),
             custom_media: Default::default(),
@@ -3926,7 +3971,64 @@ impl CascadeData {
         ScopeProximity::infinity()
     }
 
+    /// Notes the position of each revalidation selector that matches, among
+    /// all of those in the buckets for the element.
+    fn match_revalidation_selectors<E: TElement>(
+        &self,
+        element: E,
+        quirks_mode: QuirksMode,
+        bloom: Option<&StyleBloom<E>>,
+        context: &mut MatchingContext<SelectorImpl>,
+        result: &mut RevalidationResult,
+        position: &mut u32,
+    ) {
+        let RevalidationResult {
+            selectors_matched,
+            relevant_attributes,
+        } = result;
+        let mut check = |entry: &RevalidationSelectorAndHashes, position| {
+            if matches_selector(
+                &entry.selector,
+                entry.selector_offset,
+                Some(&entry.hashes),
+                element,
+                context,
+            ) {
+                selectors_matched.push(position);
+            }
+        };
+        let selectors = &self.selectors_for_cache_revalidation;
+        selectors.lookup_named(
+            element,
+            element.state(),
+            quirks_mode,
+            Some(relevant_attributes),
+            |entry| {
+                check(entry, *position);
+                *position += 1;
+                true
+            },
+        );
+        let universal = selectors.universal();
+        match bloom {
+            Some(bloom) if universal.len() >= MIN_FILTERED => {
+                let id = self.revalidation_id;
+                for &index in &*unrejected(id, bloom, universal) {
+                    check(&universal[index as usize], *position + index);
+                }
+            },
+            _ => {
+                for (index, entry) in universal.iter().enumerate() {
+                    check(entry, *position + index as u32);
+                }
+            },
+        }
+        *position += universal.len() as u32;
+    }
+
     fn did_finish_rebuild(&mut self) {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+        self.revalidation_id = NEXT_ID.fetch_add(1, atomic::Ordering::Relaxed);
         self.shrink_maps_if_needed();
         self.compute_layer_order();
     }

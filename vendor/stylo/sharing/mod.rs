@@ -134,9 +134,9 @@ impl OpaqueComputedValues {
 ///
 #[derive(Debug, Default)]
 pub struct RevalidationResult {
-    /// A bit for each selector matched. This is sound because we guarantee we look up into the
-    /// same buckets via the pre-revalidation checks and relevant_attributes.
-    pub selectors_matched: SmallBitVec,
+    /// The position of each selector matched. This is sound because we guarantee we look up into
+    /// the same buckets via the pre-revalidation checks and relevant_attributes.
+    pub selectors_matched: SmallVec<[u32; 8]>,
     /// The set of attributes of this element that were relevant for its style.
     pub relevant_attributes: RelevantAttributes,
 }
@@ -154,10 +154,6 @@ impl PartialEq for RevalidationResult {
             return false;
         }
 
-        // This assert "ensures", to some extent, that the two candidates have matched the
-        // same rulehash buckets, and as such, that the bits we're comparing represent the
-        // same set of selectors.
-        debug_assert_eq!(self.selectors_matched.len(), other.selectors_matched.len());
         self.selectors_matched == other.selectors_matched
     }
 }
@@ -294,9 +290,9 @@ impl ValidationData {
             // filter, to avoid thrashing the filter.
             let bloom_to_use = if bloom_known_valid {
                 debug_assert_eq!(bloom.current_parent(), element.traversal_parent());
-                Some(bloom.filter())
+                Some(bloom)
             } else if bloom.current_parent() == element.traversal_parent() {
-                Some(bloom.filter())
+                Some(bloom)
             } else {
                 None
             };

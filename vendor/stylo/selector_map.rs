@@ -537,6 +537,34 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
         element: E,
         element_state: ElementState,
         quirks_mode: QuirksMode,
+        relevant_attributes: Option<&mut RelevantAttributes>,
+        mut f: F,
+    ) -> bool
+    where
+        E: TElement,
+        F: FnMut(&'a T) -> bool,
+    {
+        self.lookup_named(
+            element,
+            element_state,
+            quirks_mode,
+            relevant_attributes,
+            &mut f,
+        ) && self.other.iter().all(f)
+    }
+
+    /// The entries that any element looks up.
+    pub fn universal(&self) -> &[T] {
+        &self.other
+    }
+
+    /// Looks up the entries in all buckets but the one for any element.
+    #[inline]
+    pub fn lookup_named<'a, E, F>(
+        &'a self,
+        element: E,
+        element_state: ElementState,
+        quirks_mode: QuirksMode,
         mut relevant_attributes: Option<&mut RelevantAttributes>,
         mut f: F,
     ) -> bool
@@ -623,12 +651,6 @@ impl<T: SelectorMapEntry> SelectorMap<T> {
                 if !f(entry) {
                     return false;
                 }
-            }
-        }
-
-        for entry in self.other.iter() {
-            if !f(entry) {
-                return false;
             }
         }
 

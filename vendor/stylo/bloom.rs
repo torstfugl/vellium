@@ -174,6 +174,11 @@ impl<E: TElement> StyleBloom<E> {
         &self.filter
     }
 
+    /// The hashes in the filter, which tell all of what it rejects.
+    pub fn hashes(&self) -> &[u32] {
+        &self.pushed_hashes
+    }
+
     /// Push an element to the bloom filter, knowing that it's a child of the
     /// last element parent.
     pub fn push(&mut self, element: E) {
