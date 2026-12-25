@@ -212,7 +212,11 @@ impl LayoutEngine {
             std::cmp::Ordering::Less => {}
         }
         let mut text = PlainText::default();
-        let mut pending = vec![Step::Enter(document.root(), Some(&lo[..]), Some(&hi[..]))];
+        if lo[0] != hi[0] {
+            return String::new();
+        }
+        let root = super::selection::tree_root(document, anchor.0);
+        let mut pending = vec![Step::Enter(root, Some(&lo[1..]), Some(&hi[1..]))];
         let editing = editable_range(document, anchor, focus);
         while let Some(step) = pending.pop() {
             match step {

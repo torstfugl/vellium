@@ -1038,7 +1038,9 @@ impl Changes<'_> {
             let node = self.node(id)?;
             let length = match &node.kind {
                 NodeKind::Text(text) | NodeKind::Comment(text) => text.len(),
-                NodeKind::Document | NodeKind::Element(_) => node.children.len(),
+                NodeKind::Document | NodeKind::Element(_) | NodeKind::ShadowRoot { .. } => {
+                    node.children.len()
+                }
                 _ => return Err(invalid),
             };
             if offset as usize > length {
@@ -1051,7 +1053,8 @@ impl Changes<'_> {
                 if ancestor.id == self.document.root {
                     break;
                 }
-                ancestor = self.node(ancestor.parent.ok_or(invalid)?)?;
+                let parent = ancestor.parent.or_else(|| shadow_host(ancestor));
+                ancestor = self.node(parent.ok_or(invalid)?)?;
             }
             if !inside_host {
                 return Err(invalid);

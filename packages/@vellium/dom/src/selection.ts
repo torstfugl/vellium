@@ -4,7 +4,7 @@
 
 import { initialNavigation, measureMove, revealMove } from "./editing/movement.js";
 import type { Navigation, Point, RepeatedPress } from "./editing/movement.js";
-import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, implementsNode, journalFor, nativeRead, nodeId, queueDocumentTask, Text, textOf } from "./document.js";
+import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, implementsNode, journalFor, nativeRead, nodeId, queueDocumentTask, shadowHostOf, shadowIncludingContains, shadowIncludingRoot, Text, textOf } from "./document.js";
 import type { Document, Element, HTMLElement, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
 import { dispatchTrustedEvent, DOMException, Event, runDispatchTask } from "./events.js";
@@ -16,7 +16,12 @@ type TextControl = HTMLInputElement | HTMLTextAreaElement;
 type ControlSelection = { start: number; end: number; direction: "forward" | "backward" };
 type State = {
   document: Document;
+  /** The selection as it is, for the editing code. */
   object?: Selection;
+  /** The selection as each tree sees it. */
+  scoped: WeakMap<Node, Selection>;
+  /** A script set it through the document's Selection, which then has the points as they were given. */
+  asGiven: boolean;
   range: Range | null;
   backward: boolean;
   // Chromium keeps a text control's selection inside the control; the
@@ -44,7 +49,7 @@ function fail(name: string, message: string): never { throw new DOMException(mes
 function stateOf(document: Document): State {
   let state = states.get(document);
   if (state === undefined) {
-    state = { document, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false,
+    state = { document, scoped: new WeakMap(), asGiven: false, range: null, backward: false, control: null, inControl: { start: 0, end: 0, direction: "forward" }, scheduled: false,
       navigation: initialNavigation, structureChanged: false, published: null, composition: null, extending: false, moves: 0 };
     states.set(document, state);
   }
@@ -62,19 +67,40 @@ function renderedText(range: Range): string {
   }
 }
 
-/** The document's selection object. Internal to vellium-dom; Document.getSelection() checks the browsing context. */
+/** The document's selection wherever it is. Internal to vellium-dom. */
 export function documentSelection(document: Document): Selection {
   const state = stateOf(document);
-  return state.object ??= new Selection(token, state);
+  return state.object ??= new Selection(token, state, null);
 }
 
-/** The selection's range while it is in the document tree, after dropping a text control that moved away. */
+/** What getSelection() of a document or a shadow root returns. */
+export function scopedSelection(document: Document, scope: Node): Selection {
+  const { scoped } = stateOf(document);
+  let selection = scoped.get(scope);
+  if (selection === undefined) scoped.set(scope, selection = new Selection(token, stateOf(document), scope));
+  return selection;
+}
+
+const inDocument = (state: State, node: Node): boolean => shadowIncludingRoot(node) === state.document;
+
+/** A boundary point as a tree sees it: one in a shadow tree inside of it is beside the host. */
+export function scopedPoint(node: Node, offset: number, scope: Node, after = false): [Node, number] | null {
+  for (let root = nodeRoot(node); root !== scope; root = nodeRoot(node)) {
+    const host = shadowHostOf(root);
+    if (host === null || host.parentNode === null) return null;
+    offset = nodeIndex(host) + (after ? 1 : 0);
+    node = host.parentNode;
+  }
+  return [node, offset];
+}
+
+/** The selection's range while it is in the document, after dropping a text control that moved away. */
 function current(state: State): Range | null {
   const { range, control } = state;
-  if (range === null || nodeRoot(range.startContainer) !== state.document) return null;
+  if (range === null || !inDocument(state, range.startContainer)) return null;
   if (control !== null) {
     const parent = control.parentNode;
-    if (parent === null || nodeRoot(parent) !== state.document || range.startContainer !== parent ||
+    if (parent === null || !inDocument(state, parent) || range.startContainer !== parent ||
         range.endContainer !== parent || range.startOffset !== nodeIndex(control) || !range.collapsed) state.control = null;
   }
   return range;
@@ -211,7 +237,7 @@ function rangeChanged(state: State, range: Range): void {
   state.navigation = initialNavigation;
   state.backward = false;
   // Chromium drops a selection whose range leaves the document.
-  if (nodeRoot(range.startContainer) !== state.document) associate(state, null, false);
+  if (!inDocument(state, range.startContainer)) associate(state, null, false);
   publishSelection(state.document);
   scheduleDocument(state);
 }
@@ -222,6 +248,7 @@ const differs = (a: readonly unknown[], b: readonly unknown[]): boolean =>
 /** Sets the selection's range, firing selectionchange when the selection actually changed. */
 function select(state: State, range: Range | null, backward = false, navigation = initialNavigation): boolean {
   const before = snapshot(state);
+  state.asGiven = false;
   associate(state, range, backward, null, navigation);
   publishSelection(state.document);
   const changed = differs(before, snapshot(state));
@@ -245,8 +272,10 @@ function focusScriptSelection(state: State): void {
 }
 
 /** Set the selection for a Selection API call. */
-function selectFromScript(state: State, range: Range, backward = false): void {
-  if (select(state, range, backward)) focusScriptSelection(state);
+function selectFromScript(state: State, range: Range, backward: boolean, scope: Node | null): void {
+  const changed = select(state, range, backward);
+  state.asGiven = scope === state.document;
+  if (changed) focusScriptSelection(state);
 }
 
 export function moveDocumentSelection(document: Document, alter: string, direction: string, granularity: string, reveal: boolean): boolean {
@@ -366,7 +395,7 @@ function enterControl(state: State, control: TextControl, selection: ControlSele
 
 export function editingHostFocused(host: Element, read: Parameters<typeof firstEditingPoint>[1]): void {
   const document = host.ownerDocument;
-  if (document.defaultView === null || nodeRoot(host) !== document) return;
+  if (document.defaultView === null || !host.isConnected) return;
   const state = stateOf(document);
   if (state.extending) return;
   const range = current(state);
@@ -403,22 +432,30 @@ export function textControlSelectionChanged(control: TextControl, selection: Con
 
 export class Selection {
   #state: State;
+  /** The tree that this object shows, or null for the editing code. */
+  #scope: Node | null;
 
-  constructor(key: symbol, state: State) {
+  constructor(key: symbol, state: State, scope: Node | null) {
     if (key !== token) throw new TypeError("Illegal constructor");
     this.#state = state;
+    this.#scope = scope;
+  }
+
+  #point(node: Node, offset: number): [Node, number] | [null, 0] {
+    const scope = this.#scope;
+    return scope === null || this.#state.asGiven && scope === this.#state.document ? [node, offset] : scopedPoint(node, offset, scope) ?? [null, 0];
   }
 
   #anchor(): [Node, number] | [null, 0] {
     const range = current(this.#state);
     if (range === null) return [null, 0];
-    return this.#state.backward ? [range.endContainer, range.endOffset] : [range.startContainer, range.startOffset];
+    return this.#state.backward ? this.#point(range.endContainer, range.endOffset) : this.#point(range.startContainer, range.startOffset);
   }
 
   #focus(): [Node, number] | [null, 0] {
     const range = current(this.#state);
     if (range === null) return [null, 0];
-    return this.#state.backward ? [range.startContainer, range.startOffset] : [range.endContainer, range.endOffset];
+    return this.#state.backward ? this.#point(range.startContainer, range.startOffset) : this.#point(range.endContainer, range.endOffset);
   }
 
   get anchorNode(): Node | null { return this.#anchor()[0]; }
@@ -431,16 +468,17 @@ export class Selection {
   get extentOffset(): number { return this.focusOffset; }
 
   get isCollapsed(): boolean {
-    const range = current(this.#state);
-    return range === null || range.collapsed;
+    const [anchor, anchorOffset] = this.#anchor();
+    const [focus, focusOffset] = this.#focus();
+    return anchor === focus && anchorOffset === focusOffset;
   }
 
-  get rangeCount(): number { return current(this.#state) === null ? 0 : 1; }
+  get rangeCount(): number { return this.#anchor()[0] === null ? 0 : 1; }
 
   get type(): string {
     const state = this.#state;
     const range = current(state);
-    if (range === null) return "None";
+    if (range === null || this.rangeCount === 0) return "None";
     if (state.control !== null) return state.inControl.start === state.inControl.end ? "Caret" : "Range";
     return range.collapsed ? "Caret" : "Range";
   }
@@ -458,16 +496,17 @@ export class Selection {
   getRangeAt(index: number): Range {
     if (arguments.length < 1) throw new TypeError("getRangeAt requires an index");
     const range = current(this.#state);
-    if (index >>> 0 !== 0 || range === null) fail("IndexSizeError", "The selection has no range at this index");
-    return range;
+    const [node, offset] = this.#anchor();
+    if (index >>> 0 !== 0 || range === null || node === null) fail("IndexSizeError", "The selection has no range at this index");
+    return node === range.startContainer || node === range.endContainer ? range : collapsedAt(this.#state, node, offset);
   }
 
   addRange(range: Range): void {
     if (arguments.length < 1) throw new TypeError("addRange requires a range");
     if (!isRange(range)) throw new TypeError("Expected a Range");
     const state = this.#state;
-    if (nodeRoot(range.startContainer) !== state.document || current(state) !== null) return;
-    selectFromScript(state, range);
+    if (!inDocument(state, range.startContainer) || current(state) !== null) return;
+    selectFromScript(state, range, false, this.#scope);
   }
 
   removeRange(range: Range): void {
@@ -515,22 +554,22 @@ export class Selection {
     offset >>>= 0;
     checkPoint(node, offset);
     const state = this.#state;
-    if (nodeRoot(node) !== state.document) return;
-    selectFromScript(state, collapsedAt(state, node, offset));
+    if (!inDocument(state, node)) return;
+    selectFromScript(state, collapsedAt(state, node, offset), false, this.#scope);
   }
 
   collapseToStart(): void {
     const state = this.#state;
     const range = current(state);
     if (range === null) fail("InvalidStateError", "The selection is empty");
-    selectFromScript(state, collapsedAt(state, range.startContainer, range.startOffset));
+    selectFromScript(state, collapsedAt(state, range.startContainer, range.startOffset), false, this.#scope);
   }
 
   collapseToEnd(): void {
     const state = this.#state;
     const range = current(state);
     if (range === null) fail("InvalidStateError", "The selection is empty");
-    selectFromScript(state, collapsedAt(state, range.endContainer, range.endOffset));
+    selectFromScript(state, collapsedAt(state, range.endContainer, range.endOffset), false, this.#scope);
   }
 
   extend(node: Node, offset = 0): void {
@@ -538,13 +577,16 @@ export class Selection {
     expectNode(node);
     offset >>>= 0;
     const state = this.#state;
-    if (nodeRoot(node) !== state.document) return;
-    if (current(state) === null) fail("InvalidStateError", "The selection is empty");
+    if (!inDocument(state, node)) return;
+    const range = current(state);
+    if (range === null) fail("InvalidStateError", "The selection is empty");
     checkPoint(node, offset);
-    const [anchorNode, anchorOffset] = this.#anchor() as [Node, number];
+    const [anchorNode, anchorOffset] = state.backward ? [range.endContainer, range.endOffset] : [range.startContainer, range.startOffset];
+    // A range stays in one tree.
+    if (nodeRoot(node) !== nodeRoot(anchorNode)) return;
     const backward = comparePoints(node, offset, anchorNode, anchorOffset) < 0;
     selectFromScript(state, backward ? newRange(state.document, node, offset, anchorNode, anchorOffset) :
-      newRange(state.document, anchorNode, anchorOffset, node, offset), backward);
+      newRange(state.document, anchorNode, anchorOffset, node, offset), backward, this.#scope);
   }
 
   setBaseAndExtent(anchorNode: Node, anchorOffset: number, focusNode: Node, focusOffset: number): void {
@@ -557,12 +599,12 @@ export class Selection {
       fail("IndexSizeError", "The offset exceeds the node's length");
     }
     const state = this.#state;
-    if (nodeRoot(anchorNode) !== state.document || nodeRoot(focusNode) !== state.document) return;
+    if (!inDocument(state, anchorNode) || nodeRoot(anchorNode) !== nodeRoot(focusNode)) return;
     checkPoint(anchorNode, anchorOffset);
     checkPoint(focusNode, focusOffset);
     const backward = comparePoints(focusNode, focusOffset, anchorNode, anchorOffset) < 0;
     selectFromScript(state, backward ? newRange(state.document, focusNode, focusOffset, anchorNode, anchorOffset) :
-      newRange(state.document, anchorNode, anchorOffset, focusNode, focusOffset), backward);
+      newRange(state.document, anchorNode, anchorOffset, focusNode, focusOffset), backward, this.#scope);
   }
 
   selectAllChildren(node: Node): void {
@@ -570,8 +612,8 @@ export class Selection {
     expectNode(node);
     if (implementsNode(node, DocumentType)) fail("InvalidNodeTypeError", "Cannot select the children of a doctype");
     const state = this.#state;
-    if (nodeRoot(node) !== state.document) return;
-    selectFromScript(state, newRange(state.document, node, 0, node, childrenOf(node).length));
+    if (!inDocument(state, node)) return;
+    selectFromScript(state, newRange(state.document, node, 0, node, childrenOf(node).length), false, this.#scope);
   }
 
   deleteFromDocument(): void {
@@ -586,7 +628,7 @@ export class Selection {
     expectNode(node);
     const state = this.#state;
     const range = current(state);
-    if (range === null || state.control !== null || nodeRoot(node) !== state.document) return false;
+    if (range === null || state.control !== null || nodeRoot(node) !== nodeRoot(range.startContainer)) return false;
     const parent = node.parentNode;
     if (parent === null) return false;
     // Chromium's test: compare the node's place in its parent with the range,
@@ -600,19 +642,25 @@ export class Selection {
     return Boolean(allowPartialContainment) || implementsNode(node, Text);
   }
 
-  getComposedRanges(..._options: unknown[]): StaticRange[] {
+  getComposedRanges(options?: { shadowRoots?: Iterable<Node> } | null): StaticRange[] {
     const state = this.#state;
     const range = current(state);
-    if (range === null) return [];
-    // The selection stays in the document tree, so no shadow root rescopes it. A text
-    // control's selection is rescoped to the control itself, as its own shadow tree.
+    if (range === null || this.rangeCount === 0) return [];
+    // A text control's selection is rescoped to the control itself, as its own shadow tree.
     if (state.control !== null) {
       const index = range.startOffset;
       return [new StaticRange({ startContainer: range.startContainer, startOffset: index, endContainer: range.startContainer, endOffset: index + 1 })];
     }
-    return [new StaticRange({
-      startContainer: range.startContainer, startOffset: range.startOffset, endContainer: range.endContainer, endOffset: range.endOffset,
-    })];
+    // It shows the points in the shadow trees that the caller knows, and those in others beside their hosts.
+    const known = new Set<Node>(options?.shadowRoots ?? []);
+    let scope = nodeRoot(range.startContainer);
+    for (let root = scope; ; root = nodeRoot(shadowHostOf(root)!)) {
+      if (shadowHostOf(root) === null) break;
+      if (![...known].some(each => shadowIncludingContains(root, each))) scope = nodeRoot(shadowHostOf(root)!);
+    }
+    const [startContainer, startOffset] = scopedPoint(range.startContainer, range.startOffset, scope)!;
+    const [endContainer, endOffset] = scopedPoint(range.endContainer, range.endOffset, scope, true)!;
+    return [new StaticRange({ startContainer, startOffset, endContainer, endOffset })];
   }
 
   toString(): string {

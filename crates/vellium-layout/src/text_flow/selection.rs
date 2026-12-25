@@ -62,8 +62,16 @@ impl SelectionRange {
     }
 }
 
-/// Child slots on the path from the document to an endpoint, followed by its
-/// offset. Lexicographic order puts (parent, i) immediately before child i.
+/// The document or the shadow root that a node is in.
+pub(super) fn tree_root(document: &Document, node: NodeId) -> NodeId {
+    std::iter::successors(Some(node), |&node| document.parent(node))
+        .last()
+        .unwrap_or(node)
+}
+
+/// The tree an endpoint is in, the child slots on the path to it, and its
+/// offset. Lexicographic order puts (parent, i) immediately before child i,
+/// and nothing in one tree between two points of another.
 pub(super) fn path(document: &Document, (mut node, offset): Caret) -> Option<Vec<u32>> {
     let len = document
         .text(node)
@@ -73,8 +81,7 @@ pub(super) fn path(document: &Document, (mut node, offset): Caret) -> Option<Vec
         return None;
     }
     let mut slots = vec![offset];
-    while node != document.root() {
-        let parent = document.parent(node)?;
+    while let Some(parent) = document.parent(node) {
         let slot = document
             .children(parent)?
             .iter()
@@ -82,6 +89,10 @@ pub(super) fn path(document: &Document, (mut node, offset): Caret) -> Option<Vec
         slots.push(slot as u32);
         node = parent;
     }
+    if node != document.root() {
+        document.shadow_host(node)?;
+    }
+    slots.push(node.slot());
     slots.reverse();
     Some(slots)
 }
@@ -102,7 +113,10 @@ pub(super) fn visit_range(
         Ordering::Equal => return,
         Ordering::Less => {}
     }
-    let mut pending = vec![(document.root(), lo.as_slice(), hi.as_slice())];
+    if lo[0] != hi[0] {
+        return;
+    }
+    let mut pending = vec![(tree_root(document, anchor.0), &lo[1..], &hi[1..])];
     while let Some((node, start, end)) = pending.pop() {
         if document.is_text(node) || document.children(node).is_some_and(|c| c.is_empty()) {
             let len = document.text(node).map_or(0, |value| value.len() as u32);

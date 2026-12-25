@@ -15,8 +15,8 @@ type Moved = WirePoint & { canonicalAnchor?: WirePoint; xHint: number | null };
 /** Measure one move. The caller decides whether to publish a new selection. */
 export function measureMove(document: Document, anchor: Point, from: Point, scope: Element | null,
   alter: string, direction: string, granularity: string, xHint: number | null): { focus: Point; canonicalAnchor: Point | null; xHint: number | null } | null {
-  if (nodeRoot(anchor.node) !== document || nodeRoot(from.node) !== document ||
-      (scope !== null && nodeRoot(scope) !== document)) return null;
+  const root = nodeRoot(from.node);
+  if (!from.node.isConnected || nodeRoot(anchor.node) !== root || scope !== null && nodeRoot(scope) !== root) return null;
   const reply = nativeRead(from.node, 19, {
     anchor: nodeId(anchor.node), anchorOffset: anchor.offset, anchorUpstream: anchor.upstream,
     offset: from.offset, upstream: from.upstream, scope: scope ? nodeId(scope) : 0, alter, direction, granularity, xHint,

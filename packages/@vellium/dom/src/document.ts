@@ -40,7 +40,7 @@ import {
   AbstractRange, createRange, installRangeGeometry, NodeRange, Range, rangesAfterInsert, rangesBeforeRemove, rangesMergeText,
   rangesReplaceData, rangesSplitText, StaticRange,
 } from "./range.js";
-import { documentSelection, editingHostFocused, holdSelectionChange, publishSelection, scheduleControl, Selection, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
+import { documentSelection, editingHostFocused, holdSelectionChange, publishSelection, scheduleControl, scopedSelection, Selection, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
 import {
   ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved,
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
@@ -963,7 +963,7 @@ export class ShadowRoot extends DocumentFragment {
 
   getSelection(): Selection | null {
     const document = ownerOf(this);
-    return documents.get(document)!.view === null ? null : documentSelection(document);
+    return documents.get(document)!.view === null ? null : scopedSelection(document, this);
   }
 }
 Object.defineProperty(ShadowRoot.prototype, Symbol.toStringTag, { value: "ShadowRoot", configurable: true });
@@ -5043,7 +5043,7 @@ export class Document extends ParentNode {
   }
   get hidden(): boolean { return this.visibilityState === "hidden"; }
   getSelection(): Selection | null {
-    return documents.get(this)!.view === null ? null : documentSelection(this);
+    return documents.get(this)!.view === null ? null : scopedSelection(this, this);
   }
 
   get scrollingElement(): Element | null {

@@ -3,7 +3,7 @@ import { connectedInputTarget, Element, finishComposition, focusedElement, focus
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
 import { comparePoints, nodeIndex, nodeLength, nodeRoot } from "../range.js";
-import { applyDocumentSelection, documentSelection, documentSelectionAnchor, selectionPress } from "../selection.js";
+import { applyDocumentSelection, documentSelection, documentSelectionAnchor, scopedPoint, selectionPress } from "../selection.js";
 import { computed } from "./copy.js";
 import { editingHostFor, isEditable } from "./host.js";
 import { revealMove } from "./movement.js";
@@ -126,11 +126,13 @@ export function beginDocumentPress(document: Document, target: Element, x: numbe
   // Chromium on macOS lets a press with Shift take either end.
   const directionless = os === "macos";
   finishComposition(document, time);
-  const anchor = shift ? documentSelectionAnchor(document) : null;
+  const last = shift ? documentSelectionAnchor(document) : null;
+  const anchor = last !== null && nodeRoot(last.node) === nodeRoot(target) ? last : null;
   const first = hitUnit(target, x, y, 1, anchor);
   if (!first || !dispatchTrustedEvent(first.start.node, new Event("selectstart", { bubbles: true, cancelable: true }), time)) return null;
   // A listener can reflow the paragraph, move the target or remove its frame.
   if (!target.isConnected || target.ownerDocument !== document || !document.defaultView) return null;
+  if (anchor === null) shift = false;
   const repeated = shift && !directionless ? selectionPress(document) : null;
   const unit = hitUnit(target, x, y, repeated?.clickCount ?? (shift ? 1 : clickCount), anchor);
   if (!unit) return null;
@@ -166,9 +168,16 @@ function unselectable(hit: Element): boolean {
 export function updateDocumentPress(press: DocumentPress, hit: Element | null, x: number, y: number, time: number): void {
   const { target, base } = press;
   const document = target.ownerDocument;
-  if (!target.isConnected || [base.start, base.end].some(p => nodeRoot(p.node) !== document || p.offset > nodeLength(p.node))) return;
+  if (!target.isConnected || [base.start, base.end].some(p => !p.node.isConnected || p.offset > nodeLength(p.node))) return;
   // A page that drops the selection during a drag, as a grid does to select cells, ends it.
   if (documentSelection(document).rangeCount === 0 || hit !== null && unselectable(hit)) return;
   const unit = hitFrom(press.host, hit ?? press.host ?? document.documentElement ?? target, x, y, press.clickCount, base.start);
-  if (unit) extendPress(press, unit, time);
+  // A selection stays in the tree it started in, with a shadow tree inside of it as one piece.
+  const root = nodeRoot(base.start.node);
+  const inTree = ({ node, offset, upstream }: Point): Point | null => {
+    const point = scopedPoint(node, offset, root);
+    return point && { node: point[0], offset: point[1], upstream };
+  };
+  const start = unit && inTree(unit.start), end = unit && inTree(unit.end);
+  if (start && end) extendPress(press, { start, end }, time);
 }
