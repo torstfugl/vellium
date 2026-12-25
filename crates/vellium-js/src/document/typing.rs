@@ -66,10 +66,13 @@ impl Typing {
         self.waiting = None;
     }
 
-    /// The time until the next key can come, while someone types.
+    /// The time until the next key can come, while someone types. About one key
+    /// in seven comes sooner than after the shortest of the last six gaps, so a
+    /// third of it stays free.
     pub fn gap(&self, now: Instant) -> Option<Duration> {
         let since = now.saturating_duration_since(self.last?);
-        let between = self.between.iter().flatten().min().copied();
+        let between = self.between.iter().flatten().min();
+        let between = between.map(|&shortest| shortest * 2 / 3);
         (since < STOPPED).then(|| between.unwrap_or(STOPPED).saturating_sub(since))
     }
 
@@ -182,6 +185,14 @@ mod tests {
         for late in [600, 700, 900] {
             assert!(typing.pause(start + ms(1250 + late), COST, None).is_some());
         }
+    }
+
+    #[test]
+    fn a_key_can_come_somewhat_sooner_than_the_ones_before() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        gaps(&mut typing, start, &[0, 300, 600, 900]);
+        assert!(typing.pause(start + ms(1050), COST, None).is_none());
+        assert!(typing.pause(start + ms(1070), COST, None).is_some());
     }
 
     #[test]

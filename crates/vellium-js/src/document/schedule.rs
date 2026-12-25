@@ -215,12 +215,13 @@ mod tests {
         assert_eq!(schedule.idle_period(start, false, None), ms(50));
         assert_eq!(schedule.idle_period(start, true, None), TASK_BUDGET);
         assert_eq!(schedule.idle_period(start, false, Some(ms(7))), ms(7));
-        for key in [0, 100, 200] {
+        for key in [0, 150, 300] {
             schedule.typing.key(start + ms(key), "a");
         }
-        assert_eq!(schedule.idle_period(start + ms(270), false, None), ms(30));
+        // The next can come after two thirds of the shortest gap.
+        assert_eq!(schedule.idle_period(start + ms(370), false, None), ms(30));
         // The key that was expected did not come.
-        assert_eq!(schedule.idle_period(start + ms(320), false, None), ms(1));
+        assert_eq!(schedule.idle_period(start + ms(420), false, None), ms(1));
     }
 
     #[test]
