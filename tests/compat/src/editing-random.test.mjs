@@ -70,6 +70,13 @@ class Input {
   /** The replies of a window come before the page has handled the input. */
   async tasks() { for (let i = 0; i < 3; i++) await this.driver.eval("0"); }
 
+  /** Lets the page show and handle what was sent so far, however long that takes to send. */
+  async frame() {
+    await this.#last;
+    await this.driver.waitForIdle(1);
+    await this.tasks();
+  }
+
   async finish() {
     await this.#last;
     await this.#handled(this.#sent.splice(0));
@@ -208,7 +215,7 @@ class Session {
     const move = (points, options) => this.inputs.forEach((input, side) => input.pointer("move", points[side], options));
     if (step.do === "slow") await this.eval(`void (random.slow = ${JSON.stringify(step.types)})`);
     else if (step.do === "block") await this.eval(`random.block(${step.ms})`);
-    else if (step.do === "frame") await this.each(async input => { await input.driver.waitForIdle(1); await input.tasks(); });
+    else if (step.do === "frame") await this.each(input => input.frame());
     else if (step.do === "finish") await this.each(input => input.finish());
     else if (step.do === "outside") {
       const outside = this.inputs.map(() => ({ x: 770, y: 15 }));
@@ -321,7 +328,9 @@ async function run(inputs, seed) {
       const at = await spot(action === 2 || action === 3);
       if (at === null) continue;
       const to = action === 4 ? await spot(false) : null;
-      if (random(3) === 0) await session.perform({ do: "outside" });
+      // ProseMirror puts its old selection back 20 ms after it gets the focus, in Chromium as well if a
+      // double click takes longer than that.
+      if (random(3) === 0 && !(editor === "prosemirror" && (action === 2 || action === 3))) await session.perform({ do: "outside" });
       // A press on selected text would drag it.
       if (to !== null && !model.empty) await session.perform({ do: "click", at: to, count: 1 });
       if (to !== null) { await session.perform({ do: "finish" }); await session.perform({ do: "drag", at, to }); }
