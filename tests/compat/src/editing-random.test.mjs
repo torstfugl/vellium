@@ -143,6 +143,8 @@ class Model {
       if (step.count === 2) {
         while (this.anchor > 0 && isWord(this.text[this.anchor - 1])) this.anchor--;
         while (isWord(this.text[this.head])) this.head++;
+        // Windows takes the space after the word as well.
+        if (process.platform === "win32") while (this.text[this.head] === " ") this.head++;
       } else if (step.count === 3) this.sure = false;
     } else if (step.do === "drag") [this.anchor, this.head] = [step.at, step.to];
     else if (step.do === "compose") this.#replace(step.end);
