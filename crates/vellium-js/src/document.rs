@@ -2086,6 +2086,8 @@ impl Realm {
             delivered.next_depth = next_depth;
         }
         if delivered.skipped {
+            // The next frame delivers them, also on a page with nothing else to do.
+            self.demand.request(FrameRequest::Observer);
             report_message(
                 scope,
                 "ResizeObserver loop completed with undelivered notifications.",
