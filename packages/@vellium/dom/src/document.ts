@@ -3398,7 +3398,7 @@ function rememberEdit(control: TextControl, before: EditState, type: string): vo
     history.undo.push({ before, after, type });
     if (history.undo.length > 100) history.undo.shift();
   }
-  history.grouping = typingTypes.has(type) || type.startsWith("delete");
+  history.grouping = typingTypes.has(type) || /^delete(Word|SoftLine)/.test(type);
   history.redo.length = 0;
 }
 
