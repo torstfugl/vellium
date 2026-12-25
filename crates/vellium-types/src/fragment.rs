@@ -5,11 +5,12 @@
 //! relative to the nearest group fragment above it, or to the document where
 //! there is none. [`FragmentTree::origin`] gives the offset to add.
 
-use std::collections::BTreeMap;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
+
+use rustc_hash::FxHashMap;
 
 use crate::journal::{ElementState, ListenerFlags};
 use crate::render::{FontInstanceId, ImageKey};
@@ -219,12 +220,12 @@ impl FragmentTree {
     }
 }
 
-/// Fragments in the order of their ids. A clone shares the fragments, and a
-/// change copies the one it changes, so a reader can tell what stayed the
-/// same by comparing pointers.
+/// Fragments by id. A clone shares the fragments, and a change copies the one
+/// it changes, so a reader can tell what stayed the same by comparing pointers.
+/// Layout and paint look fragments up all the time and seldom go through all.
 #[derive(Debug)]
 pub struct Fragments {
-    nodes: BTreeMap<FragmentId, Arc<Fragment>>,
+    nodes: FxHashMap<FragmentId, Arc<Fragment>>,
     /// The latest ids to change, oldest first. An id can be here twice.
     changed: Vec<FragmentId>,
     /// How many changes came before those.
@@ -246,7 +247,7 @@ pub struct FragmentsSeen {
 
 impl Default for Fragments {
     fn default() -> Self {
-        BTreeMap::new().into()
+        FxHashMap::default().into()
     }
 }
 
@@ -256,8 +257,8 @@ impl Clone for Fragments {
     }
 }
 
-impl From<BTreeMap<FragmentId, Arc<Fragment>>> for Fragments {
-    fn from(nodes: BTreeMap<FragmentId, Arc<Fragment>>) -> Self {
+impl From<FxHashMap<FragmentId, Arc<Fragment>>> for Fragments {
+    fn from(nodes: FxHashMap<FragmentId, Arc<Fragment>>) -> Self {
         Self {
             nodes,
             changed: Vec::new(),
@@ -334,12 +335,16 @@ impl Fragments {
         self.nodes.remove(id)
     }
 
+    /// The fragments in the order of their ids.
     pub fn values(&self) -> impl Iterator<Item = &Fragment> {
-        self.nodes.values().map(Arc::as_ref)
+        self.iter_shared().map(|(_, fragment)| fragment.as_ref())
     }
 
+    /// The fragments in the order of their ids.
     pub fn iter_shared(&self) -> impl Iterator<Item = (FragmentId, &Arc<Fragment>)> {
-        self.nodes.iter().map(|(&id, fragment)| (id, fragment))
+        let mut nodes: Vec<_> = self.nodes.iter().map(|(&id, node)| (id, node)).collect();
+        nodes.sort_unstable_by_key(|&(id, _)| id);
+        nodes.into_iter()
     }
 }
 
@@ -355,7 +360,7 @@ impl FromIterator<(FragmentId, Fragment)> for Fragments {
         fragments
             .into_iter()
             .map(|(id, fragment)| (id, Arc::new(fragment)))
-            .collect::<BTreeMap<_, _>>()
+            .collect::<FxHashMap<_, _>>()
             .into()
     }
 }
@@ -1547,6 +1552,8 @@ mod tests {
             generation: 0,
             scroll_revision: 0,
         };
+        let ids: Vec<_> = tree.nodes.values().map(|fragment| fragment.id).collect();
+        assert!(ids.is_sorted() && ids.len() == tree.nodes.len(), "{ids:?}");
         assert_eq!(tree.origin(FragmentId(2)), Point::default());
         assert_eq!(tree.origin(FragmentId(3)), Point::default());
         assert_eq!(tree.origin(FragmentId(4)), Point { x: 5.0, y: outer });
