@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use std::collections::HashMap;
 use std::fmt;
 
+use rustc_hash::FxHashMap;
 use vellium_types::NodeId;
 use vellium_types::journal::DocumentSelection as Selection;
 use vellium_types::journal::{
@@ -58,9 +58,9 @@ enum Slot {
 
 #[derive(Debug, Default)]
 struct State {
-    atoms: HashMap<u32, Atom>,
+    atoms: FxHashMap<u32, Atom>,
     highest_atom: u32,
-    slots: HashMap<u32, Slot>,
+    slots: FxHashMap<u32, Slot>,
 }
 
 /// One decoder per document. Atom definitions and generations survive flushes.

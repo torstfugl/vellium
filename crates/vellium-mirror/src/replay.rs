@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet};
 
 use markup5ever::{LocalName, Namespace, ns};
+use rustc_hash::FxHashMap;
 use vellium_journal::{BatchDecoder, DecodedBatch, JournalError};
 use vellium_types::journal::{
     DocumentSelection, ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, NO_STRING, Opcode, Record,
@@ -64,11 +65,51 @@ fn utf8(units: &[u16]) -> String {
     }
 }
 
+/// The nodes that a batch changed, by slot. Every record looks some up, and a
+/// tree of them would move the nodes around as it grows.
+#[derive(Default)]
+struct Staged {
+    entries: Vec<(u32, Slot<DomNode>)>,
+    /// Where each slot is in `entries`.
+    places: FxHashMap<u32, usize>,
+}
+
+impl Staged {
+    fn get(&self, slot: &u32) -> Option<&Slot<DomNode>> {
+        self.places.get(slot).map(|&place| &self.entries[place].1)
+    }
+
+    fn get_or_insert(
+        &mut self,
+        slot: u32,
+        entry: impl FnOnce() -> Result<Slot<DomNode>, ReplayError>,
+    ) -> Result<&mut Slot<DomNode>, ReplayError> {
+        let place = match self.places.get(&slot) {
+            Some(&place) => place,
+            None => {
+                let entry = entry()?;
+                self.insert(slot, entry);
+                self.entries.len() - 1
+            }
+        };
+        Ok(&mut self.entries[place].1)
+    }
+
+    fn insert(&mut self, slot: u32, entry: Slot<DomNode>) {
+        if let Some(&place) = self.places.get(&slot) {
+            self.entries[place].1 = entry;
+        } else {
+            self.places.insert(slot, self.entries.len());
+            self.entries.push((slot, entry));
+        }
+    }
+}
+
 /// Only changed DOM payloads are copied. Existing Stylo data is preserved
 /// across success and never touched by a batch that fails validation.
 struct Changes<'a> {
     document: &'a Document,
-    slots: BTreeMap<u32, Slot<DomNode>>,
+    slots: Staged,
     atoms: BTreeMap<u32, Atom>,
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     listeners: u8,
@@ -125,7 +166,7 @@ impl Document {
             .map(|_| super::AccessibilityChanges::default());
         let mut changes = Changes {
             document: self,
-            slots: BTreeMap::new(),
+            slots: Staged::default(),
             atoms: BTreeMap::new(),
             sheets: BTreeMap::new(),
             listeners: self.window_listeners,
@@ -337,7 +378,7 @@ impl Document {
         let moved = relocated.clone();
         self.relocated.extend(relocated);
         let holders = self.holders.get_mut();
-        for (slot, entry) in slots {
+        for (slot, entry) in slots.entries {
             if !holders.is_empty() {
                 let old = match self.slots.get(&slot) {
                     Some(Slot::Live(node)) => Some(&node.dom),
@@ -423,7 +464,7 @@ impl Document {
 
     /// Whether staged nodes differ from their current state where the
     /// document renders them: on a node connected before or after the batch.
-    fn renders(&self, slots: &BTreeMap<u32, Slot<DomNode>>) -> bool {
+    fn renders(&self, slots: &Staged) -> bool {
         let staged = |id: NodeId| match slots.get(&id.slot()) {
             Some(Slot::Live(dom)) if dom.id == id => Some(dom),
             None => self.node(id).map(|node| &node.dom),
@@ -436,7 +477,7 @@ impl Document {
             })
             .any(|id| id == self.root)
         };
-        slots.iter().any(|(slot, entry)| {
+        slots.entries.iter().any(|(slot, entry)| {
             let prior = match self.slots.get(slot) {
                 Some(Slot::Live(node)) => Some(&node.dom),
                 _ => None,
@@ -457,7 +498,7 @@ impl Document {
 
     /// Notes which staged nodes hold style sheets, and whether the batch
     /// changes any of them.
-    fn track_sheets(&mut self, slots: &BTreeMap<u32, Slot<DomNode>>) {
+    fn track_sheets(&mut self, slots: &Staged) {
         let owns = |id: Option<NodeId>| {
             id.and_then(|id| match slots.get(&id.slot()) {
                 Some(Slot::Live(node)) => Some(node),
@@ -468,7 +509,7 @@ impl Document {
         };
         let mut sources = self.style_sources;
         let mut owners = Vec::new();
-        for (slot, entry) in slots {
+        for (slot, entry) in &slots.entries {
             let prior = match self.slots.get(slot) {
                 Some(Slot::Live(node)) => Some(&node.dom),
                 _ => None,
@@ -508,7 +549,7 @@ impl Document {
         }
     }
 
-    fn snapshot_changes(&mut self, slots: &BTreeMap<u32, Slot<DomNode>>) {
+    fn snapshot_changes(&mut self, slots: &Staged) {
         let staged = |id: NodeId| match slots.get(&id.slot()) {
             Some(Slot::Live(dom)) if dom.id == id => Some(dom),
             None => self.node(id).map(|node| &node.dom),
@@ -517,7 +558,7 @@ impl Document {
         let mut snapshots = BTreeSet::new();
         // The controls that an element around them can have disabled.
         let mut disabled_in = Vec::new();
-        for entry in slots.values() {
+        for (_, entry) in &slots.entries {
             let Slot::Live(dom) = entry else { continue };
             let id = dom.id;
             let Some(prior) = self.node(id) else { continue };
@@ -1092,13 +1133,11 @@ impl Changes<'_> {
     }
 
     fn node_mut(&mut self, id: NodeId) -> Result<&mut DomNode, ReplayError> {
-        let slot = match self.slots.entry(id.slot()) {
-            Entry::Occupied(slot) => slot.into_mut(),
-            Entry::Vacant(slot) => {
-                let node = self.document.node(id).ok_or(ReplayError::InvalidNode(id))?;
-                slot.insert(Slot::Live(node.dom.clone()))
-            }
-        };
+        let document = self.document;
+        let slot = self.slots.get_or_insert(id.slot(), || {
+            let node = document.node(id).ok_or(ReplayError::InvalidNode(id))?;
+            Ok(Slot::Live(node.dom.clone()))
+        })?;
         match slot {
             Slot::Live(node) if node.id == id => Ok(node),
             _ => Err(ReplayError::InvalidNode(id)),
