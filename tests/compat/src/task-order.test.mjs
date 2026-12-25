@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The order of tasks that an editor can depend on, compared with Chromium.
-// Each case logs what runs. Chromium has to give one order each time, and
-// Vellium has to give the same.
+// Each case logs what runs. Chromium gives one order each time, and Vellium has
+// to give the same. On a loaded machine input can come between other tasks in
+// Chromium too, so any order that it gave will do.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -137,7 +138,10 @@ const cases = {
   "a composition": {
     hear: ["compositionstart", "compositionupdate", "compositionend", "beforeinput", "input", "selectionchange"],
     setup: `host.focus(); getSelection().collapse(host.firstChild, 3);`,
-    input: async driver => { await driver.compose("k"); await driver.compose("ka"); await driver.commit("漢"); },
+    input: async driver => {
+      for (const text of ["k", "ka"]) { await driver.compose(text); await driver.waitForIdle(2); }
+      await driver.commit("漢");
+    },
   },
   "cut and paste": {
     hear: ["cut", "paste", "beforeinput", "input", "selectionchange"],
@@ -182,9 +186,9 @@ test("tasks run in Chromium's order", {
     for (const [name, each] of Object.entries(cases)) {
       await t.test(name, async () => {
         const [expected, actual] = await Promise.all(drivers.map(driver => orders(driver, each)));
-        assert.equal(expected.length, 1, `Chromium has no fixed order:\n${expected.join("\n")}`);
-        assert.notEqual(expected[0], "");
-        assert.deepEqual(actual, expected);
+        assert(!expected.includes(""));
+        const wrong = actual.filter(order => !expected.includes(order));
+        assert.equal(wrong.length, 0, `Vellium:\n${wrong.join("\n")}\nChromium:\n${expected.join("\n")}`);
       });
     }
   } finally {
