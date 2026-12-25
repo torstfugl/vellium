@@ -1607,7 +1607,7 @@ impl<'engine> DocumentRunner<'engine> {
             .isolate
             .commit_window(self.realm.key, &tick, focus, menu)?;
         self.next_caret_blink = deadline;
-        self.typing.shown();
+        self.typing.shown((self.realm.clock)());
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;

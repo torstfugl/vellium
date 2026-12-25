@@ -11,14 +11,17 @@ const STOPPED: Duration = Duration::from_millis(500);
 const LONGEST_WAIT: Duration = Duration::from_secs(2);
 /// Keys come unevenly, so the next is expected as soon as any of these came.
 const REMEMBERED: usize = 6;
+/// How long after a key is shown an idle callback that may not fit can start.
+/// Later it would only get closer to the next key.
+const START: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Default)]
 pub(super) struct Typing {
     /// The last key, and the last one that was no modifier.
     last: Option<Instant>,
     last_letter: Option<Instant>,
-    /// Whether a frame was made since the last key.
-    shown: bool,
+    /// When the first frame since the last key was made.
+    shown: Option<Instant>,
     /// The times between the last keys.
     between: [Option<Duration>; REMEMBERED],
     next: usize,
@@ -28,7 +31,7 @@ pub(super) struct Typing {
 
 impl Typing {
     pub fn key(&mut self, now: Instant, key: &str) {
-        self.shown = false;
+        self.shown = None;
         // Shift comes with a letter and says nothing about the next one.
         let modifier = matches!(
             key,
@@ -48,8 +51,8 @@ impl Typing {
         }
     }
 
-    pub fn shown(&mut self) {
-        self.shown = true;
+    pub fn shown(&mut self, now: Instant) {
+        self.shown.get_or_insert(now);
     }
 
     /// Idle callbacks could not run at `now`.
@@ -84,7 +87,10 @@ impl Typing {
         let between = self.between.iter().flatten().min();
         let next_turn = now + between.copied().unwrap_or(STOPPED);
         let last_turn = latest.is_some_and(|latest| latest <= next_turn);
-        if self.shown && (fits || starved || last_turn) {
+        let starts = self
+            .shown
+            .is_some_and(|shown| now.saturating_duration_since(shown) <= START);
+        if self.shown.is_some() && fits || starts && (starved || last_turn) {
             return None;
         }
         Some(STOPPED - since)
@@ -111,7 +117,7 @@ mod tests {
                     typing.pause(start + ms(at), COST, None).is_some(),
                     "not shown"
                 );
-                typing.shown();
+                typing.shown(start + ms(at + 5));
                 let runs = typing.pause(start + ms(at + 5), COST, None).is_none();
                 if runs {
                     typing.ran_idle();
@@ -151,6 +157,7 @@ mod tests {
         let pause = |at, latest| typing.pause(start + ms(at), long, Some(start + ms(latest)));
         assert!(pause(305, 700).is_some());
         assert!(pause(305, 400).is_none());
+        assert!(pause(320, 400).is_some(), "too close to the next key");
         typing.key(start + ms(400), "a");
         let latest = Some(start + ms(420));
         assert!(typing.pause(start + ms(401), long, latest).is_some());
