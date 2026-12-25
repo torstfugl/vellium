@@ -46,6 +46,52 @@ test("siblings and positions follow every change to a child list", () => {
   }
 });
 
+test("children follow every change to a child list, with other nodes in it or not", () => {
+  const document = newDocument();
+  let seed = 5;
+  const below = limit => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) % limit;
+  for (let round = 0; round < 40; round++) {
+    const parent = document.createElement("div");
+    const { children, childNodes } = parent;
+    for (let step = 0; step < 120; step++) {
+      const kind = below(round % 2 === 0 ? 6 : 7);
+      const old = childNodes[below(childNodes.length + 1)] ?? null;
+      const child = kind === 6 ? document.createTextNode("t") : document.createElement("p");
+      if (kind < 2 && old !== null) old.remove();
+      else if (kind < 4 && old !== null) parent.replaceChild(child, old);
+      else if (kind === 4) parent.append(child, document.createElement("b"));
+      else parent.insertBefore(child, old);
+      if (below(3) !== 0) continue;
+      const elements = [...childNodes].filter(node => node.nodeType === 1);
+      assert.equal(children.length, elements.length);
+      assert.ok(elements.every((element, index) => children[index] === element));
+    }
+  }
+});
+
+test("children are not listed again for a change among elements", () => {
+  const document = newDocument();
+  const parent = document.createElement("div");
+  for (let count = 0; count < 500; count++) parent.append(document.createElement("p"));
+  assert.equal(parent.children.length, 500);
+  const { every, filter } = Array.prototype;
+  let listed = 0;
+  Array.prototype.every = function (...args) { listed++; return every.apply(this, args); };
+  Array.prototype.filter = function (...args) { listed++; return filter.apply(this, args); };
+  try {
+    for (let index = 0; index < 20; index++) {
+      const child = document.createElement("b");
+      parent.replaceChild(child, parent.children[index]);
+      parent.insertBefore(document.createElement("i"), child);
+      parent.children[index].remove();
+      assert.ok(parent.children[index] === child);
+    }
+  } finally {
+    Object.assign(Array.prototype, { every, filter });
+  }
+  assert.equal(listed, 0);
+});
+
 test("a walk over siblings does not search the child list for each of them", () => {
   const document = newDocument();
   const parent = document.createElement("div");

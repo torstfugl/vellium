@@ -153,6 +153,11 @@ export function selectionTreeChanged(document: Document): void {
   }
 }
 
+/** Whether the selection stands at a text control, which it finds by its index. */
+export function selectionAtControl(document: Document): boolean {
+  return (states.get(document)?.control ?? null) !== null;
+}
+
 /** A visual line or bidi boundary may have two caret positions at the same DOM offset. */
 export function setSelectionFocusAffinity(document: Document, upstream: boolean): void {
   const state = states.get(document);

@@ -40,7 +40,7 @@ import {
   AbstractRange, createRange, installRangeGeometry, NodeRange, Range, rangesAfterInsert, rangesBeforeRemove, rangesMergeText,
   rangesReplaceData, rangesSplitText, StaticRange,
 } from "./range.js";
-import { documentSelection, editingHostFocused, holdSelectionChange, publishSelection, scheduleControl, scopedSelection, Selection, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
+import { documentSelection, editingHostFocused, holdSelectionChange, publishSelection, scheduleControl, scopedSelection, Selection, selectionAtControl, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
 import {
   ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved,
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
@@ -91,7 +91,7 @@ type NodeState = {
   place: number;
   children?: Node[];
   /** The elements in `children`, when something has asked for them. */
-  childElements?: Element[];
+  childElements?: readonly Element[];
   value: string | null;
   templateContent?: true;
   tracked?: TrackedNode;
@@ -248,10 +248,21 @@ export function childIndex(node: Node): number {
 }
 
 /** The element children, kept until the child list changes. A loop over
- * `children[i]` reads them several times per step. */
+ * `children[i]` reads them several times per step. They are the child list
+ * itself where it has nothing else in it, so that most changes keep them. */
 function childElements(node: Node): readonly Element[] {
   const state = nodeState(node);
-  return state.childElements ??= (state.children ?? []).filter(child => implementsNode(child, Element));
+  if (state.childElements === undefined) {
+    const children = state.children ?? noChildren;
+    const isElement = (child: Node): child is Element => nodeState(child).type === ELEMENT;
+    state.childElements = children.every(isElement) ? children : children.filter(isElement);
+  }
+  return state.childElements;
+}
+
+/** Forgets the element children of a node that lost a child or got the given one. */
+function childListChanged(state: NodeState, added?: NodeState): void {
+  if (state.childElements !== state.children || added !== undefined && added.type !== ELEMENT) state.childElements = undefined;
 }
 
 /** Only a document has no owner. */
@@ -521,7 +532,7 @@ export class Node extends EventTarget {
   replaceChild<T extends Node>(child: Node, oldChild: T): T {
     expectNode(oldChild);
     if (oldChild.parentNode !== this) fail("NotFoundError", "The node to be removed is not a child of this node.");
-    mutate(this, [child], oldChild, [oldChild]);
+    if (!replaceWithNew(this, child, oldChild)) mutate(this, [child], oldChild, [oldChild]);
     return oldChild;
   }
 
@@ -5911,20 +5922,67 @@ function adoptSubtree(targetDoc: Document, root: Node): void {
   }
 }
 
+/** The state of a node that is an element or text in no tree and can go into
+ * an element of the same document. */
+function newChildState(parent: Node, child: Node): NodeState | undefined {
+  const state = nodes.find(child);
+  const parentState = nodeState(parent);
+  if (state === undefined || state.type !== ELEMENT && state.type !== TEXT || state.parent !== null ||
+      parentState.type !== ELEMENT || state.owner !== parentState.owner ||
+      parentState.reacts && implementsNode(parent, HTMLStyleElement)) return undefined;
+  const holds = state.children !== undefined || state.shadow !== undefined ? shadowIncludingContains(child, parent) : child === parent;
+  return holds ? undefined : state;
+}
+
+/**
+ * Puts a node as `insertNew` takes it in the place of a child, without moving
+ * the children after it twice. Returns whether it did. `mutate` replaces a
+ * child whose removal can run script or change what a control or slot holds.
+ */
+function replaceWithNew(parent: Node, child: Node, old: Node): boolean {
+  const state = newChildState(parent, child);
+  const oldState = nodeState(old);
+  if (state === undefined || oldState.reacts || made.selects || made.shadows || customElementsActive.enabled) return false;
+  const document = ownerOf(parent);
+  const { active } = documents.get(document)!;
+  if (active !== null && shadowIncludingContains(old, active) || selectionAtControl(document)) return false;
+  const parentState = nodeState(parent);
+  const siblings = parentState.children!;
+  const index = childIndex(old);
+  const after = siblings[index + 1] ?? null;
+  const journal = journalFor(parent);
+  observeDetachedSubtree(old, parent);
+  nodeIteratorsBeforeRemove(old);
+  rangesBeforeRemove(old, parent, index);
+  matchVersion++;
+  siblings[index] = child;
+  childListChanged(parentState, state);
+  oldState.parent = null;
+  if (oldState.tracked !== undefined) oldState.tracked.parent = 0;
+  journal?.record(Opcode.Remove, nodeId(parent), nodeId(old), 0);
+  treeChanged(parent, old, false);
+  if (after !== null) rangesAfterInsert(parent, index);
+  state.place = index;
+  state.parent = parent;
+  if (state.tracked !== undefined) state.tracked.parent = nodeId(parent);
+  if (state.reacts) noteReacting(parent);
+  journal?.record(Opcode.Insert, nodeId(parent), nodeId(child), after === null ? 0 : nodeId(after));
+  treeChanged(parent, child, true);
+  if (observing.started) {
+    queueMutation(parent, { type: "childList", added: [child], removed: [old], previous: siblings[index - 1] ?? null, next: after });
+  }
+  return true;
+}
+
 /**
  * Inserts an element or text that is in no tree into an element of the same
  * document, as a framework does for each node it makes. Returns whether it
  * did: `mutate` handles, and rejects, everything else.
  */
 function insertNew(parent: Node, child: Node, before: Node | null): boolean {
-  const state = nodes.find(child);
+  const state = newChildState(parent, child);
+  if (state === undefined) return false;
   const parentState = nodeState(parent);
-  if (state === undefined || state.type !== ELEMENT && state.type !== TEXT || state.parent !== null ||
-      parentState.type !== ELEMENT || state.owner !== parentState.owner ||
-      parentState.reacts && implementsNode(parent, HTMLStyleElement)) return false;
-  if (state.children !== undefined || state.shadow !== undefined) {
-    if (shadowIncludingContains(child, parent)) return false;
-  } else if (child === parent) return false;
   const siblings = parentState.children ??= [];
   let index = siblings.length;
   if (before === null) siblings.push(child);
@@ -5935,7 +5993,7 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
     siblings.splice(index, 0, child);
   }
   matchVersion++;
-  parentState.childElements = undefined;
+  childListChanged(parentState, state);
   state.place = index;
   state.parent = parent;
   if (state.tracked !== undefined) state.tracked.parent = nodeId(parent);
@@ -6042,7 +6100,7 @@ function linkFreshChild(parent: Node, parentState: NodeState, child: Node): numb
   const state = nodeState(child);
   matchVersion++;
   state.place = (parentState.children ??= []).push(child) - 1;
-  parentState.childElements = undefined;
+  childListChanged(parentState, state);
   state.parent = parent;
   if (state.tracked !== undefined) state.tracked.parent = parentState.id;
   if (state.reacts) noteReacting(parent);
@@ -6060,7 +6118,7 @@ function detach(parent: Node, child: Node): void {
   rangesBeforeRemove(child, parent, index);
   matchVersion++;
   siblings.splice(index, 1);
-  parentState.childElements = undefined;
+  childListChanged(parentState);
   state.parent = null;
   if (state.tracked !== undefined) state.tracked.parent = 0;
 }
@@ -6095,7 +6153,7 @@ function insert(parent: Node, child: Node, before: Node | null): void {
   siblings.splice(index, 0, child);
   childState.place = index;
   matchVersion++;
-  parentState.childElements = undefined;
+  childListChanged(parentState, childState);
   childState.parent = parent;
   if (childState.reacts) noteReacting(parent);
   // A standalone document gets its journal ID on its first insertion.

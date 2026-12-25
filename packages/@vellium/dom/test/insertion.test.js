@@ -22,10 +22,12 @@ function numbers(seed) {
 /** The same edits by the methods that take the short way and by those that never do. */
 const quick = {
   add: (parent, child, before) => before ? parent.insertBefore(child, before) : parent.appendChild(child),
+  replace: (parent, child, old) => { parent.replaceChild(child, old); },
   text: (element, value) => { element.textContent = value; },
 };
 const general = {
   add: (parent, child, before) => before ? before.before(child) : parent.append(child),
+  replace: (_parent, child, old) => { old.replaceWith(child); },
   text: (element, value) => {
     if (element.replaceChildren === undefined) element.data = value;
     else element.replaceChildren(...(value === "" ? [] : [value]));
@@ -84,6 +86,79 @@ function edit(seed, { add, text }) {
   for (const node of nodes) log.push([node.checked, node.value, node.localName === "style" && node.sheet !== null]);
   return { log, journal: new Uint8Array(journalFor(document).snapshot()) };
 }
+
+/** Child nodes put in the place of others, with ranges, a selection and the focus in and around them. */
+function replacements(seed, { replace }) {
+  const global = {};
+  const document = installDOM(global);
+  const next = numbers(seed);
+  const { body } = document;
+  const make = () => {
+    const tag = ["div", "p", "input", "span", seed % 4 === 0 ? "select" : "b", seed % 3 === 0 ? "style" : "i"][next(6)];
+    if (next(6) === 0) return document.createTextNode(`text ${next(100)}`);
+    const child = document.createElement(tag);
+    if (tag === "div") child.append("a", document.createElement("input"), document.createElement("p"));
+    if (tag === "select") child.append(document.createElement("option"), document.createElement("option"));
+    return child;
+  };
+  if (seed % 2 === 0) body.contentEditable = "true";
+  for (let count = 0; count < 12; count++) body.append(make());
+  const log = [];
+  const observer = new global.MutationObserver(() => {});
+  if (seed % 5 < 2) observer.observe(body, { childList: true, subtree: true });
+  body.addEventListener("focusout", event => log.push(["focusout", event.target.localName]));
+  const all = () => [body, ...body.getElementsByTagName("*")];
+  const place = () => {
+    const node = all()[next(all().length)];
+    const inside = node.childNodes[next(node.childNodes.length + 1)];
+    return inside?.nodeType === 3 && next(2) === 0 ? [inside, next(inside.length + 1)] : [node, next(node.childNodes.length + 1)];
+  };
+  const range = document.createRange();
+  for (let step = 0; step < 80; step++) {
+    const kind = next(8);
+    if (kind === 0) range.setStart(...place());
+    else if (kind === 1) document.getSelection()?.collapse(...place());
+    else if (kind === 2) body.getElementsByTagName("input")[next(5)]?.focus();
+    else {
+      const parents = all().filter(node => node.firstChild !== null);
+      const parent = parents[next(parents.length)];
+      replace(parent, make(), parent.childNodes[next(parent.childNodes.length)]);
+    }
+    const selection = document.getSelection();
+    log.push(body.outerHTML, [...body.children].map(child => child.localName),
+      ...[range.startContainer, range.endContainer, selection?.anchorNode, document.activeElement].map(node => node?.nodeName),
+      range.startOffset, range.endOffset, selection?.anchorOffset);
+  }
+  for (const { target, addedNodes, removedNodes, previousSibling, nextSibling } of observer.takeRecords()) {
+    log.push([target, ...addedNodes, ...removedNodes, previousSibling, nextSibling].map(node => node?.nodeName));
+  }
+  return { log, journal: new Uint8Array(journalFor(document).snapshot()) };
+}
+
+test("a new node takes the place of another the same way whichever method replaces it", async () => {
+  // VELLIUM_REPLACE_SEEDS=1000..2000 runs others.
+  const [first, end] = (process.env.VELLIUM_REPLACE_SEEDS ?? "1..61").split("..").map(Number);
+  for (let seed = first; seed < end; seed++) {
+    // Ranges of earlier seeds are only collected between two tasks.
+    await new Promise(resolve => setImmediate(resolve));
+    const [short, long] = [quick, general].map(way => replacements(seed, way));
+    assert.deepEqual(short.log, long.log, `seed ${seed}`);
+    assert.deepEqual(short.journal, long.journal, `the journal of seed ${seed}`);
+  }
+});
+
+test("replacing rejects what is no node, no child and an ancestor", () => {
+  const document = installDOM({});
+  const outer = document.createElement("div");
+  const inner = outer.appendChild(document.createElement("p"));
+  const leaf = inner.appendChild(document.createElement("i"));
+  assert.throws(() => inner.replaceChild(outer, leaf), { name: "HierarchyRequestError" });
+  assert.throws(() => outer.replaceChild(outer, inner), { name: "HierarchyRequestError" });
+  assert.throws(() => outer.replaceChild(document.createElement("b"), leaf), { name: "NotFoundError" });
+  assert.throws(() => outer.replaceChild("b", inner), TypeError);
+  assert.equal(outer.replaceChild(inner, inner), inner);
+  assert.equal(outer.outerHTML, "<div><p><i></i></p></div>");
+});
 
 test("a new node goes in the same way whichever method inserts it", () => {
   for (let seed = 1; seed <= 150; seed++) {
