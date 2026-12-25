@@ -1190,6 +1190,9 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 Some(RestyleKind::MatchAndCascade)
             );
             recalc_style_at(self, context, element, &mut data, note_child);
+            // The changes noted below say what to lay out. Stylo would visit an
+            // element with damage in every later traversal.
+            data.damage = style::selector_parser::RestyleDamage::empty();
             document.narrowed.take();
             let lazy_rules_changed = matched
                 && data

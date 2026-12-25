@@ -1400,6 +1400,58 @@ fn an_insert_into_a_long_list_does_not_look_at_every_sibling() {
     }
 }
 
+/// Stylo notes on an element that its style changed, and visits elements with
+/// such a note again until it is cleared.
+#[test]
+fn elements_that_changed_before_are_not_visited_again() {
+    const COUNT: u32 = 500;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let mut setup = vec![
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+        record(Opcode::SheetInsert, 900, 0, 0),
+        record(Opcode::SheetInsert, 900, 1, 1),
+        record(Opcode::CreateElement, 100, 6, 1),
+        record(Opcode::SetAttr, 100, CLASS, 2),
+        record(Opcode::Insert, BODY, 100, CARD),
+    ];
+    for node in 1000..1000 + COUNT {
+        setup.push(record(Opcode::CreateElement, node, 7, 1));
+        setup.push(record(Opcode::Insert, 100, node, 0));
+    }
+    let setup = batch_bytes(
+        &setup,
+        &[
+            ".wide { width: 12px }",
+            ".list > .mark ~ .end { height: 7px }",
+            "list",
+        ],
+    );
+    document.apply_journal(&mut decoder, &setup).unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+
+    let widen: Vec<_> = (1000..1000 + COUNT)
+        .map(|node| record(Opcode::SetAttr, node, CLASS, 0))
+        .collect();
+    let widen = batch_bytes(&widen, &["wide"]);
+    document.apply_journal(&mut decoder, &widen).unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    assert!(document.restyled_elements() >= COUNT as usize);
+    assert_eq!(width(&document, 1000), 12.0);
+
+    // Under such a rule the traversal looks at every child.
+    let last = 999 + COUNT;
+    let class = batch_bytes(&[record(Opcode::SetAttr, last, CLASS, 0)], &["wide mark"]);
+    document.apply_journal(&mut decoder, &class).unwrap();
+    cascade.update(&mut document, media).unwrap();
+    assert_eq!(width(&document, last), 12.0);
+    assert!(document.examined_elements() >= COUNT as usize);
+    let visited = document.restyled_elements();
+    assert!(visited < 30, "{visited} elements");
+}
+
 /// A `:has()` that looks only at what an element contains stays the same when
 /// siblings come and go. The first rule with `+` or `~` changes that.
 #[test]
