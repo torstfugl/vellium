@@ -275,7 +275,7 @@ const MAX_AREAS: usize = 10;
 const FEW_PIXELS: i64 = 2048;
 
 /// Few areas that share no pixel and hold all of the given ones.
-fn separate(mut areas: Vec<PixelRect>) -> Vec<PixelRect> {
+pub(super) fn separate(mut areas: Vec<PixelRect>) -> Vec<PixelRect> {
     areas.sort_unstable_by_key(|&area| Reverse(size(area)));
     let mut large: Vec<PixelRect> = Vec::new();
     // Many are parts of others, such as the text in a box.

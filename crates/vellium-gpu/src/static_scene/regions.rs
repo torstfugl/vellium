@@ -9,7 +9,7 @@ use vellium_paint::{
 
 use super::{
     instances::{clip_box, clip_stop},
-    tiles::{PixelRect, intersection, pixel_bounds, union},
+    tiles::{PixelRect, intersection, pixel_bounds, separate},
     whole_window,
 };
 
@@ -115,8 +115,10 @@ impl Regions {
                 }
                 if let Some(backdrop) = regions.backdrops[child] {
                     let shown: Vec<_> = parts(&needed, backdrop).collect();
-                    needed.extend(backdrop_sources(&shown, &effect.backdrop, scale, window));
-                    needed = apart(needed);
+                    if !shown.is_empty() {
+                        needed.extend(backdrop_sources(&shown, &effect.backdrop, scale, window));
+                        needed = separate(needed);
+                    }
                 }
             }
             regions.inside[group] = needed;
@@ -140,7 +142,7 @@ pub(super) fn backdrop_sources(
 fn sources(shown: &[PixelRect], outsets: [u32; 4], window: PixelRect) -> Vec<PixelRect> {
     let [left, top, right, bottom] = outsets;
     let from = |&area| grown(area, [right, bottom, left, top], window);
-    apart(shown.iter().map(from).collect())
+    separate(shown.iter().map(from).collect())
 }
 
 /// An area with more on the left, top, right and bottom, as far as the window.
@@ -160,21 +162,6 @@ pub(super) fn parts(others: &[PixelRect], area: PixelRect) -> impl Iterator<Item
     others
         .iter()
         .filter_map(move |&other| intersection(area, other))
-}
-
-/// One area in place of each few that share pixels.
-fn apart(areas: Vec<PixelRect>) -> Vec<PixelRect> {
-    let mut apart: Vec<PixelRect> = Vec::new();
-    for mut area in areas {
-        while let Some(at) = apart
-            .iter()
-            .position(|&other| intersection(area, other).is_some())
-        {
-            area = union(area, apart.swap_remove(at));
-        }
-        apart.push(area);
-    }
-    apart
 }
 
 #[cfg(test)]
@@ -199,6 +186,14 @@ mod tests {
             [10, 0, 5, 5],
             [5, 5, 38, 2],
         ];
-        assert_eq!(apart(areas), [[0, 0, 50, 10]]);
+        assert_eq!(separate(areas), [[0, 0, 50, 10]]);
+    }
+
+    #[test]
+    fn what_a_blurred_header_needs_leaves_out_the_page_beside_a_sidebar() {
+        let shown = [[0, 0, 1000, 50], [0, 50, 200, 650]];
+        let needed = sources(&shown, [24; 4], [0, 0, 1000, 700]);
+        let drawn: u32 = needed.iter().map(|[_, _, w, h]| w * h).sum();
+        assert_eq!(drawn, 1000 * 74 + 224 * 626);
     }
 }
