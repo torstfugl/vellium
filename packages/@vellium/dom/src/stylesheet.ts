@@ -277,11 +277,15 @@ export class CSSStyleSheet {
     const serialized = source.parse(text);
     if (serialized === null) throw new DOMException("Expected one CSS rule", "SyntaxError");
     const entry = createRule(this, serialized);
+    // The rules are in order, so the next ones on both sides that have a place in it decide.
     const order = ruleOrder(entry);
-    if (order !== 0 && current.some((rule, position) => {
-      const other = ruleOrder(rule);
-      return other !== 0 && (position < offset ? other > order : other < order);
-    })) throw new DOMException("Rule cannot be inserted at this position", "HierarchyRequestError");
+    let before = offset - 1, after = offset;
+    while (before >= 0 && ruleOrder(current[before]) === 0) before--;
+    while (after < current.length && ruleOrder(current[after]) === 0) after++;
+    if (order !== 0 && (before >= 0 && ruleOrder(current[before]) > order ||
+      after < current.length && ruleOrder(current[after]) < order)) {
+      throw new DOMException("Rule cannot be inserted at this position", "HierarchyRequestError");
+    }
     source.insert(offset, serialized);
     current.splice(offset, 0, entry);
     return offset;
