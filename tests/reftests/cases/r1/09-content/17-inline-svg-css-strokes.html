@@ -1,0 +1,27 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":370,"height":500,"dpr":1,"maxChannelDelta":8,"maxDiffRatio":0.02} -->
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Strokes and fills of inline SVG from stylesheets</title>
+<style>body{margin:0;background:#fff}svg{width:60px;height:60px;margin:4px;fill:none;stroke:#06c}
+.w{stroke-width:8}
+.d{stroke-dasharray:6 4}
+.c{stroke-linecap:round;stroke-width:8}
+.j{stroke-linejoin:round;stroke-width:10}
+.o{stroke-opacity:.3;stroke-width:8}
+.fo{fill:red;fill-opacity:.3}
+.fr{fill:red;fill-rule:evenodd}
+.po{paint-order:stroke;fill:gold;stroke-width:10}
+.ve{vector-effect:non-scaling-stroke;stroke-width:3}
+.op{opacity:.3;stroke-width:8}
+.hid{visibility:hidden}
+.non{display:none}
+.w0 path{stroke-width:2}
+.in{stroke-width:inherit}</style>
+<svg viewBox="0 0 60 60" class=w><path d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60"><path class=d d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60"><path class=c d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60"><path class=j d="M10 50L30 10L50 50"/></svg><svg viewBox="0 0 60 60"><path class=o d="M10 10L50 50"/></svg><br>
+<svg viewBox="0 0 60 60"><path class=fo d="M10 10H50V50H10Z"/></svg><svg viewBox="0 0 60 60"><path class=fr d="M10 10H50V50H10ZM20 20H40V40H20Z"/></svg><svg viewBox="0 0 60 60"><path class=po d="M10 10H50V50H10Z"/></svg><svg viewBox="0 0 1 1" preserveAspectRatio=none style="width:120px"><path class=ve d="M.1 .1L.9 .1L.9 .9L.5 .7L.1 .9Z"/></svg><br>
+<svg viewBox="0 0 1 1" preserveAspectRatio=none style="width:120px"><path style="vector-effect:non-scaling-stroke;stroke-width:4;stroke-dasharray:8 4" d="M.1 .1L.9 .1L.9 .9L.5 .7L.1 .9Z"/></svg><svg viewBox="0 0 1 1" preserveAspectRatio=none style="width:120px"><path vector-effect="non-scaling-stroke" stroke-width=4 d="M.1 .1L.9 .1L.9 .9L.5 .7L.1 .9Z"/></svg><svg viewBox="0 0 60 60"><g class=w><path d="M10 10L50 50"/></g></svg><br>
+<svg viewBox="0 0 60 60"><path class=op d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60"><path class=hid d="M10 10L50 50"/><path d="M50 10L10 50"/></svg><svg viewBox="0 0 60 60"><path class=non d="M10 10L50 50"/><path d="M50 10L10 50"/></svg><svg viewBox="0 0 60 60" class=w0><path stroke-width=12 d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60" stroke-width=8><path class=in stroke-width=1 d="M10 10L50 50"/></svg><br>
+<svg viewBox="0 0 60 60" style="opacity:.5;stroke-width:8"><path d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60"><defs><symbol id=s viewBox="0 0 60 60"><path d="M10 10L50 50"/></symbol><g id=g stroke-width=2><path d="M10 50L50 10"/></g></defs><use href="#s" stroke-width=8 /><use href="#g" stroke-width=8 /></svg><svg viewBox="0 0 60 60" stroke-linecap=round stroke-width=6 stroke-dasharray="1 9"><path d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60"><circle cx=30 cy=30 r=20 style="stroke-width:6;stroke-dasharray:50 100;stroke-dashoffset:20"/></svg><svg viewBox="0 0 60 60"><path stroke-width=10 stroke-miterlimit=1 d="M20 50L30 10L40 50"/></svg>
+<br><svg viewBox="0 0 60 60" opacity=.5 stroke-width=8><path d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60" style="transform:rotate(30deg)" stroke-width=8><path d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60" transform="rotate(30)" stroke-width=8><path d="M10 10L50 50"/></svg><svg viewBox="0 0 60 60" style="mix-blend-mode:multiply;filter:blur(2px)" stroke-width=8><path d="M10 10L50 50"/></svg>

@@ -69,23 +69,19 @@ fn collect_paths(group: &Group, opacity: f32, fixed: &HashSet<String>, paths: &m
                 let t = path.abs_transform();
                 // Normalize uniform viewBox scales into viewport-space paths so
                 // paint rasterizes their coverage at the final CSS dimensions.
+                // A fixed stroke has the same width in there at any transform.
+                let fixed = path.stroke().is_some() && fixed.contains(path.id());
                 let uniform = t.kx == 0.0 && t.ky == 0.0 && t.sx == t.sy && t.sx > 0.0;
-                let scale = if uniform { t.sx } else { 1.0 };
-                // A fixed stroke is the same width on screen at any scale.
-                let stroke_scale = if fixed.contains(path.id()) {
-                    scale / (t.sx * t.sy - t.kx * t.ky).abs().sqrt()
-                } else {
-                    scale
-                };
+                let stroke_scale = if uniform && !fixed { t.sx } else { 1.0 };
                 let commands = path
                     .data()
                     .segments()
                     .map(|segment| {
                         let point = |p: resvg::tiny_skia::Point| {
-                            if uniform {
+                            if uniform || fixed {
                                 Point {
-                                    x: p.x * scale + t.tx,
-                                    y: p.y * scale + t.ty,
+                                    x: p.x * t.sx + p.y * t.kx + t.tx,
+                                    y: p.x * t.ky + p.y * t.sy + t.ty,
                                 }
                             } else {
                                 Point { x: p.x, y: p.y }
@@ -112,7 +108,7 @@ fn collect_paths(group: &Group, opacity: f32, fixed: &HashSet<String>, paths: &m
                     Some(usvg::FillRule::EvenOdd) => FillRule::EvenOdd,
                     _ => FillRule::NonZero,
                 };
-                let t = if uniform {
+                let t = if uniform || fixed {
                     resvg::tiny_skia::Transform::identity()
                 } else {
                     t
@@ -234,5 +230,12 @@ mod tests {
             .map(|path| path.stroke.as_ref().unwrap().width)
             .collect();
         assert_eq!(widths, [2.0, 2.0, 2.0, 0.5]);
+        // It is as wide in both directions where the shape is stretched.
+        let line = &geometry.paths[2];
+        assert_eq!(line.transform[0][0], line.transform[1][1]);
+        assert_eq!(
+            line.commands[1],
+            PathCommand::Line(Point { x: 4.5, y: 0.0 })
+        );
     }
 }

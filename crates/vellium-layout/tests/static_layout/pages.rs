@@ -1674,3 +1674,52 @@ fn a_box_with_a_natural_size_does_not_scroll_to_it() {
         ),
     ]);
 }
+
+#[test]
+fn shapes_take_their_strokes_from_stylesheets() {
+    use vellium_types::fragment::{FillRule, FragmentContent, LineCap};
+    let mut edits = Edits::new();
+    let pack = Fixture::new(
+        "svg { width: 200px; height: 50px; stroke: red; stroke-width: 3 }
+         .shape { stroke-dasharray: 4 2; stroke-linecap: round; vector-effect: non-scaling-stroke; fill-rule: evenodd }
+         .thick { stroke-width: 7px } .gone { display: none }",
+    )
+    .pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let ns = "http://www.w3.org/2000/svg";
+    let svg = edits.create_in(ns, "svg");
+    for (name, value) in [("viewBox", "0 0 1 1"), ("preserveAspectRatio", "none")] {
+        edits.attribute(svg, name, value);
+    }
+    let path = edits.create_in(ns, "path");
+    edits.attribute(path, "d", "M0 0L1 1");
+    edits.attribute(path, "class", "shape");
+    // A stylesheet wins over the attribute.
+    edits.attribute(path, "stroke-linecap", "square");
+    edits.insert(svg, path, 0);
+    edits.insert(BODY, svg, 0);
+    edits.flush(&mut [&mut engine]);
+    let mut drawn = |edits: &mut Edits, class: &str| {
+        edits.attribute(path, "class", class);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let svg = NodeId::from_raw(svg);
+        let mut boxes = engine.snapshot().0.nodes.values();
+        let content = boxes.find_map(|fragment| match &fragment.content {
+            FragmentContent::Svg(drawing) if fragment.owner == svg => Some(drawing.clone()),
+            _ => None,
+        });
+        content.expect("a drawing").paths.to_vec()
+    };
+    let paths = drawn(&mut edits, "shape");
+    let stroke = paths[0].stroke.as_ref().unwrap();
+    assert_eq!((stroke.width, stroke.line_cap), (3.0, LineCap::Round));
+    assert_eq!(stroke.dash_array.as_ref(), [4.0, 2.0]);
+    let paths = drawn(&mut edits, "shape thick");
+    assert_eq!(paths[0].stroke.as_ref().unwrap().width, 7.0);
+    let fill = drawn(&mut edits, "")[0].fill_rule;
+    assert_eq!(fill, FillRule::NonZero);
+    assert!(drawn(&mut edits, "gone").is_empty());
+}

@@ -35,6 +35,11 @@ as computed values, where Gecko resolves them against the writing mode.
 Chromium's computed style reports the keywords. The embedding layout engine
 decides from the computed value whether a box has a resize grip.
 
+## Parse vector-effect and paint-order in Servo builds
+
+In `properties/longhands.toml`, remove the Gecko-only guards on the two
+properties. The embedding layout engine draws strokes by their computed values.
+
 ## Cascade WebKit scrollbar pseudo-elements in Servo builds
 
 `servo/selector_parser.rs` parses the scrollbar, thumb, track, corner and

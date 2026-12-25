@@ -32,7 +32,25 @@ const CELL_ATTRIBUTES: [&str; 2] = ["border", "cellpadding"];
 /// The attributes of `element` that become presentational hints.
 fn attributes(element: &Element) -> &'static [&'static str] {
     if element.namespace == ns!(svg) {
-        return &["color", "fill", "stroke"];
+        return &[
+            "color",
+            "display",
+            "fill",
+            "fill-opacity",
+            "fill-rule",
+            "opacity",
+            "paint-order",
+            "stroke",
+            "stroke-dasharray",
+            "stroke-dashoffset",
+            "stroke-linecap",
+            "stroke-linejoin",
+            "stroke-miterlimit",
+            "stroke-opacity",
+            "stroke-width",
+            "vector-effect",
+            "visibility",
+        ];
     }
     if element.namespace != ns!(html) {
         return &[];

@@ -54,7 +54,7 @@ const properties = new Set(`
   overflow-block overflow-clip-margin overflow-inline overflow-wrap overflow-x overflow-y
   overscroll-behavior overscroll-behavior-block overscroll-behavior-inline overscroll-behavior-x
   overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom
-  padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top perspective
+  padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top paint-order perspective
   perspective-origin place-content place-items place-self pointer-events position quotes r resize right
   rotate row-gap rx ry scale scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width stop-color
   stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit
@@ -63,7 +63,7 @@ const properties = new Set(`
   text-justify text-overflow text-rendering text-shadow text-transform text-underline-offset text-wrap
   text-wrap-mode text-wrap-style top touch-action transform transform-origin transform-style transition
   transition-behavior transition-delay transition-duration transition-property transition-timing-function
-  translate unicode-bidi user-select vertical-align visibility white-space white-space-collapse width
+  translate unicode-bidi user-select vector-effect vertical-align visibility white-space white-space-collapse width
   will-change word-break word-spacing word-wrap x y z-index -webkit-align-content -webkit-align-items
   -webkit-align-self -webkit-animation -webkit-animation-delay -webkit-animation-direction
   -webkit-animation-duration -webkit-animation-fill-mode -webkit-animation-iteration-count

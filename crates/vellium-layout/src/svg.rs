@@ -4,8 +4,10 @@ use std::fmt::Write;
 
 use style::{
     color::AbsoluteColor,
-    values::computed::{SVGPaint, SVGPaintKind},
+    properties::ComputedValues,
+    values::computed::{SVGPaint, SVGPaintKind, VectorEffect},
 };
+use style_traits::ToCss;
 use vellium_mirror::Document;
 use vellium_text::Fonts;
 use vellium_types::{NodeId, Rect, Size, fragment::MirrorRead};
@@ -169,7 +171,7 @@ fn write_node(
         if !is_xml_name(name)
             || name == "xmlns"
             || name.starts_with("xmlns:")
-            || (projected && name == "style")
+            || (projected && matches!(name, "style" | "vector-effect"))
             || (root_size.is_some() && matches!(name, "width" | "height"))
             || (query_name.is_some() && !query_group && name == "id")
         {
@@ -236,11 +238,71 @@ fn write_paints(document: &Document, id: NodeId, root: bool, xml: &mut String) -
     {
         write_paint("stroke", css.get_stroke(), current, xml);
     }
+    write_shape(document, id, &css, parent.as_deref(), root, xml);
     if let Some(original) = original {
         escape(original, xml);
     }
     xml.push('"');
+    if css.get_svg().vector_effect != VectorEffect::none() {
+        xml.push_str(" vector-effect=\"non-scaling-stroke\"");
+    }
     true
+}
+
+/// How shapes are drawn, as far as it is not what they get from around them.
+fn write_shape(
+    document: &Document,
+    id: NodeId,
+    css: &ComputedValues,
+    parent: Option<&ComputedValues>,
+    root: bool,
+    xml: &mut String,
+) {
+    let from = parent.map(|parent| parent.get_inherited_svg());
+    let own = css.get_inherited_svg();
+    let styled = document.attribute(id, "style").is_some();
+    macro_rules! inherited {
+        ($($name:literal: $get:ident,)*) => {$(
+            let value = &own.$get;
+            if from.is_none_or(|from| *value != from.$get)
+                || styled
+                || document.attribute(id, $name).is_some()
+            {
+                let _ = write!(xml, "{}:{}!important;", $name, value.to_css_string());
+            }
+        )*};
+    }
+    inherited! {
+        "fill-opacity": fill_opacity,
+        "fill-rule": fill_rule,
+        "paint-order": paint_order,
+        "stroke-dasharray": stroke_dasharray,
+        "stroke-dashoffset": stroke_dashoffset,
+        "stroke-linecap": stroke_linecap,
+        "stroke-linejoin": stroke_linejoin,
+        "stroke-miterlimit": stroke_miterlimit,
+        "stroke-opacity": stroke_opacity,
+        "stroke-width": stroke_width,
+    }
+    // The box of the drawing itself is hidden and faded as any other.
+    if root {
+        xml.push_str("opacity:1!important;");
+        return;
+    }
+    if css.get_display().is_none() {
+        xml.push_str("display:none!important;");
+    }
+    let opacity = css.get_effects().opacity;
+    if opacity != 1.0 || styled {
+        let _ = write!(xml, "opacity:{opacity}!important;");
+    }
+    let visibility = css.get_inherited_box().visibility;
+    if styled
+        || document.attribute(id, "visibility").is_some()
+        || parent.is_none_or(|parent| parent.get_inherited_box().visibility != visibility)
+    {
+        let _ = write!(xml, "visibility:{}!important;", visibility.to_css_string());
+    }
 }
 
 fn write_paint(property: &str, paint: &SVGPaint, current: &AbsoluteColor, xml: &mut String) {
