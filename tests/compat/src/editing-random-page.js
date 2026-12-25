@@ -45,7 +45,12 @@
         blocks.push(nodes.bullet_list.create(null, [...Array.from({ length: list.childCount }, (_, i) => list.child(i)), item]));
       }
     }
-    view = new View({ mount: host }, { state: state.constructor.create({ doc: nodes.doc.create(null, blocks), plugins: state.plugins }) });
+    view = new View({ mount: host }, {
+      state: state.constructor.create({ doc: nodes.doc.create(null, blocks), plugins: state.plugins }),
+      // An undo takes back edits that came within half a second as one. How
+      // long the slow listeners take must not decide that.
+      dispatchTransaction(edit) { edit.setTime(1); this.updateState(this.state.apply(edit)); },
+    });
   }
 
   /** The editor's lines, with the node or the position of each. */
