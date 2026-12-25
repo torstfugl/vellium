@@ -164,6 +164,8 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
 }
 
 type DocumentState = {
+  /** Whether execCommand is running. */
+  executing?: boolean;
   modalDialogs?: HTMLDialogElement[];
   packedEditingRoots?: Element[];
   journal: Journal | null;
@@ -5176,6 +5178,15 @@ export class Document extends ParentNode {
   // user gesture.
   execCommand(commandId: string, _showUI = false, value = ""): boolean {
     if (arguments.length === 0) throw new TypeError("execCommand requires a command");
+    const state = documents.get(this)!;
+    // Like Chromium, a listener of one command cannot run another.
+    if (state.executing) return false;
+    state.executing = true;
+    try { return this.#execute(String(commandId), String(value)); }
+    finally { state.executing = false; }
+  }
+
+  #execute(commandId: string, value: string): boolean {
     if (selectAllCommand(this, commandId)) {
       const focused = focusedElement(this);
       const now = (globalThis as { performance?: { now(): number } }).performance?.now() ?? 0;
@@ -5187,9 +5198,9 @@ export class Document extends ParentNode {
     if (edit !== null) {
       const focused = focusedElement(this, false);
       const now = (globalThis as { performance?: { now(): number } }).performance?.now() ?? 0;
-      if (!textControl(focused)) return focused !== null && runTextCommand(focused, edit, String(value), now);
+      if (!textControl(focused)) return focused !== null && runTextCommand(focused, edit, value, now);
       if (!editable(focused)) return false;
-      editControl(focused, edit.key, now, edit.key === "" ? String(value) : null, true);
+      editControl(focused, edit.key, now, edit.key === "" ? value : null, true);
       return true;
     }
     const command = clipboardCommand(this, commandId);
