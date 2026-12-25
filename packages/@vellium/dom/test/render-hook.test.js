@@ -126,7 +126,7 @@ test("the hook is installed with detection on and not with it off", () => {
     const document = bootstrapDocument(journal, 1, 0, []);
     installDOM(global, document);
     installDocumentBindings(global, document, {
-      parseFragment() { return []; },
+      parseFragment() { return [0]; },
       query() { return {}; },
       layoutGeneration() { return 1; },
       scrollOffset() { return { left: 0, top: 0 }; },

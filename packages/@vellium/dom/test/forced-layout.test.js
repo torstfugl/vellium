@@ -22,7 +22,7 @@ function setup({ tracing = true } = {}) {
   const html = document.appendChild(document.createElement("html"));
   html.append(document.createElement("head"), document.createElement("body"));
   installDocumentBindings(global, document, {
-    parseFragment() { return []; },
+    parseFragment() { return [0]; },
     query(kind) {
       if (state.dirty) {
         state.dirty = false;

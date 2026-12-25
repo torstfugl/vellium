@@ -10,6 +10,7 @@ import { createContext, runInContext } from "node:vm";
 import createDOMPurify from "dompurify";
 import { parse, parseFragment } from "parse5";
 import { installDocumentBindings, installDOM } from "@vellium/dom";
+import { inOrder } from "./fixtures/fragment.js";
 // Inputs and the output DOMPurify 3.5.0 gives for each in Chromium 159.
 import payloads from "./fixtures/dompurify-payloads.json" with { type: "json" };
 
@@ -34,7 +35,7 @@ function window() {
   const global = runInContext("globalThis", context);
   const document = installDOM(global, undefined, { url: "https://app.test/" });
   installDocumentBindings(global, document, {
-    parseFragment: html => parseFragment(html).childNodes.map(parsed),
+    parseFragment: html => inOrder(parseFragment(html).childNodes.map(parsed)),
     parseHtml(html) {
       const tree = parse(html, { scriptingEnabled: false });
       return { quirksMode: quirks[tree.mode], nodes: tree.childNodes.map(parsed) };

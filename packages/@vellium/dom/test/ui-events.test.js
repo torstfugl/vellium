@@ -68,7 +68,7 @@ test("pageX adds the view scroll and offsetX and layerX measure from the target'
   const target = outer.appendChild(document.createElement("span"));
   const rects = new Map([[nodeId(outer), { x: 40, y: 30, width: 200, height: 100 }], [nodeId(target), { x: 50, y: 35, width: 20, height: 10 }]]);
   installDocumentBindings(global, document, {
-    parseFragment() { return []; },
+    parseFragment() { return [0]; },
     query(kind, id, argument) {
       if (kind === 1) return rects.get(id);
       if (kind === 4) return argument.property === "position" && id === nodeId(outer) ? "relative" :

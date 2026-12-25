@@ -135,7 +135,10 @@ type NodeTracker = {
 };
 const runtimeNodes = shared("document.runtimeNodes", () => new WeakMap<Journal, NodeTracker>());
 
-function releaseCollectedNode({ id, tracker: { index, journal } }: TrackedNode): void {
+function releaseCollectedNode(tracked: TrackedNode): void {
+  const { id, tracker: { index, journal } } = tracked;
+  // A node that went to another document gave its id back then.
+  if (index.get(id) !== tracked) return;
   // Mirror release detaches children. A parent and child retain each other
   // in JS, so an unreachable child can release its unreachable ancestors first.
   const chain: TrackedNode[] = [];
@@ -160,7 +163,7 @@ function rememberNode(journal: Journal | null, state: NodeState, node: Node, fin
   state.tracked = tracked;
   tracker.index.set(id, tracked);
   // The document belongs to the engine until the isolate is torn down.
-  if (finalize) tracker.cleanup.register(node, tracked, node);
+  if (finalize) tracker.cleanup.register(node, tracked);
 }
 
 type DocumentState = {
@@ -5874,7 +5877,6 @@ function demoteSubtree(sourceJournal: Journal, targetDoc: Document, root: Node):
     if (state.shadow !== undefined) detachAndRelease(state.shadow);
     if (id !== 0 && !implementsNode(node, Document)) {
       if (state.tracked !== undefined) {
-        state.tracked.tracker.cleanup.unregister(node);
         tracker?.index.delete(id);
         state.tracked = undefined;
       }
@@ -6507,7 +6509,8 @@ type ParsedHtmlDocument = { quirksMode: QuirksMode; nodes: ParsedNode[] };
 type XmlParseError = { error: string; line: number; column: number };
 type Rect = { x: number; y: number; width: number; height: number };
 type DocumentBindings = {
-  parseFragment(html: string, contextId: number): ParsedNode[];
+  /** The nodes in the form that `readFragment` reads. */
+  parseFragment(html: string, contextId: number): readonly unknown[];
   parseHtml?(html: string): ParsedHtmlDocument;
   parseXml?(xml: string): ParsedNode[] | XmlParseError;
   /** Builds an engine document for a tree with no journal and returns its handle. */
@@ -6556,7 +6559,33 @@ export function parseMarkup(context: Element, html: string): Node[] {
   // DOMImplementation made, lends its name and attributes to a stand-in.
   const id = nodeId(journal === realm.journal ? context : parsingContext(context, realmDocument!));
   realm.journal?.flush();
-  return bindings.parseFragment(html, id).map(node => materialize(document, journal, node, false));
+  return readFragment(bindings.parseFragment(html, id)).map(node => materialize(document, journal, node, false));
+}
+
+/** Parsed nodes from one list: a count and then, for each node, its type and
+ * its text, or its name, attributes and children. */
+function readFragment(list: readonly unknown[]): ParsedNode[] {
+  let at = 0;
+  const next = <T>() => list[at++] as T;
+  const name = (): ParsedName => ({ namespace: next(), localName: next(), prefix: next() });
+  const repeat = <T>(read: () => T): T[] => {
+    const items: T[] = [];
+    for (let count = next<number>(); count > 0; count--) items.push(read());
+    return items;
+  };
+  const node = (): ParsedNode => {
+    const type = next<number>();
+    if (type === TEXT) return { kind: "text", value: next() };
+    if (type === NodeType.Comment) return { kind: "comment", value: next() };
+    if (type === NodeType.DocumentType) return { kind: "doctype", name: next(), publicId: next(), systemId: next() };
+    const { namespace, localName, prefix } = name();
+    const attrs = repeat(() => {
+      const { namespace, localName, prefix } = name();
+      return { namespace, localName, prefix, value: next<string>() };
+    });
+    return { kind: "element", namespace, localName, prefix, attrs, children: repeat(node) };
+  };
+  return repeat(node);
 }
 
 function parsingContext(context: Element, realm: Document): Element {

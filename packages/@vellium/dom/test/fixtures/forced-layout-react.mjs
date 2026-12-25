@@ -32,7 +32,7 @@ if (mode === "devtools-first") {
   };
 }
 installDocumentBindings(globalThis, document, {
-  parseFragment() { return []; },
+  parseFragment() { return [0]; },
   query() {
     if (state.dirty) { state.dirty = false; state.generation++; }
     return { x: 0, y: 0, width: 10, height: 10 };

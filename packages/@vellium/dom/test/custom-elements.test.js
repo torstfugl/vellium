@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createContext, runInContext } from "node:vm";
 import { installDocumentBindings, installDOM } from "@vellium/dom";
+import { inOrder } from "./fixtures/fragment.js";
 
 const HTML = "http://www.w3.org/1999/xhtml";
 
@@ -264,9 +265,9 @@ test("Monaco's connection-observer registers once and notifies on connection cha
 test("clones upgrade at the end of the call, template contents stay inert, and parsed markup upgrades on connection", () => {
   const { global, document, run } = realm();
   installDocumentBindings(global, document, {
-    parseFragment: html => [...html.matchAll(/<([a-z-]+)>/g)].map(([, localName]) => ({
+    parseFragment: html => inOrder([...html.matchAll(/<([a-z-]+)>/g)].map(([, localName]) => ({
       kind: "element", namespace: HTML, localName, prefix: null, attrs: [], children: [],
-    })),
+    }))),
     query() { return null; },
     scrollOffset() { return { left: 0, top: 0 }; },
     queryNumber() { return 0; },

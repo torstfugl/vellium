@@ -27,7 +27,7 @@ function setupRealm(overrides = {}) {
   journal.flush();
 
   const bindings = {
-    parseFragment() { return []; },
+    parseFragment() { return [0]; },
     parseHtml() {
       return {
         quirksMode: 0,

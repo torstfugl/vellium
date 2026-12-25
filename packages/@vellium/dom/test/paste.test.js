@@ -34,7 +34,7 @@ function page(markup, os = "linux") {
   const global = { Blob, File, URL, reportError(error) { throw error; } };
   const document = installDOM(global, undefined, { url: "https://app.test/" });
   installDocumentBindings(global, document, {
-    parseFragment: () => [],
+    parseFragment: () => [0],
     parseHtml: html => ({ quirksMode: 0, nodes: parse(html, { scriptingEnabled: false }).childNodes.map(parsed) }),
     query() { return null; },
     scrollOffset() { return { left: 0, top: 0 }; },

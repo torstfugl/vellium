@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Document, installDocumentBindings, installDOM, XMLDocument } from "@vellium/dom";
 import { Journal, Opcode, RECORD_BYTES } from "@vellium/dom/journal";
+import { inOrder } from "./fixtures/fragment.js";
 
 const HTML = "http://www.w3.org/1999/xhtml";
 const SVG = "http://www.w3.org/2000/svg";
@@ -59,7 +60,7 @@ test("markup parses into inert documents without touching their journal and move
   installDocumentBindings(global, document, {
     parseFragment(html, contextId) {
       contexts.push(contextId);
-      return [{ kind: "element", namespace: HTML, localName: "b", prefix: null, attrs: [{ namespace: null, localName: "id", prefix: null, value: html }], children: [] }];
+      return inOrder([{ kind: "element", namespace: HTML, localName: "b", prefix: null, attrs: [{ namespace: null, localName: "id", prefix: null, value: html }], children: [] }]);
     },
     query() { return null; },
     scrollOffset() { return { left: 0, top: 0 }; },

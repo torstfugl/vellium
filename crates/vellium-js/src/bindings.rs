@@ -926,12 +926,81 @@ fn parse_fragment(
         bridge.engine.parse_fragment(NodeId::from_raw(id), &html)
     });
     match parsed {
-        Ok(nodes) => match array(scope, nodes, parsed_node) {
-            Some(nodes) => result.set(nodes.into()),
-            None => throw(scope, "could not build fragment result", false),
-        },
+        Ok(nodes) => {
+            let mut list = Vec::new();
+            match nodes_in_order(scope, nodes, &mut list) {
+                Some(()) => result.set(v8::Array::new_with_elements(scope, &list).into()),
+                None => throw(scope, "could not build fragment result", false),
+            }
+        }
         Err(error) => throw_engine(scope, error),
     }
+}
+
+/// Lists what `readFragment` of vellium-dom reads: for each node its type and
+/// text, or its name, attributes and children with a count before each. One
+/// list is much faster to make than an object for each node.
+fn nodes_in_order<'s>(
+    scope: &mut PinScope<'s, '_>,
+    nodes: Vec<ParsedNode>,
+    list: &mut Vec<Local<'s, Value>>,
+) -> Option<()> {
+    list.push(v8::Integer::new_from_unsigned(scope, nodes.len() as u32).into());
+    for node in nodes {
+        let kind = match node {
+            ParsedNode::Element { .. } => 1,
+            ParsedNode::Text(_) => 3,
+            ParsedNode::Comment(_) => 8,
+            ParsedNode::Doctype { .. } => 10,
+        };
+        list.push(v8::Integer::new(scope, kind).into());
+        match node {
+            ParsedNode::Element {
+                name,
+                attrs,
+                children,
+            } => {
+                name_in_order(scope, &name, list)?;
+                list.push(v8::Integer::new_from_unsigned(scope, attrs.len() as u32).into());
+                for (name, value) in attrs {
+                    name_in_order(scope, &name, list)?;
+                    list.push(two_byte(scope, &value)?.into());
+                }
+                nodes_in_order(scope, children, list)?;
+            }
+            ParsedNode::Text(value) | ParsedNode::Comment(value) => {
+                list.push(two_byte(scope, &value)?.into());
+            }
+            ParsedNode::Doctype {
+                name,
+                public_id,
+                system_id,
+            } => {
+                for value in [name, public_id, system_id] {
+                    list.push(two_byte(scope, &value)?.into());
+                }
+            }
+        }
+    }
+    Some(())
+}
+
+fn name_in_order<'s>(
+    scope: &mut PinScope<'s, '_>,
+    name: &ParsedName,
+    list: &mut Vec<Local<'s, Value>>,
+) -> Option<()> {
+    let namespace = Some(name.namespace.as_str()).filter(|value| !value.is_empty());
+    for value in [namespace, Some(name.local.as_str()), name.prefix.as_deref()] {
+        list.push(match value {
+            Some(value) => {
+                let kind = v8::NewStringType::Internalized;
+                v8::String::new_from_utf8(scope, value.as_bytes(), kind)?.into()
+            }
+            None => v8::null(scope).into(),
+        });
+    }
+    Some(())
 }
 
 fn parse_html(

@@ -16,7 +16,7 @@ function setup({ elements = new Map(), caret = () => null, controlCaret } = {}) 
   html.append(document.createElement("head"), document.createElement("body"));
   const queries = [];
   installDocumentBindings(global, document, {
-    parseFragment() { return []; },
+    parseFragment() { return [0]; },
     query(kind, id, arg) {
       queries.push([kind, id, arg]);
       if (kind === 2) return elements.has(id) ? [elements.get(id)] : [];
