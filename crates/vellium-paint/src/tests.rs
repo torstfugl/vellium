@@ -537,11 +537,24 @@ fn outlines_and_text_decorations_keep_their_paint_order() {
     };
     let mut text = fragment(3, Some(2), &[], PaintValues::default());
     text.kind = FragmentKind::Text;
+    use vellium_types::fragment as css;
+    let line = |y, kind| TextLine {
+        span: css::DecorationSpan {
+            x: [3.0, 13.0],
+            y,
+            thickness: 1.0,
+            style: css::DecorationStyle::Solid,
+            color: css::PaintColor::BLACK,
+            kind,
+            gaps: Box::default(),
+        },
+        color,
+    };
     text.content = FragmentContent::Text(Box::new([PositionedRun {
         glyphs: [(key, point(3.0, 10.0))].into(),
         ink: Rect::new(1.0, 0.0, 14.0, 12.0),
-        under_and_overlines: Box::new([(Rect::new(3.0, 12.0, 10.0, 1.0), color)]),
-        line_through: Box::new([(Rect::new(3.0, 8.0, 10.0, 1.0), color)]),
+        under_and_overlines: Box::new([line(12.0, css::DecorationKind::Underline)]),
+        line_through: Box::new([line(8.0, css::DecorationKind::LineThrough)]),
     }]));
     let tree = tree([fragment(1, None, &[2], PaintValues::default()), panel, text]);
     let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(1)).unwrap();

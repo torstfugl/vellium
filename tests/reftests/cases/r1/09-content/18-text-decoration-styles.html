@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":620,"height":260,"dpr":1,"maxChannelDelta":8,"maxDiffRatio":0.01} -->
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Lines on text, their styles and their breaks at descenders</title>
+<link rel="stylesheet" href="../_assets/r1.css">
+<style>body{margin:8px;background:#fff;color:transparent;font:32px/44px "TestSans"}
+span,a{text-decoration:underline red;margin-right:14px}
+div{white-space:nowrap}</style>
+<div><a>gypsy quay</a><a style="font-size:16px">gypsy quay jumping</a><a style="text-decoration-skip-ink:none">gyp</a></div>
+<div><span style="text-decoration-thickness:1px">gyp</span><span style="text-decoration-thickness:6px">gyp</span><span style="text-underline-offset:6px">gyp</span><span style="text-decoration-line:overline">fÅgj</span><span style="text-decoration-line:line-through">gyp</span></div>
+<div><span style="text-decoration-style:double">Tax gyp</span><span style="text-decoration-style:dotted">Tax gyp</span><span style="text-decoration-style:dashed">Tax gyp</span><span style="text-decoration-style:wavy">Tax gyp</span></div>
+<div style="font-size:16px"><span style="text-decoration-style:double">Tax gyp</span><span style="text-decoration-style:dotted">Tax gyp</span><span style="text-decoration-style:dashed">Tax gyp</span><span style="text-decoration-style:wavy">Tax gyp</span></div>
+<div style="text-decoration-thickness:1px"><span style="text-decoration:overline double 2px red">Tax gyp</span><span style="text-decoration:line-through double 2px red">Tax gyp</span><span style="text-decoration:line-through dotted 3px red">Tax gyp</span><span style="text-decoration:overline wavy 1px red">Tax gyp</span></div>

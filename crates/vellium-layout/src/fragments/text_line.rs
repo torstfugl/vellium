@@ -64,6 +64,7 @@ impl Line {
             style: self.style,
             color: self.color,
             kind: self.kind,
+            gaps: Box::default(),
         });
         run.decoration_spans = spans.into_boxed_slice();
     }

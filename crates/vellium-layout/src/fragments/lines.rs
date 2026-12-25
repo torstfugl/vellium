@@ -388,12 +388,20 @@ impl Emitter<'_, '_> {
                                 },
                                 css,
                                 &item,
-                                [
-                                    text_box.origin.x.max(decoration_extent[0]),
-                                    text_box.max_x().min(decoration_extent[1]),
-                                ],
-                                baseline,
+                                (
+                                    [
+                                        text_box.origin.x.max(decoration_extent[0]),
+                                        text_box.max_x().min(decoration_extent[1]),
+                                    ],
+                                    baseline,
+                                ),
                                 underline_shift,
+                                |band| {
+                                    let glyphs = glyphs.iter().chain(&selected_glyphs);
+                                    let glyphs =
+                                        glyphs.map(|glyph| (glyph.glyph_id, glyph.position));
+                                    self.tree.fonts.ink_within(font, glyphs, band)
+                                },
                             )
                         });
                         if !preedit.is_empty() {
@@ -412,6 +420,7 @@ impl Emitter<'_, '_> {
                                         style: DecorationStyle::Solid,
                                         color: paint.art.color,
                                         kind: DecorationKind::Underline,
+                                        gaps: Box::default(),
                                     });
                                 }
                             }

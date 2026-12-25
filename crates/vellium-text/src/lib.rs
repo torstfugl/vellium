@@ -31,7 +31,7 @@ use std::sync::Arc;
 use installed::InstalledFonts;
 use parley::{FontData, LayoutContext, fontique};
 use vellium_assets::Resources;
-use vellium_types::{NodeId, render::FontInstanceId};
+use vellium_types::{NodeId, Point, render::FontInstanceId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextBrush(pub NodeId);
@@ -173,6 +173,18 @@ impl Fonts {
             });
             FontInstanceId(self.instances.len() as u64)
         })
+    }
+
+    /// The parts of a horizontal band that glyphs cover, one for each glyph
+    /// that reaches into it.
+    pub fn ink_within(
+        &self,
+        font: FontInstanceId,
+        glyphs: impl Iterator<Item = (u32, Point)>,
+        band: [f32; 2],
+    ) -> Vec<[f32; 2]> {
+        let instance = self.instance(font);
+        instance.map_or_else(Vec::new, |font| outline::ink_within(font, glyphs, band))
     }
 
     pub fn instance(&self, id: FontInstanceId) -> Option<&FontInstance> {

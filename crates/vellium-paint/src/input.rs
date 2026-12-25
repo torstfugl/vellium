@@ -94,13 +94,20 @@ pub struct SvgPath {
     pub transform: Option<Matrix>,
 }
 
+/// A line on text, in the space of the document.
+#[derive(Debug)]
+pub struct TextLine {
+    pub span: vellium_types::fragment::DecorationSpan,
+    pub color: PaintColor,
+}
+
 #[derive(Debug)]
 pub struct PositionedRun {
     pub glyphs: Arc<[(GlyphKey, Point)]>,
     /// A rectangle around all the pixels of the glyphs.
     pub ink: Rect,
-    pub under_and_overlines: Box<[(Rect, PaintColor)]>,
-    pub line_through: Box<[(Rect, PaintColor)]>,
+    pub under_and_overlines: Box<[TextLine]>,
+    pub line_through: Box<[TextLine]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

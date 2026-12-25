@@ -881,12 +881,18 @@ fn content(
             runs.iter()
                 .map(|run| {
                     let units = GlyphKey::units(dpr * f64::from(run.scale));
-                    let decoration = |span: &css::DecorationSpan| {
-                        let x = span.x.map(|x| origin.x + x);
-                        (
-                            Rect::new(x[0], span.y + origin.y, x[1] - x[0], span.thickness),
-                            color(span.color),
-                        )
+                    let decoration = |span: &css::DecorationSpan| input::TextLine {
+                        span: css::DecorationSpan {
+                            x: span.x.map(|x| origin.x + x),
+                            y: origin.y + span.y,
+                            gaps: span
+                                .gaps
+                                .iter()
+                                .map(|gap| gap.map(|x| origin.x + x))
+                                .collect(),
+                            ..*span
+                        },
+                        color: color(span.color),
                     };
                     let glyphs: Arc<[_]> = run
                         .glyphs

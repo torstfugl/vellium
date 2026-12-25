@@ -18,7 +18,10 @@ use swash::{
     },
     zeno::{Command, Mask, Origin, Scratch, Vector},
 };
-use vellium_types::render::{FontInstanceId, GlyphKey};
+use vellium_types::{
+    Point,
+    render::{FontInstanceId, GlyphKey},
+};
 
 use crate::{FontInstance, Synthesis};
 
@@ -214,6 +217,134 @@ pub(crate) fn fake_bold_width(size: f32) -> f32 {
     const SCALES: [f32; 2] = [1.0 / 24.0, 1.0 / 32.0];
     let t = ((size - KEYS[0]) / (KEYS[1] - KEYS[0])).clamp(0.0, 1.0);
     size * (SCALES[0] + (SCALES[1] - SCALES[0]) * t)
+}
+
+/// The horizontal extent of an outline between two heights above the baseline.
+struct Extent {
+    band: [f32; 2],
+    /// How far a slanted glyph moves for its height.
+    skew: f32,
+    start: [f32; 2],
+    at: [f32; 2],
+    x: Option<[f32; 2]>,
+}
+
+impl Extent {
+    fn add(&mut self, x: f32) {
+        let [left, right] = self.x.unwrap_or([x, x]);
+        self.x = Some([left.min(x), right.max(x)]);
+    }
+
+    fn line(&mut self, to: [f32; 2]) {
+        let from = std::mem::replace(&mut self.at, to);
+        let [low, high] = if from[1] <= to[1] {
+            [from, to]
+        } else {
+            [to, from]
+        };
+        if high[1] < self.band[0] || low[1] > self.band[1] {
+            return;
+        }
+        let rise = high[1] - low[1];
+        for (point, limit) in [(low, self.band[0]), (high, self.band[1])] {
+            let inside = (self.band[0]..=self.band[1]).contains(&point[1]);
+            let share = if inside {
+                (point[1] - low[1]) / rise
+            } else {
+                (limit - low[1]) / rise
+            };
+            let [x, y] = if rise > 0.0 {
+                [0, 1].map(|axis| low[axis] + (high[axis] - low[axis]) * share)
+            } else {
+                point
+            };
+            self.add(x + self.skew * y);
+        }
+    }
+
+    fn curve(&mut self, point: impl Fn(f32) -> [f32; 2]) {
+        const LINES: u8 = 8;
+        for step in 1..=LINES {
+            self.line(point(f32::from(step) / f32::from(LINES)));
+        }
+    }
+}
+
+impl OutlinePen for Extent {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.start = [x, y];
+        self.at = self.start;
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.line([x, y]);
+    }
+
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let from = self.at;
+        self.curve(|t| {
+            let u = 1.0 - t;
+            [(from[0], cx, x), (from[1], cy, y)]
+                .map(|(a, b, c)| u * u * a + 2.0 * u * t * b + t * t * c)
+        });
+    }
+
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        let from = self.at;
+        self.curve(|t| {
+            let u = 1.0 - t;
+            [(from[0], ax, bx, x), (from[1], ay, by, y)].map(|(a, b, c, d)| {
+                u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+            })
+        });
+    }
+
+    fn close(&mut self) {
+        self.line(self.start);
+    }
+}
+
+pub(crate) fn ink_within(
+    font: &FontInstance,
+    glyphs: impl Iterator<Item = (u32, Point)>,
+    band: [f32; 2],
+) -> Vec<[f32; 2]> {
+    let Ok(face) = FontRef::from_index(font.font.data.as_ref(), font.font.index) else {
+        return Vec::new();
+    };
+    let outlines = face.outline_glyphs();
+    let coords: Vec<_> = font
+        .coords
+        .iter()
+        .copied()
+        .map(NormalizedCoord::from_bits)
+        .collect();
+    let bold = if font.synthesis.bold {
+        fake_bold_width(font.size) / 2.0
+    } else {
+        0.0
+    };
+    let ink = |(id, position): (u32, Point)| {
+        let mut extent = Extent {
+            band: [position.y - band[1] - bold, position.y - band[0] + bold],
+            skew: if font.synthesis.italic {
+                FAKE_ITALIC_SKEW
+            } else {
+                0.0
+            },
+            start: [0.0; 2],
+            at: [0.0; 2],
+            x: None,
+        };
+        let settings = DrawSettings::unhinted(Size::new(font.size), coords.as_slice());
+        outlines
+            .get(GlyphId::new(id))?
+            .draw(settings, &mut extent)
+            .ok()?;
+        let [left, right] = extent.x?;
+        Some([position.x + left - bold, position.x + right + bold])
+    };
+    glyphs.filter_map(ink).collect()
 }
 
 /// Skia's fake italic: a horizontal skew of a quarter of the height.

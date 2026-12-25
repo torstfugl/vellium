@@ -440,6 +440,9 @@ impl Fragment {
                 for span in &mut run.decoration_spans {
                     span.x = span.x.map(|x| by.x + x);
                     span.y += by.y;
+                    for gap in &mut span.gaps {
+                        *gap = gap.map(|x| by.x + x);
+                    }
                 }
             }
         }
@@ -594,7 +597,7 @@ pub struct PositionedGlyph {
     pub cluster: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecorationSpan {
     pub x: [f32; 2],
     pub y: f32,
@@ -602,6 +605,63 @@ pub struct DecorationSpan {
     pub style: DecorationStyle,
     pub color: PaintColor,
     pub kind: DecorationKind,
+    /// Where the line breaks for glyphs that cross it, in order and apart.
+    pub gaps: Box<[[f32; 2]]>,
+}
+
+/// The curve of a wavy line. Each wave is one cubic from `[x, center]` to
+/// `[x + 2 * step, center]`, with control points in the middle, `reach` below
+/// the center and `reach` above it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wave {
+    pub center: f32,
+    pub step: f32,
+    pub reach: f32,
+}
+
+impl DecorationSpan {
+    /// How far the second line of a double line is from the first.
+    pub fn second(&self) -> f32 {
+        let distance = self.thickness + 1.0;
+        match self.kind {
+            DecorationKind::Underline => distance.round(),
+            DecorationKind::Overline => -distance.round(),
+            DecorationKind::LineThrough => distance.floor(),
+        }
+    }
+
+    /// The sizes are Chromium's.
+    pub fn wave(&self) -> Wave {
+        let thickness = self.thickness.max(1.0);
+        let offset = match self.kind {
+            DecorationKind::Underline => self.thickness + 1.0,
+            DecorationKind::Overline => -self.thickness - 1.0,
+            DecorationKind::LineThrough => 0.0,
+        };
+        Wave {
+            center: self.y + offset + 0.5,
+            step: (2.0 * thickness + 0.5).round() + 0.5,
+            reach: (3.0 * thickness + 0.5).round() + 0.5,
+        }
+    }
+
+    /// The top and bottom of the line, with all its parts.
+    pub fn band(&self) -> [f32; 2] {
+        let bottom = self.y + self.thickness;
+        match self.style {
+            DecorationStyle::Double => {
+                let second = self.second();
+                [self.y + second.min(0.0), bottom + second.max(0.0)]
+            }
+            DecorationStyle::Wavy => {
+                let wave = self.wave();
+                // The curve turns at 0.2887 of the way to its control points.
+                let half = wave.reach * 0.2887 + self.thickness.max(1.0) / 2.0;
+                [wave.center - half, wave.center + half]
+            }
+            _ => [self.y, bottom],
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

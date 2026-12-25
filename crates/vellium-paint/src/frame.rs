@@ -15,6 +15,7 @@ use crate::{
     properties::{Around, PropertyBuilder},
     retained::{Skipped, Step, Walk},
     stacking::{PaintFragment, Phase, paint_order},
+    text_line,
 };
 
 #[derive(Clone, Debug)]
@@ -1149,21 +1150,23 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         }
     }
 
-    fn text_lines(
-        &mut self,
-        lines: &[(Rect, PaintColor)],
-        refs: PropertyRefs,
-        mask: Option<PaintColor>,
-    ) {
-        for &(rect, color) in lines {
-            self.push_with(
-                refs,
-                rect,
-                Primitive::RoundedRect {
-                    shape: RoundedRect::new(rect, [Size::default(); 4]),
-                    color: mask.unwrap_or(color),
-                },
-            );
+    fn text_lines(&mut self, lines: &[TextLine], refs: PropertyRefs, mask: Option<PaintColor>) {
+        for line in lines {
+            let color = mask.unwrap_or(line.color);
+            for part in text_line::parts(&line.span) {
+                let primitive = match part.path {
+                    None => Primitive::RoundedRect {
+                        shape: RoundedRect::new(part.bounds, [Size::default(); 4]),
+                        color,
+                    },
+                    Some(path) => Primitive::Path(PathPaint {
+                        path: Arc::new(path),
+                        fill: Some((PathBrush::Color(color), FillRule::NonZero)),
+                        stroke: None,
+                    }),
+                };
+                self.push_with(refs, part.bounds, primitive);
+            }
         }
     }
 

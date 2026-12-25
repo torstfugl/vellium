@@ -1757,3 +1757,53 @@ fn an_underline_without_an_offset_follows_its_thickness() {
     });
     assert_eq!(offsets, [1.0, 2.0, 3.0, 2.0, 8.0]);
 }
+
+/// Where the lines break and how far they are from the baseline, in Chromium.
+#[test]
+fn text_lines_break_at_descenders() {
+    use vellium_types::fragment::{DecorationSpan, FragmentContent};
+    let mut fixture = Fixture::new(
+        "@font-face { font-family: Sans; src: url(/sans.woff2) }
+         body { font: 30px/40px Sans }",
+    );
+    let styles = [
+        ("noon", "underline"),
+        ("nopn", "underline"),
+        ("nopn", "underline; text-decoration-skip-ink: none"),
+        ("nopn", "line-through"),
+        ("noon", "overline"),
+    ];
+    let texts = styles.map(|(text, line)| {
+        let style = format!("text-decoration: {line}");
+        let block = fixture.element(BODY, "div", &[("style", &style)]);
+        fixture.text(block, text)
+    });
+    let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS)]);
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    engine.update_layout(&input()).unwrap();
+    let nodes = &engine.snapshot().0.nodes;
+    let lines: Vec<(DecorationSpan, f32, Vec<f32>)> = texts
+        .iter()
+        .map(|&text| {
+            let text = NodeId::from_raw(text);
+            let fragment = nodes.values().find(|fragment| fragment.owner == text);
+            let FragmentContent::Text(runs) = &fragment.unwrap().content else {
+                panic!("text")
+            };
+            let glyphs = runs[0].glyphs.iter().map(|glyph| glyph.position.x);
+            let line = runs[0].decoration_spans[0].clone();
+            (line, runs[0].baseline, glyphs.collect())
+        })
+        .collect();
+    let gaps = lines.iter().map(|(line, ..)| line.gaps.len());
+    assert_eq!(gaps.collect::<Vec<_>>(), [0, 1, 0, 0, 0]);
+    let (line, _, glyphs) = &lines[1];
+    // The stem of the p, with the thickness of the line on both sides.
+    let [start, end] = line.gaps[0];
+    assert!(start > glyphs[2] - 3.0 && end < glyphs[3], "{line:?}");
+    let offset = |index: usize| lines[index].0.y - lines[index].1;
+    assert_eq!(offset(0), 2.0);
+    assert!(offset(4) < -20.0 && offset(3) < -9.0 && offset(3).fract() == 0.0);
+}

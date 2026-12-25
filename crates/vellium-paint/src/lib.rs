@@ -20,6 +20,7 @@ mod scrolled;
 mod shared;
 mod spread;
 mod stacking;
+mod text_line;
 mod visible;
 
 mod input;

@@ -59,7 +59,7 @@ const properties = new Set(`
   rotate row-gap rx ry scale scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width stop-color
   stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit
   stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-decoration
-  text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent
+  text-decoration-color text-decoration-line text-decoration-skip-ink text-decoration-style text-decoration-thickness text-indent
   text-justify text-overflow text-rendering text-shadow text-transform text-underline-offset text-wrap
   text-wrap-mode text-wrap-style top touch-action transform transform-origin transform-style transition
   transition-behavior transition-delay transition-duration transition-property transition-timing-function

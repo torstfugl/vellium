@@ -446,6 +446,7 @@
     {"name":"text-decoration-color","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"text-decoration-inset","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"text-decoration-line","kind":"longhand","support":"supported","cssSupports":true},
+    {"name":"text-decoration-skip-ink","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"text-decoration-style","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"text-decoration-thickness","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"text-emphasis","kind":"shorthand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},

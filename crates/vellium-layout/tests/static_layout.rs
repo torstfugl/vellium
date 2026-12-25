@@ -141,7 +141,8 @@ fn positions_decorations_and_keeps_the_decorating_ancestors_color() {
     assert_eq!(strike.kind, DecorationKind::LineThrough);
     assert_eq!(strike.style, DecorationStyle::Double);
     assert_eq!(strike.color, PaintColor::srgb(1.0, 0.0, 0.0, 1.0));
-    assert_eq!(strike.thickness, 1.0);
+    // A tenth of the size. Both lines are drawn one pixel high.
+    assert_eq!(strike.thickness, 1.7);
     assert!(strike.y < run.baseline);
     assert_eq!(underline.kind, DecorationKind::Underline);
     assert_eq!(underline.style, DecorationStyle::Dotted);

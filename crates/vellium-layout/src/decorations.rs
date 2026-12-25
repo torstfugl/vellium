@@ -5,7 +5,7 @@ use style::{
     computed_value_flags::ComputedValueFlags,
     properties::ComputedValues,
     values::{
-        computed::{TextDecorationLine, TextDecorationStyle},
+        computed::{TextDecorationLine, TextDecorationSkipInk, TextDecorationStyle},
         generics::text::GenericTextDecorationLength,
         specified::box_::{DisplayInside, DisplayOutside},
     },
@@ -20,15 +20,16 @@ use vellium_types::{
 use crate::paint;
 
 /// The lines on a run of text. `underline_shift` gives how far the underline
-/// of an ancestor is from where the text puts it.
+/// of an ancestor is from where the text puts it. `ink` gives the parts of a
+/// band that the glyphs cover.
 pub(crate) fn spans(
     document: &Document,
     first_ancestor: Option<NodeId>,
     css: &ComputedValues,
     run: &GlyphRun<'_, TextBrush>,
-    x: [f32; 2],
-    baseline: f32,
+    (x, baseline): ([f32; 2], f32),
     underline_shift: impl Fn(NodeId) -> f32,
+    ink: impl Fn([f32; 2]) -> Vec<[f32; 2]>,
 ) -> Box<[DecorationSpan]> {
     if x[0] >= x[1]
         || !css
@@ -58,7 +59,30 @@ pub(crate) fn spans(
             parent = document.flat_parent(node);
         }
     }
+    if css.get_inherited_text().text_decoration_skip_ink != TextDecorationSkipInk::None {
+        for span in &mut result {
+            if span.kind != DecorationKind::LineThrough {
+                span.gaps = gaps(ink(span.band()), span.x, span.thickness.min(13.0));
+            }
+        }
+    }
     result.into_boxed_slice()
+}
+
+/// The breaks in a line for the ink that crosses it, with some room on both
+/// sides.
+fn gaps(mut ink: Vec<[f32; 2]>, x: [f32; 2], room: f32) -> Box<[[f32; 2]]> {
+    ink.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut gaps: Vec<[f32; 2]> = Vec::new();
+    for [start, end] in ink {
+        let [start, end] = [(start - room).max(x[0]), (end + room).min(x[1])];
+        match gaps.last_mut() {
+            Some(last) if start <= last[1] => last[1] = last[1].max(end),
+            _ if start < end => gaps.push([start, end]),
+            _ => {}
+        }
+    }
+    gaps.into_boxed_slice()
 }
 
 // An ancestor's line decorations follow in-flow text through nested inline and block boxes.
@@ -91,7 +115,7 @@ pub(crate) fn thickness(css: &ComputedValues, font: Option<f32>) -> f32 {
         GenericTextDecorationLength::LengthPercentage(value) => value.resolve(size).px().max(0.0),
         GenericTextDecorationLength::FromFont if font.is_some() => font.unwrap_or(1.0).max(1.0),
         GenericTextDecorationLength::Auto | GenericTextDecorationLength::FromFont => {
-            (size.px() / 10.0).floor().max(1.0)
+            (size.px() / 10.0).max(1.0)
         }
     }
 }
@@ -134,6 +158,8 @@ fn append(
     let metrics = run.font_metrics();
     let scale = font_size.px() / run.font_size().max(f32::MIN_POSITIVE);
     let underline = thickness(css, Some(metrics.underline_size * scale));
+    let through = thickness(css, Some(metrics.strikethrough_size * scale));
+    let ascent = glyphs.span_metrics().ascent * scale;
     for (flag, kind, offset, font_thickness) in [
         (
             TextDecorationLine::UNDERLINE,
@@ -144,13 +170,13 @@ fn append(
         (
             TextDecorationLine::OVERLINE,
             DecorationKind::Overline,
-            -glyphs.span_metrics().ascent * scale,
+            -ascent - underline.floor().max(1.0),
             metrics.underline_size,
         ),
         (
             TextDecorationLine::LINE_THROUGH,
             DecorationKind::LineThrough,
-            -glyphs.span_metrics().ascent * scale * 0.4,
+            (0.5 - ascent / 3.0 - through / 2.0).floor(),
             metrics.strikethrough_size,
         ),
     ] {
@@ -164,6 +190,7 @@ fn append(
                     style,
                     color,
                     kind,
+                    gaps: Box::default(),
                 });
             }
         }
