@@ -240,6 +240,50 @@ pub(crate) struct OverflowMarker {
     pub layout: TextLayout<TextBrush>,
 }
 
+impl OverflowMarker {
+    /// Whether a glyph or box, from where it starts and how wide it is, fits
+    /// on the line beside the marker.
+    pub fn leaves_room(&self, [x, width]: [f32; 2], rtl: bool) -> bool {
+        if rtl {
+            x >= self.layout.width()
+        } else {
+            x + width <= self.width - self.layout.width()
+        }
+    }
+
+    /// Where the marker goes: right after the last of the line that fits.
+    pub fn place(&self, line: &parley::Line<'_, TextBrush>, start: f32, rtl: bool) -> f32 {
+        let mut edge = if rtl { self.width } else { start.max(0.0) };
+        let mut add = |place: [f32; 2]| {
+            if self.leaves_room(place, rtl) {
+                edge = if rtl {
+                    edge.min(place[0])
+                } else {
+                    edge.max(place[0] + place[1])
+                };
+            }
+        };
+        for item in line.items() {
+            match item {
+                parley::PositionedLayoutItem::GlyphRun(run) => run
+                    .positioned_glyphs()
+                    .for_each(|glyph| add([glyph.x, glyph.advance])),
+                parley::PositionedLayoutItem::InlineBox(item)
+                    if item.kind == InlineBoxKind::InFlow =>
+                {
+                    add([item.x, item.width]);
+                }
+                parley::PositionedLayoutItem::InlineBox(_) => {}
+            }
+        }
+        if rtl {
+            edge - self.layout.width()
+        } else {
+            edge
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct LineCache {
     entries: HashMap<NodeId, CachedLines>,

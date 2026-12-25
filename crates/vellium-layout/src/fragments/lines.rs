@@ -195,18 +195,20 @@ impl Emitter<'_, '_> {
                 .as_ref()
                 .filter(|marker| inline.line_width(&line, layout.is_rtl()) > marker.width);
             let aligned_start = origin.x + metrics.inline_min_coord + metrics.offset;
+            let marker_x = marker.map(|marker| {
+                let start = metrics.inline_min_coord + metrics.offset;
+                origin.x + marker.place(&line, start, layout.is_rtl())
+            });
             let mut decoration_extent = [aligned_start, aligned_start + metrics.advance];
             if layout.is_rtl() {
                 decoration_extent[0] += metrics.hanging_advance;
-                if let Some(marker) = marker {
-                    decoration_extent[0] =
-                        decoration_extent[0].max(origin.x + marker.layout.width());
+                if let (Some(marker), Some(x)) = (marker, marker_x) {
+                    decoration_extent[0] = decoration_extent[0].max(x + marker.layout.width());
                 }
             } else {
                 decoration_extent[1] -= metrics.hanging_advance;
-                if let Some(marker) = marker {
-                    decoration_extent[1] =
-                        decoration_extent[1].min(origin.x + marker.width - marker.layout.width());
+                if let Some(x) = marker_x {
+                    decoration_extent[1] = decoration_extent[1].min(x);
                 }
             }
             // The space where the text wraps is not in an inline box.
@@ -288,12 +290,7 @@ impl Emitter<'_, '_> {
                                 inline.push_ranges(bytes.clone(), &mut ranges);
                             }
                             if marker.is_some_and(|marker| {
-                                let extent = marker.layout.width();
-                                if layout.is_rtl() {
-                                    glyph.x < extent
-                                } else {
-                                    glyph.x + glyph.advance > marker.width - extent
-                                }
+                                !marker.leaves_room([glyph.x, glyph.advance], layout.is_rtl())
                             }) {
                                 continue;
                             }
@@ -496,13 +493,8 @@ impl Emitter<'_, '_> {
                     }
                 }
             }
-            if let Some(marker) = marker {
+            if let (Some(marker), Some(x)) = (marker, marker_x) {
                 let baseline = origin.y + metrics.baseline;
-                let x = if layout.is_rtl() {
-                    origin.x
-                } else {
-                    origin.x + (marker.width - marker.layout.width()).max(0.0)
-                };
                 for part in marker.layout.lines().flat_map(|line| line.items()) {
                     let PositionedLayoutItem::GlyphRun(part) = part else {
                         continue;

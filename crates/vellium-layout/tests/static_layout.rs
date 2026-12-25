@@ -670,7 +670,16 @@ fn reserves_an_ellipsis_for_the_clipped_end_of_a_line() {
     assert!(
         matches!(&text.content, FragmentContent::Text(runs) if runs.len() == 1 && runs[0].glyphs.len() == 1)
     );
-    assert!((text.border_box.max_x() - 90.0).abs() < 0.01);
+    // It stands right after the text that fits and not at the edge.
+    let before = &tree.nodes[&line.children[line.children.len() - 2]];
+    let FragmentContent::Text(runs) = &before.content else {
+        panic!("the text that fits");
+    };
+    let glyphs = &runs[0].glyphs;
+    let step = glyphs[1].position.x - glyphs[0].position.x;
+    let end = glyphs.last().unwrap().position.x + step;
+    assert!((text.border_box.origin.x - end).abs() < 0.01);
+    assert!(text.border_box.max_x() <= 90.0);
 }
 
 #[test]
