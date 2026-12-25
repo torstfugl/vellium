@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use markup5ever::{LocalName, Namespace, ns};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -26,6 +26,7 @@ use style::invalidation::element::restyle_hints::RestyleHint;
 use style::invalidation::element::sibling_reach::SiblingReach;
 use style::properties::{
     ComputedValues, PropertyDeclarationBlock, PropertyId, parse_style_attribute,
+    style_structs::InheritedUI,
 };
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
 use style::selector_parser::{AttrValue, Lang, NonTSPseudoClass, PseudoElement, SelectorImpl};
@@ -1052,6 +1053,8 @@ struct RecalcStyle<'a>(
     Option<&'a std::sync::Mutex<Vec<NodeId>>>,
     &'a std::sync::Mutex<Vec<(NodeId, bool)>>,
     Compared,
+    /// Whether an element has another style for the selection or the caret.
+    &'a AtomicBool,
 );
 
 /// The styles compared in one traversal, by their addresses. Elements that
@@ -1080,8 +1083,9 @@ impl Compared {
 /// the names of the parts.
 macro_rules! parts_of_a_style {
     ($($part:ident: |$a:ident, $b:ident| $same:expr,)*) => {
-        /// Whether two styles hold the same values from the same rules. A style
-        /// that is only cascaded again shares most of them with the old one.
+        /// Whether two styles hold the same values from the same rules, but for
+        /// the color of the caret. A style that is only cascaded again shares
+        /// most of them with the old one.
         fn same_values(a: &ComputedValues, b: &ComputedValues) -> bool {
             true $(&& {
                 let ($a, $b) = (a, b);
@@ -1096,6 +1100,20 @@ macro_rules! parts_of_a_style {
 
 fn same<T: PartialEq>(a: &T, b: &T) -> bool {
     std::ptr::eq(a, b) || a == b
+}
+
+/// Whether the same boxes are made from two styles.
+pub fn makes_same_boxes(a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> bool {
+    Arc::ptr_eq(a, b) || same_values(a, b)
+}
+
+/// `same_styles` compares the color of the caret on its own.
+fn same_but_caret(a: &InheritedUI, b: &InheritedUI) -> bool {
+    same(a, b)
+        || InheritedUI {
+            caret_color: b.caret_color.clone(),
+            ..a.clone()
+        } == *b
 }
 
 parts_of_a_style! {
@@ -1121,7 +1139,7 @@ parts_of_a_style! {
     inherited_box: |a, b| same(a.get_inherited_box(), b.get_inherited_box()),
     inherited_svg: |a, b| same(a.get_inherited_svg(), b.get_inherited_svg()),
     inherited_table: |a, b| same(a.get_inherited_table(), b.get_inherited_table()),
-    inherited_ui: |a, b| same(a.get_inherited_ui(), b.get_inherited_ui()),
+    inherited_ui: |a, b| same_but_caret(a.get_inherited_ui(), b.get_inherited_ui()),
     list: |a, b| same(a.get_list(), b.get_list()),
     margin: |a, b| same(a.get_margin(), b.get_margin()),
     outline: |a, b| same(a.get_outline(), b.get_outline()),
@@ -1134,23 +1152,34 @@ parts_of_a_style! {
 }
 
 /// Whether two style sets hold equal styles, so that a traversal that changed
-/// nothing leaves an element's boxes alone.
+/// nothing leaves an element's boxes alone. The second answer is for the styles
+/// of selections and the colors of carets and the first for all others.
 fn same_styles(
     compared: &Compared,
     a: &style::data::ElementStyles,
     b: &style::data::ElementStyles,
-) -> bool {
+) -> [bool; 2] {
     let same = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| match (a, b) {
         (Some(a), Some(b)) => compared.same(a, b),
         (None, None) => true,
         _ => false,
     };
-    same(a.primary.as_ref(), b.primary.as_ref())
-        && a.pseudos
-            .as_array()
-            .iter()
-            .zip(b.pseudos.as_array())
-            .all(|(a, b)| same(a.as_ref(), b.as_ref()))
+    let same_caret = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| {
+        let colors = a.zip(b);
+        colors.is_none_or(|(a, b)| a.get_caret_color() == b.get_caret_color())
+    };
+    let selection = PseudoElement::Selection.eager_index();
+    let mut pseudos = a.pseudos.as_array().iter().zip(b.pseudos.as_array());
+    let same_overlay = same_caret(a.primary.as_ref(), b.primary.as_ref())
+        && (0..).zip(pseudos.clone()).all(|(index, (a, b))| {
+            let (a, b) = (a.as_ref(), b.as_ref());
+            same_caret(a, b) && (index != selection || same(a, b))
+        });
+    let others = same(a.primary.as_ref(), b.primary.as_ref())
+        && (0..)
+            .zip(&mut pseudos)
+            .all(|(index, (a, b))| index == selection || same(a.as_ref(), b.as_ref()));
+    [others, same_overlay]
 }
 
 impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
@@ -1194,15 +1223,20 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
             // element with damage in every later traversal.
             data.damage = style::selector_parser::RestyleDamage::empty();
             document.narrowed.take();
-            let lazy_rules_changed = matched
-                && data
-                    .styles
-                    .get_primary()
-                    .is_some_and(|css| document.reads_lazy_pseudos(id, css));
-            if !lazy_rules_changed && same_styles(&self.4, &before, &data.styles) {
+            let reads_lazy_pseudos = data
+                .styles
+                .get_primary()
+                .is_some_and(|css| document.reads_lazy_pseudos(id, css));
+            let lazy_rules_changed = matched && reads_lazy_pseudos;
+            let [same, same_overlay] = same_styles(&self.4, &before, &data.styles);
+            if !lazy_rules_changed && same && same_overlay {
                 // Stylo cascades every child again when any value of the
                 // parent changes. The old style shows that nothing came of it.
                 data.styles = before;
+            } else if !reads_lazy_pseudos && same {
+                // No box is made from these. What is painted over the boxes
+                // takes them from the document, other than in a field.
+                self.5.store(true, Ordering::Relaxed);
             } else {
                 let decorated = |styles: &style::data::ElementStyles| {
                     styles.get_primary().is_some_and(|css| {
@@ -1403,6 +1437,7 @@ impl Document {
             .as_ref()
             .map(|_| std::sync::Mutex::new(Vec::new()));
         let changed = std::sync::Mutex::new(Vec::new());
+        let overlays = AtomicBool::new(false);
         let tree = TraversalTree::new(self);
         if let Some(root) = tree.document().first_element_child() {
             let _layout = LayoutThread::enter();
@@ -1514,6 +1549,7 @@ impl Document {
                         restyled.as_ref(),
                         &changed,
                         Compared::default(),
+                        &overlays,
                     ),
                     token,
                     None,
@@ -1551,6 +1587,7 @@ impl Document {
                 self.layout_changes.decorated.insert(id);
             }
         }
+        self.layout_changes.overlays |= overlays.into_inner();
         let animated = self.advance_animations(true);
         if let (Some(tracking), Some(restyled)) = (&mut self.accessibility, restyled) {
             tracking

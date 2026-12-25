@@ -116,7 +116,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             || !node
                 .css
                 .as_ref()
-                .is_some_and(|old| style::servo_arc::Arc::ptr_eq(old, css))
+                .is_some_and(|old| vellium_mirror::makes_same_boxes(old, css))
             // The first legend of a fieldset is sized by its own rules.
             || self.document.html_element(owner) == Some("legend")
             // A list item's marker goes on a line in this box.
@@ -132,6 +132,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             }
         }
         self.tree[id].epoch = self.tree.boxes.epoch;
+        self.tree[id].css = Some(css.clone());
         Some(id)
     }
 

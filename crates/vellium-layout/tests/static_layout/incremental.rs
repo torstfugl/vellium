@@ -11,7 +11,7 @@ use vellium_types::{
     NodeId, Point, Size,
     engine::{DocumentEngine, FrameInput, Query},
     fragment::{FragmentContent, FragmentId, FragmentTree},
-    journal::Opcode,
+    journal::{FOCUS_PREVENT_SCROLL, Opcode},
     render::resource_channel,
 };
 
@@ -1038,6 +1038,8 @@ fn generated_boxes_of_a_block_leave_out_the_inline_elements_around_it() {
 #[test]
 fn random_drags_update_highlights_to_what_a_full_layout_gives() {
     const SELECTION: &str = "p::selection { background: lime; color: blue }
+        .tall ::selection { background: pink } .red p::selection { color: red }
+        .red { caret-color: green } .big { caret-color: transparent }
         ::highlight(mark) { background: yellow; color: purple }
         .off { user-select: none } .gone { visibility: hidden }";
     let pack = Fixture::new(&format!("{}{CSS}{SELECTION}", editor::CSS)).pack();
@@ -1122,6 +1124,76 @@ fn extending_a_long_selection_updates_only_the_text_it_reaches() {
         "{short:?}"
     );
     assert_eq!(changed(600).map(|n| n < 40), [true; 2]);
+}
+
+/// An editor hides the selection with a class on its host. No box of the text
+/// depends on that, however long it is.
+#[test]
+fn another_style_for_the_selection_makes_no_box_again() {
+    // The rules for its scrollbars can change with those of a scroller.
+    let css = "pre { overflow: visible }
+        .hide ::selection { background: transparent; color: red }
+        .hide { caret-color: red }";
+    let pack = Fixture::new(&format!("{}{css}", editor::CSS)).pack();
+    let made = |blocks: usize| {
+        let mut engine = super::accessibility::engine(&pack);
+        let mut reference = super::accessibility::engine(&pack).with_full_layout(true);
+        let mut edits = Edits::new();
+        let document = editor::build(&mut edits, blocks);
+        edits.select((document.blocks[1].1, 0), (document.blocks[2].1, 3));
+        edits.flush(&mut [&mut engine, &mut reference]);
+        engine.update_layout(&input()).unwrap();
+        let mut looks = Vec::new();
+        let mut made = 0;
+        for class in ["hide", "", "hide"] {
+            edits.attribute(document.root, "class", class);
+            edits.flush(&mut [&mut engine, &mut reference]);
+            engine.update_layout(&input()).unwrap();
+            let counts = engine.layout_counts();
+            assert_eq!(counts.paragraphs_shaped, 0, "{counts}");
+            made += counts.layouts_recomputed;
+            reference.update_layout(&input()).unwrap();
+            let shown = dump(engine.snapshot().0);
+            assert_eq!(shown, dump(reference.snapshot().0));
+            looks.push(shown);
+        }
+        assert_ne!(looks[0], looks[1]);
+        assert_eq!(looks[0], looks[2]);
+        made
+    };
+    let few = made(30);
+    assert!(few < 30, "{few}");
+    assert_eq!(made(300), few);
+}
+
+/// A caret takes its color from the elements around it, in a field and in text.
+#[test]
+fn a_caret_follows_the_color_that_is_set_around_it() {
+    let pack = Fixture::new(".red { caret-color: red } .green { caret-color: green }").pack();
+    for field in [true, false] {
+        let mut run = Run::new(&pack, 0);
+        let edits = &mut run.edits;
+        let around = edits.element(super::BODY, "div", &[]);
+        if field {
+            let input = edits.element(around, "input", &[("value", "text")]);
+            edits.record(Opcode::Focus, input, FOCUS_PREVENT_SCROLL, 0);
+        } else {
+            let host = edits.element(around, "p", &[("contenteditable", "true")]);
+            let text = edits.text(host, "text");
+            edits.record(Opcode::Focus, host, FOCUS_PREVENT_SCROLL, 0);
+            edits.select_in(host, (text, 1), (text, 1), true, None);
+        }
+        let mut looks = Vec::new();
+        for class in ["", "red", "green", "red"] {
+            run.edits.attribute(around, "class", class);
+            run.update();
+            let shown = dump(run.updated.snapshot().0);
+            assert_eq!(shown, dump(run.reference.snapshot().0), "{field} {class}");
+            looks.push(shown);
+        }
+        assert_eq!(looks[1], looks[3], "{field}");
+        assert!(looks[0] != looks[1] && looks[1] != looks[2], "{field}");
+    }
 }
 
 #[test]

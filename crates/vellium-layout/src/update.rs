@@ -184,7 +184,7 @@ impl LayoutEngine {
         tree.lines.finish_layout();
         let taffy_done = timer();
         let changed = changes.is_none_or(|c| {
-            !(c.content.is_empty() && c.children.is_empty() && c.styles.is_empty())
+            c.overlays || !(c.content.is_empty() && c.children.is_empty() && c.styles.is_empty())
         });
         if full || changed {
             self.out.flows.document_changed();

@@ -31,6 +31,7 @@ pub use script_motion::{CssEffect, Steer};
 mod stylo;
 
 pub use replay::{FlushReport, ReplayError};
+pub use stylo::makes_same_boxes;
 
 #[derive(Debug)]
 pub struct Document {
@@ -111,6 +112,9 @@ pub struct LayoutChanges {
     pub children: BTreeMap<NodeId, ChildChanges>,
     /// Elements whose computed or generated-content styles changed.
     pub styles: BTreeSet<NodeId>,
+    /// Whether the style of a selection or the color of a caret changed in
+    /// others.
+    pub overlays: bool,
     /// Those of them with lines on their text, from themselves or an element
     /// around them, before or after the change.
     pub decorated: BTreeSet<NodeId>,
