@@ -1723,3 +1723,37 @@ fn shapes_take_their_strokes_from_stylesheets() {
     assert_eq!(fill, FillRule::NonZero);
     assert!(drawn(&mut edits, "gone").is_empty());
 }
+
+/// The distances from the baseline are those in Chromium.
+#[test]
+fn an_underline_without_an_offset_follows_its_thickness() {
+    use vellium_types::fragment::FragmentContent;
+    let mut fixture = Fixture::new("body { font-size: 40px } span { text-decoration: underline }");
+    let styles = [
+        "text-decoration-thickness: 1px",
+        "text-decoration-thickness: 4px",
+        "text-decoration-thickness: 5px",
+        "",
+        "text-underline-offset: 8px",
+    ];
+    let texts = styles.map(|style| {
+        let span = fixture.element(BODY, "span", &[("style", style)]);
+        fixture.text(span, "Tax")
+    });
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    engine.update_layout(&input()).unwrap();
+    let nodes = &engine.snapshot().0.nodes;
+    let offsets = texts.map(|text| {
+        let text = NodeId::from_raw(text);
+        let mut runs = nodes.values().filter(|fragment| fragment.owner == text);
+        let Some(FragmentContent::Text(runs)) = runs.next().map(|fragment| &fragment.content)
+        else {
+            panic!("text")
+        };
+        runs[0].decoration_spans[0].y - runs[0].baseline
+    });
+    assert_eq!(offsets, [1.0, 2.0, 3.0, 2.0, 8.0]);
+}

@@ -96,6 +96,15 @@ pub(crate) fn thickness(css: &ComputedValues, font: Option<f32>) -> f32 {
     }
 }
 
+/// How far an underline is below the baseline, as Chromium places it.
+pub(crate) fn underline_offset(css: &ComputedValues, thickness: f32) -> f32 {
+    let size = css.get_font().font_size.used_size.0;
+    css.get_text_underline_offset().non_auto().map_or_else(
+        || (thickness / 2.0).ceil().max(1.0),
+        |offset| offset.resolve(size).px(),
+    )
+}
+
 fn append(
     result: &mut Vec<DecorationSpan>,
     css: &ComputedValues,
@@ -124,15 +133,12 @@ fn append(
     let run = glyphs.run();
     let metrics = run.font_metrics();
     let scale = font_size.px() / run.font_size().max(f32::MIN_POSITIVE);
-    let underline_offset = css.get_text_underline_offset().non_auto().map_or_else(
-        || (-metrics.underline_offset * scale).max(1.0),
-        |offset| offset.resolve(font_size).px(),
-    );
+    let underline = thickness(css, Some(metrics.underline_size * scale));
     for (flag, kind, offset, font_thickness) in [
         (
             TextDecorationLine::UNDERLINE,
             DecorationKind::Underline,
-            underline_offset + underline_shift,
+            underline_offset(css, underline) + underline_shift,
             metrics.underline_size,
         ),
         (

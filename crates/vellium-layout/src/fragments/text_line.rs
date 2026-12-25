@@ -29,15 +29,11 @@ impl Line {
             return None;
         };
         let size = css.get_font().font_size.used_size.0;
-        // The font's own metrics belong to shaping. These are the usual
-        // positions for a Latin font.
+        let thickness = decorations::thickness(css, None);
         let y = match kind {
-            DecorationKind::Underline => css
-                .get_text_underline_offset()
-                .non_auto()
-                .map_or((size.px() * 0.1).max(1.0), |offset| {
-                    offset.resolve(size).px()
-                }),
+            DecorationKind::Underline => decorations::underline_offset(css, thickness),
+            // The font's own metrics belong to shaping. This is the usual
+            // position for a Latin font.
             _ => size.px() * -0.3,
         };
         Some(Self {
@@ -47,7 +43,7 @@ impl Line {
                 &css.get_text_decoration_color()
                     .resolve_to_absolute(css.get_color()),
             ),
-            thickness: decorations::thickness(css, None),
+            thickness,
             y,
         })
     }
