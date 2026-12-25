@@ -2,9 +2,9 @@
 
 use super::{
     ChildDocumentId, DocumentEngine, DocumentError, DocumentRunner, DocumentTask, Duration,
-    FramePainter, FrameTick, InitialViewport, Instant, Local, MAX_IDLE_PERIOD_MS, MAX_TASKS,
-    Ordering, PinScope, Realm, RealmInit, ScriptSources, Sender, TASK_BUDGET, call, js_error,
-    millis, native, network, report_message, wasm, worker,
+    FramePainter, FrameTick, InitialViewport, Instant, Local, MAX_TASKS, Ordering, PinScope, Realm,
+    RealmInit, ScriptSources, Sender, TASK_BUDGET, call, js_error, millis, native, network,
+    report_message, wasm, worker,
 };
 use crate::task_loop::report_failures;
 use std::sync::Arc;
@@ -191,8 +191,7 @@ impl<'engine> DocumentRunner<'engine> {
                 });
             self.shutdown.check()?;
             if ran {
-                // An input that came during the task was held up by it.
-                self.done_at = None;
+                self.schedule.ran_task();
             } else {
                 removed.push(turn);
             }
@@ -205,7 +204,9 @@ impl<'engine> DocumentRunner<'engine> {
 
     /// How long idle callbacks wait at `now` because someone types.
     pub(super) fn idle_pause(&mut self, now: Instant) -> Option<Duration> {
-        self.typing.gap(now)?;
+        if !self.schedule.is_typing(now) {
+            return None;
+        }
         let latest = std::iter::once(&mut self.realm)
             .chain(&mut self.children)
             .filter_map(|realm| {
@@ -215,7 +216,7 @@ impl<'engine> DocumentRunner<'engine> {
             .min_by(f64::total_cmp)
             .and_then(|latest| Duration::try_from_secs_f64(latest / 1000.0).ok())
             .map(|latest| self.realm.origin + latest);
-        self.typing.pause(now, self.idle_cost(), latest)
+        self.schedule.idle_pause(now, self.idle_cost(), latest)
     }
 
     /// How long an idle callback of this window can take.
@@ -228,15 +229,12 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     /// Input runs before the tasks that wait, but timers that are due by then
-    /// still go before what the input posts. If nothing held up the input, only
-    /// the timers that were due when it came count. The clock of a headless
-    /// run may have jumped since.
+    /// still go before what the input posts.
     pub(super) fn before_input(&self, came: Instant) {
-        let mut now = (self.realm.clock)();
-        if self.done_at.is_some_and(|done| done <= came) {
-            now = now.min(came);
-        }
-        let now = millis(now, self.realm.origin);
+        let due = self
+            .schedule
+            .timers_before_input(came, (self.realm.clock)());
+        let now = millis(due, self.realm.origin);
         self.realm.tasks.order.borrow_mut().see_due_timers(now);
     }
 
@@ -268,32 +266,24 @@ impl<'engine> DocumentRunner<'engine> {
                         .is_some()
                 });
             if wanted {
-                self.typing.deferred(now);
+                self.schedule.idle_deferred(now);
             }
             return Ok(());
         }
-        let mut budget = MAX_IDLE_PERIOD_MS;
+        let mut wants_frame = false;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             self.isolate.enter(realm, |scope, realm| {
                 if !realm.is_active(scope) {
                     return Ok(());
                 }
                 realm.dispatch_media(scope)?;
-                if realm.request_frame_if_needed(scope) {
-                    budget = TASK_BUDGET.as_secs_f64() * 1000.0;
-                }
+                wants_frame |= realm.request_frame_if_needed(scope);
                 Ok(())
             })?;
         }
-        if let Some(left) = self.typing.gap(now) {
-            // One that has to run now gets its turn also if no time is left.
-            budget = budget.min(left.as_secs_f64() * 1000.0).max(1.0);
-        }
-        if let Some(next) = self.realms_wakeup(None) {
-            budget = budget.min(next.as_secs_f64() * 1000.0);
-        }
-        let deadline = (self.realm.clock)() + Duration::from_secs_f64(budget / 1000.0);
-        let typing = &self.typing;
+        let next = self.realms_wakeup(None);
+        let deadline = (self.realm.clock)() + self.schedule.idle_period(now, wants_frame, next);
+        let schedule = &self.schedule;
         let clock = self.realm.clock.clone();
         let mut started = false;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
@@ -310,8 +300,8 @@ impl<'engine> DocumentRunner<'engine> {
                     started |= ran;
                     waiting()
                         || started
-                            && typing
-                                .pause(clock(), realm.tasks.idle_cost(), None)
+                            && schedule
+                                .idle_pause(clock(), realm.tasks.idle_cost(), None)
                                 .is_some()
                 };
                 if let Err(error) =
@@ -324,7 +314,7 @@ impl<'engine> DocumentRunner<'engine> {
                 realm.request_frame_if_needed(scope);
             });
         }
-        self.typing.ran_idle();
+        self.schedule.ran_idle();
         self.shutdown.check()
     }
 

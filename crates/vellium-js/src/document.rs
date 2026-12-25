@@ -14,10 +14,12 @@ mod frames;
 mod memory;
 mod menu;
 pub use menu::MenuDocument;
+mod schedule;
 mod scheduling;
 mod typing;
 use context::{DocumentIsolate, RealmInit};
 pub use frames::{ChildDocumentFactory, ChildDocumentServices};
+use schedule::{Maintenance, Schedule, goes_first, is_input};
 
 use std::{
     collections::VecDeque,
@@ -221,34 +223,6 @@ pub enum DocumentTask {
     Shutdown,
 }
 
-/// Whether the user waits for a message, so that timers, posted tasks and idle
-/// callbacks that are ready make way for it.
-fn goes_first(message: &DocumentTask) -> bool {
-    use vellium_types::host::{Input, PointerKind};
-    match message {
-        DocumentTask::Frame(_) | DocumentTask::Shutdown => true,
-        // A move waits for the next frame.
-        DocumentTask::Input { task, .. } => !matches!(
-            task.input,
-            Input::Pointer {
-                kind: PointerKind::Move,
-                ..
-            }
-        ),
-        _ => false,
-    }
-}
-
-fn is_input(message: &DocumentTask) -> bool {
-    matches!(message, DocumentTask::Input { .. }) && goes_first(message)
-}
-
-fn is_key_or_click(message: &DocumentTask) -> bool {
-    use vellium_types::host::Input;
-    matches!(message, DocumentTask::Input { task, .. } if !matches!(task.input, Input::Wheel { .. }))
-        && goes_first(message)
-}
-
 /// Whether a message does or shows what comes after a paste.
 fn follows_paste(message: &DocumentTask) -> bool {
     matches!(
@@ -395,10 +369,8 @@ pub struct DocumentRunner<'engine> {
     window_visible: bool,
     memory_visibility: WindowVisibilityUpdate,
     next_caret_blink: Option<Instant>,
-    typing: typing::Typing,
+    schedule: Schedule,
     next_turn: usize,
-    /// When the document was last done with what had come in.
-    done_at: Option<Instant>,
     wake_sender: Option<Sender<DocumentTask>>,
     shutdown: DocumentShutdown,
     // Realm handles drop before their isolate.
@@ -549,9 +521,8 @@ impl<'engine> DocumentRunner<'engine> {
             window_visible: true,
             memory_visibility: WindowVisibilityUpdate::default(),
             next_caret_blink: None,
-            typing: typing::Typing::default(),
+            schedule: Schedule::new(),
             next_turn: 0,
-            done_at: None,
             wake_sender: None,
             realm,
             shutdown,
@@ -648,9 +619,7 @@ impl<'engine> DocumentRunner<'engine> {
         messages: &mut VecDeque<DocumentTask>,
         committed: &mut impl FnMut(FrameResult),
     ) -> Result<(), DocumentError> {
-        let mut idle_pumps = memory::IdlePumps::after(Instant::now());
-        let mut idle_collection = memory::IdleCollection::after(Instant::now());
-        let mut code_caching = memory::CodeCaching::new();
+        self.schedule.end_turn(true);
         let mut last_sequence = None;
         let mut startup_cached = false;
         let mut pending: Option<QueuedInput> = None;
@@ -662,19 +631,15 @@ impl<'engine> DocumentRunner<'engine> {
             let left = !messages.is_empty();
             let app_wait = self.next_wakeup();
             let before_wait = Instant::now();
-            // A frame that is already wanted goes before the collection. It
-            // may never come in a hidden window, so it stops the wait as well.
-            let may_collect = !self.realm.demand.has_work();
+            let wants_frame = self.realm.demand.has_work();
             let wait = app_wait
                 .into_iter()
-                .chain(idle_pumps.wait(before_wait))
-                .chain(idle_collection.wait(before_wait).filter(|_| may_collect))
-                .chain(code_caching.wait(before_wait).filter(|_| may_collect))
+                .chain(self.schedule.maintenance_wait(wants_frame))
                 .chain(left.then_some(Duration::ZERO))
                 .chain((!held.is_empty()).then(|| self.paste_wait().unwrap_or_default()))
                 .min();
             if !left {
-                self.done_at = Some((self.realm.clock)());
+                self.schedule.caught_up((self.realm.clock)());
             }
             let first = receive_work(receiver, wait, || self.isolate.heap_sample());
             match first {
@@ -736,7 +701,7 @@ impl<'engine> DocumentRunner<'engine> {
                     {
                         self.isolate.memory_pressure(level);
                         // A pressure change can post marking work on a previously quiet window.
-                        idle_pumps = memory::IdlePumps::after(Instant::now());
+                        self.schedule.v8_was_busy();
                     }
                     continue;
                 }
@@ -745,10 +710,7 @@ impl<'engine> DocumentRunner<'engine> {
                     held.push_back(message);
                     continue;
                 }
-                active |= matches!(message, DocumentTask::Input { .. });
-                if is_key_or_click(&message) {
-                    code_caching.input(Instant::now());
-                }
+                active |= self.schedule.received(&message);
                 if let DocumentTask::Input {
                     task,
                     reply,
@@ -883,15 +845,16 @@ impl<'engine> DocumentRunner<'engine> {
                 }
                 last_sequence = Some(tick.sequence);
             } else if only_hints && app_wait.is_none_or(|wait| before_wait.elapsed() < wait) {
-                if may_collect && let Some(module) = code_caching.due(Instant::now()) {
-                    let grew = self.with_realm(|scope, _| loader::cache_used_code(scope, module));
-                    code_caching.looked(grew);
-                }
-                if may_collect && idle_collection.take_due(Instant::now()) {
-                    self.isolate.collect_garbage();
-                }
-                if idle_pumps.take_due(Instant::now()) {
-                    self.pump_idle_v8()?;
+                for work in self.schedule.maintenance(wants_frame) {
+                    match work {
+                        Maintenance::CacheCode(module) => {
+                            let grew =
+                                self.with_realm(|scope, _| loader::cache_used_code(scope, module));
+                            self.schedule.cached_code(grew);
+                        }
+                        Maintenance::CollectGarbage => self.isolate.collect_garbage(),
+                        Maintenance::PumpV8 => self.pump_idle_v8()?,
+                    }
                 }
                 continue;
             } else {
@@ -912,10 +875,7 @@ impl<'engine> DocumentRunner<'engine> {
                     self.flush_accessibility_actions()?;
                 }
             }
-            idle_pumps = memory::IdlePumps::after(Instant::now());
-            if active {
-                idle_collection = memory::IdleCollection::after(Instant::now());
-            }
+            self.schedule.end_turn(active);
         }
     }
 
@@ -1223,14 +1183,8 @@ impl<'engine> DocumentRunner<'engine> {
         self.shutdown.check()?;
         self.before_input(task.time);
         self.sync_frame_tree();
-        use vellium_types::host::{DropInput, Input, KeyKind, PointerKind, PointerType};
-        match &task.input {
-            Input::Key { kind, key, .. } if *kind == KeyKind::Down => {
-                self.typing.key((self.realm.clock)(), key);
-            }
-            Input::Ime { .. } => self.typing.key((self.realm.clock)(), ""),
-            _ => {}
-        }
+        use vellium_types::host::{DropInput, Input, PointerKind, PointerType};
+        self.schedule.dispatching(&task.input, (self.realm.clock)());
         if matches!(task.input, Input::Key { .. } | Input::Ime { .. })
             && !self.children.is_empty()
             && task.document == self.realm.document_id
@@ -1535,8 +1489,7 @@ impl<'engine> DocumentRunner<'engine> {
             queued.reply.is_some(),
             queued.coordinates.as_deref(),
         );
-        // The next input may have come during this one.
-        self.done_at = Some((self.realm.clock)());
+        self.schedule.caught_up((self.realm.clock)());
         if let Some(reply) = queued.reply {
             let _ = reply.send(outcome);
         } else if let Err(error) = outcome
@@ -1607,7 +1560,7 @@ impl<'engine> DocumentRunner<'engine> {
             .isolate
             .commit_window(self.realm.key, &tick, focus, menu)?;
         self.next_caret_blink = deadline;
-        self.typing.shown((self.realm.clock)());
+        self.schedule.frame_shown((self.realm.clock)());
         for (child, entries) in self.children.iter_mut().zip(child_entries) {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;
