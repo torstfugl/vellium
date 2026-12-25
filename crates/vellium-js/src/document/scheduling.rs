@@ -215,9 +215,15 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     /// Input runs before the tasks that wait, but timers that are due by then
-    /// still go before what the input posts.
-    pub(super) fn before_input(&self) {
-        let now = millis((self.realm.clock)(), self.realm.origin);
+    /// still go before what the input posts. If the document was idle, no
+    /// timer was due when the input came. The clock of a headless run may
+    /// have jumped since.
+    pub(super) fn before_input(&mut self, came: Instant) {
+        let mut now = (self.realm.clock)();
+        if std::mem::take(&mut self.was_idle) {
+            now = now.min(came);
+        }
+        let now = millis(now, self.realm.origin);
         self.realm.tasks.order.borrow_mut().see_due_timers(now);
     }
 

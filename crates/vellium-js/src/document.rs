@@ -259,19 +259,27 @@ fn follows_paste(message: &DocumentTask) -> bool {
     )
 }
 
+/// Also tells whether there was nothing to do before the message came.
 /// Heap observations do not wake the document or move its next deadline.
 fn receive_work(
     receiver: &Receiver<DocumentTask>,
     wait: Option<Duration>,
     mut sample: impl FnMut() -> serde_json::Value,
-) -> Result<DocumentTask, RecvTimeoutError> {
+) -> Result<(DocumentTask, bool), RecvTimeoutError> {
     let start = Instant::now();
     loop {
-        let message = match wait {
-            Some(wait) => receiver.recv_timeout(wait.saturating_sub(start.elapsed()))?,
-            None => receiver
-                .recv()
-                .map_err(|_| RecvTimeoutError::Disconnected)?,
+        let (message, idle) = match (receiver.try_recv(), wait) {
+            (Ok(message), _) => (message, false),
+            (Err(_), Some(wait)) => (
+                receiver.recv_timeout(wait.saturating_sub(start.elapsed()))?,
+                !wait.is_zero(),
+            ),
+            (Err(_), None) => (
+                receiver
+                    .recv()
+                    .map_err(|_| RecvTimeoutError::Disconnected)?,
+                true,
+            ),
         };
         match message {
             DocumentTask::HeapSample(reply) => {
@@ -280,7 +288,7 @@ fn receive_work(
                     return Err(RecvTimeoutError::Timeout);
                 }
             }
-            work => return Ok(work),
+            work => return Ok((work, idle)),
         }
     }
 }
@@ -393,6 +401,8 @@ pub struct DocumentRunner<'engine> {
     next_caret_blink: Option<Instant>,
     typing: typing::Typing,
     next_turn: usize,
+    /// The document had nothing to do when the next input came.
+    was_idle: bool,
     wake_sender: Option<Sender<DocumentTask>>,
     shutdown: DocumentShutdown,
     // Realm handles drop before their isolate.
@@ -545,6 +555,7 @@ impl<'engine> DocumentRunner<'engine> {
             next_caret_blink: None,
             typing: typing::Typing::default(),
             next_turn: 0,
+            was_idle: false,
             wake_sender: None,
             realm,
             shutdown,
@@ -667,8 +678,9 @@ impl<'engine> DocumentRunner<'engine> {
                 .chain((!held.is_empty()).then(|| self.paste_wait().unwrap_or_default()))
                 .min();
             let first = receive_work(receiver, wait, || self.isolate.heap_sample());
+            self.was_idle = matches!(first, Ok((_, true)));
             match first {
-                Ok(message) => {
+                Ok((message, _)) => {
                     messages.push_back(message);
                     messages.extend(receiver.try_iter().take(MAX_TASKS - 1));
                 }
@@ -1205,7 +1217,7 @@ impl<'engine> DocumentRunner<'engine> {
         coordinates: Option<&dyn vellium_types::render::InputCoordinates>,
     ) -> Result<InputResult, DocumentError> {
         self.shutdown.check()?;
-        self.before_input();
+        self.before_input(task.time);
         self.sync_frame_tree();
         use vellium_types::host::{DropInput, Input, KeyKind, PointerKind, PointerType};
         match &task.input {
