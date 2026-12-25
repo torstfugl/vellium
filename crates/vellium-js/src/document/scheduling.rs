@@ -2,9 +2,9 @@
 
 use super::{
     ChildDocumentId, DocumentEngine, DocumentError, DocumentRunner, DocumentTask, Duration,
-    FramePainter, FrameTick, InitialViewport, Instant, KEY_GAP, Local, MAX_IDLE_PERIOD_MS,
-    MAX_TASKS, Ordering, PinScope, Realm, RealmInit, ScriptSources, Sender, TASK_BUDGET,
-    TYPING_PAUSE, call, js_error, millis, native, network, report_message, wasm, worker,
+    FramePainter, FrameTick, InitialViewport, Instant, Local, MAX_IDLE_PERIOD_MS, MAX_TASKS,
+    Ordering, PinScope, Realm, RealmInit, ScriptSources, Sender, TASK_BUDGET, call, js_error,
+    millis, native, network, report_message, wasm, worker,
 };
 use std::sync::Arc;
 
@@ -145,17 +145,18 @@ impl<'engine> DocumentRunner<'engine> {
         Ok(())
     }
 
-    /// How long idle callbacks wait while someone types. One can take longer
-    /// than its deadline, and the next key would wait for it.
-    pub(super) fn idle_pause(&self) -> Option<Duration> {
-        let typed = self.typed?;
-        let since = (self.realm.clock)().saturating_duration_since(typed.at);
-        if typed.shown && !typed.repeat && since < KEY_GAP {
-            return None;
-        }
-        TYPING_PAUSE
-            .checked_sub(since)
-            .filter(|left| !left.is_zero())
+    /// How long idle callbacks wait at `now` because someone types.
+    pub(super) fn idle_pause(&self, now: Instant) -> Option<Duration> {
+        self.typing.pause(now, self.idle_cost())
+    }
+
+    /// How long an idle callback of this window can take.
+    fn idle_cost(&self) -> Duration {
+        std::iter::once(&self.realm)
+            .chain(&self.children)
+            .map(|realm| realm.tasks.idle_cost())
+            .max()
+            .unwrap_or_default()
     }
 
     /// When a realm next has something to run. Idle callbacks count from
@@ -175,10 +176,21 @@ impl<'engine> DocumentRunner<'engine> {
         &mut self,
         waiting: &mut dyn FnMut() -> bool,
     ) -> Result<(), DocumentError> {
-        if self.idle_pause().is_some() {
+        self.sync_frame_tree();
+        let now = (self.realm.clock)();
+        if self.idle_pause(now).is_some() {
+            let wanted = std::iter::once(&mut self.realm)
+                .chain(&mut self.children)
+                .any(|realm| {
+                    self.isolate
+                        .enter(realm, |scope, realm| realm.tasks.idle_wakeup(scope))
+                        .is_some()
+                });
+            if wanted {
+                self.typing.deferred(now);
+            }
             return Ok(());
         }
-        self.sync_frame_tree();
         let mut budget = MAX_IDLE_PERIOD_MS;
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             self.isolate.enter(realm, |scope, realm| {
@@ -192,10 +204,16 @@ impl<'engine> DocumentRunner<'engine> {
                 Ok(())
             })?;
         }
+        if let Some(left) = self.typing.gap(now) {
+            budget = budget.min(left.as_secs_f64() * 1000.0);
+        }
         if let Some(next) = self.realms_wakeup(None) {
             budget = budget.min(next.as_secs_f64() * 1000.0);
         }
         let deadline = (self.realm.clock)() + Duration::from_secs_f64(budget / 1000.0);
+        let typing = &self.typing;
+        let clock = self.realm.clock.clone();
+        let started = std::cell::Cell::new(false);
         for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
             let remaining = deadline.saturating_duration_since((realm.clock)());
             if remaining.is_zero() {
@@ -205,6 +223,12 @@ impl<'engine> DocumentRunner<'engine> {
                 if !realm.is_active(scope) {
                     return;
                 }
+                // The first one was found to fit. The next can start too late.
+                let waiting = &mut || {
+                    waiting()
+                        || started.replace(true)
+                            && typing.pause(clock(), realm.tasks.idle_cost()).is_some()
+                };
                 if let Err(error) =
                     realm
                         .tasks
@@ -215,6 +239,7 @@ impl<'engine> DocumentRunner<'engine> {
                 realm.request_frame_if_needed(scope);
             });
         }
+        self.typing.ran_idle();
         self.shutdown.check()
     }
 

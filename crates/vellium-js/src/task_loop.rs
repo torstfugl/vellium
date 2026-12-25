@@ -234,6 +234,8 @@ pub struct TaskLoop {
     idle_wakeup: Global<Function>,
     begin_idle: Global<Function>,
     next_idle: Global<Function>,
+    /// How long an idle callback can take, from those that ran, in ms.
+    idle_cost: std::cell::Cell<f64>,
 }
 
 impl TaskLoop {
@@ -250,6 +252,7 @@ impl TaskLoop {
             idle_wakeup: binding(scope, timing, "idleWakeup")?,
             begin_idle: binding(scope, timing, "beginIdle")?,
             next_idle: binding(scope, timing, "nextIdle")?,
+            idle_cost: std::cell::Cell::new(0.0),
         })
     }
 
@@ -326,10 +329,20 @@ impl TaskLoop {
             let Ok(callback) = Local::<Function>::try_from(call(scope, next, &[])?) else {
                 break;
             };
+            let start = (scope.context_slot::<Queue>().unwrap().clock)();
             crate::errors::call_reporting(scope, callback, &[]);
             crate::rejections::checkpoint(scope);
+            if scope.get_current_context().get_microtask_queue().is_some() {
+                let took = (scope.context_slot::<Queue>().unwrap().clock)() - start;
+                // A long one counts for a while, since they often differ.
+                self.idle_cost.set(took.max(self.idle_cost.get() * 0.9));
+            }
         }
         Ok(())
+    }
+
+    pub(crate) fn idle_cost(&self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(self.idle_cost.get().max(0.0) / 1000.0)
     }
 
     pub(crate) fn has_animation_callbacks(&self, scope: &mut PinScope<'_, '_>) -> bool {

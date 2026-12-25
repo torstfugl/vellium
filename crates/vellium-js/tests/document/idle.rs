@@ -117,7 +117,7 @@ fn a_key_waits_for_one_callback_and_not_for_the_ones_after_it() {
 }
 
 #[test]
-fn idle_callbacks_run_right_after_a_key_is_shown_or_once_typing_stops() {
+fn idle_callbacks_run_right_after_a_key_is_shown_and_not_before_the_next() {
     use vellium_types::host::{Input, InputTask, KeyKind};
     support::initialize_v8();
     let origin = Instant::now();
@@ -134,7 +134,7 @@ fn idle_callbacks_run_right_after_a_key_is_shown_or_once_typing_stops() {
     )
     .unwrap();
     let at = |ms: u64| clock.set(origin + Duration::from_millis(ms));
-    let press = |runner: &mut DocumentRunner<'_>, ms: u64, repeat: bool| {
+    let press = |runner: &mut DocumentRunner<'_>, ms: u64| {
         at(ms);
         let task = InputTask {
             document: vellium_types::DocumentId::ROOT,
@@ -149,7 +149,7 @@ fn idle_callbacks_run_right_after_a_key_is_shown_or_once_typing_stops() {
                 key: "a".into(),
                 code: "KeyA".into(),
                 location: 0,
-                repeat,
+                repeat: false,
                 composing: false,
             },
         };
@@ -170,19 +170,13 @@ fn idle_callbacks_run_right_after_a_key_is_shown_or_once_typing_stops() {
         .unwrap();
     assert!(ran(&mut runner, 1000));
 
-    press(&mut runner, 2000, false);
-    assert!(!ran(&mut runner, 2004), "the key has not been shown");
-    at(2010);
-    runner.frame(tick(origin, 2, 2016)).unwrap();
-    assert!(ran(&mut runner, 2012));
-    assert!(!ran(&mut runner, 2070), "the next key can come");
-    assert!(!ran(&mut runner, 2499));
-    assert!(ran(&mut runner, 2500));
-
-    // A key that is held down comes again too soon.
-    press(&mut runner, 3000, true);
-    at(3010);
-    runner.frame(tick(origin, 3, 3016)).unwrap();
-    assert!(!ran(&mut runner, 3012));
-    assert!(ran(&mut runner, 3500));
+    press(&mut runner, 2000);
+    press(&mut runner, 2200);
+    assert!(!ran(&mut runner, 2204), "the key has not been shown");
+    at(2210);
+    runner.frame(tick(origin, 2, 2216)).unwrap();
+    assert!(ran(&mut runner, 2212));
+    assert!(!ran(&mut runner, 2400), "the next key can come");
+    assert!(!ran(&mut runner, 2699));
+    assert!(ran(&mut runner, 2700));
 }

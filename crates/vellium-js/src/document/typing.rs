@@ -1,0 +1,156 @@
+// SPDX-License-Identifier: MIT
+//! The rhythm of the keys, to keep idle callbacks out of the way of the next.
+//! One can take longer than its deadline, and a key would wait for it.
+
+use std::time::{Duration, Instant};
+
+/// Someone who has not pressed a key for this long has stopped typing.
+const STOPPED: Duration = Duration::from_millis(500);
+/// Idle callbacks that waited this long get one turn all the same, right after
+/// a key is shown, so that they come to an end while someone types on.
+const LONGEST_WAIT: Duration = Duration::from_secs(2);
+/// Keys come unevenly, so the next is expected as soon as any of these came.
+const REMEMBERED: usize = 6;
+
+#[derive(Debug, Default)]
+pub(super) struct Typing {
+    /// The last key, and the last one that was no modifier.
+    last: Option<Instant>,
+    last_letter: Option<Instant>,
+    /// Whether a frame was made since the last key.
+    shown: bool,
+    /// The times between the last keys.
+    between: [Option<Duration>; REMEMBERED],
+    next: usize,
+    /// Since when idle callbacks wait.
+    waiting: Option<Instant>,
+}
+
+impl Typing {
+    pub fn key(&mut self, now: Instant, key: &str) {
+        self.shown = false;
+        // Shift comes with a letter and says nothing about the next one.
+        let modifier = matches!(
+            key,
+            "Shift" | "Control" | "Alt" | "Meta" | "AltGraph" | "CapsLock"
+        );
+        self.last = Some(now);
+        if modifier {
+            return;
+        }
+        let since = self
+            .last_letter
+            .replace(now)
+            .map(|last| now.saturating_duration_since(last));
+        if let Some(since) = since.filter(|&since| since < STOPPED) {
+            self.between[self.next % REMEMBERED] = Some(since);
+            self.next += 1;
+        }
+    }
+
+    pub fn shown(&mut self) {
+        self.shown = true;
+    }
+
+    /// Idle callbacks could not run at `now`.
+    pub fn deferred(&mut self, now: Instant) {
+        self.waiting.get_or_insert(now);
+    }
+
+    pub fn ran_idle(&mut self) {
+        self.waiting = None;
+    }
+
+    /// The time until the next key can come, while someone types.
+    pub fn gap(&self, now: Instant) -> Option<Duration> {
+        let since = now.saturating_duration_since(self.last?);
+        let between = self.between.iter().flatten().min().copied();
+        (since < STOPPED).then(|| between.unwrap_or(STOPPED).saturating_sub(since))
+    }
+
+    /// How long a callback that can take `cost` has to wait at `now`.
+    pub fn pause(&self, now: Instant, cost: Duration) -> Option<Duration> {
+        let since = now.saturating_duration_since(self.last?);
+        if since >= STOPPED {
+            return None;
+        }
+        let starved = self
+            .waiting
+            .is_some_and(|start| now.saturating_duration_since(start) >= LONGEST_WAIT);
+        // Nothing is known before the second key.
+        let known = self.between.iter().any(Option::is_some);
+        let fits = known && self.gap(now).is_some_and(|gap| cost < gap);
+        if self.shown && (fits || starved) {
+            return None;
+        }
+        Some(STOPPED - since)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COST: Duration = Duration::from_millis(35);
+
+    fn ms(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    /// Types keys at these times and shows each 5 ms later. Returns for each
+    /// whether a callback could run then.
+    fn gaps(typing: &mut Typing, start: Instant, keys: &[u64]) -> Vec<bool> {
+        keys.iter()
+            .map(|&at| {
+                typing.key(start + ms(at), "a");
+                assert!(typing.pause(start + ms(at), COST).is_some(), "not shown");
+                typing.shown();
+                let runs = typing.pause(start + ms(at + 5), COST).is_none();
+                if runs {
+                    typing.ran_idle();
+                } else {
+                    typing.deferred(start + ms(at + 5));
+                }
+                runs
+            })
+            .collect()
+    }
+
+    #[test]
+    fn work_runs_between_keys_that_leave_room_for_it() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        let runs = gaps(&mut typing, start, &[0, 100, 210, 290, 400]);
+        assert_eq!(runs, [false, true, true, true, true]);
+        // It starts too late to be done before the next key.
+        assert!(typing.pause(start + ms(445), COST).is_some());
+        assert_eq!(typing.pause(start + ms(700), COST), Some(ms(200)));
+        assert!(typing.pause(start + ms(900), COST).is_none());
+    }
+
+    #[test]
+    fn quick_or_held_keys_leave_no_room_until_work_has_waited_long() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        let keys: Vec<_> = (0..130).map(|key| key * 33).collect();
+        let runs = gaps(&mut typing, start, &keys);
+        let ran: Vec<_> = (0..130).filter(|&key| runs[key as usize]).collect();
+        assert_eq!(ran, [61, 123], "about once in two seconds");
+    }
+
+    #[test]
+    fn one_quick_pair_makes_the_next_keys_expected_as_soon() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        let keys = [0, 150, 300, 340, 490, 640, 790, 940, 1090, 1240];
+        let runs = gaps(&mut typing, start, &keys);
+        assert_eq!(runs[1..3], [true, true]);
+        assert!(runs[3..9].iter().all(|runs| !runs), "{runs:?}");
+        assert!(runs[9]);
+    }
+
+    #[test]
+    fn a_modifier_says_nothing_about_the_next_letter() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        gaps(&mut typing, start, &[0, 150]);
+        typing.key(start + ms(290), "Shift");
+        assert_eq!(gaps(&mut typing, start, &[300]), [true]);
+    }
+}
