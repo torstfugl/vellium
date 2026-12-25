@@ -356,6 +356,9 @@ impl RenderPipeline {
 }
 
 #[cfg(test)]
+mod random_pages;
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
 
