@@ -7,7 +7,7 @@ import type { Navigation, Point, RepeatedPress } from "./editing/movement.js";
 import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text, textOf } from "./document.js";
 import type { Document, Element, HTMLElement, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
-import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
+import { dispatchTrustedEvent, DOMException, Event, runDispatchTask } from "./events.js";
 import type { DocumentSelection } from "./journal.js";
 import { shared } from "./related-realms.js";
 import { comparePoints, newRange, nodeIndex, nodeLength, nodeRoot, Range, StaticRange, watchRange } from "./range.js";
@@ -155,7 +155,7 @@ function scheduleDocument(state: State): void {
   state.scheduled = true;
   queueDocumentTask(state.document, () => {
     state.scheduled = false;
-    dispatchTrustedEvent(state.document, new Event("selectionchange"));
+    runDispatchTask(() => dispatchTrustedEvent(state.document, new Event("selectionchange")));
   });
 }
 
@@ -180,7 +180,7 @@ export function scheduleControl(control: TextControl): void {
   scheduledControls.add(control);
   queueDocumentTask(control.ownerDocument, () => {
     scheduledControls.delete(control);
-    dispatchTrustedEvent(control, new Event("selectionchange", { bubbles: true }));
+    runDispatchTask(() => dispatchTrustedEvent(control, new Event("selectionchange", { bubbles: true })));
   });
 }
 

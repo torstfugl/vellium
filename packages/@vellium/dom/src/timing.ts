@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { messageListenersChanged, dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
+import { messageListenersChanged, dispatchTrustedEvent, DOMException, Event, EventTarget, runDispatchTask } from "./events.js";
 import { reflectedEvent } from "./handlers.js";
 import { installPerformance } from "./performance.js";
 
@@ -376,7 +376,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
     #enqueue(data: unknown): void {
       host.postTask(() => {
-        if (!this.#closed) this.dispatchEvent(new MessageEvent("message", { data }));
+        if (!this.#closed) runDispatchTask(() => this.dispatchEvent(new MessageEvent("message", { data })));
       });
     }
   }

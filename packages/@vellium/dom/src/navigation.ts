@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { Document, fallbackBaseURL, documentServiceBase, installLinkNavigation, openExternal, reflectedEvent, setDocumentURL } from "./document.js";
-import { dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
+import { dispatchTrustedEvent, runDispatchTask, DOMException, Event, EventTarget } from "./events.js";
 import { cloneError, transferList } from "./worker.js";
 import { MessageEvent } from "./timing.js";
 import { makeURL, URLSearchParams } from "./url.js";
@@ -80,7 +80,7 @@ export function installFrameMessaging(global: Record<PropertyKey, unknown>, docu
   reflectedEvent(global, "messageerror");
   const view = document.defaultView as EventTarget;
   return (type: string, data: unknown, origin: string, source: object) =>
-    dispatchTrustedEvent(view, new MessageEvent(type, {data, origin, source}));
+    runDispatchTask(() => dispatchTrustedEvent(view, new MessageEvent(type, {data, origin, source})));
 }
 
 export function installNavigation(global: Record<PropertyKey, unknown>, document: Document, host: Host) {

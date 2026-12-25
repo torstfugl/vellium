@@ -207,13 +207,15 @@ fn drag_image_move(
 /// vellium-dom calls this after each listener of host input, when the only
 /// script on the stack is its own dispatch, as a browser's event loop runs
 /// microtasks after each such callback. A checkpoint already in progress
-/// makes this a no-op.
+/// makes this a no-op, as does a listener that removed the document.
 fn microtask_checkpoint(
     scope: &mut PinScope<'_, '_>,
     _: v8::FunctionCallbackArguments,
     _: v8::ReturnValue,
 ) {
-    crate::rejections::checkpoint(scope);
+    if scope.get_current_context().get_microtask_queue().is_some() {
+        crate::rejections::checkpoint(scope);
+    }
 }
 
 fn input_result(

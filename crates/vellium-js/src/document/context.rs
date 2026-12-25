@@ -670,7 +670,8 @@ fn guard_child_bindings(scope: &mut PinScope<'_, '_>, host: Local<Object>) -> Op
     for index in 0..keys.length() {
         let key = keys.get_index(scope, index)?;
         let value = host.get(scope, key)?;
-        if value.is_function() {
+        // A listener may remove its own document, and the checkpoint follows.
+        if value.is_function() && key.to_rust_string_lossy(scope) != "microtaskCheckpoint" {
             let generation =
                 v8::BigInt::new_from_u64(scope, ContextKey::current(scope)?.generation());
             let layout = matches!(

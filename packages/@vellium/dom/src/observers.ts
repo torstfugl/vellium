@@ -2,7 +2,7 @@
 
 import { Document, Element, ancestorsOfDocument, implementsNode, nodeId, rectValues } from "./document.js";
 import { shared } from "./related-realms.js";
-import { DOMException } from "./events.js";
+import { cleanUpAfterCallback, DOMException } from "./events.js";
 
 type Rect = { x: number; y: number; width: number; height: number };
 type Size = { inlineSize: number; blockSize: number };
@@ -139,6 +139,7 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
       if (reportError) reportError(callback, error);
       else (global.reportError as ((error: unknown) => void) | undefined)?.(error);
     }
+    cleanUpAfterCallback();
   }
   const resize = new Map<number, ResizeObserver>();
   const intersection = new Map<number, ReceiveIntersection>();

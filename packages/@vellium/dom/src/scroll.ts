@@ -2,7 +2,7 @@
 
 import { shared } from "./related-realms.js";
 import { connectedInputTarget, Document, Element, embeddingFrame, nativeRead, readScrollOffset, recordScroll } from "./document.js";
-import { dispatchTrustedEvent, Event } from "./events.js";
+import { dispatchTrustedEvent, Event, runDispatchTask } from "./events.js";
 import type { CSSStyleDeclaration } from "./style.js";
 
 type Offset = { left: number; top: number };
@@ -274,9 +274,11 @@ export function installScroll(global: Record<PropertyKey, unknown>, document: Do
     dispatch(): void {
       const owners = [...state.events];
       state.events.clear();
-      for (const owner of owners) {
-        if (owner.isConnected) dispatchTrustedEvent(owner, new Event("scroll", { bubbles: owner === document }));
-      }
+      runDispatchTask(() => {
+        for (const owner of owners) {
+          if (owner.isConnected) dispatchTrustedEvent(owner, new Event("scroll", { bubbles: owner === document }));
+        }
+      });
     },
   };
 }

@@ -281,6 +281,19 @@ export function runNativeTask<T>(checkpoint: () => void, task: () => T): T {
   }
 }
 
+let taskCheckpoint: (() => void) | null = null;
+export function setTaskCheckpoint(checkpoint: () => void): void { taskCheckpoint = checkpoint; }
+
+/** Runs what a posted task or a frame dispatches, with no script of the page on the stack. */
+export function runDispatchTask<T>(task: () => T): T {
+  return taskCheckpoint === null || listenerDepth !== 0 ? task() : runNativeTask(taskCheckpoint, task);
+}
+
+/** The microtask checkpoint after a callback that is not a listener. */
+export function cleanUpAfterCallback(): void {
+  if (listenerDepth === 0) taskCheckpoint?.();
+}
+
 function cleanUpAfterListener(): void {
   const checkpoint = nativeCheckpoint;
   if (listenerDepth !== 0 || checkpoint === null) return;

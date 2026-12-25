@@ -22,7 +22,7 @@ import {
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
-  dispatchTrustedEvent, DOMException, KeyboardEvent, MouseEvent, PointerEvent, runNativeTask, setPointerSamples, WheelEvent,
+  dispatchTrustedEvent, DOMException, KeyboardEvent, MouseEvent, PointerEvent, runNativeTask, setPointerSamples, setTaskCheckpoint, WheelEvent,
 } from "./events.js";
 import type { MouseInit } from "./events.js";
 import { noteUserActivation } from "./activation.js";
@@ -707,6 +707,7 @@ export function installInput(document: Document, host: {
     Object.defineProperty(Element.prototype, name, { value, configurable: true, writable: true });
   }
   const checkpoint = host.microtaskCheckpoint?.bind(host);
+  if (checkpoint !== undefined) setTaskCheckpoint(checkpoint);
   const dispatch = (message: InputMessage): void => {
     const prevented = checkpoint === undefined
       ? controller.dispatch(message)
