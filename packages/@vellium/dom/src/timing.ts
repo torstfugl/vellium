@@ -168,9 +168,14 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   function schedule(timer: Timer): void {
     const delay = timer.nesting > 6 ? Math.max(timer.delay, 4) : timer.delay;
+    timers.set(timer.id, timer);
+    // As in Chromium, a timer without a delay takes its turn among the posted tasks.
+    if (delay === 0) {
+      host.postTask(() => { if (timers.get(timer.id) === timer) fire(timer); });
+      return;
+    }
     timer.deadline = host.now() + delay;
     timer.order = order++;
-    timers.set(timer.id, timer);
     heap.push(timer);
     arm();
   }
@@ -210,6 +215,10 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
       return;
     }
     heap.pop();
+    fire(timer);
+  }
+
+  function fire(timer: Timer): void {
     if (!timer.repeat) timers.delete(timer.id);
     nesting = timer.nesting;
     try {

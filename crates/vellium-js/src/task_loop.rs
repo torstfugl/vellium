@@ -33,19 +33,14 @@ struct Posted {
     after_microtasks: Option<Global<Function>>,
 }
 
-#[derive(Clone, Copy)]
-struct Timer {
-    deadline: f64,
-    /// Its place among the posted tasks, once the queue has seen it come due.
-    order: Option<u64>,
-}
-
 struct Queue {
     clock: Box<dyn Fn() -> f64>,
     next_order: u64,
-    timer: Option<Timer>,
-    /// When the queue last saw a timer come due, and the order that it got.
-    seen: (f64, u64),
+    /// The deadline of the next timer.
+    timer: Option<f64>,
+    /// When the queue looked for due timers, and the place among the posted
+    /// tasks of those it found.
+    seen: VecDeque<(f64, u64)>,
     posted: VecDeque<Posted>,
 }
 
@@ -63,40 +58,44 @@ enum Task {
 }
 
 impl Queue {
-    /// A timer that came due during a long task goes after what that task
-    /// posted, as in Chromium. An editor that checks the selection in a timer
-    /// then gets the selectionchange first.
+    /// Gives the timers that are due their place, as Chromium does before each
+    /// task. A timer that came due during a long task goes after what that
+    /// task posted and before what the next one posts. An editor that checks
+    /// the selection in a timer then gets the selectionchange first.
+    fn see_due_timers(&mut self, now: f64) {
+        if self.timer.is_none_or(|deadline| now < deadline) {
+            return;
+        }
+        let next_order = self.next_order;
+        match self.seen.back_mut() {
+            Some((time, order)) if *order + 1 == next_order => *time = now,
+            _ => {
+                let order = self.order();
+                self.seen.push_back((now, order));
+            }
+        }
+    }
+
     fn next(&mut self, now: f64) -> Option<Task> {
-        if let Some(timer) = self.timer
-            && timer.deadline <= now
-        {
-            let order = timer.order.unwrap_or_else(|| {
-                self.seen = (now, self.order());
-                self.seen.1
-            });
-            if self
+        self.see_due_timers(now);
+        if let Some(deadline) = self.timer
+            && let Some((_, order)) = self.seen.iter().find(|(time, _)| deadline <= *time)
+            && self
                 .posted
                 .front()
-                .is_none_or(|posted| order < posted.order)
-            {
-                self.timer = None;
-                return Some(Task::Timer);
-            }
-            self.timer = Some(Timer {
-                order: Some(order),
-                ..timer
-            });
+                .is_none_or(|posted| *order < posted.order)
+        {
+            self.timer = None;
+            return Some(Task::Timer);
         }
         self.posted.pop_front().map(Task::Posted)
     }
 
     fn arm(&mut self, deadline: Option<f64>) {
-        if self.timer.map(|timer| timer.deadline) != deadline {
-            self.timer = deadline.map(|deadline| Timer {
-                deadline,
-                order: (deadline < self.seen.0).then_some(self.seen.1),
-            });
-        }
+        self.timer = deadline;
+        // No timer is due before the next one.
+        self.seen
+            .retain(|(time, _)| deadline.is_some_and(|deadline| deadline <= *time));
     }
 }
 
@@ -132,7 +131,7 @@ pub fn install_task_host<'s>(
         clock: Box::new(clock),
         next_order: 0,
         timer: None,
-        seen: (0.0, 0),
+        seen: VecDeque::new(),
         posted: VecDeque::new(),
     });
     Ok(host)
@@ -262,11 +261,15 @@ impl TaskLoop {
 
     /// The next wakeup for hosts with no immediate posted work.
     pub fn next_timer_deadline(&self, scope: &mut PinScope<'_, '_>) -> Option<f64> {
-        scope
-            .context_slot::<Queue>()
-            .unwrap()
-            .timer
-            .map(|timer| timer.deadline)
+        scope.context_slot::<Queue>().unwrap().timer
+    }
+
+    /// Input runs before the tasks that wait. Timers that are due by then
+    /// still go before what the input posts.
+    pub(crate) fn before_input(&self, scope: &mut PinScope<'_, '_>) {
+        let queue = scope.context_slot_mut::<Queue>().unwrap();
+        let now = (queue.clock)();
+        queue.see_due_timers(now);
     }
 
     pub fn has_posted_tasks(&self, scope: &mut PinScope<'_, '_>) -> bool {
@@ -304,7 +307,7 @@ impl TaskLoop {
         };
         let queue = scope.context_slot::<Queue>().unwrap();
         let now = (queue.clock)();
-        let timer = queue.timer.map(|timer| timer.deadline);
+        let timer = queue.timer;
         if start > now
             || !queue.posted.is_empty()
             || timer.is_some_and(|deadline| deadline <= now)

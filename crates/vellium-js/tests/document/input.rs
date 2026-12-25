@@ -1150,3 +1150,45 @@ fn native_scrollbar_press_dispatches_to_owner_and_preserves_focus() {
         r#"[["pointerdown","mousedown","pointerup","mouseup"],"field"]"#
     );
 }
+
+/// The order is Chromium's. What a key posts, such as selectionchange, waits
+/// for the timers that came due before the key.
+#[test]
+fn timers_that_came_due_before_a_key_run_before_what_the_key_posts() {
+    support::initialize_v8();
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner
+        .eval(
+            r#"globalThis.order = [];
+            const post = text => {
+              const { port1, port2 } = new MessageChannel();
+              port2.onmessage = () => order.push(text);
+              port1.postMessage(null);
+            };
+            onkeydown = () => { order.push("key"); post("from key"); };
+            setTimeout(() => order.push("early"), 5);
+            setTimeout(() => order.push("late"), 15);
+            post("task");"#,
+        )
+        .unwrap();
+    clock.set(origin + Duration::from_millis(10));
+    runner.input(&key_task(origin, "a", "KeyA", 10)).unwrap();
+    clock.set(origin + Duration::from_millis(20));
+    runner.run_ready().unwrap();
+    assert_eq!(
+        runner.eval("order.join()").unwrap(),
+        r#""key,task,early,from key,late""#
+    );
+}

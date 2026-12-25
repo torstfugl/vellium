@@ -1440,6 +1440,7 @@ impl<'engine> DocumentRunner<'engine> {
                 None => None,
             };
             let task = found.as_ref().unwrap_or(task);
+            realm.tasks.before_input(scope);
             let dispatcher = Local::new(scope, &realm.input);
             let decision = input::dispatch(
                 scope,

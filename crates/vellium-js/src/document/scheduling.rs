@@ -122,6 +122,8 @@ impl<'engine> DocumentRunner<'engine> {
         waiting: &mut dyn FnMut() -> bool,
     ) -> Result<(), DocumentError> {
         self.shutdown.check()?;
+        let shutdown = self.shutdown.clone();
+        let waiting = &mut || shutdown.is_closed() || waiting();
         self.pump_v8(deadline);
         let count = 1 + self.children.len();
         let limit = (MAX_TASKS / count).max(1);
