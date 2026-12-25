@@ -108,7 +108,9 @@
     if (kind === "prosemirror") {
       const from = view.coordsAtPos(all[line].at + offset, 1);
       const to = character ? view.coordsAtPos(all[line].at + offset + 1, -1) : from;
-      return { x: from.left + (character ? (to.left - from.left) * 0.4 : 0.5), y: (from.top + from.bottom) / 2 };
+      // A press on an atom would select it.
+      const beside = all[line].text[offset] === "\ufffc" ? -2 : 0.5;
+      return { x: from.left + (character ? (to.left - from.left) * 0.4 : beside), y: (from.top + from.bottom) / 2 };
     }
     const range = host.ownerDocument.createRange();
     const walker = host.ownerDocument.createTreeWalker(all[line].node, NodeFilter.SHOW_TEXT);
