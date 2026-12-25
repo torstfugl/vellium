@@ -10,7 +10,7 @@ use vellium_types::{
 
 use crate::{
     BorderSide, BorderStyle, CommittedFrame, Damage, DisplayItem, EffectId, Frame, ImageSource,
-    Matrix, Primitive, PropertyTrees, RoundedRect,
+    Matrix, Primitive, PropertyTrees, RoundedRect, ScrollNode,
     aligned::aligned,
     hit::world_transforms,
     planes, planes_of,
@@ -72,7 +72,7 @@ impl Moved {
             clips,
             effects,
             scrolls: (old.scrolls.iter().zip(&*next.scrolls))
-                .map(|(a, b)| a != b)
+                .map(|(a, b)| !same_bars(a, b))
                 .collect(),
         })
     }
@@ -85,6 +85,19 @@ impl Moved {
             || self.clips[refs.clip.0 as usize]
             || self.effects[refs.effect.0 as usize]
     }
+}
+
+/// Whether the scrollbars of a node look the same. How far around the view its
+/// frame has been painted and where the document knows it to be don't show.
+fn same_bars(a: &ScrollNode, b: &ScrollNode) -> bool {
+    a == b
+        || *a
+            == ScrollNode {
+                generation: a.generation,
+                moved: a.moved,
+                covers: a.covers,
+                ..b.clone()
+            }
 }
 
 /// `changed` is the last resource update that changes frames already drawn.
