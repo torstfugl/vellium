@@ -1221,6 +1221,7 @@ impl BoxTree<'_> {
         let reuse = inline.shares_shaping();
         let mut unbroken = inline.unbroken.take();
         let fonts = &mut self.fonts;
+        let shaped = &mut self.counts.paragraphs_shaped;
         let layout = self
             .lines
             .layout(owner, &inline, &css, available.width, basis, |shapes| {
@@ -1263,6 +1264,7 @@ impl BoxTree<'_> {
                         .filter_map(|object| Some((object.index, object.edge?)))
                         .collect();
                     let mut shape = |style: &ShapingStyle| {
+                        *shaped += 1;
                         let wraps =
                             vellium_text::wraps_at_edges(&inline.text, &edges, &style.spans);
                         let wrap = move |context: parley::LineBreakContext| {

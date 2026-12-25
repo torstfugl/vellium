@@ -11,6 +11,8 @@ pub struct LayoutCounts {
     /// Boxes placed again without their cached layout, segments apart.
     pub layouts_recomputed: u64,
     pub segments_recomputed: u64,
+    /// Paragraphs whose text was shaped, and not taken from a cache.
+    pub paragraphs_shaped: u64,
     /// Boxes the fragment emission went into.
     pub boxes_visited: u64,
     /// Fragments added, changed or removed, or all of them when the change
@@ -42,12 +44,13 @@ impl std::fmt::Display for LayoutCounts {
         write!(
             f,
             "vellium-layout counts taffy_calls={} taffy_cache_hits={} layouts_recomputed={} \
-             segments_recomputed={} boxes_visited={} fragments_changed={} segments_built={}\n\
+             segments_recomputed={} paragraphs_shaped={} boxes_visited={} fragments_changed={} segments_built={}\n\
              vellium-layout stacks segmented={} rejected=",
             self.taffy_calls,
             self.taffy_cache_hits,
             self.layouts_recomputed,
             self.segments_recomputed,
+            self.paragraphs_shaped,
             self.boxes_visited,
             self.fragments_changed,
             self.segments_built,
