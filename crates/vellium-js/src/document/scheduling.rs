@@ -190,7 +190,10 @@ impl<'engine> DocumentRunner<'engine> {
                     })
                 });
             self.shutdown.check()?;
-            if !ran {
+            if ran {
+                // An input that came during the task was held up by it.
+                self.done_at = None;
+            } else {
                 removed.push(turn);
             }
             if waiting() {
@@ -215,12 +218,12 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     /// Input runs before the tasks that wait, but timers that are due by then
-    /// still go before what the input posts. If the document was idle, no
-    /// timer was due when the input came. The clock of a headless run may
-    /// have jumped since.
-    pub(super) fn before_input(&mut self, came: Instant) {
+    /// still go before what the input posts. If nothing held up the input, only
+    /// the timers that were due when it came count. The clock of a headless
+    /// run may have jumped since.
+    pub(super) fn before_input(&self, came: Instant) {
         let mut now = (self.realm.clock)();
-        if std::mem::take(&mut self.was_idle) {
+        if self.done_at.is_some_and(|done| done <= came) {
             now = now.min(came);
         }
         let now = millis(now, self.realm.origin);
