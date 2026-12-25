@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Reserve physical scrollbar gutters before fragments are emitted.
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::rc::Rc;
 
 mod appearance;
 
@@ -31,6 +28,7 @@ use crate::{
     css::stylo::{CSSPixelLength, FlexBasis, MaxSize, Overflow, Size as CssSize},
     tree::{BoxNode, BoxTree, Content, exceeds},
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 fn constrained_size(
     size: &CssSize,
@@ -186,10 +184,10 @@ pub(crate) fn axes(gutter: Edges<f32>) -> Axes {
 pub(crate) struct Carried {
     /// Those of the boxes that are gone, by element and kind of fragment. The
     /// element can have another box now.
-    pub gone: HashMap<(NodeId, u8), Axes>,
+    pub gone: FxHashMap<(NodeId, u8), Axes>,
     /// Elements that came to another place or have a new `display`. Like
     /// Chromium, they and all in them start without scrollbars.
-    pub reset: HashSet<NodeId>,
+    pub reset: FxHashSet<NodeId>,
 }
 
 impl Carried {
@@ -199,7 +197,7 @@ impl Carried {
                 .into_iter()
                 .map(|(owner, kind, axes)| ((owner, kind as u8), axes))
                 .collect(),
-            reset: HashSet::new(),
+            reset: FxHashSet::default(),
         }
     }
 
@@ -212,7 +210,7 @@ impl Carried {
 
 /// The scroll containers among the boxes.
 #[derive(Debug, Default)]
-pub(crate) struct Bars(HashMap<Id, Candidate>);
+pub(crate) struct Bars(FxHashMap<Id, Candidate>);
 
 impl Bars {
     pub fn remove(&mut self, id: Id) {
@@ -708,13 +706,13 @@ pub(crate) fn layout(
     // Boxes that got a scrollbar since the space around them last changed.
     // They keep it, or content that only overflows without one would never
     // settle.
-    let mut grown: HashSet<Id> = HashSet::new();
+    let mut grown: FxHashSet<Id> = FxHashSet::default();
     // Boxes whose scrollbars were made narrower since then, when the
     // containing block first supplied a percentage basis. A second time only
     // follows from the first: the box around shrinks with its scrollbars.
-    let mut narrowed: HashSet<Id> = HashSet::new();
+    let mut narrowed: FxHashSet<Id> = FxHashSet::default();
     // Boxes that start with scrollbars of the full width, as new ones do.
-    let mut started: HashSet<Id> = fresh.iter().copied().collect();
+    let mut started: FxHashSet<Id> = fresh.iter().copied().collect();
     // Each candidate can lose and get a scrollbar on two axes, plus those two
     // steps. Nested ones start over with the box around them, which must not
     // keep the document thread in layout.
@@ -738,7 +736,7 @@ pub(crate) fn layout(
             .map(|bar| (tree.boxes.depth(bar.id), bar.id))
             .collect();
         laid_out.sort_unstable_by_key(|&(depth, id)| std::cmp::Reverse((depth, usize::from(id))));
-        let mut dirty = HashSet::new();
+        let mut dirty = FxHashSet::default();
         for (_, id) in laid_out {
             if dirty.contains(&id) {
                 continue;

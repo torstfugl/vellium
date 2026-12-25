@@ -5,11 +5,7 @@
 //! built again in its place, boxes inside it that nothing touched move over
 //! as they are, and the cached layouts above it are dropped. Layout and
 //! fragment emission then pass over everything that stayed the same.
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet},
-    rc::Rc,
-};
+use std::{borrow::Cow, collections::BTreeMap, rc::Rc};
 
 use vellium_mirror::{ChildChanges, Document, LayoutChanges};
 use vellium_style::Cascade;
@@ -27,12 +23,13 @@ use crate::{
     stacks::Spliced,
     tree::{BoxTree, Boxes, Content},
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The splice for the box of an element, and the changes it is for.
-type Splices<'c> = HashMap<NodeId, (Splice, Cow<'c, ChildChanges>)>;
+type Splices<'c> = FxHashMap<NodeId, (Splice, Cow<'c, ChildChanges>)>;
 
 /// The tables, each with whether it is in a flex or grid box or a cell.
-type Tables = HashMap<Id, bool>;
+type Tables = FxHashMap<Id, bool>;
 
 /// What layout keeps of the last update.
 #[derive(Debug)]
@@ -43,7 +40,7 @@ pub(crate) struct Retained {
     principals: Principals,
     bars: Bars,
     /// Sticky boxes, whose constraints follow their scroll container.
-    sticky: HashSet<Id>,
+    sticky: FxHashSet<Id>,
     tables: Tables,
     transformed: Transformed,
     viewport: Size,
@@ -71,10 +68,10 @@ impl LayoutEngine {
         let theme = (!self.hide_scrollbars).then_some(self.scrollbar_theme);
         let mut retained = self.retained.take();
         let mut tree = BoxTree::new(&mut self.fonts, &mut self.lines);
-        let mut principals = Principals::new();
+        let mut principals = Principals::default();
         let mut bars = Bars::default();
-        let mut sticky = HashSet::new();
-        let mut tables = Tables::new();
+        let mut sticky = FxHashSet::default();
+        let mut tables = Tables::default();
         let mut kept_root = None;
         if let Some(old) = &mut retained {
             self.out.clear_marks(&mut old.boxes, fragments);
@@ -94,11 +91,11 @@ impl LayoutEngine {
                     document,
                     boxes: &tree.boxes,
                     principals: &principals,
-                    units: HashSet::new(),
+                    units: FxHashSet::default(),
                     parts: Vec::new(),
-                    splices: HashMap::new(),
+                    splices: FxHashMap::default(),
                     rejected: Default::default(),
-                    seen: HashSet::new(),
+                    seen: FxHashSet::default(),
                 };
                 let keeps = dirty.collect(changes);
                 tree.counts.splices_rejected = dirty.rejected;
@@ -107,8 +104,8 @@ impl LayoutEngine {
             _ => None,
         };
         let carried = Carried {
-            gone: HashMap::new(),
-            reset: all_changes.map_or_else(HashSet::new, |changes| {
+            gone: FxHashMap::default(),
+            reset: all_changes.map_or_else(FxHashSet::default, |changes| {
                 moved_elsewhere(document, &tree.boxes, &principals, changes)
             }),
         };
@@ -148,7 +145,7 @@ impl LayoutEngine {
                 }
                 tree.calcs = Rc::default();
                 update.principals.clear();
-                let none = HashSet::new();
+                let none = FxHashSet::default();
                 let root = update.builder(&mut tree, &none).build(viewport);
                 update.adopt(&mut tree, root);
                 update.check_tables(&mut tree);
@@ -256,7 +253,7 @@ fn moved_elsewhere(
     boxes: &Boxes,
     principals: &Principals,
     changes: &LayoutChanges,
-) -> HashSet<NodeId> {
+) -> FxHashSet<NodeId> {
     let inserted = changes.children.values().flat_map(|list| &list.inserted);
     let restyled = changes.styles.iter().filter(|node| {
         let old = principals.get(node).and_then(|&id| boxes[id].css.as_ref());
@@ -307,14 +304,14 @@ struct Dirty<'a, 'c> {
     boxes: &'a Boxes,
     principals: &'a Principals,
     /// Elements whose own box has to be built again.
-    units: HashSet<NodeId>,
+    units: FxHashSet<NodeId>,
     /// Table rows and row groups whose new style moves nothing in the table.
     parts: Vec<NodeId>,
     /// Boxes that only gained or lost children, by their element.
     splices: Splices<'c>,
     /// Child list changes that build a long stack again, by reason.
     rejected: [u64; SpliceFallback::ALL.len()],
-    seen: HashSet<NodeId>,
+    seen: FxHashSet<NodeId>,
 }
 
 impl<'c> Dirty<'_, 'c> {
@@ -565,7 +562,7 @@ struct Update<'a> {
     images: &'a mut vellium_assets::ImageCatalog,
     principals: Principals,
     bars: Bars,
-    sticky: HashSet<Id>,
+    sticky: FxHashSet<Id>,
     tables: Tables,
     /// Whether a new box took over an older one.
     kept_inside: bool,
@@ -588,7 +585,7 @@ impl Update<'_> {
     fn builder<'b, 't>(
         &'b mut self,
         tree: &'b mut BoxTree<'t>,
-        dirty: &'b HashSet<NodeId>,
+        dirty: &'b FxHashSet<NodeId>,
     ) -> Builder<'b, 't> {
         Builder::new(
             tree,
@@ -603,7 +600,7 @@ impl Update<'_> {
     fn rebuild(
         &mut self,
         tree: &mut BoxTree<'_>,
-        units: &HashSet<NodeId>,
+        units: &FxHashSet<NodeId>,
         mut splices: Splices<'_>,
     ) {
         // Outer boxes first: building one also builds the marked ones in it.
@@ -726,7 +723,7 @@ impl Update<'_> {
 
     /// Takes boxes out of another and builds those that go into it. In a long
     /// stack, the segments they were in or come to are cut again later.
-    fn splice(&mut self, tree: &mut BoxTree<'_>, units: &HashSet<NodeId>, splice: Splice) {
+    fn splice(&mut self, tree: &mut BoxTree<'_>, units: &FxHashSet<NodeId>, splice: Splice) {
         let Splice {
             parent,
             removed,

@@ -264,14 +264,15 @@ impl Emitter<'_, '_> {
                         let run = item.run();
                         let index = run.index();
                         let cursor = glyph_cursor.entry(index).or_insert(0);
-                        let glyph_sources: Vec<_> = run
-                            .visual_clusters()
-                            .flat_map(|cluster| {
-                                std::iter::repeat_n(cluster.text_range(), cluster.glyphs().count())
-                            })
-                            .collect();
-                        let mut ranges = Vec::<TextRange>::new();
-                        let mut glyphs = Vec::new();
+                        // Most characters have one glyph.
+                        let expected = run.text_range().len();
+                        let mut glyph_sources = Vec::with_capacity(expected);
+                        for cluster in run.visual_clusters() {
+                            let source = cluster.text_range();
+                            glyph_sources.extend(cluster.glyphs().map(|_| source.clone()));
+                        }
+                        let mut ranges = Vec::<TextRange>::with_capacity(expected);
+                        let mut glyphs = Vec::with_capacity(expected);
                         let mut selected_glyphs = Vec::new();
                         let first_byte = glyph_sources.get(*cursor).map(|range| range.start);
                         let mut previous = None;

@@ -3,8 +3,6 @@
 //! the transforms above the text show it at, in every frame. Text far from the
 //! screen keeps the bitmaps of its own size.
 
-use std::collections::HashSet;
-
 use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_types::{
     Point, Rect, Size,
@@ -250,7 +248,7 @@ pub(crate) struct TextScales {
 
 /// What [`TextScales::update`] looks at.
 pub(crate) struct Changed<'a> {
-    pub made: &'a HashSet<FragmentId>,
+    pub made: &'a FxHashSet<FragmentId>,
     /// Fragments that have or had an animation on the compositor.
     pub animated: &'a [FragmentId],
     pub removed: &'a mut dyn Iterator<Item = FragmentId>,

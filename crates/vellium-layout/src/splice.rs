@@ -2,7 +2,6 @@
 //! Finds the changes to a child list that can go into the box of the parent,
 //! or into its segments if that is a long stack, without building that box and
 //! going through all of the children again.
-use std::collections::HashSet;
 
 use style::{
     computed_values::white_space_collapse::T as Collapse, values::specified::box_::DisplayOutside,
@@ -17,6 +16,7 @@ use crate::{
     inline,
     tree::{Boxes, Content},
 };
+use rustc_hash::FxHashSet;
 
 /// Past this many separate places, building the stack again does less.
 const MAX_PLACES: usize = 64;
@@ -140,9 +140,7 @@ pub(crate) fn plan(
         if document.is_text(node) {
             return collapsing && document.text(node).is_some_and(inline::collapses);
         }
-        document
-            .computed_style(node)
-            .is_none_or(|css| css.get_display().is_none())
+        !document.is_displayed(node)
     };
     let makes_item = |node: NodeId| {
         document.html_element(node) != Some("br")
@@ -153,9 +151,10 @@ pub(crate) fn plan(
     };
 
     let was_hidden = |node| changes.hidden.contains(node) && !principals.contains_key(node);
-    // A hidden element parts the table cells and rows around it, and nothing
-    // tells where it was.
-    if changes.removed.iter().any(was_hidden)
+    let is_hidden = |node: &NodeId| !document.is_text(*node) && !document.is_displayed(*node);
+    // A hidden element parts the table cells and rows around it. Otherwise it
+    // changes nothing, wherever it is.
+    if (changes.removed.iter().any(was_hidden) || changes.inserted.iter().any(is_hidden))
         && node.children.iter().any(|&child| {
             let child = &boxes[child];
             let inline = matches!(child.content, Content::Inline(_));
@@ -181,7 +180,7 @@ pub(crate) fn plan(
             return Err(SpliceFallback::ParentKind);
         }
     }
-    let gone: HashSet<_> = removed.iter().copied().collect();
+    let gone: FxHashSet<_> = removed.iter().copied().collect();
     // One that was hidden is still among the children.
     let kept = |node| item(node).filter(|id| !gone.contains(id));
     let mut places = 0;
@@ -193,10 +192,14 @@ pub(crate) fn plan(
         places += usize::from(before.is_none_or(|before| !gone.contains(&before)));
     }
     let mut inserted = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
+    let new: FxHashSet<_> = {
+        let inserted = changes.inserted.iter().copied();
+        inserted.filter(|node| !is_hidden(node)).collect()
+    };
     // Going past all children, hidden ones too, is what a new box would do.
     let mut steps = document.children(parent).map_or(0, <[_]>::len);
-    for &node in &changes.inserted {
+    for &node in &new {
         if seen.contains(&node) {
             continue;
         }
@@ -204,7 +207,7 @@ pub(crate) fn plan(
         let mut after = None;
         while let Some(before) = document.previous_sibling(first) {
             steps = steps.checked_sub(1).ok_or(SpliceFallback::ManyPlaces)?;
-            if !changes.inserted.contains(&before) {
+            if !new.contains(&before) {
                 after = kept(before);
                 if after.is_some() {
                     break;
@@ -218,7 +221,7 @@ pub(crate) fn plan(
         let mut elements = Vec::new();
         let mut next = Some(first);
         while let Some(node) = next {
-            if changes.inserted.contains(&node) {
+            if new.contains(&node) {
                 seen.insert(node);
                 if makes_item(node) {
                     if document
@@ -231,7 +234,7 @@ pub(crate) fn plan(
                 } else if !has_no_box(node) {
                     return Err(SpliceFallback::ChildKind);
                 }
-            } else if seen.len() == changes.inserted.len() || kept(node).is_some() {
+            } else if seen.len() == new.len() || kept(node).is_some() {
                 // The box that follows is looked at below.
                 break;
             } else if !has_no_box(node) {
@@ -263,7 +266,7 @@ pub(crate) fn plan(
 /// Takes boxes out of a list. Neighbours go together, so that a long run of
 /// them is one search and one move.
 pub(crate) fn take_out(list: &mut Vec<Id>, removed: &[Id]) {
-    let mut left: HashSet<_> = removed.iter().copied().collect();
+    let mut left: FxHashSet<_> = removed.iter().copied().collect();
     for id in removed {
         if !left.remove(id) {
             continue;

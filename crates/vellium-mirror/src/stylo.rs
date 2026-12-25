@@ -2282,6 +2282,12 @@ impl Document {
     pub fn computed_style(&self, id: NodeId) -> Option<Arc<ComputedValues>> {
         self.node(id)?.style.borrow().styles.get_primary().cloned()
     }
+    /// Whether an element has a style other than `display: none`.
+    pub fn is_displayed(&self, id: NodeId) -> bool {
+        self.node(id)
+            .is_some_and(|node| node.has_data.get() && !is_hidden(&node.style.borrow().styles))
+    }
+
     pub fn pseudo_style(&self, id: NodeId, pseudo: PseudoElement) -> Option<Arc<ComputedValues>> {
         if !pseudo.is_eager() {
             return None;

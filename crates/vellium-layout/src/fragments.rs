@@ -3,11 +3,11 @@
 //! neither changed nor moved are kept, so the walk goes only where layout
 //! left a mark.
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map::Entry},
+    collections::{BTreeSet, VecDeque, hash_map::Entry},
     sync::Arc,
 };
 
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use style::{properties::ComputedValues, values::specified::box_::Contain};
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
@@ -46,7 +46,7 @@ const CARET: u8 = u8::MAX;
 /// element's fragments keep theirs across updates.
 #[derive(Debug, Default)]
 pub(crate) struct FragmentIds {
-    retired: HashMap<IdKey, VecDeque<FragmentId>>,
+    retired: FxHashMap<IdKey, VecDeque<FragmentId>>,
     last: u64,
 }
 
@@ -97,7 +97,7 @@ pub(crate) struct Output {
     pass: u32,
     /// Fragments made since the last `take_changes`, without those that only
     /// moved.
-    made: HashSet<FragmentId>,
+    made: FxHashSet<FragmentId>,
     removed: Vec<Arc<Fragment>>,
     /// Groups that moved across since the last `take_changes`.
     shifted: Vec<FragmentId>,
@@ -116,7 +116,7 @@ struct Marks {
 
 #[derive(Debug, Default)]
 pub(crate) struct Changes {
-    pub made: HashSet<FragmentId>,
+    pub made: FxHashSet<FragmentId>,
     pub removed: Vec<Arc<Fragment>>,
     /// Groups that moved across, which moves the device phase of the
     /// glyphs below them.
@@ -247,7 +247,7 @@ pub(crate) struct Emitter<'a, 'b> {
     empty_paint: Arc<PaintValues>,
     paints: Paints,
     /// Inline SVGs by their markup. A page repeats its icons.
-    drawings: HashMap<String, Arc<SvgGeometry>>,
+    drawings: FxHashMap<String, Arc<SvgGeometry>>,
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -271,7 +271,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             out,
             empty_paint: Arc::default(),
             paints: Paints::default(),
-            drawings: HashMap::new(),
+            drawings: FxHashMap::default(),
         }
     }
 

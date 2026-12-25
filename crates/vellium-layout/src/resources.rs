@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -97,9 +94,9 @@ pub(crate) struct Uploads {
     /// The bytes of a glyph not made yet for each square pixel of its font
     /// size.
     density: f64,
-    sent: HashSet<ResourceKey>,
-    sent_fonts: HashSet<FontInstanceId>,
-    font_bytes: HashMap<u64, Arc<[u8]>>,
+    sent: FxHashSet<ResourceKey>,
+    sent_fonts: FxHashSet<FontInstanceId>,
+    font_bytes: FxHashMap<u64, Arc<[u8]>>,
 }
 
 impl Uploads {
@@ -112,9 +109,9 @@ impl Uploads {
             fitted: None,
             wanted: Vec::new(),
             density: 0.5,
-            sent: HashSet::new(),
-            sent_fonts: HashSet::new(),
-            font_bytes: HashMap::new(),
+            sent: FxHashSet::default(),
+            sent_fonts: FxHashSet::default(),
+            font_bytes: FxHashMap::default(),
         }
     }
 
@@ -272,7 +269,7 @@ impl Uploads {
     pub fn refit(
         &mut self,
         changes: &mut NearChanges,
-        made: &HashSet<FragmentId>,
+        made: &FxHashSet<FragmentId>,
         tree: &FragmentTree,
         fonts: &Fonts,
         dpr: f64,
@@ -400,7 +397,7 @@ impl Uploads {
         let counts = self.counts.take();
         let mut unsent = Vec::new();
         let mut images = Vec::new();
-        let mut pending = HashSet::new();
+        let mut pending = FxHashSet::default();
         let catalog = layout.images();
         let unscaled = GlyphKey::units(dpr);
         let mut add_glyph = |key: GlyphKey| {
@@ -413,7 +410,7 @@ impl Uploads {
         for key in self.wanted.drain(..) {
             add_glyph(key)?;
         }
-        let mut add_image = |key: ImageKey, pending: &mut HashSet<ResourceKey>| {
+        let mut add_image = |key: ImageKey, pending: &mut FxHashSet<ResourceKey>| {
             let resource = ResourceKey::Image(key);
             if !self.sent.contains(&resource) && pending.insert(resource) {
                 images.push(key);

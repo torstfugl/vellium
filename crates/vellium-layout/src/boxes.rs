@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::{
-    collections::{HashMap, HashSet},
-    rc::Rc,
-};
+use std::{collections::HashMap, rc::Rc};
 
 use parley::VerticalAlign;
 use style::selector_parser::PseudoElement;
@@ -22,9 +19,10 @@ use crate::{
     relative::Mover,
     tree::{BoxTree, Content, Replacement},
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The elements that have a box of their own, with that box.
-pub(crate) type Principals = HashMap<NodeId, Id>;
+pub(crate) type Principals = FxHashMap<NodeId, Id>;
 
 pub(crate) struct Builder<'a, 'b> {
     pub tree: &'a mut BoxTree<'b>,
@@ -33,7 +31,7 @@ pub(crate) struct Builder<'a, 'b> {
     pub images: &'a mut ImageCatalog,
     pub principals: &'a mut Principals,
     /// Elements whose box cannot be kept.
-    pub dirty: &'a HashSet<NodeId>,
+    pub dirty: &'a FxHashSet<NodeId>,
     ordinals: HashMap<NodeId, HashMap<NodeId, i32>>,
     /// Outside list markers on their way to the first line of a block.
     markers: Vec<Id>,
@@ -50,7 +48,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         cascade: &'a vellium_style::Cascade<'a>,
         images: &'a mut ImageCatalog,
         principals: &'a mut Principals,
-        dirty: &'a HashSet<NodeId>,
+        dirty: &'a FxHashSet<NodeId>,
     ) -> Self {
         Self {
             tree,

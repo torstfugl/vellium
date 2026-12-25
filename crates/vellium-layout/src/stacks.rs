@@ -8,7 +8,6 @@
 //! it as they do between the children. A stack where that could place a
 //! box differently stays flat, and the reason is counted. Layout places no
 //! floats, which the style leaves out, so none can reach into a segment.
-use std::collections::{HashMap, HashSet};
 
 use taffy::{BlockContext, LayoutInput, LayoutOutput, Rect, ResolveOrZero};
 use vellium_types::fragment::FragmentKind;
@@ -20,6 +19,7 @@ use crate::{
     splice,
     tree::{BoxTree, Content},
 };
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A segment ends after at least `MIN` items where the next item's key
 /// picks it, one time in `SPREAD`, and after `MAX` items otherwise.
@@ -381,7 +381,7 @@ impl BoxTree<'_> {
         for &id in fresh.iter().rev() {
             self[id].escapes = escapes(self, id);
         }
-        let new: HashSet<Id> = fresh.iter().copied().collect();
+        let new: FxHashSet<Id> = fresh.iter().copied().collect();
         let lists: Vec<_> = spliced
             .iter()
             .map(|splice| splice.parent)
@@ -402,7 +402,7 @@ impl BoxTree<'_> {
 
     /// Updates the stacks around a box restyled in place, as far up as what
     /// escapes the boxes changed.
-    fn recheck(&mut self, mut id: Id, mut old: Escapes, fresh: &HashSet<Id>, enabled: bool) {
+    fn recheck(&mut self, mut id: Id, mut old: Escapes, fresh: &FxHashSet<Id>, enabled: bool) {
         while let Some(parent) = self[id].parent {
             let new = self[id].escapes;
             if !fresh.contains(&parent) {
@@ -436,7 +436,7 @@ impl BoxTree<'_> {
         }
     }
 
-    fn update_stack(&mut self, id: Id, fresh: &HashSet<Id>, enabled: bool) {
+    fn update_stack(&mut self, id: Id, fresh: &FxHashSet<Id>, enabled: bool) {
         let node = &self[id];
         let stacked = node.stack.is_some();
         if !matches!(node.content, Content::Container) {
@@ -485,10 +485,10 @@ impl BoxTree<'_> {
     /// Groups a stack's children into segments. Where a segment ends depends
     /// only on the items, so that an update gives the segments a fresh
     /// layout would, and an old segment with the same items keeps its layout.
-    fn group(&mut self, id: Id, fresh: &HashSet<Id>) {
+    fn group(&mut self, id: Id, fresh: &FxHashSet<Id>) {
         let style = segment_style(&self[id].style);
         // The old segments at every level, by their first item.
-        let mut old = HashMap::new();
+        let mut old = FxHashMap::default();
         let mut pending = self[id]
             .stack
             .take()
@@ -504,7 +504,7 @@ impl BoxTree<'_> {
             );
         }
         // Segments built here may take the slots of removed items.
-        let mut built = HashSet::new();
+        let mut built = FxHashSet::default();
         let mut items = self[id].children.clone();
         let numbered = items
             .iter()
@@ -624,7 +624,7 @@ impl BoxTree<'_> {
         let mut level = 0;
         while !changed.is_empty() {
             let mut above = Vec::new();
-            let mut pending: HashSet<Id> = changed.iter().copied().collect();
+            let mut pending: FxHashSet<Id> = changed.iter().copied().collect();
             for segment in changed {
                 if pending.contains(&segment) {
                     self.cut_from(stack, segment, level, &style, &mut pending, &mut above);
@@ -686,7 +686,7 @@ impl BoxTree<'_> {
         changed: Id,
         level: u64,
         style: &taffy::Style<style::Atom>,
-        pending: &mut HashSet<Id>,
+        pending: &mut FxHashSet<Id>,
         above: &mut Vec<Id>,
     ) {
         // Whether a cut stays before a segment depends on its first item, so
