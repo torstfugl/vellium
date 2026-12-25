@@ -317,3 +317,28 @@ fn adopting_a_detached_tree_follows_the_new_documents_quirks_mode() {
         r#"["BackCompat",true,"CSS1Compat",false,true]"#
     );
 }
+
+#[test]
+fn a_record_names_the_sibling_before_a_script_that_changes_the_list() {
+    let pack = open_basic_pack();
+    let (mut runner, _mailbox, _updates, origin) = real_engine_runner(&pack, "");
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    let result = runner
+        .eval(
+            r#"
+        ["replaceChild", "insertBefore"].flatMap(method => ["prev.before(x)", "prev.remove()"].map(change => {
+          const parent = document.body.appendChild(document.createElement("div"));
+          globalThis.prev = parent.appendChild(document.createElement("i"));
+          globalThis.x = document.createElement("b");
+          const old = parent.appendChild(document.createElement("u"));
+          const observer = new MutationObserver(() => {});
+          observer.observe(parent, { childList: true });
+          const script = document.createElement("script");
+          script.textContent = change;
+          parent[method](script, old);
+          return observer.takeRecords().find(({ addedNodes }) => addedNodes[0] === script).previousSibling === prev;
+        }))"#,
+        )
+        .unwrap();
+    assert_eq!(result, "[true,true,true,true]");
+}

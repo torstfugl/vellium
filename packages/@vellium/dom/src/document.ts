@@ -5951,6 +5951,7 @@ function replaceWithNew(parent: Node, child: Node, old: Node): boolean {
   const parentState = nodeState(parent);
   const siblings = parentState.children!;
   const index = childIndex(old);
+  const previous = siblings[index - 1] ?? null;
   const after = siblings[index + 1] ?? null;
   const journal = journalFor(parent);
   observeDetachedSubtree(old, parent);
@@ -5971,7 +5972,7 @@ function replaceWithNew(parent: Node, child: Node, old: Node): boolean {
   journal?.record(Opcode.Insert, nodeId(parent), nodeId(child), after === null ? 0 : nodeId(after));
   treeChanged(parent, child, true);
   if (observing.started) {
-    queueMutation(parent, { type: "childList", added: [child], removed: [old], previous: siblings[index - 1] ?? null, next: after });
+    queueMutation(parent, { type: "childList", added: [child], removed: [old], previous, next: after });
   }
   return true;
 }
@@ -5987,10 +5988,14 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   const parentState = nodeState(parent);
   const siblings = parentState.children ??= [];
   let index = siblings.length;
-  if (before === null) siblings.push(child);
-  else {
+  if (before !== null) {
     if (nodes.find(before)?.parent !== parent) return false;
     index = childIndex(before);
+  }
+  // Inserting can run script, such as that of an inline script element.
+  const previous = siblings[index - 1] ?? null;
+  if (before === null) siblings.push(child);
+  else {
     rangesAfterInsert(parent, index);
     siblings.splice(index, 0, child);
   }
@@ -6003,8 +6008,7 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   journalFor(parent)?.record(Opcode.Insert, nodeId(parent), nodeId(child), before === null ? 0 : nodeId(before));
   treeChanged(parent, child, true);
   if (observing.started) {
-    // Inserting can run script, such as that of an inline script element.
-    queueMutation(parent, { type: "childList", added: [child], removed: [], previous: child.previousSibling, next: before });
+    queueMutation(parent, { type: "childList", added: [child], removed: [], previous, next: before });
   }
   return true;
 }
