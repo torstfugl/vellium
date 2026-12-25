@@ -239,6 +239,10 @@ fn goes_first(message: &DocumentTask) -> bool {
     }
 }
 
+fn is_input(message: &DocumentTask) -> bool {
+    matches!(message, DocumentTask::Input { .. }) && goes_first(message)
+}
+
 fn is_key_or_click(message: &DocumentTask) -> bool {
     use vellium_types::host::Input;
     matches!(message, DocumentTask::Input { task, .. } if !matches!(task.input, Input::Wheel { .. }))
@@ -893,6 +897,12 @@ impl<'engine> DocumentRunner<'engine> {
             } else {
                 if pending.is_some() {
                     self.realm.demand.request_frame();
+                }
+                // The next input may have come during the last one. Tasks get
+                // their turn with the frame if input never stops.
+                messages.extend(receiver.try_iter().take(MAX_TASKS));
+                if active && !accessibility_action && messages.iter().any(is_input) {
+                    continue;
                 }
                 self.run_ready_until(&mut || {
                     messages.extend(receiver.try_iter().take(MAX_TASKS));

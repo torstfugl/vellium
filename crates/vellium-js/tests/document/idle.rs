@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::input_tests::key_task;
 use super::*;
 
 #[test]
@@ -114,6 +115,55 @@ fn a_key_waits_for_one_callback_and_not_for_the_ones_after_it() {
             "{queue}: {seen}"
         );
     }
+}
+
+#[test]
+fn a_key_that_came_during_another_goes_before_what_that_one_posted() {
+    support::initialize_v8();
+    let origin = Instant::now();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        Instant::now,
+    )
+    .unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    runner
+        .eval(
+            "globalThis.order = [];
+             onkeydown = ({ key }) => {
+               order.push(key);
+               setTimeout(() => order.push('task of ' + key), 0);
+               const start = performance.now();
+               while (performance.now() < start + 150);
+             };",
+        )
+        .unwrap();
+    let (send, receive) = mpsc::channel();
+    let (reply, response) = mpsc::channel();
+    let user = std::thread::spawn(move || {
+        for (key, wait) in [("a", 50), ("b", 600)] {
+            send.send(DocumentTask::Input {
+                coordinates: None,
+                task: key_task(Instant::now(), key, "KeyA", 0),
+                reply: None,
+            })
+            .unwrap();
+            std::thread::sleep(Duration::from_millis(wait));
+        }
+        let script = "order.join()".into();
+        send.send(DocumentTask::Eval { script, reply }).unwrap();
+    });
+    runner.run(receive, |_| {}).unwrap();
+    user.join().unwrap();
+    assert_eq!(
+        response.recv().unwrap().unwrap(),
+        r#""a,b,task of a,task of b""#
+    );
 }
 
 #[test]
