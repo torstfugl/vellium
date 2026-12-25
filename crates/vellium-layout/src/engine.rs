@@ -32,6 +32,7 @@ use vellium_types::{
 
 use crate::{
     ImageEvent, LayoutEngine,
+    anchor::{Anchoring, Edits},
     canvas::CanvasSubmit,
     font_loads::{FontCompletion, FontLoads, FontMutation},
     image_loads::ImageLoads,
@@ -538,6 +539,7 @@ impl<'pack> StaticDocument<'pack> {
         &mut self,
         input: &FrameInput<'_>,
         origin: Instant,
+        edits: &Edits<'_>,
     ) -> Result<(), EngineError> {
         let changes = self.layout.out.take_changes();
         let animated =
@@ -551,6 +553,19 @@ impl<'pack> StaticDocument<'pack> {
         self.boxes
             .update(&self.snapshot, &changes, &self.layout.out.anonymous);
         self.scroll.reindex(&self.snapshot, &changes);
+        self.scroll.carry_offsets(&mut self.snapshot);
+        let moves = self.scroll.follow_anchors(&Anchoring {
+            geometry: Geometry {
+                document: &self.document,
+                tree: &self.snapshot,
+                index: &self.boxes,
+            },
+            anonymous: &self.layout.out.anonymous,
+            edits,
+        });
+        for (owner, by) in moves {
+            self.scroll.scroll_along(&mut self.snapshot, owner, by);
+        }
         self.apply_scroll_commands(input, true);
         self.publish_resources_of(&changes, &animated, input.tick.viewport.scale)?;
         Ok(())
@@ -1123,6 +1138,19 @@ impl DocumentEngine for StaticDocument<'_> {
                 .decode_ahead(styles.iter().map(|style| style.get_font()));
         }
         let layout_start = self.measure_timings.then(Instant::now);
+        // The user can have scrolled what the last layout made.
+        self.scroll
+            .apply_compositor(&mut self.snapshot, input.scroll.offsets);
+        let edits = Edits::new(&changes);
+        self.scroll.choose_anchors(&Anchoring {
+            geometry: Geometry {
+                document: &self.document,
+                tree: &self.snapshot,
+                index: &self.boxes,
+            },
+            anonymous: &self.layout.out.anonymous,
+            edits: &edits,
+        });
         let keep = self.layout_input == Some(layout_input) && !self.full_layout;
         self.layout.update(
             &self.document,
@@ -1141,7 +1169,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.snapshot.nodes.len()
             );
         }
-        self.publish_fragments(input, origin)?;
+        self.publish_fragments(input, origin, &edits)?;
         if let Some(caret) = &mut self.snapshot.caret {
             caret.edit_revision = self.caret_edit_revision;
         }

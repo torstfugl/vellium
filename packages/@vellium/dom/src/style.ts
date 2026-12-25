@@ -51,7 +51,7 @@ const properties = new Set(`
   margin-inline-end margin-inline-start margin-left margin-right margin-top max-block-size max-height
   max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit
   object-position opacity order outline outline-color outline-offset outline-style outline-width overflow
-  overflow-block overflow-clip-margin overflow-inline overflow-wrap overflow-x overflow-y
+  overflow-anchor overflow-block overflow-clip-margin overflow-inline overflow-wrap overflow-x overflow-y
   overscroll-behavior overscroll-behavior-block overscroll-behavior-inline overscroll-behavior-x
   overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom
   padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top paint-order perspective

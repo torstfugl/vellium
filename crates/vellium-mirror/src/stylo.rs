@@ -1067,6 +1067,10 @@ struct Restyled {
     decorated: bool,
     /// Whether it had `display: none`.
     hidden: bool,
+    /// Whether another size or place is set.
+    placed: bool,
+    /// Whether it left the flow or came back to it.
+    lifted: bool,
 }
 
 /// The styles compared in one traversal, by their addresses. Elements that
@@ -1117,6 +1121,30 @@ fn same<T: PartialEq>(a: &T, b: &T) -> bool {
 /// Whether the same boxes are made from two styles.
 pub fn makes_same_boxes(a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> bool {
     Arc::ptr_eq(a, b) || same_values(a, b)
+}
+
+/// Whether two styles set the same size and place, as far as scroll anchoring
+/// goes by them.
+fn has_same_place(a: &ComputedValues, b: &ComputedValues) -> bool {
+    let place = |css: &ComputedValues| {
+        let css = css.get_position();
+        (
+            [&css.top, &css.right, &css.bottom, &css.left].map(Clone::clone),
+            [&css.width, &css.height, &css.min_width, &css.min_height].map(Clone::clone),
+            [&css.max_width, &css.max_height].map(Clone::clone),
+        )
+    };
+    let margins = |css: &ComputedValues| {
+        let css = css.get_margin();
+        let margins = [&css.margin_top, &css.margin_right, &css.margin_bottom];
+        (margins.map(Clone::clone), css.margin_left.clone())
+    };
+    let [a_box, b_box] = [a.get_box(), b.get_box()];
+    a_box.position == b_box.position
+        && a_box.transform == b_box.transform
+        && same(a.get_padding(), b.get_padding())
+        && (std::ptr::eq(a.get_position(), b.get_position()) || place(a) == place(b))
+        && (std::ptr::eq(a.get_margin(), b.get_margin()) || margins(a) == margins(b))
 }
 
 /// `same_styles` compares the color of the caret on its own.
@@ -1262,10 +1290,21 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                     })
                 };
                 let decorated = decorated(&before) || decorated(&data.styles);
+                let [placed, lifted] = match (before.get_primary(), data.styles.get_primary()) {
+                    (Some(a), Some(b)) => {
+                        let lifted = |css: &ComputedValues| {
+                            css.get_box().position.is_absolutely_positioned()
+                        };
+                        [!has_same_place(a, b), lifted(a) != lifted(b)]
+                    }
+                    _ => [false; 2],
+                };
                 self.3.lock().unwrap().push(Restyled {
                     id,
                     decorated,
                     hidden: is_hidden(&before),
+                    placed,
+                    lifted,
                 });
             }
             element.0.dirty_descendants.set(false);
@@ -1608,6 +1647,8 @@ impl Document {
             id,
             decorated,
             hidden,
+            placed,
+            lifted,
         } in changed.into_inner().unwrap()
         {
             if self.layout_changes.styles.insert(id) && hidden {
@@ -1615,6 +1656,12 @@ impl Document {
             }
             if decorated {
                 self.layout_changes.decorated.insert(id);
+            }
+            if placed {
+                self.layout_changes.placed.insert(id);
+            }
+            if lifted {
+                self.layout_changes.lifted.insert(id);
             }
         }
         self.layout_changes.overlays |= overlays.into_inner();

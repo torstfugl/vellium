@@ -139,7 +139,7 @@ fn is_out_of_flow(css: &ComputedValues) -> bool {
 }
 
 /// One line's piece of an inline element, which has no margins of its own.
-fn is_inline_slice(fragment: &Fragment) -> bool {
+pub(crate) fn is_inline_slice(fragment: &Fragment) -> bool {
     fragment.style.stacking.display == DisplayKind::Inline && !fragment.kind.is_replaced()
 }
 

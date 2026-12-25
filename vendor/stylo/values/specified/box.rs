@@ -1142,6 +1142,7 @@ pub enum OverscrollBehavior {
 #[repr(u8)]
 pub enum OverflowAnchor {
     Auto,
+    Visible,
     None,
 }
 

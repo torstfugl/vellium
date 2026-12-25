@@ -374,6 +374,7 @@
     {"name":"outline-style","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"outline-width","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"overflow","kind":"shorthand","support":"supported","cssSupports":true},
+    {"name":"overflow-anchor","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"overflow-block","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"overflow-clip-margin","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"overflow-inline","kind":"longhand","support":"supported","cssSupports":true},

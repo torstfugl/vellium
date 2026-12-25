@@ -68,6 +68,8 @@ mod popover_tests;
 mod query_tests;
 #[path = "static_layout/rebuild.rs"]
 mod rebuild_tests;
+#[path = "static_layout/scroll_anchor.rs"]
+mod scroll_anchor;
 #[path = "static_layout/scroll_size.rs"]
 mod scroll_size_tests;
 #[path = "static_layout/scrollbars.rs"]

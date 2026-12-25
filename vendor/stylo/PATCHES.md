@@ -35,10 +35,10 @@ as computed values, where Gecko resolves them against the writing mode.
 Chromium's computed style reports the keywords. The embedding layout engine
 decides from the computed value whether a box has a resize grip.
 
-## Parse vector-effect, paint-order and text-decoration-skip-ink in Servo builds
+## Parse vector-effect, paint-order, text-decoration-skip-ink and overflow-anchor in Servo builds
 
-In `properties/longhands.toml`, remove the Gecko-only guards on the three
-properties. The embedding layout engine draws strokes and text lines by their
+In `properties/longhands.toml`, remove the Gecko-only guards on the four
+properties. `overflow-anchor` also takes `visible`, as in Chromium. The embedding layout engine draws strokes and text lines by their
 computed values.
 
 ## Cascade WebKit scrollbar pseudo-elements in Servo builds

@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::fragments::Changes;
+use crate::{
+    anchor::{Anchor, Anchoring},
+    fragments::Changes,
+};
 use vellium_types::{
     NodeId, Point, ScrollOffset,
     engine::ScrollerOffset,
@@ -14,6 +17,8 @@ struct Position {
     offset: Point,
     generation: u64,
     moved: Point,
+    /// What the box holds on to since it scrolled last.
+    anchor: Option<Anchor>,
 }
 
 #[derive(Debug, Default)]
@@ -129,6 +134,9 @@ impl ScrollState {
                 )
             {
                 let position = self.positions.entry(owner).or_default();
+                if position.offset != offset {
+                    position.anchor = None;
+                }
                 position.offset = offset;
                 position.generation = generation;
                 self.publish(tree, owner);
@@ -136,6 +144,65 @@ impl ScrollState {
             }
         }
         applied
+    }
+
+    /// Chooses what each scrolled box holds on to, before a layout.
+    pub fn choose_anchors(&mut self, anchoring: &Anchoring<'_>) {
+        for (owner, position) in &mut self.positions {
+            let scroller = self.fragments.get(owner);
+            let scroller = scroller.and_then(|id| anchoring.geometry.tree.nodes.get(id));
+            position.anchor =
+                scroller.and_then(|scroller| anchoring.choose(scroller, position.anchor));
+        }
+    }
+
+    /// How far each box has to scroll to keep its anchor in place. This comes
+    /// before any of them does, as one can be in another.
+    pub fn follow_anchors(&mut self, anchoring: &Anchoring<'_>) -> Vec<(NodeId, f32)> {
+        let mut moves = Vec::new();
+        for (&owner, position) in &mut self.positions {
+            let Some(anchor) = position.anchor else {
+                continue;
+            };
+            let scroller = self.fragments.get(&owner);
+            let scroller = scroller.and_then(|id| anchoring.geometry.tree.nodes.get(id));
+            match scroller.and_then(|scroller| anchoring.moved(scroller, anchor)) {
+                None => position.anchor = None,
+                Some(0.0) => {}
+                Some(_) if anchoring.is_held(anchor, owner) => position.anchor = None,
+                Some(by) => moves.push((owner, by)),
+            }
+        }
+        moves
+    }
+
+    /// Scrolls a box down along with its anchor, which it keeps.
+    pub fn scroll_along(&mut self, tree: &mut FragmentTree, owner: NodeId, by: f32) {
+        let anchor = self.positions.get(&owner).and_then(|at| at.anchor);
+        let Some(mut offset) = self.positions.get(&owner).map(|at| at.offset) else {
+            return;
+        };
+        offset.y += by;
+        self.scroll_to(tree, owner, offset);
+        if let Some(position) = self.positions.get_mut(&owner) {
+            position.anchor = anchor;
+            self.changed = true;
+        }
+    }
+
+    /// Gives the boxes of a new layout the offsets from before it, also where
+    /// they are too large for it.
+    pub fn carry_offsets(&self, tree: &mut FragmentTree) {
+        for (owner, position) in &self.positions {
+            if position.offset != Point::default()
+                && let Some(id) = self.fragments.get(owner)
+                && let Some(frame) = tree.nodes.get(id).and_then(|f| f.scroll.as_deref())
+                && frame.offset != position.offset
+                && let Some(frame) = frame_mut(tree, &self.fragments, *owner)
+            {
+                frame.offset = position.offset;
+            }
+        }
     }
 
     /// A changed scrollport can constrain an existing offset. The clamp is
@@ -153,6 +220,7 @@ impl ScrollState {
         let offset = clamp(frame, request);
         let position = self.positions.entry(owner).or_default();
         if position.offset != offset {
+            position.anchor = None;
             position.moved.x += offset.x - position.offset.x;
             position.moved.y += offset.y - position.offset.y;
             position.offset = offset;
