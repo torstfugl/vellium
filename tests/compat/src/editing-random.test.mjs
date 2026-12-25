@@ -64,8 +64,11 @@ class Input {
 
   async #handled(replies) {
     await Promise.all(replies);
-    for (let i = 0; i < 3; i++) await this.driver.eval("0");
+    await this.tasks();
   }
+
+  /** The replies of a window come before the page has handled the input. */
+  async tasks() { for (let i = 0; i < 3; i++) await this.driver.eval("0"); }
 
   async finish() {
     await this.#last;
@@ -205,7 +208,7 @@ class Session {
     const move = (points, options) => this.inputs.forEach((input, side) => input.pointer("move", points[side], options));
     if (step.do === "slow") await this.eval(`void (random.slow = ${JSON.stringify(step.types)})`);
     else if (step.do === "block") await this.eval(`random.block(${step.ms})`);
-    else if (step.do === "frame") await this.each(({ driver }) => driver.waitForIdle(1));
+    else if (step.do === "frame") await this.each(async input => { await input.driver.waitForIdle(1); await input.tasks(); });
     else if (step.do === "finish") await this.each(input => input.finish());
     else if (step.do === "outside") {
       const outside = this.inputs.map(() => ({ x: 770, y: 15 }));
