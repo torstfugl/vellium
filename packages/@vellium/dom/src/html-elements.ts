@@ -6,7 +6,7 @@
 // validation, image maps, ...) stay HTMLElement, so instanceof checks and
 // feature detection see that behaviour as missing.
 
-import { fallbackBaseURL } from "./document.js";
+import { fallbackBaseURL, implementsNode } from "./document.js";
 import { defineElementInterface, Element, formFor, HTMLElement, HTMLFormElement, reflect, resolvedURL, Text } from "./document.js";
 import type { Node } from "./document.js";
 import { HTMLCollection } from "./collections.js";
@@ -15,7 +15,7 @@ import { DOMException } from "./events.js";
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
 function isHTML(node: Node | null, ...names: string[]): node is HTMLElement {
-  return node instanceof Element && node.namespaceURI === HTML_NAMESPACE && names.includes(node.localName);
+  return implementsNode(node, Element) && node.namespaceURI === HTML_NAMESPACE && names.includes(node.localName);
 }
 
 function children(element: Element, ...names: string[]): HTMLElement[] {
@@ -109,7 +109,7 @@ export class HTMLHeadElement extends HTMLElement {}
 defineElementInterface(HTMLHeadElement, "head");
 
 export class HTMLTitleElement extends HTMLElement {
-  get text(): string { return [...this.childNodes].filter(child => child instanceof Text).map(child => (child as Text).data).join(""); }
+  get text(): string { return [...this.childNodes].filter(child => implementsNode(child, Text)).map(child => (child as Text).data).join(""); }
   set text(value: string) { this.textContent = String(value); }
 }
 defineElementInterface(HTMLTitleElement, "title");
@@ -243,7 +243,7 @@ function insertRow(parent: Element, rows: HTMLElement[], index: number): HTMLEle
 export class HTMLTableElement extends HTMLElement {
   get caption(): HTMLTableCaptionElement | null { return children(this, "caption")[0] as HTMLTableCaptionElement ?? null; }
   set caption(value: HTMLTableCaptionElement | null) {
-    if (value !== null && !(value instanceof HTMLTableCaptionElement)) throw new TypeError("Expected an HTMLTableCaptionElement");
+    if (value !== null && !implementsNode(value, HTMLTableCaptionElement)) throw new TypeError("Expected an HTMLTableCaptionElement");
     this.deleteCaption();
     if (value !== null) this.insertBefore(value, this.firstChild);
   }
@@ -254,13 +254,13 @@ export class HTMLTableElement extends HTMLElement {
 
   #section(name: string): HTMLTableSectionElement | null { return children(this, name)[0] as HTMLTableSectionElement ?? null; }
   #setSection(name: string, value: HTMLTableSectionElement | null, head: boolean): void {
-    if (value !== null && !(value instanceof HTMLTableSectionElement)) throw new TypeError("Expected an HTMLTableSectionElement");
+    if (value !== null && !implementsNode(value, HTMLTableSectionElement)) throw new TypeError("Expected an HTMLTableSectionElement");
     if (value !== null && !isHTML(value, name)) throw new DOMException(`Expected a ${name} element`, "HierarchyRequestError");
     this.#section(name)?.remove();
     if (value !== null) this.insertBefore(value, head ? this.#afterCaptions() : null);
   }
   #afterCaptions(): Node | null {
-    return [...this.childNodes].find(child => child instanceof Element && !isHTML(child, "caption", "colgroup")) ?? null;
+    return [...this.childNodes].find(child => implementsNode(child, Element) && !isHTML(child, "caption", "colgroup")) ?? null;
   }
 
   get tHead(): HTMLTableSectionElement | null { return this.#section("thead"); }

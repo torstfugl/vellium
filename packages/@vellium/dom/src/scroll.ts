@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { shared } from "./related-realms.js";
-import { connectedInputTarget, dispatchSelect, Document, Element, embeddingFrame, nativeRead, readScrollOffset, recordScroll } from "./document.js";
+import { connectedInputTarget, dispatchSelect, Document, Element, embeddingFrame, implementsNode, nativeRead, readScrollOffset, recordScroll } from "./document.js";
 import { dispatchTrustedEvent, Event, runDispatchTask } from "./events.js";
 import type { CSSStyleDeclaration } from "./style.js";
 
@@ -29,7 +29,7 @@ const states = shared("scroll.states", () => new WeakMap<Document, ScrollState>(
 const zero = Object.freeze({ left: 0, top: 0 });
 
 function documentOf(owner: Owner): Document {
-  return owner instanceof Document ? owner : owner.ownerDocument;
+  return implementsNode(owner, Document) ? owner : owner.ownerDocument;
 }
 
 function scrollOwner(element: Element): Owner {
@@ -190,9 +190,9 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true,
 /** Programmatic native scrolling shares the CSSOM offset cache and scroll-event queue. */
 export function scrollAccessibility(target: Element | Document, action: string, data: unknown): void {
   const document = documentOf(target);
-  const owner = target instanceof Document ? document : scrollOwner(target);
+  const owner = implementsNode(target, Document) ? document : scrollOwner(target);
   if (action === "scrollIntoView" || action === "scrollToPoint") {
-    const element = target instanceof Document ? document.scrollingElement : target;
+    const element = implementsNode(target, Document) ? document.scrollingElement : target;
     if (!element) return;
     const point = action === "scrollToPoint" && Array.isArray(data) ? data : undefined;
     const block = point || data === "top" || data === "topLeft" ? "start" :
@@ -218,7 +218,7 @@ export function scrollAccessibility(target: Element | Document, action: string, 
   if (size <= 0) return;
   let step = Math.max(1, Math.round(size * 4 / 5));
   if (data === "item") {
-    const element = target instanceof Document ? target.scrollingElement : target;
+    const element = implementsNode(target, Document) ? target.scrollingElement : target;
     const style = element && (document.defaultView as unknown as View)?.getComputedStyle(element);
     const font = parseFloat(style?.getPropertyValue("font-size") ?? "") || 16;
     step = horizontal ? font / 2 : parseFloat(style?.getPropertyValue("line-height") ?? "") || font * 1.2;
@@ -269,8 +269,8 @@ export function installScroll(global: Record<PropertyKey, unknown>, document: Do
     sync(entries: Sample[]): void {
       for (const entry of entries) {
         const target = connectedInputTarget(document, entry.target);
-        if (!(target instanceof Element) && target !== document) continue;
-        const owner = target instanceof Element ? scrollOwner(target) : document;
+        if (!implementsNode(target, Element) && target !== document) continue;
+        const owner = implementsNode(target, Element) ? scrollOwner(target) : document;
         // What a script asked for since is newer than the sample.
         if (state.requested.has(owner)) continue;
         cache(state, owner, { left: entry.x, top: entry.y });

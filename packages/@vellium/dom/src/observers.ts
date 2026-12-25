@@ -127,7 +127,7 @@ function thresholds(input: number | Iterable<number>): readonly number[] {
 }
 
 function element(target: unknown): asserts target is Element {
-  if (!(target instanceof Element)) throw new TypeError("Expected an Element");
+  if (!implementsNode(target, Element)) throw new TypeError("Expected an Element");
 }
 
 type ReportCallbackError = (callback: (...args: never[]) => unknown, error: unknown) => void;
@@ -239,7 +239,7 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
     }) {
       if (typeof callback !== "function") throw new TypeError("Expected an IntersectionObserver callback");
       const root = options?.root ?? null;
-      if (root !== null && !(root instanceof Document) && !(root instanceof Element)) throw new TypeError("Invalid observer root");
+      if (root !== null && !implementsNode(root, Document) && !implementsNode(root, Element)) throw new TypeError("Invalid observer root");
       this.#root = root;
       this.#margins = margins(options?.rootMargin ?? "0px");
       this.#thresholds = thresholds(options?.threshold ?? 0);
@@ -255,7 +255,7 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
         rootMargin: this.#margins, thresholds: [...this.#thresholds],
       };
       const owner = target.ownerDocument;
-      if (owner !== document && (owner.defaultView || !(target instanceof Element))) {
+      if (owner !== document && (owner.defaultView || !implementsNode(target, Element))) {
         if (this.#foreign.has(target)) return;
         const observe = intersectionDocuments.get(owner);
         if (this.#root !== null || !observe || !ancestorsOfDocument(owner).includes(document)) {

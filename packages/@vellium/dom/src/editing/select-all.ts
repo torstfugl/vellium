@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Select all outside a text field.
 
-import { childrenOf, Element, Text } from "../document.js";
+import { childrenOf, Element, implementsNode, Text } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
 import { nodeIndex } from "../range.js";
@@ -21,16 +21,16 @@ function outermostHost(node: Node | null): Element | null {
 
 /** The first or last position in `node` that a selection can rest on. */
 function edge(node: Node, last: boolean): Point | null {
-  if (node instanceof Text) {
+  if (implementsNode(node, Text)) {
     return /^[\t\n\f\r ]*$/.test(node.data) ? null : [node, last ? node.length : 0];
   }
-  if (!(node instanceof Element) || unserialized.has(node.localName) ||
+  if (!implementsNode(node, Element) || unserialized.has(node.localName) ||
       computed(node, "display") === "none" || computed(node, "user-select") === "none") return null;
   const parent = node.parentNode!;
   if (atoms.has(node.localName)) return [parent, nodeIndex(node) + (last ? 1 : 0)];
   if (node.localName === "br") {
     const previous = node.previousSibling;
-    return last && previous instanceof Text ? [previous, previous.length] : [parent, nodeIndex(node)];
+    return last && implementsNode(previous, Text) ? [previous, previous.length] : [parent, nodeIndex(node)];
   }
   return edgeWithin(node, last);
 }

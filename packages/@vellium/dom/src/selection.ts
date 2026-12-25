@@ -4,13 +4,13 @@
 
 import { initialNavigation, measureMove, revealMove } from "./editing/movement.js";
 import type { Navigation, Point, RepeatedPress } from "./editing/movement.js";
-import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, journalFor, nativeRead, nodeId, queueDocumentTask, Text, textOf } from "./document.js";
+import { childrenOf, DocumentType, expectNode, focusedElement, focusSelectedHost, HTMLInputElement, implementsNode, journalFor, nativeRead, nodeId, queueDocumentTask, Text, textOf } from "./document.js";
 import type { Document, Element, HTMLElement, HTMLTextAreaElement, Node } from "./document.js";
 import { editingHostFor, firstEditingPoint } from "./editing/host.js";
 import { dispatchTrustedEvent, DOMException, Event, runDispatchTask } from "./events.js";
 import type { DocumentSelection } from "./journal.js";
 import { shared } from "./related-realms.js";
-import { comparePoints, newRange, nodeIndex, nodeLength, nodeRoot, Range, StaticRange, watchRange } from "./range.js";
+import { comparePoints, isRange, newRange, nodeIndex, nodeLength, nodeRoot, Range, StaticRange, watchRange } from "./range.js";
 
 type TextControl = HTMLInputElement | HTMLTextAreaElement;
 type ControlSelection = { start: number; end: number; direction: "forward" | "backward" };
@@ -344,7 +344,7 @@ function collapsedAt(state: State, node: Node, offset: number): Range {
 }
 
 function checkPoint(node: Node, offset: number): void {
-  if (node instanceof DocumentType) fail("InvalidNodeTypeError", "A selection boundary cannot be a doctype");
+  if (implementsNode(node, DocumentType)) fail("InvalidNodeTypeError", "A selection boundary cannot be a doctype");
   if (offset > nodeLength(node)) fail("IndexSizeError", "The offset exceeds the node's length");
 }
 
@@ -352,7 +352,7 @@ function controlText(control: TextControl, { start, end }: ControlSelection): st
   const length = textOf(control).length;
   const from = Math.min(start, length);
   const to = Math.min(end, length);
-  if (control instanceof HTMLInputElement && control.type === "password") return "•".repeat(to - from);
+  if (implementsNode(control, HTMLInputElement) && control.type === "password") return "•".repeat(to - from);
   return textOf(control).slice(from, to);
 }
 
@@ -464,7 +464,7 @@ export class Selection {
 
   addRange(range: Range): void {
     if (arguments.length < 1) throw new TypeError("addRange requires a range");
-    if (!(range instanceof Range)) throw new TypeError("Expected a Range");
+    if (!isRange(range)) throw new TypeError("Expected a Range");
     const state = this.#state;
     if (nodeRoot(range.startContainer) !== state.document || current(state) !== null) return;
     selectFromScript(state, range);
@@ -472,7 +472,7 @@ export class Selection {
 
   removeRange(range: Range): void {
     if (arguments.length < 1) throw new TypeError("removeRange requires a range");
-    if (!(range instanceof Range)) throw new TypeError("Expected a Range");
+    if (!isRange(range)) throw new TypeError("Expected a Range");
     const state = this.#state;
     if (state.range !== range) fail("NotFoundError", "The range is not the selection's range");
     select(state, null);
@@ -568,7 +568,7 @@ export class Selection {
   selectAllChildren(node: Node): void {
     if (arguments.length < 1) throw new TypeError("selectAllChildren requires a node");
     expectNode(node);
-    if (node instanceof DocumentType) fail("InvalidNodeTypeError", "Cannot select the children of a doctype");
+    if (implementsNode(node, DocumentType)) fail("InvalidNodeTypeError", "Cannot select the children of a doctype");
     const state = this.#state;
     if (nodeRoot(node) !== state.document) return;
     selectFromScript(state, newRange(state.document, node, 0, node, childrenOf(node).length));
@@ -597,7 +597,7 @@ export class Selection {
         comparePoints(parent, index + 1, endContainer, endOffset) <= 0) return true;
     if (comparePoints(parent, index, endContainer, endOffset) > 0 ||
         comparePoints(parent, index + 1, startContainer, startOffset) < 0) return false;
-    return Boolean(allowPartialContainment) || node instanceof Text;
+    return Boolean(allowPartialContainment) || implementsNode(node, Text);
   }
 
   getComposedRanges(..._options: unknown[]): StaticRange[] {

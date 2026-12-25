@@ -2,7 +2,7 @@
 // Keys that scroll: arrows, Space, Page Up and Down, Home and End. In an
 // editing host, Page Up and Down take the caret along.
 
-import { spaceActivates, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement } from "./document.js";
+import { implementsNode, spaceActivates, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement } from "./document.js";
 import type { Document, Element, Node } from "./document.js";
 import { computed } from "./editing/copy.js";
 import { caretAt } from "./editing/drop.js";
@@ -113,7 +113,7 @@ export function scrollByKey(target: Element, pressed: Element | null, event: Key
   if (ctrlKey && key !== "Home" && key !== "End") return false;
   const host = editingHostFor(target);
   if (host !== null) return paging && movePage(host, key === "PageDown", shiftKey);
-  if (target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target instanceof HTMLInputElement && !paging ||
+  if (implementsNode(target, HTMLTextAreaElement) || implementsNode(target, HTMLSelectElement) || implementsNode(target, HTMLInputElement) && !paging ||
       key === " " && spaceActivates(target)) return false;
   const idle = target === target.ownerDocument.body || target === target.ownerDocument.documentElement;
   const from = idle && pressed?.isConnected ? pressed : target;

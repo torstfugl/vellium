@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copy and cut of a document selection, outside text controls.
 
-import { childrenOf, Element, nativeRead, Text } from "../document.js";
+import { childrenOf, Element, implementsNode, nativeRead, Text } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, InputEvent } from "../events.js";
 import { newRange, StaticRange } from "../range.js";
@@ -55,13 +55,13 @@ function following(node: Node): Node | null {
 /** The element of the first text the range covers, or of its start. */
 function startElement(document: Document, range: Range): Element {
   const { startContainer, startOffset } = range;
-  const own = startContainer instanceof Element ? startContainer : startContainer.parentElement;
+  const own = implementsNode(startContainer, Element) ? startContainer : startContainer.parentElement;
   const fallback = own ?? document.body ?? document.documentElement!;
-  if (range.collapsed || startContainer instanceof Text && startOffset < startContainer.length) return fallback;
-  let node: Node | null = startContainer instanceof Text ? following(startContainer) :
+  if (range.collapsed || implementsNode(startContainer, Text) && startOffset < startContainer.length) return fallback;
+  let node: Node | null = implementsNode(startContainer, Text) ? following(startContainer) :
     childrenOf(startContainer)[startOffset] ?? following(startContainer);
   while (node !== null && range.intersectsNode(node)) {
-    if (node instanceof Text && /[^\t\n\f\r ]/.test(node.data) && node.parentElement) return node.parentElement;
+    if (implementsNode(node, Text) && /[^\t\n\f\r ]/.test(node.data) && node.parentElement) return node.parentElement;
     node = childrenOf(node)[0] ?? following(node);
   }
   return fallback;
@@ -122,14 +122,14 @@ function openTag(element: Element, style: string): string {
 export function selectionMarkup(range: Range): string {
   function serialize(node: Node, top: boolean): string {
     if (!range.intersectsNode(node)) return "";
-    if (node instanceof Text) {
+    if (implementsNode(node, Text)) {
       const data = node.data.slice(node === range.startContainer ? range.startOffset : 0,
         node === range.endContainer ? range.endOffset : node.length);
       if (data === "") return "";
       const parent = node.parentElement;
       return top && parent ? `<span style="${escapeAttribute(styleText(parent))}">${escapeText(data)}</span>` : escapeText(data);
     }
-    if (!(node instanceof Element) || unserialized.has(node.localName) || computed(node, "display") === "none" ||
+    if (!implementsNode(node, Element) || unserialized.has(node.localName) || computed(node, "display") === "none" ||
         computed(node, "user-select") === "none") return "";
     const children = childrenOf(node).map(child => serialize(child, false)).join("");
     if (voidElements.has(node.localName)) return openTag(node, top ? styleText(node) : "");
@@ -138,7 +138,7 @@ export function selectionMarkup(range: Range): string {
     return openTag(node, top ? styleText(node) : "") + children + `</${node.localName}>`;
   }
   const common = range.commonAncestorContainer;
-  if (common instanceof Text) {
+  if (implementsNode(common, Text)) {
     const around: Element[] = [];
     for (let element = common.parentElement; element !== null && wrappers.has(element.localName) && element !== editingHostFor(element);
          element = element.parentElement) around.push(element);
@@ -147,7 +147,7 @@ export function selectionMarkup(range: Range): string {
       openTag(element, index === around.length - 1 ? styleText(element, false) : "") + markup + `</${element.localName}>`, serialize(common, false));
   }
   let markup = childrenOf(common).map(child => serialize(child, true)).join("");
-  for (let element = common instanceof Element ? common : null; element !== null && (formatting.has(element.localName) || /^[ou]l$/.test(element.localName));
+  for (let element = implementsNode(common, Element) ? common : null; element !== null && (formatting.has(element.localName) || /^[ou]l$/.test(element.localName));
        element = element.parentElement) {
     markup = openTag(element, styleText(element)) + markup + `</${element.localName}>`;
   }
@@ -155,7 +155,7 @@ export function selectionMarkup(range: Range): string {
 }
 
 export function blockOf(node: Node, host: Element): Element {
-  let element = node instanceof Element ? node : node.parentElement!;
+  let element = implementsNode(node, Element) ? node : node.parentElement!;
   while (element !== host && !isBlock(element)) element = element.parentElement!;
   return element;
 }

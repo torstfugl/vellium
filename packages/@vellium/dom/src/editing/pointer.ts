@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-import { connectedInputTarget, Element, finishComposition, focusedElement, focusFromPointer, nativeRead, nodeId } from "../document.js";
+import { connectedInputTarget, Element, finishComposition, focusedElement, focusFromPointer, implementsNode, nativeRead, nodeId } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, Event } from "../events.js";
 import { comparePoints, nodeIndex, nodeLength, nodeRoot } from "../range.js";
@@ -45,22 +45,22 @@ const atoms = new Set(["br", "canvas", "hr", "iframe", "img", "input", "select",
 
 /** Whether editing starts or stops at this node. */
 function isBoundary(node: Node | undefined): boolean {
-  return node instanceof Element && isEditable(node) !== isEditable(node.parentElement);
+  return implementsNode(node, Element) && isEditable(node) !== isEditable(node.parentElement);
 }
 
 /** The editing host or non-editable island the node belongs to; null for the rest of the page. */
 function editingContext(node: Node | null): Element | null {
-  let element = node === null || node instanceof Element ? node : node.parentElement;
+  let element = node === null || implementsNode(node, Element) ? node : node.parentElement;
   while (element !== null && !isBoundary(element)) element = element.parentElement;
   return element;
 }
 
-const rendered = (node: Node): boolean => node instanceof Element || node.nodeType === 3 && /[^\t\n\f\r ]/.test(node.nodeValue!);
+const rendered = (node: Node): boolean => implementsNode(node, Element) || node.nodeType === 3 && /[^\t\n\f\r ]/.test(node.nodeValue!);
 
 /** The caret position at the start or end of a node's content. */
 function edge(node: Node, first: boolean): Point {
   for (;;) {
-    if (node instanceof Element && atoms.has(node.localName)) {
+    if (implementsNode(node, Element) && atoms.has(node.localName)) {
       return { node: node.parentNode!, offset: nodeIndex(node) + (first ? 0 : 1), upstream: !first };
     }
     const children: Node[] = Array.from(node.childNodes);
@@ -72,7 +72,7 @@ function edge(node: Node, first: boolean): Point {
 
 /** A position beside an editing boundary moves to the text on its own side; null when there is none. */
 function besideBoundary(point: Point, deep = false): Point | null {
-  if (!(point.node instanceof Element)) return point;
+  if (!implementsNode(point.node, Element)) return point;
   const children = Array.from(point.node.childNodes);
   const before = isBoundary(children[point.offset]);
   const after = isBoundary(children[point.offset - 1]);
@@ -81,7 +81,7 @@ function besideBoundary(point: Point, deep = false): Point | null {
   const sibling = before ? children.slice(0, point.offset).reverse().find(rendered) : children.slice(point.offset).find(rendered);
   if (sibling === undefined || isBoundary(sibling)) return null;
   // Chromium extends to a following element's own first position, but a press goes into it.
-  return !deep && after && sibling instanceof Element && !atoms.has(sibling.localName) ?
+  return !deep && after && implementsNode(sibling, Element) && !atoms.has(sibling.localName) ?
     { node: sibling, offset: 0, upstream: false } : edge(sibling, !before);
 }
 

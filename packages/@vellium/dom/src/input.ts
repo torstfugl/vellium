@@ -17,7 +17,7 @@ import { documentSelection, moveDocumentSelection } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
-  flushDocument, focusedElement, focusFromPointer, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
+  flushDocument, focusedElement, focusFromPointer, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
   onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, updatePointerSelection, endPointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
@@ -472,10 +472,10 @@ class InputController {
         const leaves = message.type === "pointermove" && buttons === 0 && last?.x === x && last.y === y;
         const root = message.target === 0 && !leaves && !message.fields.boundaryUpdate && message.type !== "pointercancel" ?
           this.document.documentElement : null;
-        const target = hit instanceof Element ? hit : hit?.parentElement ?? root;
+        const target = implementsNode(hit, Element) ? hit : hit?.parentElement ?? root;
         const previous = connectedInputTarget(this.document, message.related);
         return this.dispatchPointer(message.type, target, message.target !== 0 && hit === null,
-          previous instanceof Element && previous !== target ? previous : null, message.fields, time);
+          implementsNode(previous, Element) && previous !== target ? previous : null, message.fields, time);
       }
       case "wheel": {
         const target = connectedInputTarget(this.document, message.target);
@@ -492,7 +492,7 @@ class InputController {
         return inputComposition(this.document, message.target, message.fields.kind, message.fields.text, message.fields.selection, time);
       case "drop": {
         const hit = connectedInputTarget(this.document, message.target);
-        const target = hit instanceof Element ? hit : hit?.parentElement ?? null;
+        const target = implementsNode(hit, Element) ? hit : hit?.parentElement ?? null;
         const { kind, x, y, altKey, ctrlKey, metaKey, shiftKey, mimes, files } = message.fields;
         const init: MouseInit = {
           clientX: x, clientY: y, screenX: message.fields.screenX ?? x, screenY: message.fields.screenY ?? y, buttons: 0,

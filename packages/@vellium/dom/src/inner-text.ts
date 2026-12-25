@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { Element, Text } from "./document.js";
+import { Element, implementsNode, Text } from "./document.js";
 import type { HTMLElement } from "./document.js";
 
 type ReadStyle = (element: Element, property: string) => string;
@@ -90,9 +90,9 @@ export function renderedInnerText(root: HTMLElement, read: ReadStyle): string {
   function collect(parent: Element, style: TextStyle): void {
     if (replaced.has(parent.localName)) return;
     for (const child of parent.childNodes) {
-      if (child instanceof Text) {
+      if (implementsNode(child, Text)) {
         appendText(child.data, style);
-      } else if (child instanceof Element) {
+      } else if (implementsNode(child, Element)) {
         const box = display(child);
         if (box === "none") continue;
         const own = styleOf(child, style);

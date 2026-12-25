@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // What stands beside a caret, and the spaces around it.
 
-import { childrenOf, Element, Text } from "../document.js";
+import { childrenOf, Element, implementsNode, Text } from "../document.js";
 import type { Node } from "../document.js";
 import { atoms, blockOf, computed, isBlock } from "./copy.js";
 import { editingState } from "./host.js";
@@ -12,8 +12,8 @@ export type CaretPoint = [Node, number];
 const NBSP = "\u00a0";
 const space = /[ \t\n\f\r\u00a0]/;
 
-export const isText = (node: unknown): node is Text => node instanceof Text;
-export const isElement = (node: unknown): node is Element => node instanceof Element;
+export const isText = (node: unknown): node is Text => implementsNode(node, Text);
+export const isElement = (node: unknown): node is Element => implementsNode(node, Element);
 export const isLineBreak = (node: unknown): node is Element => isElement(node) && node.localName === "br";
 
 /** An element a caret passes as one character: replaced content, or an uneditable island. */

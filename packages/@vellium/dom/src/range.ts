@@ -24,7 +24,7 @@ const constructing = Symbol("range constructor");
 function fail(name: string, message: string): never { throw new DOMException(message, name); }
 
 export function nodeLength(node: Node): number {
-  if (node instanceof DocumentType) return 0;
+  if (implementsNode(node, DocumentType)) return 0;
   if (implementsNode(node, CharacterData)) return node.length;
   return childrenOf(node).length;
 }
@@ -47,7 +47,7 @@ function isInclusiveAncestor(ancestor: Node, node: Node): boolean {
 }
 
 function documentOf(node: Node): Document {
-  return node instanceof Document ? node : node.ownerDocument!;
+  return implementsNode(node, Document) ? node : node.ownerDocument!;
 }
 
 /** The position of (nodeA, offsetA) relative to (nodeB, offsetB) in one tree: -1 before, 0 equal, 1 after. */
@@ -93,6 +93,11 @@ export abstract class NodeRange extends AbstractRange {
   get endContainer(): Node { return pointsOf(this).endNode; }
 }
 
+/** Whether a value is a live range, of this realm or a related one. */
+export function isRange(value: unknown): value is Range {
+  return boundaryPoints.find(value)?.live !== undefined;
+}
+
 function requiredMember(init: Record<string, unknown>, name: string): unknown {
   const value = init[name];
   if (value === undefined) throw new TypeError(`StaticRangeInit requires ${name}`);
@@ -113,7 +118,7 @@ export class StaticRange extends NodeRange {
     const startContainer = requiredMember(members, "startContainer");
     expectNode(startContainer);
     const startOffset = (requiredMember(members, "startOffset") as number) >>> 0;
-    if (startContainer instanceof DocumentType || endContainer instanceof DocumentType) {
+    if (implementsNode(startContainer, DocumentType) || implementsNode(endContainer, DocumentType)) {
       fail("InvalidNodeTypeError", "A StaticRange cannot have a doctype boundary");
     }
     super(constructing, { startNode: startContainer, startOffset, endNode: endContainer, endOffset });
@@ -170,7 +175,7 @@ function update(points: Points, change: (points: Points) => void, cause: RangeCh
 }
 
 function setBoundary(range: Range, node: Node, offset: number, start: boolean): void {
-  if (node instanceof DocumentType) fail("InvalidNodeTypeError", "A range boundary cannot be a doctype");
+  if (implementsNode(node, DocumentType)) fail("InvalidNodeTypeError", "A range boundary cannot be a doctype");
   if (offset > nodeLength(node)) fail("IndexSizeError", "The offset exceeds the node's length");
   update(pointsOf(range), (points) => {
     if (start) {
@@ -207,7 +212,7 @@ function parentFor(node: Node): Node {
 }
 
 function checkPoint(node: Node, offset: number): void {
-  if (node instanceof DocumentType) fail("InvalidNodeTypeError", "A boundary point cannot be in a doctype");
+  if (implementsNode(node, DocumentType)) fail("InvalidNodeTypeError", "A boundary point cannot be in a doctype");
   if (offset > nodeLength(node)) fail("IndexSizeError", "The offset exceeds the node's length");
 }
 
@@ -221,13 +226,13 @@ function nextSkippingChildren(node: Node): Node | null {
 
 function firstNode(points: Points): Node | null {
   const { startNode, startOffset } = points;
-  if (startNode instanceof CharacterData) return startNode;
+  if (implementsNode(startNode, CharacterData)) return startNode;
   return childrenOf(startNode)[startOffset] ?? nextSkippingChildren(startNode);
 }
 
 function pastLastNode(points: Points): Node | null {
   const { endNode, endOffset } = points;
-  if (endNode instanceof CharacterData) return nextSkippingChildren(endNode);
+  if (implementsNode(endNode, CharacterData)) return nextSkippingChildren(endNode);
   return childrenOf(endNode)[endOffset] ?? nextSkippingChildren(endNode);
 }
 
@@ -287,7 +292,7 @@ function partition(startNode: Node, startOffset: number, endNode: Node, endOffse
   const from = firstPartial === null ? startOffset : children.indexOf(firstPartial) + 1;
   const to = lastPartial === null ? endOffset : children.indexOf(lastPartial);
   const contained = children.slice(from, Math.max(from, to));
-  if (contained.some((child) => child instanceof DocumentType)) {
+  if (contained.some((child) => implementsNode(child, DocumentType))) {
     fail("HierarchyRequestError", "A range containing a doctype cannot be extracted or cloned");
   }
   return { firstPartial, lastPartial, contained };
@@ -310,14 +315,14 @@ function textClone(node: CharacterData, offset: number, count: number): Characte
 function extract(range: Range | null, startNode: Node, startOffset: number, endNode: Node, endOffset: number): DocumentFragment {
   const fragment = documentOf(startNode).createDocumentFragment();
   if (startNode === endNode && startOffset === endOffset) return fragment;
-  if (startNode === endNode && startNode instanceof CharacterData) {
+  if (startNode === endNode && implementsNode(startNode, CharacterData)) {
     fragment.appendChild(textClone(startNode, startOffset, endOffset - startOffset));
     startNode.replaceData(startOffset, endOffset - startOffset, "");
     return fragment;
   }
   const { firstPartial, lastPartial, contained } = partition(startNode, startOffset, endNode, endOffset);
   const [newNode, newOffset] = collapsePoint(startNode, startOffset, endNode);
-  if (firstPartial instanceof CharacterData) {
+  if (implementsNode(firstPartial, CharacterData)) {
     const node = startNode as CharacterData;
     fragment.appendChild(textClone(node, startOffset, node.length - startOffset));
     node.replaceData(startOffset, node.length - startOffset, "");
@@ -326,7 +331,7 @@ function extract(range: Range | null, startNode: Node, startOffset: number, endN
     clone.appendChild(extract(null, startNode, startOffset, firstPartial, nodeLength(firstPartial)));
   }
   for (const child of contained) fragment.appendChild(child);
-  if (lastPartial instanceof CharacterData) {
+  if (implementsNode(lastPartial, CharacterData)) {
     const node = endNode as CharacterData;
     fragment.appendChild(textClone(node, 0, endOffset));
     node.replaceData(0, endOffset, "");
@@ -341,12 +346,12 @@ function extract(range: Range | null, startNode: Node, startOffset: number, endN
 function cloneContents(startNode: Node, startOffset: number, endNode: Node, endOffset: number): DocumentFragment {
   const fragment = documentOf(startNode).createDocumentFragment();
   if (startNode === endNode && startOffset === endOffset) return fragment;
-  if (startNode === endNode && startNode instanceof CharacterData) {
+  if (startNode === endNode && implementsNode(startNode, CharacterData)) {
     fragment.appendChild(textClone(startNode, startOffset, endOffset - startOffset));
     return fragment;
   }
   const { firstPartial, lastPartial, contained } = partition(startNode, startOffset, endNode, endOffset);
-  if (firstPartial instanceof CharacterData) {
+  if (implementsNode(firstPartial, CharacterData)) {
     const node = startNode as CharacterData;
     fragment.appendChild(textClone(node, startOffset, node.length - startOffset));
   } else if (firstPartial !== null) {
@@ -354,7 +359,7 @@ function cloneContents(startNode: Node, startOffset: number, endNode: Node, endO
     clone.appendChild(cloneContents(startNode, startOffset, firstPartial, nodeLength(firstPartial)));
   }
   for (const child of contained) fragment.appendChild(child.cloneNode(true));
-  if (lastPartial instanceof CharacterData) {
+  if (implementsNode(lastPartial, CharacterData)) {
     fragment.appendChild(textClone(endNode as CharacterData, 0, endOffset));
   } else if (lastPartial !== null) {
     const clone = fragment.appendChild(lastPartial.cloneNode(false));
@@ -395,43 +400,43 @@ function topContained(points: Points): Node[] {
 }
 
 function ensurePreInsertValidity(node: Node, parent: Node, child: Node | null): void {
-  if (!(parent instanceof Document || parent instanceof DocumentFragment || parent instanceof Element)) {
+  if (!(implementsNode(parent, Document) || implementsNode(parent, DocumentFragment) || implementsNode(parent, Element))) {
     fail("HierarchyRequestError", "The parent cannot have children");
   }
   if (isInclusiveAncestor(node, parent)) fail("HierarchyRequestError", "The node is an inclusive ancestor of the parent");
   if (child !== null && child.parentNode !== parent) fail("NotFoundError", "The reference node is not a child of the parent");
-  if (!(node instanceof DocumentFragment || node instanceof DocumentType || node instanceof Element || node instanceof CharacterData)) {
+  if (!(implementsNode(node, DocumentFragment) || implementsNode(node, DocumentType) || implementsNode(node, Element) || implementsNode(node, CharacterData))) {
     fail("HierarchyRequestError", "The node cannot be inserted");
   }
-  if (node instanceof Text && parent instanceof Document || node instanceof DocumentType && !(parent instanceof Document)) {
+  if (implementsNode(node, Text) && implementsNode(parent, Document) || implementsNode(node, DocumentType) && !implementsNode(parent, Document)) {
     fail("HierarchyRequestError", "The node cannot be inserted into this parent");
   }
-  if (!(parent instanceof Document)) return;
+  if (!implementsNode(parent, Document)) return;
   const children = childrenOf(parent);
   const at = child === null ? children.length : children.indexOf(child);
-  const hasElement = children.some((item) => item instanceof Element);
-  const doctypeAfter = child instanceof DocumentType || children.slice(at).some((item) => item instanceof DocumentType);
+  const hasElement = children.some((item) => implementsNode(item, Element));
+  const doctypeAfter = implementsNode(child, DocumentType) || children.slice(at).some((item) => implementsNode(item, DocumentType));
   let invalid = false;
-  if (node instanceof DocumentFragment) {
+  if (implementsNode(node, DocumentFragment)) {
     const nodes = childrenOf(node);
-    const elements = nodes.filter((item) => item instanceof Element).length;
-    invalid = elements > 1 || nodes.some((item) => item instanceof Text) || elements === 1 && (hasElement || doctypeAfter);
-  } else if (node instanceof Element) {
+    const elements = nodes.filter((item) => implementsNode(item, Element)).length;
+    invalid = elements > 1 || nodes.some((item) => implementsNode(item, Text)) || elements === 1 && (hasElement || doctypeAfter);
+  } else if (implementsNode(node, Element)) {
     invalid = hasElement || doctypeAfter;
-  } else if (node instanceof DocumentType) {
-    invalid = children.some((item) => item instanceof DocumentType) || children.slice(0, at).some((item) => item instanceof Element);
+  } else if (implementsNode(node, DocumentType)) {
+    invalid = children.some((item) => implementsNode(item, DocumentType)) || children.slice(0, at).some((item) => implementsNode(item, Element));
   }
   if (invalid) fail("HierarchyRequestError", "The document cannot have this child");
 }
 
 function textOf(points: Points): string {
   const { startNode, startOffset, endNode, endOffset } = points;
-  if (startNode === endNode && startNode instanceof Text) return startNode.data.slice(startOffset, endOffset);
-  let text = startNode instanceof Text ? startNode.data.slice(startOffset) : "";
+  if (startNode === endNode && implementsNode(startNode, Text)) return startNode.data.slice(startOffset, endOffset);
+  let text = implementsNode(startNode, Text) ? startNode.data.slice(startOffset) : "";
   for (const node of rangeNodes(points)) {
-    if (node instanceof Text && node !== startNode && node !== endNode) text += node.data;
+    if (implementsNode(node, Text) && node !== startNode && node !== endNode) text += node.data;
   }
-  if (endNode instanceof Text) text += endNode.data.slice(0, endOffset);
+  if (implementsNode(endNode, Text)) text += endNode.data.slice(0, endOffset);
   return text;
 }
 
@@ -504,14 +509,14 @@ export class Range extends NodeRange {
 
   selectNodeContents(node: Node): void {
     expectNode(node);
-    if (node instanceof DocumentType) fail("InvalidNodeTypeError", "Cannot select the contents of a doctype");
+    if (implementsNode(node, DocumentType)) fail("InvalidNodeTypeError", "Cannot select the contents of a doctype");
     setBoth(this, node, 0, node, nodeLength(node));
   }
 
   compareBoundaryPoints(how: number, sourceRange: Range): number {
     if (arguments.length < 2) throw new TypeError("compareBoundaryPoints requires a comparison and a range");
     const kind = (how >>> 0) & 0xffff;
-    if (!(sourceRange instanceof Range)) throw new TypeError("Expected a Range");
+    if (!isRange(sourceRange)) throw new TypeError("Expected a Range");
     if (kind > 3) fail("NotSupportedError", "Unknown boundary point comparison");
     const own = pointsOf(this);
     const source = pointsOf(sourceRange);
@@ -528,15 +533,15 @@ export class Range extends NodeRange {
     const points = pointsOf(this);
     if (this.collapsed) return;
     const { startNode, startOffset, endNode, endOffset } = points;
-    if (startNode === endNode && startNode instanceof CharacterData) {
+    if (startNode === endNode && implementsNode(startNode, CharacterData)) {
       startNode.replaceData(startOffset, endOffset - startOffset, "");
       return;
     }
     const removed = topContained(points);
     const [newNode, newOffset] = collapsePoint(startNode, startOffset, endNode);
-    if (startNode instanceof CharacterData) startNode.replaceData(startOffset, startNode.length - startOffset, "");
+    if (implementsNode(startNode, CharacterData)) startNode.replaceData(startOffset, startNode.length - startOffset, "");
     for (const node of removed) node.parentNode?.removeChild(node);
-    if (endNode instanceof CharacterData) endNode.replaceData(0, endOffset, "");
+    if (implementsNode(endNode, CharacterData)) endNode.replaceData(0, endOffset, "");
     setBoth(this, newNode, newOffset, newNode, newOffset);
   }
 
@@ -555,17 +560,17 @@ export class Range extends NodeRange {
     expectNode(node);
     const points = pointsOf(this);
     const start = points.startNode;
-    if (start instanceof Comment || start instanceof Text && start.parentNode === null || start === node) {
+    if (implementsNode(start, Comment) || implementsNode(start, Text) && start.parentNode === null || start === node) {
       fail("HierarchyRequestError", "Cannot insert a node at this range's start");
     }
-    let reference: Node | null = start instanceof Text ? start : childrenOf(start)[points.startOffset] ?? null;
+    let reference: Node | null = implementsNode(start, Text) ? start : childrenOf(start)[points.startOffset] ?? null;
     const parent = reference === null ? start : reference.parentNode!;
     ensurePreInsertValidity(node, parent, reference);
-    if (start instanceof Text) reference = start.splitText(points.startOffset);
+    if (implementsNode(start, Text)) reference = start.splitText(points.startOffset);
     if (node === reference) reference = reference.nextSibling;
     node.parentNode?.removeChild(node);
     let newOffset = reference === null ? nodeLength(parent) : nodeIndex(reference);
-    newOffset += node instanceof DocumentFragment ? nodeLength(node) : 1;
+    newOffset += implementsNode(node, DocumentFragment) ? nodeLength(node) : 1;
     parent.insertBefore(node, reference);
     if (this.collapsed) update(pointsOf(this), (current) => { current.endNode = parent; current.endOffset = newOffset; }, "script");
   }
@@ -575,16 +580,16 @@ export class Range extends NodeRange {
     expectNode(newParent);
     const { startNode, endNode } = pointsOf(this);
     for (let node = startNode; !isInclusiveAncestor(node, endNode); node = node.parentNode!) {
-      if (!(node instanceof Text)) fail("InvalidStateError", "The range partially contains a non-Text node");
+      if (!implementsNode(node, Text)) fail("InvalidStateError", "The range partially contains a non-Text node");
     }
     for (let node = endNode; !isInclusiveAncestor(node, startNode); node = node.parentNode!) {
-      if (!(node instanceof Text)) fail("InvalidStateError", "The range partially contains a non-Text node");
+      if (!implementsNode(node, Text)) fail("InvalidStateError", "The range partially contains a non-Text node");
     }
-    if (newParent instanceof Document || newParent instanceof DocumentType || newParent instanceof DocumentFragment) {
+    if (implementsNode(newParent, Document) || implementsNode(newParent, DocumentType) || implementsNode(newParent, DocumentFragment)) {
       fail("InvalidNodeTypeError", "The new parent cannot surround a range");
     }
     const fragment = this.extractContents();
-    if (newParent instanceof Element && newParent.hasChildNodes()) newParent.replaceChildren();
+    if (implementsNode(newParent, Element) && newParent.hasChildNodes()) newParent.replaceChildren();
     this.insertNode(newParent);
     newParent.appendChild(fragment);
     this.selectNode(newParent);
@@ -637,7 +642,7 @@ export class Range extends NodeRange {
     const markup = String(fragment);
     const start = pointsOf(this).startNode;
     const document = documentOf(start);
-    let element = start instanceof Element ? start : start instanceof Text || start instanceof Comment ? start.parentElement : null;
+    let element = implementsNode(start, Element) ? start : implementsNode(start, Text) || implementsNode(start, Comment) ? start.parentElement : null;
     if (element === null || document.contentType === "text/html" && element.localName === "html" && element.namespaceURI === HTML_NAMESPACE) {
       element = document.createElementNS(HTML_NAMESPACE, "body");
     }
@@ -746,12 +751,12 @@ export function rangesMergeText(node: Text, merged: Text, length: number, parent
 }
 
 function textControl(node: Node): node is HTMLInputElement | HTMLTextAreaElement {
-  return node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement;
+  return implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement);
 }
 
 function rendered(node: Node): Document | null {
   const root = shadowIncludingRoot(node);
-  return root instanceof Document && root.defaultView !== null ? root : null;
+  return implementsNode(root, Document) && root.defaultView !== null ? root : null;
 }
 
 /**
@@ -777,11 +782,11 @@ function clientRects(points: Points): Rect[] {
   const selected = new Set<Node>();
   const rects: Rect[] = [];
   for (const node of rangeNodes(points)) {
-    if (node instanceof Element) {
+    if (implementsNode(node, Element)) {
       if (endAncestors.has(node)) continue;
       selected.add(node);
       if (node.parentNode === null || !selected.has(node.parentNode)) rects.push(...(nativeRead(node, 2) as Rect[]));
-    } else if (node instanceof Text) {
+    } else if (implementsNode(node, Text)) {
       const start = node === points.startNode ? points.startOffset : 0;
       const end = node === points.endNode ? points.endOffset : node.length;
       rects.push(...((nativeRead(node, 14, [start, end]) as Rect[] | null) ?? []));

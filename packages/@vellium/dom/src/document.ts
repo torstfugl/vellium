@@ -419,7 +419,7 @@ export class Node extends EventTarget {
     const fallback = state.fallbackBase ?? doc.URL;
     if (state.baseElements) {
       for (const node of descendants(doc)) {
-        if (node instanceof HTMLElement && node.localName === "base" && node.hasAttribute("href"))
+        if (implementsNode(node, HTMLElement) && node.localName === "base" && node.hasAttribute("href"))
           return frameURL(node.getAttribute("href")!, fallback)?.href ?? fallback;
       }
     }
@@ -1724,10 +1724,10 @@ function focusDelegate(host: Element, known = new Map<Element, boolean>()): HTML
   const shadow = nodeState(host).shadow;
   if (shadow === undefined || !shadowState(shadow).delegatesFocus) return null;
   for (const node of descendants(shadow)) {
-    if (node instanceof HTMLElement && node.hasAttribute("autofocus") && focusable(node, known)) return node;
+    if (implementsNode(node, HTMLElement) && node.hasAttribute("autofocus") && focusable(node, known)) return node;
   }
   for (const node of descendants(shadow)) {
-    if (node instanceof HTMLElement && focusable(node, known) && !delegatesFocus(node)) return node;
+    if (implementsNode(node, HTMLElement) && focusable(node, known) && !delegatesFocus(node)) return node;
     if (implementsNode(node, Element) && delegatesFocus(node)) {
       const inner = focusDelegate(node, known);
       if (inner !== null) return inner;
@@ -2001,7 +2001,7 @@ export function focusFromPointer(document: Document, target: Element | null, tim
   if (path.some(disabledControl)) return;
   let next: HTMLElement | null = null;
   for (const node of path) {
-    if (!(node instanceof HTMLElement)) continue;
+    if (!implementsNode(node, HTMLElement)) continue;
     if (delegatesFocus(node)) {
       // A click in a host that delegates focus keeps focus inside it, or
       // moves focus to its focus delegate.
@@ -3086,7 +3086,7 @@ reflect(HTMLLabelElement.prototype, { htmlFor: "for" });
 
 function labelable(element: Element): element is HTMLElement {
   return formControl(element) ? !(implementsNode(element, HTMLInputElement) && element.type === "hidden") :
-    element instanceof HTMLElement && ["meter", "output", "progress"].includes(element.localName);
+    implementsNode(element, HTMLElement) && ["meter", "output", "progress"].includes(element.localName);
 }
 
 function isSubmitter(element: unknown): element is HTMLButtonElement | HTMLInputElement {
@@ -3569,13 +3569,13 @@ function stepNumber(input: HTMLInputElement, direction: -1 | 1, time: number): v
 /** Native setters bypass an application-installed value setter, as user input does. */
 export function setAccessibleValue(target: Element, value: string | number, time: number, events = true): void {
   if (target.getAttribute("aria-readonly") === "true") return;
-  if (target instanceof HTMLElement && isEditingHost(target) && typeof value === "string") {
+  if (implementsNode(target, HTMLElement) && isEditingHost(target) && typeof value === "string") {
     target.innerText = value;
     return;
   }
-  const numeric = target instanceof HTMLInputElement && (target.type === "range" || target.type === "number");
+  const numeric = implementsNode(target, HTMLInputElement) && (target.type === "range" || target.type === "number");
   if (!textControl(target) && !numeric || typeof value === "number" && (!numeric || !Number.isFinite(value))) return;
-  if (typeof value === "number" && target instanceof HTMLInputElement) value = alignedInputNumber(target, value, 0);
+  if (typeof value === "number" && implementsNode(target, HTMLInputElement)) value = alignedInputNumber(target, value, 0);
   if (target.readOnly || disabledControl(target) || !target[userValue](String(value))) return;
   editingHistory.delete(target);
   if (!events) return;
@@ -3915,8 +3915,8 @@ export function keyboardDefault(document: Document, target: Element, key: Keyboa
     focus(document, next, false, time);
     if (focusedElement(document) === next) keyClick(next, time);
     return true;
-  } else if (key.type === "keydown" && key.key === "Enter" && !modifiers && isLink(target) && target instanceof HTMLElement ||
-      !modifiers && detailsForSummary(target) !== null && target instanceof HTMLElement &&
+  } else if (key.type === "keydown" && key.key === "Enter" && !modifiers && isLink(target) && implementsNode(target, HTMLElement) ||
+      !modifiers && detailsForSummary(target) !== null && implementsNode(target, HTMLElement) &&
       (key.type === "keydown" && key.key === "Enter" || key.type === "keyup" && key.key === " ")) {
     keyClick(target, time);
   } else if (!modifiers && spaceActivates(target) &&
@@ -4981,7 +4981,7 @@ function constructCustomElement(document: Document, definition: CustomElementDef
                                 prefix: string | null): Element {
   try {
     const result: unknown = Reflect.construct(definition.constructor, []);
-    if (!(result instanceof HTMLElement) || !nodes.has(result)) {
+    if (!implementsNode(result, HTMLElement) || !nodes.has(result)) {
       throw new TypeError("The custom element constructor did not return an HTMLElement");
     }
     if (result.hasAttributes()) fail("NotSupportedError", "A newly constructed custom element must not have attributes");
@@ -5403,7 +5403,7 @@ function serializeHTML(node: Node): string {
 
 export class XMLSerializer {
   serializeToString(root: Node): string {
-    if (!(root instanceof Node)) throw new TypeError("XMLSerializer.serializeToString requires a Node");
+    if (!implementsNode(root, Node)) throw new TypeError("XMLSerializer.serializeToString requires a Node");
     return serializeXML(root);
   }
   get [Symbol.toStringTag](): string { return "XMLSerializer"; }
@@ -5685,7 +5685,7 @@ function writeAttribute(element: Element, attribute: Attribute, initial = false)
     customElementAttributeChanged(element, attribute.localName, oldValue, attribute.value, attribute.namespaceURI);
     if (attribute.namespaceURI === null) slotAttributeChanged(element, attribute.localName, oldValue, attribute.value);
   }
-  if (attribute.namespaceURI === null && element instanceof HTMLElement) element[attributeChanged](attribute.name, oldValue);
+  if (attribute.namespaceURI === null && implementsNode(element, HTMLElement)) element[attributeChanged](attribute.name, oldValue);
 }
 
 function eraseAttribute(element: Element, attribute: Attribute): void {
@@ -5701,7 +5701,7 @@ function eraseAttribute(element: Element, attribute: Attribute): void {
   queueMutation(element, { type: "attributes", name: attribute.localName, namespace: attribute.namespaceURI, oldValue: attribute.value });
   customElementAttributeChanged(element, attribute.localName, attribute.value, null, attribute.namespaceURI);
   if (attribute.namespaceURI === null) slotAttributeChanged(element, attribute.localName, attribute.value, null);
-  if (attribute.namespaceURI === null && element instanceof HTMLElement) element[attributeChanged](attribute.name, attribute.value);
+  if (attribute.namespaceURI === null && implementsNode(element, HTMLElement)) element[attributeChanged](attribute.name, attribute.value);
 }
 
 function unlink(parent: Node, child: Node, suppressObserver = false, syncText = true): void {
@@ -5781,7 +5781,7 @@ function recordSubtree(journal: Journal, allocateId: () => number, node: Node,
     if (implementsNode(node, HTMLOptionElement) && node.selected) {
       journal.record(Opcode.SetState, id, ElementState.Selected, ElementState.Selected);
     }
-    if (node instanceof HTMLElement) {
+    if (implementsNode(node, HTMLElement)) {
       if (node.hasAttribute("disabled") && (implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement) ||
           implementsNode(node, HTMLSelectElement) || implementsNode(node, HTMLOptionElement) || implementsNode(node, HTMLButtonElement) ||
           node.localName === "fieldset" || node.localName === "optgroup")) {

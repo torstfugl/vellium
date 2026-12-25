@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { Node } from "./document.js";
+import { implementsNode, Node } from "./document.js";
 import { DOMException } from "./events.js";
 
 const token = Symbol("TreeWalker constructor");
@@ -33,7 +33,7 @@ export class TreeWalker {
   get filter(): Filter | null { return this.#filter; }
   get currentNode(): Node { return this.#current; }
   set currentNode(node: Node) {
-    if (!(node instanceof Node)) throw new TypeError("Expected a Node");
+    if (!implementsNode(node, Node)) throw new TypeError("Expected a Node");
     this.#current = node;
   }
 
@@ -140,7 +140,7 @@ export class TreeWalker {
 }
 
 export function treeWalker(root: Node, whatToShow: number, filter: Filter | null): TreeWalker {
-  if (!(root instanceof Node)) throw new TypeError("Expected a root Node");
+  if (!implementsNode(root, Node)) throw new TypeError("Expected a root Node");
   if (filter !== null && typeof filter !== "object" && typeof filter !== "function") throw new TypeError("Expected a NodeFilter");
   return new TreeWalker(token, root, whatToShow >>> 0, filter);
 }
@@ -274,7 +274,7 @@ export class NodeIterator {
 Object.defineProperty(NodeIterator.prototype, Symbol.toStringTag, { value: "NodeIterator", configurable: true });
 
 export function nodeIterator(root: Node, whatToShow: number, filter: Filter | null): NodeIterator {
-  if (!(root instanceof Node)) throw new TypeError("Expected a root Node");
+  if (!implementsNode(root, Node)) throw new TypeError("Expected a root Node");
   if (filter !== null && typeof filter !== "object" && typeof filter !== "function") throw new TypeError("Expected a NodeFilter");
   return new NodeIterator(token, root, whatToShow >>> 0, filter);
 }

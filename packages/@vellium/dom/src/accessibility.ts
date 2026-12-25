@@ -2,7 +2,7 @@
 import { noteUserActivation } from "./activation.js";
 import {
   connectedInputTarget, focusedElement, detailsForSummary, accessibilityDisabled, Document, documentJournal, Element, HTMLElement, HTMLInputElement,
-  nativeRead, replaceAccessibleText, setAccessibleSelection, setAccessibleValue, stepAccessibleValue,
+  implementsNode, nativeRead, replaceAccessibleText, setAccessibleSelection, setAccessibleValue, stepAccessibleValue,
 } from "./document.js";
 import { dispatchTrustedEvent, runNativeTask, KeyboardEvent, MouseEvent, PointerEvent } from "./events.js";
 import { canSetPopoverExpanded } from "./popover.js";
@@ -42,11 +42,11 @@ export function performAccessibility(document: Document, checkpoint: (() => void
 
 function applyAction(document: Document, id: number, action: string, time: number, data?: unknown, menu?: MenuAction): boolean | void {
   const target = connectedInputTarget(document, id);
-  if ((action.startsWith("scroll") || action === "setScrollOffset") && (target instanceof Element || target instanceof Document)) {
+  if ((action.startsWith("scroll") || action === "setScrollOffset") && (implementsNode(target, Element) || implementsNode(target, Document))) {
     scrollAccessibility(target, action, data);
     return;
   }
-  if (!(target instanceof Element) || accessibilityDisabled(target)) return;
+  if (!implementsNode(target, Element) || accessibilityDisabled(target)) return;
   if (menu?.("accessibility", action, target)) return action === "focus" && focusedElement(document, false) === target;
   if (action === "showContextMenu") {
     dispatchTrustedEvent(target, new PointerEvent("contextmenu", {
@@ -73,7 +73,7 @@ function applyAction(document: Document, id: number, action: string, time: numbe
   }
   if (action === "increment" || action === "decrement") {
     if (target.getAttribute("aria-readonly") === "true") return;
-    if (target instanceof HTMLInputElement && (target.type === "range" || target.type === "number")) {
+    if (implementsNode(target, HTMLInputElement) && (target.type === "range" || target.type === "number")) {
       if (!target.readOnly) {
         noteUserActivation(document);
         stepAccessibleValue(target, action === "increment" ? 1 : -1, time);
@@ -96,7 +96,7 @@ function applyAction(document: Document, id: number, action: string, time: numbe
   }
   if (action === "setTextSelection") return setAccessibleSelection(target, data, time);
   if (action === "replaceSelectedText" && typeof data === "string") {
-    if (target instanceof HTMLElement && isEditingHost(target) && target.getAttribute("aria-readonly") !== "true") {
+    if (implementsNode(target, HTMLElement) && isEditingHost(target) && target.getAttribute("aria-readonly") !== "true") {
       HTMLElement.prototype.focus.call(target);
       if (target.isConnected && target.ownerDocument === document && !accessibilityDisabled(target)) {
         typeText(target, data, time, false, () => target.getAttribute("aria-readonly") !== "true");
@@ -105,18 +105,18 @@ function applyAction(document: Document, id: number, action: string, time: numbe
     return;
   }
   if (action === "blur") {
-    if (target instanceof HTMLElement) HTMLElement.prototype.blur.call(target);
+    if (implementsNode(target, HTMLElement)) HTMLElement.prototype.blur.call(target);
     return;
   }
   if (action === "focus") {
-    if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
+    if (implementsNode(target, HTMLElement)) HTMLElement.prototype.focus.call(target);
     noteUserActivation(document);
     return target.isConnected && focusedElement(document, false) === target;
   }
   if (action !== "click") return;
   const live = () => target.isConnected && target.ownerDocument === document;
   noteUserActivation(document);
-  if (target instanceof HTMLElement) HTMLElement.prototype.focus.call(target);
+  if (implementsNode(target, HTMLElement)) HTMLElement.prototype.focus.call(target);
   if (!live() || accessibilityDisabled(target)) return;
 
   const init = {
