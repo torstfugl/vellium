@@ -96,6 +96,7 @@ use selectors::parser::{
 };
 use selectors::visitor::{SelectorListKind, SelectorVisitor};
 use servo_arc::{Arc, ArcBorrow, ThinArc};
+use smallbitvec::SmallBitVec;
 use smallvec::SmallVec;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
@@ -1971,7 +1972,10 @@ impl Stylist {
         // This means we're guaranteed to get the same rulehash buckets for all
         // the lookups, which means that the bitvecs are comparable. We verify
         // this in the caller by asserting that the bitvecs are same-length.
-        let mut result = RevalidationResult::default();
+        let mut result = RevalidationResult {
+            selectors_matched: SmallBitVec::with_capacity(self.num_revalidation_selectors()),
+            ..Default::default()
+        };
         let mut relevant_attributes = &mut result.relevant_attributes;
         let selectors_matched = &mut result.selectors_matched;
 
@@ -2590,6 +2594,30 @@ impl MallocSizeOf for ExtraStyleData {
     }
 }
 
+/// The hashes that the ancestors of an element the selector matches must have.
+/// `:where(.a > .b)` and `:is(.a > .b)` alone keep theirs inside.
+fn ancestor_hashes(
+    selector: &Selector<SelectorImpl>,
+    quirks_mode: selectors::matching::QuirksMode,
+) -> AncestorHashes {
+    let mut iter = selector.iter();
+    let inner = iter.by_ref().fold(None, |found, component| {
+        let (Component::Is(list) | Component::Where(list)) = component else {
+            return found;
+        };
+        let [only] = list.slice() else {
+            return found;
+        };
+        let mut inner = only.iter();
+        inner.by_ref().for_each(drop);
+        found.or(inner.next_sequence().map(|_| only))
+    });
+    match inner {
+        Some(inner) if iter.next_sequence().is_none() => AncestorHashes::new(inner, quirks_mode),
+        _ => AncestorHashes::new(selector, quirks_mode),
+    }
+}
+
 /// SelectorMapEntry implementation for use in our revalidation selector map.
 #[derive(Clone, Debug, MallocSizeOf)]
 struct RevalidationSelectorAndHashes {
@@ -3071,7 +3099,7 @@ impl ScopeBoundWithHashes {
     fn new(quirks_mode: QuirksMode, selectors: SelectorList<SelectorImpl>) -> Self {
         let mut hashes = SmallVec::with_capacity(selectors.len());
         for selector in selectors.slice() {
-            hashes.push(AncestorHashes::new(selector, quirks_mode));
+            hashes.push(ancestor_hashes(selector, quirks_mode));
         }
         Self { selectors, hashes }
     }
@@ -4049,7 +4077,7 @@ impl CascadeData {
                 None => selector.clone(),
             };
 
-            let hashes = AncestorHashes::new(&selector, quirks_mode);
+            let hashes = ancestor_hashes(&selector, quirks_mode);
 
             let rule = Rule::new(
                 selector,

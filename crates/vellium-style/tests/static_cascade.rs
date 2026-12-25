@@ -2123,6 +2123,109 @@ fn random_selector(random: &mut dyn FnMut(u32) -> u32, inside: u32, most: u32) -
     selector
 }
 
+/// A rule styles the elements that a query finds with its selector. The query
+/// looks at each element by itself, without the filter of what its ancestors
+/// have and without sharing styles.
+#[test]
+fn random_rules_style_what_a_query_finds() {
+    use vellium_types::engine::{QueryValue, SelectMode};
+    const FIRST: u32 = 100;
+    const CLASSES: [&str; 6] = ["", "a", "b", "c", "a b", "c d"];
+    let pack = fixture();
+    let url = Url::parse("https://pack.test/index.html").unwrap().into();
+    let mut found = 0;
+    for seed in 0..150_u32 {
+        let mut state = (seed + 1).wrapping_mul(0x9e37_79b9) | 1;
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % below
+        };
+        let selectors: Vec<String> = (0..20)
+            .map(|_| {
+                // A query does not take `of`.
+                let selector = random_selector(&mut random, 1, 2).replace(" of .a", "");
+                match random(4) {
+                    0 => selector,
+                    1 => format!(":is({selector})"),
+                    2 => format!(
+                        "{}:where({selector})",
+                        ["", "div", ".a"][random(3) as usize]
+                    ),
+                    _ => format!(
+                        ":where({selector}) {}",
+                        ["> *", "+ *", "div"][random(3) as usize]
+                    ),
+                }
+            })
+            .collect();
+        let rules: Vec<String> = selectors
+            .iter()
+            .enumerate()
+            .map(|(index, selector)| format!("{selector} {{ --r{index}: 1 }}"))
+            .collect();
+        let strings: Vec<&str> = CLASSES
+            .into_iter()
+            .chain(rules.iter().map(String::as_str))
+            .collect();
+        let mut setup = vec![
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+        ];
+        for index in 0..rules.len() as u32 {
+            let text = CLASSES.len() as u32 + index;
+            setup.push(record(Opcode::SheetInsert, 900, index, text));
+        }
+        let nodes = FIRST..FIRST + 40;
+        for node in nodes.clone() {
+            let parent = match node {
+                FIRST => BODY,
+                _ => FIRST + random((node - FIRST).min(8)),
+            };
+            let before = if parent == BODY { CARD } else { 0 };
+            let class = random(CLASSES.len() as u32);
+            setup.push(record(Opcode::CreateElement, node, 6 + random(2), 1));
+            setup.push(record(Opcode::SetAttr, node, CLASS, class));
+            setup.push(record(Opcode::Insert, parent, node, before));
+        }
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&setup, &strings))
+            .unwrap();
+        cascade
+            .update(&mut document, screen(800.0, 600.0, 1.0))
+            .unwrap();
+        for (index, selector) in selectors.iter().enumerate() {
+            let query = document.select(id(1), selector, SelectMode::All, &url);
+            let Ok(QueryValue::Nodes(matches)) = query else {
+                panic!("{query:?} for {selector}");
+            };
+            found += matches.len();
+            let name = style::Atom::from(format!("r{index}"));
+            for node in nodes.clone().map(id) {
+                let css = document.computed_style(node).unwrap();
+                // Children inherit the property, so look for the rule itself.
+                let own = css.rules.as_ref().unwrap().self_and_ancestors().any(|rule| {
+                    rule.style_source().is_some_and(|source| {
+                        let guard = document.style_lock().read();
+                        let block = source.get().read_with(&guard);
+                        block.declarations().iter().any(|declaration| {
+                            matches!(declaration, style::properties::PropertyDeclaration::Custom(custom) if custom.name == name)
+                        })
+                    })
+                });
+                assert_eq!(
+                    own,
+                    matches.contains(&node),
+                    "seed {seed}: {selector} on {node:?}"
+                );
+            }
+        }
+    }
+    assert!(found > 10_000, "{found} matches");
+}
+
 /// Rules made of random selectors, on lists in lists with a shadow tree, give
 /// after each batch of edits what a new document gives.
 /// `VELLIUM_STYLE_SEEDS=100..200` runs other seeds than the usual few.

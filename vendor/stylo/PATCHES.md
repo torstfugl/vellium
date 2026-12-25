@@ -125,3 +125,13 @@ all siblings after it. `CascadeData` in `stylist.rs` now also keeps the most
 `+` in one selector, and the selectors that count siblings with the part of
 each that the parent has to match. The embedding then restyles only as many
 siblings as `+` reaches, where nothing counts the children of the parent.
+
+## Filter `:where()` and `:is()` by the ancestors inside of them
+
+Upstream candidate. The ancestor filter takes the hashes it looks for from the
+compounds behind the first combinator. A rule such as
+`:where(.gap > :not(:last-child))`, which utility stylesheets have by the
+hundred, has its only combinator inside of `:where()`, so it was matched in
+full against every element. In `stylist.rs`, a selector that is one compound
+now takes the hashes from the one selector in its `:where()` or `:is()`. The
+results of the selectors for style sharing also get their room at once.
