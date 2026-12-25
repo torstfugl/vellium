@@ -138,19 +138,25 @@ export function insertParagraph(host: Element): void {
     host.replaceChildren(line, second);
     return selection.collapse(...startOf(second));
   }
+  const place = () => {
+    if (loose) host.append(right);
+    else block.parentNode!.insertBefore(right, block.nextSibling);
+  };
   let caret: CaretPoint | null = null;
-  if (closes) right.append(heading.test(block.localName) ? ownerDocument.createElement("br") : emptyLine(point[0], block));
-  else {
+  if (closes) {
+    right.append(heading.test(block.localName) ? ownerDocument.createElement("br") : emptyLine(point[0], block));
+    place();
+  } else {
     const within = isText(point[0]) && point[1] !== 0 && point[1] !== point[0].length;
     moveRest(within ? point : outsideInline(outsideInline(point, inner, false), inner, true), block, right);
     settleLine(inner, host, true);
+    // Its style there says which spaces need settling.
+    place();
     // A space that starts a node stays as it is, as in Chromium, and the caret goes after it.
     const first = beside([right, 0], right, true);
     if (within || first === null || isElement(first) || first.node.data[first.offset] !== " ") {
       settleLine(inner === block ? right : right.firstElementChild!, host, false);
     } else caret = [first.node, first.offset + 1];
   }
-  if (loose) host.append(right);
-  else block.parentNode!.insertBefore(right, block.nextSibling);
   selection.collapse(...caret ?? startOf(right));
 }
