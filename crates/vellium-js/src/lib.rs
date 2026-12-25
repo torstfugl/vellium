@@ -4,6 +4,7 @@
 
 #![allow(unsafe_code)]
 
+mod alarm;
 mod bindings;
 mod bitmap;
 mod broadcast;

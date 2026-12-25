@@ -239,6 +239,7 @@ fn follows_paste(message: &DocumentTask) -> bool {
 
 /// Heap observations do not wake the document or move its next deadline.
 fn receive_work(
+    alarm: &mut crate::alarm::Alarm,
     receiver: &Receiver<DocumentTask>,
     wait: Option<Duration>,
     mut sample: impl FnMut() -> serde_json::Value,
@@ -246,7 +247,7 @@ fn receive_work(
     let start = Instant::now();
     loop {
         let message = match wait {
-            Some(wait) => receiver.recv_timeout(wait.saturating_sub(start.elapsed()))?,
+            Some(wait) => alarm.recv_timeout(receiver, wait.saturating_sub(start.elapsed()))?,
             None => receiver
                 .recv()
                 .map_err(|_| RecvTimeoutError::Disconnected)?,
@@ -625,6 +626,7 @@ impl<'engine> DocumentRunner<'engine> {
         let mut pending: Option<QueuedInput> = None;
         // What came in after a paste that waits for the clipboard.
         let mut held = VecDeque::new();
+        let mut alarm = crate::alarm::Alarm::default();
         loop {
             self.shutdown.check()?;
             // The last turn stopped for what came in during it.
@@ -641,7 +643,7 @@ impl<'engine> DocumentRunner<'engine> {
             if !left {
                 self.schedule.caught_up((self.realm.clock)());
             }
-            let first = receive_work(receiver, wait, || self.isolate.heap_sample());
+            let first = receive_work(&mut alarm, receiver, wait, || self.isolate.heap_sample());
             match first {
                 Ok(message) => {
                     messages.push_back(message);

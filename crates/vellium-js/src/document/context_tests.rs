@@ -374,14 +374,19 @@ fn heap_observations_only_return_real_work_or_the_original_timeout() {
         tx.send(DocumentTask::HeapSample(samples.clone())).unwrap();
     }
     tx.send(DocumentTask::WorkerReady).unwrap();
-    let work = receive_work(&rx, None, || serde_json::json!(17)).unwrap();
+    let work = receive_work(&mut Default::default(), &rx, None, || serde_json::json!(17)).unwrap();
     assert!(matches!(work, DocumentTask::WorkerReady));
     assert_eq!(replies.try_iter().collect::<Vec<_>>(), [17, 17]);
 
     tx.send(DocumentTask::HeapSample(samples)).unwrap();
     tx.send(DocumentTask::WorkerReady).unwrap();
     assert!(matches!(
-        receive_work(&rx, Some(Duration::ZERO), || serde_json::json!(18)),
+        receive_work(
+            &mut Default::default(),
+            &rx,
+            Some(Duration::ZERO),
+            || serde_json::json!(18)
+        ),
         Err(mpsc::RecvTimeoutError::Timeout)
     ));
     assert_eq!(replies.try_recv().unwrap(), 18);

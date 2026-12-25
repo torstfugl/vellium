@@ -630,6 +630,7 @@ impl Realm {
 
     fn run(&mut self, isolate: &mut v8::OwnedIsolate, inbox: &Receiver<Command>) {
         let mut pending = VecDeque::new();
+        let mut alarm = crate::alarm::Alarm::default();
         loop {
             let wait = {
                 v8::scope!(let scope, isolate);
@@ -646,7 +647,7 @@ impl Realm {
                     TryRecvError::Empty => RecvTimeoutError::Timeout,
                     TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
                 }),
-                Some(wait) => inbox.recv_timeout(wait),
+                Some(wait) => alarm.recv_timeout(inbox, wait),
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             loop {
