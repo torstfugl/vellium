@@ -331,6 +331,7 @@ impl LayoutEngine {
         for span in spans {
             text.output.push_str(span.text);
         }
+        text.has_text |= !line_break && !text.output.is_empty();
         // A `<br>` that ends its paragraph only holds the line open.
         text.final_break = line_break && self.out.flows.ends_paragraph(node);
     }
@@ -346,6 +347,8 @@ struct PlainText {
     output: String,
     /// Some rendered content came before, even an empty piece of text.
     started: bool,
+    /// Some text came before, and not only a `<br>`.
+    has_text: bool,
     /// Trailing newlines the next content needs.
     breaks: usize,
     /// The last content is a `<br>` at the end of its paragraph.
@@ -368,9 +371,9 @@ impl PlainText {
             return;
         }
         // The extra line after a paragraph adds to a break already there,
-        // once the range has some text.
-        let count = if count == 2 && !self.output.is_empty() {
-            2
+        // also to that of a `<br>` at its end, once the range has some text.
+        let count = if count == 2 && self.has_text {
+            2.max(usize::from(self.final_break) + self.trailing_breaks())
         } else {
             usize::from(self.trailing_breaks() == 0)
         };

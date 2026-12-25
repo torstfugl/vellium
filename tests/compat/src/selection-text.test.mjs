@@ -19,6 +19,8 @@ const cases = [
   ["<div id=a><br>a<br><br>b<br></div>", all],
   ["<div id=a>one<br><br></div>", all],
   ["<div id=a><div>one</div><div><br></div><div>three</div></div>", all],
+  ["<div id=a><p>one</p><p><br></p><p><br></p><p>two<br></p><p>three</p></div>", all],
+  ["<div id=a><p><br></p><p>one</p></div>", all],
   ["<div id=a><table><tbody><tr><td></td><td>b</td></tr><tr><td>c</td><td></td></tr></tbody></table></div>", all],
   ["<div id=a>a<span style='position:absolute'>b</span>c<span style='float:left'>d</span><span style='display:inline-block'>e</span></div>", all],
   ["<div id=a style='display:flex'><span>a</span><span>b</span></div>", all],
