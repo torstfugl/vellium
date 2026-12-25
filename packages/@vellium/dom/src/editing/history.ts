@@ -11,8 +11,11 @@ import { blockOf } from "./copy.js";
 import { editingState } from "./host.js";
 import { canonicalCaret, isText } from "./text.js";
 
-/** What an edit does. Typing joins the step before it, until the selection moves. */
-export type EditKind = "insert" | "delete" | "other";
+/**
+ * What an edit does. Typing joins the step before it, until the selection
+ * moves. "delete" is Backspace, and "erase" deletes more than a character.
+ */
+export type EditKind = "insert" | "delete" | "deleteForward" | "erase" | "other";
 type Ends = readonly [anchor: Node, anchorOffset: number, focus: Node, focusOffset: number];
 type Change = {
   target: Node;
@@ -151,9 +154,9 @@ export function recordEdit(host: Element, kind: EditKind, apply: () => boolean, 
   const history = histories.get(host) ?? { undo: [], redo: [], open: false };
   histories.set(host, history);
   const last = history.undo.at(-1);
-  // A deletion right after typed text is a step of its own, as in Chromium.
-  if (last !== undefined && history.open && (joins || kind !== "other" && last.kind !== "other" &&
-      !(last.kind === "insert" && kind === "delete") && same(last.after, before))) {
+  // As in Chromium, Backspace after something else is a step of its own, which typing then joins.
+  const continues = kind === "delete" ? last?.kind === kind : kind === "insert" || kind === "deleteForward";
+  if (last !== undefined && history.open && (joins || continues && last.kind !== "other" && same(last.after, before))) {
     last.edits.push(changes);
     last.after = after;
     last.kind = kind;

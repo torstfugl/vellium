@@ -48,6 +48,8 @@ const cases = [
   [preserved("<p>a|</p>"), " ", " "],
   [preserved("<p>ab|</p>"), "shift+Enter"],
   [preserved("<p>a\nb|</p>"), "Backspace"],
+  [preserved("<p>a| b</p>"), "Enter"],
+  [preserved("a| b"), "Enter"],
   [plaintext("ab|cd"), "Enter", "x"],
   [host("ab|"), " ", "c"],
   [host("<pre>a|b</pre>"), "Enter"],
@@ -97,6 +99,12 @@ const cases = [
   [host("a|b"), "x", "ArrowLeft", "y", "ctrl+z", "ctrl+z", "ctrl+y", "ctrl+y"],
   [host("<p>a[b</p><p>c]d</p>"), "x", "ctrl+z", "ctrl+y"],
   [host("a|b"), "x", "ctrl+z", "y", "ctrl+y"],
+  // Backspace after something else is a step of its own, which typing then joins.
+  [host("abc|def"), "x", "Delete", "ctrl+z"],
+  [host("abc|def"), "Delete", "Backspace", "ctrl+z", "ctrl+z"],
+  [host("abc|def"), "Backspace", "Delete", "x", "ctrl+z"],
+  [host("abc|def"), "x", "Backspace", "y", "ctrl+z", "ctrl+z"],
+  [host("one two|"), "Backspace", "ctrl+Backspace", "ctrl+z", "ctrl+z"],
 ];
 
 const setup = markup => `(() => {

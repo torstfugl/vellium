@@ -62,6 +62,14 @@ test("keys in fields move and delete as in Chromium", {
   [`${area("abc")}<input id=i value=def><textarea id=j>ghi</textarea>`, { click: { id: "i", x: 5, y: 5 } }, "Tab"],
 ]));
 
+test("undo in fields takes back the steps that it does in Chromium", {
+  skip: process.env.VELLIUM_GPU_TESTS !== "1" || process.platform !== "linux", timeout: 180_000,
+}, () => compareInput([
+  ["Backspace", "Backspace", "x"], ["x", "y", "Backspace", "z"], ["Backspace", "Delete"], ["x", "Delete"], ["Delete", "x"], ["Delete", "Backspace"],
+  ["Backspace", "x", "Backspace", "y"], ["x", "Enter", "y"], ["Enter", "Backspace"], ["x", "ArrowLeft", "y"], ["shift+ArrowLeft", "x", "y"],
+  ["shift+ArrowLeft", "Backspace", "Backspace"], ["x", "ctrl+Backspace", "y"], ["ctrl+Delete", "ctrl+Delete"],
+].map(keys => [area("abc|def ghi jkl"), ...keys, "ctrl+z", "ctrl+z", "ctrl+z"])));
+
 const focus = id => ({ run: `document.getElementById("${id}").focus()` });
 const value = { run: 'log.push(["value", host.value])' };
 

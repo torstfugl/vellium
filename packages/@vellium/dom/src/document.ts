@@ -3365,9 +3365,11 @@ export function inputComposition(document: Document, target: number, kind: ImeKi
 }
 
 type EditState = { value: string; selection: ControlSelection };
-type HistoryEntry = { before: EditState; after: EditState; type: string; time: number };
+type HistoryEntry = { before: EditState; after: EditState; type: string };
 type EditHistory = { undo: HistoryEntry[]; redo: HistoryEntry[]; grouping: boolean };
 const editingHistory = new WeakMap<TextControl, EditHistory>();
+/** The edits that go on with the step before them. */
+const typingTypes = new Set(["insertText", "insertLineBreak", "deleteContentBackward", "deleteContentForward"]);
 
 function editState(control: TextControl): EditState {
   return { value: textOf(control), selection: selectionFor(control) };
@@ -3378,7 +3380,7 @@ function endHistoryGroup(control: TextControl): void {
   if (history !== undefined) history.grouping = false;
 }
 
-function rememberEdit(control: TextControl, before: EditState, type: string, time: number): void {
+function rememberEdit(control: TextControl, before: EditState, type: string): void {
   let history = editingHistory.get(control);
   if (history === undefined) {
     history = { undo: [], redo: [], grouping: false };
@@ -3386,17 +3388,17 @@ function rememberEdit(control: TextControl, before: EditState, type: string, tim
   }
   const after = editState(control);
   const prior = history.undo.at(-1);
-  const groupable = ["insertText", "deleteContentBackward", "deleteContentForward"].includes(type) &&
-    before.selection.start === before.selection.end;
-  if (history.grouping && groupable && prior?.type === type && prior.after.value === before.value &&
-      prior.after.selection.end === before.selection.end && time - prior.time <= 1000) {
+  // As in Chromium, Backspace after something else is a step of its own, which typing then joins.
+  const joins = type === "deleteContentBackward" ? prior?.type === type : typingTypes.has(type);
+  if (history.grouping && joins && prior?.after.value === before.value &&
+      before.selection.start === before.selection.end && prior.after.selection.end === before.selection.end) {
     prior.after = after;
-    prior.time = time;
+    prior.type = type;
   } else {
-    history.undo.push({ before, after, type, time });
+    history.undo.push({ before, after, type });
     if (history.undo.length > 100) history.undo.shift();
   }
-  history.grouping = groupable;
+  history.grouping = typingTypes.has(type) || type.startsWith("delete");
   history.redo.length = 0;
 }
 
@@ -3404,11 +3406,11 @@ function rememberEdit(control: TextControl, before: EditState, type: string, tim
 function rememberComposition(control: TextControl, before: EditState): void {
   const history = editingHistory.get(control);
   const prior = history?.undo.at(-1);
-  if (history?.grouping && prior?.type === "insertText" && prior.after.value === before.value &&
+  if (history?.grouping && prior?.after.value === before.value &&
       prior.after.selection.end === before.selection.end && before.selection.start === before.selection.end) {
     prior.after = editState(control);
     history.redo.length = 0;
-  } else rememberEdit(control, before, "insertCompositionText", 0);
+  } else rememberEdit(control, before, "insertCompositionText");
   endHistoryGroup(control);
 }
 
@@ -3434,6 +3436,7 @@ function applyEditHistory(control: TextControl, redo: boolean, time: number): bo
     setTextSelection(control, start, end, direction, false);
     return true;
   });
+  scheduleControl(control);
   textInput(control, type, null, false, time);
   return false;
 }
@@ -3510,7 +3513,7 @@ function editText(control: TextControl, range: { start: number; end: number }, d
     setTextSelection(control, caret, caret, undefined, false);
     return true;
   })) {
-    rememberEdit(control, before, inputType, time);
+    rememberEdit(control, before, inputType);
     textInput(control, inputType, inputData === null ? null : inserted, false, time);
   }
   return false;

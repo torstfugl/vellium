@@ -111,9 +111,10 @@ export function runCommand(host: Element, command: EditingCommand, time: number,
   const deletion = /^delete(Content|Word|SoftLine)(Backward|Forward)$/.exec(command);
   if (deletion !== null) {
     const forward = deletion[2] === "Forward";
+    const kind = deletion[1] !== "Content" ? "erase" : forward ? "deleteForward" : "delete";
     return run(host, {
       // Whatever the key, a selection is content.
-      inputType: selection => selection.collapsed ? command : `deleteContent${deletion[2]}`, data: null, kind: "delete",
+      inputType: selection => selection.collapsed ? command : `deleteContent${deletion[2]}`, data: null, kind,
       range: selection => selection.collapsed ?
         deletionRange(host, [selection.startContainer, selection.startOffset], units[deletion[1]], forward) : selection,
       apply(range) {
