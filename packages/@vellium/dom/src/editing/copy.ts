@@ -4,13 +4,15 @@
 import { childrenOf, Element, implementsNode, nativeRead, Text } from "../document.js";
 import type { Document, Node } from "../document.js";
 import { dispatchTrustedEvent, InputEvent } from "../events.js";
-import { newRange, StaticRange } from "../range.js";
+import { newRange, nodeIndex, StaticRange } from "../range.js";
 import type { Range } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { deleteSelection } from "./delete.js";
 import { recordEdit } from "./history.js";
-import { inLine } from "./insert.js";
+import { inLine, onLine } from "./insert.js";
 import { editingHostFor, editingState } from "./host.js";
+import { beside, endsLine } from "./text.js";
+import type { CaretPoint } from "./text.js";
 
 export type DocumentClip = {
   /** Where the copy or cut event goes: the element the selection starts in. */
@@ -118,8 +120,83 @@ function openTag(element: Element, style: string): string {
   return markup + ">";
 }
 
+/** The class of the line break that Chromium writes for the end of a selected block that has no markup of its own. */
+export const interchangeNewline = "Apple-interchange-newline";
+const newline = `<br class="${interchangeNewline}">`;
+
+/** The first caret position after a block, at text that shows or at an atom. */
+function afterBlock(block: Element): CaretPoint | null {
+  for (let node = following(block); node !== null;) {
+    if (implementsNode(node, Text)) {
+      const shown = node.data.search(/[^\t\n\f\r ]/);
+      if (shown >= 0) return [node, shown];
+    } else if (implementsNode(node, Element)) {
+      if (atoms.has(node.localName)) return [node.parentNode!, nodeIndex(node)];
+      if (unserialized.has(node.localName) || computed(node, "display") === "none") {
+        node = following(node);
+        continue;
+      }
+    }
+    node = childrenOf(node)[0] ?? following(node);
+  }
+  return null;
+}
+
+/**
+ * The selected content without the ends of blocks at its edges, which
+ * markup would lose: that of a block the selection starts at the end of,
+ * and that of the last block, if the selection ends where the next starts.
+ */
+function selectedLines(range: Range): { content: Range; before: boolean; after: boolean } {
+  const { startContainer, startOffset, endContainer, endOffset } = range;
+  const unchanged = { content: range, before: false, after: false };
+  const document = implementsNode(startContainer, Element) ? startContainer.ownerDocument : startContainer.parentElement?.ownerDocument;
+  const root = document?.documentElement;
+  if (!root || range.collapsed || !root.contains(startContainer) || !root.contains(endContainer)) return unchanged;
+  let start = onLine([startContainer, startOffset]);
+  let end = onLine([endContainer, endOffset]);
+  const last = blockOf(end[0], root);
+  const first = beside(end, last, true);
+  if (first !== null && !implementsNode(first, Element)) end = [first.node, first.offset];
+  const until = (point: CaretPoint): boolean => newRange(document!, ...end, ...end).comparePoint(...point) <= 0;
+  let before = false;
+  const block = blockOf(start[0], root);
+  if (!block.contains(end[0]) && endsLine(start, block)) {
+    const next = afterBlock(block);
+    if (next !== null && until(next)) [start, before] = [next, true];
+  }
+  const previous = beside(end, last, false);
+  // Where the line of the end starts, if the selection starts before that.
+  const edge: CaretPoint | null = previous === null ? [last, 0] :
+    implementsNode(previous, Element) && isBlock(previous) && previous.localName !== "br" ? [previous.parentNode!, nodeIndex(previous) + 1] : null;
+  let after = false;
+  let blank = false;
+  if (edge !== null && newRange(document!, ...edge, ...edge).comparePoint(...start) < 0) {
+    // The placeholder of an empty block is its end.
+    if (implementsNode(first, Element) && first.localName === "br") {
+      end = [first.parentNode!, nodeIndex(first) + 1];
+      blank = true;
+    } else after = true;
+  }
+  return before || after || blank ? { content: newRange(document!, ...start, ...end), before, after } : unchanged;
+}
+
 /** The selected markup, carrying the styles it had where it was. */
-export function selectionMarkup(range: Range): string {
+export function selectionMarkup(selected: Range): string {
+  const { content: range, before, after } = selectedLines(selected);
+  if (before && range.collapsed) return newline;
+  // The end of the block before stands right before the first content.
+  let opening = before ? newline : "";
+  const opened = (markup: string): string => {
+    const all = opening + markup;
+    opening = "";
+    return all;
+  };
+  const markup = rangeMarkup(range, opened);
+  return markup + (after ? newline : "");
+}
+
+function rangeMarkup(range: Range, opened: (markup: string) => string): string {
   function serialize(node: Node, top: boolean): string {
     if (!range.intersectsNode(node)) return "";
     if (implementsNode(node, Text)) {
@@ -127,12 +204,12 @@ export function selectionMarkup(range: Range): string {
         node === range.endContainer ? range.endOffset : node.length);
       if (data === "") return "";
       const parent = node.parentElement;
-      return top && parent ? `<span style="${escapeAttribute(styleText(parent))}">${escapeText(data)}</span>` : escapeText(data);
+      return opened(top && parent ? `<span style="${escapeAttribute(styleText(parent))}">${escapeText(data)}</span>` : escapeText(data));
     }
     if (!implementsNode(node, Element) || unserialized.has(node.localName) || computed(node, "display") === "none" ||
         computed(node, "user-select") === "none") return "";
     const children = childrenOf(node).map(child => serialize(child, false)).join("");
-    if (voidElements.has(node.localName)) return openTag(node, top ? styleText(node) : "");
+    if (voidElements.has(node.localName)) return opened(openTag(node, top ? styleText(node) : ""));
     // An element the range only touches adds nothing.
     if (children === "" && (node.contains(range.startContainer) || node.contains(range.endContainer))) return "";
     return openTag(node, top ? styleText(node) : "") + children + `</${node.localName}>`;

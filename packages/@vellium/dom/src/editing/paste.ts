@@ -7,16 +7,21 @@ import { dispatchTrustedEvent, InputEvent } from "../events.js";
 import type { DataTransfer } from "../clipboard.js";
 import { nodeIndex, StaticRange, type Range } from "../range.js";
 import { documentSelection } from "../selection.js";
-import { atoms, blockOf, blockTags, computed, documentClip, isBlock } from "./copy.js";
+import { atoms, blockOf, blockTags, computed, documentClip, interchangeNewline, isBlock } from "./copy.js";
 import { deleteSelection } from "./delete.js";
 import { recordEdit } from "./history.js";
 import { editingState } from "./host.js";
-import { inLine, splitText } from "./insert.js";
-import { adjacent, isElement, isLineBreak, isText, preservesSpaces, visibleSpaces } from "./text.js";
+import { inLine, onLine, splitText } from "./insert.js";
+import { insertParagraph } from "./paragraph.js";
+import { adjacent, beside, endsLine, isElement, isLineBreak, isText, preservesSpaces, visibleSpaces } from "./text.js";
 import type { CaretPoint as Point } from "./text.js";
 
 /** The pasted content: what joins the caret's line, and what stands between. */
-type Pasted = { nodes: Node[]; html: boolean };
+type Pasted = {
+  nodes: Node[]; html: boolean;
+  /** Whether the end of a block stands before the content, or after it. */
+  before?: boolean; after?: boolean;
+};
 
 const urlAttributes = new Set(["action", "formaction", "href", "src", "xlink:href"]);
 const dropped = new Set(["applet", "base", "embed", "link", "meta", "object", "script", "style", "template", "title"]);
@@ -103,18 +108,29 @@ function trimToFragment(body: Element): void {
   for (const node of children.filter((_, index) => index <= start || index >= end)) body.removeChild(node);
 }
 
+/** Takes the end of a block that Chromium marks at an edge of the copied markup. */
+function takeNewline(body: Element, edge: "firstChild" | "lastChild"): boolean {
+  for (let node = body[edge]; node !== null; node = node[edge]) {
+    if (!isLineBreak(node) || node.getAttribute("class") !== interchangeNewline) continue;
+    node.remove();
+    return true;
+  }
+  return false;
+}
+
 function htmlContent(host: Element, html: string): Pasted {
   // Parsed in a document that runs and loads nothing, and cleaned there.
   const body = new DOMParser().parseFromString(html, "text/html").body as unknown as Element;
   trimToFragment(body);
   sanitize(body, host.ownerDocument.baseURI);
+  const before = takeNewline(body, "firstChild"), after = takeNewline(body, "lastChild");
   let nodes = [...childrenOf(body)];
   // A bare wrapper around paragraphs adds nothing.
   while (nodes.length === 1 && isElement(nodes[0]) && nodes[0].localName === "div" && nodes[0].attributes.length === 0 &&
          childrenOf(nodes[0]).length > 0 && childrenOf(nodes[0]).every(blockElement)) {
     nodes = [...childrenOf(nodes[0])];
   }
-  return { nodes: nodes.map(node => host.ownerDocument.importNode(node, true) as Node), html: true };
+  return { nodes: nodes.map(node => host.ownerDocument.importNode(node, true) as Node), html: true, before, after };
 }
 
 /**
@@ -277,7 +293,7 @@ function insertContent(host: Element, caret: Point, pasted: Pasted): { caret: Po
     joinedFirst = true;
   }
   while (middle.length > 0 && !blockElement(middle[middle.length - 1])) tail.unshift(middle.pop()!);
-  if (tail.length === 0 && hasAfter && joins(middle[middle.length - 1])) {
+  if (tail.length === 0 && hasAfter && !pasted.after && joins(middle[middle.length - 1]) && !(pasted.html && isEmpty(middle[middle.length - 1] as Element))) {
     tail.push(...contents(middle.pop() as Element));
     joinedLast = true;
   }
@@ -288,7 +304,7 @@ function insertContent(host: Element, caret: Point, pasted: Pasted): { caret: Po
   // A lone paragraph merges into the caret's line, and closes it when it was
   // the host's own.
   if (joinedFirst && !joinedLast && middle.length === 0 && tail.length === 0) {
-    if (container === host && hasAfter) {
+    if (container === host && hasAfter && !pasted.after) {
       let after: Node | null = caret[0] === host ? childrenOf(host)[caret[1]] ?? null : caret[0].nextSibling;
       while (after !== null && !isLineBreak(after) && !(isElement(after) && isBlock(after))) after = after.nextSibling;
       if (after === null || !isLineBreak(after)) host.insertBefore(host.ownerDocument.createElement("br"), after);
@@ -323,6 +339,8 @@ function insertContent(host: Element, caret: Point, pasted: Pasted): { caret: Po
   if (right === null && joinedFirst && joinedLast && middle.length === 0) {
     parent.insertBefore(host.ownerDocument.createElement("br"), next);
   }
+  // A block the split left without content goes.
+  if (right !== null && !hasBefore && head.length === 0) container.remove();
   const rest: Node = right ?? parent;
   const restNext: Node | null = right === null ? next : right.firstChild;
   let end: Point;
@@ -330,11 +348,7 @@ function insertContent(host: Element, caret: Point, pasted: Pasted): { caret: Po
     const at = startOf(rest, restNext);
     end = insertInline(at, tail, texts);
   } else end = middle.length > 0 ? endOf(middle[middle.length - 1]) : caret;
-  // A block the split left without content goes.
-  if (right !== null) {
-    if (!hasBefore && head.length === 0) container.remove();
-    if (!hasAfter && tail.length === 0) right.remove();
-  }
+  if (right !== null && !hasAfter && tail.length === 0) right.remove();
   return { caret: end, texts, added };
 }
 
@@ -403,21 +417,73 @@ export function pasteIntoHost(target: Element, text: string | null, html: string
   }
 }
 
+/** The end of a block before pasted content: the line breaks at the caret, or the content goes on the next line. */
+function breakBefore(host: Element, caret: Point, pasted: Pasted): Point {
+  const selection = documentSelection(host.ownerDocument);
+  const block = blockOf(caret[0], host);
+  const next = beside(caret, block, true);
+  const ends = adjacent(caret, block, false) !== null && adjacent(caret, block, true) === null;
+  if (ends && isLineBreak(next) && !endsLine(caret, block)) return [next.parentNode!, nodeIndex(next) + 1];
+  if (ends && block !== host && block.nextSibling !== null) {
+    const place: Point = [block.parentNode!, nodeIndex(block) + 1];
+    return pasted.nodes.length === 0 || block.localName === "li" ? onLine(place) : place;
+  }
+  selection.collapse(...caret);
+  insertParagraph(host);
+  const line = blockOf(selection.anchorNode!, host);
+  if (!ends || line === host || line.localName === "li" || pasted.nodes.length === 0) return [selection.anchorNode!, selection.anchorOffset];
+  // Chromium leaves the new block empty and puts the content after it.
+  const place: Point = [line.parentNode!, nodeIndex(line) + (pasted.after ? 0 : 1)];
+  if (pasted.after) line.remove();
+  else line.replaceChildren();
+  return place;
+}
+
+/** The end of a block after pasted content, with the caret on the line that follows. */
+function breakAfter(host: Element, ends: boolean): void {
+  const { ownerDocument } = host;
+  const selection = documentSelection(ownerDocument);
+  const caret: Point = [selection.anchorNode!, selection.anchorOffset];
+  const block = blockOf(caret[0], host);
+  const loose = block === host || block.localName === "li";
+  if (adjacent(caret, block, true) === null && !ends) {
+    // What followed the caret is on the next line already.
+    let next: Node = block;
+    while (next !== host && next.nextSibling === null) next = next.parentNode!;
+    selection.collapse(...onLine(next === host ? caret : [next.parentNode!, nodeIndex(next) + 1]));
+  } else if (ends && isEmpty(block)) {
+    // The empty line of the content is the one that follows.
+  } else if (!ends && loose || isElement(beside(caret, block, false)) && adjacent(caret, block, false) === null) {
+    const [parent, next] = splitText(caret);
+    const line = ownerDocument.createElement("br");
+    parent.insertBefore(line, next);
+    if (!ends) selection.collapse(...isText(line.nextSibling) ? [line.nextSibling, 0] as const : [parent, nodeIndex(line) + 1] as const);
+  } else if (ends && !loose) {
+    const line = ownerDocument.createElement("div");
+    line.append(ownerDocument.createElement("br"));
+    block.parentNode!.insertBefore(line, block.nextSibling);
+    selection.collapse(line, 0);
+  } else insertParagraph(host);
+}
+
 /** Put pasted or dropped content in place of a range. */
 export function insertAtSelection(host: Element, range: Range,
                            normalized: string, html: string | null, plaintext: boolean): boolean {
   const selection = documentSelection(host.ownerDocument);
   if (!range.collapsed) deleteSelection(range, host, false);
   if (selection.anchorNode === null || !host.contains(selection.anchorNode)) return false;
-  const at: Point = inLine([selection.anchorNode, selection.anchorOffset]);
+  let at: Point = inLine([selection.anchorNode, selection.anchorOffset]);
   if (plaintext || html === null && preservesSpaces(at[0])) {
     selection.collapse(...insertRaw(host, at, normalized));
   } else {
     const container = blockOf(at[0], host);
     const pasted = html === null ? plainContent(host, normalized, at, container) : htmlContent(host, html);
+    const ends = adjacent(at, container, true) === null;
+    if (pasted.before) at = breakBefore(host, at, pasted);
     const { caret, texts, added } = insertContent(host, at, pasted);
     if (pasted.html) for (const node of added) if (node.parentNode !== null) simplifyStyles(node);
     selection.collapse(...mergeText(texts, caret));
+    if (pasted.after) breakAfter(host, ends);
   }
   return true;
 }

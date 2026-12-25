@@ -7,7 +7,7 @@ import { nodeIndex } from "../range.js";
 import { documentSelection } from "../selection.js";
 import { blockOf, isBlock } from "./copy.js";
 import { insertLineBreak, onLine, outsideInline, splitText } from "./insert.js";
-import { beside, hasContent, isElement, isLineBreak, isText, settleSpaces } from "./text.js";
+import { beside, endsLine, hasContent, isElement, isLineBreak, isText, settleSpaces } from "./text.js";
 import type { CaretPoint } from "./text.js";
 
 // Enter breaks the line in these instead of splitting them.
@@ -82,12 +82,6 @@ function moveRest(point: CaretPoint, from: Element, to: Element): void {
     next = parent.nextSibling;
     parent = parent.parentNode!;
   }
-}
-
-/** Whether nothing but a placeholder break follows a caret in its block. */
-function endsLine(point: CaretPoint, block: Element): boolean {
-  const next = beside(point, block, true);
-  return next === null || isLineBreak(next) && beside([next.parentNode!, nodeIndex(next) + 1], block, true) === null;
 }
 
 /** The first caret position in a block. */

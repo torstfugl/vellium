@@ -62,6 +62,12 @@ export function canonicalCaret(point: CaretPoint, container: Node): CaretPoint {
     [before.parentNode!, nodeIndex(before) + 1];
 }
 
+/** Whether nothing but a placeholder break follows a caret in its block. */
+export function endsLine(point: CaretPoint, block: Element): boolean {
+  const next = beside(point, block, true);
+  return next === null || isLineBreak(next) && beside([next.parentNode!, nodeIndex(next) + 1], block, true) === null;
+}
+
 /** The character beside a caret on its line, or null at the line's edge. */
 export function adjacent(point: CaretPoint, container: Node, forward: boolean): string | null {
   const next = beside(point, container, forward);

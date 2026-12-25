@@ -13,6 +13,7 @@ import { VelliumDriver } from "./vellium-driver.mjs";
 const host = (html, attributes = "contenteditable") => `<div id=h ${attributes}>${html}</div>`;
 const plain = text => ({ "text/plain": text });
 const rich = html => ({ "text/plain": "x", "text/html": html });
+const newline = '<br class="Apple-interchange-newline">';
 // The markup marks the caret with |, or the selection with [ and ].
 const pastes = [
   [host("one |two"), plain("XY")],
@@ -44,6 +45,12 @@ const pastes = [
   [host("one|two"), rich("<ul><li>A</li><li>B</li></ul>")],
   [host("<div>one|two</div>"), rich("<div>A</div>")],
   [host(""), rich("<p>A</p><p>B</p>")],
+  // A break of this class is the end of a block at the edge of what was copied.
+  ...["<p>one|two</p><p>x</p>", "<p>one|</p><p>x</p>", "<p>|two</p>", "<p>one|</p>", "<p>o[ne</p><p>tw]o</p>", "one|two<br>x"].flatMap(html =>
+    [`${newline}A`, newline, `<p>A</p>${newline}`, "<p>A</p><p><br></p>"].map(copied => [host(html), rich(copied)])),
+  ...[`${newline}A`, newline].map(copied => [host("<p>|<br></p><p>x</p>"), rich(copied)]),
+  ...["<p>one|two</p><p>x</p>", "<p>one|</p><p>x</p>", "<p>|two</p>", "<p>one|</p>"].flatMap(html =>
+    [`<p>${newline}A</p><p>B</p>`, `<p>${newline}A</p>${newline}`, `${newline}<hr>${newline}`].map(copied => [host(html), rich(copied)])),
   ["<p id=h>one|two</p>", plain("XY")],
   // Chromium on Windows writes these with CR LF, whatever the page wrote.
   [host("", "contenteditable=plaintext-only"), plain("a\r\nb")],

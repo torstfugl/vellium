@@ -168,6 +168,22 @@ test("copy and cut take the document selection as Chromium does", {
     const copied = await inVellium("c", "<p id=a>x <b>bold &amp; <i>it</i></b></p>",
       "getSelection().selectAllChildren(a)");
     assert.match(copied.html, /^<span style="[^"]*font-family:[^"]*">x <\/span><b style="[^"]*font-weight: (700|bold)[^"]*">bold &amp; <i>it<\/i><\/b>$/);
+
+    // The ends of blocks at the edges have a break of their own in the markup, as Chromium writes them.
+    const blocks = "<div id=a><p>abc</p><p>def</p><p><br></p><p>ghi</p></div>";
+    const at = index => index === 2 ? "a.children[2]" : `a.children[${index}].firstChild`;
+    const newline = '<br class="Apple-interchange-newline">';
+    for (const [from, start, to, end, html] of [
+      [0, 1, 1, 0, `<p>bc</p>${newline}`],
+      [0, 3, 1, 2, `${newline}<span>de</span>`],
+      [0, 3, 1, 0, newline],
+      [0, 1, 1, 2, "<p>bc</p><p>de</p>"],
+      [0, 3, 3, 1, `<p>${newline}def</p><p><br></p><p>g</p>`],
+      [2, 0, 3, 1, `${newline}<span>g</span>`],
+    ]) {
+      const { html: written } = await inVellium("c", blocks, select(at(from), start, at(to), end));
+      assert.equal(written.replace(/ style="[^"]*"/g, ""), html, `${from},${start} to ${to},${end}`);
+    }
   } finally {
     await browser?.close();
     await driver?.close();
