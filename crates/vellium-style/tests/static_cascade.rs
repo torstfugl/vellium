@@ -1982,6 +1982,55 @@ fn elements_that_leave_the_flat_tree_or_go_into_hidden_ones_lose_their_styles() 
     assert_eq!(update(&show, &[""], &[LIGHT], &[]), Some(1.0));
 }
 
+/// A tree that one batch makes and puts in has the styles of its place, also in
+/// the older elements that the batch moved into it.
+#[test]
+fn a_tree_made_around_older_elements_is_styled() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let setup = [
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+        record(Opcode::SheetInsert, 900, 0, 0),
+        record(Opcode::SheetInsert, 900, 1, 1),
+        record(Opcode::SheetInsert, 900, 2, 2),
+        record(Opcode::CreateElement, 100, 6, 1),
+        record(Opcode::CreateElement, 101, 6, 1),
+        record(Opcode::Insert, 100, 101, 0),
+        record(Opcode::Insert, BODY, 100, CARD),
+    ];
+    let rules = [
+        "div { width: 5px }",
+        ".in div { width: 12px }",
+        ".in div + div { width: 20px }",
+    ];
+    document
+        .apply_journal(&mut decoder, &batch_bytes(&setup, &rules))
+        .unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    assert_eq!([100, 101].map(|node| width(&document, node)), [5.0; 2]);
+    let wrap = [
+        record(Opcode::CreateElement, 200, 6, 1),
+        record(Opcode::SetAttr, 200, CLASS, 0),
+        record(Opcode::CreateElement, 201, 6, 1),
+        record(Opcode::CreateElement, 202, 6, 1),
+        record(Opcode::Insert, 201, 202, 0),
+        record(Opcode::Insert, 200, 201, 0),
+        record(Opcode::Remove, BODY, 100, 0),
+        record(Opcode::Insert, 200, 100, 0),
+        record(Opcode::Insert, BODY, 200, CARD),
+    ];
+    document
+        .apply_journal(&mut decoder, &batch_bytes(&wrap, &["in"]))
+        .unwrap();
+    cascade.update(&mut document, media).unwrap();
+    assert_eq!(
+        [200, 201, 202, 100, 101].map(|node| width(&document, node)),
+        [5.0, 12.0, 12.0, 20.0, 12.0]
+    );
+}
+
 /// Rules that look at the first child, or at what was beside the parent, from
 /// the sibling after a change.
 #[test]

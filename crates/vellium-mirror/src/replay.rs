@@ -1254,6 +1254,11 @@ impl Changes<'_> {
         self.mark_dirty(child)
     }
 
+    /// Whether this batch made the node.
+    fn is_new(&self, id: NodeId) -> bool {
+        self.document.node(id).is_none()
+    }
+
     fn child_index(&self, children: &[NodeId], child: NodeId) -> Option<usize> {
         let mut near = self.last_index.saturating_sub(1)..self.last_index + 2;
         near.find(|&index| children.get(index) == Some(&child))
@@ -1271,6 +1276,11 @@ impl Changes<'_> {
         child: NodeId,
         next: Option<NodeId>,
     ) -> Result<(), ReplayError> {
+        // A tree made in this batch has no styles that its edits could change.
+        // It gets them all when its topmost node goes into an older one.
+        if self.is_new(parent) && self.is_new(child) {
+            return Ok(());
+        }
         match &self.node(child)?.kind {
             NodeKind::Element(_) => {
                 let mut following = next;
