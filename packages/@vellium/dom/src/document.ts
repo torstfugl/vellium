@@ -3248,7 +3248,8 @@ export function finishComposition(document: Document, time?: number): void {
     }
     if (textOf(control) !== current.committed) writeValue(control, textOf(control));
     writeSelection(control, selectionFor(control));
-    if (textOf(control) === current.value && textOf(control) !== current.before.value) rememberComposition(control, current.before);
+    // As in Chromium, one that was given up is a step as well.
+    if (textOf(control) === current.value) rememberComposition(control, current.before);
   }
   if (control.isConnected) fireComposition(control, "compositionend", current.text, time);
 }

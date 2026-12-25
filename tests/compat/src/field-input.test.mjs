@@ -93,6 +93,8 @@ test("fields report what the user entered as in Chromium", {
   // A composition can be taken back.
   [input("a|b"), { compose: "に" }, { compose: "" }],
   [input("a|b"), { compose: "に" }, { compose: "にほ" }, { commit: "日本" }],
+  // One that was given up leaves nothing to redo.
+  [input("a|b"), "x", "ctrl+z", { compose: "に" }, { compose: "" }, "ctrl+y"],
   // Keys that act on links, summaries and radio buttons.
   ["<a id=a href='#x'>x</a>", focus("a"), "Enter"],
   ["<details><summary id=a>x</summary>y</details>", focus("a"), "Enter", " "],
