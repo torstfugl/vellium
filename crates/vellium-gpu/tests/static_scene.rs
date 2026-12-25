@@ -5262,3 +5262,38 @@ fn a_faded_page_that_grows_below_the_window_draws_nothing_again() {
         previous = Some(next);
     }
 }
+
+/// A dialog over a page that a backdrop filter blurs all of. What is under the
+/// filter is kept, and what is under the dialog is not drawn.
+#[test]
+fn a_dialog_over_a_blurred_page_stays_when_something_in_it_blinks() {
+    let Some(mut gpu) = gpu() else { return };
+    let window = Rect::new(0.0, 0.0, 600.0, 400.0);
+    let mut scene = Scene::new([600, 400], 1.0, solid(color(1.0, 1.0, 1.0)));
+    scene.add(
+        ROOT,
+        Rect::new(0.0, 0.0, 300.0, 400.0),
+        solid(color(1.0, 0.0, 0.0)),
+    );
+    let mut style = solid(PaintColor::srgb(0.0, 0.0, 0.0, 0.3));
+    style.properties.backdrop_filters = Box::new([Filter::Blur(4.0)]);
+    scene.add(ROOT, window, style);
+    let dialog = Rect::new(100.0, 50.0, 400.0, 300.0);
+    let mut style = solid(color(0.9, 0.9, 0.9));
+    style.stacking.position = PositionKind::Fixed;
+    let dialog = scene.add(ROOT, dialog, style).id;
+    let caret = Rect::new(200.0, 100.0, 2.0, 20.0);
+    let caret = scene.add(dialog, caret, solid(color(0.0, 0.0, 0.0))).id;
+    let mut previous = scene.commit(ResourceSeq(0));
+    assert_tiles_equal(&mut gpu, &previous);
+    for step in 2..6 {
+        let style = &mut scene.tree.nodes.get_mut(&caret).unwrap().style;
+        let shade = if step % 2 == 0 { 0.9 } else { 0.0 };
+        Arc::make_mut(style).art.background_color = color(shade, shade, shade);
+        let mut next = scene.commit(ResourceSeq(0));
+        next.id = FrameId(step);
+        next.frame.damage = frame_damage(&previous, next.viewport, &next.frame, ResourceSeq(0));
+        assert_tiles_equal(&mut gpu, &next);
+        previous = next;
+    }
+}

@@ -514,14 +514,25 @@ impl StaticRenderer {
                     let ready = kept.has(needed);
                     if ready {
                         regions = Regions::new(frame, &matrices, areas.clone(), Some(id));
-                    } else {
-                        kept.add(needed);
                     }
-                    below = Some((&*kept, ready));
+                    below = Some((kept, ready));
                 }
             }
         }
         let mut data = self.prepare(frame, matrices, &regions)?;
+        let nodes = &*frame.frame.property_trees.effects;
+        let below = below.and_then(|(kept, ready)| {
+            // An opaque box over the areas leaves out the filter and all under it.
+            let id = Some(kept.id);
+            let mut batches = data.batches.iter();
+            if !batches.any(|batch| child_of(nodes, EffectId(0), batch.effect) == id) {
+                return None;
+            }
+            if !ready {
+                kept.add(&regions.outside[kept.id.0 as usize]);
+            }
+            Some((&*kept, ready))
+        });
         if partial {
             data.start_white(viewport);
         }
@@ -1009,6 +1020,18 @@ impl StaticRenderer {
     }
 }
 
+/// The group in `parent` that has `node` in it.
+fn child_of(nodes: &[EffectNode], parent: EffectId, mut node: EffectId) -> Option<EffectId> {
+    while node != parent && node != EffectId(0) {
+        let ancestor = nodes[node.0 as usize].parent;
+        if ancestor == parent {
+            return Some(node);
+        }
+        node = ancestor;
+    }
+    None
+}
+
 fn whole_window(frame: &CommittedFrame) -> PixelRect {
     let [width, height] = frame.viewport.device;
     [0, 0, width, height]
@@ -1340,7 +1363,8 @@ impl Passes<'_> {
             && group == EffectId(0)
         {
             below.surface.copy(self.encoder, target, &areas);
-            let under = |batch: &&Batch| self.child_of(group, batch.effect) != Some(below.id);
+            let under =
+                |batch: &&Batch| child_of(self.nodes, group, batch.effect) != Some(below.id);
             batches = &batches[batches.iter().take_while(under).count()..];
         }
         let mut round = Round::default();
@@ -1353,12 +1377,11 @@ impl Passes<'_> {
                     .count();
                 round.steps.push(Step::Draw(&batches[..count]));
             } else {
-                let child = self
-                    .child_of(group, first.effect)
+                let child = child_of(self.nodes, group, first.effect)
                     .expect("effect tree encloses its batches");
                 count = batches
                     .iter()
-                    .take_while(|batch| self.child_of(group, batch.effect) == Some(child))
+                    .take_while(|batch| child_of(self.nodes, group, batch.effect) == Some(child))
                     .count();
                 let child_batches = &batches[..count];
                 if let Some(layer) = self.layer(child, child_batches) {
@@ -1469,17 +1492,6 @@ impl Passes<'_> {
                 }
             }
         }
-    }
-
-    fn child_of(&self, parent: EffectId, mut node: EffectId) -> Option<EffectId> {
-        while node != parent && node != EffectId(0) {
-            let ancestor = self.nodes[node.0 as usize].parent;
-            if ancestor == parent {
-                return Some(node);
-            }
-            node = ancestor;
-        }
-        None
     }
 
     /// Rasterize mask instances, each in its own part of an area. The rest stays
