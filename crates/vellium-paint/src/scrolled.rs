@@ -101,7 +101,7 @@ pub fn scrolled(
         return None;
     }
     let port = project_bounds(node.scrollport, space)?;
-    let matched = Matched::find(&old.display_list, &next.display_list)?;
+    let matched = Matched::find(&old.display_list, &next.display_list);
     let motions = trees.map(|trees| motions(trees, id));
 
     let mut scroll = Scroll {

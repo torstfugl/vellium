@@ -1700,7 +1700,7 @@ fn damage_covers_the_items_that_changed_came_or_went() {
         let tree = tree(std::iter::once(root).chain(boxes));
         build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap()
     };
-    let mut full = 0;
+    let mut reordered = 0;
     for _ in 0..500 {
         let old: Vec<(u64, f32)> = (2..2 + below(8) as u64).map(|id| (id, 10.0)).collect();
         let mut new = old.clone();
@@ -1715,11 +1715,16 @@ fn damage_covers_the_items_that_changed_came_or_went() {
             }
         }
         let kept: Vec<_> = new.iter().map(|b| b.0).filter(|&id| id < 20).collect();
+        let height = |list: &[(u64, f32)], id| list.iter().find(|b| b.0 == id).map(|b| b.1);
+        // Where each box differs, as its left edge, top and height.
         let mut expected = Vec::new();
-        for (list, other) in [(&old, &new), (&new, &old)] {
-            for item in list.iter().filter(|item| !other.contains(item)) {
-                expected.push([item.0 as f32 * 20.0 - 1.0, item.1 + 2.0]);
-            }
+        for (id, from) in (2..30).map(|id| (id, height(&old, id))) {
+            let (top, bottom) = match (from, height(&new, id)) {
+                (Some(from), Some(to)) if from < to => (from, to),
+                (None, Some(alone)) | (Some(alone), None) => (0.0, alone),
+                _ => continue,
+            };
+            expected.push([id as f32 * 20.0 - 1.0, 9.0 + top, bottom - top + 2.0]);
         }
         let previous = crate::CommittedFrame {
             id: vellium_types::render::FrameId(1),
@@ -1731,20 +1736,45 @@ fn damage_covers_the_items_that_changed_came_or_went() {
         };
         let damage = crate::frame_damage(&previous, viewport, &frame(&new), ResourceSeq(0));
         let crate::Damage::Rects { rects, .. } = damage else {
-            assert!(!kept.is_sorted(), "{old:?} to {new:?}");
-            full += 1;
-            continue;
+            panic!("{old:?} to {new:?}");
         };
-        assert!(kept.is_sorted(), "{old:?} to {new:?}");
         let mut rects: Vec<_> = rects
             .iter()
-            .map(|rect| [rect.origin.x, rect.size.height])
+            .map(|rect| [rect.origin.x, rect.origin.y, rect.size.height])
             .collect();
+        if !kept.is_sorted() {
+            reordered += 1;
+            // Those that have another place among the others are drawn again as
+            // a whole, and no more of them than it takes.
+            let whole = |rect: &[f32; 3], b: &(u64, f32)| {
+                *rect == [b.0 as f32 * 20.0 - 1.0, 9.0, b.1 + 2.0]
+            };
+            let drawn = |list: &[(u64, f32)]| -> Vec<u64> {
+                let drawn = list
+                    .iter()
+                    .filter(|b| rects.iter().any(|rect| whole(rect, b)));
+                drawn.map(|b| b.0).collect()
+            };
+            let again = drawn(&new);
+            let left: Vec<_> = kept.iter().filter(|id| !again.contains(id)).collect();
+            assert!(left.is_sorted(), "{old:?} to {new:?}");
+            // Three edits at most, and a swap moves two.
+            assert!(kept.len() - left.len() <= 6, "{old:?} to {new:?}");
+            let covers = |part: &[f32; 3]| {
+                rects.iter().any(|rect| {
+                    rect[0] == part[0]
+                        && rect[1] <= part[1]
+                        && rect[1] + rect[2] >= part[1] + part[2]
+                })
+            };
+            assert!(expected.iter().all(covers), "{old:?} to {new:?}");
+            continue;
+        }
         rects.sort_by(|a, b| a.partial_cmp(b).unwrap());
         expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(rects, expected, "{old:?} to {new:?}");
     }
-    assert!((20..400).contains(&full), "{full} full");
+    assert!((20..400).contains(&reordered), "{reordered} reordered");
 }
 
 mod groups {

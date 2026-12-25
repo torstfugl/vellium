@@ -9,7 +9,8 @@ use vellium_types::{
 };
 
 use crate::{
-    CommittedFrame, Damage, DisplayItem, EffectId, Frame, Matrix, Primitive, PropertyTrees,
+    BorderSide, BorderStyle, CommittedFrame, Damage, DisplayItem, EffectId, Frame, Matrix,
+    Primitive, PropertyTrees, RoundedRect,
     aligned::aligned,
     hit::world_transforms,
     planes, planes_of,
@@ -152,7 +153,8 @@ pub fn drawn_damage(
 pub(crate) struct Matched {
     /// The place in the old list of each item in the next one that was there.
     pub kept: Vec<Option<usize>>,
-    /// The items of the old list that left.
+    /// The items of the old list that left, or have another place among the
+    /// others. Those count as new in the next list.
     pub gone: Vec<usize>,
     /// The place in the next list of each item of the old one, as [`Change`]
     /// has it.
@@ -160,8 +162,7 @@ pub(crate) struct Matched {
 }
 
 impl Matched {
-    /// `None` if the shared items are in another order.
-    pub fn find(olds: &[DisplayItem], nexts: &[DisplayItem]) -> Option<Self> {
+    pub fn find(olds: &[DisplayItem], nexts: &[DisplayItem]) -> Self {
         // Most items keep their place from either end of the list, and only
         // those between have to be looked up.
         let same = |(a, b): &(&DisplayItem, &DisplayItem)| (a.document, a.id) == (b.document, b.id);
@@ -177,42 +178,61 @@ impl Matched {
             .enumerate()
             .map(|(index, item)| ((item.document, item.id), start + index))
             .collect();
-        let mut last = None;
-        let mut kept = Vec::with_capacity(nexts.len());
+        let middle = &nexts[start..nexts.len() - end];
+        let mut found: Vec<_> = middle
+            .iter()
+            .map(|next| before.remove(&(next.document, next.id)))
+            .collect();
+        keep_order(&mut found);
+        let last = (olds.len() - end..olds.len()).map(Some);
+        let kept: Vec<_> = (0..start).map(Some).chain(found).chain(last).collect();
         let mut places = vec![0; olds.len()];
-        for (index, next) in nexts.iter().enumerate() {
-            let old = if index < start {
-                Some(index)
-            } else if index >= nexts.len() - end {
-                Some(index + olds.len() - nexts.len())
-            } else if let Some(index) = before.remove(&(next.document, next.id)) {
-                if last.is_some_and(|last| index < last) {
-                    return None;
-                }
-                last = Some(index);
-                Some(index)
-            } else {
-                None
-            };
-            if let Some(old) = old {
+        for (index, old) in kept.iter().enumerate() {
+            if let Some(old) = *old {
                 places[old] = index + 1;
             }
-            kept.push(old);
         }
-        let left = |&index: &usize| {
-            let old = &olds[index];
-            before.contains_key(&(old.document, old.id))
-        };
-        let gone = (start..olds.len() - end).filter(left).collect();
+        let gone = (start..olds.len() - end)
+            .filter(|&index| places[index] == 0)
+            .collect();
         for index in 1..places.len() {
             places[index] = places[index].max(places[index - 1]);
         }
-        Some(Self { kept, gone, places })
+        Self { kept, gone, places }
     }
 }
 
-/// The items that draw differently. `None` if where they draw is unknown or the
-/// order of the others changed.
+/// Drops as few of the places as it takes for the others to go up.
+fn keep_order(places: &mut [Option<usize>]) {
+    if places.iter().flatten().is_sorted() {
+        return;
+    }
+    // The longest run that goes up. For each length, the index that ends such a
+    // run at the lowest place, and for each index the one before it.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut previous = vec![None; places.len()];
+    for (index, place) in places.iter().enumerate() {
+        if place.is_some() {
+            let length = ends.partition_point(|&end| places[end] < *place);
+            previous[index] = length.checked_sub(1).map(|shorter| ends[shorter]);
+            match ends.get_mut(length) {
+                Some(end) => *end = index,
+                None => ends.push(index),
+            }
+        }
+    }
+    let mut stays = vec![false; places.len()];
+    let mut at = ends.last().copied();
+    while let Some(index) = at {
+        stays[index] = true;
+        at = previous[index];
+    }
+    for (place, stays) in places.iter_mut().zip(stays) {
+        *place = place.filter(|_| stays);
+    }
+}
+
+/// The items that draw differently. `None` if where they draw is unknown.
 fn differences(
     (old, before_world): Drawn<'_>,
     (next, world): Drawn<'_>,
@@ -220,48 +240,191 @@ fn differences(
     viewport: Viewport,
 ) -> Option<Vec<Change>> {
     let (olds, nexts) = (&old.display_list, &next.display_list);
-    let Matched { kept, gone, places } = Matched::find(olds, nexts)?;
+    let Matched { kept, gone, places } = Matched::find(olds, nexts);
     let same_list = Arc::ptr_eq(olds, nexts);
+    // There the change of one can show in others.
+    let spatial = !planes(&next.property_trees.transforms).is_empty();
     // The items that draw differently, from the old list and the new one, each
     // with its place in the new one as `Change` has it.
     let mut changed_old = Vec::new();
     let mut changed_next = Vec::new();
+    let mut changes = Vec::new();
+    let mut add = |item: &DisplayItem, world: &[Matrix], at: usize, area: Rect| {
+        let effect = item.properties.effect;
+        let area = drawn_part(item, area, world, viewport)?;
+        changes.extend(in_window(area, viewport).map(|area| Change { at, effect, area }));
+        Some(())
+    };
     for (index, (next, kept)) in nexts.iter().zip(kept).enumerate() {
         let Some(old) = kept else {
             changed_next.push(index);
             continue;
         };
         let moves = moved.is_some_and(|m| m.has(next));
-        if moves || (!same_list && &olds[old] != next) {
-            changed_old.push(old);
-            changed_next.push(index);
+        if !moves && (same_list || &olds[old] == next) {
+            continue;
         }
+        if !moves
+            && !spatial
+            && let Some(sides) = changed_sides(&olds[old], next)
+        {
+            for side in sides {
+                add(next, world, index + 1, side)?;
+            }
+            continue;
+        }
+        changed_old.push(old);
+        changed_next.push(index);
     }
     changed_old.extend(gone);
     add_contexts(old, &mut changed_old, next, &mut changed_next);
-    let mut changes = Vec::new();
-    let mut add = |item: &DisplayItem, world: &[Matrix], at: usize| {
-        let Some(area) = drawn_area(item, world, viewport) else {
-            return false;
-        };
-        let effect = item.properties.effect;
-        changes.extend(in_window(area, viewport).map(|area| Change { at, effect, area }));
-        true
+    for index in changed_old {
+        let item = &olds[index];
+        add(item, before_world, places[index], item.ink()?)?;
+    }
+    for index in changed_next {
+        add(&nexts[index], world, index + 1, nexts[index].ink()?)?;
+    }
+    Some(changes)
+}
+
+/// How far from the edges of a box its round corners show, with room for the
+/// snap to whole pixels. Zero without any.
+fn corners(shape: &RoundedRect) -> f32 {
+    let radii = shape.radii.iter();
+    let largest = radii.fold(0.0, |most: f32, radius| {
+        most.max(radius.width).max(radius.height)
+    });
+    if largest > 0.0 { largest + 2.0 } else { 0.0 }
+}
+
+/// Where the shadow of a box shows. It leaves out the box itself.
+fn around(shape: &RoundedRect, bounds: Rect) -> [Rect; 4] {
+    let corner = corners(shape);
+    let [left, top] = [bounds.origin.x, bounds.origin.y];
+    let [from_x, from_y] = [shape.rect.origin.x + corner, shape.rect.origin.y + corner];
+    let [to_x, to_y] = [shape.rect.max_x() - corner, shape.rect.max_y() - corner];
+    let [right, bottom] = [bounds.max_x(), bounds.max_y()];
+    [
+        Rect::new(left, top, right - left, from_y - top),
+        Rect::new(left, to_y, right - left, bottom - to_y),
+        Rect::new(left, top, from_x - left, bottom - top),
+        Rect::new(to_x, top, right - to_x, bottom - top),
+    ]
+}
+
+/// Whether no corner is an ellipse. Where the arc of one starts, its soft edge
+/// has a small step, and the size of the box decides which side of that a pixel
+/// is on.
+fn round(shape: &RoundedRect) -> bool {
+    let mut radii = shape.radii.iter();
+    radii.all(|radius| radius.width == radius.height)
+}
+
+/// The inner edge of a border. Sides of other widths make its corners ellipses.
+fn inner(shape: &RoundedRect, sides: &[BorderSide; 4]) -> RoundedRect {
+    shape.inset(sides.map(|side| side.width.max(0.0)))
+}
+
+/// Where two sides of other colors meet, the size of the box decides which of
+/// them takes a pixel.
+fn one_solid_color(sides: &[BorderSide; 4]) -> bool {
+    let mut shown = sides.iter().filter(|side| side.width > 0.0).peekable();
+    let color = shown.peek().map(|side| side.color);
+    shown.all(|side| side.style == BorderStyle::Solid && Some(side.color) == color)
+}
+
+/// Where a box looks different whose edges are elsewhere, in its own space.
+/// `None` if more than that can differ, or if it is less to draw the box where it
+/// was and where it is. A page that grows below the window leaves what is in the
+/// window as it is.
+fn changed_sides(old: &DisplayItem, next: &DisplayItem) -> Option<Vec<Rect>> {
+    if old.properties != next.properties {
+        return None;
+    }
+    // How far from its edges a box can look different than further in.
+    let (a, b, depth) = match (&old.primitive, &next.primitive) {
+        (
+            Primitive::RoundedRect { shape: a, color: x },
+            Primitive::RoundedRect { shape: b, color: y },
+        ) if x == y => (a, b, 0.0),
+        (Primitive::Border { shape: a, sides: x }, Primitive::Border { shape: b, sides: y })
+            if x == y && one_solid_color(x) && round(&inner(a, x)) =>
+        {
+            (
+                a,
+                b,
+                x.iter().fold(0.0, |most: f32, side| most.max(side.width)),
+            )
+        }
+        (
+            Primitive::Shadow {
+                shape: a,
+                shadow: x,
+            },
+            Primitive::Shadow {
+                shape: b,
+                shadow: y,
+            },
+        ) if x == y && !x.inset => {
+            return Some([around(a, old.bounds), around(b, next.bounds)].concat());
+        }
+        _ => return None,
     };
-    let known = changed_old
-        .iter()
-        .all(|&index| add(&olds[index], before_world, places[index]))
-        && changed_next
-            .iter()
-            .all(|&index| add(&nexts[index], world, index + 1));
-    known.then_some(changes)
+    let corner = corners(a);
+    // In a box that its corners fill, all of them get smaller once it is
+    // snapped to whole pixels.
+    let fits = |shape: &RoundedRect| {
+        let least = shape.rect.size.width.min(shape.rect.size.height);
+        least > 0.0 && least >= 2.0 * corner
+    };
+    if !round(a) || a.radii != b.radii || !fits(a) || !fits(b) {
+        return None;
+    }
+    let depth = depth.max(corner);
+    let (from, to) = (old.bounds, next.bounds);
+    let [left, top] = [
+        from.origin.x.min(to.origin.x),
+        from.origin.y.min(to.origin.y),
+    ];
+    let [right, bottom] = [from.max_x().max(to.max_x()), from.max_y().max(to.max_y())];
+    let mut sides = Vec::new();
+    if a.rect.origin.y != b.rect.origin.y {
+        let end = a.rect.origin.y.max(b.rect.origin.y) + depth;
+        sides.push(Rect::new(left, top, right - left, end - top));
+    }
+    if a.rect.max_y() != b.rect.max_y() {
+        let start = a.rect.max_y().min(b.rect.max_y()) - depth;
+        sides.push(Rect::new(left, start, right - left, bottom - start));
+    }
+    if a.rect.origin.x != b.rect.origin.x {
+        let end = a.rect.origin.x.max(b.rect.origin.x) + depth;
+        sides.push(Rect::new(left, top, end - left, bottom - top));
+    }
+    if a.rect.max_x() != b.rect.max_x() {
+        let start = a.rect.max_x().min(b.rect.max_x()) - depth;
+        sides.push(Rect::new(start, top, right - start, bottom - top));
+    }
+    let size = |rect: Rect| rect.size.width * rect.size.height;
+    let drawn: f32 = sides.iter().copied().map(size).sum();
+    (drawn < size(from) + size(to)).then_some(sides)
 }
 
 /// Where an item leaves pixels, with the edge that antialiasing gives it.
 /// `None` if that has no bounds.
 pub(crate) fn drawn_area(item: &DisplayItem, world: &[Matrix], viewport: Viewport) -> Option<Rect> {
+    drawn_part(item, item.ink()?, world, viewport)
+}
+
+/// The same for a part of what an item draws, in its own space.
+fn drawn_part(
+    item: &DisplayItem,
+    part: Rect,
+    world: &[Matrix],
+    viewport: Viewport,
+) -> Option<Rect> {
     let matrix = world[item.properties.transform.0 as usize];
-    let bounds = project_bounds(item.ink()?, matrix)?;
+    let bounds = project_bounds(part, matrix)?;
     // A path's sprite can snap to the pixel beside it, and the corner of a
     // turned box has its soft edge further out.
     let turned = matrix[0][1] != 0.0 || matrix[1][0] != 0.0;
