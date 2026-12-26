@@ -223,3 +223,26 @@ test("a drag stops at unselectable content and once the page removes the selecti
   updateDocumentPress(press, body, 0, 0, 1);
   assert.equal(selection.rangeCount, 0);
 });
+
+test("contenteditable on an element outside the document does not look at the selection", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  installDOM({}, document);
+  const { body } = document;
+  const editor = body.appendChild(document.createElement("div"));
+  editor.contentEditable = "true";
+  const text = editor.appendChild(document.createTextNode("text"));
+  editor.focus();
+  document.getSelection().collapse(text, 1);
+  let looks = 0;
+  editor.getAttribute = function (name) {
+    looks += 1;
+    return Object.getPrototypeOf(this).getAttribute.call(this, name);
+  };
+  const added = document.createElement("div");
+  added.setAttribute("contenteditable", "false");
+  assert.equal(looks, 0);
+  assert.equal(added.isContentEditable, false);
+  body.appendChild(document.createElement("div")).setAttribute("contenteditable", "false");
+  assert.notEqual(looks, 0, "the way the test counts");
+});

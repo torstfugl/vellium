@@ -1630,7 +1630,7 @@ const clicking = new WeakSet<HTMLElement>();
 type TextControl = HTMLInputElement | HTMLTextAreaElement;
 const editableInputTypes = new Set(["text", "search", "url", "tel", "password", "email", "number"]);
 
-function textControl(element: EventTarget | null): element is TextControl {
+export function textControl(element: EventTarget | null): element is TextControl {
   return implementsNode(element, HTMLTextAreaElement) || implementsNode(element, HTMLInputElement) && editableInputTypes.has(element.type);
 }
 
@@ -2406,7 +2406,8 @@ export class HTMLElement extends Element {
     if (name === "contenteditable") {
       const parent = this.parentElement;
       updateEditability(this, parent !== null && !!nodeState(parent).editable);
-      publishSelection(this.ownerDocument);
+      // The selection and its host are in the document. An editor sets this on each element before it goes in.
+      if (this.isConnected) publishSelection(this.ownerDocument);
     }
     if (name === "href" && this.localName === "base") documents.get(this.ownerDocument)!.baseElements = true;
     if (name === "disabled" && (implementsNode(this, HTMLInputElement) || implementsNode(this, HTMLTextAreaElement) ||
