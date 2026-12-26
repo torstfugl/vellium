@@ -98,11 +98,17 @@ const cases = {
   "a focused field below": `run(kids(12) + "<input id=i style='display:block;height:20px;margin:0;padding:0;border:0'>" + kids(20).replaceAll("id=d", "id=e"), 500, async () => { $("i").focus({ preventScroll: true }); box.scrollTop = 501; await frames(2); add($("d11")); })`,
   "a focused editor below": `run(kids(12) + "<div id=i contenteditable>edit</div>" + kids(20).replaceAll("id=d", "id=e"), 500, async () => { $("i").focus({ preventScroll: true }); box.scrollTop = 501; await frames(2); add($("d11")); })`,
   "a focused editor around": `run("<div id=i class=auto contenteditable>" + kids(30) + "</div>", 170, async () => { $("i").focus({ preventScroll: true }); box.scrollTop = 171; await frames(2); add($("d3")); })`,
-  "a scroller in a scroller": `run("<div id=in style='height:120px;overflow:auto'>" + kids(20).replaceAll("<div", "<div style='height:50px'") + "</div>" + kids(20).replaceAll("id=d", "id=e"), 40, async () => { $("in").scrollTop = 200; await frames(2); add($("d1")); await frames(2); return $("in").scrollTop; })`,
   "one that turns absolute": `run(kids(), 500, () => { $("d20").style.position = "absolute"; add($("d2")); })`,
   "an image above without a size": `run(kids(), 500, () => { const image = new Image(); image.style.display = "block"; image.src = "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='40'/>"; $("d2").before(image); return new Promise(done => image.onload = () => requestAnimationFrame(() => done())); })`,
   "the property": `run(kids(1), 0, () => [box.style.overflowAnchor === "", getComputedStyle(box).overflowAnchor, CSS.supports("overflow-anchor", "none"), CSS.supports("overflow-anchor", "visible")].join())`,
 };
+/**
+ * The outer box holds on to something in the inner one, which puts it back in
+ * place. Chromium scrolls the outer one first on some runs, and then it moves.
+ */
+const nested = `run("<div id=in style='height:120px;overflow:auto'>" + kids(20).replaceAll("<div", "<div style='height:50px'") + "</div>" + kids(20).replaceAll("id=d", "id=e"), 40, async () => { $("in").scrollTop = 200; await frames(2); add($("d1")); await frames(2); return $("in").scrollTop; })`;
+const stays = "40 40 230", moves = "70 70 scroll70 230";
+
 /** Runs a script and waits for the text it ends with. */
 async function ask(driver, script) {
   await driver.eval(`window.answer = undefined; Promise.resolve(${script}).then(String, String).then(text => { answer = text; }); undefined`);
@@ -142,6 +148,11 @@ test("scroll anchoring works as in Chromium", {
         assert.equal(actual, expected);
       });
     }
+    await t.test("a scroller in a scroller", async () => {
+      const [chromium, vellium] = await Promise.all(drivers.map(driver => ask(driver, nested)));
+      assert.ok([stays, moves].includes(chromium), chromium);
+      assert.equal(vellium, stays);
+    });
   } finally {
     for (const driver of drivers) await driver.close();
     fs.rmSync(work, { recursive: true, force: true });

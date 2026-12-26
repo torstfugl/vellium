@@ -6,6 +6,7 @@ use crate::{
     anchor::{Anchor, Anchoring},
     fragments::Changes,
 };
+use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Point, ScrollOffset,
     engine::ScrollerOffset,
@@ -156,24 +157,34 @@ impl ScrollState {
         }
     }
 
-    /// How far each box has to scroll to keep its anchor in place. This comes
-    /// before any of them does, as one can be in another.
-    pub fn follow_anchors(&mut self, anchoring: &Anchoring<'_>) -> Vec<(NodeId, f32)> {
-        let mut moves = Vec::new();
-        for (&owner, position) in &mut self.positions {
-            let Some(anchor) = position.anchor else {
-                continue;
-            };
-            let scroller = self.fragments.get(&owner);
-            let scroller = scroller.and_then(|id| anchoring.geometry.tree.nodes.get(id));
-            match scroller.and_then(|scroller| anchoring.moved(scroller, anchor)) {
-                None => position.anchor = None,
-                Some(0.0) => {}
-                Some(_) if anchoring.is_held(anchor, owner) => position.anchor = None,
-                Some(by) => moves.push((owner, by)),
+    /// The boxes that hold on to something, inner ones first. The anchor of an
+    /// outer box can be in one of them, which may put it back in place.
+    pub fn anchored(&self, document: &Document) -> Vec<NodeId> {
+        let depth = |&node: &NodeId| {
+            std::iter::successors(Some(node), |&node| document.flat_parent(node)).count()
+        };
+        let held = self.positions.iter().filter(|(_, at)| at.anchor.is_some());
+        let mut owners: Vec<_> = held.map(|(&owner, _)| owner).collect();
+        if owners.len() > 1 {
+            owners.sort_by_cached_key(|owner| std::cmp::Reverse(depth(owner)));
+        }
+        owners
+    }
+
+    /// How far a box has to scroll to keep its anchor in place.
+    pub fn follow_anchor(&mut self, anchoring: &Anchoring<'_>, owner: NodeId) -> Option<f32> {
+        let position = self.positions.get_mut(&owner)?;
+        let anchor = position.anchor?;
+        let scroller = self.fragments.get(&owner);
+        let scroller = scroller.and_then(|id| anchoring.geometry.tree.nodes.get(id));
+        match scroller.and_then(|scroller| anchoring.moved(scroller, anchor)) {
+            Some(0.0) => None,
+            Some(by) if !anchoring.is_held(anchor, owner) => Some(by),
+            _ => {
+                position.anchor = None;
+                None
             }
         }
-        moves
     }
 
     /// Scrolls a box down along with its anchor, which it keeps.

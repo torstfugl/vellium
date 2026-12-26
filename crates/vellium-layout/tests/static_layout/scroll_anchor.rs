@@ -14,7 +14,8 @@ use super::{BODY, Fixture, editor::Edits, find, query_tests::input};
 const CSS: &str = "body { margin: 0 }
     .box { width: 80px; height: 100px; overflow: auto }
     .a { height: 20px } .b { height: 33px } .c { height: 7.5px; margin: 3px 0 }
-    .none { overflow-anchor: none }";
+    .none { overflow-anchor: none }
+    .inner { height: 60px; overflow: auto }";
 
 struct Page {
     engine: StaticDocument<'static>,
@@ -100,6 +101,33 @@ fn an_insert_above_scrolls_the_box_along() {
     page.insert(3, "b");
     page.update();
     assert_eq!(page.offset(), 200.0);
+}
+
+/// The outer box holds on to something in the inner one, which scrolls along.
+#[test]
+fn a_box_around_one_that_scrolls_along_stays() {
+    let mut page = Page::new("box", 30);
+    page.insert(0, "inner");
+    let inner = page.rows[0];
+    let rows: Vec<_> = (0..20)
+        .map(|_| {
+            let row = page.edits.create("div");
+            page.edits.attribute(row, "class", "a");
+            page.edits.insert(inner, row, 0);
+            row
+        })
+        .collect();
+    page.update();
+    page.edits
+        .record(Opcode::ScrollTo, inner, 0, 100_f32.to_bits());
+    page.scroll_to(10.0);
+    let row = page.edits.create("div");
+    page.edits.attribute(row, "class", "b");
+    page.edits.insert(inner, row, rows[1]);
+    page.update();
+    let tree = page.engine.snapshot().0;
+    let frame = find(tree, inner).scroll.as_deref().unwrap();
+    assert_eq!((frame.offset.y, page.offset()), (133.0, 10.0));
 }
 
 /// The compositor scrolled further since the last layout, so the box holds on

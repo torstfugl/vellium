@@ -554,17 +554,19 @@ impl<'pack> StaticDocument<'pack> {
             .update(&self.snapshot, &changes, &self.layout.out.anonymous);
         self.scroll.reindex(&self.snapshot, &changes);
         self.scroll.carry_offsets(&mut self.snapshot);
-        let moves = self.scroll.follow_anchors(&Anchoring {
-            geometry: Geometry {
-                document: &self.document,
-                tree: &self.snapshot,
-                index: &self.boxes,
-            },
-            anonymous: &self.layout.out.anonymous,
-            edits,
-        });
-        for (owner, by) in moves {
-            self.scroll.scroll_along(&mut self.snapshot, owner, by);
+        for owner in self.scroll.anchored(&self.document) {
+            let anchoring = Anchoring {
+                geometry: Geometry {
+                    document: &self.document,
+                    tree: &self.snapshot,
+                    index: &self.boxes,
+                },
+                anonymous: &self.layout.out.anonymous,
+                edits,
+            };
+            if let Some(by) = self.scroll.follow_anchor(&anchoring, owner) {
+                self.scroll.scroll_along(&mut self.snapshot, owner, by);
+            }
         }
         self.apply_scroll_commands(input, true);
         self.publish_resources_of(&changes, &animated, input.tick.viewport.scale)?;
