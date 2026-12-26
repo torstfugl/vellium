@@ -36,6 +36,8 @@ struct State {
     current: BTreeMap<DocumentNode, Offset>,
     presented: BTreeMap<DocumentNode, Offset>,
     echo: Vec<ScrollOffset>,
+    /// The offsets the document was told before their frame, see `announce`.
+    announced: BTreeMap<DocumentNode, Offset>,
     glides: BTreeMap<DocumentNode, Glide>,
     /// The frame time the running glides were last moved to.
     advanced: Option<Instant>,
@@ -195,9 +197,18 @@ impl ScrollOffsets {
                 .get(&owner)
                 .map_or(offset.point, |shown| shown.point);
             let (at, step, when) = motion.entry(owner).or_insert((from, Point::default(), now));
-            *step = Point {
+            let by = Point {
                 x: offset.point.x - at.x,
                 y: offset.point.y - at.y,
+            };
+            // A frame may move the nodes once more before it is drawn.
+            *step = if *when == now {
+                Point {
+                    x: step.x + by.x,
+                    y: step.y + by.y,
+                }
+            } else {
+                by
             };
             // A lone jump of the thumb is not motion, but the moves of a drag
             // that follow each other are.
@@ -336,6 +347,33 @@ impl ScrollOffsets {
         changed
     }
 
+    /// The offsets the coming frame shows that the document has not been told,
+    /// for its scroll events to run before that frame rather than after it.
+    /// `scrolls` are the nodes of the current frame.
+    pub(crate) fn announce(&self, scrolls: &[ScrollNode]) -> Vec<ScrollOffset> {
+        let mut state = self.0.lock().unwrap();
+        let mut offsets = Vec::new();
+        for node in scrolls.iter().skip(1) {
+            let Some(&offset) = state.current.get(&node.owner) else {
+                continue;
+            };
+            // The latch gives an offset it has to move a newer generation.
+            if offset.generation <= node.generation
+                || offset.point != node.clamp(offset.point)
+                || state.announced.get(&node.owner) == Some(&offset)
+            {
+                continue;
+            }
+            state.announced.insert(node.owner, offset);
+            offsets.push(ScrollOffset {
+                owner: node.owner,
+                offset: offset.point,
+                generation: offset.generation,
+            });
+        }
+        offsets
+    }
+
     pub(crate) fn presented_offset(&self, owner: DocumentNode, generation: u64) -> Option<Point> {
         let state = self.0.lock().unwrap();
         state
@@ -397,7 +435,19 @@ impl ScrollOffsets {
                 )
             })
             .collect();
-        state.echo.extend(changes);
+        let echoes: std::collections::BTreeSet<_> =
+            changes.iter().map(|change| change.owner).collect();
+        let State {
+            echo, announced, ..
+        } = &mut *state;
+        echo.extend(changes.into_iter().filter(|change| {
+            announced.get(&change.owner)
+                != Some(&Offset {
+                    point: change.offset,
+                    generation: change.generation,
+                })
+        }));
+        announced.retain(|owner, _| next.contains_key(owner));
         state.presented = next;
         // A view at rest that its display list does not cover asks the
         // document again under a newer generation, so that a build follows.
@@ -408,7 +458,8 @@ impl ScrollOffsets {
                     .current
                     .get(&node.owner)
                     .is_none_or(|offset| offset.point == shown.point);
-            let echoed = state.echo.iter().any(|echo| echo.owner == node.owner)
+            let echoed = echoes.contains(&node.owner)
+                || state.echo.iter().any(|echo| echo.owner == node.owner)
                 || state.asked.get(&node.owner) == Some(&shown);
             if node.covers_view(node.initial_offset) || !at_rest || echoed {
                 continue;
@@ -521,6 +572,52 @@ mod tests {
             offsets.insert(node.owner, Offset { point, generation });
         }
         point != saved.point
+    }
+
+    /// The document learns where a frame scrolls to before it is shown, and
+    /// is not told again after.
+    #[test]
+    fn an_offset_is_announced_once_and_before_its_frame() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(2, 5000.0),
+        ];
+        let owner = nodes[1].owner;
+        let offsets = ScrollOffsets::default();
+        let start = Instant::now();
+        let mut turn = |ms| {
+            offsets.wheel(
+                &nodes,
+                &[owner],
+                [0.0, 100.0],
+                DeltaMode::Pixel,
+                Some(start),
+            );
+            let now = start + Duration::from_millis(ms);
+            offsets.advance(now, 1.0);
+            let told = offsets.announce(&nodes);
+            assert!(offsets.announce(&nodes).is_empty());
+            // The frame moves the glides to its time again.
+            let step = offsets.ahead(now)[&owner].step;
+            offsets.advance(now, 1.0);
+            assert_eq!(offsets.ahead(now)[&owner].step, step);
+            offsets.latch(&mut nodes, 1.0);
+            offsets.presented(&nodes);
+            assert!(offsets.take_echo().is_empty());
+            assert_eq!(told[0].offset, nodes[1].initial_offset);
+            assert_eq!(told[0].generation, nodes[1].generation);
+            told[0].offset.y
+        };
+        let (first, second) = (turn(16), turn(32));
+        assert!(0.0 < first && first < second, "{first} {second}");
+        // Input after the announcement is told with the frame.
+        offsets.wheel(&nodes, &[owner], [0.0, 30.0], DeltaMode::Pixel, None);
+        let told = offsets.announce(&nodes);
+        offsets.wheel(&nodes, &[owner], [0.0, 30.0], DeltaMode::Pixel, None);
+        offsets.latch(&mut nodes, 1.0);
+        offsets.presented(&nodes);
+        let echo = offsets.take_echo();
+        assert_eq!(echo[0].offset.y, told[0].offset.y + 30.0);
     }
 
     /// A build learns how far the compositor moved a node in its last

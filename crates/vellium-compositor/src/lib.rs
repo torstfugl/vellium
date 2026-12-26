@@ -639,6 +639,14 @@ impl Compositor {
         self.scroll.advance(now, scale)
     }
 
+    /// The offsets the coming frame will show, for the document to run its
+    /// scroll events before it. Call [`Self::advance_scroll`] first.
+    pub fn announce_scroll(&self) -> Vec<ScrollOffset> {
+        self.current
+            .as_ref()
+            .map_or_default(|frame| self.scroll.announce(&frame.frame.property_trees.scrolls))
+    }
+
     /// Apply pending scroll offsets to the retained frame at the render latch.
     pub fn latch_scroll(&mut self) -> bool {
         let changed = self.current.as_mut().is_some_and(|frame| {

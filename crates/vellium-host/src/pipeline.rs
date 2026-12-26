@@ -225,6 +225,30 @@ impl RenderPipeline {
         self.compositor.latch_debug(now);
     }
 
+    /// Tells the document where `tick` scrolls to, ahead of the tick itself.
+    /// What its scroll events change can then be in the same frame. Returns
+    /// whether anything scrolled.
+    pub fn announce_scroll(
+        &mut self,
+        tick: &FrameTick,
+        tasks: &mpsc::Sender<DocumentTask>,
+    ) -> Result<bool, HostError> {
+        self.compositor
+            .advance_scroll(tick.vsync, tick.viewport.scale as f32);
+        let offsets = self.compositor.announce_scroll();
+        let Some(frame) = self.compositor.current().filter(|_| !offsets.is_empty()) else {
+            return Ok(false);
+        };
+        tasks
+            .send(DocumentTask::ScrollSync {
+                frame: frame.id,
+                tick: tick.sequence,
+                offsets: offsets.into_boxed_slice(),
+            })
+            .map_err(|_| failure("DocumentError", "document thread closed"))?;
+        Ok(true)
+    }
+
     pub fn mark_presented(
         &mut self,
         tick: u64,

@@ -2373,7 +2373,11 @@ fn run_render(
                     // A redraw can be needed just to present a late commit.
                     // Ticking the document for that redraw can perpetuate a
                     // missed deadline even when nothing changed in the DOM.
+                    let scrolled = pipeline
+                        .announce_scroll(&tick, channel.sender())
+                        .map_err(WorkerError::Host)?;
                     let tick_document = std::mem::take(&mut document_redraw)
+                        || scrolled
                         || channel.wake.requested()
                         || current_viewport_frame(pipeline, Some(viewport)).is_none();
                     if tick_document && !channel.offer(tick) {

@@ -642,6 +642,7 @@ impl Session {
         let tick = self.clock.tick(vsync, self.viewport);
         self.now = vsync + DEFAULT_REFRESH;
         self.wake.begin_tick();
+        self.render.announce_scroll(&tick, &self.tasks)?;
         self.tasks
             .send(DocumentTask::Frame(tick))
             .map_err(|_| failure("DocumentError", "document thread closed"))?;
