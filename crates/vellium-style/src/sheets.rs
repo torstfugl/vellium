@@ -9,8 +9,8 @@ use url::Url;
 use super::{Cascade, Source, asset_text, judge_supports, parse_rules, parse_sheet};
 
 /// A source that only ever grows is parsed again as a whole after this many
-/// additions.
-const MAX_PARTS: usize = 32;
+/// additions. That restyles every element its rules match, so it is rare.
+const MAX_PARTS: usize = 1024;
 
 /// The parsed sheets of one source. Rules a page adds to a sheet at either end
 /// become a sheet of their own beside it, which cascades the same.

@@ -1033,6 +1033,35 @@ fn editing_rules_matches_a_fresh_cascade() {
 }
 
 #[test]
+fn adding_many_rules_leaves_the_elements_of_earlier_ones_alone() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let setup = [
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+        record(Opcode::SetAttr, CHILD, CLASS, 0),
+        record(Opcode::SheetInsert, 900, 0, 1),
+    ];
+    let strings = ["first", ".first { height: 7px }"];
+    document
+        .apply_journal(&mut decoder, &batch_bytes(&setup, &strings))
+        .unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    let first = document.computed_style(id(CHILD)).unwrap();
+    for index in 1..300 {
+        let rule = format!(".n{index} {{ height: {index}px }}");
+        let edit = [record(Opcode::SheetInsert, 900, index, 0)];
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&edit, &[&rule]))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let now = document.computed_style(id(CHILD)).unwrap();
+        assert!(Arc::ptr_eq(&first, &now), "restyled by rule {index}");
+    }
+}
+
+#[test]
 fn adding_rules_restyles_only_the_elements_they_name() {
     let pack = fixture();
     let media = screen(800.0, 600.0, 1.0);
