@@ -1443,7 +1443,7 @@ impl<'engine> DocumentRunner<'engine> {
         };
         let result = self.isolate.enter(realm, |scope, realm| {
             if !realm.is_active(scope) {
-                return Ok(stale);
+                return Ok((stale, false));
             }
             let found = match input::position(&task.input).filter(|_| task.find_target) {
                 Some(window) => {
@@ -1475,7 +1475,7 @@ impl<'engine> DocumentRunner<'engine> {
                 drop_phase,
             );
             if !realm.is_active(scope) {
-                return Ok(stale);
+                return Ok((stale, false));
             }
             realm.tasks.checkpoint_after_startup(scope);
             realm.advance_startup(scope)?;
@@ -1484,7 +1484,11 @@ impl<'engine> DocumentRunner<'engine> {
         });
         self.sync_frame_tree();
         self.shutdown.check()?;
-        result
+        let (result, pressed_into_text) = result?;
+        if pressed_into_text {
+            self.schedule.pressed_into_text((self.realm.clock)());
+        }
+        Ok(result)
     }
 
     fn deliver_input(&mut self, mut queued: QueuedInput) {

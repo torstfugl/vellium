@@ -4,7 +4,7 @@ import { DragController, dragSource } from "./drag.js";
 import { beginDocumentPress, updateDocumentPress } from "./editing/pointer.js";
 import type { DocumentPress } from "./editing/pointer.js";
 import { selectionDragAt } from "./editing/drop.js";
-import { editingHostFor, isEditable } from "./editing/host.js";
+import { editingHostFor, isEditable, isEditingHost } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
 import { closeStep } from "./editing/history.js";
 import { movementKeybinding } from "./editing/keybindings.js";
@@ -20,6 +20,7 @@ import type { DragHost } from "./drag.js";
 import {
   beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
   flushDocument, focusedElement, focusFromPointer, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
+  textControl,
   onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, updatePointerSelection, endPointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
@@ -676,6 +677,8 @@ function activates(message: InputMessage): boolean {
 export function installInput(document: Document, host: {
   os?: string;
   inputResult(id: number, defaultPrevented: boolean): void;
+  /** A press left the focus where the user can type. */
+  pressedIntoText?(): void;
   postTask?(callback: () => void): void;
   /** Runs the realm's microtasks; each listener of host input is followed by one. */
   microtaskCheckpoint?(): void;
@@ -719,6 +722,10 @@ export function installInput(document: Document, host: {
     const prevented = checkpoint === undefined
       ? controller.dispatch(message)
       : runNativeTask(checkpoint, () => controller.dispatch(message));
+    if (message.type === "pointerdown" && host.pressedIntoText !== undefined) {
+      const focused = focusedElement(document, false);
+      if (focused !== null && (textControl(focused) || isEditingHost(focused))) host.pressedIntoText();
+    }
     host.inputResult(message.id, prevented);
   };
   return Object.assign(dispatch, {

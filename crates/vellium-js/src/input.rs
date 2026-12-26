@@ -149,11 +149,14 @@ impl QueuedInput {
 struct Reply {
     request: u32,
     prevented: Option<bool>,
+    pressed_into_text: bool,
 }
 
 pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> Option<()> {
     let callback = Function::new(scope, input_result)?;
     set(scope, host, "inputResult", callback.into())?;
+    let pressed = Function::new(scope, pressed_into_text)?;
+    set(scope, host, "pressedIntoText", pressed.into())?;
     let checkpoint = Function::new(scope, microtask_checkpoint)?;
     set(scope, host, "microtaskCheckpoint", checkpoint.into())?;
     let drag_image = Function::new(scope, drag_image)?;
@@ -218,6 +221,16 @@ fn microtask_checkpoint(
     }
 }
 
+fn pressed_into_text(
+    scope: &mut PinScope<'_, '_>,
+    _: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    if let Some(reply) = scope.context_slot_mut::<Reply>() {
+        reply.pressed_into_text = true;
+    }
+}
+
 fn input_result(
     scope: &mut PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments,
@@ -244,6 +257,7 @@ pub(crate) enum DropHoverPhase {
     Over,
 }
 
+/// Also tells whether a press left the focus where the user can type.
 pub(crate) fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     dispatcher: Local<'s, Function>,
@@ -252,24 +266,27 @@ pub(crate) fn dispatch<'s>(
     origin: Instant,
     coordinates: Option<&dyn InputCoordinates>,
     drop_phase: DropHoverPhase,
-) -> Result<InputResult, DocumentError> {
+) -> Result<(InputResult, bool), DocumentError> {
     let request = task.request;
     let message = encode(scope, task, cancelable, origin, coordinates, drop_phase)
         .ok_or_else(|| DocumentError::Setup("could not encode host input".into()))?;
     scope.set_context_slot(Reply {
         request,
         prevented: None,
+        pressed_into_text: false,
     });
     let result = call(scope, dispatcher, &[message.into()]);
     let reply = scope.remove_context_slot::<Reply>();
     result.map_err(|error| DocumentError::JavaScript(error.to_string()))?;
+    let pressed_into_text = reply.as_ref().is_some_and(|reply| reply.pressed_into_text);
     let default_prevented = reply
         .and_then(|reply| reply.prevented)
         .ok_or_else(|| DocumentError::JavaScript("host input did not return inputResult".into()))?;
-    Ok(InputResult {
+    let result = InputResult {
         request,
         default_prevented,
-    })
+    };
+    Ok((result, pressed_into_text))
 }
 
 pub(crate) fn position(input: &Input) -> Option<Point> {

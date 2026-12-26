@@ -614,3 +614,37 @@ test("accessibility activation rechecks inherited aria-disabled", () => {
   dispatch(nodeId(button), "click", 3);
   assert.equal(clicks, 1);
 });
+
+test("the host hears of a press that leaves the focus where the user can type", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  let told = 0;
+  const dispatch = installInput(document, { inputResult() {}, pressedIntoText() { told += 1; } });
+  const press = element => {
+    told = 0;
+    for (const [type, buttons] of [["pointerdown", 1], ["pointerup", 0]]) {
+      dispatch({ id: 1, type, target: nodeId(element), related: 0, time: 10, cancelable: true, fields: {
+        pointerType: "mouse", pointerId: 1, button: 0, buttons, isPrimary: true, boundaryUpdate: false,
+        x: 1, y: 1, pressure: 0, samples: [], ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+      } });
+    }
+    return told;
+  };
+  const add = (name, attributes = {}) => {
+    const element = body.appendChild(document.createElement(name));
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    return element;
+  };
+  assert.equal(press(add("p")), 0);
+  assert.equal(press(add("button")), 0);
+  assert.equal(press(add("input", { type: "checkbox" })), 0);
+  assert.equal(press(add("input")), 1);
+  assert.equal(press(add("textarea")), 1);
+  const editor = add("div", { contenteditable: "true" });
+  assert.equal(press(editor.appendChild(document.createElement("b"))), 1);
+  // A toolbar button that keeps the caret where it is.
+  const tool = add("button");
+  tool.addEventListener("mousedown", event => event.preventDefault());
+  assert.equal(press(tool), 1);
+  assert.equal(press(add("p")), 0);
+});

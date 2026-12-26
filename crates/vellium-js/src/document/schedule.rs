@@ -93,6 +93,11 @@ impl Schedule {
         }
     }
 
+    /// A press put the caret into text, or left it there.
+    pub fn pressed_into_text(&mut self, now: Instant) {
+        self.typing.expected(now);
+    }
+
     pub fn frame_shown(&mut self, now: Instant) {
         self.typing.shown(now);
     }

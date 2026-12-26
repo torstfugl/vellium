@@ -55,6 +55,15 @@ impl Typing {
         }
     }
 
+    /// Typing can start. Its rhythm is not known yet.
+    pub fn expected(&mut self, now: Instant) {
+        *self = Self {
+            last: Some(now),
+            waiting: self.waiting,
+            ..Self::default()
+        };
+    }
+
     pub fn shown(&mut self, now: Instant) {
         self.shown.get_or_insert(now);
     }
@@ -151,6 +160,23 @@ mod tests {
         assert!(typing.pause(start + ms(445), COST, None).is_some());
         assert_eq!(typing.pause(start + ms(700), COST, None), Some(ms(700)));
         assert!(typing.pause(start + ms(1400), COST, None).is_none());
+    }
+
+    #[test]
+    fn work_waits_for_the_first_keys_after_a_press_into_text() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        gaps(&mut typing, start, &[0, 100, 200]);
+        typing.expected(start + ms(5000));
+        typing.shown(start + ms(5005));
+        assert_eq!(typing.pause(start + ms(5020), COST, None), Some(ms(980)));
+        assert_eq!(typing.gap(start + ms(5020)), Some(ms(980)));
+        typing.key(start + ms(5400), "a");
+        typing.shown(start + ms(5405));
+        // The time since the press is no gap between keys.
+        assert!(typing.pause(start + ms(5405), COST, None).is_some());
+        assert_eq!(gaps(&mut typing, start, &[5600, 5800]), [true, true]);
+        typing.expected(start + ms(9000));
+        assert!(typing.pause(start + ms(10_000), COST, None).is_none());
     }
 
     #[test]
