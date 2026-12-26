@@ -83,6 +83,12 @@ impl Typing {
         self.waiting = None;
     }
 
+    /// Whether idle callbacks have waited as long as they may.
+    pub fn starved(&self, now: Instant) -> bool {
+        self.waiting
+            .is_some_and(|start| now.saturating_duration_since(start) >= LONGEST_WAIT)
+    }
+
     /// The time until the next key can come, while someone types. About one key
     /// in seven comes sooner than after the shortest of the last six gaps, so a
     /// third of it stays free.
@@ -100,9 +106,7 @@ impl Typing {
         if since >= STOPPED {
             return None;
         }
-        let starved = self
-            .waiting
-            .is_some_and(|start| now.saturating_duration_since(start) >= LONGEST_WAIT);
+        let starved = self.starved(now);
         // Nothing is known before the second key.
         let known = self.between.iter().any(Option::is_some);
         let fits = known && self.gap(now).is_some_and(|gap| cost < gap);

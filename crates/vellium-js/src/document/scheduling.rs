@@ -207,9 +207,9 @@ impl<'engine> DocumentRunner<'engine> {
         Ok(())
     }
 
-    /// How long idle callbacks wait at `now` because someone types.
+    /// How long idle callbacks wait at `now` because someone types or scrolls.
     pub(super) fn idle_pause(&mut self, now: Instant) -> Option<Duration> {
-        if !self.schedule.is_typing(now) {
+        if !self.schedule.is_busy(now) {
             return None;
         }
         let latest = std::iter::once(&mut self.realm)

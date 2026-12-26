@@ -253,6 +253,63 @@ fn idle_callbacks_run_right_after_a_key_is_shown_and_not_before_the_next() {
 }
 
 #[test]
+fn idle_callbacks_wait_until_a_view_stops_scrolling() {
+    use vellium_types::{Point, ScrollOffset};
+    support::initialize_v8();
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    // Work that is always asked for again, with a timeout or without one.
+    let mut ran = |start: u64, options: &str| {
+        let ask = format!("requestIdleCallback(work, {options})");
+        let script = format!("globalThis.ran = 0; globalThis.work = () => {{ ran++; }}; {ask}");
+        clock.set(origin + Duration::from_millis(start));
+        runner.eval(&script).unwrap();
+        let mut at = Vec::new();
+        for frame in 0..40 {
+            let ms = frame * 16;
+            clock.set(origin + Duration::from_millis(start + ms));
+            if ms < 480 {
+                let offset = ScrollOffset {
+                    owner: vellium_types::DocumentId::ROOT.node(NodeId::from_raw(1)),
+                    offset: Point {
+                        x: 0.0,
+                        y: ms as f32,
+                    },
+                    generation: start + ms,
+                };
+                runner.scroll_sync(FrameId(1), ms, &[offset]).unwrap();
+            }
+            runner.run_ready().unwrap();
+            if runner.eval("ran && (ran = 0, true)").unwrap() == "true" {
+                at.push(ms);
+                runner.eval(&ask).unwrap();
+            }
+        }
+        runner.eval("work = () => {}").unwrap();
+        clock.set(origin + Duration::from_millis(start + 2000));
+        runner.run_ready().unwrap();
+        at
+    };
+    // The last step comes at 464 ms.
+    assert!(ran(1000, "{}")[0] >= 464 + 150);
+    let late = ran(4000, "{ timeout: 200 }");
+    assert!((200..=232).contains(&late[0]), "{late:?}");
+    assert_eq!(late.iter().filter(|&&ms| ms < 464).count(), 2, "{late:?}");
+}
+
+#[test]
 fn work_that_v8_posts_waits_for_the_frame_of_a_key() {
     use vellium_types::host::{Input, InputTask, KeyKind};
     support::initialize_v8();

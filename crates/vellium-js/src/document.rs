@@ -959,6 +959,7 @@ impl<'engine> DocumentRunner<'engine> {
         offsets: &[ScrollOffset],
     ) -> Result<(), DocumentError> {
         self.shutdown.check()?;
+        self.schedule.scrolled((self.realm.clock)());
         self.sync_frame_tree();
         let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
         for &sample in offsets {

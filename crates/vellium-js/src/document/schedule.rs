@@ -5,7 +5,7 @@
 //! 2. The frame, with its animation callbacks, layout and paint.
 //! 3. Timers and posted tasks, at most `TASK_BUDGET` at a time.
 //! 4. Idle callbacks, for at most `MAX_IDLE_PERIOD_MS`, and not while the next
-//!    key could come. `typing` knows when that is.
+//!    key could come or the view scrolls. `typing` knows when that is.
 //! 5. Maintenance, in pauses: work that V8 posts, a garbage collection, and
 //!    caching the code that input ran. V8's work also goes before the tasks
 //!    of 3, but not between a key and its frame.
@@ -45,6 +45,10 @@ fn is_key_or_click(message: &DocumentTask) -> bool {
         && !matches!(message, DocumentTask::Input { task, .. } if matches!(task.input, Input::Wheel { .. }))
 }
 
+/// How long after its last step a view counts as scrolling. A wheel turned
+/// slowly takes one about every 100 ms.
+const SCROLLING: Duration = Duration::from_millis(150);
+
 /// One piece of work for a pause.
 pub(super) enum Maintenance {
     /// Caches the code of the module at an index.
@@ -57,6 +61,8 @@ pub(super) enum Maintenance {
 /// headless run can move, apart from the times for maintenance.
 pub(super) struct Schedule {
     typing: Typing,
+    /// When a view last scrolled.
+    scrolled: Option<Instant>,
     /// When the document was last done with what had come in.
     done_at: Option<Instant>,
     pumps: IdlePumps,
@@ -69,6 +75,7 @@ impl Schedule {
         let real = Instant::now();
         Self {
             typing: Typing::default(),
+            scrolled: None,
             done_at: None,
             pumps: IdlePumps::after(real),
             collection: IdleCollection::after(real),
@@ -124,19 +131,32 @@ impl Schedule {
         }
     }
 
-    pub fn is_typing(&self, now: Instant) -> bool {
-        self.typing.gap(now).is_some()
+    pub fn scrolled(&mut self, now: Instant) {
+        self.scrolled = Some(now);
     }
 
-    /// How long idle callbacks wait at `now` because someone types. One of them
-    /// can take `cost`, and one has to run by `latest`.
+    /// The time until a view that scrolls counts as still, if it goes no further.
+    fn scrolling(&self, now: Instant) -> Option<Duration> {
+        let since = now.saturating_duration_since(self.scrolled?);
+        SCROLLING.checked_sub(since).filter(|left| !left.is_zero())
+    }
+
+    pub fn is_busy(&self, now: Instant) -> bool {
+        self.typing.gap(now).is_some() || self.scrolling(now).is_some()
+    }
+
+    /// How long idle callbacks wait at `now` because someone types or scrolls.
+    /// One of them can take `cost`, and one has to run by `latest`.
     pub fn idle_pause(
         &self,
         now: Instant,
         cost: Duration,
         latest: Option<Instant>,
     ) -> Option<Duration> {
-        self.typing.pause(now, cost, latest)
+        let scrolling = self
+            .scrolling(now)
+            .filter(|_| !self.typing.starved(now) && latest.is_none_or(|latest| latest > now));
+        self.typing.pause(now, cost, latest).max(scrolling)
     }
 
     /// Whether the work V8 posts has to wait for the frame of a key. It then
