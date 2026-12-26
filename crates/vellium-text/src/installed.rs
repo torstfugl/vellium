@@ -17,13 +17,49 @@ pub type LazyFontContext = LazyCell<FontContext, Box<dyn FnOnce() -> FontContext
 
 static AHEAD: Mutex<Option<JoinHandle<Collection>>> = Mutex::new(None);
 
+/// Fonts for signs such as ↵, ✕ and ⚙, which most text fonts lack. The system
+/// is only asked for a font by script, and signs have none.
+const SYMBOLS: &[&str] = if cfg!(windows) {
+    &["Cambria Math", "Segoe UI Symbol"]
+} else if cfg!(target_os = "macos") {
+    &["Apple Symbols", "Zapf Dingbats"]
+} else {
+    &[
+        "Noto Sans Symbols",
+        "Noto Sans Symbols 2",
+        "Noto Sans Symbols2",
+    ]
+};
+/// These also have signs that belong to other scripts, so they come last.
+const MORE_SYMBOLS: &[&str] = if cfg!(windows) {
+    &["Segoe UI Emoji"]
+} else if cfg!(target_os = "macos") {
+    &["STIX Two Math", "Menlo"]
+} else {
+    &["Noto Sans Math", "DejaVu Sans"]
+};
+
+fn read_with_symbols() -> Collection {
+    let mut fonts = Collection::default();
+    // Fontique falls back to the font for Han after that of any other script.
+    let han = fontique::FallbackKey::new(fontique::Script::from_bytes(*b"Hani"), None);
+    let system: Vec<_> = fonts.fallback_families(han).collect();
+    let mut named = |names: &[&str]| -> Vec<_> {
+        let ids = names.iter().filter_map(|name| fonts.family_id(name));
+        ids.collect()
+    };
+    let (first, last) = (named(SYMBOLS), named(MORE_SYMBOLS));
+    fonts.set_fallbacks(han, first.into_iter().chain(system).chain(last));
+    fonts
+}
+
 /// Reads the installed fonts on another thread, for the next document.
 pub fn read_installed_fonts_ahead() {
     let mut ahead = AHEAD.lock().unwrap_or_else(PoisonError::into_inner);
     if ahead.is_none() {
         *ahead = std::thread::Builder::new()
             .name("vellium-fonts".into())
-            .spawn(Collection::default)
+            .spawn(read_with_symbols)
             .ok();
     }
 }
@@ -31,7 +67,7 @@ pub fn read_installed_fonts_ahead() {
 fn read() -> Mutex<Collection> {
     let ahead = AHEAD.lock().unwrap_or_else(PoisonError::into_inner).take();
     let read = ahead.and_then(|thread| thread.join().ok());
-    Mutex::new(read.unwrap_or_default())
+    Mutex::new(read.unwrap_or_else(read_with_symbols))
 }
 
 /// The installed fonts of one document. Collections made from them share the
@@ -66,5 +102,51 @@ impl InstalledFonts {
     pub(crate) fn lazy_context(&self) -> LazyFontContext {
         let installed = self.clone();
         LazyCell::new(Box::new(move || installed.context()))
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// The family that shows a character in Latin text when its own fonts do
+    /// not have it.
+    fn shown_in(context: &mut FontContext, char: char) -> Option<String> {
+        let mut query = context.collection.query(&mut context.source_cache);
+        query.set_fallbacks(fontique::FallbackKey::new(
+            fontique::Script::from_bytes(*b"Latn"),
+            None,
+        ));
+        let mut found = None;
+        query.matches_with(|font| {
+            let covers = skrifa::FontRef::from_index(font.blob.as_ref(), font.index)
+                .is_ok_and(|face| skrifa::MetadataProvider::charmap(&face).map(char).is_some());
+            if covers {
+                found = Some(font.family.0);
+                return fontique::QueryStatus::Stop;
+            }
+            fontique::QueryStatus::Continue
+        });
+        drop(query);
+        let family = context.collection.family(found?)?;
+        Some(family.name().to_owned())
+    }
+
+    #[test]
+    fn signs_that_text_fonts_lack_have_a_font() {
+        let mut context = InstalledFonts::default().context();
+        // Chromium's choices for each sign alone.
+        for (family, signs) in [("Cambria Math", "↵⏎⌘⇧⌥⎋⇥𝑥"), ("Segoe UI Symbol", "⌫✓✕★⚙☰")]
+        {
+            for sign in signs.chars() {
+                assert_eq!(
+                    shown_in(&mut context, sign).as_deref(),
+                    Some(family),
+                    "{sign}"
+                );
+            }
+        }
+        let han = shown_in(&mut context, '漢').unwrap();
+        assert!(!["Cambria Math", "Segoe UI Symbol"].contains(&han.as_str()));
     }
 }
