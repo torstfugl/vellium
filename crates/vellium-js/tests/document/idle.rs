@@ -95,6 +95,7 @@ fn a_key_waits_for_one_callback_and_not_for_the_ones_after_it() {
                         location: 0,
                         repeat: false,
                         composing: false,
+                        text: None,
                     },
                 },
                 reply: None,
@@ -201,6 +202,7 @@ fn idle_callbacks_run_right_after_a_key_is_shown_and_not_before_the_next() {
                 location: 0,
                 repeat: false,
                 composing: false,
+                text: None,
             },
         };
         runner.input(&task).unwrap();
@@ -298,6 +300,7 @@ fn work_that_v8_posts_waits_for_the_frame_of_a_key() {
                 location: 0,
                 repeat: false,
                 composing: false,
+                text: None,
             },
         };
         runner.input(&task).unwrap();

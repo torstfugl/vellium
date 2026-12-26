@@ -323,3 +323,26 @@ test("the ranges that a key makes for itself are not kept up to date for longer"
   assert.deepEqual([kept("a"), kept("Backspace")], [1, 1]);
   assert.equal(edit.host.innerHTML, "<p>one two</p>");
 });
+
+test("a dead key that does not go with the next one is typed on its own", () => {
+  const edit = editor("<p>a|b</p>"), events = record(edit);
+  edit.down("x", { code: "KeyX", text: "^x" });
+  assert.equal(edit.host.innerHTML, "<p>a^xb</p>");
+  assert.equal(edit.caret(), "#0/0:3");
+  assert.deepEqual(events.filter(event => event !== "selectionchange"), ["keydown",
+    "keypress", "beforeinput insertText ^", "input insertText ^", "keypress", "beforeinput insertText x", "input insertText x"]);
+  edit.down("Dead", { code: "BracketRight", text: "^^" });
+  assert.equal(edit.host.innerHTML, "<p>a^x^^b</p>");
+  // A canceled keypress only takes its own character along.
+  edit.host.addEventListener("keypress", event => { if (event.key === "~") event.preventDefault(); });
+  edit.down("x", { text: "~x" });
+  assert.equal(edit.host.innerHTML, "<p>a^x^^xb</p>");
+  edit.host.addEventListener("keydown", event => event.preventDefault());
+  edit.down("x", { text: "^x" });
+  assert.equal(edit.host.innerHTML, "<p>a^x^^xb</p>");
+
+  const field = edit.document.body.appendChild(edit.document.createElement("input"));
+  field.focus();
+  edit.down("x", { text: "^x" });
+  assert.equal(field.value, "^x");
+});

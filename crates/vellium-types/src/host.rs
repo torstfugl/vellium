@@ -313,6 +313,9 @@ pub enum Input {
         location: u8,
         repeat: bool,
         composing: bool,
+        /// What a press types when that is not its key. A dead key that does
+        /// not go with the next key comes out as a letter of its own.
+        text: Option<String>,
     },
     Ime {
         kind: ImeKind,

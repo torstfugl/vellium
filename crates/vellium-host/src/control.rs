@@ -276,8 +276,7 @@ pub(crate) struct Key {
     pub kind: KeyKind,
     pub key: String,
     pub code: String,
-    #[serde(rename = "text")]
-    pub _text: Option<String>,
+    pub text: Option<String>,
     pub modifiers: u8,
 }
 

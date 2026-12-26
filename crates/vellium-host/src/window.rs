@@ -1331,6 +1331,7 @@ fn macos_window_action(task: &InputTask) -> Option<WindowAction> {
         key,
         repeat: false,
         composing: false,
+        text: None,
         ..
     } = &task.input
     else {

@@ -384,6 +384,7 @@ impl MenuState {
             kind: KeyKind::Down,
             code,
             composing: false,
+            text: None,
             ..
         } = &task.input
         else {
@@ -592,6 +593,7 @@ mod tests {
                 location: 0,
                 repeat: false,
                 composing: false,
+                text: None,
             },
         }
     }

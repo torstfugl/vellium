@@ -437,12 +437,16 @@ fn encode<'s>(
             location,
             repeat,
             composing,
+            text,
         } => {
             string(scope, fields, "key", key)?;
             string(scope, fields, "code", code)?;
             numbers(scope, fields, [("location", (*location).into())])?;
             boolean(scope, fields, "repeat", *repeat)?;
             boolean(scope, fields, "isComposing", *composing)?;
+            if let Some(text) = text {
+                string(scope, fields, "text", text)?;
+            }
             match kind {
                 KeyKind::Down => "keydown",
                 KeyKind::Up => "keyup",

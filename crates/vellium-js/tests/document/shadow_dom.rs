@@ -262,6 +262,7 @@ fn trusted_input_in_a_shadow_tree_retargets_at_its_host() {
                 location: 0,
                 repeat: false,
                 composing: false,
+                text: None,
             },
         })
         .unwrap();

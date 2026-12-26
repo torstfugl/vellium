@@ -27,7 +27,7 @@ import type { ImeKind, PointerSelection } from "./document.js";
 import {
   dispatchTrustedEvent, DOMException, KeyboardEvent, MouseEvent, PointerEvent, runNativeTask, setPointerSamples, setTaskCheckpoint, WheelEvent,
 } from "./events.js";
-import type { MouseInit } from "./events.js";
+import type { KeyboardInit, MouseInit } from "./events.js";
 import { noteUserActivation } from "./activation.js";
 import type { DOMFile } from "./file-list.js";
 import { ElementState } from "./journal.js";
@@ -41,7 +41,9 @@ type PointerFields = Modifiers & Omit<Sample, "time"> & {
   button: number; buttons: number; samples: Sample[]; boundaryUpdate: boolean; scrollbar?: boolean;
   clickCount?: number | null;
 };
-type KeyFields = Modifiers & { key: string; code: string; location: number; repeat: boolean; isComposing: boolean };
+type KeyFields = Modifiers & { key: string; code: string; location: number; repeat: boolean; isComposing: boolean;
+  /** Several characters from one press, such as a dead key that does not go with this one. */
+  text?: string };
 type WheelFields = Modifiers & ScreenPoint & { x: number; y: number; deltaX: number; deltaY: number; deltaZ: number; deltaMode: number };
 type DropFileData = [name: string, mime: string, modified: number, bytes: Uint8Array<ArrayBuffer>];
 type DropFields = Modifiers & ScreenPoint & {
@@ -549,6 +551,11 @@ class InputController {
     const textModifier = fields.altKey && !fields.metaKey &&
       (this.os === "macos" && !fields.ctrlKey || this.os === "windows" && this.#altGraph && fields.ctrlKey);
     const text = !composing && (!shortcut || textModifier) && /^[^\p{Cc}]$/u.test(fields.key) ? fields.key : null;
+    if (type === "keydown" && fields.text !== undefined && !composing && (!shortcut || textModifier)) {
+      let changed = false;
+      for (const char of fields.text) changed = this.typed(char, init, time) || changed;
+      return changed;
+    }
     // Enter follows a focused link at once, before any keypress.
     const follows = target !== null && /^(a|area)$/.test(target.localName) && target.hasAttribute("href") && !isEditable(target);
     const charCode = fields.key === "Enter" && !composing && !shortcut ? follows ? 0 : 13 : text?.codePointAt(0) ?? 0;
@@ -583,6 +590,18 @@ class InputController {
     if (target === null) return false;
     const changed = keyboardDefault(this.document, target, event, time, text);
     return changed || target.isConnected && scrollByKey(target, this.#pressed, event);
+  }
+
+  /** One character of a press that gave several. The first can move the focus. */
+  typed(char: string, init: KeyboardInit, time: number): boolean {
+    const target = focusedElement(this.document);
+    const keyCode = char.codePointAt(0)!;
+    if (!dispatchTrustedEvent(target ?? this.document, new KeyboardEvent("keypress", { ...init, key: char, keyCode, charCode: keyCode }), time)) return true;
+    if (target === null) return false;
+    const key = new KeyboardEvent("keydown", { ...init, key: char });
+    const host = target.isConnected && this.document.defaultView !== null && target === focusedElement(this.document, false) && editingHostFor(target) === target;
+    const os = this.os === "macos" || this.os === "windows" ? this.os : "linux";
+    return (host ? editingKey(target, os, key, char, time) : null) ?? keyboardDefault(this.document, target, key, time, char);
   }
 
   setSpaceTarget(target: Element | null): void {

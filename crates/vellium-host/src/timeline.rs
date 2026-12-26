@@ -305,6 +305,7 @@ mod tests {
             location: 0,
             repeat: false,
             composing: false,
+            text: None,
         }
     }
 

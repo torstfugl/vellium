@@ -163,6 +163,7 @@ pub(super) fn key_task(origin: Instant, key: &str, code: &str, request: u32) -> 
             location: 0,
             repeat: false,
             composing: false,
+            text: None,
         },
     }
 }
@@ -331,6 +332,7 @@ fn zoom_keys_preserve_the_logical_key_physical_code_and_modifiers() {
                         location,
                         repeat: false,
                         composing: false,
+                        text: None,
                     },
                 });
                 expected.push(serde_json::json!([

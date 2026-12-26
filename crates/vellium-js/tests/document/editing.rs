@@ -31,6 +31,7 @@ fn key_press(runner: &mut DocumentRunner<'_>, time: Instant, key: &str, shift: b
             location: 0,
             repeat: false,
             composing: false,
+            text: None,
         },
     );
     task.modifiers.shift = shift;
@@ -486,6 +487,7 @@ fn ime_edits_a_transformed_textarea_and_marks_shortcuts_as_composing() {
             location: 0,
             repeat: false,
             composing: false,
+            text: None,
         },
     );
     submit.modifiers.ctrl = true;
@@ -1493,6 +1495,7 @@ fn host_navigation_keys_apply_after_dispatch_without_editing() {
                 location: 0,
                 repeat,
                 composing,
+                text: None,
             },
         );
         task.modifiers = modifiers;

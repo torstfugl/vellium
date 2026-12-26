@@ -923,6 +923,7 @@ fn tab_key_and_composition_follow_the_deepest_focused_document() {
                 location: 0,
                 repeat: false,
                 composing: false,
+                text: None,
             },
             Modifiers {
                 shift,

@@ -349,6 +349,7 @@ impl InputRouter {
                         location,
                         repeat: false,
                         composing: false,
+                        text: args.text.filter(|text| types_more_than_a_key(text)),
                     },
                 )
             }
@@ -669,14 +670,33 @@ fn key_event(event: &KeyEvent) -> Input {
         location,
         repeat: event.repeat,
         composing: false,
+        text: event
+            .text
+            .as_deref()
+            .filter(|text| types_more_than_a_key(text))
+            .map(Into::into),
     }
+}
+
+fn is_sign(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!((chars.next(), chars.next()), (Some(char), None) if !char.is_control())
+}
+
+/// Whether a press gave several characters, each of which is typed on its own.
+fn types_more_than_a_key(text: &str) -> bool {
+    text.chars().nth(1).is_some() && !text.chars().any(char::is_control)
 }
 
 /// The DOM `key` for a winit logical key and the text its press produced.
 fn key_value(logical: &Key, text: Option<&str>) -> String {
     match logical {
         Key::Character(key) => key.to_string(),
-        Key::Named(NamedKey::Space) => " ".into(),
+        // After a dead key, Space gives the sign of that key.
+        Key::Named(NamedKey::Space) => match text {
+            Some(text) if is_sign(text) => text.into(),
+            _ => " ".into(),
+        },
         Key::Named(NamedKey::Super) => "Meta".into(),
         Key::Named(key) => format!("{key:?}"),
         Key::Dead(_) => "Dead".into(),
@@ -1169,6 +1189,19 @@ mod tests {
         assert_eq!(key_value(&packet, None), "Unidentified");
         assert_eq!(key_value(&packet, Some("\u{8}")), "Unidentified");
         assert_eq!(key_value(&Key::Character("a".into()), Some("a")), "a");
+    }
+
+    /// On layouts such as the Norwegian one, ^, ` and ~ are dead keys.
+    #[test]
+    fn a_dead_key_on_its_own_gives_its_sign() {
+        let space = Key::Named(NamedKey::Space);
+        assert_eq!(key_value(&space, Some(" ")), " ");
+        assert_eq!(key_value(&space, None), " ");
+        assert_eq!(key_value(&space, Some("^")), "^");
+        assert_eq!(key_value(&space, Some("\0")), " ");
+        assert!(types_more_than_a_key("^x"));
+        assert!(!types_more_than_a_key("x"));
+        assert!(!types_more_than_a_key("\u{1b}["));
     }
 
     #[test]
