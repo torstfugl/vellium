@@ -6,12 +6,29 @@ use vellium_types::host::{WindowVisibility, WindowVisibilityUpdate};
 /// The platform can post delayed V8 work without waking the document channel.
 pub(super) struct IdlePumps {
     deadlines: std::array::IntoIter<Instant, 2>,
+    /// Set while there is more to come. V8 marks memory in tasks that each
+    /// post the next. Left at one of them, the next key would have to finish
+    /// the collection.
+    again: Option<Instant>,
 }
 
 impl IdlePumps {
+    /// How soon to look again after a pump that ran a task.
+    const AGAIN: Duration = Duration::from_millis(20);
+
     pub(super) fn after(turn: Instant) -> Self {
         Self {
             deadlines: [1, 9].map(|s| turn + Duration::from_secs(s)).into_iter(),
+            again: None,
+        }
+    }
+
+    /// V8 was busy in a turn that the user gave no work to. A caret blinks
+    /// every half second, and must not put off the first pump each time.
+    pub(super) fn quiet_turn(&mut self, turn: Instant) {
+        let waiting = self.deadlines.len() == 2 || self.again.is_some();
+        if !waiting {
+            *self = Self::after(turn);
         }
     }
 
@@ -19,16 +36,24 @@ impl IdlePumps {
         self.deadlines
             .as_slice()
             .first()
+            .into_iter()
+            .chain(&self.again)
+            .min()
             .map(|at| at.saturating_duration_since(now))
     }
 
     pub(super) fn take_due(&mut self, now: Instant) -> bool {
         let remaining = self.deadlines.len();
+        let again = self.again.take_if(|at| *at <= now).is_some();
         // Coalesce missed deadlines after system suspend.
         while self.wait(now) == Some(Duration::ZERO) {
             self.deadlines.next();
         }
-        self.deadlines.len() != remaining
+        again || self.deadlines.len() != remaining
+    }
+
+    pub(super) fn pumped(&mut self, ran_task: bool, now: Instant) {
+        self.again = ran_task.then(|| now + Self::AGAIN);
     }
 }
 
@@ -149,6 +174,46 @@ mod tests {
         assert!(pumps.take_due(at(20)));
         assert!(!pumps.take_due(at(20)));
         assert_eq!(pumps.wait(at(20)), None);
+    }
+
+    #[test]
+    fn pumps_go_on_until_v8_has_nothing_left() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut pumps = IdlePumps::after(start);
+        for ms in [1000, 1020, 1040] {
+            assert!(pumps.take_due(at(ms)));
+            pumps.pumped(true, at(ms));
+            assert_eq!(pumps.wait(at(ms)), Some(Duration::from_millis(20)));
+            assert!(!pumps.take_due(at(ms + 19)));
+        }
+        assert!(pumps.take_due(at(1060)));
+        pumps.pumped(false, at(1060));
+        assert_eq!(pumps.wait(at(1060)), Some(Duration::from_millis(7940)));
+
+        // It is still at it when the last one comes.
+        pumps.pumped(true, at(8990));
+        assert!(pumps.take_due(at(9020)));
+        pumps.pumped(true, at(9020));
+        assert!(pumps.take_due(at(9040)));
+        pumps.pumped(false, at(9040));
+        assert_eq!(pumps.wait(at(9040)), None);
+    }
+
+    #[test]
+    fn a_blinking_caret_does_not_put_off_the_pumps() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut pumps = IdlePumps::after(start);
+        pumps.quiet_turn(at(500));
+        assert!(pumps.take_due(at(1000)));
+        pumps.pumped(true, at(1000));
+        pumps.quiet_turn(at(1010));
+        assert!(pumps.take_due(at(1020)));
+        pumps.pumped(false, at(1020));
+        // The turn can have left V8 something to do.
+        pumps.quiet_turn(at(1500));
+        assert_eq!(pumps.wait(at(1500)), Some(Duration::from_secs(1)));
     }
 
     #[test]

@@ -855,7 +855,10 @@ impl<'engine> DocumentRunner<'engine> {
                             self.schedule.cached_code(grew);
                         }
                         Maintenance::CollectGarbage => self.isolate.collect_garbage(),
-                        Maintenance::PumpV8 => self.pump_idle_v8()?,
+                        Maintenance::PumpV8 => {
+                            let ran_task = self.pump_idle_v8()?;
+                            self.schedule.pumped_v8(ran_task);
+                        }
                     }
                 }
                 continue;

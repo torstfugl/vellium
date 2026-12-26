@@ -192,11 +192,18 @@ impl Schedule {
         self.pumps = IdlePumps::after(Instant::now());
     }
 
+    /// The maintenance ran what V8 had posted, if there was anything.
+    pub fn pumped_v8(&mut self, ran_task: bool) {
+        self.pumps.pumped(ran_task, Instant::now());
+    }
+
     /// A turn is over. `active` says that the user or a frame gave it work.
     pub fn end_turn(&mut self, active: bool) {
-        self.v8_was_busy();
         if active {
+            self.v8_was_busy();
             self.collection = IdleCollection::after(Instant::now());
+        } else {
+            self.pumps.quiet_turn(Instant::now());
         }
     }
 }

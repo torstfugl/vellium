@@ -112,9 +112,11 @@ impl<'engine> DocumentRunner<'engine> {
         })
     }
 
-    pub(super) fn pump_idle_v8(&mut self) -> Result<(), DocumentError> {
+    /// Whether V8 had posted a task that could run.
+    pub(super) fn pump_idle_v8(&mut self) -> Result<bool, DocumentError> {
         self.shutdown.check()?;
-        if self.pump_v8((self.realm.clock)() + TASK_BUDGET) {
+        let ran_task = self.pump_v8((self.realm.clock)() + TASK_BUDGET);
+        if ran_task {
             // A finalizer or microtask may have journalled a DOM mutation.
             // Only request a frame for an actual change.
             for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
@@ -123,7 +125,8 @@ impl<'engine> DocumentRunner<'engine> {
                 });
             }
         }
-        self.shutdown.check()
+        self.shutdown.check()?;
+        Ok(ran_task)
     }
 
     pub(super) fn run_tasks(
