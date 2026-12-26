@@ -768,10 +768,13 @@ impl<'engine> DocumentRunner<'engine> {
                         let sent = self.with_realm(|scope, _| crate::worker::panic_for_test(scope));
                         let _ = accepted.send(sent);
                     }
-                    DocumentTask::InspectorReady => self.with_realm(|scope, _| {
+                    DocumentTask::InspectorReady => self.with_realm(|scope, realm| {
                         if let Some(inspector) = crate::inspector::InspectorSession::current(scope)
                         {
                             inspector.pump(scope);
+                            // The reply to a script that awaits comes from a microtask.
+                            realm.tasks.checkpoint_after_startup(scope);
+                            realm.request_frame_if_needed(scope);
                         }
                     }),
                     DocumentTask::WorkerReady => {

@@ -176,3 +176,59 @@ fn close_before_debugger_attaches_releases_initial_wait() {
     assert!(closed.recv_timeout(Duration::from_secs(10)).unwrap());
     document.join().unwrap();
 }
+
+/// Nothing else happens in the document that could run the microtask of the
+/// reply.
+#[test]
+fn a_script_from_the_debugger_runs_to_its_end_in_an_idle_document() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    support::initialize_v8();
+    let server = InspectorServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let (tasks, inbox) = mpsc::channel();
+    let signal = tasks.clone();
+    let target = server
+        .registry()
+        .register(TargetKind::Window, "idle".into(), URL.into(), move || {
+            let _ = signal.send(DocumentTask::InspectorReady);
+        })
+        .unwrap();
+    let url = target.frontend_url();
+    let url = format!("ws://{}", url.split_once("ws=").unwrap().1);
+    let stop = DocumentShutdown::default();
+    let shutdown = stop.clone();
+    let document = thread::spawn(move || {
+        let runner = DocumentRunner::new(
+            options(Instant::now(), true),
+            &fixture(&[]),
+            sources(|_| None)
+                .with_shutdown(shutdown)
+                .with_inspector(target, false),
+            Box::new(Engine::new(Trace::default())),
+            Box::new(Paint(Trace::default())),
+            Instant::now,
+        )
+        .unwrap();
+        runner.run(inbox, |_| {}).unwrap();
+    });
+    let script = "(async () => { await 0; return 42 })()";
+    let request = serde_json::json!({"id": 1, "method": "Runtime.evaluate", "params":
+        {"expression": script, "awaitPromise": true, "returnByValue": true}});
+    let ask = async {
+        let (mut socket, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+        // Once the document has settled, the reply has nothing to come along with.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let request = Message::text(request.to_string());
+        socket.send(request).await.unwrap();
+        socket.next().await.unwrap().unwrap().to_string()
+    };
+    let reply = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async { tokio::time::timeout(Duration::from_secs(10), ask).await });
+    stop.close();
+    let _ = tasks.send(DocumentTask::Shutdown);
+    document.join().unwrap();
+    assert!(reply.expect("no reply").contains(r#""value":42"#));
+}
