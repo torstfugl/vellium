@@ -16,6 +16,8 @@ const REMEMBERED: usize = 6;
 /// How long after a key is shown an idle callback that may not fit can start.
 /// Later it would only get closer to the next key.
 const START: Duration = Duration::from_millis(10);
+/// A key that nothing was drawn for after this long changed nothing on screen.
+const DRAWN: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Default)]
 pub(super) struct Typing {
@@ -55,6 +57,12 @@ impl Typing {
 
     pub fn shown(&mut self, now: Instant) {
         self.shown.get_or_insert(now);
+    }
+
+    /// Whether the user waits for the frame that shows the last key.
+    pub fn waits_for_frame(&self, now: impl FnOnce() -> Instant) -> bool {
+        let unshown = self.last.filter(|_| self.shown.is_none());
+        unshown.is_some_and(|last| now().saturating_duration_since(last) < DRAWN)
     }
 
     /// Idle callbacks could not run at `now`.
@@ -143,6 +151,17 @@ mod tests {
         assert!(typing.pause(start + ms(445), COST, None).is_some());
         assert_eq!(typing.pause(start + ms(700), COST, None), Some(ms(700)));
         assert!(typing.pause(start + ms(1400), COST, None).is_none());
+    }
+
+    #[test]
+    fn a_key_waits_for_its_frame_only_so_long() {
+        let (mut typing, start) = (Typing::default(), Instant::now());
+        assert!(!typing.waits_for_frame(|| start));
+        typing.key(start, "a");
+        assert!(typing.waits_for_frame(|| start + ms(49)));
+        assert!(!typing.waits_for_frame(|| start + ms(50)));
+        typing.shown(start + ms(5));
+        assert!(!typing.waits_for_frame(|| start + ms(6)));
     }
 
     #[test]

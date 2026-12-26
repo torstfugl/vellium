@@ -23,6 +23,10 @@ impl IdlePumps {
         }
     }
 
+    pub(super) fn busy_turn(&mut self, turn: Instant) {
+        self.deadlines = Self::after(turn).deadlines;
+    }
+
     /// V8 was busy in a turn that the user gave no work to. A caret blinks
     /// every half second, and must not put off the first pump each time.
     pub(super) fn quiet_turn(&mut self, turn: Instant) {
@@ -211,6 +215,11 @@ mod tests {
         pumps.quiet_turn(at(1010));
         assert!(pumps.take_due(at(1020)));
         pumps.pumped(false, at(1020));
+        pumps.pumped(true, at(1100));
+        pumps.busy_turn(at(1110));
+        assert!(pumps.take_due(at(1120)), "more was to come before the turn");
+        let mut pumps = IdlePumps::after(start);
+        assert!(pumps.take_due(at(1000)));
         // The turn can have left V8 something to do.
         pumps.quiet_turn(at(1500));
         assert_eq!(pumps.wait(at(1500)), Some(Duration::from_secs(1)));

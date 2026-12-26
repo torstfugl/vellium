@@ -7,7 +7,8 @@
 //! 4. Idle callbacks, for at most `MAX_IDLE_PERIOD_MS`, and not while the next
 //!    key could come. `typing` knows when that is.
 //! 5. Maintenance, in pauses: work that V8 posts, a garbage collection, and
-//!    caching the code that input ran.
+//!    caching the code that input ran. V8's work also goes before the tasks
+//!    of 3, but not between a key and its frame.
 //!
 //! Input and frames that come during 3 and 4 end them after the callback that
 //! runs. Nothing can interrupt a callback.
@@ -133,6 +134,16 @@ impl Schedule {
         self.typing.pause(now, cost, latest)
     }
 
+    /// Whether the work V8 posts has to wait for the frame of a key. It then
+    /// comes soon after.
+    pub fn defers_v8(&mut self, now: impl FnOnce() -> Instant) -> bool {
+        let waits = self.typing.waits_for_frame(now);
+        if waits {
+            self.pumped_v8(true);
+        }
+        waits
+    }
+
     pub fn idle_deferred(&mut self, now: Instant) {
         self.typing.deferred(now);
     }
@@ -189,7 +200,7 @@ impl Schedule {
 
     /// V8 can have posted work, as after each turn.
     pub fn v8_was_busy(&mut self) {
-        self.pumps = IdlePumps::after(Instant::now());
+        self.pumps.busy_turn(Instant::now());
     }
 
     /// The maintenance ran what V8 had posted, if there was anything.

@@ -137,7 +137,9 @@ impl<'engine> DocumentRunner<'engine> {
         self.shutdown.check()?;
         let shutdown = self.shutdown.clone();
         let waiting = &mut || shutdown.is_closed() || waiting();
-        self.pump_v8(deadline);
+        if !self.schedule.defers_v8(|| (self.realm.clock)()) {
+            self.pump_v8(deadline);
+        }
         let count = 1 + self.children.len();
         let limit = (MAX_TASKS / count).max(1);
         let first = self.next_turn % count;

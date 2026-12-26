@@ -249,3 +249,71 @@ fn idle_callbacks_run_right_after_a_key_is_shown_and_not_before_the_next() {
         assert_eq!(ran(&mut runner, start + 1300), !runs);
     }
 }
+
+#[test]
+fn work_that_v8_posts_waits_for_the_frame_of_a_key() {
+    use vellium_types::host::{Input, InputTask, KeyKind};
+    support::initialize_v8();
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    // V8 posts a task to settle the promise.
+    runner
+        .eval(
+            "globalThis.log = [];
+             const cell = new Int32Array(new SharedArrayBuffer(4));
+             addEventListener('keydown', () => {
+               Atomics.waitAsync(cell, 0, 0).value.then(() => log.push('v8'));
+               Atomics.notify(cell, 0);
+               requestAnimationFrame(() => log.push('frame'));
+             });",
+        )
+        .unwrap();
+    let press = |runner: &mut DocumentRunner<'_>, ms: u64| {
+        let time = origin + Duration::from_millis(ms);
+        clock.set(time);
+        let task = InputTask {
+            document: vellium_types::DocumentId::ROOT,
+            request: 1,
+            target: NodeId::NONE,
+            find_target: false,
+            related: NodeId::NONE,
+            time,
+            modifiers: Default::default(),
+            input: Input::Key {
+                kind: KeyKind::Down,
+                key: "a".into(),
+                code: "KeyA".into(),
+                location: 0,
+                repeat: false,
+                composing: false,
+            },
+        };
+        runner.input(&task).unwrap();
+        runner.run_ready().unwrap();
+    };
+    press(&mut runner, 1000);
+    assert_eq!(runner.eval("log.join()").unwrap(), r#""""#);
+    clock.set(origin + Duration::from_millis(1005));
+    runner.frame(tick(origin, 2, 1016)).unwrap();
+    assert_eq!(runner.eval("log.join()").unwrap(), r#""frame""#);
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("log.join()").unwrap(), r#""frame,v8""#);
+
+    // No frame comes in a hidden window.
+    press(&mut runner, 2000);
+    clock.set(origin + Duration::from_millis(2050));
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("log.join()").unwrap(), r#""frame,v8,v8""#);
+}
