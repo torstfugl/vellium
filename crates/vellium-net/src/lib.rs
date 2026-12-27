@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-//! Asynchronous HTTP and WebSocket transport for a document. IO workers only
+//! Asynchronous HTTP and WebSocket transport for a document. The app can
+//! answer its own origin's HTTP requests itself, see [`serve`]. IO workers only
 //! send owned messages and never access a V8 isolate.
 
+mod backend;
 mod blocking;
 mod socket;
 pub mod updater;
@@ -13,10 +15,14 @@ use std::{
     time::Duration,
 };
 
+pub use backend::{
+    Backend, BackendGuard, BackendRequest, Exchange, ExchangeError, Listener, serve,
+};
 pub use blocking::fetch_blocking;
+pub use reqwest::{Method, header::HeaderMap};
 
 use reqwest::{
-    Client, Method,
+    Client, StatusCode,
     cookie::{CookieStore, Jar},
     header,
 };
@@ -90,9 +96,15 @@ impl Allowlist {
                 }))
     }
 
+    fn serves(&self, url: &Url) -> bool {
+        self.served
+            .as_ref()
+            .is_some_and(|served| served.origin() == url.origin())
+    }
+
     /// The cookies of the app's own server. Other origins get none.
     fn cookies(&self, url: &Url) -> Option<&'static Jar> {
-        (self.served.as_ref()?.origin() == url.origin()).then(cookies)
+        self.serves(url).then(cookies)
     }
 }
 
@@ -333,6 +345,56 @@ fn client(tls: bool) -> Result<&'static Client, ()> {
         .ok_or(())
 }
 
+/// A response whose head has arrived.
+enum Answer {
+    Network(reqwest::Response),
+    Backend(backend::Answer),
+}
+
+impl Answer {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::Network(response) => response.status(),
+            Self::Backend(answer) => answer.status,
+        }
+    }
+
+    fn headers(&self) -> &header::HeaderMap {
+        match self {
+            Self::Network(response) => response.headers(),
+            Self::Backend(answer) => &answer.headers,
+        }
+    }
+
+    async fn chunk(&mut self) -> Result<Option<bytes::Bytes>, ()> {
+        match self {
+            Self::Network(response) => response.chunk().await.map_err(|_| ()),
+            Self::Backend(answer) => answer.chunk().await,
+        }
+    }
+
+    /// Drops a response whose body the page does not get.
+    fn discard(self) {
+        if let Self::Backend(answer) = self {
+            answer.discard();
+        }
+    }
+
+    /// The page's next command. Fails when the backend goes away meanwhile.
+    async fn command(
+        &mut self,
+        commands: &mut mpsc::UnboundedReceiver<Command>,
+    ) -> Result<Option<Command>, ()> {
+        match self {
+            Self::Network(_) => Ok(commands.recv().await),
+            Self::Backend(answer) => tokio::select! {
+                command = commands.recv() => Ok(command),
+                () = answer.stopped() => Err(()),
+            },
+        }
+    }
+}
+
 async fn fetch(
     policy: Allowlist,
     mut request: Request,
@@ -371,17 +433,34 @@ async fn fetch(
             return Err(());
         }
         request.url.set_fragment(None);
-        let mut outgoing = client(request.url.scheme() != "http")?
-            .request(method.clone(), request.url.clone())
-            .headers(headers.clone());
-        if let Some(body) = &request.body {
-            outgoing = outgoing.body(body.clone());
-        }
+        let mut sent = headers.clone();
         let jar = policy.cookies(&request.url).filter(|_| request.credentials);
         if let Some(cookies) = jar.and_then(|jar| jar.cookies(&request.url)) {
-            outgoing = outgoing.header(header::COOKIE, cookies);
+            sent.insert(header::COOKIE, cookies);
         }
-        let mut response = outgoing.send().await.map_err(|_| ())?;
+        let backend = policy
+            .serves(&request.url)
+            .then(|| backend::find(&request.url))
+            .flatten();
+        let mut response = if let Some(call) = backend {
+            sent.entry(header::ACCEPT)
+                .or_insert(header::HeaderValue::from_static("*/*"));
+            let answer = call.send(BackendRequest {
+                method: &method,
+                url: &request.url,
+                headers: &sent,
+                body: request.body.as_deref().unwrap_or_default(),
+            });
+            Answer::Backend(answer.await?)
+        } else {
+            let mut outgoing = client(request.url.scheme() != "http")?
+                .request(method.clone(), request.url.clone())
+                .headers(sent);
+            if let Some(body) = &request.body {
+                outgoing = outgoing.body(body.clone());
+            }
+            Answer::Network(outgoing.send().await.map_err(|_| ())?)
+        };
         if let Some(jar) = jar {
             let mut received = response.headers().get_all(header::SET_COOKIE).iter();
             jar.set_cookies(&mut received, &request.url);
@@ -435,6 +514,7 @@ async fn fetch(
                 }
             }
             request.url = next;
+            response.discard();
             continue;
         }
         let headers = response
@@ -462,7 +542,7 @@ async fn fetch(
             .map_err(|_| ())?;
         if method != Method::HEAD && !matches!(status.as_u16(), 204 | 205 | 304) {
             let mut chunk = Default::default();
-            while let Some(Command::Credit(bytes)) = commands.recv().await {
+            while let Some(Command::Credit(bytes)) = response.command(&mut commands).await? {
                 if bytes == 0 {
                     continue;
                 }
@@ -470,6 +550,8 @@ async fn fetch(
                     break;
                 }
             }
+        } else {
+            response.discard();
         }
         return events.send((id, Event::End)).map_err(|_| ());
     }
@@ -477,14 +559,14 @@ async fn fetch(
 }
 
 async fn send_chunk(
-    response: &mut reqwest::Response,
+    response: &mut Answer,
     chunk: &mut bytes::Bytes,
     credit: usize,
     events: &Events,
     id: u32,
 ) -> Result<bool, ()> {
     while chunk.is_empty() {
-        let Some(next) = response.chunk().await.map_err(|_| ())? else {
+        let Some(next) = response.chunk().await? else {
             return Ok(false);
         };
         *chunk = next;
