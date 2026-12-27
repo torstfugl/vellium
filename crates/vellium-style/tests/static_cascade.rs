@@ -1046,6 +1046,9 @@ fn a_sibling_after_a_list_leaves_what_is_in_the_list_alone() {
         (":where(.none > :not(:last-child)) { height: 7px }", false),
         ("body > :last-child > b { height: 7px }", true),
         (":is(:last-child > b) { height: 7px }", true),
+        ("body > :is(:last-child) > b { height: 7px }", true),
+        (":is(.none, body > :last-child) b { height: 7px }", true),
+        (":is(.none > :last-child) b { height: 7px }", false),
     ] {
         let (mut document, mut decoder, mut cascade) = load(&pack);
         let setup = [

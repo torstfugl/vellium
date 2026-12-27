@@ -131,27 +131,18 @@ impl SiblingReach {
         let mut counts = false;
         let mut other_tree = false;
         let mut found = Vec::new();
-        // Whether this is past the element that the rule is for, and whether
-        // the one looked at now has to be a first or last child.
-        let mut around = false;
-        let mut edge = false;
-        let mut edges_seen = false;
+        let mut edges = false;
         for (index, component) in selector.iter_raw_match_order().enumerate() {
             if let Component::Combinator(combinator) = component {
                 match combinator {
                     Combinator::Child | Combinator::Descendant => {
-                        let placed = || Placed {
-                            selector: selector.clone(),
-                            offset: index + 1,
-                            any_ancestor: *combinator == Combinator::Descendant,
-                        };
                         if std::mem::take(&mut counts) {
-                            found.push(placed());
+                            found.push(Placed {
+                                selector: selector.clone(),
+                                offset: index + 1,
+                                any_ancestor: *combinator == Combinator::Descendant,
+                            });
                         }
-                        if std::mem::take(&mut edge) && around {
-                            self.edges.push(placed());
-                        }
-                        around = true;
                     },
                     Combinator::NextSibling => adjacent += 1,
                     Combinator::LaterSibling => counts = true,
@@ -166,15 +157,52 @@ impl SiblingReach {
             counts |= inner.counts;
             other_tree |= inner.other_tree;
             self.counts_anywhere |= inner.counts && inner.crosses;
-            edge |= inner.edges != 0;
-            self.edges_anywhere |= inner.edges != 0 && (inner.crosses || inner.other_tree);
-            edges_seen |= inner.edges != 0;
+            edges |= inner.edges != 0;
         }
-        self.edges_anywhere |= scoped || edge && around || edges_seen && other_tree;
+        self.edges_anywhere |= scoped || edges && other_tree;
+        if edges && !self.edges_anywhere {
+            self.note_edges(selector, false);
+        }
         other_tree &= adjacent != 0 || !found.is_empty();
         self.counts_anywhere |= counts || scoped || other_tree;
         self.adjacent = self.adjacent.max(adjacent);
         self.counting.append(&mut found);
+    }
+
+    /// Notes where a selector looks at a first or last child around the element
+    /// that the rule is for. `around` says that the last compound is already
+    /// for such an element. Returns whether that compound looks at its own place.
+    fn note_edges(&mut self, selector: &Selector<SelectorImpl>, around: bool) -> bool {
+        let mut passed = false;
+        let mut edge = false;
+        for (index, component) in selector.iter_raw_match_order().enumerate() {
+            match component {
+                Component::Combinator(combinator @ (Combinator::Child | Combinator::Descendant)) => {
+                    if std::mem::take(&mut edge) && (around || passed) {
+                        self.edges.push(Placed {
+                            selector: selector.clone(),
+                            offset: index + 1,
+                            any_ancestor: *combinator == Combinator::Descendant,
+                        });
+                    }
+                    passed = true;
+                },
+                Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
+                    for inner in list.slice() {
+                        edge |= self.note_edges(inner, around || passed);
+                    }
+                },
+                component => {
+                    let mut inner = Inner::default();
+                    inner.component(component);
+                    edge |= inner.edges != 0;
+                    self.edges_anywhere |= inner.edges != 0 && inner.crosses;
+                },
+            }
+        }
+        // Nothing says below what the element at the edge has to be.
+        self.edges_anywhere |= edge && passed;
+        edge && !passed
     }
 
     /// Forgets all selectors.
