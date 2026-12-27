@@ -276,6 +276,8 @@ pub struct ImageCatalog {
     urls: Vec<Url>,
     elements: HashMap<Url, ElementImage>,
     bitmaps: HashMap<ImageKey, Bitmap>,
+    /// The files of blob images, whose URLs are often revoked once they load.
+    blobs: HashMap<Url, (Arc<[u8]>, String)>,
 }
 
 impl ImageCatalog {
@@ -354,8 +356,47 @@ impl ImageCatalog {
         size
     }
 
-    pub fn bitmap(&self, key: ImageKey) -> Option<&Bitmap> {
-        self.bitmaps.get(&key)
+    pub fn keep_blob(&mut self, url: Url, bytes: Arc<[u8]>, mime: String) {
+        self.blobs.insert(url, (bytes, mime));
+    }
+
+    /// The bitmap of an image, decoded again if it is uploaded already.
+    /// Nothing for one that takes another request.
+    pub fn bitmap(&self, key: ImageKey, resources: Resources<'_>) -> Option<Bitmap> {
+        if let Some(bitmap) = self.bitmaps.get(&key) {
+            return Some(bitmap.clone());
+        }
+        let url = self.url(key)?;
+        match self.blobs.get(url) {
+            Some((bytes, mime)) => Resource::from_blob(bytes, mime.clone()).decode_image(),
+            None => resources.get(url)?.decode_image(),
+        }
+    }
+
+    /// The loaded images whose bitmaps are gone and take another request.
+    pub fn remote(&self, resources: Resources<'_>) -> Vec<Url> {
+        let loaded = self.elements.iter().filter(|(url, state)| {
+            matches!(state, ElementImage::Finished(Some(_)))
+                && !self.blobs.contains_key(*url)
+                && resources.get(url).is_none()
+        });
+        loaded
+            .filter(|(url, _)| {
+                let image = self.images.get(*url).copied().flatten();
+                image.is_some_and(|image| !self.bitmaps.contains_key(&image.key))
+            })
+            .map(|(url, _)| url.clone())
+            .collect()
+    }
+
+    /// Takes the bitmap of an image that loaded before, under a new key, as a
+    /// key names one bitmap for good.
+    pub fn renew(&mut self, url: Url, decoded: DecodedImage) {
+        self.urls.push(url.clone());
+        let key = ImageKey(self.urls.len() as u64);
+        self.bitmaps.insert(key, decoded.bitmap);
+        let intrinsic = decoded.intrinsic;
+        self.images.insert(url, Some(Image { key, intrinsic }));
     }
 
     pub fn did_upload(&mut self, key: ImageKey) {

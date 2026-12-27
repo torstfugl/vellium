@@ -56,6 +56,8 @@ pub struct StaticDocument<'pack> {
     changed: bool,
     /// Paint input changed outside the tree, such as window listeners.
     repaint: bool,
+    /// Whether the next update sends what all fragments draw with.
+    resend: bool,
     fallback_base: Option<Url>,
     pub(crate) accessibility: Option<Box<crate::accessibility::Tracking>>,
     edited_textareas: BTreeSet<NodeId>,
@@ -187,6 +189,7 @@ impl<'pack> StaticDocument<'pack> {
             scroll: Default::default(),
             changed: true,
             repaint: false,
+            resend: false,
             fallback_base: None,
             accessibility: None,
             edited_textareas: BTreeSet::new(),
@@ -343,8 +346,11 @@ impl<'pack> StaticDocument<'pack> {
                         .map_err(|error| EngineError::Resource(error.into()))?;
                     self.uploads
                         .canvas_fonts(&self.layout.fonts, rewritten.fonts)?;
-                    self.uploads
-                        .canvas_images(self.layout.images_mut(), rewritten.images)?;
+                    self.uploads.canvas_images(
+                        &mut self.layout.images,
+                        self.cascade.resources(),
+                        rewritten.images,
+                    )?;
                     self.uploads.send(ResourceUpdate::SubmitCanvas {
                         id,
                         stream: rewritten.stream,
@@ -591,6 +597,13 @@ impl<'pack> StaticDocument<'pack> {
                 pending.extend(&fragment.children);
             }
         }
+        if std::mem::take(&mut self.resend) {
+            below = snapshot
+                .nodes
+                .values()
+                .map(|fragment| fragment.id)
+                .collect();
+        }
         let fragments = changes
             .made
             .iter()
@@ -642,7 +655,7 @@ impl<'pack> StaticDocument<'pack> {
                         .iter()
                         .any(|text| changes.made.contains(&text.id))
         };
-        if near.is_empty() && same() {
+        if near.is_empty() && !self.resend && same() {
             return Ok(Vec::new());
         }
         let fonts = &self.layout.fonts;
@@ -1874,6 +1887,19 @@ impl DocumentEngine for StaticDocument<'_> {
         Ok(self.font_loads.matches(&font, text))
     }
 
+    fn resend_resources(&mut self) -> Result<Vec<NodeId>, EngineError> {
+        let document = &self.document;
+        let canvases = self
+            .uploads
+            .restart(|canvas| document.canvas_bitmap_size(canvas))?;
+        self.image_loads
+            .renew(&self.layout.images, self.cascade.resources());
+        self.resend = true;
+        self.changed = true;
+        self.layout.invalidate();
+        Ok(canvases)
+    }
+
     fn drag_image_fallback(
         &mut self,
         target: vellium_types::DocumentNode,
@@ -1909,7 +1935,7 @@ impl DocumentEngine for StaticDocument<'_> {
         }
         let key = self.layout.images().decoded_element_key(&url)?;
         self.uploads
-            .canvas_images(self.layout.images_mut(), vec![key])
+            .canvas_images(&mut self.layout.images, self.cascade.resources(), vec![key])
             .ok()?;
         Some(DragImageFallback::Image {
             document: target.document,

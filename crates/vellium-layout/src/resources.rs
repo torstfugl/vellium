@@ -142,6 +142,33 @@ impl Uploads {
         Ok(())
     }
 
+    /// Has all that the document uses be sent again. Its `canvases` are there
+    /// at once, blank.
+    pub fn restart(
+        &mut self,
+        size: impl Fn(NodeId) -> Option<[u32; 2]>,
+    ) -> Result<Vec<NodeId>, EngineError> {
+        if self.document() == vellium_types::DocumentId::ROOT {
+            self.send(ResourceUpdate::Restart)?;
+        }
+        let sent = std::mem::take(&mut self.sent);
+        self.sent_fonts.clear();
+        self.scaled.clear();
+        self.scaled_bytes = 0;
+        self.fitted = None;
+        self.counts = None;
+        self.wanted.clear();
+        let mut canvases = Vec::new();
+        for key in sent {
+            if let ResourceKey::Canvas(id) = key {
+                self.resize_canvas(id, size(id).unwrap_or_default())?;
+                canvases.push(id);
+            }
+        }
+        canvases.sort_unstable();
+        Ok(canvases)
+    }
+
     pub fn canvas_fonts(
         &mut self,
         fonts: &Fonts,
@@ -175,15 +202,17 @@ impl Uploads {
     pub fn canvas_images(
         &mut self,
         catalog: &mut ImageCatalog,
+        resources: Resources<'_>,
         used: Vec<ImageKey>,
     ) -> Result<(), EngineError> {
         for key in used {
             if self.sent.contains(&ResourceKey::Image(key)) {
                 continue;
             }
-            let bitmap = catalog.bitmap(key).cloned().ok_or_else(|| {
-                EngineError::Resource(format!("missing decoded canvas image {}", key.0))
-            })?;
+            // One that loads again after a lost device draws nothing for now.
+            let bitmap = catalog
+                .bitmap(key, resources)
+                .unwrap_or_else(transparent_image);
             self.send_image(catalog, key, bitmap)?;
         }
         Ok(())
@@ -458,14 +487,7 @@ impl Uploads {
                         .into_par_iter()
                         .map(|key| {
                             let bitmap = catalog
-                                .bitmap(key)
-                                .cloned()
-                                .or_else(|| {
-                                    catalog
-                                        .url(key)
-                                        .and_then(|url| resources.get(url))
-                                        .and_then(|resource| resource.decode_image())
-                                })
+                                .bitmap(key, resources)
                                 .unwrap_or_else(transparent_image);
                             (key, bitmap)
                         })

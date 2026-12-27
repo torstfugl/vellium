@@ -272,6 +272,13 @@ pub trait DocumentEngine {
         (query.to_vec(), false)
     }
 
+    /// Sends the resources that the document uses again after the renderer lost
+    /// its device, the window's own document before the others. Returns its
+    /// canvases, which are blank then.
+    fn resend_resources(&mut self) -> Result<Vec<NodeId>, EngineError> {
+        Ok(Vec::new())
+    }
+
     /// Resolve a detached `<img>` or `<canvas>` for `DataTransfer.setDragImage`,
     /// uploading its decoded image resource if needed.
     fn drag_image_fallback(

@@ -637,3 +637,116 @@ fn a_limit_on_one_side_of_a_picture_keeps_its_ratio() {
         }
     }
 }
+
+/// Serves the image to `requests` requests.
+fn serve(listener: &TcpListener, requests: usize) {
+    for _ in 0..requests {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        BufReader::new(&stream)
+            .read_line(&mut String::new())
+            .unwrap();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SVG}",
+            SVG.len(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn sends_all_that_is_shown_again_for_a_new_device() {
+    use std::{collections::BTreeMap, sync::Arc};
+    use vellium_types::render::Bitmap;
+
+    const BLOB_URL: &str = "blob:https://example.test/photo";
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut fixture = Fixture::new("#big { transform: scale(3); width: 90px }");
+    for id in ["small", "big"] {
+        let text = fixture.element(BODY, "div", &[("id", id)]);
+        fixture.text(text, "Some words");
+    }
+    fixture.element(BODY, "img", &[("src", DATA_SVG)]);
+    fixture.element(BODY, "img", &[("src", BLOB_URL)]);
+    let url = format!("http://{address}/image.svg");
+    let remote = fixture.element(BODY, "img", &[("src", &url)]);
+    let manifest = serde_json::json!({"network": {"allow": [address.to_string()]}});
+    let pack = fixture.pack_with_manifest(Some(manifest.to_string().as_bytes()));
+    let (publisher, updates) = resource_channel();
+    let (wake, wakes) = mpsc::channel();
+    let demand = FrameDemand::new(move || {
+        let _ = wake.send(());
+    });
+    let asked = std::sync::atomic::AtomicBool::new(false);
+    let mut engine =
+        StaticDocument::from_pack(&pack, "http://vellium.invalid/".parse().unwrap(), publisher)
+            .unwrap()
+            // The page revokes the URL once the image is there.
+            .with_blob_resolver(Arc::new(move |url| {
+                (url == BLOB_URL && !asked.swap(true, std::sync::atomic::Ordering::Relaxed))
+                    .then(|| (Arc::from(SVG.as_bytes()), "image/svg+xml".into()))
+            }))
+            .with_image_frame_demand(demand.clone());
+    let input = frame();
+    let key = |engine: &StaticDocument<'_>| match find(engine.snapshot().0, remote).content {
+        FragmentContent::Image { key, .. } => key,
+        _ => panic!("expected the decoded image"),
+    };
+    let bitmaps = |after_restart: bool| {
+        let mut sent = BTreeMap::<String, Bitmap>::new();
+        let mut restarts = 0;
+        for message in updates.try_iter() {
+            match message.update {
+                ResourceUpdate::Restart => {
+                    assert!(sent.is_empty(), "sent ahead of the restart");
+                    restarts += 1;
+                }
+                ResourceUpdate::PutGlyph { key, bitmap, .. } => {
+                    assert!(sent.insert(format!("{key:?}"), bitmap).is_none());
+                }
+                ResourceUpdate::PutImage { key, bitmap } => {
+                    assert!(sent.insert(format!("{key:?}"), bitmap).is_none());
+                }
+                update => panic!("unexpected {update:?}"),
+            }
+        }
+        assert_eq!(restarts, usize::from(after_restart));
+        sent
+    };
+
+    std::thread::scope(|scope| {
+        let server = scope.spawn(|| serve(&listener, 2));
+        engine.update_layout(&input).unwrap();
+        wakes.recv_timeout(Duration::from_secs(4)).unwrap();
+        engine.update_layout(&input).unwrap();
+        engine.take_image_events();
+        let old = key(&engine);
+        let mut first = bitmaps(false);
+
+        demand.begin_tick();
+        assert!(engine.resend_resources().unwrap().is_empty());
+        engine.update_layout(&input).unwrap();
+        let mut second = bitmaps(true);
+        let bitmap = first.remove(&format!("{old:?}")).unwrap();
+        assert_eq!(bitmap.size, [48, 32]);
+        // Until its request is answered.
+        assert_eq!(second.remove(&format!("{old:?}")).unwrap().size, [1, 1]);
+        assert!(first.len() > 10, "too little to tell: {}", first.len());
+        assert_eq!(first, second);
+
+        wakes.recv_timeout(Duration::from_secs(4)).unwrap();
+        engine.update_layout(&input).unwrap();
+        let new = key(&engine);
+        assert_ne!(new, old);
+        assert_eq!(
+            bitmaps(false),
+            BTreeMap::from([(format!("{new:?}"), bitmap)])
+        );
+        assert!(engine.take_image_events().is_empty(), "it loaded before");
+        server.join().unwrap();
+    });
+}

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rayon::prelude::*;
 use url::Url;
@@ -12,6 +12,8 @@ use vellium_types::{NodeId, engine::ImageEvent, render::FrameDemand};
 pub(crate) struct ImageLoads {
     remote: RemoteResources<DecodedImage>,
     pending: HashMap<Url, BTreeMap<NodeId, u32>>,
+    /// Images that load again only for their bitmaps.
+    renewing: HashSet<Url>,
     events: Vec<ImageEvent>,
 }
 
@@ -25,6 +27,7 @@ impl ImageLoads {
                 DecodedImage::decode,
             ),
             pending: HashMap::new(),
+            renewing: HashSet::new(),
             events: Vec::new(),
         }
     }
@@ -76,7 +79,11 @@ impl ImageLoads {
                 Some(ElementImage::Pending) => {}
                 None | Some(ElementImage::Finished(None)) => {
                     let resource = match blob {
-                        Some((bytes, mime)) => Some(Resource::from_blob(&bytes, mime)),
+                        Some((bytes, mime)) => {
+                            let resource = Resource::from_blob(&bytes, mime.clone());
+                            catalog.keep_blob(url.clone(), bytes, mime);
+                            Some(resource)
+                        }
                         None => resources.get(&url),
                     };
                     if let Some(resource) = resource {
@@ -106,10 +113,25 @@ impl ImageLoads {
         }
     }
 
+    /// Loads the images again that only another request can give.
+    pub fn renew(&mut self, catalog: &ImageCatalog, resources: Resources<'_>) {
+        for url in catalog.remote(resources) {
+            if !self.renewing.contains(&url) && self.remote.start(url.clone()) {
+                self.renewing.insert(url);
+            }
+        }
+    }
+
     pub fn complete(&mut self, catalog: &mut ImageCatalog) -> bool {
         let finished = self.remote.take_finished();
         let changed = !finished.is_empty();
         for (url, image) in finished {
+            if self.renewing.remove(&url) {
+                if let Some(image) = image {
+                    catalog.renew(url, image);
+                }
+                continue;
+            }
             self.finish(catalog, url, image);
         }
         changed
