@@ -261,6 +261,19 @@ impl<'engine> DocumentRunner<'engine> {
         waiting: &mut dyn FnMut() -> bool,
     ) -> Result<(), DocumentError> {
         self.sync_frame_tree();
+        // What the tasks changed needs its frame, whether or not idle callbacks
+        // have to wait.
+        let mut wants_frame = false;
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            self.isolate.enter(realm, |scope, realm| {
+                if !realm.is_active(scope) {
+                    return Ok(());
+                }
+                realm.dispatch_media(scope)?;
+                wants_frame |= realm.request_frame_if_needed(scope);
+                Ok(())
+            })?;
+        }
         let now = (self.realm.clock)();
         if self.idle_pause(now).is_some() {
             let wanted = std::iter::once(&mut self.realm)
@@ -274,17 +287,6 @@ impl<'engine> DocumentRunner<'engine> {
                 self.schedule.idle_deferred(now);
             }
             return Ok(());
-        }
-        let mut wants_frame = false;
-        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
-            self.isolate.enter(realm, |scope, realm| {
-                if !realm.is_active(scope) {
-                    return Ok(());
-                }
-                realm.dispatch_media(scope)?;
-                wants_frame |= realm.request_frame_if_needed(scope);
-                Ok(())
-            })?;
         }
         let next = self.realms_wakeup(None);
         let deadline = (self.realm.clock)() + self.schedule.idle_period(now, wants_frame, next);

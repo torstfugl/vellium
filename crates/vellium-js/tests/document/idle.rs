@@ -310,6 +310,64 @@ fn idle_callbacks_wait_until_a_view_stops_scrolling() {
 }
 
 #[test]
+fn a_timer_gets_its_frame_while_a_view_scrolls() {
+    use vellium_types::{Point, ScrollOffset, render::FrameDemand};
+    support::initialize_v8();
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let demand = FrameDemand::default();
+    let mut runner = DocumentRunner::new(
+        DocumentOptions {
+            frame_demand: demand.clone(),
+            ..options(origin, true)
+        },
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    let at = |ms: u64| clock.set(origin + Duration::from_millis(ms));
+    for (index, change) in [
+        "requestAnimationFrame(() => {})",
+        "document.body.append('text')",
+        "document.body.scrollTop = 20",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let start = 1000 * (index as u64 + 1);
+        at(start);
+        let offset = ScrollOffset {
+            owner: vellium_types::DocumentId::ROOT.node(NodeId::from_raw(1)),
+            offset: Point {
+                x: 0.0,
+                y: start as f32,
+            },
+            generation: start,
+        };
+        runner.scroll_sync(FrameId(1), start, &[offset]).unwrap();
+        runner
+            .eval(&format!("setTimeout(() => {{ {change}; }}, 40)"))
+            .unwrap();
+        for frame in 0..2 {
+            let ms = start + 1 + frame;
+            at(ms);
+            runner.frame(tick(origin, ms, ms + 16)).unwrap();
+        }
+        runner.run_ready().unwrap();
+        assert!(!demand.has_work(), "nothing changed before {change}");
+        at(start + 45);
+        runner.run_ready().unwrap();
+        assert!(demand.has_work(), "{change}");
+    }
+}
+
+#[test]
 fn work_that_v8_posts_waits_for_the_frame_of_a_key() {
     use vellium_types::host::{Input, InputTask, KeyKind};
     support::initialize_v8();
