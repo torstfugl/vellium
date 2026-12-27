@@ -10,10 +10,9 @@ use crate::selector_parser::SelectorImpl;
 use selectors::matching::{matches_selector, MatchingContext};
 use selectors::parser::{Combinator, Component, NthType, Selector};
 
-/// A selector with `~` or an `:nth-*()` that counts from the start, which can
-/// look at every sibling before an element.
+/// A selector that looks at the place of an element among its siblings.
 #[derive(Clone, Debug, MallocSizeOf)]
-struct Counting {
+struct Placed {
     #[ignore_malloc_size_of = "Arc"]
     selector: Selector<SelectorImpl>,
     /// Where the part for the parent of the siblings starts.
@@ -26,9 +25,16 @@ struct Counting {
 #[derive(Clone, Debug, Default, MallocSizeOf)]
 pub struct SiblingReach {
     adjacent: usize,
-    counting: Vec<Counting>,
+    /// Those with `~` or an `:nth-*()` that counts from the start, which can
+    /// look at every sibling before an element.
+    counting: Vec<Placed>,
     /// Some selector counts siblings, and does not say below what.
     counts_anywhere: bool,
+    /// Those that match an element by whether one around it is the first or
+    /// the last child.
+    edges: Vec<Placed>,
+    /// Some selector does that, and does not say below what.
+    edges_anywhere: bool,
 }
 
 /// What a selector in another one has.
@@ -43,6 +49,23 @@ struct Inner {
     /// It has a `:host`, `::slotted()` or `::part()`, which take the match to
     /// another tree.
     other_tree: bool,
+}
+
+impl Placed {
+    /// Whether the part for the parent matches this one.
+    fn is_in<E>(&self, parent: E, context: &mut MatchingContext<SelectorImpl>) -> bool
+    where
+        E: TElement,
+    {
+        let mut next = Some(parent);
+        while let Some(element) = next {
+            if matches_selector(&self.selector, self.offset, None, element, context) {
+                return true;
+            }
+            next = element.parent_element().filter(|_| self.any_ancestor);
+        }
+        false
+    }
 }
 
 impl Inner {
@@ -108,17 +131,27 @@ impl SiblingReach {
         let mut counts = false;
         let mut other_tree = false;
         let mut found = Vec::new();
+        // Whether this is past the element that the rule is for, and whether
+        // the one looked at now has to be a first or last child.
+        let mut around = false;
+        let mut edge = false;
+        let mut edges_seen = false;
         for (index, component) in selector.iter_raw_match_order().enumerate() {
             if let Component::Combinator(combinator) = component {
                 match combinator {
                     Combinator::Child | Combinator::Descendant => {
+                        let placed = || Placed {
+                            selector: selector.clone(),
+                            offset: index + 1,
+                            any_ancestor: *combinator == Combinator::Descendant,
+                        };
                         if std::mem::take(&mut counts) {
-                            found.push(Counting {
-                                selector: selector.clone(),
-                                offset: index + 1,
-                                any_ancestor: *combinator == Combinator::Descendant,
-                            });
+                            found.push(placed());
                         }
+                        if std::mem::take(&mut edge) && around {
+                            self.edges.push(placed());
+                        }
+                        around = true;
                     },
                     Combinator::NextSibling => adjacent += 1,
                     Combinator::LaterSibling => counts = true,
@@ -133,7 +166,11 @@ impl SiblingReach {
             counts |= inner.counts;
             other_tree |= inner.other_tree;
             self.counts_anywhere |= inner.counts && inner.crosses;
+            edge |= inner.edges != 0;
+            self.edges_anywhere |= inner.edges != 0 && (inner.crosses || inner.other_tree);
+            edges_seen |= inner.edges != 0;
         }
+        self.edges_anywhere |= scoped || edge && around || edges_seen && other_tree;
         other_tree &= adjacent != 0 || !found.is_empty();
         self.counts_anywhere |= counts || scoped || other_tree;
         self.adjacent = self.adjacent.max(adjacent);
@@ -169,16 +206,24 @@ impl SiblingReach {
     where
         E: TElement,
     {
-        self.counts_anywhere
-            || self.counting.iter().any(|counting| {
-                let mut next = Some(parent);
-                while let Some(element) = next {
-                    if matches_selector(&counting.selector, counting.offset, None, element, context) {
-                        return true;
-                    }
-                    next = element.parent_element().filter(|_| counting.any_ancestor);
-                }
-                false
-            })
+        self.counts_anywhere || self.counting.iter().any(|placed| placed.is_in(parent, context))
+    }
+
+    /// Whether some selector matches an element by whether one around it is the
+    /// first or the last child.
+    pub fn sees_edges(&self) -> bool {
+        self.edges_anywhere || !self.edges.is_empty()
+    }
+
+    /// Whether such a selector can look at a child of `parent`.
+    pub fn sees_edges_of<E>(
+        &self,
+        parent: E,
+        context: &mut MatchingContext<SelectorImpl>,
+    ) -> bool
+    where
+        E: TElement,
+    {
+        self.edges_anywhere || self.edges.iter().any(|placed| placed.is_in(parent, context))
     }
 }

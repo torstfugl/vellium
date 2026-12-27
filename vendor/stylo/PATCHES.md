@@ -139,7 +139,10 @@ each that the parent has to match. The embedding then restyles only as many
 siblings as `+` reaches, where nothing counts the children of the parent. A
 selector that counts siblings without saying below what is asked for by
 `counts_anywhere`. One with `:host`, `::slotted()` or `::part()` is among those only
-if it also looks at siblings.
+if it also looks at siblings. In the same way it keeps the selectors that match
+what is inside a first, last or only child by that place, as `.list >
+:last-child b` does. Any other child at an edge is restyled without what it
+contains.
 
 ## Keep what the ancestor filter rejects for style sharing
 

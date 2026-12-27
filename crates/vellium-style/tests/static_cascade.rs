@@ -1032,6 +1032,53 @@ fn editing_rules_matches_a_fresh_cascade() {
     }
 }
 
+/// A page can have a `:last-child` rule for any element, which says nothing
+/// about what is in a long list that is no longer the last child.
+#[test]
+fn a_sibling_after_a_list_leaves_what_is_in_the_list_alone() {
+    const LIST: u32 = 500;
+    const ITEM: u32 = 501;
+    const NEXT: u32 = 502;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    for (rule, reaches) in [
+        (".none > :last-child b { height: 7px }", false),
+        (":where(.none > :not(:last-child)) { height: 7px }", false),
+        ("body > :last-child > b { height: 7px }", true),
+        (":is(:last-child > b) { height: 7px }", true),
+    ] {
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        let setup = [
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::SheetInsert, 900, 1, 1),
+            record(Opcode::CreateElement, LIST, 6, 1),
+            record(Opcode::CreateElement, ITEM, 8, 1),
+            record(Opcode::Insert, LIST, ITEM, 0),
+            record(Opcode::Insert, BODY, LIST, 0),
+        ];
+        let strings = [rule, ":last-child { width: 5px }"];
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&setup, &strings))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let style = |document: &Document, node| document.computed_style(id(node)).unwrap();
+        let (list, item) = (style(&document, LIST), style(&document, ITEM));
+        let edit = [
+            record(Opcode::CreateElement, NEXT, 6, 1),
+            record(Opcode::Insert, BODY, NEXT, 0),
+        ];
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&edit, &[]))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert!(!Arc::ptr_eq(&list, &style(&document, LIST)), "{rule}");
+        let kept = Arc::ptr_eq(&item, &style(&document, ITEM));
+        assert_eq!(kept, !reaches, "{rule}");
+    }
+}
+
 #[test]
 fn adding_many_rules_leaves_the_elements_of_earlier_ones_alone() {
     let pack = fixture();
@@ -2400,6 +2447,12 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
                 break;
             }
             let mut selector = random_selector(&mut random, 0, 3);
+            // No random number is taken for this, so other seeds stay as they are.
+            match (seed % 5, index % 3) {
+                (4, 0) => selector = format!(":is({selector})"),
+                (4, 1) => selector = format!(":where({selector}) > *"),
+                _ => {}
+            }
             let inner = shadow && random(3) == 0;
             if inner && random(2) == 0 {
                 let start = [":host(.a) > ", ":host ", ":host(:first-child) "];

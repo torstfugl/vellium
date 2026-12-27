@@ -57,6 +57,8 @@ struct SiblingRules<'a> {
     adjacent: usize,
     /// Those of the rules that can look at all of them.
     counting: Vec<&'a SiblingReach>,
+    /// Those that match what is in a first or last child by its place.
+    edges: Vec<&'a SiblingReach>,
     /// The parents of the elements that changed.
     changed_in: FxHashSet<NodeId>,
 }
@@ -1766,6 +1768,9 @@ impl Document {
             if reach.counts() {
                 rules.counting.push(reach);
             }
+            if reach.sees_edges() {
+                rules.edges.push(reach);
+            }
         }
         let parents = |&id: &NodeId| self.node(id)?.parent;
         rules.changed_in = self.snapshots.keys().filter_map(parents).collect();
@@ -1775,23 +1780,11 @@ impl Document {
     /// How many siblings after a change to or among the children of `parent` can
     /// match other rules for it, or `None` for any of them.
     fn sibling_reach(&self, rules: &SiblingRules<'_>, parent: NodeRef<'_>) -> Option<usize> {
-        use selectors::context::{
-            MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
-        };
         let parent = parent.as_element()?;
         if rules.counting.is_empty() {
             return Some(rules.adjacent);
         }
-        // A rule can have matched the parent as it was before, or as the
-        // elements beside it or around it were.
-        let mut around = std::iter::successors(Some(parent), TNode::parent_element);
-        if around.any(|element| {
-            self.snapshots.contains_key(&element.0.id)
-                || element
-                    .0
-                    .parent
-                    .is_some_and(|parent| rules.changed_in.contains(&parent))
-        }) {
+        if self.changed_around(rules, parent) {
             return None;
         }
         // Matching marks the parent of each element for which it gets to a `~`
@@ -1804,6 +1797,49 @@ impl Document {
         {
             return Some(rules.adjacent);
         }
+        let counts = self.any_reach(&rules.counting, |reach, context| {
+            reach.counts_children_of(parent, context)
+        });
+        (!counts).then_some(rules.adjacent)
+    }
+
+    /// What a child of `parent` needs that became the first or last one, or was
+    /// it. Most rules for such a child are for nothing inside it.
+    fn edge_hint(&self, rules: &SiblingRules<'_>, parent: NodeRef<'_>) -> RestyleHint {
+        let inside = !rules.edges.is_empty()
+            && parent.as_element().is_none_or(|parent| {
+                self.changed_around(rules, parent)
+                    || self.any_reach(&rules.edges, |reach, context| {
+                        reach.sees_edges_of(parent, context)
+                    })
+            });
+        if inside {
+            RestyleHint::restyle_subtree()
+        } else {
+            RestyleHint::RESTYLE_SELF
+        }
+    }
+
+    /// Whether a rule can have matched `parent` as it was before, or as the
+    /// elements beside it or around it were.
+    fn changed_around(&self, rules: &SiblingRules<'_>, parent: NodeRef<'_>) -> bool {
+        std::iter::successors(Some(parent), TNode::parent_element).any(|element| {
+            self.snapshots.contains_key(&element.0.id)
+                || element
+                    .0
+                    .parent
+                    .is_some_and(|parent| rules.changed_in.contains(&parent))
+        })
+    }
+
+    fn any_reach(
+        &self,
+        rules: &[&SiblingReach],
+        mut found: impl FnMut(&SiblingReach, &mut MatchingContext<'_, SelectorImpl>) -> bool,
+    ) -> bool {
+        use selectors::context::{
+            MatchingForInvalidation, MatchingMode, NeedsSelectorFlags, SelectorCaches,
+        };
         let mut caches = SelectorCaches::default();
         let mut context = MatchingContext::new(
             MatchingMode::Normal,
@@ -1813,9 +1849,7 @@ impl Document {
             NeedsSelectorFlags::No,
             MatchingForInvalidation::No,
         );
-        let mut counting = rules.counting.iter();
-        let counts = counting.any(|reach| reach.counts_children_of(parent, &mut context));
-        (!counts).then_some(rules.adjacent)
+        rules.iter().any(|reach| found(reach, &mut context))
     }
 
     /// Changed child lists can alter sibling selectors. Relative selectors can
@@ -1902,8 +1936,9 @@ impl Document {
                         let node = self.node(id).map(NodeRef)?;
                         (node.parent_node() == Some(parent)).then_some(node)
                     });
+                    let edge_hint = self.edge_hint(&sibling_rules, parent);
                     for edge in previous.chain(first).chain(last) {
-                        hint(edge, subtree);
+                        hint(edge, edge_hint);
                     }
                 }
             }
