@@ -98,6 +98,8 @@ pub(super) struct Resources {
     /// The last update applied to each canvas.
     drawn_canvases: FxHashMap<(DocumentId, NodeId), ResourceSeq>,
     floor: ResourceSeq,
+    /// Where the resources start, or nothing before a new device gets any.
+    start: Option<ResourceSeq>,
     entries: FxHashMap<(DocumentId, ResourceKey), Resource>,
     /// Whether any entry may be freed and still there.
     has_freed: bool,
@@ -146,6 +148,7 @@ impl Resources {
             changed: ResourceSeq(0),
             drawn_canvases: FxHashMap::default(),
             floor: ResourceSeq(0),
+            start: Some(ResourceSeq(0)),
             entries: FxHashMap::default(),
             has_freed: false,
             fonts: FxHashMap::default(),
@@ -157,6 +160,41 @@ impl Resources {
             pages: Vec::new(),
             belt: StagingBelt::new(device.clone(), BELT_CHUNK),
         }
+    }
+
+    /// Skips what comes before the next restart, after a lost device had the
+    /// resources up to `applied`.
+    pub fn await_restart(&mut self, applied: ResourceSeq) {
+        self.watermark = applied;
+        self.floor = applied;
+        self.start = None;
+    }
+
+    /// The first prefix whose frames can be drawn.
+    pub fn start(&self) -> Option<ResourceSeq> {
+        self.start
+    }
+
+    fn restart(&mut self, canvas: &mut vellium_canvas::Renderer, seq: ResourceSeq) {
+        let documents: FxHashSet<_> = (self.entries.keys().map(|key| key.0))
+            .chain(self.canvases.keys().map(|key| key.0))
+            .chain(self.fonts.keys().map(|key| key.0))
+            .collect();
+        for document in documents {
+            canvas.retire_document(document);
+        }
+        self.entries.clear();
+        self.has_freed = false;
+        self.fonts.clear();
+        self.canvases.clear();
+        self.canvas_bytes = 0;
+        self.canvas_states.clear();
+        self.drawn_canvases.clear();
+        self.lost_canvases.get_mut().clear();
+        self.pages.clear();
+        self.watermark = seq;
+        self.floor = seq;
+        self.start = Some(seq);
     }
 
     pub fn watermark(&self) -> ResourceSeq {
@@ -380,6 +418,16 @@ impl Resources {
             seq,
             update,
         } = message;
+        if update == ResourceUpdate::Restart {
+            // What is uploaded so far goes to pages that this drops.
+            self.flush_uploads(queue, encoder);
+            self.restart(canvas, seq);
+            return Ok(());
+        }
+        if self.start.is_none() {
+            self.watermark = ResourceSeq(seq.0 + following.len() as u64);
+            return Ok(());
+        }
         if self.watermark.0.checked_add(1) != Some(seq.0) {
             return Err(format!(
                 "resource queue gap after {}, received {}",
@@ -388,6 +436,7 @@ impl Resources {
             .into());
         }
         let (key, bitmap, bearing) = match update {
+            ResourceUpdate::Restart => unreachable!("handled above"),
             ResourceUpdate::RetireDocument => {
                 self.has_freed = true;
                 for ((owner, _), resource) in &mut self.entries {

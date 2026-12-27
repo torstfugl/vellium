@@ -310,6 +310,20 @@ impl StaticRenderer {
         self.resources.canvas_bytes
     }
 
+    /// Has this renderer take over from one whose device is lost, which had
+    /// applied the resources up to `applied`.
+    pub fn await_restart(&mut self, applied: ResourceSeq) {
+        self.resources.await_restart(applied);
+    }
+
+    /// The first prefix whose frames this renderer has the resources of, or
+    /// nothing while it waits for a [`ResourceUpdate::Restart`].
+    ///
+    /// [`ResourceUpdate::Restart`]: vellium_types::render::ResourceUpdate::Restart
+    pub fn first_resources(&self) -> Option<ResourceSeq> {
+        self.resources.start()
+    }
+
     pub fn applied_resources(&self) -> ResourceSeq {
         self.resources.watermark()
     }

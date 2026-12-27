@@ -419,6 +419,9 @@ pub struct Bitmap {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResourceUpdate {
+    /// Drops the resources of every document. What frames after this use is
+    /// sent again, for a device that has none of it.
+    Restart,
     /// Stop using the document at this prefix. Earlier frames retain their versions.
     RetireDocument,
     /// An immutable font instance used by shaped Canvas 2D runs. Publish
@@ -463,7 +466,7 @@ impl ResourceUpdate {
     /// only frames sent after it use it, nor can freeing one that they no
     /// longer use.
     pub fn changes_drawn_frames(&self) -> bool {
-        matches!(self, Self::RetireDocument) || self.canvas().is_some()
+        matches!(self, Self::RetireDocument | Self::Restart) || self.canvas().is_some()
     }
 
     /// The canvas whose bitmap the update changes.

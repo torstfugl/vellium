@@ -1532,6 +1532,44 @@ fn canvas_readback_observes_the_requested_bitmap_version_and_pads_outside() {
 }
 
 #[test]
+fn a_new_renderer_takes_over_after_the_device_is_lost() {
+    let (Some(mut lost), Some(mut gpu)) = (gpu(), gpu()) else {
+        return;
+    };
+    let id = NodeId::new(2, 0).unwrap();
+    let (send, messages) = vellium_types::render::resource_channel();
+    let resize = ResourceUpdate::ResizeCanvas { id, size: [2, 1] };
+    let paint = |color| {
+        let mut records = canvas_paint(color).to_vec();
+        records.push((14, canvas_rect([0., 0., 2., 1.])));
+        let stream = canvas_stream(&records);
+        ResourceUpdate::SubmitCanvas { id, stream }
+    };
+    send.send(resize.clone()).unwrap();
+    let applied = send.send(paint([20, 50, 100, 255])).unwrap();
+    assert_eq!(lost.drain_resources(&messages).unwrap(), applied);
+    drop(lost);
+
+    gpu.await_restart(applied);
+    // The document has not heard of it yet.
+    let missed = send.send(paint([1, 2, 3, 255])).unwrap();
+    assert_eq!(gpu.drain_resources(&messages).unwrap(), missed);
+    assert_eq!(gpu.first_resources(), None);
+    for color in [[70, 80, 90, 255], [30, 20, 10, 255]] {
+        let restart = send.send(ResourceUpdate::Restart).unwrap();
+        send.send(resize.clone()).unwrap();
+        let drawn = send.send(paint(color)).unwrap();
+        assert_eq!(gpu.drain_resources(&messages).unwrap(), drawn);
+        assert_eq!(gpu.first_resources(), Some(restart));
+        assert!(gpu.read_canvas(id, missed, None).is_err());
+        assert_eq!(
+            gpu.read_canvas(id, drawn, None).unwrap().rgba,
+            color.repeat(2)
+        );
+    }
+}
+
+#[test]
 fn canvas_draws_ordered_sources_and_keeps_previous_prefixes() {
     let Some(mut gpu) = gpu() else { return };
     let id = NodeId::new(2, 0).unwrap();
