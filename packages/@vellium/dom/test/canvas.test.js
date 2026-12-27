@@ -504,3 +504,26 @@ test("a lost bitmap notifies only its owning canvas", () => {
   dispatchCanvasLost(document, 0);
   assert.deepEqual(events, [[canvas, true, true]]);
 });
+
+test("a canvas comes back blank after its device is lost, unless the page keeps it lost", () => {
+  const { document, canvas, journalRecords } = setup(true);
+  const context = canvas.getContext("2d");
+  context.lineWidth = 7;
+  flushDocument(document);
+  const sizes = () => journalRecords.filter(([op]) => op === Opcode.CanvasSize);
+  const [[, target]] = sizes();
+  const events = [];
+  const listen = (event) => events.push([event.type, event.isTrusted, event.cancelable, context.lineWidth]);
+  canvas.addEventListener("contextlost", listen);
+  canvas.addEventListener("contextrestored", listen);
+  const before = sizes().length;
+  dispatchCanvasLost(document, target, true);
+  flushDocument(document);
+  assert.deepEqual(events, [["contextlost", true, true, 7], ["contextrestored", true, false, 1]]);
+  assert.equal(sizes().length, before + 1);
+
+  events.length = 0;
+  canvas.addEventListener("contextlost", event => event.preventDefault());
+  dispatchCanvasLost(document, target, true);
+  assert.deepEqual(events.map(([type]) => type), ["contextlost"]);
+});

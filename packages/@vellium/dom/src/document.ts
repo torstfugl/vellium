@@ -4634,12 +4634,15 @@ export class HTMLImageElement extends HTMLElement {
   }
 }
 
-export function dispatchCanvasLost(document: Document, id: number): void {
+/** A canvas whose bitmap is lost. One that comes `back` is blank and has its first state. */
+export function dispatchCanvasLost(document: Document, id: number, back = false): void {
   const journal = journalFor(document);
   if (journal === null) return;
   const node = runtimeNodes.get(journal)?.index.get(id)?.ref.deref();
   if (implementsNode(node, HTMLCanvasElement) && node.ownerDocument === document) {
-    dispatchTrustedEvent(node, new Event("contextlost", { cancelable: true }));
+    if (!dispatchTrustedEvent(node, new Event("contextlost", { cancelable: true })) || !back) return;
+    resizeCanvas(node);
+    dispatchTrustedEvent(node, new Event("contextrestored"));
   }
 }
 

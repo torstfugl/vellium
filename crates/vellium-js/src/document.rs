@@ -171,6 +171,8 @@ pub enum DocumentTask {
         accepted: std::sync::mpsc::Sender<bool>,
     },
     CanvasLost(vellium_types::DocumentNode),
+    /// The renderer draws with a new device, which has no resources yet.
+    DeviceLost,
     ImageResult {
         target: NodeId,
         generation: u32,
@@ -780,7 +782,8 @@ impl<'engine> DocumentRunner<'engine> {
                     DocumentTask::WorkerReady => {
                         self.realm.worker_queued.store(false, Ordering::Release)
                     }
-                    DocumentTask::CanvasLost(target) => self.canvas_lost(target)?,
+                    DocumentTask::CanvasLost(target) => self.canvas_lost(target, false)?,
+                    DocumentTask::DeviceLost => self.device_lost()?,
                     DocumentTask::ImageResult {
                         target,
                         generation,
@@ -994,7 +997,34 @@ impl<'engine> DocumentRunner<'engine> {
         self.shutdown.check()
     }
 
-    fn canvas_lost(&mut self, target: vellium_types::DocumentNode) -> Result<(), DocumentError> {
+    fn device_lost(&mut self) -> Result<(), DocumentError> {
+        let mut canvases = Vec::new();
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            let document = realm.document_id;
+            let lost = self
+                .isolate
+                .enter(realm, |scope, realm| {
+                    let lost = with_bridge(scope, |bridge| {
+                        bridge.dirty = true;
+                        bridge.engine.resend_resources()
+                    });
+                    realm.request_frame_if_needed(scope);
+                    lost
+                })
+                .map_err(DocumentError::Engine)?;
+            canvases.extend(lost.into_iter().map(|node| document.node(node)));
+        }
+        for canvas in canvases {
+            self.canvas_lost(canvas, true)?;
+        }
+        Ok(())
+    }
+
+    fn canvas_lost(
+        &mut self,
+        target: vellium_types::DocumentNode,
+        back: bool,
+    ) -> Result<(), DocumentError> {
         let Some(realm) = std::iter::once(&mut self.realm)
             .chain(&mut self.children)
             .find(|realm| realm.document_id == target.document)
@@ -1006,7 +1036,9 @@ impl<'engine> DocumentRunner<'engine> {
                 let dispatch = Local::new(scope, &realm.canvas_lost);
                 let document = Local::new(scope, &realm.document);
                 let id = v8::Integer::new_from_unsigned(scope, target.node.raw());
-                call(scope, dispatch, &[document.into(), id.into()]).map_err(js_error)?;
+                let back = v8::Boolean::new(scope, back);
+                call(scope, dispatch, &[document.into(), id.into(), back.into()])
+                    .map_err(js_error)?;
                 realm.tasks.checkpoint_after_startup(scope);
                 realm.request_frame_if_needed(scope);
             }
