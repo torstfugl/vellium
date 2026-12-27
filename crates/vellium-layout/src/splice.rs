@@ -70,6 +70,8 @@ pub(crate) struct Splice {
     pub removed: Vec<Id>,
     /// Elements in a row, and the kept box they come after, if any.
     pub inserted: Vec<(Option<Id>, Vec<NodeId>)>,
+    /// The siblings read to find the boxes before the new ones.
+    pub passed: usize,
 }
 
 /// Whether an item, or one on a line of text among the items, has a marker that
@@ -207,8 +209,59 @@ pub(crate) fn plan(
         let inserted = changes.inserted.iter().copied();
         inserted.filter(|node| !is_hidden(node)).collect()
     };
+    let children = document.children(parent).unwrap_or_default();
+    // Most children are hidden, as in a list that shows only what is on screen.
+    // Going from a new one to the box before it would read the style of each
+    // hidden one between them.
+    let sparse = 2 * node.children.len() < children.len()
+        && node.children.iter().all(|child| {
+            stands_alone(Some(*child))
+                && (gone.contains(child) || document.parent(boxes[*child].owner) == Some(parent))
+        });
+    if sparse {
+        let shown: FxHashSet<_> = node
+            .children
+            .iter()
+            .filter(|id| !gone.contains(id))
+            .map(|&id| boxes[id].owner)
+            .collect();
+        let mut after = None;
+        let mut elements = Vec::new();
+        for &child in children {
+            if new.contains(&child) {
+                if makes_item(child) {
+                    if document
+                        .computed_style(child)
+                        .is_some_and(|css| counts_items(&css))
+                    {
+                        return Err(SpliceFallback::Numbered);
+                    }
+                    elements.push(child);
+                } else if !has_no_box(child) {
+                    return Err(SpliceFallback::ChildKind);
+                }
+            } else if shown.contains(&child) {
+                if !elements.is_empty() {
+                    inserted.push((after, std::mem::take(&mut elements)));
+                }
+                after = kept(child);
+            }
+        }
+        if !elements.is_empty() {
+            inserted.push((after, elements));
+        }
+        if places + inserted.len() > MAX_PLACES {
+            return Err(SpliceFallback::ManyPlaces);
+        }
+        return Ok(Splice {
+            parent: stack,
+            removed,
+            inserted,
+            passed: 0,
+        });
+    }
     // Going past all children, hidden ones too, is what a new box would do.
-    let mut steps = document.children(parent).map_or(0, <[_]>::len);
+    let mut steps = children.len();
     for &node in &new {
         if seen.contains(&node) {
             continue;
@@ -270,6 +323,7 @@ pub(crate) fn plan(
         parent: stack,
         removed,
         inserted,
+        passed: children.len() - steps,
     })
 }
 

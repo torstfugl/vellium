@@ -623,8 +623,9 @@ fn child_lists_around_shadow_trees_match_a_full_layout() {
 
 /// Random changes to the child lists of three long stacks, one of them inside
 /// an item of another, and to their items, with every kind of child that is
-/// laid out other than as a block. Removed nodes give their ids to new ones.
-fn run(seed: u64) -> u64 {
+/// laid out other than as a block. Removed nodes give their ids to new ones. With
+/// `sparse` most of the children are hidden.
+fn run(seed: u64, sparse: bool) -> u64 {
     const KINDS: [(&str, &str); 14] = [
         ("p", ""),
         ("p", "pad"),
@@ -664,7 +665,13 @@ fn run(seed: u64) -> u64 {
         let class = if plain { "" } else { random.pick(&STACKS) };
         let stack = edits.element(parent, "div", &[("class", class)]);
         let nodes: Vec<u32> = (0..125 + random.below(60))
-            .map(|index| paragraph(&mut edits, stack, 0, index))
+            .map(|index| {
+                let p = paragraph(&mut edits, stack, 0, index);
+                if sparse && index % 60 != 0 && random.below(12) > 0 {
+                    edits.attribute(p, "class", "hidden");
+                }
+                p
+            })
             .collect();
         (stack, nodes)
     });
@@ -702,6 +709,8 @@ fn run(seed: u64) -> u64 {
                     let (tag, class) = KINDS[random.below(kinds)];
                     for _ in 0..=random.below(3) * random.below(9) {
                         let node = edits.create(tag);
+                        let hides = sparse && random.below(3) > 0;
+                        let class = if hides { "hidden" } else { class };
                         edits.attribute(node, "class", class);
                         if tag != "br" && (plain || random.below(5) > 0) {
                             edits.text(node, &sentence(random.below(100), 5));
@@ -757,9 +766,8 @@ fn run(seed: u64) -> u64 {
                 }
             }
         }
-        spliced += pair
-            .check(&mut edits, &|| format!("step {step}\n{}", log.join("\n")))
-            .stacks_spliced;
+        let counts = pair.check(&mut edits, &|| format!("step {step}\n{}", log.join("\n")));
+        spliced += counts.stacks_spliced + counts.lists_spliced;
     }
     spliced
 }
@@ -769,9 +777,11 @@ fn random_splices_match_a_full_layout() {
     let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..4".into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     for seed in from.parse().unwrap()..to.parse().unwrap() {
-        let spliced = run(seed);
-        println!("seed {seed}: {spliced} splices");
-        assert!(spliced >= 10, "seed {seed}: {spliced} splices");
+        for sparse in [false, true] {
+            let spliced = run(seed, sparse);
+            println!("seed {seed}, sparse {sparse}: {spliced} splices");
+            assert!(spliced >= 10, "seed {seed}: {spliced} splices");
+        }
     }
 }
 
@@ -796,6 +806,7 @@ fn a_list_of_mostly_hidden_children_is_spliced() {
     let mut check = |name: &str, edits: &mut Edits, spliced: u64| {
         let counts = pair.check(edits, &|| name.into());
         assert_eq!(counts.lists_spliced, spliced, "{name}: {counts}");
+        assert_eq!(counts.siblings_passed, 0, "{name}: {counts}");
     };
     let live: Vec<_> = (10..50)
         .map(|index| {

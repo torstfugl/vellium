@@ -728,7 +728,9 @@ impl Update<'_> {
             parent,
             removed,
             inserted,
+            passed,
         } = splice;
+        tree.counts.siblings_passed += passed as u64;
         let stacked = tree[parent].stack.is_some();
         let changes = !removed.is_empty() || !inserted.is_empty();
         let mut segments = Vec::new();

@@ -28,6 +28,8 @@ pub struct LayoutCounts {
     pub stacks_spliced: u64,
     /// The changes that went into a box without segments.
     pub lists_spliced: u64,
+    /// Siblings read one by one to find the box before a new one.
+    pub siblings_passed: u64,
     pub splices_rejected: [u64; SpliceFallback::ALL.len()],
 }
 
