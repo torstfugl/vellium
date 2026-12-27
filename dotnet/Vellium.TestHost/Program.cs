@@ -2,6 +2,7 @@
 using System.Drawing;
 using Microsoft.Extensions.FileProviders;
 using Vellium;
+using Vellium.AspNetCore;
 
 namespace Vellium.TestHost;
 
@@ -17,7 +18,8 @@ internal static class Program
     private static int Main(string[] args)
     {
         Console.OutputEncoding = new System.Text.UTF8Encoding(false);
-        var server = StartServer();
+        var direct = args[0] == "in-process" ? new VelliumServer(new Uri("http://127.0.0.1:27399")) : null;
+        var server = StartServer(direct);
         try
         {
             using var window = new VelliumWindow(new WindowOptions
@@ -34,13 +36,19 @@ internal static class Program
             Record(window);
             Action<VelliumWindow> scenario = args[0] switch
             {
-                "lifecycle" or "asset-root" => Scenarios.Lifecycle,
+                "lifecycle" or "asset-root" or "in-process" => Scenarios.Lifecycle,
                 "handler-throws" => Scenarios.HandlerThrows,
                 "background" => Scenarios.ShowsBackground,
                 _ => throw new ArgumentException($"Unknown scenario {args[0]}."),
             };
             scenario(window);
             var url = new Uri(server.Urls.First());
+            if (direct is not null)
+            {
+                window.HandleRequests(direct.HandleAsync);
+                var ports = System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+                Console.WriteLine($"port open={ports.Any(port => port.Port == url.Port)}");
+            }
             if (args[0] == "asset-root")
                 window.Load(url, File.ReadAllText(Path.Combine(PageRoot, "index.html")), "image=secret; HttpOnly; Path=/");
             else
@@ -65,10 +73,13 @@ internal static class Program
         window.Closed += (_, _) => Console.WriteLine("closed");
     }
 
-    private static WebApplication StartServer()
+    private static WebApplication StartServer(VelliumServer? direct)
     {
         var builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        if (direct is not null)
+            builder.WebHost.UseVellium(direct);
+        else
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Logging.ClearProviders();
         var app = builder.Build();
         app.Use(async (context, next) =>
@@ -95,6 +106,17 @@ internal static class Program
             await context.Response.Body.FlushAsync();
             // The stream stays open, so the page only passes if it reads chunks as they arrive.
             await Task.Delay(Timeout.Infinite, context.RequestAborted).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        });
+        // More than Vellium queues for a page, so the writes have to wait for it.
+        app.MapGet("/large", async (HttpContext context) =>
+        {
+            for (var at = 0; at < 5_000_000; at += 100_000)
+                await context.Response.Body.WriteAsync(Enumerable.Range(at, 100_000).Select(i => (byte)(i % 251)).ToArray());
+        });
+        app.MapGet("/forever", async (HttpContext context) =>
+        {
+            await Task.Delay(Timeout.Infinite, context.RequestAborted).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            Console.WriteLine("request aborted");
         });
         Task.Run(() => app.StartAsync()).GetAwaiter().GetResult();
         return app;

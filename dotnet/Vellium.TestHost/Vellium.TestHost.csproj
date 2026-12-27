@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Vellium/Vellium.csproj" />
+    <ProjectReference Include="../Vellium.AspNetCore/Vellium.AspNetCore.csproj" />
     <Content Include="page/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

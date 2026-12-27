@@ -29,14 +29,16 @@ public class WindowTests
     [WindowTheory]
     [InlineData("lifecycle", true)]
     [InlineData("asset-root", false)]
+    [InlineData("in-process", true)]
     public async Task AWindowLivesThroughMessagesStatesAndARefusedClose(string scenario, bool requestsFiles)
     {
         var (exitCode, output) = await RunHostAsync(scenario);
         Assert.Equal(0, exitCode);
         var requests = output.Where(line => line.StartsWith("request ")).Select(line => line["request ".Length..]).ToHashSet();
-        Assert.Superset(new HashSet<string> { "/private.png", "/events" }, requests);
+        Assert.Superset(new HashSet<string> { "/private.png", "/events", "aborted" }, requests);
         Assert.Equal(requestsFiles ? StaticFiles : [], StaticFiles.Where(requests.Contains));
-        var lines = output.Where(line => !line.StartsWith("request ")).ToArray();
+        Assert.Equal(scenario == "in-process" ? ["port open=False"] : [], output.Where(line => line.StartsWith("port ")));
+        var lines = output.Where(line => !line.StartsWith("request ") && !line.StartsWith("port ")).ToArray();
 
         Assert.Equal("created handle=True", lines[0]);
         var report = JsonDocument.Parse(lines.Single(line => line.StartsWith("message {"))["message ".Length..]);
@@ -50,6 +52,8 @@ public class WindowTests
             ["lazyStylesheet"] = "rgb(4, 5, 6)",
             ["image"] = "load",
             ["events"] = "data: first",
+            ["large"] = "5000000 true",
+            ["aborted"] = "AbortError",
             ["worker"] = "worker module",
             ["stored"] = "yes",
         };

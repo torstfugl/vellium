@@ -14,6 +14,18 @@ async function firstEvent() {
   return new TextDecoder().decode(value).trim();
 }
 
+async function largeBody() {
+  const bytes = new Uint8Array(await (await fetch("/large")).arrayBuffer());
+  return `${bytes.length} ${bytes.every((byte, at) => byte === at % 251)}`;
+}
+
+async function abortedFetch() {
+  const controller = new AbortController();
+  const response = fetch("/forever", { signal: controller.signal });
+  setTimeout(() => controller.abort(), 100);
+  return response.then(() => "answered", error => error.name);
+}
+
 // Every listener is in place before anything can finish.
 const lazySheet = settle(Object.assign(document.createElement("link"), { rel: "stylesheet", href: "/lazy.css" }));
 const privateImage = settle(Object.assign(new Image(), { src: "/private.png" }));
@@ -31,6 +43,8 @@ window.external.sendMessage(JSON.stringify({
   lazyStylesheet: color("lazy"),
   image: await privateImage,
   events: await firstEvent(),
+  large: await largeBody(),
+  aborted: await abortedFetch(),
   worker: await workerReply,
   stored: localStorage.getItem("kept"),
 }));

@@ -13,7 +13,9 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../Vellium/Vellium.csproj" />
+    <ProjectReference Include="../Vellium.AspNetCore/Vellium.AspNetCore.csproj" />
     <!-- The tests start this one. They share no code with it. -->
     <ProjectReference Include="../Vellium.TestHost/Vellium.TestHost.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>

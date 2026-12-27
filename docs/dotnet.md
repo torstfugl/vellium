@@ -38,6 +38,38 @@ own origin.
 scripts. Storage belongs to the origin, port included, so keep the port the
 same between launches.
 
+## Without a server
+
+The app can answer the page's requests itself, so nothing listens on a port.
+`dotnet/Vellium.AspNetCore` does this for an ASP.NET Core app. Endpoints,
+middleware, uploads, cookies and streams work as they do on Kestrel:
+
+```csharp
+var server = new VelliumServer(new Uri("http://127.0.0.1:5000"));
+builder.WebHost.UseVellium(server);
+window.HandleRequests(server.HandleAsync);
+window.Load(new Uri("http://127.0.0.1:5000/"));
+```
+
+The address is only a name. An app that had a server before keeps its old
+address, port included, and with it the page's storage. Requests that come
+before the app has started wait for it. The window waits for its page too,
+unless `Load` got the HTML.
+
+Without ASP.NET Core, pass a handler to `HandleRequests`:
+
+```csharp
+window.HandleRequests(async request =>
+{
+    request.Respond(200, [new("content-type", "text/plain")]);
+    await request.WriteAsync("Hello"u8.ToArray(), request.Aborted);
+});
+```
+
+Only the window's own page, its workers and its images reach the app this way.
+Another program or a browser cannot, and neither can the app's own
+`HttpClient`. WebSockets still need a server.
+
 ## Messages
 
 The page gets `window.external` before any of its scripts run:
