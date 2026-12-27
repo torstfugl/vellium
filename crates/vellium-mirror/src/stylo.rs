@@ -284,43 +284,47 @@ fn classes(element: &Element) -> impl Iterator<Item = style::Atom> {
     element.class_names().map(style::Atom::from)
 }
 
+fn is_link(element: &Element) -> bool {
+    element.namespace == ns!(html)
+        && matches!(&*element.name, "a" | "area")
+        && element
+            .attr(&ns!(), &markup5ever::local_name!("href"))
+            .is_some()
+}
+
 fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
     let mut state = ElementState::empty();
     let bits = element.form_state();
-    for (bit, flag) in [
-        ElementState::HOVER,
-        ElementState::ACTIVE,
-        ElementState::FOCUS,
-        ElementState::FOCUSRING,
-        ElementState::FOCUS_WITHIN,
-        ElementState::CHECKED,
-        ElementState::INDETERMINATE,
-        ElementState::DISABLED,
-        ElementState::CHECKED,
-        ElementState::READONLY,
-        ElementState::PLACEHOLDER_SHOWN,
-        ElementState::INVALID,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        if bits & (1 << bit) != 0 {
-            state.insert(flag);
+    // Most elements have none, and matching asks for them again and again.
+    if bits != 0 {
+        for (bit, flag) in [
+            ElementState::HOVER,
+            ElementState::ACTIVE,
+            ElementState::FOCUS,
+            ElementState::FOCUSRING,
+            ElementState::FOCUS_WITHIN,
+            ElementState::CHECKED,
+            ElementState::INDETERMINATE,
+            ElementState::DISABLED,
+            ElementState::CHECKED,
+            ElementState::READONLY,
+            ElementState::PLACEHOLDER_SHOWN,
+            ElementState::INVALID,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if bits & (1 << bit) != 0 {
+                state.insert(flag);
+            }
         }
     }
     if bits & JournalState::POPOVER_OPEN.bits() != 0 {
         state.insert(ElementState::POPOVER_OPEN);
     }
     if element.namespace == ns!(html) {
-        let has = |name| {
-            element
-                .attr(&ns!(), &markup5ever::LocalName::from(name))
-                .is_some()
-        };
         let name: &str = &element.name;
-        if matches!(name, "a" | "area") && has("href") {
-            state.insert(ElementState::UNVISITED);
-        }
+        state.set(ElementState::UNVISITED, is_link(element));
         if element.can_be_disabled() {
             if inherited_disabled {
                 state.insert(ElementState::DISABLED);
@@ -719,7 +723,7 @@ impl SelectorElement for NodeRef<'_> {
     }
 
     fn is_link(&self) -> bool {
-        element_state(self.element(), false).contains(ElementState::UNVISITED)
+        is_link(self.element())
     }
     fn is_html_slot_element(&self) -> bool {
         self.is_html_element() && self.local_name() == &markup5ever::local_name!("slot")

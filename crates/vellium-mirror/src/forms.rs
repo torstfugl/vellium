@@ -90,6 +90,12 @@ impl Element {
             return state;
         }
         let name: &str = &self.name;
+        if !self.can_be_disabled() {
+            let controls = [S::CHECKED, S::SELECTED, S::DISABLED, S::READ_ONLY];
+            return controls
+                .iter()
+                .fold(state, |state, bit| state & !bit.bits());
+        }
         let checkable = matches!(
             self.input_kind(),
             Some(InputKind::Checkbox | InputKind::Radio)
@@ -105,7 +111,7 @@ impl Element {
         };
         default(checkable, S::CHECKED, "checked");
         default(name == "option", S::SELECTED, "selected");
-        default(self.can_be_disabled(), S::DISABLED, "disabled");
+        default(true, S::DISABLED, "disabled");
         default(
             matches!(name, "input" | "textarea"),
             S::READ_ONLY,
