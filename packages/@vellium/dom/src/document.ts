@@ -275,12 +275,19 @@ const nodeState = nodes.get;
 
 export function childrenOf(node: Node): readonly Node[] { return nodeState(node).children ?? noChildren; }
 
+const NEAR = 32;
 /** A node's index among the children of its parent, which it must have. */
 export function childIndex(node: Node): number {
   const state = nodeState(node);
   const siblings = childrenOf(state.parent!);
-  if (siblings[state.place] !== node) state.place = siblings.indexOf(node);
-  return state.place;
+  const { place } = state;
+  if (siblings[place] === node) return place;
+  // What was put in or taken out before it mostly moved it a few places.
+  for (let distance = 1; distance <= NEAR; distance++) {
+    if (siblings[place + distance] === node) return state.place = place + distance;
+    if (place >= distance && siblings[place - distance] === node) return state.place = place - distance;
+  }
+  return state.place = siblings.indexOf(node);
 }
 
 /** The element children, kept until the child list changes. A loop over
@@ -6032,6 +6039,7 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   else {
     rangesAfterInsert(parent, index);
     siblings.splice(index, 0, child);
+    nodeState(before).place = index + 1;
   }
   matchVersion++;
   childListChanged(parentState, state);

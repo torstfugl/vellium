@@ -20,25 +20,36 @@ type RecordType = "attributes" | "characterData" | "childList";
 export class MutationRecord {
   readonly type: RecordType;
   readonly target: Node;
-  readonly addedNodes: NodeList<Node>;
-  readonly removedNodes: NodeList<Node>;
   readonly previousSibling: Node | null;
   readonly nextSibling: Node | null;
   readonly attributeName: string | null;
   readonly attributeNamespace: string | null;
   readonly oldValue: string | null;
+  readonly #change: Change;
+  #added: NodeList<Node> | undefined;
+  #removed: NodeList<Node> | undefined;
 
   constructor(target: Node, change: Change, oldValue: string | null) {
     if (target === undefined) throw new TypeError("Illegal MutationRecord constructor");
     this.type = change.type;
     this.target = target;
-    this.addedNodes = new NodeList(() => change.type === "childList" ? change.added : []);
-    this.removedNodes = new NodeList(() => change.type === "childList" ? change.removed : []);
+    this.#change = change;
     this.previousSibling = change.type === "childList" ? change.previous : null;
     this.nextSibling = change.type === "childList" ? change.next : null;
     this.attributeName = change.type === "attributes" ? change.name : null;
     this.attributeNamespace = change.type === "attributes" ? change.namespace : null;
     this.oldValue = oldValue;
+  }
+
+  // An observer of a long list gets thousands of records and reads few of their lists.
+  get addedNodes(): NodeList<Node> {
+    const change = this.#change;
+    return this.#added ??= new NodeList(() => change.type === "childList" ? change.added : []);
+  }
+
+  get removedNodes(): NodeList<Node> {
+    const change = this.#change;
+    return this.#removed ??= new NodeList(() => change.type === "childList" ? change.removed : []);
   }
 }
 

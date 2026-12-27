@@ -295,3 +295,43 @@ test("a collected tree is released from its root down", async () => {
   }
   assert.deepEqual(released, ids);
 });
+
+test("nodes put in before the last child don't search the whole list", () => {
+  const document = installDOM({});
+  const list = document.createElement("div");
+  const last = list.appendChild(document.createElement("br"));
+  const items = Array.from({ length: 3000 }, () => document.createElement("p"));
+  const { indexOf } = Array.prototype;
+  let searches = 0;
+  Array.prototype.indexOf = function(...args) {
+    searches += Number(this.length > 1000);
+    return indexOf.apply(this, args);
+  };
+  try {
+    for (const item of items) list.insertBefore(item, last);
+    // Each one that follows is now one place further on.
+    for (let index = 1000; index < 1020; index++) list.insertBefore(document.createElement("i"), items[index]);
+    assert.equal(items[1019].nextSibling, items[1020]);
+    assert.equal(items[1030].previousSibling, items[1029]);
+    list.removeChild(items[1001]);
+    assert.equal(items[1002].previousSibling.nodeName, "I");
+  } finally {
+    Array.prototype.indexOf = indexOf;
+  }
+  assert.equal(searches, 0);
+  assert.equal(last.previousSibling, items.at(-1));
+});
+
+test("a mutation record keeps one list of the nodes that came and one of those that went", () => {
+  const global = {};
+  const document = installDOM(global);
+  const list = document.createElement("div");
+  const observer = new global.MutationObserver(() => {});
+  observer.observe(list, { childList: true });
+  const child = list.appendChild(document.createElement("p"));
+  child.remove();
+  const [added, removed] = observer.takeRecords();
+  assert.equal(added.addedNodes, added.addedNodes);
+  assert.deepEqual([[...added.addedNodes], added.removedNodes.length], [[child], 0]);
+  assert.deepEqual([removed.addedNodes.length, [...removed.removedNodes]], [0, [child]]);
+});
