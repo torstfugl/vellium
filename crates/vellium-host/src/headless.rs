@@ -407,6 +407,10 @@ impl Session {
                 Request::CrashSignal {} => {
                     control::send(reply, crate::crash_monitor::forced_fault())
                 }
+                Request::LoseDevice {} => {
+                    let error = failure("ControlError", "only a window recovers its device");
+                    control::send(reply, Err(error));
+                }
                 Request::CrashPanic { thread } => {
                     let result = crate::crash::inject(thread, &self.tasks);
                     control::send(reply, result);

@@ -115,6 +115,9 @@ pub(crate) enum Request {
     CloseWindow {},
     #[serde(rename = "crash.signal")]
     CrashSignal {},
+    /// Lose the graphics device, as when its driver restarts.
+    #[serde(rename = "gpu.loseDevice")]
+    LoseDevice {},
     #[serde(rename = "crash.panic")]
     CrashPanic { thread: crate::crash::Thread },
     #[serde(rename = "app.quit")]
@@ -682,6 +685,7 @@ fn handle_line(bytes: &[u8], reply_timeout: Duration, submit: &impl Fn(Call) -> 
             | "window.requestClose"
             | "crash.signal"
             | "crash.panic"
+            | "gpu.loseDevice"
             | "app.quit"
     ) {
         return rpc_error(id.clone(), -32601, "Method not found");

@@ -2,13 +2,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{
-    Arc, Mutex, RwLock,
-    atomic::{AtomicBool, Ordering},
+    Arc, Mutex, PoisonError, RwLock, RwLockReadGuard,
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use vellium_paint::{CommittedFrame, display_items::Frame};
+use vellium_types::render::ResourceSeq;
 use wgpu::CurrentSurfaceTexture as Current;
 
 use crate::{
@@ -136,12 +139,29 @@ struct GraphicsState {
     device: Option<WindowDevice>,
     failed_adapters: HashSet<(BackendKind, String)>,
     startup_failures: Vec<BackendAttempt>,
+    /// When devices were lost lately.
+    losses: Vec<Instant>,
+}
+
+/// An adapter that loses its device this often in [`LOSS_PERIOD`] is given up.
+const MAX_LOSSES: usize = 3;
+const LOSS_PERIOD: Duration = Duration::from_secs(60);
+
+/// A device of the app, of which there is one at a time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceId(u64);
+
+fn next_device() -> DeviceId {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    DeviceId(LAST.fetch_add(1, Ordering::Relaxed))
 }
 
 type EarlyAdapters = (BackendKind, JoinHandle<Vec<wgpu::Adapter>>);
 
 #[derive(Clone, Debug)]
 struct WindowDevice {
+    id: DeviceId,
+    lost: Arc<AtomicBool>,
     backend: BackendKind,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
@@ -302,6 +322,33 @@ impl WindowGraphics {
         true
     }
 
+    /// Lets go of a device that is lost, so that the next
+    /// [`Self::startup_renderer`] makes another. The windows of the app each
+    /// do this with their own renderer.
+    pub fn release_lost(&self, renderer: SharedWindowRenderer) {
+        let info = renderer.window.renderer.adapter_info().clone();
+        let id = renderer.device;
+        drop(renderer);
+        let mut state = self.state.lock().unwrap();
+        if state.device.as_ref().is_none_or(|device| device.id != id) {
+            return;
+        }
+        state.device = None;
+        // An instance does not see adapters that come after it.
+        state.instances.clear();
+        let now = Instant::now();
+        state
+            .losses
+            .retain(|&at| now.duration_since(at) < LOSS_PERIOD);
+        state.losses.push(now);
+        if state.losses.len() >= MAX_LOSSES
+            && let Some(backend) = BackendKind::from_wgpu(info.backend)
+        {
+            state.losses.clear();
+            state.failed_adapters.insert((backend, info.name));
+        }
+    }
+
     /// Build a complete `GraphicsError` combining all recorded startup failures.
     pub fn finish_startup_error(&self) -> GraphicsError {
         let config = match &self.config {
@@ -335,7 +382,7 @@ impl WindowGraphics {
         mut initial_surface: Option<WindowSurface>,
         mut create_surface: F,
         size: [u32; 2],
-        on_device_lost: impl Fn(String) + Send + Sync + 'static,
+        on_device_lost: impl Fn(DeviceId, String) + Send + Sync + 'static,
     ) -> Result<SharedWindowRenderer, GraphicsError>
     where
         F: FnMut(BackendKind) -> Result<WindowSurface, String>,
@@ -374,7 +421,7 @@ impl WindowGraphics {
                     }],
                 });
             }
-            let _submitting = self.submissions.read().unwrap();
+            let _submitting = submitting(&self.submissions);
             let renderer = device.scene();
             let window = StaticWindowRenderer::with_renderer(
                 surface.surface,
@@ -397,6 +444,8 @@ impl WindowGraphics {
             })?;
             return Ok(SharedWindowRenderer {
                 window,
+                device: device.id,
+                lost: device.lost,
                 submissions: self.submissions.clone(),
             });
         }
@@ -405,7 +454,7 @@ impl WindowGraphics {
             let mut state = self.state.lock().unwrap();
             (state.failed_adapters.clone(), state.early_adapters.take())
         };
-        let on_device_lost: Arc<dyn Fn(String) + Send + Sync> = Arc::new(on_device_lost);
+        let on_device_lost: Arc<dyn Fn(DeviceId, String) + Send + Sync> = Arc::new(on_device_lost);
 
         struct WindowSource<'a, F> {
             initial_surface: Option<WindowSurface>,
@@ -415,7 +464,7 @@ impl WindowGraphics {
             early_adapters: Option<EarlyAdapters>,
             failed_adapters: HashSet<(BackendKind, String)>,
             locked_for_app: &'a Arc<AtomicBool>,
-            on_device_lost: Arc<dyn Fn(String) + Send + Sync>,
+            on_device_lost: Arc<dyn Fn(DeviceId, String) + Send + Sync>,
         }
 
         impl<F> AdapterSource for WindowSource<'_, F>
@@ -479,12 +528,16 @@ impl WindowGraphics {
                 drop(device_start);
                 let on_lost = Arc::clone(&self.on_device_lost);
                 let locked = Arc::clone(self.locked_for_app);
+                let id = next_device();
+                let lost = Arc::new(AtomicBool::new(false));
+                let was_lost = Arc::clone(&lost);
                 device.set_device_lost_callback(move |reason, message| {
+                    was_lost.store(true, Ordering::Release);
                     // Before the first frame presents, a broken driver losing
                     // its device must let startup fall through to the next
                     // candidate instead of aborting the app early.
                     if reason == wgpu::DeviceLostReason::Unknown && locked.load(Ordering::Acquire) {
-                        on_lost(message);
+                        on_lost(id, message);
                     }
                 });
                 let renderer = StaticRenderer::with_validated_device(
@@ -527,6 +580,8 @@ impl WindowGraphics {
                     }
                 }
                 let window_device = WindowDevice {
+                    id,
+                    lost,
                     backend: summary.backend,
                     adapter,
                     device,
@@ -562,6 +617,7 @@ impl WindowGraphics {
                 }
                 state.startup_failures = selected.prior_attempts.clone();
                 let (window_device, window) = selected.activated;
+                let (device, lost) = (window_device.id, Arc::clone(&window_device.lost));
                 state.device = Some(window_device);
                 drop(state);
                 let log_selected = crate::SelectedAdapter {
@@ -573,6 +629,8 @@ impl WindowGraphics {
                 log_selection(&log_selected);
                 Ok(SharedWindowRenderer {
                     window,
+                    device,
+                    lost,
                     submissions: self.submissions.clone(),
                 })
             }
@@ -617,6 +675,8 @@ impl WindowGraphics {
             }
         });
         let device = WindowDevice {
+            id: next_device(),
+            lost: Arc::default(),
             backend,
             adapter,
             device,
@@ -630,7 +690,7 @@ impl WindowGraphics {
         &self,
         surface: WindowSurface,
         size: [u32; 2],
-        on_device_lost: impl Fn(String) + Send + Sync + 'static,
+        on_device_lost: impl Fn(DeviceId, String) + Send + Sync + 'static,
     ) -> Result<SharedWindowRenderer, Error> {
         self.startup_renderer(
             Some(surface),
@@ -647,25 +707,91 @@ impl WindowGraphics {
     }
 }
 
+/// A panic of one window on a lost device leaves nothing broken for the others.
+fn submitting(submissions: &RwLock<()>) -> RwLockReadGuard<'_, ()> {
+    submissions.read().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Independent scene resources and surface on the app's shared queue.
 #[derive(Debug)]
 pub struct SharedWindowRenderer {
     window: StaticWindowRenderer,
+    device: DeviceId,
+    lost: Arc<AtomicBool>,
     submissions: Arc<RwLock<()>>,
 }
 
 impl SharedWindowRenderer {
+    pub fn device(&self) -> DeviceId {
+        self.device
+    }
+
+    pub fn applied_resources(&self) -> ResourceSeq {
+        self.window.renderer.applied_resources()
+    }
+
+    /// Whether the device is lost, as far as the driver has told.
+    pub fn is_lost(&self) -> bool {
+        // Losses found by a submission are only reported from here on.
+        let _ = self.window.renderer.device().poll(wgpu::PollType::Poll);
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Loses the device, as when its driver restarts.
+    pub fn lose_device(&self) {
+        self.window.renderer.device().destroy();
+        self.lost.store(true, Ordering::Release);
+    }
+
+    /// Runs work on the device. What wgpu makes on a lost device is invalid,
+    /// and it panics when that is used, which can come before the loss is known.
+    fn on_device<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        const LOST: &str = "the graphics device is lost";
+        if self.lost.load(Ordering::Acquire) {
+            return Err(LOST.into());
+        }
+        let done = catch_unwind(AssertUnwindSafe(|| work(self)));
+        done.unwrap_or_else(|panic| {
+            if self.is_lost() {
+                Err(LOST.into())
+            } else {
+                resume_unwind(panic)
+            }
+        })
+    }
+
+    /// [`Self::with_scene`] for work whose failure can come from a lost device.
+    pub fn try_scene<T>(
+        &mut self,
+        work: impl FnOnce(&mut StaticRenderer) -> T,
+    ) -> Result<T, Error> {
+        self.on_device(|this| Ok(this.with_scene(work)))
+    }
+
     pub fn with_scene<T>(&mut self, work: impl FnOnce(&mut StaticRenderer) -> T) -> T {
-        let _submitting = self.submissions.read().unwrap();
+        let _submitting = submitting(&self.submissions);
         work(self.window.renderer_mut())
     }
 
     pub fn render(&mut self, frame: &CommittedFrame) -> Result<(), Error> {
-        let _submitting = self.submissions.read().unwrap();
-        self.window.render(frame)
+        self.on_device(|this| {
+            let _submitting = submitting(&this.submissions);
+            this.window.render(frame)
+        })
     }
 
     pub fn present(
+        &mut self,
+        size: [u32; 2],
+        before_present: impl FnOnce(),
+    ) -> Result<bool, Error> {
+        self.on_device(|this| this.configure_and_present(size, before_present))
+    }
+
+    fn configure_and_present(
         &mut self,
         size: [u32; 2],
         before_present: impl FnOnce(),
@@ -676,12 +802,15 @@ impl SharedWindowRenderer {
             && !size.contains(&0)
             && self.window.scene.is_some()
         {
-            let _exclusive = self.submissions.write().unwrap();
+            let _exclusive = self
+                .submissions
+                .write()
+                .unwrap_or_else(PoisonError::into_inner);
             self.window
                 .presenter
                 .configure(self.window.renderer.device(), size)?;
         }
-        let _submitting = self.submissions.read().unwrap();
+        let _submitting = submitting(&self.submissions);
         self.window.present(size, before_present)
     }
 }
@@ -958,7 +1087,7 @@ mod tests {
                     Err("should not be called".into())
                 },
                 [640, 480],
-                |_| {},
+                |_, _| {},
             )
             .expect_err("none backend must fail");
         assert!(!called, "create_surface must not run when backend is none");

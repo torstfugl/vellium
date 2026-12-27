@@ -13,7 +13,7 @@ use vellium_js::document::{DocumentError, DocumentTask, InputResult};
 use vellium_paint::{CommittedFrame, Damage, HitSnapshot};
 use vellium_types::{
     host::InputTask,
-    render::{FrameId, FrameTick, ResourceMessage, ResourceSender, resource_channel},
+    render::{FrameId, FrameTick, ResourceMessage, ResourceSender, ResourceSeq, resource_channel},
 };
 use winit::dpi::PhysicalPosition;
 
@@ -73,6 +73,7 @@ pub(crate) fn connect_with(
             StartupReplay::Disabled => None,
             StartupReplay::UntilFirstPresent => Some(Vec::new()),
         },
+        first_resources: ResourceSeq(0),
         bars: crate::scrollbar_input::ScrollbarInput::new(Arc::clone(&scroll)),
         input: InputQueue::new(scroll),
     };
@@ -112,6 +113,8 @@ pub(crate) struct RenderPipeline {
     /// Resources drained before the first frame presents, retained briefly so
     /// a pre-first-frame GPU backend fallback can replay them onto a new device.
     startup_resources: Option<Vec<ResourceMessage>>,
+    /// The first prefix whose frames the renderer has the resources of.
+    first_resources: ResourceSeq,
     pub input: InputQueue,
     bars: crate::scrollbar_input::ScrollbarInput,
 }
@@ -217,6 +220,25 @@ impl RenderPipeline {
 
     pub fn current(&self) -> Option<&CommittedFrame> {
         self.compositor.current()
+    }
+
+    /// The current frame, unless it is one from before the device was lost.
+    pub fn drawable(&self) -> Option<&CommittedFrame> {
+        self.current()
+            .filter(|frame| frame.frame.resource_updates >= self.first_resources)
+    }
+
+    /// Has the document send its resources to a renderer that takes over from
+    /// one whose device is lost, which had applied them up to `applied`.
+    pub fn replace_device(
+        &mut self,
+        renderer: &mut StaticRenderer,
+        applied: ResourceSeq,
+        tasks: &mpsc::Sender<DocumentTask>,
+    ) {
+        renderer.await_restart(applied);
+        self.first_resources = ResourceSeq(u64::MAX);
+        let _ = tasks.send(DocumentTask::DeviceLost);
     }
 
     /// Brings the current frame's developer-overlay view up to date with the
@@ -343,14 +365,17 @@ impl RenderPipeline {
             renderer.apply_resources(batch)
         }
         .map_err(|error| failure("GpuError", error))?;
+        self.first_resources = renderer.first_resources().unwrap_or(ResourceSeq(u64::MAX));
         let gliding = self
             .compositor
             .advance_scroll(tick.vsync, viewport.scale as f32);
         let mut repaints = None;
         if let Some(adoption) = self.compositor.adopt_before(viewport, applied, deadline) {
-            renderer
-                .retire_resources(adoption.frame.frame.resource_updates)
-                .map_err(|error| failure("GpuError", error))?;
+            if adoption.frame.frame.resource_updates >= self.first_resources {
+                renderer
+                    .retire_resources(adoption.frame.frame.resource_updates)
+                    .map_err(|error| failure("GpuError", error))?;
+            }
             if let Damage::Rects { base, rects } = adoption.damage
                 && rects.is_empty()
             {
@@ -358,7 +383,7 @@ impl RenderPipeline {
             }
         }
         if self
-            .current()
+            .drawable()
             .is_none_or(|frame| frame.viewport != viewport)
         {
             return Ok(None);

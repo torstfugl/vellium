@@ -29,7 +29,7 @@ use serde_json::json;
 use vellium_assets::Pack;
 use vellium_compositor::HitSnapshots;
 use vellium_gpu::{
-    BackendKind, FailureStage, GpuSelectionConfig, GraphicsError, SharedWindowRenderer,
+    BackendKind, DeviceId, FailureStage, GpuSelectionConfig, GraphicsError, SharedWindowRenderer,
     WindowGraphics, WindowSurface,
 };
 use vellium_js::{
@@ -578,7 +578,7 @@ enum Event {
     Update(WindowAddress, WindowUpdate),
     Failed(WindowAddress, HostError, Option<String>),
     GraphicsFailed(WindowAddress, GraphicsError),
-    DeviceLost(String),
+    DeviceLost(DeviceId, String),
     RenderStopped(WindowAddress),
     RequestClose(WindowAddress),
     RequestQuit(WindowAddress),
@@ -669,6 +669,8 @@ enum WindowUpdate {
 #[derive(Debug)]
 enum Command {
     CrashForTest,
+    LoseDeviceForTest(mpsc::Sender<Reply>),
+    DeviceLost(DeviceId),
     DebuggerPaused(bool),
     Viewport(Option<Viewport>),
     Redraw {
@@ -1730,12 +1732,11 @@ impl ApplicationHandler<Event> for App {
                     }
                 }
             }
-            Event::DeviceLost(reason) => {
-                self.error = Some(failure(
-                    "GpuError",
-                    format_args!("graphics device lost: {reason}"),
-                ));
-                events.exit();
+            Event::DeviceLost(device, reason) => {
+                eprintln!("vellium-runtime: graphics device lost: {reason}");
+                for (_, window) in self.windows.ordered() {
+                    window.send(Command::DeviceLost(device));
+                }
             }
             Event::RenderStopped(address) => {
                 self.close(address);
@@ -2218,8 +2219,8 @@ fn run_render(
                     initial_surface.take(),
                     &mut create_surface,
                     size,
-                    move |reason| {
-                        let _ = events.send_event(Event::DeviceLost(reason));
+                    move |device, reason| {
+                        let _ = events.send_event(Event::DeviceLost(device, reason));
                     },
                 )
                 .map_err(WorkerError::Graphics)?;
@@ -2267,7 +2268,25 @@ fn run_render(
     let mut idle_trim = crate::idle_trim::IdleTrim::new(Instant::now());
     #[cfg(windows)]
     let mut scheduled_deadline = None;
+    // The failure of a frame, which can be how a lost device shows first.
+    let mut frame_error: Option<HostError> = None;
+    let mut lost = false;
     loop {
+        if frame_error.is_some() || lost {
+            let old = gpu.take().unwrap();
+            if !std::mem::take(&mut lost) && !old.is_lost() {
+                return Err(WorkerError::Host(frame_error.take().unwrap()));
+            }
+            frame_error = None;
+            let applied = old.applied_resources();
+            graphics.release_lost(old);
+            let size = viewport.map_or(first.viewport.device, |viewport| viewport.device);
+            let renderer = gpu.insert(acquire_renderer(pipeline, size, &mut timeline)?);
+            renderer.with_scene(|scene| pipeline.replace_device(scene, applied, channel.sender()));
+            rendered = None;
+            rendered_animating = false;
+            on_screen = false;
+        }
         // A frame that is on its way would draw again what a trim drops.
         let trim_at = gpu.as_mut().filter(|_| pending.is_none()).and_then(|gpu| {
             gpu.with_scene(|scene| {
@@ -2311,6 +2330,19 @@ fn run_render(
         let deadline_wake = matches!(&request, Ok(Command::WakeRender));
         match request {
             Ok(Command::CrashForTest) => vellium_native::crash::panic_for_test(),
+            Ok(Command::LoseDeviceForTest(reply)) => {
+                let gpu = gpu.as_ref().unwrap();
+                gpu.lose_device();
+                let event = Event::DeviceLost(gpu.device(), "a test asked for it".into());
+                let _ = proxy.events.send_event(event);
+                control::send(reply, Ok(json!({ "ok": true })));
+            }
+            Ok(Command::DeviceLost(device)) => {
+                if gpu.as_ref().unwrap().device() == device {
+                    lost = true;
+                    continue;
+                }
+            }
             Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Ok(Command::DebuggerPaused(paused)) => {
                 debugger_paused = paused;
@@ -2439,10 +2471,15 @@ fn run_render(
                 request_frame = current_viewport_frame(pipeline, viewport).is_none();
                 capture = Some(next);
             }
-            Ok(Command::ReadCanvas(request)) => gpu
-                .as_mut()
-                .unwrap()
-                .with_scene(|scene| pipeline.read_canvas(scene, request, Some(channel.sender()))),
+            Ok(Command::ReadCanvas(request)) => {
+                let read = gpu.as_mut().unwrap().try_scene(|scene| {
+                    pipeline.read_canvas(scene, request, Some(channel.sender()));
+                });
+                if let Err(error) = read {
+                    frame_error = Some(failure("GpuError", error));
+                    continue;
+                }
+            }
             Ok(Command::Committed) => {
                 if !channel.committed() {
                     break;
@@ -2505,7 +2542,8 @@ fn run_render(
             puffin::profile_scope!("latch and resolve properties");
             gpu.as_mut()
                 .unwrap()
-                .with_scene(|scene| pipeline.adopt(scene, tick, presented))
+                .try_scene(|scene| pipeline.adopt(scene, tick, presented))
+                .unwrap_or_else(|error| Err(failure("GpuError", error)))
         };
         let latched = match adopt_result {
             Ok(latched) => latched,
@@ -2530,7 +2568,11 @@ fn run_render(
                 }
                 return Err(WorkerError::Host(error));
             }
-            Err(error) => return Err(WorkerError::Host(error)),
+            Err(error) => {
+                timeline.finish_frame(trace, false);
+                frame_error = Some(error);
+                continue;
+            }
         };
         let Some(latched) = latched else {
             timeline.finish_frame(trace, false);
@@ -2572,7 +2614,11 @@ fn run_render(
                     Err(error) if !presented => {
                         fallback_failure = Some((FailureStage::FirstFrame, error.to_string()));
                     }
-                    Err(error) => return Err(WorkerError::Host(failure("GpuError", error))),
+                    Err(error) => {
+                        timeline.finish_frame(trace, false);
+                        frame_error = Some(failure("GpuError", error));
+                        continue;
+                    }
                 }
             }
             if fallback_failure.is_none() {
@@ -2616,7 +2662,11 @@ fn run_render(
                     fallback_failure = Some((FailureStage::FirstFrame, error.to_string()));
                     false
                 }
-                Err(error) => return Err(WorkerError::Host(failure("GpuError", error))),
+                Err(error) => {
+                    timeline.finish_frame(trace, false);
+                    frame_error = Some(failure("GpuError", error));
+                    continue;
+                }
             }
         };
         if let Some((stage, reason)) = fallback_failure {
@@ -2761,7 +2811,7 @@ fn current_viewport_frame(
     viewport: Option<Viewport>,
 ) -> Option<&vellium_paint::CommittedFrame> {
     pipeline
-        .current()
+        .drawable()
         .filter(|frame| Some(frame.viewport) == viewport)
 }
 

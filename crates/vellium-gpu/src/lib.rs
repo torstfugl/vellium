@@ -26,7 +26,8 @@ pub use startup::StartupSpan;
 pub use static_scene::{CanvasPixels, StaticRenderer, TileStats, Trim};
 use vellium_paint::display_items::Frame;
 pub use window::{
-    SharedWindowRenderer, StaticWindowRenderer, WindowGraphics, WindowRenderer, WindowSurface,
+    DeviceId, SharedWindowRenderer, StaticWindowRenderer, WindowGraphics, WindowRenderer,
+    WindowSurface,
 };
 
 pub type Error = Box<dyn std::error::Error + Send + Sync>;

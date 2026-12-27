@@ -717,6 +717,7 @@ impl WindowState {
             Request::CrashPanic { thread } => {
                 control::send(reply, crate::crash::inject(thread, tasks))
             }
+            Request::LoseDevice {} => self.send(Command::LoseDeviceForTest(reply)),
             Request::MemorySample {} => self.send(Command::MemorySample(reply)),
             Request::Overlays { names } => {
                 control::send(
@@ -779,7 +780,7 @@ impl WindowState {
             .refresh_cursor(&self.window, self.viewport.active, snapshot.as_deref());
     }
 
-    fn send(&self, command: Command) {
+    pub(super) fn send(&self, command: Command) {
         let _ = self.threads.commands.send(command);
     }
 
