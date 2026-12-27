@@ -2683,6 +2683,7 @@ mod groups {
                         to: point(0.0, y + if below(8) == 0 { 500.0 } else { 0.0 }),
                         moved: None,
                         step: Point::default(),
+                        waits: false,
                     },
                 )]);
                 let prefix = ResourceSeq(step);
@@ -3018,6 +3019,7 @@ mod groups {
             to: Point { x: 0.0, y: to },
             moved: Some(Point::default()),
             step: Point::default(),
+            waits: false,
         };
         let mut tree = stack(500);
         // A scrollport of 400 by 300 each way.
@@ -3066,6 +3068,7 @@ mod groups {
                     to: Point { x: 0.0, y: 4000.0 },
                     moved: Some(Point::default()),
                     step: Point { x: 0.0, y: step },
+                    waits: false,
                 },
             )]));
             let covers = frame(&tree, &mut cache).property_trees.scrolls[1]
@@ -3095,6 +3098,7 @@ mod groups {
                         to: Point { x: 0.0, y: now },
                         moved: Some(Point::default()),
                         step: Point { x: 0.0, y: step },
+                        waits: false,
                     },
                 )]))
         };

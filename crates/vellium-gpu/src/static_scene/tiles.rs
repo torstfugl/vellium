@@ -379,8 +379,8 @@ impl Motion {
     }
 }
 
-/// A hover or fade changes pixels inside the retained chrome item, including
-/// pixels its previous thumb covered.
+/// A hover, a fade or a thumb that moves ahead of the content changes pixels
+/// inside the retained chrome item, including pixels its previous thumb covered.
 fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option<Vec<PixelRect>> {
     let a = &old.frame.property_trees;
     let b = &next.frame.property_trees;
@@ -394,6 +394,7 @@ fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option
         }
         let mut geometry = after.clone();
         geometry.scrollbar_interaction = before.scrollbar_interaction;
+        geometry.waits = before.waits;
         if &geometry != before {
             return None;
         }
@@ -409,7 +410,8 @@ fn scrollbar_state_damage(old: &CommittedFrame, next: &CommittedFrame) -> Option
         };
         let differs = |(id, a, b): &(ScrollId, &ScrollNode, &ScrollNode)| {
             id == scroll
-                && a.scrollbar_interaction[bar.slot()] != b.scrollbar_interaction[bar.slot()]
+                && (a.bar_offset() != b.bar_offset()
+                    || a.scrollbar_interaction[bar.slot()] != b.scrollbar_interaction[bar.slot()])
         };
         slots.iter().any(differs).then_some(index)
     });

@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, sync::Mutex, time::Instant};
 
-use vellium_paint::{PropertyTrees, ScrollAhead, ScrollNode};
+use vellium_paint::{PropertyTrees, ScrollAhead, ScrollNode, Wait};
 use vellium_types::{
     DocumentNode, Point, ScrollOffset, fragment::OverscrollBehavior, host::DeltaMode,
 };
@@ -15,6 +15,20 @@ const MOTION: std::time::Duration = std::time::Duration::from_millis(50);
 /// Moves of a scrollbar's thumb this close together make one drag: a little
 /// over two frames at 60Hz.
 const DRAG: std::time::Duration = std::time::Duration::from_millis(34);
+
+/// How long a view waits for a document that draws nothing new. After that
+/// the drag shows whatever is there, so that a busy page still scrolls.
+const PATIENCE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A view whose scrollbar's thumb was dragged and that has not got there.
+#[derive(Clone, Copy, Debug, Default)]
+struct Waiting {
+    /// The document's offset in the last frame it drew.
+    generation: Option<u64>,
+    /// The first frame time since that frame.
+    since: Option<Instant>,
+    given_up: bool,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Offset {
@@ -50,12 +64,19 @@ struct State {
     /// nodes that jumped since the last frame time.
     jumped: BTreeMap<DocumentNode, Instant>,
     jumps: std::collections::BTreeSet<DocumentNode>,
+    waiting: BTreeMap<DocumentNode, Waiting>,
     /// The offset sent again for a view at rest that its display list did
     /// not cover, see `presented`.
     asked: BTreeMap<DocumentNode, Offset>,
 }
 
 impl State {
+    fn waits(&self, owner: DocumentNode) -> bool {
+        self.waiting
+            .get(&owner)
+            .is_some_and(|waiting| !waiting.given_up)
+    }
+
     fn offset(&self, node: &ScrollNode) -> Offset {
         self.current
             .get(&node.owner)
@@ -141,6 +162,7 @@ impl ScrollOffsets {
             let after = wheel_node(node, before, &mut remainder, mode);
             if before != after && saved.generation != u64::MAX {
                 changed = true;
+                state.waiting.remove(&owner);
                 if let Some(now) = glide {
                     // A running glide stands where the last frame left it. Starting
                     // later would lose the time in between.
@@ -177,8 +199,14 @@ impl ScrollOffsets {
             presented,
             jumped,
             jumps,
+            waiting,
             ..
         } = &mut *state;
+        for waiting in waiting.values_mut() {
+            let since = *waiting.since.get_or_insert(now);
+            waiting.given_up |= now.saturating_duration_since(since) > PATIENCE;
+        }
+        let waits = waiting.values().any(|waiting| !waiting.given_up);
         glides.retain(|owner, glide| {
             let offset = current.entry(*owner).or_default();
             let point = glide.at(now, scale);
@@ -224,7 +252,7 @@ impl ScrollOffsets {
             *when = now;
         }
         *advanced = (!glides.is_empty()).then_some(now);
-        advanced.is_some()
+        advanced.is_some() || waits
     }
 
     /// Stage an absolute drag or relative step against the newest generation.
@@ -256,6 +284,7 @@ impl ScrollOffsets {
         state.glides.remove(&node.owner);
         if !relative {
             state.jumps.insert(node.owner);
+            state.waiting.entry(node.owner).or_default();
         }
         state.current.insert(
             node.owner,
@@ -301,6 +330,7 @@ impl ScrollOffsets {
                         to,
                         moved: state.moved.get(&owner).copied(),
                         step: step(&owner),
+                        waits: state.waits(owner),
                     },
                 )
             })
@@ -314,9 +344,28 @@ impl ScrollOffsets {
                 to: glide.to,
                 moved: state.moved.get(&owner).copied(),
                 step: step(&owner),
+                waits: false,
             });
         }
         ahead
+    }
+
+    /// Takes note of the offsets the document drew the coming frame for.
+    pub(crate) fn adopt(&self, scrolls: &[ScrollNode]) {
+        let mut state = self.0.lock().unwrap();
+        let State { waiting, .. } = &mut *state;
+        waiting.retain(|owner, waiting| {
+            let Some(node) = scrolls.iter().skip(1).find(|node| node.owner == *owner) else {
+                return false;
+            };
+            if waiting.generation != Some(node.generation) {
+                *waiting = Waiting {
+                    generation: Some(node.generation),
+                    ..Waiting::default()
+                };
+            }
+            true
+        });
     }
 
     pub(crate) fn latch(&self, scrolls: &mut [ScrollNode], scale: f32) -> bool {
@@ -324,7 +373,28 @@ impl ScrollOffsets {
         let mut changed = false;
         for scroll in scrolls.iter_mut().skip(1) {
             let document = Offset::from(&*scroll);
+            let shown = (document, scroll.waits);
+            let drawn = scroll
+                .waits
+                .take()
+                .map_or(document.point, |wait| wait.drawn);
             state.follow_document(scroll, scale);
+            if state.waits(scroll.owner)
+                && let Some(&offset) = state.current.get(&scroll.owner)
+                && offset.generation >= document.generation
+            {
+                let target = scroll.clamp(offset.point);
+                let near = scroll.near(drawn, target);
+                if near != target {
+                    scroll.initial_offset = near;
+                    scroll.waits = Some(Wait { drawn, target });
+                    changed |= shown != (Offset::from(&*scroll), scroll.waits);
+                    continue;
+                }
+            }
+            if state.waits(scroll.owner) {
+                state.waiting.remove(&scroll.owner);
+            }
             if let Some(&offset) = state.current.get(&scroll.owner)
                 && offset.generation >= document.generation
             {
@@ -342,7 +412,7 @@ impl ScrollOffsets {
             if resolved != Offset::default() {
                 state.current.insert(scroll.owner, resolved);
             }
-            changed |= document != resolved;
+            changed |= shown != (resolved, None);
         }
         changed
     }
@@ -398,6 +468,7 @@ impl ScrollOffsets {
                         to: offset.point,
                         moved: state.moved.get(&owner).copied(),
                         step: Point::default(),
+                        waits: false,
                     },
                 )
             })
@@ -423,9 +494,17 @@ impl ScrollOffsets {
             .skip(1)
             .map(|node| (node.owner, Offset::from(node)))
             .collect();
+        let waiting: BTreeMap<_, _> = scrolls
+            .iter()
+            .filter(|node| node.waits.is_some())
+            .filter_map(|node| Some((node.owner, *state.current.get(&node.owner)?)))
+            .collect();
         let changes: Vec<_> = next
             .iter()
-            .filter_map(|(&owner, &offset)| {
+            .filter_map(|(&owner, offset)| {
+                // The offset a waiting view is held at would take the document
+                // back, so it is told where the user goes.
+                let offset = *waiting.get(&owner).unwrap_or(offset);
                 (state.presented.get(&owner).copied().unwrap_or_default() != offset).then_some(
                     ScrollOffset {
                         owner,
@@ -448,6 +527,7 @@ impl ScrollOffsets {
                 })
         }));
         announced.retain(|owner, _| next.contains_key(owner));
+        announced.extend(waiting);
         state.presented = next;
         // A view at rest that its display list does not cover asks the
         // document again under a newer generation, so that a build follows.
@@ -553,6 +633,7 @@ mod tests {
             wheel_axes: [false, true],
             overscroll: [OverscrollBehavior::Auto; 2],
             covers: None,
+            waits: None,
         }
     }
 
@@ -664,6 +745,100 @@ mod tests {
         assert!(offsets.scrollbar(&nodes[1], vellium_paint::ScrollAxis::Vertical, 480.0, false));
         offsets.advance(later, 1.0);
         assert_eq!(step(later), 0.0);
+    }
+
+    /// A thumb dragged further than the document has drawn leaves the content
+    /// near what it drew last, while the thumb and the document go on.
+    #[test]
+    fn a_dragged_view_waits_for_its_document() {
+        let rest = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(2, 5000.0),
+        ];
+        let offsets = ScrollOffsets::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let drag = |node: &ScrollNode, to| {
+            assert!(offsets.scrollbar(node, vellium_paint::ScrollAxis::Vertical, to, false));
+        };
+        let drawn_for = |told: ScrollOffset| {
+            let mut nodes = rest.clone();
+            nodes[1].initial_offset = told.offset;
+            nodes[1].generation = told.generation;
+            offsets.adopt(&nodes);
+            nodes
+        };
+        let show = |nodes: &mut [ScrollNode; 2]| {
+            offsets.latch(nodes, 1.0);
+            offsets.presented(nodes);
+            assert!(offsets.take_echo().is_empty());
+            (nodes[1].initial_offset.y, nodes[1].bar_offset().y)
+        };
+
+        let mut nodes = rest.clone();
+        drag(&nodes[1], 1000.0);
+        assert!(offsets.advance(at(0), 1.0));
+        let first = offsets.announce(&nodes)[0];
+        assert_eq!(first.offset.y, 1000.0);
+        // Half of the scrollport of 20 is drawn around the old offset.
+        assert_eq!(show(&mut nodes), (10.0, 1000.0));
+        drag(&nodes[1], 2000.0);
+        assert!(offsets.advance(at(16), 1.0));
+        let second = offsets.announce(&nodes)[0];
+        assert_eq!(second.offset.y, 2000.0);
+        assert_eq!(show(&mut nodes), (10.0, 2000.0));
+
+        // A build paints around the offset it draws for, not the thumb's.
+        let mut nodes = drawn_for(first);
+        let ahead = offsets.ahead(at(16))[&nodes[1].owner];
+        assert_eq!(
+            nodes[1].travel(Some(&ahead)),
+            [Point { x: 0.0, y: 1010.0 }; 2]
+        );
+        assert_eq!(show(&mut nodes), (1010.0, 2000.0));
+
+        let mut nodes = drawn_for(second);
+        assert_eq!(show(&mut nodes), (2000.0, 2000.0));
+        assert_eq!(nodes[1].waits, None);
+        assert!(!offsets.advance(at(32), 1.0));
+    }
+
+    #[test]
+    fn a_dragged_view_does_not_wait_for_a_stuck_document() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(2, 5000.0),
+        ];
+        let offsets = ScrollOffsets::default();
+        let start = Instant::now();
+        let vertical = vellium_paint::ScrollAxis::Vertical;
+        assert!(offsets.scrollbar(&nodes[1], vertical, 1000.0, false));
+        assert!(offsets.advance(start, 1.0));
+        offsets.latch(&mut nodes, 1.0);
+        assert_eq!(nodes[1].initial_offset.y, 10.0);
+        let late = start + PATIENCE + Duration::from_millis(1);
+        assert!(!offsets.advance(late, 1.0));
+        assert!(offsets.latch(&mut nodes, 1.0));
+        assert_eq!(nodes[1].initial_offset.y, 1000.0);
+        assert!(offsets.scrollbar(&nodes[1], vertical, 2000.0, false));
+        offsets.latch(&mut nodes, 1.0);
+        assert_eq!(nodes[1].initial_offset.y, 2000.0);
+    }
+
+    #[test]
+    fn a_wheel_turn_ends_the_wait() {
+        let mut nodes = [
+            scroll_node_for_test(0, 20.0),
+            scroll_node_for_test(2, 5000.0),
+        ];
+        let owner = nodes[1].owner;
+        let offsets = ScrollOffsets::default();
+        let vertical = vellium_paint::ScrollAxis::Vertical;
+        assert!(offsets.scrollbar(&nodes[1], vertical, 1000.0, false));
+        offsets.latch(&mut nodes, 1.0);
+        offsets.wheel(&nodes, &[owner], [0.0, 30.0], DeltaMode::Pixel, None);
+        offsets.latch(&mut nodes, 1.0);
+        assert_eq!(nodes[1].initial_offset.y, 1030.0);
     }
 
     #[test]

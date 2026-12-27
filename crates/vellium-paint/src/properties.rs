@@ -256,13 +256,26 @@ pub struct ScrollNode {
     /// The offsets whose view the display list covers, when paint left out
     /// groups below this node. `None` when it covers every offset.
     pub covers: Option<Rect>,
+    /// Set while the content stays near where the document last drew it, see
+    /// [`ScrollAhead::waits`].
+    pub waits: Option<Wait>,
+}
+
+/// A view that waits for its document during a drag of the scrollbar's thumb.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wait {
+    /// The offset the document drew its content for.
+    pub drawn: Point,
+    /// The offset the user has scrolled to, where the thumb is.
+    pub target: Point,
 }
 
 /// Where the compositor has scrolled a node ahead of the document, as of
 /// `generation`: its offset now, where a running glide ends, and the
 /// document's own scrolling it has applied, see [`ScrollNode::moved`], once
 /// it has seen the node. `step` is how far it moved the node in its last
-/// frame, and zero once the node stops.
+/// frame, and zero once the node stops. With `waits`, the view goes no further
+/// than [`ScrollNode::near`] the offset the document draws for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScrollAhead {
     pub generation: u64,
@@ -270,6 +283,7 @@ pub struct ScrollAhead {
     pub to: Point,
     pub moved: Option<Point>,
     pub step: Point,
+    pub waits: bool,
 }
 
 /// Frames a build takes to be shown after the compositor's offsets it
@@ -344,6 +358,9 @@ impl ScrollNode {
             })
         };
         let [now, to] = [shift(ahead.now), shift(ahead.to)];
+        if ahead.waits {
+            return [self.near(self.initial_offset, now); 2];
+        }
         let port = self.scrollport.size;
         if (to.x - now.x).abs() > MAX_TRAVEL * port.width
             || (to.y - now.y).abs() > MAX_TRAVEL * port.height
@@ -353,11 +370,31 @@ impl ScrollNode {
         [now, to]
     }
 
+    /// The offset closest to `target` within half a scrollport of `drawn`,
+    /// which a build for `drawn` covers with room to scroll on.
+    pub fn near(&self, drawn: Point, target: Point) -> Point {
+        let within = |at: f32, target: f32, port: f32| {
+            let room = (port / 2.0).floor();
+            target.clamp(at - room, at + room)
+        };
+        let port = self.scrollport.size;
+        self.clamp(Point {
+            x: within(drawn.x, target.x, port.width),
+            y: within(drawn.y, target.y, port.height),
+        })
+    }
+
+    /// The offset the scrollbars show, which is ahead of the content while the
+    /// node [waits](Self::waits).
+    pub fn bar_offset(&self) -> Point {
+        self.waits.map_or(self.initial_offset, |wait| wait.target)
+    }
+
     /// How far the compositor moved the node in its last frame, as of an
     /// `ahead` no older than the document's offset.
     fn step(&self, ahead: Option<&ScrollAhead>) -> Point {
         ahead
-            .filter(|ahead| ahead.generation >= self.generation)
+            .filter(|ahead| ahead.generation >= self.generation && !ahead.waits)
             .map_or(Point::default(), |ahead| ahead.step)
     }
 
@@ -650,6 +687,7 @@ impl PropertyBuilder {
                 scrollbar_interaction: Default::default(),
                 overscroll: [OverscrollBehavior::Auto; 2],
                 covers: None,
+                waits: None,
             }],
             descendants: FxHashMap::default(),
             animations: Vec::new(),
@@ -968,6 +1006,7 @@ impl PropertyBuilder {
                 scrollbar_interaction: Default::default(),
                 overscroll: fragment.style.overscroll,
                 covers: None,
+                waits: None,
             });
             refs.scroll = id;
             refs.transform = self.transform(TransformNode {

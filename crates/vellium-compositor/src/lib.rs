@@ -830,6 +830,7 @@ impl Compositor {
         };
         let mut frame = (*candidate).clone();
         let scale = frame.viewport.scale as f32;
+        self.scroll.adopt(&frame.frame.property_trees.scrolls);
         let scrolled = self
             .scroll
             .latch(&mut frame.frame.property_trees.scrolls, scale);

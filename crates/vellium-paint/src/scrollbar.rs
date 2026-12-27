@@ -258,8 +258,8 @@ impl Scrollbar {
             0.0
         };
         let offset = match axis {
-            ScrollAxis::Horizontal => node.initial_offset.x,
-            ScrollAxis::Vertical => node.initial_offset.y,
+            ScrollAxis::Horizontal => node.bar_offset().x,
+            ScrollAxis::Vertical => node.bar_offset().y,
         };
         let fraction = if range > 0.0 {
             ((offset - limits[0]) / range).clamp(0., 1.)
@@ -396,9 +396,9 @@ impl Scrollbar {
                 .filter(|(_, r)| g.axis.length(*r) > 0.)
             {
                 let offset = if g.axis == ScrollAxis::Horizontal {
-                    node.initial_offset.x
+                    node.bar_offset().x
                 } else {
-                    node.initial_offset.y
+                    node.bar_offset().y
                 };
                 let enabled = if index == 3 {
                     offset < g.limits[1]
@@ -668,6 +668,7 @@ mod tests {
             wheel_axes: [true; 2],
             overscroll: [OverscrollBehavior::Auto; 2],
             covers: None,
+            waits: None,
         };
         let appearance = Arc::new(ScrollbarAppearance {
             theme: ScrollbarTheme::Fluent,

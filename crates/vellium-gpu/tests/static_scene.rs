@@ -2615,6 +2615,18 @@ fn a_hovered_scrollbar_shows_through_the_effects_around_it() {
         assert!(shown != last, "{state:?} shows");
         last = shown;
     }
+    // The thumb goes on while the content waits for its document.
+    for y in [60.0, 150.0] {
+        frame.frame.property_trees.scrolls[1].waits = Some(vellium_paint::Wait {
+            drawn: Point::default(),
+            target: Point { x: 0.0, y },
+        });
+        assert_tiles_equal(&mut gpu, &frame);
+        assert_eq!(gpu.tile_stats().rasterized, 1);
+        let shown = gpu.render_cached_rgba(&frame).unwrap();
+        assert!(shown != last, "the thumb at {y} shows");
+        last = shown;
+    }
 }
 
 /// Boxes that turn and move in depth, in contexts of their own and in each

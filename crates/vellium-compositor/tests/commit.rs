@@ -781,7 +781,7 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
     let inner = child_id.node(TARGET);
     for (point, owner, value, generation) in [
         (Point { x: 192., y: 30. }, outer, 41., 1),
-        (Point { x: 84., y: 50. }, inner, 63., 1),
+        (Point { x: 84., y: 50. }, inner, 33., 1),
         (Point { x: 192., y: 80. }, outer, 94., 2),
     ] {
         let snapshot = snapshots.latest().unwrap();
@@ -829,7 +829,7 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
         .unwrap();
     compositor.mark_presented();
     let stale = snapshots.latest().unwrap();
-    for (owner, value, generation) in [(outer, 94., 2), (inner, 63., 1)] {
+    for (owner, value, generation) in [(outer, 94., 2), (inner, 33., 1)] {
         let node = stale
             .scrolls
             .iter()
@@ -1304,6 +1304,18 @@ fn hit_at(snapshots: &HitSnapshots) -> NodeId {
         .target
 }
 
+/// Takes the view to `y` in one step, as a wheel does.
+fn wheel_to(offsets: &ScrollOffsets, scrolls: &[vellium_paint::ScrollNode], y: f32) {
+    let delta = y - scrolls[1].initial_offset.y;
+    assert!(offsets.wheel(
+        scrolls,
+        &[vellium_types::DocumentId::ROOT.node(NodeId::NONE)],
+        [0.0, f64::from(delta)],
+        DeltaMode::Pixel,
+        None
+    ));
+}
+
 /// Runs two jumps past what the culled list covers, and a return into it.
 /// The compositor shows each offset at once, blank where the list has
 /// nothing, and asks the document for a build there, which covers the view
@@ -1386,34 +1398,72 @@ fn scroll_far(
     assert_eq!(hit_at(&snapshots), block(149));
 }
 
+/// A thumb dragged past what the culled list covers leaves the drawn content
+/// on screen, without a blank row, until a build for the new offset comes.
 #[test]
-fn a_scrollbar_drag_past_a_culled_list_shows_the_offset_and_asks_for_a_build() {
-    // A jump is not motion, so the build covers a scrollport each way.
-    scroll_far(
-        |offsets, scrolls, y| {
-            assert!(offsets.scrollbar(&scrolls[1], vellium_paint::ScrollAxis::Vertical, y, false));
-        },
-        |y| Rect::new(-200.0, y - 200.0, 400.0, 400.0),
-    );
+fn a_scrollbar_drag_past_a_culled_list_keeps_the_content_until_a_build() {
+    let mailbox = Arc::new(FrameMailbox::default());
+    let offsets = Arc::new(ScrollOffsets::default());
+    let (sender, _resources) = resource_channel();
+    let mut painter =
+        Painter::new(mailbox.clone(), sender).with_scroll_offsets(Arc::clone(&offsets));
+    let mut compositor =
+        Compositor::new(mailbox, Arc::default()).with_scroll_offsets(Arc::clone(&offsets));
+    let tick = tick(1, 1);
+    let frame = Duration::from_millis(16);
+    painter.commit(&tick, &long(0.0, 0, 1, 0), &Mirror).unwrap();
+    compositor
+        .adopt_latest(tick.viewport, ResourceSeq(0))
+        .unwrap();
+    compositor.mark_presented();
+    let bar = |compositor: &Compositor| {
+        let node = &compositor.current().unwrap().frame.property_trees.scrolls[1];
+        node.bar_offset().y
+    };
+    // The scrollport is 200 high. The document builds for each offset it is
+    // told two frames after it.
+    let mut told = std::collections::VecDeque::from([None; 2]);
+    let mut seen = Vec::new();
+    for index in 1..=12u32 {
+        let at = tick.vsync + frame * index;
+        let to = 3000.0 * index.min(8) as f32 / 2.0;
+        if index <= 8 {
+            let scrolls = compositor
+                .current()
+                .unwrap()
+                .frame
+                .property_trees
+                .scrolls
+                .clone();
+            assert!(offsets.scrollbar(&scrolls[1], vellium_paint::ScrollAxis::Vertical, to, false));
+        }
+        compositor.advance_scroll(at, 2.0);
+        told.push_back(compositor.announce_scroll().pop());
+        if let Some(offset) = told.pop_front().flatten() {
+            let mut build = tick;
+            build.vsync = at;
+            let tree = long(offset.offset.y, offset.generation, 1, u64::from(index));
+            painter.commit(&build, &tree, &Mirror).unwrap();
+        }
+        compositor.adopt_latest(tick.viewport, ResourceSeq(0));
+        compositor.latch_scroll();
+        compositor.mark_presented();
+        assert!(compositor.take_scroll_echo().is_empty());
+        assert_eq!(bar(&compositor), to, "frame {index}");
+        let (y, blank) = shown(&compositor);
+        assert_eq!(blank, 0, "frame {index} at {y}");
+        seen.push(y);
+    }
+    let drag = (1..=7).map(|index| index as f32 * 1500.0 + 100.0);
+    let expected = [100.0; 2].into_iter().chain(drag).chain([12000.0; 3]);
+    assert_eq!(seen, expected.collect::<Vec<_>>());
 }
 
 #[test]
 fn a_large_wheel_delta_past_a_culled_list_shows_the_offset_and_asks_for_a_build() {
     // A wheel moves the view, so the build covers half a scrollport behind
     // and as far ahead as six scrollports in all allow.
-    scroll_far(
-        |offsets, scrolls, y| {
-            let delta = y - scrolls[1].initial_offset.y;
-            assert!(offsets.wheel(
-                scrolls,
-                &[vellium_types::DocumentId::ROOT.node(NodeId::NONE)],
-                [0.0, f64::from(delta)],
-                DeltaMode::Pixel,
-                None
-            ));
-        },
-        |y| Rect::new(-200.0, y - 100.0, 400.0, 1200.0),
-    );
+    scroll_far(wheel_to, |y| Rect::new(-200.0, y - 100.0, 400.0, 1200.0));
 }
 
 /// A thumb jump far past the list, presented frame after frame at rest
@@ -1513,12 +1563,7 @@ fn a_view_at_rest_outside_its_list_asks_for_a_build_again() {
         .property_trees
         .scrolls
         .clone();
-    assert!(offsets.scrollbar(
-        &scrolls[1],
-        vellium_paint::ScrollAxis::Vertical,
-        9000.0,
-        false
-    ));
+    wheel_to(&offsets, &scrolls, 9000.0);
     compositor.latch_scroll();
     compositor.mark_presented();
     assert_eq!(compositor.take_scroll_echo().len(), 1);
@@ -1675,7 +1720,7 @@ fn queries_hit_the_presented_view_from_a_tree_culled_to_it() {
             .property_trees
             .scrolls
             .clone();
-        assert!(offsets.scrollbar(&scrolls[1], vellium_paint::ScrollAxis::Vertical, y, false));
+        wheel_to(&offsets, &scrolls, y);
         compositor.latch_scroll();
         compositor.mark_presented();
         assert_eq!(

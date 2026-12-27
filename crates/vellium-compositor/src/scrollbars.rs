@@ -44,11 +44,12 @@ impl Scrollbars {
                 .pressed
                 .or(self.hover)
                 .filter(|t| t.owner == node.owner);
+            let bar = node.bar_offset();
             for (slot, current) in node.scrollbar_interaction.iter_mut().enumerate() {
                 let target = target.filter(|t| t.slot == slot);
                 let mut next = vellium_paint::ScrollbarInteraction::default();
                 if node.overlay_scrollbars && slot < 2 {
-                    let offset = [node.initial_offset.x, node.initial_offset.y][slot];
+                    let offset = [bar.x, bar.y][slot];
                     let overlay = self.overlays.entry((node.owner, slot)).or_insert(Overlay {
                         offset: 0.,
                         last_visible: None,
