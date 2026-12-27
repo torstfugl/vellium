@@ -19,6 +19,9 @@ struct Placed {
     offset: usize,
     /// Whether that part can also match an element further up.
     any_ancestor: bool,
+    /// Whether that part looks at more than names, classes and attributes. A
+    /// state or the `style` attribute changes far more often than those.
+    fleeting: bool,
 }
 
 /// What the selectors of some rules see of the siblings before an element.
@@ -52,6 +55,21 @@ struct Inner {
 }
 
 impl Placed {
+    fn new(
+        selector: &Selector<SelectorImpl>,
+        combinator: Combinator,
+        combinator_index: usize,
+    ) -> Self {
+        let offset = combinator_index + 1;
+        let mut part = selector.iter_raw_match_order().skip(offset);
+        Self {
+            selector: selector.clone(),
+            offset,
+            any_ancestor: combinator == Combinator::Descendant,
+            fleeting: part.any(is_fleeting),
+        }
+    }
+
     /// Whether the part for the parent matches this one.
     fn is_in<E>(&self, parent: E, context: &mut MatchingContext<SelectorImpl>) -> bool
     where
@@ -65,6 +83,30 @@ impl Placed {
             next = element.parent_element().filter(|_| self.any_ancestor);
         }
         false
+    }
+}
+
+fn is_fleeting(component: &Component<SelectorImpl>) -> bool {
+    match component {
+        Component::Combinator(_)
+        | Component::LocalName(_)
+        | Component::ID(_)
+        | Component::Class(_)
+        | Component::ExplicitUniversalType
+        | Component::ExplicitAnyNamespace
+        | Component::ExplicitNoNamespace
+        | Component::DefaultNamespace(_)
+        | Component::Namespace(..)
+        | Component::Root => false,
+        Component::AttributeInNoNamespaceExists { local_name, .. }
+        | Component::AttributeInNoNamespace { local_name, .. } => {
+            *local_name == local_name!("style")
+        },
+        Component::Is(list) | Component::Where(list) | Component::Negation(list) => list
+            .slice()
+            .iter()
+            .any(|selector| selector.iter_raw_match_order().any(is_fleeting)),
+        _ => true,
     }
 }
 
@@ -137,11 +179,7 @@ impl SiblingReach {
                 match combinator {
                     Combinator::Child | Combinator::Descendant => {
                         if std::mem::take(&mut counts) {
-                            found.push(Placed {
-                                selector: selector.clone(),
-                                offset: index + 1,
-                                any_ancestor: *combinator == Combinator::Descendant,
-                            });
+                            found.push(Placed::new(selector, *combinator, index));
                         }
                     },
                     Combinator::NextSibling => adjacent += 1,
@@ -179,11 +217,7 @@ impl SiblingReach {
             match component {
                 Component::Combinator(combinator @ (Combinator::Child | Combinator::Descendant)) => {
                     if std::mem::take(&mut edge) && (around || passed) {
-                        self.edges.push(Placed {
-                            selector: selector.clone(),
-                            offset: index + 1,
-                            any_ancestor: *combinator == Combinator::Descendant,
-                        });
+                        self.edges.push(Placed::new(selector, *combinator, index));
                     }
                     passed = true;
                 },
@@ -241,6 +275,12 @@ impl SiblingReach {
     /// first or the last child.
     pub fn sees_edges(&self) -> bool {
         self.edges_anywhere || !self.edges.is_empty()
+    }
+
+    /// Whether a changed state or `style` attribute can change what
+    /// [`Self::sees_edges_of`] tells.
+    pub fn sees_edges_by_state(&self) -> bool {
+        self.edges.iter().any(|placed| placed.fleeting)
     }
 
     /// Whether such a selector can look at a child of `parent`.

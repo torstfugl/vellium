@@ -1049,6 +1049,7 @@ fn a_sibling_after_a_list_leaves_what_is_in_the_list_alone() {
         ("body > :is(:last-child) > b { height: 7px }", true),
         (":is(.none, body > :last-child) b { height: 7px }", true),
         (":is(.none > :last-child) b { height: 7px }", false),
+        ("body:not(:active) > :last-child b { height: 7px }", true),
     ] {
         let (mut document, mut decoder, mut cascade) = load(&pack);
         let setup = [
@@ -1068,7 +1069,10 @@ fn a_sibling_after_a_list_leaves_what_is_in_the_list_alone() {
         cascade.update(&mut document, media.clone()).unwrap();
         let style = |document: &Document, node| document.computed_style(id(node)).unwrap();
         let (list, item) = (style(&document, LIST), style(&document, ITEM));
+        let active = vellium_types::journal::ElementState::ACTIVE.bits();
+        // As when a press on the page is what adds the element.
         let edit = [
+            record(Opcode::SetState, BODY, active, active),
             record(Opcode::CreateElement, NEXT, 6, 1),
             record(Opcode::Insert, BODY, NEXT, 0),
         ];

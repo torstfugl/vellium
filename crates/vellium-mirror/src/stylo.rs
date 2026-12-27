@@ -59,8 +59,30 @@ struct SiblingRules<'a> {
     counting: Vec<&'a SiblingReach>,
     /// Those that match what is in a first or last child by its place.
     edges: Vec<&'a SiblingReach>,
-    /// The parents of the elements that changed.
-    changed_in: FxHashSet<NodeId>,
+    /// The elements that changed.
+    changed: Changed,
+    /// Those with another change than of their state or inline style.
+    attributes_changed: Changed,
+}
+
+#[derive(Default)]
+struct Changed {
+    elements: FxHashSet<NodeId>,
+    parents: FxHashSet<NodeId>,
+}
+
+impl Changed {
+    /// Whether `element`, one around it or one beside those is among them.
+    fn is_around(&self, element: NodeRef<'_>) -> bool {
+        !self.elements.is_empty()
+            && std::iter::successors(Some(element), TNode::parent_element).any(|element| {
+                self.elements.contains(&element.0.id)
+                    || element
+                        .0
+                        .parent
+                        .is_some_and(|parent| self.parents.contains(&parent))
+            })
+    }
 }
 
 thread_local! {
@@ -1772,8 +1794,25 @@ impl Document {
                 rules.edges.push(reach);
             }
         }
-        let parents = |&id: &NodeId| self.node(id)?.parent;
-        rules.changed_in = self.snapshots.keys().filter_map(parents).collect();
+        for (&id, old) in &self.snapshots {
+            let Some(node) = self.node(id) else {
+                continue;
+            };
+            let note = |changed: &mut Changed| {
+                changed.elements.insert(id);
+                changed.parents.extend(node.parent);
+            };
+            note(&mut rules.changed);
+            let lasting = |element: &Element| {
+                let attrs = element.attrs.iter();
+                let attrs = attrs.filter(|attr| attr.name != markup5ever::local_name!("style"));
+                attrs.cloned().collect::<Vec<_>>()
+            };
+            let new = node.element();
+            if new.is_none_or(|new| lasting(&old.element) != lasting(new)) {
+                note(&mut rules.attributes_changed);
+            }
+        }
         rules
     }
 
@@ -1784,7 +1823,9 @@ impl Document {
         if rules.counting.is_empty() {
             return Some(rules.adjacent);
         }
-        if self.changed_around(rules, parent) {
+        // A rule can have matched the parent as it was before, or as the
+        // elements beside it or around it were.
+        if rules.changed.is_around(parent) {
             return None;
         }
         // Matching marks the parent of each element for which it gets to a `~`
@@ -1808,7 +1849,11 @@ impl Document {
     fn edge_hint(&self, rules: &SiblingRules<'_>, parent: NodeRef<'_>) -> RestyleHint {
         let inside = !rules.edges.is_empty()
             && parent.as_element().is_none_or(|parent| {
-                self.changed_around(rules, parent)
+                // As above, but a press on the page alone changes the state of
+                // all that is around the pressed element.
+                rules.attributes_changed.is_around(parent)
+                    || rules.edges.iter().any(|reach| reach.sees_edges_by_state())
+                        && rules.changed.is_around(parent)
                     || self.any_reach(&rules.edges, |reach, context| {
                         reach.sees_edges_of(parent, context)
                     })
@@ -1818,18 +1863,6 @@ impl Document {
         } else {
             RestyleHint::RESTYLE_SELF
         }
-    }
-
-    /// Whether a rule can have matched `parent` as it was before, or as the
-    /// elements beside it or around it were.
-    fn changed_around(&self, rules: &SiblingRules<'_>, parent: NodeRef<'_>) -> bool {
-        std::iter::successors(Some(parent), TNode::parent_element).any(|element| {
-            self.snapshots.contains_key(&element.0.id)
-                || element
-                    .0
-                    .parent
-                    .is_some_and(|parent| rules.changed_in.contains(&parent))
-        })
     }
 
     fn any_reach(
