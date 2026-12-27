@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: MIT -->
+<html><head><meta charset="utf-8"><title>redraw-hidden</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; font: 14px/20px sans-serif; color: #0f172a }
+  #scroll { height: 100vh; overflow-y: auto }
+  /* Rules of such a page. They change nothing in the editor. */
+  :last-child { opacity: 1 }
+  .rows > :last-child b { color: #475569 }
+  :where(.divide > :not(:last-child)) { border-bottom: 1px solid #cbd5e1 }
+  #editor > * { height: 40px; margin: 0; padding: 10px 40px }
+  #editor > [data-shell] { display: none }
+  #editor > [data-space] { display: block }
+</style></head>
+<body>
+<div id="scroll"><div id="editor"></div></div>
+<script>
+const scroll = document.getElementById("scroll"), editor = document.getElementById("editor");
+const SHOWN = 40;
+let first = 0;
+function shell() {
+  const block = document.createElement("p");
+  block.setAttribute("data-shell", "");
+  return block;
+}
+function live(index) {
+  const block = document.createElement("p");
+  block.textContent = "Block " + index;
+  return block;
+}
+/** Shows blocks from an index on, and hides those shown before. */
+function show(from) {
+  const { children } = editor;
+  const last = children.length - 1;
+  for (let index = first; index < first + SHOWN; index++) editor.replaceChild(shell(), children[index]);
+  for (let index = from; index < from + SHOWN; index++) editor.replaceChild(live(index), children[index]);
+  first = from;
+  const space = (block, count) => { block.setAttribute("data-space", ""); block.style.height = count * 40 + "px"; };
+  space(children[0], from);
+  space(children[last], last + 1 - from - SHOWN);
+}
+function blocks(count) {
+  editor.replaceChildren(...Array.from({ length: count }, shell));
+  first = 1;
+  show(1);
+  scroll.scrollTop = 0;
+}
+function jump(share) {
+  const from = Math.floor(editor.children.length * share);
+  show(from);
+  scroll.scrollTop = from * 40;
+}
+/** Puts an empty element after the editor, or takes it away. */
+function after() {
+  const old = editor.nextSibling;
+  if (old) old.remove();
+  else editor.after(document.createElement("div"));
+}
+</script>
+</body></html>

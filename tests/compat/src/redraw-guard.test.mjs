@@ -104,6 +104,21 @@ const PAGES = [
     ],
   },
   {
+    // An editor that keeps an element for each block and hides those out of view. Two high ones stand for the rest.
+    name: "hidden blocks", dir: "tests/fixtures/redraw-hidden", ready: "#editor", sizes: [1000, 10_000], load: (size) => `blocks(${size})`,
+    actions: [
+      { name: "an element after the editor", run: (d) => d.eval("after()"), draws: false,
+        limit: { drawn: 0, restyled: 12, laidOut: 8, visited: 80, shaped: 0, stacks: 0, passed: 8, items: 100 },
+        why: "it shows nothing. The rules for last children change nothing in the editor" },
+      { name: "that element goes", run: (d) => d.eval("after()"), draws: false,
+        limit: { drawn: 0, restyled: 12, laidOut: 8, visited: 80, shaped: 0, stacks: 0, passed: 8, items: 100 },
+        why: "the editor is the last child again" },
+      { name: "jump to the end", run: (d) => d.eval("jump(0.9)"),
+        limit: { drawn: 1.1, restyled: 200, laidOut: 160, visited: 260, shaped: 50, stacks: 0, passed: 60, items: 600 },
+        why: "40 blocks come and 40 go, wherever they are" },
+    ],
+  },
+  {
     // 10,000 rows, of which it mounts those near the view.
     name: "virtual list", dir: "apps/virtual-list/dist", ready: "[data-testid=virtual-row]",
     actions: [

@@ -66,8 +66,8 @@ impl std::fmt::Display for LayoutCounts {
         )?;
         write!(
             f,
-            "\nvellium-layout splices done={} lists={} rejected=",
-            self.stacks_spliced, self.lists_spliced
+            "\nvellium-layout splices done={} lists={} passed={} rejected=",
+            self.stacks_spliced, self.lists_spliced, self.siblings_passed
         )?;
         list(
             f,

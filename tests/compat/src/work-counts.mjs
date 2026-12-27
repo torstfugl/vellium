@@ -17,12 +17,12 @@ function numbers(line) {
  * effects in it, one on top of the other, and `clipped` those of them that go through a clip.
  *
  * The others are totals: elements `restyled`, boxes `laidOut` anew, boxes `visited` for fragments, paragraphs
- * `shaped`, long lists of blocks built again as a whole (`stacks`), `fragments` changed and display `items` built.
+ * `shaped`, long lists of blocks built again as a whole (`stacks`), siblings `passed` on the way to a box, `fragments` changed and display `items` built.
  */
 export function sumCounts(lines) {
   const work = {
     frames: 0, drawn: 0, moved: 0, filled: 0, clipped: 0, quads: 0, tilesDrawn: 0, tilesMoved: 0,
-    restyled: 0, laidOut: 0, visited: 0, shaped: 0, stacks: 0, fragments: 0, items: 0,
+    restyled: 0, laidOut: 0, visited: 0, shaped: 0, stacks: 0, passed: 0, fragments: 0, items: 0,
   };
   const most = (name, value) => { work[name] = Math.max(work[name], value); };
   for (const line of lines) {
@@ -45,6 +45,7 @@ export function sumCounts(lines) {
     } else if (line.startsWith("vellium-layout splices")) {
       // These only took or lost some children.
       work.stacks -= counts.done;
+      work.passed += counts.passed;
     } else if (line.startsWith("vellium-paint counts")) {
       work.items += counts.display_items_rebuilt;
     }
