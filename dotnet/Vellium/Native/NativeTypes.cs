@@ -31,8 +31,35 @@ internal unsafe struct NativeText
     public byte* Data;
     public nuint Length;
 
-    public override readonly string ToString() =>
-        Data is null ? "" : System.Text.Encoding.UTF8.GetString(Data, checked((int)Length));
+    public readonly ReadOnlySpan<byte> Bytes => new(Data, checked((int)Length));
+
+    public override readonly string ToString() => System.Text.Encoding.UTF8.GetString(Bytes);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeHeader
+{
+    public NativeText Name;
+    public NativeText Value;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeRequest
+{
+    public NativeText Method;
+    public NativeText Url;
+    public NativeHeader* Headers;
+    public nuint HeaderCount;
+    public NativeText Body;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeBackend
+{
+    public nint Context;
+    public delegate* unmanaged[Cdecl]<nint, nint, NativeRequest*, nint> Request;
+    public delegate* unmanaged[Cdecl]<nint, void> Writable;
+    public delegate* unmanaged[Cdecl]<nint, void> Closed;
 }
 
 [StructLayout(LayoutKind.Sequential)]

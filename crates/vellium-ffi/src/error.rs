@@ -3,6 +3,7 @@
 use std::{cell::RefCell, fmt::Display, panic::AssertUnwindSafe};
 
 use vellium_host::embedded::WindowClosed;
+use vellium_net::ExchangeError;
 
 /// What every call returns. [`abi::vellium_last_error`](crate::abi::vellium_last_error)
 /// has the details.
@@ -11,7 +12,8 @@ use vellium_host::embedded::WindowClosed;
 pub enum Status {
     Ok = 0,
     InvalidArgument = 1,
-    /// The window has not opened yet, or has closed.
+    /// The window has not opened yet, or has closed. For an exchange: nobody
+    /// waits for the answer any more.
     NotOpen = 2,
     Failed = 3,
     /// Vellium hit a bug. The window is unusable.
@@ -36,6 +38,18 @@ impl Error {
         Self {
             status: Status::Failed,
             message: message.to_string(),
+        }
+    }
+}
+
+impl From<ExchangeError> for Error {
+    fn from(error: ExchangeError) -> Self {
+        match error {
+            ExchangeError::Closed => Self {
+                status: Status::NotOpen,
+                message: "the request is over".into(),
+            },
+            ExchangeError::Invalid => Self::argument("the answer is not valid HTTP"),
         }
     }
 }

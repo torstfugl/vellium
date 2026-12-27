@@ -119,7 +119,7 @@ public sealed unsafe partial class VelliumWindow : IDisposable
 
     /// <summary>
     /// Chooses the page. Its scripts, data and storage belong to the URL's origin, so serve it from the app's own
-    /// loopback server.
+    /// loopback server, or without one through <see cref="HandleRequests"/>.
     /// </summary>
     public void Load(Uri page)
     {
@@ -192,7 +192,13 @@ public sealed unsafe partial class VelliumWindow : IDisposable
         NativeStatus status;
         try
         {
-            status = NativeMethods.vellium_window_run(_handle, &options, &OnEvent, GCHandle.ToIntPtr(self));
+            var context = GCHandle.ToIntPtr(self);
+            var backend = new NativeBackend
+            {
+                Context = context, Request = &OnRequest, Writable = &OnWritable, Closed = &OnRequestClosed,
+            };
+            status = NativeMethods.vellium_window_run(
+                _handle, &options, _requests is null ? null : &backend, &OnEvent, context);
         }
         finally
         {

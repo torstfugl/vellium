@@ -13,6 +13,58 @@ pub struct Text {
     pub len: usize,
 }
 
+/// Bytes the caller owns, like [`Text`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Bytes {
+    pub data: *const u8,
+    pub len: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Header {
+    pub name: Bytes,
+    pub value: Bytes,
+}
+
+/// What a page asks its own server.
+#[repr(C)]
+#[derive(Debug)]
+pub struct Request {
+    pub method: Text,
+    pub url: Text,
+    pub headers: *const Header,
+    pub header_count: usize,
+    pub body: Bytes,
+}
+
+/// Answers the requests that the page makes to its own origin, instead of a
+/// server there. WebSockets still go to the network. The callbacks run on a few
+/// I/O threads that every request shares, so they have to return at once, and
+/// they must not unwind.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Backend {
+    pub context: *mut c_void,
+    pub request: RequestCallback,
+    pub writable: ExchangeCallback,
+    pub closed: ExchangeCallback,
+}
+
+/// Takes over `exchange` and frees it with `vellium_exchange_free`. `request`
+/// is only valid during the call. The result is what the other callbacks get.
+pub type RequestCallback = unsafe extern "C" fn(
+    context: *mut c_void,
+    exchange: *mut crate::abi::Exchange,
+    request: *const Request,
+) -> *mut c_void;
+
+/// `writable`: a write that asked to wait can go on. `closed`: nobody waits for
+/// the answer any more. It comes exactly once, last, also after a complete
+/// answer.
+pub type ExchangeCallback = unsafe extern "C" fn(exchange_context: *mut c_void);
+
 /// CSS pixels.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
@@ -148,6 +200,9 @@ mod tests {
     fn structs_keep_their_layout() {
         assert_eq!(size_of::<Text>(), 16);
         assert_eq!(size_of::<Area>(), 16);
+        assert_eq!(size_of::<Header>(), 32);
+        assert_eq!(size_of::<Request>(), 64);
+        assert_eq!(size_of::<Backend>(), 32);
         assert_eq!(size_of::<Options>(), 176);
         assert_eq!(size_of::<WindowInfo>(), 48);
         assert_eq!(size_of::<FileDialog>(), 72);

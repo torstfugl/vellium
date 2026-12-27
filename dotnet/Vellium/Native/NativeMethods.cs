@@ -9,7 +9,7 @@ namespace Vellium.Native;
 
 internal static unsafe partial class NativeMethods
 {
-    internal const uint AbiVersion = 3;
+    internal const uint AbiVersion = 4;
 
     private const string Library = "vellium_ffi";
 
@@ -62,8 +62,22 @@ internal static unsafe partial class NativeMethods
     internal static partial NativeStatus vellium_window_run(
         WindowSafeHandle window,
         NativeOptions* options,
+        NativeBackend* backend,
         delegate* unmanaged[Cdecl]<nint, NativeEvent, NativeWindowInfo*, NativeText, int> callback,
         nint context);
+
+    [LibraryImport(Library)]
+    internal static partial NativeStatus vellium_exchange_respond(
+        ExchangeSafeHandle exchange, uint status, NativeHeader* headers, nuint count);
+
+    [LibraryImport(Library)]
+    internal static partial NativeStatus vellium_exchange_write(ExchangeSafeHandle exchange, NativeText bytes, byte* room);
+
+    [LibraryImport(Library)]
+    internal static partial NativeStatus vellium_exchange_finish(ExchangeSafeHandle exchange, byte whole);
+
+    [LibraryImport(Library)]
+    internal static partial NativeStatus vellium_exchange_free(nint exchange);
 
     [LibraryImport(Library)]
     internal static partial NativeStatus vellium_window_info(WindowSafeHandle window, NativeWindowInfo* info);

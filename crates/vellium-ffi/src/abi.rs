@@ -6,7 +6,7 @@
 //! - Every call returns a [`Status`] and no panic leaves the library.
 //! - Text and structs passed in stay the caller's and are copied. Nothing
 //!   handed out needs freeing.
-//! - Requests run on the thread inside [`vellium_window_run`] after the call
+//! - Window calls run on the thread inside [`vellium_window_run`] after the call
 //!   returns, so a call from a callback never re-enters the window.
 #![allow(unsafe_code)]
 
@@ -18,18 +18,22 @@ use crate::{
     error::{self, Error, Status, guard},
     options::{self, DialogText, OptionText},
     types::{
-        Area, EventCallback, EventKind, FileCallback, FileDialog, MessageBox, MessageCallback,
-        Options, PostCallback, Text, WindowInfo,
+        Area, Backend, Bytes, EventCallback, EventKind, ExchangeCallback, FileCallback, FileDialog,
+        Header, MessageBox, MessageCallback, Options, PostCallback, Request, Text, WindowInfo,
     },
 };
 
 /// Both sides check this before anything else.
-pub const ABI_VERSION: u32 = 3;
+pub const ABI_VERSION: u32 = 4;
 
 #[derive(Debug, Default)]
 pub struct Window(EmbeddedWindow);
 
 type WindowPtr = *const Window;
+
+/// One request that waits for its answer. Any thread may use it.
+#[derive(Debug)]
+pub struct Exchange(vellium_net::Exchange);
 
 /// # Safety
 /// `window` is null or came from [`vellium_window_new`] and is not freed.
@@ -126,6 +130,82 @@ impl<T, F: Fn(*mut c_void, T)> Drop for Reply<T, F> {
         if let Some(value) = self.missed.take() {
             (self.call)(self.context.0, value);
         }
+    }
+}
+
+impl Bytes {
+    fn borrow(bytes: &[u8]) -> Self {
+        Self {
+            data: bytes.as_ptr(),
+            len: bytes.len(),
+        }
+    }
+}
+
+/// The caller's functions behind [`vellium_net::Backend`].
+struct AppBackend {
+    context: Context,
+    functions: Backend,
+}
+
+// SAFETY: the functions are only called, and the ABI requires ones that work on
+// any thread. The pointer next to them is `context` again.
+unsafe impl Send for AppBackend {}
+// SAFETY: as above.
+unsafe impl Sync for AppBackend {}
+
+impl vellium_net::Backend for AppBackend {
+    fn request(
+        &self,
+        request: vellium_net::BackendRequest<'_>,
+        exchange: vellium_net::Exchange,
+    ) -> Box<dyn vellium_net::Listener> {
+        let headers: Vec<_> = request
+            .headers
+            .iter()
+            .map(|(name, value)| Header {
+                name: Bytes::borrow(name.as_str().as_bytes()),
+                value: Bytes::borrow(value.as_bytes()),
+            })
+            .collect();
+        let raw = Request {
+            method: Text::borrow(request.method.as_str()),
+            url: Text::borrow(request.url.as_str()),
+            headers: headers.as_ptr(),
+            header_count: headers.len(),
+            body: Bytes::borrow(request.body),
+        };
+        let exchange = Box::into_raw(Box::new(Exchange(exchange)));
+        // SAFETY: the caller of vellium_window_run keeps the functions and the
+        // context valid until that returns, and it waits for open requests.
+        // What the request points to outlives this call.
+        let context = unsafe { (self.functions.request)(self.context.0, exchange, &raw) };
+        Box::new(AppListener {
+            context: Context(context),
+            writable: self.functions.writable,
+            closed: self.functions.closed,
+        })
+    }
+}
+
+struct AppListener {
+    context: Context,
+    writable: ExchangeCallback,
+    closed: ExchangeCallback,
+}
+
+impl vellium_net::Listener for AppListener {
+    fn writable(&self) {
+        // SAFETY: the context is what `request` returned for this exchange,
+        // and `closed` has not been called yet.
+        unsafe { (self.writable)(self.context.0) }
+    }
+}
+
+impl Drop for AppListener {
+    fn drop(&mut self) {
+        // SAFETY: as above. Dropping is the only place that calls it.
+        unsafe { (self.closed)(self.context.0) }
     }
 }
 
@@ -238,15 +318,16 @@ pub unsafe extern "C" fn vellium_window_free(window: *mut Window) -> Status {
 
 /// Opens the window and blocks until it has closed and its threads have
 /// stopped. Works once per process. Windows needs a single-threaded COM
-/// apartment and macOS the main thread.
+/// apartment and macOS the main thread. `backend` may be null.
 ///
 /// # Safety
-/// `window` is live, `options` is valid, and `callback` accepts `context`
-/// until this returns.
+/// `window` is live, `options` is valid, `callback` accepts `context` until
+/// this returns, and so do the functions of `backend` with theirs.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn vellium_window_run(
     window: WindowPtr,
     options: *const Options,
+    backend: *const Backend,
     callback: Option<EventCallback>,
     context: *mut c_void,
 ) -> Status {
@@ -275,7 +356,106 @@ pub unsafe extern "C" fn vellium_window_run(
             context: Context(context),
             window: window.clone(),
         };
-        window.run(options, Arc::new(events)).map_err(Error::failed)
+        // SAFETY: the caller passes null or a valid backend.
+        let backend = unsafe { backend.as_ref() }.map(|functions| {
+            let backend = AppBackend {
+                context: Context(functions.context),
+                functions: *functions,
+            };
+            vellium_net::serve(&options.document.url, Arc::new(backend))
+        });
+        let result = window.run(options, Arc::new(events)).map_err(Error::failed);
+        // Waits until no callback can come any more.
+        drop(backend);
+        result
+    })
+}
+
+/// # Safety
+/// `exchange` is null or live.
+unsafe fn exchange<'a>(exchange: *const Exchange) -> Result<&'a vellium_net::Exchange, Error> {
+    // SAFETY: the caller passes null or a live exchange.
+    unsafe { exchange.as_ref() }
+        .map(|exchange| &exchange.0)
+        .ok_or_else(|| Error::argument("the exchange is null"))
+}
+
+/// Sends the status and headers of the answer. It comes first, once.
+///
+/// # Safety
+/// `exchange` is live and `headers` holds `count` readable headers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vellium_exchange_respond(
+    exchange: *const Exchange,
+    status: u32,
+    headers: *const Header,
+    count: usize,
+) -> Status {
+    guard(|| {
+        // SAFETY: the caller passes a live exchange and readable headers.
+        let (exchange, headers) = unsafe { (self::exchange(exchange)?, slice(headers, count)) };
+        let headers = headers.iter().map(|header| {
+            // SAFETY: as above.
+            unsafe {
+                (
+                    slice(header.name.data, header.name.len),
+                    slice(header.value.data, header.value.len),
+                )
+            }
+        });
+        let status = u16::try_from(status).unwrap_or_default();
+        Ok(exchange.respond(status, headers)?)
+    })
+}
+
+/// Adds to the body. The bytes are always copied and sent. If `room` becomes 0,
+/// wait for `writable` before the next write.
+///
+/// # Safety
+/// `exchange` is live, `bytes` is readable and `room` is valid for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vellium_exchange_write(
+    exchange: *const Exchange,
+    bytes: Bytes,
+    room: *mut u8,
+) -> Status {
+    guard(|| {
+        if room.is_null() {
+            return Err(Error::argument("the result pointer is null"));
+        }
+        // SAFETY: the caller passes a live exchange and readable bytes.
+        let (exchange, bytes) =
+            unsafe { (self::exchange(exchange)?, slice(bytes.data, bytes.len)) };
+        let has_room = exchange.write(bytes.to_vec())?;
+        // SAFETY: checked for null, and the caller passes a valid pointer.
+        unsafe { room.write(has_room.into()) };
+        Ok(())
+    })
+}
+
+/// Ends the answer. With `whole` 0 the page sees a failed request.
+///
+/// # Safety
+/// `exchange` is live.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vellium_exchange_finish(exchange: *const Exchange, whole: u8) -> Status {
+    // SAFETY: the caller passes a live exchange.
+    guard(|| Ok(unsafe { self::exchange(exchange)? }.finish(whole != 0)?))
+}
+
+/// Breaks the answer off if it has not finished.
+///
+/// # Safety
+/// `exchange` is null, or live and not in use by another call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vellium_exchange_free(exchange: *mut Exchange) -> Status {
+    guard(|| {
+        if !exchange.is_null() {
+            // SAFETY: AppBackend made it with Box, and the caller gives up the
+            // pointer.
+            drop(unsafe { Box::from_raw(exchange) });
+        }
+        Ok(())
     })
 }
 
@@ -604,6 +784,77 @@ mod tests {
             assert_eq!(vellium_window_free(window), Status::Ok);
         }
         assert_eq!(calls.into_inner(), 2);
+    }
+
+    #[test]
+    fn a_backend_answers_through_the_c_functions() {
+        unsafe extern "C" fn request(
+            context: *mut c_void,
+            exchange: *mut Exchange,
+            request: *const Request,
+        ) -> *mut c_void {
+            // SAFETY: the pointers are valid during the call, and the exchange
+            // is freed once, last.
+            unsafe {
+                let request = &*request;
+                let accept = slice(request.headers, request.header_count)
+                    .iter()
+                    .find(|header| slice(header.name.data, header.name.len) == b"accept")
+                    .unwrap();
+                let mut room = 0;
+                let status = vellium_exchange_write(exchange, accept.value, &mut room);
+                assert_eq!(status, Status::InvalidArgument, "nothing before the head");
+                let head = Header {
+                    name: Bytes::borrow(b"Content-Type"),
+                    value: Bytes::borrow(b"text/plain"),
+                };
+                let status = vellium_exchange_respond(exchange, 200, &head, 1);
+                assert_eq!(status, Status::Ok);
+                for text in [request.method, request.url] {
+                    let bytes = Bytes {
+                        data: text.data,
+                        len: text.len,
+                    };
+                    let status = vellium_exchange_write(exchange, bytes, &mut room);
+                    assert_eq!((status, room), (Status::Ok, 1));
+                }
+                let large = vec![b'.'; 2 << 20];
+                let status = vellium_exchange_write(exchange, Bytes::borrow(&large), &mut room);
+                assert_eq!((status, room), (Status::Ok, 0));
+                assert_eq!(vellium_exchange_finish(exchange, 1), Status::Ok);
+                assert_eq!(vellium_exchange_finish(exchange, 1), Status::NotOpen);
+                assert_eq!(vellium_exchange_free(exchange), Status::Ok);
+            }
+            context
+        }
+        unsafe extern "C" fn writable(context: *mut c_void) {
+            // SAFETY: as for `closed`.
+            unsafe { &*context.cast::<AtomicI32>() }.fetch_add(100, Ordering::SeqCst);
+        }
+        unsafe extern "C" fn closed(context: *mut c_void) {
+            // SAFETY: the test passes its counter, which outlives the backend.
+            unsafe { &*context.cast::<AtomicI32>() }.fetch_add(1, Ordering::SeqCst);
+        }
+        let calls = AtomicI32::new(0);
+        let functions = Backend {
+            context: (&raw const calls).cast_mut().cast(),
+            request,
+            writable,
+            closed,
+        };
+        let backend = AppBackend {
+            context: Context(functions.context),
+            functions,
+        };
+        let url = url::Url::parse("http://ffi.test/").unwrap();
+        let guard = vellium_net::serve(&url, Arc::new(backend));
+        let policy = vellium_net::Allowlist::new(&[], Some(url.clone()));
+        let (head, body) = vellium_net::fetch_blocking(policy, url, &|| false).unwrap();
+        assert_eq!(head.headers, [("content-type".into(), "text/plain".into())]);
+        assert!(body.starts_with(b"GEThttp://ffi.test/."));
+        assert_eq!(body.len(), 19 + (2 << 20));
+        drop(guard);
+        assert_eq!(calls.into_inner(), 101, "writable once and closed once");
     }
 
     #[test]

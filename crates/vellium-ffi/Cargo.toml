@@ -17,6 +17,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 url = "2.5"
 vellium-host = { version = "=0.6.1", path = "../vellium-host" }
+vellium-net = { version = "=0.6.1", path = "../vellium-net" }
 
 [lints]
 workspace = true
