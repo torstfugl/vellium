@@ -61,6 +61,8 @@ pub struct Document {
     /// selector query has not refreshed yet. A query between restyles reads
     /// them, and the restyle still refreshes the rest of their data.
     selector_pending: BTreeSet<NodeId>,
+    /// Whether there ever was a shadow root.
+    has_shadow_roots: bool,
     restyled_elements: usize,
     /// Elements the last restyle looked at to find those it had to visit.
     examined_elements: Cell<usize>,
@@ -554,6 +556,7 @@ impl Document {
             relocated: BTreeSet::new(),
             selector_dirty: BTreeSet::new(),
             selector_pending: BTreeSet::new(),
+            has_shadow_roots: false,
             restyled_elements: 0,
             examined_elements: Cell::default(),
             dirty_children: RefCell::default(),
@@ -644,6 +647,10 @@ impl Document {
 
     /// The shadow root at the root of the tree that contains this node.
     pub fn containing_shadow_root(&self, id: NodeId) -> Option<NodeId> {
+        // Style matching asks this of every element.
+        if !self.has_shadow_roots {
+            return None;
+        }
         let root = std::iter::successors(Some(id), |&id| self.parent(id)).last()?;
         matches!(self.node(root)?.kind, NodeKind::ShadowRoot { .. }).then_some(root)
     }

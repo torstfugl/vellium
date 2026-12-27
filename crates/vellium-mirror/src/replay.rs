@@ -434,6 +434,7 @@ impl Document {
                         self.selector_dirty.insert(dom.id);
                         self.selector_pending.insert(dom.id);
                     }
+                    self.has_shadow_roots |= matches!(dom.kind, NodeKind::ShadowRoot { .. });
                     Slot::Live(Node::new(dom))
                 }
                 Slot::Vacant(generation) => Slot::Vacant(generation),
