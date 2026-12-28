@@ -182,6 +182,7 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
     thread::scope(|scope| {
         let document = thread::Builder::new()
             .name("vellium-document".into())
+            .stack_size(crate::document::STACK_SIZE)
             .spawn_scoped(scope, move || {
                 let (host_tasks, _host_replies) = mpsc::channel();
                 let (task_sender, _tasks) = mpsc::channel();

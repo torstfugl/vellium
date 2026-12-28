@@ -36,6 +36,10 @@ use vellium_types::native::NativeDispatcher;
 
 include!(concat!(env!("OUT_DIR"), "/vellium-dom.rs"));
 
+/// Style and layout call themselves once per level of the page, and a script can
+/// nest elements far deeper than the parser does. Only the pages the thread
+/// touches count toward its memory.
+pub(crate) const STACK_SIZE: usize = 16 * 1024 * 1024;
 pub(crate) const DOCUMENT_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) type DocumentThread = Arc<Mutex<Option<JoinHandle<()>>>>;

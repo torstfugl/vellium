@@ -157,6 +157,7 @@ pub(crate) fn run_headless_with_inspector(
         let document_shutdown = shutdown.clone();
         let doc = thread::Builder::new()
             .name("vellium-document".into())
+            .stack_size(crate::document::STACK_SIZE)
             .spawn_scoped(scope, move || {
                 if let Err(error) = run_packed(
                     pack,

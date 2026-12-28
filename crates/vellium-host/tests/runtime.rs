@@ -391,6 +391,42 @@ fn screenshot_commits_the_packed_scripts_and_first_animation_frame() {
     );
 }
 
+/// Scripts can nest elements deeper than the HTML parser does.
+#[test]
+fn renders_a_page_that_scripts_nest_a_thousand_levels_deep() {
+    if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
+        return;
+    }
+    let html = "<!doctype html><style>body{margin:0}</style><body><script>
+        let parent = document.body;
+        for (let i = 0; i < 1000; i++) {
+            const child = document.createElement('div');
+            parent.append(child);
+            parent = child;
+        }
+        parent.style.cssText = 'height: 30px; background: #2468ac';
+    </script>";
+    let compiled = vellium_packer::compile_html_to_document_bin(html, "/index.html").unwrap();
+    let mut deep = vellium_packer::PackBuilder::new();
+    deep.add_entry(
+        vellium_types::pack::DOCUMENT_PATH,
+        vellium_packer::MimeSpec::Builtin(0),
+        compiled.bytes,
+    )
+    .unwrap();
+    let input = std::env::temp_dir().join(format!("vellium-deep-{}.velpak", std::process::id()));
+    std::fs::write(&input, deep.build().unwrap()).unwrap();
+    let actual = render_headless(ScreenshotRequest {
+        input: input.clone(),
+        ..request()
+    });
+    std::fs::remove_file(input).unwrap();
+    assert_eq!(
+        png_pixels(&actual.unwrap(), [60, 45])[22 * 60 + 30],
+        [0x24, 0x68, 0xac, 255]
+    );
+}
+
 #[test]
 fn screenshot_reads_and_encodes_canvas_before_the_first_commit() {
     if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {

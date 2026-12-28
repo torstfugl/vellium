@@ -2117,11 +2117,14 @@ fn spawn(
     work: impl FnOnce(&WindowProxy) -> Result<(), WorkerError> + Send + 'static,
 ) -> Result<JoinHandle<()>, HostError> {
     let proxy = proxy.clone();
-    let name = match worker {
-        Worker::Document => "vellium-document",
-        Worker::Render => "vellium",
+    let (name, builder) = match worker {
+        Worker::Document => (
+            "vellium-document",
+            thread::Builder::new().stack_size(crate::document::STACK_SIZE),
+        ),
+        Worker::Render => ("vellium", thread::Builder::new()),
     };
-    thread::Builder::new()
+    builder
         .name(name.into())
         .spawn(move || {
             let mut report = None;
