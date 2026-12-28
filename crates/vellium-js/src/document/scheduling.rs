@@ -166,6 +166,19 @@ impl<'engine> DocumentRunner<'engine> {
         Ok(())
     }
 
+    /// Has timers let the frame of the last key go first, if there is to be one.
+    pub(super) fn hold_timers(&self, frame: bool) {
+        let until = self.schedule.holds_timers().filter(|_| frame);
+        let hold = until
+            .map(|until| ((self.realm.clock)(), until))
+            .filter(|(now, until)| now < until)
+            .map(|(now, until)| {
+                let origin = self.realm.origin;
+                (millis(now, origin), millis(until, origin))
+            });
+        self.realm.tasks.order.borrow_mut().hold_timers(hold);
+    }
+
     /// Runs the posted tasks and timers of all documents in one order.
     fn run_posted(
         &mut self,

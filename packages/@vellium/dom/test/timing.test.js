@@ -10,7 +10,7 @@ function timing(start = 0) {
   const global = {};
   const loop = installTiming(global, {
     now: () => clock.now,
-    armTimer(deadline) { clock.armed = deadline; },
+    armTimer(deadline, patient) { clock.armed = deadline; clock.patient = patient; },
     queueMicrotask: callback => queueMicrotask(callback),
     postTask() {},
     cloneMessage: value => structuredClone(value),
@@ -46,6 +46,25 @@ test("requestIdleCallback queues callbacks for idle periods and hands them an Id
   loop.nextIdle()();
   assert.deepEqual(seen.at(-1), ["last", 40]);
   assert.equal(loop.idleWakeup(), null);
+});
+
+test("only timers with a long delay can wait for a key, and not while another is there", () => {
+  const { clock, global, loop } = timing(0);
+  global.setTimeout(() => {}, 50);
+  assert.deepEqual([clock.armed, clock.patient], [50, true]);
+  const quick = global.setTimeout(() => {}, 49);
+  assert.equal(clock.patient, false);
+  global.clearTimeout(quick);
+  assert.deepEqual([clock.armed, clock.patient], [50, true]);
+  const often = global.setInterval(() => {}, 20);
+  clock.now = 20;
+  loop.fireTimer();
+  assert.deepEqual([clock.armed, clock.patient], [40, false]);
+  global.clearInterval(often);
+  global.setTimeout(() => {}, 10);
+  clock.now = 30;
+  loop.fireTimer();
+  assert.deepEqual([clock.armed, clock.patient], [50, true]);
 });
 
 test("the first timeout of an idle callback is known until it runs or is cancelled", () => {

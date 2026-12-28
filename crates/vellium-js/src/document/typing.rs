@@ -70,8 +70,13 @@ impl Typing {
 
     /// Whether the user waits for the frame that shows the last key.
     pub fn waits_for_frame(&self, now: impl FnOnce() -> Instant) -> bool {
+        self.frame_expected().is_some_and(|by| now() < by)
+    }
+
+    /// When the frame that shows the last key is there at the latest.
+    pub fn frame_expected(&self) -> Option<Instant> {
         let unshown = self.last.filter(|_| self.shown.is_none());
-        unshown.is_some_and(|last| now().saturating_duration_since(last) < DRAWN)
+        unshown.map(|last| last + DRAWN)
     }
 
     /// Idle callbacks could not run at `now`.

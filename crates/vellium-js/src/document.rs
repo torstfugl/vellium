@@ -925,6 +925,7 @@ impl<'engine> DocumentRunner<'engine> {
             self.next_caret_blink = None;
             self.realm.demand.request(FrameRequest::CaretBlink);
         }
+        self.hold_timers(self.realm.demand.has_work());
         self.run_tasks(now + TASK_BUDGET, waiting)?;
         self.run_idle(waiting)
     }
@@ -1559,6 +1560,7 @@ impl<'engine> DocumentRunner<'engine> {
         } else {
             tick.commit_deadline.min(budget)
         };
+        self.hold_timers(true);
         self.run_tasks(deadline, &mut || false)?;
         self.animation_callbacks(tick)?;
         let resize = self.enter(|scope, realm| realm.prepare_render(scope))?;
@@ -1678,6 +1680,7 @@ impl<'engine> DocumentRunner<'engine> {
     }
 
     fn next_wakeup(&mut self) -> Option<Duration> {
+        self.hold_timers(self.realm.demand.has_work());
         let blink = self
             .next_caret_blink
             .map(|at| at.saturating_duration_since((self.realm.clock)()));

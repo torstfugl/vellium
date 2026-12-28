@@ -435,3 +435,79 @@ fn work_that_v8_posts_waits_for_the_frame_of_a_key() {
     runner.run_ready().unwrap();
     assert_eq!(runner.eval("log.join()").unwrap(), r#""frame,v8,v8""#);
 }
+
+#[test]
+fn a_timer_from_before_a_key_waits_for_its_frame() {
+    support::initialize_v8();
+    let origin = Instant::now();
+    let clock = Rc::new(Cell::new(origin));
+    let now = clock.clone();
+    let trace = Trace::default();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(Engine::new(trace.clone())),
+        Box::new(Paint(trace)),
+        move || now.get(),
+    )
+    .unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    runner
+        .eval(
+            "globalThis.log = [];
+             onkeydown = ({ key }) => {
+               log.push(key);
+               if (key !== 'c') requestAnimationFrame(() => log.push('frame'));
+               if (key === 'b') setTimeout(() => log.push('new'), 1);
+             };
+             globalThis.old = () => setTimeout(() => log.push('old'), 400);",
+        )
+        .unwrap();
+    let at = |ms| origin + Duration::from_millis(ms);
+    // Sets a timer that is due 2 ms after the key, and looks 3 ms after it.
+    let press = |runner: &mut DocumentRunner<'_>, key: &str, ms: u64| {
+        clock.set(at(ms - 398));
+        runner.eval("old(); log.length = 0").unwrap();
+        clock.set(at(ms));
+        let task = key_task(origin, key, "KeyA", ms as u32);
+        runner.input(&task).unwrap();
+        clock.set(at(ms + 3));
+        runner.run_ready().unwrap();
+        runner.eval("log.join()").unwrap()
+    };
+    assert_eq!(press(&mut runner, "a", 1000), r#""a""#);
+    clock.set(at(1005));
+    runner.frame(tick(origin, 2, 1016)).unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("log.join()").unwrap(), r#""a,frame,old""#);
+
+    // What the key itself starts does not wait.
+    assert_eq!(press(&mut runner, "b", 2000), r#""b,new""#);
+    clock.set(at(2005));
+    runner.frame(tick(origin, 3, 2016)).unwrap();
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("log.join()").unwrap(), r#""b,new,frame,old""#);
+
+    // Nothing to wait for.
+    assert_eq!(press(&mut runner, "c", 3000), r#""c,old""#);
+
+    // No frame comes in a hidden window.
+    assert_eq!(press(&mut runner, "a", 4000), r#""a""#);
+    clock.set(at(4050));
+    runner.run_ready().unwrap();
+    assert_eq!(runner.eval("log.join()").unwrap(), r#""a,old""#);
+
+    // Keys that come faster than their frames hold it up only so long, also
+    // when something else had held it up before.
+    clock.set(at(4400));
+    runner.eval("old(); log.length = 0").unwrap();
+    assert_eq!(press(&mut runner, "a", 5000), r#""a""#);
+    for ms in (5030..5230).step_by(30) {
+        clock.set(at(ms));
+        let task = key_task(origin, "d", "KeyD", ms as u32);
+        runner.input(&task).unwrap();
+        runner.run_ready().unwrap();
+    }
+    assert_eq!(runner.eval("log.at(-1)").unwrap(), r#""old""#);
+}

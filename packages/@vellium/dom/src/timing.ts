@@ -12,7 +12,8 @@ type TimingHost = {
   channelPost?(id: number, data: unknown): void;
   channelClose?(id: number): void;
   now(): number;
-  armTimer(deadline: number | null): void;
+  /** `patient` says that the timer can let a key and its frame go first. */
+  armTimer(deadline: number | null, patient?: boolean): void;
   queueMicrotask(callback: () => void): void;
   postTask(callback: () => void): void;
   cloneMessage(data: unknown, transfers?: unknown[]): unknown;
@@ -27,6 +28,9 @@ type Timer = {
   repeat: boolean;
   callback: () => void;
 };
+
+/** A timer with a shorter delay than this in ms may be part of what a key does. */
+const PATIENT_DELAY = 50;
 
 function before(left: Timer, right: Timer): boolean {
   return left.deadline < right.deadline || left.deadline === right.deadline && left.order < right.order;
@@ -157,6 +161,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
   }
   const timers = new Map<number, Timer>();
   const heap = new TimerHeap();
+  const impatient = new Set<Timer>();
 
   function head(): Timer | undefined {
     let timer = heap.peek();
@@ -167,7 +172,8 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     return timer;
   }
 
-  function arm(): void { host.armTimer(head()?.deadline ?? null); }
+  // An impatient timer would wait with the ones before it.
+  function arm(): void { host.armTimer(head()?.deadline ?? null, impatient.size === 0); }
 
   function schedule(timer: Timer): void {
     const delay = timer.nesting > 6 ? Math.max(timer.delay, 4) : timer.delay;
@@ -179,6 +185,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     }
     timer.deadline = host.now() + delay;
     timer.order = order++;
+    if (delay < PATIENT_DELAY) impatient.add(timer);
     heap.push(timer);
     arm();
   }
@@ -199,6 +206,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
   }
 
   function clearTimer(id: number): void {
+    impatient.delete(timers.get(id >>> 0)!);
     timers.delete(id >>> 0);
     arm();
   }
@@ -223,6 +231,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   function fire(timer: Timer): void {
     if (!timer.repeat) timers.delete(timer.id);
+    impatient.delete(timer);
     nesting = timer.nesting;
     try {
       timer.callback();

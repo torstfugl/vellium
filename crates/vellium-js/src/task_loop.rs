@@ -51,12 +51,17 @@ impl Drop for Queue {
     }
 }
 
+/// Someone who types faster than the frames come holds timers up this long.
+const LONGEST_HOLD_MS: f64 = 200.0;
+
 /// What one document waits to run.
 #[derive(Debug)]
 struct Line {
     id: u64,
     /// The deadline of the next timer.
     timer: Option<f64>,
+    /// Whether the timer can wait for the frame of a key.
+    patient: bool,
     /// The place of the first posted task.
     posted: Option<u64>,
 }
@@ -72,6 +77,10 @@ pub(crate) struct TaskOrder {
     /// tasks of those it found.
     seen: VecDeque<(f64, u64)>,
     lines: Vec<Line>,
+    /// Patient timers wait until then.
+    held_until: f64,
+    /// Since when they wait, with no frame in between.
+    held_since: Option<f64>,
 }
 
 pub(crate) type SharedOrder = Rc<RefCell<TaskOrder>>;
@@ -93,7 +102,7 @@ impl TaskOrder {
     /// task posted and before what the next one posts. An editor that checks
     /// the selection in a timer then gets the selectionchange first.
     pub(crate) fn see_due_timers(&mut self, now: f64) {
-        let timers = self.lines.iter().filter_map(|line| line.timer);
+        let timers = self.lines.iter().filter_map(|line| self.timer(line));
         let first = timers.fold(f64::INFINITY, f64::min);
         self.seen.retain(|(time, _)| first <= *time);
         if now < first {
@@ -108,9 +117,26 @@ impl TaskOrder {
         }
     }
 
+    /// Has the patient timers wait for the frame of a key, from now until a time.
+    pub(crate) fn hold_timers(&mut self, hold: Option<(f64, f64)>) {
+        self.held_since = hold.map(|(now, _)| self.held_since.unwrap_or(now));
+        self.held_until = self
+            .held_since
+            .zip(hold)
+            .map_or(0.0, |(since, (_, until))| {
+                until.min(since + LONGEST_HOLD_MS)
+            });
+    }
+
+    /// When the next timer of a document can run.
+    fn timer(&self, line: &Line) -> Option<f64> {
+        let held = if line.patient { self.held_until } else { 0.0 };
+        line.timer.map(|deadline| deadline.max(held))
+    }
+
     /// The place of what a document runs first, and the deadline if it is a timer.
     fn first(&self, line: &Line) -> Option<(u64, f64)> {
-        let timer = line.timer.and_then(|deadline| {
+        let timer = self.timer(line).and_then(|deadline| {
             let (_, place) = self.seen.iter().find(|(time, _)| deadline <= *time)?;
             Some((*place, deadline))
         });
@@ -166,7 +192,9 @@ impl Queue {
     }
 
     fn timer(&self) -> Option<f64> {
-        self.order.borrow_mut().line(self.id).timer
+        let order = self.order.borrow();
+        let line = order.lines.iter().find(|line| line.id == self.id)?;
+        order.timer(line)
     }
 }
 
@@ -210,6 +238,7 @@ pub fn install_task_host<'s>(
     order.borrow_mut().lines.push(Line {
         id,
         timer: None,
+        patient: false,
         posted: None,
     });
     scope.set_context_slot(Queue {
@@ -250,8 +279,12 @@ fn arm_timer(
         );
         return;
     };
+    let patient = args.get(1).is_true();
     let queue = scope.context_slot::<Queue>().unwrap();
-    queue.order.borrow_mut().line(queue.id).timer = deadline;
+    let mut order = queue.order.borrow_mut();
+    let line = order.line(queue.id);
+    line.timer = deadline;
+    line.patient = patient;
 }
 
 fn queue_microtask(

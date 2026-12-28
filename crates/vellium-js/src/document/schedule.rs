@@ -3,7 +3,8 @@
 //!
 //! 1. Input, in the order it came. A pointer move waits for the next frame.
 //! 2. The frame, with its animation callbacks, layout and paint.
-//! 3. Timers and posted tasks, at most `TASK_BUDGET` at a time.
+//! 3. Timers and posted tasks, at most `TASK_BUDGET` at a time. A timer that
+//!    was set well before the last key waits until the key is shown.
 //! 4. Idle callbacks, for at most `MAX_IDLE_PERIOD_MS`, and not while the next
 //!    key could come or the view scrolls. `typing` knows when that is.
 //! 5. Maintenance, in pauses: work that V8 posts, a garbage collection, and
@@ -167,6 +168,11 @@ impl Schedule {
             self.pumped_v8(true);
         }
         waits
+    }
+
+    /// Until when timers from before the last key wait for its frame.
+    pub fn holds_timers(&self) -> Option<Instant> {
+        self.typing.frame_expected()
     }
 
     pub fn idle_deferred(&mut self, now: Instant) {
