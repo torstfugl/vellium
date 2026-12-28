@@ -639,7 +639,7 @@ fn a_limit_on_one_side_of_a_picture_keeps_its_ratio() {
 }
 
 /// Serves the image to `requests` requests.
-fn serve(listener: &TcpListener, requests: usize) {
+fn serve(listener: &TcpListener, requests: usize, mime: &str, bytes: &[u8]) {
     for _ in 0..requests {
         let (mut stream, _) = listener.accept().unwrap();
         stream
@@ -650,10 +650,11 @@ fn serve(listener: &TcpListener, requests: usize) {
             .unwrap();
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{SVG}",
-            SVG.len(),
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len(),
         )
         .unwrap();
+        stream.write_all(bytes).unwrap();
     }
 }
 
@@ -663,6 +664,8 @@ fn sends_all_that_is_shown_again_for_a_new_device() {
     use vellium_types::render::Bitmap;
 
     const BLOB_URL: &str = "blob:https://example.test/photo";
+    // The bytes of an SVG image are kept, so only another kind is loaded again.
+    const PNG: &[u8] = include_bytes!("../../../../tests/wpt/canvas/vendor/images/green.png");
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let mut fixture = Fixture::new("#big { transform: scale(3); width: 90px }");
@@ -672,7 +675,7 @@ fn sends_all_that_is_shown_again_for_a_new_device() {
     }
     fixture.element(BODY, "img", &[("src", DATA_SVG)]);
     fixture.element(BODY, "img", &[("src", BLOB_URL)]);
-    let url = format!("http://{address}/image.svg");
+    let url = format!("http://{address}/image.png");
     let remote = fixture.element(BODY, "img", &[("src", &url)]);
     let manifest = serde_json::json!({"network": {"allow": [address.to_string()]}});
     let pack = fixture.pack_with_manifest(Some(manifest.to_string().as_bytes()));
@@ -719,7 +722,7 @@ fn sends_all_that_is_shown_again_for_a_new_device() {
     };
 
     std::thread::scope(|scope| {
-        let server = scope.spawn(|| serve(&listener, 2));
+        let server = scope.spawn(|| serve(&listener, 2, "image/png", PNG));
         engine.update_layout(&input).unwrap();
         wakes.recv_timeout(Duration::from_secs(4)).unwrap();
         engine.update_layout(&input).unwrap();
@@ -732,7 +735,7 @@ fn sends_all_that_is_shown_again_for_a_new_device() {
         engine.update_layout(&input).unwrap();
         let mut second = bitmaps(true);
         let bitmap = first.remove(&format!("{old:?}")).unwrap();
-        assert_eq!(bitmap.size, [48, 32]);
+        assert_eq!(bitmap.size, [100, 50]);
         // Until its request is answered.
         assert_eq!(second.remove(&format!("{old:?}")).unwrap().size, [1, 1]);
         assert!(first.len() > 10, "too little to tell: {}", first.len());
@@ -749,4 +752,38 @@ fn sends_all_that_is_shown_again_for_a_new_device() {
         assert!(engine.take_image_events().is_empty(), "it loaded before");
         server.join().unwrap();
     });
+}
+
+#[test]
+fn sends_an_svg_image_at_the_size_the_page_draws_it() {
+    // 20 by 12 pixels, as the image is, in a viewport of 640.
+    let mut fixture = Fixture::new("body { margin: 0 } img { width: 3.125vw; height: 12px }");
+    fixture.element(BODY, "img", &[("src", DATA_SVG)]);
+    fixture.element(BODY, "img", &[("src", DATA_SVG), ("style", "width: 10px")]);
+    let pack = fixture.pack();
+    let (publisher, updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), publisher).unwrap();
+    let mut sent = |width: f32, scale: f64| {
+        let mut input = frame();
+        input.tick.viewport.css.width = width;
+        input.tick.viewport.scale = scale;
+        engine.update_layout(&input).unwrap();
+        let updates = updates.try_iter().map(|message| match message.update {
+            ResourceUpdate::PutImage { key, bitmap } => format!("{} {:?}", key.0, bitmap.size),
+            ResourceUpdate::SizeImage { key, sized } => format!("{} as {}", key.0, sized.0),
+            ResourceUpdate::Free { key } => format!("free {key:?}"),
+            update => panic!("unexpected {update:?}"),
+        });
+        updates.collect::<Vec<_>>()
+    };
+    assert_eq!(sent(640.0, 1.0), ["1 [20, 12]"]);
+    assert_eq!(sent(1280.0, 1.0), ["2 [40, 12]", "1 as 2"]);
+    // Another place may still need the larger one.
+    assert!(sent(960.0, 1.0).is_empty());
+    // All of them are drawn anew for another device scale.
+    assert_eq!(
+        sent(640.0, 2.0),
+        ["3 [40, 24]", "1 as 3", "free Image(ImageKey(2))"]
+    );
 }

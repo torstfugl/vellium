@@ -443,6 +443,12 @@ pub enum ResourceUpdate {
         key: ImageKey,
         bitmap: Bitmap,
     },
+    /// Has a page draw the SVG image `key` from `sized`, the same image at a
+    /// larger or smaller size, for as long as that is there.
+    SizeImage {
+        key: ImageKey,
+        sized: ImageKey,
+    },
     PutGradient {
         key: GradientKey,
         ramp: Bitmap,

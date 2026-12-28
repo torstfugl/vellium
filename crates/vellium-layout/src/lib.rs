@@ -12,6 +12,7 @@ mod font_loads;
 mod highlights;
 mod html_fragment;
 mod image_loads;
+mod image_scale;
 mod query;
 mod reach;
 mod relative;

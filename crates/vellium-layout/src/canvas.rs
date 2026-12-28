@@ -22,10 +22,30 @@ const SHAPED: u8 = 24;
 
 enum Command<'a> {
     Copy(&'a [u8]),
-    ImageElement { source: NodeId, rects: &'a [u8] },
+    ImageElement(ImageDraw),
     Text(Text),
     Filter(Vec<u16>),
     IgnoreFilter,
+}
+
+/// The rectangles to draw from and to, and how much the transform scales.
+struct ImageDraw {
+    source: NodeId,
+    from: [f64; 4],
+    to: [f64; 4],
+    scale: [f64; 2],
+}
+
+impl ImageDraw {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let numbers = |at: usize| number(bytes, 8 + at * 8);
+        Some(Self {
+            source: NodeId::from_raw(word(bytes, 4)?),
+            from: [numbers(0)?, numbers(1)?, numbers(2)?, numbers(3)?],
+            to: [numbers(4)?, numbers(5)?, numbers(6)?, numbers(7)?],
+            scale: [numbers(8)?, numbers(9)?],
+        })
+    }
 }
 
 struct Text {
@@ -150,10 +170,9 @@ impl<'a> CanvasSubmit<'a> {
             let payload = &bytes[COMMAND_HEADER..end];
             let command = match header[0] {
                 DRAW_IMAGE => match (payload.len(), word(payload, 0)) {
-                    (72, Some(0)) => Command::ImageElement {
-                        source: NodeId::from_raw(word(payload, 4).unwrap()),
-                        rects: &payload[8..],
-                    },
+                    (88, Some(0)) => Command::ImageElement(
+                        ImageDraw::parse(payload).ok_or("invalid canvas image payload")?,
+                    ),
                     (72, Some(1)) => Command::Copy(bytes),
                     _ => return Err("invalid canvas image payload"),
                 },
@@ -182,7 +201,7 @@ impl<'a> CanvasSubmit<'a> {
         document: &Document,
         cascade: &Cascade<'_>,
         fonts: &mut Fonts,
-        images: &ImageCatalog,
+        images: &mut ImageCatalog,
         font_loads: &mut crate::font_loads::FontLoads,
     ) -> Result<RewrittenSubmit, &'static str> {
         let mut stream = vec![0; HEADER];
@@ -192,21 +211,28 @@ impl<'a> CanvasSubmit<'a> {
         for command in self.commands {
             match command {
                 Command::Copy(bytes) => stream.extend_from_slice(bytes),
-                Command::ImageElement { source, rects } => {
+                Command::ImageElement(draw) => {
                     let Some(key) = document
-                        .image_src(source)
+                        .image_src(draw.source)
                         .filter(|src| !src.trim().is_empty())
                         .and_then(|src| cascade.resources().resolve(src))
                         .and_then(|url| images.decoded_element_key(&url))
                     else {
                         continue;
                     };
-                    let wire_id = u32::try_from(key.0).map_err(|_| "canvas image key overflow")?;
-                    let mut payload = [0; 72];
-                    payload[4..8].copy_from_slice(&wire_id.to_le_bytes());
-                    payload[8..].copy_from_slice(rects);
+                    let pixels =
+                        |side: usize| draw.to[side] / draw.from[side] * draw.scale[side - 2];
+                    let image = images.at_scale(key, [pixels(2), pixels(3)]);
+                    let wire_id =
+                        u32::try_from(image.key.0).map_err(|_| "canvas image key overflow")?;
+                    let mut payload = vec![0; 4];
+                    payload.extend(wire_id.to_le_bytes());
+                    for (index, value) in draw.from.into_iter().enumerate() {
+                        payload.extend((value * image.scale[index % 2]).to_le_bytes());
+                    }
+                    payload.extend(draw.to.into_iter().flat_map(f64::to_le_bytes));
                     append(&mut stream, DRAW_IMAGE, &payload)?;
-                    used_images.push(key);
+                    used_images.push(image.key);
                 }
                 Command::Text(text) => {
                     let Some(css) = cascade.canvas_font(

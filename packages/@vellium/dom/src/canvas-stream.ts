@@ -130,10 +130,17 @@ export class CanvasStream {
     doubles(this.#view, offset + 36, dash);
   }
 
-  image(kind: number, id: number, rects: readonly number[]): void {
+  canvasImage(id: number, rects: readonly number[]): void {
     const offset = this.#payload(Command.DrawImage, 72);
-    words(this.#view, offset, [kind, id]);
+    words(this.#view, offset, [1, id]);
     doubles(this.#view, offset + 8, rects);
+  }
+
+  /** `scale` is the current transform's, as the size to draw an SVG image at depends on it. */
+  image(id: number, rects: readonly number[], scale: readonly [number, number]): void {
+    const offset = this.#payload(Command.DrawImage, 88);
+    words(this.#view, offset, [0, id]);
+    doubles(this.#view, doubles(this.#view, offset + 8, rects), scale);
   }
 
   imagePixels(x: number, y: number, width: number, height: number): Uint8ClampedArray<ArrayBuffer> {

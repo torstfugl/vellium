@@ -340,12 +340,13 @@ impl<'pack> StaticDocument<'pack> {
                             &self.document,
                             &self.cascade,
                             &mut self.layout.fonts,
-                            &self.layout.images,
+                            &mut self.layout.images,
                             &mut self.font_loads,
                         )
                         .map_err(|error| EngineError::Resource(error.into()))?;
                     self.uploads
                         .canvas_fonts(&self.layout.fonts, rewritten.fonts)?;
+                    let unused = self.layout.images.drop_other_sizes(&rewritten.images);
                     self.uploads.canvas_images(
                         &mut self.layout.images,
                         self.cascade.resources(),
@@ -355,6 +356,7 @@ impl<'pack> StaticDocument<'pack> {
                         id,
                         stream: rewritten.stream,
                     })?;
+                    self.uploads.free_images(unused)?;
                 }
                 ResourceMutation::Font(mutation) => {
                     self.font_loads.apply(mutation);
@@ -1892,6 +1894,7 @@ impl DocumentEngine for StaticDocument<'_> {
         let canvases = self
             .uploads
             .restart(|canvas| document.canvas_bitmap_size(canvas))?;
+        self.layout.images.restart();
         self.image_loads
             .renew(&self.layout.images, self.cascade.resources());
         self.resend = true;

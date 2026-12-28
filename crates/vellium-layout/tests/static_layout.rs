@@ -921,7 +921,16 @@ fn publishes_snapshot_and_exact_resource_keys_before_paint() {
     document.update_layout(&input(2, 1.0)).unwrap();
     assert!(queue.try_recv().is_err());
     document.update_layout(&input(3, 2.0)).unwrap();
-    let resized: Vec<_> = queue.try_iter().collect();
+    let mut resized: Vec<_> = queue.try_iter().collect();
+    // The image has the size of a device pixel too.
+    let image = resized.split_off(resized.len() - 2);
+    let ResourceUpdate::PutImage { key: sharp, bitmap } = &image[0].update else {
+        panic!("expected the larger image");
+    };
+    assert_eq!(bitmap.size, [16, 8]);
+    assert!(matches!(
+        image[1].update, ResourceUpdate::SizeImage { key, sized } if key == image_key && sized == *sharp
+    ));
     assert!(!resized.is_empty());
     assert!(resized.iter().all(|entry| matches!(
         entry.update, ResourceUpdate::PutGlyph { key, .. } if key.scale == 2048

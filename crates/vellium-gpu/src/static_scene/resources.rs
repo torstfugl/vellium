@@ -44,6 +44,8 @@ pub(super) struct Resource {
     pub levels: Vec<Placement>,
     pub bearing: [i32; 2],
     pub coverage: bool,
+    /// The same SVG image at other sizes, the latest last.
+    sized: Vec<ImageKey>,
     born: ResourceSeq,
     freed: Option<ResourceSeq>,
 }
@@ -272,6 +274,18 @@ impl Resources {
             .ok_or_else(|| format!("missing render resource {key:?} at prefix {}", prefix.0).into())
     }
 
+    /// The bitmaps to draw an image of a page with, the largest first.
+    pub fn image_levels<'a>(
+        &'a self,
+        document: DocumentId,
+        image: &'a Resource,
+        prefix: ResourceSeq,
+    ) -> &'a [Placement] {
+        let mut sizes = image.sized.iter().rev();
+        let sized = sizes.find_map(|&key| self.get(document, ResourceKey::Image(key), prefix).ok());
+        &sized.unwrap_or(image).levels
+    }
+
     pub fn canvas(
         &self,
         document: DocumentId,
@@ -480,6 +494,21 @@ impl Resources {
                 bearing,
             } => (ResourceKey::Glyph(key), bitmap, bearing),
             ResourceUpdate::PutImage { key, bitmap } => (ResourceKey::Image(key), bitmap, [0, 0]),
+            ResourceUpdate::SizeImage { key, sized } => {
+                let there = |sized: &ImageKey| {
+                    self.entries
+                        .contains_key(&(document, ResourceKey::Image(*sized)))
+                };
+                let id = (document, ResourceKey::Image(key));
+                let image = self.entries.get(&id);
+                let image = image.ok_or_else(|| format!("sizing of a missing image {key:?}"))?;
+                let mut sizes = image.sized.clone();
+                sizes.retain(there);
+                sizes.push(sized);
+                self.entries.get_mut(&id).expect("the image").sized = sizes;
+                self.watermark = seq;
+                return Ok(());
+            }
             ResourceUpdate::PutGradient { key, ramp } => (ResourceKey::Gradient(key), ramp, [0, 0]),
             ResourceUpdate::Free {
                 key: ResourceKey::Canvas(id),
@@ -576,6 +605,7 @@ impl Resources {
                 levels,
                 bearing,
                 coverage,
+                sized: Vec::new(),
                 born: seq,
                 freed: None,
             },

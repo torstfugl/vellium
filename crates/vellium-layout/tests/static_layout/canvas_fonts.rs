@@ -113,13 +113,20 @@ fn canvas_uploads_decoded_element_images_before_their_first_draw() {
         }
         command(23, &payload)
     };
+    // The scale of the transform comes after what an element is drawn from and to.
+    let draw_element = |id: u32| {
+        let mut bytes = draw(0, id);
+        bytes[4..8].copy_from_slice(&88_u32.to_le_bytes());
+        bytes.extend([1.0_f64, 1.0].into_iter().flat_map(f64::to_le_bytes));
+        bytes
+    };
     let draws = canvas_stream(&[
         command(1, &[]),
-        draw(0, empty),
-        draw(0, image),
+        draw_element(empty),
+        draw_element(image),
         draw(1, other_canvas),
-        draw(0, failed),
-        draw(0, image),
+        draw_element(failed),
+        draw_element(image),
         command(2, &[]),
     ]);
     let submit = [Record {

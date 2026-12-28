@@ -19,7 +19,7 @@ use vellium_types::{
 };
 
 use crate::{
-    LayoutEngine,
+    LayoutEngine, image_scale,
     text_scale::{MAX_SIZES, Near, NearChanges, run_scale},
 };
 
@@ -97,6 +97,8 @@ pub(crate) struct Uploads {
     sent: FxHashSet<ResourceKey>,
     sent_fonts: FxHashSet<FontInstanceId>,
     font_bytes: FxHashMap<u64, Arc<[u8]>>,
+    /// The device scale that the SVG images of the page were drawn for.
+    image_dpr: Option<f64>,
 }
 
 impl Uploads {
@@ -112,6 +114,7 @@ impl Uploads {
             sent: FxHashSet::default(),
             sent_fonts: FxHashSet::default(),
             font_bytes: FxHashMap::default(),
+            image_dpr: None,
         }
     }
 
@@ -214,6 +217,47 @@ impl Uploads {
                 .bitmap(key, resources)
                 .unwrap_or_else(transparent_image);
             self.send_image(catalog, key, bitmap)?;
+        }
+        Ok(())
+    }
+
+    /// Has the SVG images that a page draws at the scales `drawn` be sharp.
+    fn size_images(
+        &mut self,
+        catalog: &mut ImageCatalog,
+        resources: Resources<'_>,
+        drawn: FxHashMap<ImageKey, [f64; 2]>,
+        shrink: bool,
+    ) -> Result<(), EngineError> {
+        let mut made = Vec::new();
+        let mut unused = Vec::new();
+        for (key, scale) in drawn {
+            if let Some((sized, last)) = catalog.page_scale(key, scale, shrink) {
+                made.push((key, sized));
+                unused.extend(last);
+            }
+        }
+        made.sort_unstable_by_key(|(_, sized)| sized.0);
+        let shared = &*catalog;
+        let bitmaps: Vec<_> = made
+            .par_iter()
+            .map(|&(_, sized)| shared.bitmap(sized, resources))
+            .collect();
+        for ((key, sized), bitmap) in made.into_iter().zip(bitmaps) {
+            // Without one the page draws it at its natural size.
+            if let Some(bitmap) = bitmap {
+                self.send_image(catalog, sized, bitmap)?;
+                self.send(ResourceUpdate::SizeImage { key, sized })?;
+            }
+        }
+        self.free_images(unused)
+    }
+
+    pub fn free_images(&mut self, unused: Vec<ImageKey>) -> Result<(), EngineError> {
+        for key in unused.into_iter().map(ResourceKey::Image) {
+            if self.sent.remove(&key) {
+                self.send(ResourceUpdate::Free { key })?;
+            }
         }
         Ok(())
     }
@@ -426,7 +470,9 @@ impl Uploads {
         let counts = self.counts.take();
         let mut unsent = Vec::new();
         let mut images = Vec::new();
+        let mut vectors: FxHashMap<ImageKey, [f64; 2]> = FxHashMap::default();
         let mut pending = FxHashSet::default();
+        let rescaled = self.image_dpr.replace(dpr) != Some(dpr);
         let catalog = layout.images();
         let unscaled = GlyphKey::units(dpr);
         let mut add_glyph = |key: GlyphKey| {
@@ -445,14 +491,29 @@ impl Uploads {
                 images.push(key);
             }
         };
+        let mut add_vector = |key: ImageKey, scale: Option<[f32; 2]>| {
+            let Some(scale) = scale else { return };
+            let most = vectors.entry(key).or_default();
+            for (most, scale) in most.iter_mut().zip(scale) {
+                *most = most.max(f64::from(scale) * dpr);
+            }
+        };
         for (fragment, origin) in fragments {
             for layer in &fragment.style.box_paint.backgrounds {
                 if let BackgroundImage::Image(key) = layer.image {
                     add_image(key, &mut pending);
+                    if let Some(natural) = catalog.vector_size(key) {
+                        add_vector(key, image_scale::background(fragment, layer, natural));
+                    }
                 }
             }
             match &fragment.content {
-                FragmentContent::Image { key, .. } => add_image(*key, &mut pending),
+                FragmentContent::Image { key, .. } => {
+                    add_image(*key, &mut pending);
+                    if let Some(natural) = catalog.vector_size(*key) {
+                        add_vector(*key, image_scale::content(fragment, natural));
+                    }
+                }
                 FragmentContent::Text(runs) => {
                     let runs = runs.iter().filter(|run| has_own_size(run, dpr));
                     for key in runs.flat_map(|run| glyphs(run, origin, unscaled)) {
@@ -519,6 +580,7 @@ impl Uploads {
         for (key, bitmap) in images {
             self.send_image(layout.images_mut(), key, bitmap)?;
         }
+        self.size_images(layout.images_mut(), resources, vectors, rescaled)?;
         self.counts = counts;
         Ok(())
     }

@@ -524,11 +524,13 @@ impl Prepared {
                             height: h as f32,
                         };
                         if let Some(tile) = tile(layer, *origin, Some(intrinsic)) {
-                            let src = Rect::new(0.0, 0.0, intrinsic.width, intrinsic.height);
+                            let levels = resources.image_levels(item.document, resource, prefix);
+                            let [_, _, w, h] = levels[0].rect.map(|side| side as f32);
+                            let src = Rect::new(0.0, 0.0, w, h);
                             let world = scene.matrices[props.transform.0 as usize];
                             let level =
                                 mip_level(src, tile.rect, world, scale, SamplingMode::Linear);
-                            let placed = &resource.levels[level.min(resource.levels.len() - 1)];
+                            let placed = &levels[level.min(levels.len() - 1)];
                             draw.flags[2] = 4;
                             draw.flags[3] = 1;
                             draw.shape(snap_shape(*shape, world, scale));
@@ -546,11 +548,14 @@ impl Prepared {
                 }
                 Primitive::Image(image) => {
                     let canvas;
+                    let mut original = None;
                     let levels = match image.source {
-                        ImageSource::Decoded(key) => resources
-                            .get(item.document, ResourceKey::Image(key), prefix)?
-                            .levels
-                            .as_slice(),
+                        ImageSource::Decoded(key) => {
+                            let resource =
+                                resources.get(item.document, ResourceKey::Image(key), prefix)?;
+                            original = resource.levels.first();
+                            resources.image_levels(item.document, resource, prefix)
+                        }
                         ImageSource::Canvas { id, .. } => {
                             canvas = resources.canvas_placement(
                                 device,
@@ -562,11 +567,15 @@ impl Prepared {
                             canvas.as_slice()
                         }
                     };
-                    let Some(original) = levels.first() else {
+                    let Some(largest) = levels.first() else {
                         continue;
                     };
+                    let original = original.unwrap_or(largest);
                     let world = scene.matrices[props.transform.0 as usize];
-                    let level = mip_level(image.src, image.dst, world, scale, image.sampling);
+                    let mut src = image.src;
+                    src.size.width *= largest.rect[2] as f32 / original.rect[2] as f32;
+                    src.size.height *= largest.rect[3] as f32 / original.rect[3] as f32;
+                    let level = mip_level(src, image.dst, world, scale, image.sampling);
                     let placed = &levels[level.min(levels.len() - 1)];
                     draw.flags[2] = 4;
                     draw.flags[3] = (image.sampling == SamplingMode::Linear) as u32;

@@ -409,7 +409,9 @@ export class CanvasRenderingContext2D extends CanvasPath {
     }
     const rects = imageRects(args, ...size);
     if (rects !== undefined) {
-      this.#record().image(Number(isCanvas), id, rects);
+      const [a, b, c, d] = this.#state.transform;
+      if (isCanvas) this.#record().canvasImage(id, rects);
+      else this.#record().image(id, rects, [Math.hypot(a, b), Math.hypot(c, d)]);
       canvasJournal(this.#canvas)?.retainUntilFlush(source);
     }
   }

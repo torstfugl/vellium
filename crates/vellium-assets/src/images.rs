@@ -110,23 +110,11 @@ impl Resource<'_> {
     /// Decode one static frame. The renderer receives top-down premultiplied sRGB.
     pub fn decode_image(&self) -> Option<Bitmap> {
         let ([width, height], pixels) = if is_svg(&self.mime) {
-            let options = resvg::usvg::Options {
-                fontdb: crate::svg_fonts::for_image(&self.bytes),
-                ..svg_options()
-            };
-            let tree = resvg::usvg::Tree::from_data(&self.bytes, &options).ok()?;
-            let size = tree.size().to_int_size();
-            // Match the default image decoder's allocation limit.
-            if u64::from(size.width()) * u64::from(size.height()) * 4 > 512 * 1024 * 1024 {
-                return None;
-            }
-            let mut image = resvg::tiny_skia::Pixmap::new(size.width(), size.height())?;
-            resvg::render(
-                &tree,
-                resvg::tiny_skia::Transform::identity(),
-                &mut image.as_mut(),
+            return rasterize_svg(
+                &self.bytes,
+                natural_size(svg_metadata(&self.bytes)?),
+                [1.0; 2],
             );
-            ([size.width(), size.height()], image.take())
         } else if crate::avif::is_avif(&self.mime, &self.bytes) {
             let decoded = crate::avif::decode(&self.bytes)?;
             let mut pixels = decoded.pixels;
@@ -151,6 +139,64 @@ impl Resource<'_> {
             pixels: pixels.into(),
         })
     }
+}
+
+/// Draws an SVG image with `scale` pixels for each one of its natural size.
+fn rasterize_svg(bytes: &[u8], natural: [u32; 2], scale: [f64; 2]) -> Option<Bitmap> {
+    let options = resvg::usvg::Options {
+        fontdb: crate::svg_fonts::for_image(bytes),
+        ..svg_options()
+    };
+    let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
+    let side = |i: usize| (f64::from(natural[i]) * scale[i]).round() as u32;
+    let [width, height] = [side(0), side(1)];
+    // Match the default image decoder's allocation limit.
+    if u64::from(width) * u64::from(height) * 4 > 512 * 1024 * 1024 {
+        return None;
+    }
+    // One with only a viewBox has another natural size than that. A natural
+    // size is whole, which leaves the rest of the last pixel empty.
+    let own = [tree.size().width(), tree.size().height()];
+    let fill = |i: usize| {
+        let natural = natural[i] as f32;
+        let fits = (natural - own[i]).abs() < 1.0;
+        scale[i] as f32 * if fits { 1.0 } else { natural / own[i] }
+    };
+    let transform = resvg::tiny_skia::Transform::from_scale(fill(0), fill(1));
+    let mut image = resvg::tiny_skia::Pixmap::new(width, height)?;
+    resvg::render(&tree, transform, &mut image.as_mut());
+    Some(Bitmap {
+        size: [width, height],
+        stride: width.checked_mul(4)?,
+        format: BitmapFormat::Rgba8SrgbPremultiplied,
+        pixels: image.take().into(),
+    })
+}
+
+/// The same SVG image with another size, which leaves it to its viewBox and
+/// `preserveAspectRatio` how to fill that. None for one without a viewBox.
+fn resize_svg(bytes: &[u8], [width, height]: [f64; 2]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let xml = roxmltree::Document::parse(text).ok()?;
+    let root = xml.root_element();
+    root.attribute("viewBox")?;
+    let tag = root.range().start;
+    let name = text[tag..].find(|c: char| c.is_whitespace() || c == '>' || c == '/')?;
+    let mut resized = text.to_owned();
+    let mut sides: Vec<_> = root
+        .attributes()
+        .filter(|attribute| {
+            attribute.namespace().is_none() && matches!(attribute.name(), "width" | "height")
+        })
+        .map(|attribute| attribute.range())
+        .collect();
+    sides.sort_unstable_by_key(|range| std::cmp::Reverse(range.start));
+    for range in sides {
+        resized.replace_range(range, "");
+    }
+    let size = format!(r#" width="{width}" height="{height}""#);
+    resized.insert_str(tag + name, &size);
+    Some(resized.into_bytes())
 }
 
 fn is_svg(mime: &str) -> bool {
@@ -223,17 +269,63 @@ pub struct DecodedImage {
     intrinsic: IntrinsicSize,
     natural_size: [u32; 2],
     pub bitmap: Bitmap,
+    svg: Option<Arc<[u8]>>,
 }
+
+/// An SVG image, which can be drawn sharp at any size.
+#[derive(Debug)]
+struct Vector {
+    svg: Arc<[u8]>,
+    natural_size: [u32; 2],
+    /// Its bitmaps at other sizes, for canvases.
+    sizes: Vec<SizedImage>,
+    /// The one that pages draw it from.
+    page: Option<SizedImage>,
+}
+
+impl Vector {
+    fn new(svg: Arc<[u8]>, natural_size: [u32; 2]) -> Self {
+        Self {
+            svg,
+            natural_size,
+            sizes: Vec::new(),
+            page: None,
+        }
+    }
+
+    /// The nearest scale to `wanted` that gives whole pixels, and not too many.
+    fn whole(&self, wanted: [f64; 2]) -> Option<[f64; 2]> {
+        let natural = self.natural_size.map(f64::from);
+        let size = [natural[0] * wanted[0], natural[1] * wanted[1]];
+        if !size.iter().all(|side| side.is_finite() && *side > 0.0) {
+            return None;
+        }
+        let limit = (MAX_VECTOR_PIXELS / (size[0] * size[1])).sqrt();
+        let limit = limit.min(MAX_VECTOR_SIDE / size[0].max(size[1])).min(1.0);
+        let side = |i: usize| (size[i] * limit).round().max(1.0) / natural[i];
+        Some([side(0), side(1)])
+    }
+}
+
+/// The bitmap to draw an image with, and its pixels for each one of the
+/// image's natural size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SizedImage {
+    pub key: ImageKey,
+    pub scale: [f64; 2],
+}
+
+/// The most pixels of an SVG image drawn at another size than its own.
+const MAX_VECTOR_PIXELS: f64 = (32 * 1024 * 1024) as f64;
+const MAX_VECTOR_SIDE: f64 = 8192.0;
 
 impl DecodedImage {
     pub fn decode(resource: Resource<'_>) -> Option<Self> {
         let bitmap = resource.decode_image()?;
+        let svg = is_svg(&resource.mime).then(|| Arc::from(resource.bytes.as_ref()));
         let (intrinsic, natural_size) = if is_svg(&resource.mime) {
             let intrinsic = svg_metadata(&resource.bytes)?;
-            let natural_size = intrinsic
-                .default_object_size()
-                .map(|size| size.round() as u32);
-            (intrinsic, natural_size)
+            (intrinsic, natural_size(intrinsic))
         } else {
             (
                 IntrinsicSize::dimensions(bitmap.size[0] as f32, bitmap.size[1] as f32),
@@ -244,8 +336,14 @@ impl DecodedImage {
             intrinsic,
             natural_size,
             bitmap,
+            svg,
         })
     }
+}
+
+fn natural_size(intrinsic: IntrinsicSize) -> [u32; 2] {
+    let size = intrinsic.default_object_size();
+    size.map(|side| side.round() as u32)
 }
 
 fn svg_metadata(bytes: &[u8]) -> Option<IntrinsicSize> {
@@ -273,11 +371,18 @@ pub enum ElementImage {
 #[derive(Debug, Default)]
 pub struct ImageCatalog {
     images: HashMap<Url, Option<Image>>,
-    urls: Vec<Url>,
+    /// The URL of each key. None for another size of an image.
+    urls: Vec<Option<Url>>,
     elements: HashMap<Url, ElementImage>,
     bitmaps: HashMap<ImageKey, Bitmap>,
+    vectors: HashMap<ImageKey, Vector>,
     /// The files of blob images, whose URLs are often revoked once they load.
     blobs: HashMap<Url, (Arc<[u8]>, String)>,
+}
+
+fn sized_key(urls: &mut Vec<Option<Url>>) -> ImageKey {
+    urls.push(None);
+    ImageKey(urls.len() as u64)
 }
 
 impl ImageCatalog {
@@ -286,8 +391,12 @@ impl ImageCatalog {
             return *image;
         }
         let image = resources.get(url).and_then(|resource| {
+            let mut vector = None;
             let intrinsic = if is_svg(&resource.mime) {
-                svg_metadata(&resource.bytes)?
+                let intrinsic = svg_metadata(&resource.bytes)?;
+                let svg = Arc::from(resource.bytes.as_ref());
+                vector = Some(Vector::new(svg, natural_size(intrinsic)));
+                intrinsic
             } else if crate::avif::is_avif(&resource.mime, &resource.bytes) {
                 let [width, height] = crate::avif::dimensions(&resource.bytes)?;
                 IntrinsicSize::dimensions(width as f32, height as f32)
@@ -298,18 +407,20 @@ impl ImageCatalog {
                 let (width, height) = reader.into_dimensions().ok()?;
                 IntrinsicSize::dimensions(width as f32, height as f32)
             };
-            self.urls.push(url.clone());
-            Some(Image {
-                key: ImageKey(self.urls.len() as u64),
-                intrinsic,
-            })
+            self.urls.push(Some(url.clone()));
+            let key = ImageKey(self.urls.len() as u64);
+            if let Some(vector) = vector {
+                self.vectors.insert(key, vector);
+            }
+            Some(Image { key, intrinsic })
         });
         self.images.insert(url.clone(), image);
         image
     }
 
     pub fn url(&self, key: ImageKey) -> Option<&Url> {
-        self.urls.get(usize::try_from(key.0.checked_sub(1)?).ok()?)
+        let index = usize::try_from(key.0.checked_sub(1)?).ok()?;
+        self.urls.get(index)?.as_ref()
     }
 
     pub fn element_state(&self, url: &Url) -> Option<ElementImage> {
@@ -335,10 +446,13 @@ impl ImageCatalog {
             let key = if let Some(Some(image)) = self.images.get(&url) {
                 image.key
             } else {
-                self.urls.push(url.clone());
+                self.urls.push(Some(url.clone()));
                 ImageKey(self.urls.len() as u64)
             };
             let size = decoded.natural_size;
+            if let Some(svg) = decoded.svg {
+                self.vectors.insert(key, Vector::new(svg, size));
+            }
             self.bitmaps.insert(key, decoded.bitmap);
             self.images.insert(
                 url.clone(),
@@ -366,6 +480,26 @@ impl ImageCatalog {
         if let Some(bitmap) = self.bitmaps.get(&key) {
             return Some(bitmap.clone());
         }
+        if let Some(vector) = self.vectors.get(&key) {
+            return rasterize_svg(&vector.svg, vector.natural_size, [1.0; 2]);
+        }
+        for vector in self.vectors.values() {
+            let natural = vector.natural_size;
+            if let Some(sized) = vector.page.filter(|sized| sized.key == key) {
+                let [x, y] = sized.scale;
+                let size = [f64::from(natural[0]) * x, f64::from(natural[1]) * y];
+                // A canvas always stretches the image. A page does not.
+                if (x / y - 1.0).abs() > 0.01
+                    && let Some(svg) = resize_svg(&vector.svg, size)
+                {
+                    return rasterize_svg(&svg, size.map(|side| side.round() as u32), [1.0; 2]);
+                }
+                return rasterize_svg(&vector.svg, natural, sized.scale);
+            }
+            if let Some(sized) = vector.sizes.iter().find(|sized| sized.key == key) {
+                return rasterize_svg(&vector.svg, natural, sized.scale);
+            }
+        }
         let url = self.url(key)?;
         match self.blobs.get(url) {
             Some((bytes, mime)) => Resource::from_blob(bytes, mime.clone()).decode_image(),
@@ -383,7 +517,9 @@ impl ImageCatalog {
         loaded
             .filter(|(url, _)| {
                 let image = self.images.get(*url).copied().flatten();
-                image.is_some_and(|image| !self.bitmaps.contains_key(&image.key))
+                image.is_some_and(|image| {
+                    !self.bitmaps.contains_key(&image.key) && !self.vectors.contains_key(&image.key)
+                })
             })
             .map(|(url, _)| url.clone())
             .collect()
@@ -392,11 +528,93 @@ impl ImageCatalog {
     /// Takes the bitmap of an image that loaded before, under a new key, as a
     /// key names one bitmap for good.
     pub fn renew(&mut self, url: Url, decoded: DecodedImage) {
-        self.urls.push(url.clone());
+        self.urls.push(Some(url.clone()));
         let key = ImageKey(self.urls.len() as u64);
+        if let Some(svg) = decoded.svg {
+            let vector = Vector::new(svg, decoded.natural_size);
+            self.vectors.insert(key, vector);
+        }
         self.bitmaps.insert(key, decoded.bitmap);
         let intrinsic = decoded.intrinsic;
         self.images.insert(url, Some(Image { key, intrinsic }));
+    }
+
+    /// The image to draw on a canvas where one unit of its natural size takes
+    /// `scale` pixels. An SVG image gets a bitmap of that size, under a key of
+    /// its own.
+    pub fn at_scale(&mut self, key: ImageKey, scale: [f64; 2]) -> SizedImage {
+        let own = SizedImage {
+            key,
+            scale: [1.0; 2],
+        };
+        let Some(vector) = self.vectors.get_mut(&key) else {
+            return own;
+        };
+        let Some(scale) = vector.whole(scale).filter(|scale| *scale != own.scale) else {
+            return own;
+        };
+        if let Some(known) = vector.sizes.iter().find(|sized| sized.scale == scale) {
+            return *known;
+        }
+        let sized = SizedImage {
+            key: sized_key(&mut self.urls),
+            scale,
+        };
+        vector.sizes.push(sized);
+        sized
+    }
+
+    /// Forgets the sizes that canvases drew SVG images at before, of those
+    /// that have one in `used`.
+    pub fn drop_other_sizes(&mut self, used: &[ImageKey]) -> Vec<ImageKey> {
+        let mut dropped = Vec::new();
+        for vector in self.vectors.values_mut() {
+            if vector.sizes.iter().any(|sized| used.contains(&sized.key)) {
+                let unused = |sized: &mut SizedImage| !used.contains(&sized.key);
+                dropped.extend(vector.sizes.extract_if(.., unused).map(|sized| sized.key));
+            }
+        }
+        dropped
+    }
+
+    /// The natural size of an SVG image.
+    pub fn vector_size(&self, key: ImageKey) -> Option<[u32; 2]> {
+        Some(self.vectors.get(&key)?.natural_size)
+    }
+
+    /// Notes that a page draws an SVG image with `scale` pixels for each one
+    /// of its natural size. Returns the bitmap to have for it, if that takes
+    /// another than the last, which comes with it. A smaller one than another
+    /// place on the page needs would blur that, so `shrink` tells that all of
+    /// them are to be drawn anew.
+    pub fn page_scale(
+        &mut self,
+        key: ImageKey,
+        scale: [f64; 2],
+        shrink: bool,
+    ) -> Option<(ImageKey, Option<ImageKey>)> {
+        let vector = self.vectors.get_mut(&key)?;
+        let scale = vector.whole(scale)?;
+        let last = vector.page;
+        let enough = last.map_or(scale == [1.0; 2], |last| {
+            last.scale == scale || !shrink && last.scale[0] >= scale[0] && last.scale[1] >= scale[1]
+        });
+        if enough {
+            return None;
+        }
+        let sized = SizedImage {
+            key: sized_key(&mut self.urls),
+            scale,
+        };
+        vector.page = Some(sized);
+        Some((sized.key, last.map(|last| last.key)))
+    }
+
+    /// Pages take new bitmaps for the sizes they draw SVG images at.
+    pub fn restart(&mut self) {
+        for vector in self.vectors.values_mut() {
+            vector.page = None;
+        }
     }
 
     pub fn did_upload(&mut self, key: ImageKey) {
@@ -673,4 +891,48 @@ fn reports_the_natural_size_of_an_svg_with_only_a_view_box() {
             .into(),
     });
     assert_eq!(catalog.finish_element(url, image), Some([300, 100]));
+}
+
+#[cfg(test)]
+#[test]
+fn an_svg_image_has_a_sharp_bitmap_at_each_scale() {
+    let url = Url::parse("https://example.test/half.svg").unwrap();
+    let mut images = ImageCatalog::default();
+    let mut load = |url: &Url, size: &str| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" {size}><rect width="5" height="4"/></svg>"#
+        );
+        let resource = Resource::from_blob(svg.as_bytes(), "image/svg+xml".into());
+        images.finish_element(url.clone(), DecodedImage::decode(resource));
+    };
+    load(&url, r#"width="10" height="4""#);
+    let ratio = Url::parse("https://example.test/ratio.svg").unwrap();
+    load(&ratio, r#"viewBox="0 0 10 5""#);
+    let resources = Resources {
+        pack: None,
+        document_url: &url,
+        blob_resolver: None,
+    };
+
+    let own = images.decoded_element_key(&url).unwrap();
+    assert_eq!(images.at_scale(own, [1.0; 2]).key, own);
+    let large = images.at_scale(own, [3.0, 2.0]);
+    assert_eq!(large.scale, [3.0, 2.0]);
+    assert_eq!(images.at_scale(own, [3.0, 2.0]), large);
+    let bitmap = images.bitmap(large.key, resources).unwrap();
+    assert_eq!(bitmap.size, [30, 8]);
+    let alpha: Vec<_> = bitmap.pixels.chunks(4).take(30).map(|p| p[3]).collect();
+    assert_eq!(alpha, [[255; 15], [0; 15]].concat());
+
+    let other = images.at_scale(own, [2.0; 2]);
+    assert_eq!(images.drop_other_sizes(&[own]), []);
+    assert_eq!(images.drop_other_sizes(&[other.key]), [large.key]);
+    assert_ne!(images.at_scale(own, [3.0, 2.0]).key, large.key);
+    assert!(images.at_scale(own, [1e6; 2]).scale[0] <= 819.2);
+
+    // Its natural size is 300 by 150, whatever its viewBox measures.
+    let ratio = images.decoded_element_key(&ratio).unwrap();
+    let whole = images.at_scale(ratio, [1.0; 2]);
+    let bitmap = images.bitmap(whole.key, resources).unwrap();
+    assert_eq!(bitmap.size, [300, 150]);
 }
