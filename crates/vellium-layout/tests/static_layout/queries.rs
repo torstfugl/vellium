@@ -4150,3 +4150,64 @@ fn elements_inside_one_that_is_not_displayed_have_computed_styles() {
         );
     }
 }
+
+/// The numbers are Chromium's for the same markup.
+#[test]
+fn parsed_html_nests_as_deep_as_in_chromium() {
+    fn walk(nodes: &[ParsedNode], depth: usize, texts: &mut Vec<(String, usize)>) -> usize {
+        nodes
+            .iter()
+            .map(|node| match node {
+                ParsedNode::Element { children, .. } => walk(children, depth + 1, texts).max(depth),
+                ParsedNode::Text(text) => {
+                    texts.push((String::from_utf16_lossy(text), depth));
+                    depth
+                }
+                _ => depth,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+    let pack = Fixture::new("").pack();
+    let (send, _updates) = resource_channel();
+    let engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let shape = |html: String| {
+        let nodes = engine
+            .parse_fragment(id(BODY), &html.encode_utf16().collect::<Vec<_>>())
+            .unwrap();
+        let mut texts = Vec::new();
+        let deepest = walk(&nodes, 1, &mut texts);
+        (deepest, texts)
+    };
+    let text = |text: &str, depth| (text.to_owned(), depth);
+    assert_eq!(
+        shape("<div>".repeat(400) + "x"),
+        (401, vec![text("x", 401)])
+    );
+    assert_eq!(
+        shape("<div>".repeat(2000) + "x"),
+        (513, vec![text("x", 513)])
+    );
+    assert_eq!(
+        shape("<div>".repeat(2000) + "x" + &"</div>".repeat(2000) + "y"),
+        (513, vec![text("x", 513), text("y", 1)])
+    );
+    assert_eq!(
+        shape("<div>".repeat(600) + "<!--c-->x<br>y"),
+        (513, vec![text("xy", 513)])
+    );
+    assert_eq!(
+        shape("<div>".repeat(600) + "<template><i>t</i></template>"),
+        (513, vec![text("t", 513)])
+    );
+    assert_eq!(
+        shape("<div>".repeat(509) + "<table>f<tr><td>c<b>d"),
+        (513, vec![text("f", 510), text("c", 513), text("d", 513)])
+    );
+    assert_eq!(
+        shape("<svg><g>".repeat(300) + "<text>x"),
+        (513, vec![text("x", 513)])
+    );
+}

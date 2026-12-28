@@ -14,7 +14,7 @@ use html5ever::{
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId,
-    engine::{EngineError, ParsedDocument, ParsedName, ParsedNode},
+    engine::{EngineError, MAX_PARSED_DEPTH, ParsedDocument, ParsedName, ParsedNode},
     fragment::MirrorRead,
 };
 
@@ -178,7 +178,7 @@ fn export_children(nodes: &mut [Node], id: usize, utf16: &Utf16) -> Vec<ParsedNo
                         .collect(),
                     children: export_children(nodes, template.unwrap_or(child), utf16),
                 }),
-                Data::Root => None,
+                Data::Root | Data::Contents { .. } => None,
             },
         )
         .collect()
@@ -289,6 +289,8 @@ impl Utf16 {
 struct Node {
     parent: Option<usize>,
     children: Vec<usize>,
+    /// How many elements were open around it when it was inserted.
+    depth: usize,
     data: Data,
 }
 
@@ -297,6 +299,7 @@ impl Node {
         Self {
             parent: None,
             children: Vec::new(),
+            depth: 0,
             data,
         }
     }
@@ -304,6 +307,10 @@ impl Node {
 
 enum Data {
     Root,
+    /// What a template holds.
+    Contents {
+        template: usize,
+    },
     Text(StrTendril),
     Comment(StrTendril),
     Doctype {
@@ -317,6 +324,14 @@ enum Data {
         template: Option<usize>,
         integration_point: bool,
     },
+}
+
+/// The element whose children go into `parent`: the template for its contents.
+fn owner(nodes: &[Node], parent: usize) -> usize {
+    match nodes[parent].data {
+        Data::Contents { template } => template,
+        _ => parent,
+    }
 }
 
 struct Sink {
@@ -349,6 +364,20 @@ impl Sink {
         let id = nodes.len();
         nodes.push(Node::new(data));
         id
+    }
+
+    /// Where a new node goes. Past the depth limit it becomes a sibling of its
+    /// parent, as in Chromium. A node that the parser moves keeps its place.
+    fn parent_within_limit(&self, parent: usize, child: usize) -> usize {
+        let nodes = self.nodes.borrow();
+        let owner = owner(&nodes, parent);
+        if nodes[owner].depth <= MAX_PARSED_DEPTH
+            || nodes[child].parent.is_some()
+            || !nodes[child].children.is_empty()
+        {
+            return parent;
+        }
+        nodes[owner].parent.unwrap_or(parent)
     }
 
     fn detach(&self, id: usize) {
@@ -389,6 +418,7 @@ impl Sink {
             }
         };
         nodes[child].parent = Some(parent);
+        nodes[child].depth = nodes[owner(&nodes, parent)].depth + 1;
         let children = &mut nodes[parent].children;
         if let Some(at) = before.and_then(|sibling| children.iter().position(|id| *id == sibling)) {
             children.insert(at, child);
@@ -418,13 +448,19 @@ impl TreeSink for Sink {
         ElementName(name.clone())
     }
     fn create_element(&self, name: QualName, attrs: Vec<Attribute>, flags: ElementFlags) -> usize {
-        let template = flags.template.then(|| self.add(Data::Root));
-        self.add(Data::Element {
+        let element = self.add(Data::Element {
             name,
             attrs,
-            template,
+            template: None,
             integration_point: flags.mathml_annotation_xml_integration_point,
-        })
+        });
+        if flags.template {
+            let contents = self.add(Data::Contents { template: element });
+            if let Data::Element { template, .. } = &mut self.nodes.borrow_mut()[element].data {
+                *template = Some(contents);
+            }
+        }
+        element
     }
     fn create_comment(&self, text: StrTendril) -> usize {
         self.add(Data::Comment(text))
@@ -433,7 +469,11 @@ impl TreeSink for Sink {
         self.create_comment(format!("?{target} {data}?").into())
     }
     fn append(&self, parent: &usize, child: NodeOrText<usize>) {
-        self.insert(*parent, None, child);
+        let parent = match child {
+            NodeOrText::AppendNode(id) => self.parent_within_limit(*parent, id),
+            NodeOrText::AppendText(_) => *parent,
+        };
+        self.insert(parent, None, child);
     }
     fn append_based_on_parent_node(&self, element: &usize, prev: &usize, child: NodeOrText<usize>) {
         let parent = self.nodes.borrow()[*element].parent;

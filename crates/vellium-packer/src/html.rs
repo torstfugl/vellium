@@ -14,6 +14,7 @@ use html5ever::{Attribute, LocalName, Namespace, ParseOpts, QualName, parse_docu
 use url::Url;
 use vellium_journal::BatchWriter;
 use vellium_types::NodeId;
+use vellium_types::engine::MAX_PARSED_DEPTH;
 use vellium_types::journal::{AtomKind, NO_STRING, NodeType, Opcode};
 use vellium_types::pack::{
     BATCH_DIR_ENTRY_SIZE, BatchDirEntry, DOCUMENT_HEADER_SIZE, DocumentHeader, QuirksMode,
@@ -69,7 +70,10 @@ enum DomNodeData {
     Doctype {
         name: String,
     },
-    Fragment,
+    /// What a template holds.
+    Fragment {
+        template: usize,
+    },
     Comment(String),
     Text(String),
     Element {
@@ -84,6 +88,8 @@ enum DomNodeData {
 struct DomNode {
     parent: Option<usize>,
     children: Vec<usize>,
+    /// How many elements were open around it when it was inserted.
+    depth: usize,
     data: DomNodeData,
 }
 
@@ -98,11 +104,33 @@ struct DomBuilder {
     nodes: RefCell<Vec<DomNode>>,
 }
 
+/// The element whose children go into `parent`: the template for its contents.
+fn owner(nodes: &[DomNode], parent: usize) -> usize {
+    match nodes[parent].data {
+        DomNodeData::Fragment { template } => template,
+        _ => parent,
+    }
+}
+
+/// Where a new node goes. Past the depth limit it becomes a sibling of its
+/// parent, as in Chromium. A node that the parser moves keeps its place.
+fn parent_within_limit(nodes: &[DomNode], parent: usize, child: usize) -> usize {
+    let owner = owner(nodes, parent);
+    if nodes[owner].depth <= MAX_PARSED_DEPTH
+        || nodes[child].parent.is_some()
+        || !nodes[child].children.is_empty()
+    {
+        return parent;
+    }
+    nodes[owner].parent.unwrap_or(parent)
+}
+
 impl DomBuilder {
     fn new() -> Self {
         let root = DomNode {
             parent: None,
             children: Vec::new(),
+            depth: 0,
             data: DomNodeData::Document,
         };
         Self {
@@ -117,6 +145,7 @@ impl DomBuilder {
         nodes.push(DomNode {
             parent: None,
             children: Vec::new(),
+            depth: 0,
             data,
         });
         idx
@@ -166,17 +195,22 @@ impl TreeSink for DomBuilder {
         attrs: Vec<Attribute>,
         flags: ElementFlags,
     ) -> Self::Handle {
-        let template_contents = if flags.template {
-            Some(self.push_node(DomNodeData::Fragment))
-        } else {
-            None
-        };
-        self.push_node(DomNodeData::Element {
+        let element = self.push_node(DomNodeData::Element {
             name,
             attrs,
-            template_contents,
+            template_contents: None,
             mathml_annotation_xml_integration_point: flags.mathml_annotation_xml_integration_point,
-        })
+        });
+        if flags.template {
+            let contents = self.push_node(DomNodeData::Fragment { template: element });
+            if let DomNodeData::Element {
+                template_contents, ..
+            } = &mut self.nodes.borrow_mut()[element].data
+            {
+                *template_contents = Some(contents);
+            }
+        }
+        element
     }
 
     fn create_comment(&self, text: StrTendril) -> Self::Handle {
@@ -191,9 +225,11 @@ impl TreeSink for DomBuilder {
         let mut nodes = self.nodes.borrow_mut();
         match child {
             NodeOrText::AppendNode(child_id) => {
+                let parent = parent_within_limit(&nodes, *parent, child_id);
                 self.detach(&mut nodes, child_id);
-                nodes[child_id].parent = Some(*parent);
-                nodes[*parent].children.push(child_id);
+                nodes[child_id].parent = Some(parent);
+                nodes[child_id].depth = nodes[owner(&nodes, parent)].depth + 1;
+                nodes[parent].children.push(child_id);
             }
             NodeOrText::AppendText(text) => {
                 if let Some(&last_child) = nodes[*parent].children.last()
@@ -206,6 +242,7 @@ impl TreeSink for DomBuilder {
                 nodes.push(DomNode {
                     parent: Some(*parent),
                     children: Vec::new(),
+                    depth: 0,
                     data: DomNodeData::Text(text.to_string()),
                 });
                 nodes[*parent].children.push(idx);
@@ -283,6 +320,7 @@ impl TreeSink for DomBuilder {
                     .position(|&c| c == *sibling)
                     .expect("sibling vanished during detach");
                 nodes[child_id].parent = Some(parent);
+                nodes[child_id].depth = nodes[owner(&nodes, parent)].depth + 1;
                 nodes[parent].children.insert(pos, child_id);
             }
             NodeOrText::AppendText(text) => {
@@ -297,6 +335,7 @@ impl TreeSink for DomBuilder {
                 nodes.push(DomNode {
                     parent: Some(parent),
                     children: Vec::new(),
+                    depth: 0,
                     data: DomNodeData::Text(text.to_string()),
                 });
                 nodes[parent].children.insert(pos, idx);
@@ -338,6 +377,7 @@ impl TreeSink for DomBuilder {
                 }
             }
             nodes[child_id].parent = Some(*new_parent);
+            nodes[child_id].depth = nodes[owner(&nodes, *new_parent)].depth + 1;
             nodes[*new_parent].children.push(child_id);
         }
     }
@@ -478,7 +518,7 @@ impl<'a> Serializer<'a> {
                     name.as_str(),
                 )?;
             }
-            DomNodeData::Fragment => {
+            DomNodeData::Fragment { .. } => {
                 // Template content: operand c is the owning
                 // `<template>` element's NodeId, or NO_STRING (0xFFFF_FFFF) for an ordinary fragment.
                 let owner = template_owner.map_or(NO_STRING, NodeId::raw);
@@ -858,5 +898,43 @@ mod tests {
                 "https://cdn.example/x.css"
             ]
         );
+    }
+
+    #[test]
+    fn nests_elements_as_deep_as_chromium() {
+        let tree = |html: String| parse_document(DomBuilder::new(), ParseOpts::default()).one(html);
+        let depth = |tree: &DomTree, mut id: usize| {
+            let mut depth = 0;
+            while let Some(parent) = tree.nodes[id].parent {
+                depth += 1;
+                id = parent;
+            }
+            depth
+        };
+        // html, body and 511 divs. The rest are siblings of the last one.
+        let deep = tree(format!("{}x", "<div>".repeat(2000)));
+        let text = deep
+            .nodes
+            .iter()
+            .position(|node| matches!(node.data, DomNodeData::Text(_)))
+            .unwrap();
+        assert_eq!(depth(&deep, text), 514);
+        let last = deep.nodes[text].parent.unwrap();
+        let siblings = &deep.nodes[deep.nodes[last].parent.unwrap()].children;
+        assert_eq!((siblings.len(), siblings.last()), (1490, Some(&last)));
+        // Past the limit a template holds no elements.
+        let template = tree(format!("{}<template><i>t", "<div>".repeat(600)));
+        let named = |name: &str| {
+            (0..template.nodes.len())
+                .find(|&id| {
+                    matches!(&template.nodes[id].data, DomNodeData::Element { name: found, .. } if &*found.local == name)
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            template.nodes[named("i")].parent,
+            template.nodes[named("template")].parent
+        );
+        assert!(compile_html_to_document_bin(&"<div>".repeat(2000), "/index.html").is_ok());
     }
 }

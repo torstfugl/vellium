@@ -752,6 +752,10 @@ pub enum QueryValue {
     Void,
 }
 
+/// How deep the HTML parser nests elements, as in Chromium. An element that
+/// would go deeper becomes a sibling of its parent.
+pub const MAX_PARSED_DEPTH: usize = 512;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedDocument {
     pub quirks_mode: crate::pack::QuirksMode,
