@@ -103,6 +103,15 @@ pub enum LineMove {
     End,
 }
 
+/// The vertical place of a caret, which is as tall as the font.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineCaret {
+    /// From the top of the line.
+    pub baseline: f32,
+    pub ascent: f32,
+    pub height: f32,
+}
+
 /// A caret in a value. At a soft wrap, `upstream` keeps it on the line before.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ValueCaret {
@@ -146,14 +155,11 @@ impl TextPositions {
     }
 
     pub fn caret(&self, layout: &Layout<TextBrush>, offset: u32) -> Rect {
-        rect(
-            self.cursor(
-                layout,
-                self.edit.visual_offset(offset),
-                Affinity::Downstream,
-            )
-            .geometry(layout, 1.0),
-        )
+        let caret = ValueCaret {
+            offset,
+            upstream: false,
+        };
+        rect(self.cursor_at(layout, caret).geometry(layout, 1.0))
     }
 
     /// The caret at the selection's focus, on its own side of a soft wrap.
@@ -339,13 +345,26 @@ impl TextPositions {
 }
 
 /// The line that shows a cursor.
-fn line_at(layout: &Layout<TextBrush>, cursor: Cursor) -> usize {
-    let bounds = cursor.geometry(layout, 0.0);
-    let y = ((bounds.y0 + bounds.y1) / 2.0) as f32;
+/// Gives a caret that is as tall as its line the height of the font.
+pub fn fit_caret(layout: &Layout<TextBrush>, caret: Rect, font: LineCaret) -> Rect {
+    let middle = caret.origin.y + caret.size.height / 2.0;
+    let Some(line) = layout.get(line_below(layout, middle)) else {
+        return caret;
+    };
+    let top = line.metrics().baseline - font.ascent;
+    Rect::new(caret.origin.x, top, caret.size.width, font.height)
+}
+
+fn line_below(layout: &Layout<TextBrush>, y: f32) -> usize {
     layout
         .lines()
         .position(|line| y < line.metrics().block_max_coord)
         .unwrap_or(layout.len().saturating_sub(1))
+}
+
+fn line_at(layout: &Layout<TextBrush>, cursor: Cursor) -> usize {
+    let bounds = cursor.geometry(layout, 0.0);
+    line_below(layout, ((bounds.y0 + bounds.y1) / 2.0) as f32)
 }
 
 fn rect(bounds: BoundingBox) -> Rect {

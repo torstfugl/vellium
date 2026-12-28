@@ -459,14 +459,18 @@ impl Fonts {
         layout
     }
 
-    /// Baseline-relative ink metrics placed within the first empty editing line.
-    pub fn empty_line_caret(&mut self, css: &ComputedValues) -> Option<(f32, f32)> {
+    /// Where a caret is on an empty line.
+    pub fn empty_line_caret(&mut self, css: &ComputedValues) -> Option<crate::LineCaret> {
         let layout = self.shape_plain(" ", crate::style(NodeId::NONE, css), Direction::Ltr, false);
         let line = layout.get(0)?;
         line.items().find_map(|item| match item {
             parley::PositionedLayoutItem::GlyphRun(run) => {
                 let span = run.span_metrics();
-                Some((run.baseline() - span.ascent, span.ascent + span.descent))
+                Some(crate::LineCaret {
+                    baseline: run.baseline(),
+                    ascent: span.ascent,
+                    height: span.ascent + span.descent,
+                })
             }
             _ => None,
         })

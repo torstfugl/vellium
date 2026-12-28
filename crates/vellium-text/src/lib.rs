@@ -17,7 +17,7 @@ pub use css::{
 };
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
 pub use edge_sides::{EdgeSides, EdgedBox, edge_sides};
-pub use editing::{EditText, LineMove, TextPositions, ValueCaret};
+pub use editing::{EditText, LineCaret, LineMove, TextPositions, ValueCaret, fit_caret};
 pub use installed::{LazyFontContext, read_installed_fonts_ahead};
 pub use line_breaks::wraps_at_edges;
 pub use measure::{CanvasAlign, CanvasBaseline, CanvasRun, CanvasText, ControlMetrics};

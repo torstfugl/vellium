@@ -828,9 +828,11 @@ impl<'pack> StaticDocument<'pack> {
         Some(if preedit.is_empty() {
             self.field_client_rect(field, field.active_caret())
         } else {
-            query::bounding(preedit.into_iter().map(|(rect, _)| {
-                self.field_client_rect(field, crate::editing::place(field.origin, rect))
-            }))
+            query::bounding(
+                preedit
+                    .into_iter()
+                    .map(|(rect, _)| self.field_client_rect(field, field.fit(rect))),
+            )
         })
     }
 

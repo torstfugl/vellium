@@ -1986,3 +1986,41 @@ fn a_field_without_room_lays_its_text_out_again() {
     };
     assert_eq!([scroll_height, height], [320, 19]);
 }
+
+#[test]
+fn a_caret_is_as_tall_as_the_font_also_in_an_empty_field() {
+    let mut fixture = Fixture::new(
+        "input, textarea { font: 15px/40px sans-serif; border: 0; padding: 0; width: 200px }",
+    );
+    let fields = ["input", "textarea"].map(|tag| {
+        let place = fixture.element(BODY, "div", &[]);
+        let empty = fixture.element(place, tag, &[]);
+        let place = fixture.element(BODY, "div", &[]);
+        (empty, fixture.element(place, tag, &[]))
+    });
+    let pack = fixture.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let mut journal = decoder(&pack);
+    let mut writer = BatchWriter::new();
+    for (_, filled) in fields {
+        writer
+            .record(Opcode::SetValue, 0, filled, "word", 0)
+            .unwrap();
+    }
+    apply(&mut engine, &mut journal, writer);
+    engine.update_layout(&frame()).unwrap();
+    let mut inside = |field: u32| {
+        let caret = caret(&mut engine, field, 0);
+        let field = box_fragment(engine.snapshot().0, field).border_box;
+        (caret.origin.y - field.origin.y, caret.size.height)
+    };
+    for (empty, filled) in fields {
+        let (top, height) = inside(filled);
+        assert!((14.0..20.0).contains(&height), "{height}");
+        assert!((top + height / 2.0 - 20.0).abs() < 2.0, "{top}");
+        assert_eq!(inside(empty), (top, height));
+    }
+}

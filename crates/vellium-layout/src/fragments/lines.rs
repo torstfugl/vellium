@@ -713,6 +713,9 @@ impl Emitter<'_, '_> {
                 origin,
                 positions,
                 layout,
+                font: edit_style
+                    .as_ref()
+                    .and_then(|css| self.tree.fonts.empty_line_caret(css)),
             };
             self.out.forget_field(owner);
             if focused

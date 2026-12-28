@@ -79,7 +79,7 @@ impl Emitter<'_, '_> {
                         && !self.out.anonymous.contains(&f.id)
                 })
             })?;
-        let (leading, height) = self.tree.fonts.empty_line_caret(css)?;
+        let font = self.tree.fonts.empty_line_caret(css)?;
         let left = fragment.border_box.origin.x + fragment.border.left + fragment.padding.left;
         let right = fragment.border_box.max_x() - fragment.border.right - fragment.padding.right;
         let rtl = *css.get_direction() == direction::T::Rtl;
@@ -91,6 +91,9 @@ impl Emitter<'_, '_> {
             _ => left,
         };
         let top = fragment.border_box.origin.y + fragment.border.top + fragment.padding.top;
-        Some((fragment.id, Rect::new(x, top + leading, 1., height)))
+        Some((
+            fragment.id,
+            Rect::new(x, top + font.baseline - font.ascent, 1., font.height),
+        ))
     }
 }

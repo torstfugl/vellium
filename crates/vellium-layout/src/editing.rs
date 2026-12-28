@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, rc::Rc};
 
 use parley::Layout;
-use vellium_text::{LineMove, TextBrush, TextPositions, ValueCaret};
+use vellium_text::{LineCaret, LineMove, TextBrush, TextPositions, ValueCaret, fit_caret};
 use vellium_types::{
     NodeId, Point, Rect,
     engine::{Affinity, CaretDirection, CaretGranularity, CaretMove, CaretPosition, MovedCaret},
@@ -20,15 +20,22 @@ pub(crate) struct Field {
     pub origin: Point,
     pub positions: TextPositions,
     pub layout: Rc<Layout<TextBrush>>,
+    pub font: Option<LineCaret>,
 }
 
 impl Field {
     pub fn caret(&self, offset: u32) -> Rect {
-        place(self.origin, self.positions.caret(&self.layout, offset))
+        self.fit(self.positions.caret(&self.layout, offset))
     }
 
     pub fn active_caret(&self) -> Rect {
-        place(self.origin, self.positions.active_caret(&self.layout))
+        self.fit(self.positions.active_caret(&self.layout))
+    }
+
+    /// A place on a line of the field, as tall as the font.
+    pub fn fit(&self, caret: Rect) -> Rect {
+        let fitted = self.font.map(|font| fit_caret(&self.layout, caret, font));
+        place(self.origin, fitted.unwrap_or(caret))
     }
 
     /// The caret nearest to a point. Past the first or last line it is at the

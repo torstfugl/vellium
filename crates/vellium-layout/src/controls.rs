@@ -619,7 +619,14 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
         let y = if kind == Kind::Multiline {
             top
         } else {
-            baseline + line as f32 * row_step - measured.baselines.first.unwrap_or_default()
+            // An empty paragraph reports no baseline, but a caret is on its line.
+            let own = measured.baselines.first.or_else(|| {
+                let Content::Inline(inline) = &tree[child].content else {
+                    return None;
+                };
+                Some(inline.layout.as_ref()?.get(0)?.metrics().baseline)
+            });
+            baseline + line as f32 * row_step - own.unwrap_or_default()
         };
         if kind == Kind::Multiline
             && let Content::Inline(inline) = &tree[child].content
