@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT
 
-use std::sync::Arc;
+use std::{
+    sync::{
+        Arc,
+        mpsc::{self, TryRecvError},
+    },
+    time::{Duration, Instant},
+};
 
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use vellium_assets::{ImageCatalog, Resources};
+use vellium_assets::{ImageCatalog, PageImage, Resources};
 use vellium_text::{Fonts, GlyphRasterizer};
 use vellium_types::{
     NodeId, Point,
@@ -13,8 +19,8 @@ use vellium_types::{
         BackgroundImage, Fragment, FragmentContent, FragmentId, FragmentTree, PositionedRun,
     },
     render::{
-        Bitmap, BitmapFormat, FontInstanceId, GlyphKey, ImageKey, ResourceKey, ResourceSender,
-        ResourceUpdate,
+        Bitmap, BitmapFormat, FontInstanceId, FrameDemand, GlyphKey, ImageKey, ResourceKey,
+        ResourceSender, ResourceUpdate,
     },
 };
 
@@ -22,6 +28,13 @@ use crate::{
     LayoutEngine, image_scale,
     text_scale::{MAX_SIZES, Near, NearChanges, run_scale},
 };
+
+/// The most pixels of the SVG images that a transform enlarges. Beyond them
+/// they are drawn less sharp.
+const SCALED_IMAGE_PIXELS: f64 = (16 * 1024 * 1024) as f64;
+
+/// How long the scale of an SVG image has to stay before it is drawn anew.
+const REST: Duration = Duration::from_millis(100);
 
 /// The most bytes of glyph bitmaps to hold for text that a transform scales.
 pub(crate) const SCALED_GLYPH_BYTES: u64 = 32 * 1024 * 1024;
@@ -97,9 +110,21 @@ pub(crate) struct Uploads {
     sent: FxHashSet<ResourceKey>,
     sent_fonts: FxHashSet<FontInstanceId>,
     font_bytes: FxHashMap<u64, Arc<[u8]>>,
-    /// The device scale that the SVG images of the page were drawn for.
+    /// The SVG images that each fragment draws, with their scales in it.
+    vectors: FxHashMap<FragmentId, Vec<(ImageKey, [f32; 2])>>,
+    /// The scales by transforms that the SVG images were last sized for.
+    image_scales: FxHashMap<FragmentId, f32>,
+    /// When those last changed.
+    zoomed: Option<Instant>,
+    /// The device scale that they were sized for.
     image_dpr: Option<f64>,
+    /// The larger ones that a worker draws.
+    enlarging: Option<mpsc::Receiver<DrawnImage>>,
+    /// Asks for a frame to show them in.
+    pub demand: FrameDemand,
 }
+
+type DrawnImage = (ImageKey, PageImage, Option<Bitmap>);
 
 impl Uploads {
     pub fn new(sender: ResourceSender) -> Self {
@@ -114,7 +139,12 @@ impl Uploads {
             sent: FxHashSet::default(),
             sent_fonts: FxHashSet::default(),
             font_bytes: FxHashMap::default(),
+            vectors: FxHashMap::default(),
+            image_scales: FxHashMap::default(),
+            zoomed: None,
             image_dpr: None,
+            enlarging: None,
+            demand: FrameDemand::default(),
         }
     }
 
@@ -221,36 +251,146 @@ impl Uploads {
         Ok(())
     }
 
-    /// Has the SVG images that a page draws at the scales `drawn` be sharp.
+    /// How many pixels the page draws each SVG image with, for each one of its
+    /// natural size, without transforms and with them.
+    fn image_sizes(&self, catalog: &ImageCatalog, dpr: f64) -> FxHashMap<ImageKey, [[f64; 2]; 2]> {
+        let mut most: FxHashMap<ImageKey, [[f64; 2]; 2]> = FxHashMap::default();
+        for (id, images) in &self.vectors {
+            // The GPU makes a smaller image from a larger one.
+            let by = self.image_scales.get(id).map_or(1.0, |by| by.max(1.0));
+            for (key, scale) in images {
+                let [flat, scaled] = most.entry(*key).or_default();
+                for i in 0..2 {
+                    let own = f64::from(scale[i]) * dpr;
+                    flat[i] = flat[i].max(own);
+                    scaled[i] = scaled[i].max(own * f64::from(by));
+                }
+            }
+        }
+        let pixels = |(key, [flat, scaled]): (&ImageKey, &[[f64; 2]; 2])| {
+            let [width, height] = catalog.vector_size(*key).filter(|_| flat != scaled)?;
+            Some(f64::from(width) * scaled[0] * f64::from(height) * scaled[1])
+        };
+        let pixels: f64 = most.iter().filter_map(pixels).sum();
+        let fit = (SCALED_IMAGE_PIXELS / pixels).sqrt().min(1.0);
+        most.into_iter()
+            .map(|(key, [flat, scaled])| {
+                let scaled = [0, 1].map(|i| flat[i].max(scaled[i] * fit));
+                (key, [flat, scaled])
+            })
+            .collect()
+    }
+
+    /// Has the SVG images be sharp at the scales that the page draws them at.
+    /// An image that only a transform enlarges stays as it is until a zoom
+    /// rests and a worker has drawn it anew, unless it is one of the `new`
+    /// ones. Tells whether any of them changed.
     fn size_images(
         &mut self,
         catalog: &mut ImageCatalog,
-        resources: Resources<'_>,
-        drawn: FxHashMap<ImageKey, [f64; 2]>,
-        shrink: bool,
-    ) -> Result<(), EngineError> {
-        let mut made = Vec::new();
-        let mut unused = Vec::new();
-        for (key, scale) in drawn {
-            if let Some((sized, last)) = catalog.page_scale(key, scale, shrink) {
-                made.push((key, sized));
-                unused.extend(last);
+        new: &FxHashSet<ImageKey>,
+        dpr: f64,
+    ) -> Result<bool, EngineError> {
+        let shrink = self.image_dpr.replace(dpr) != Some(dpr);
+        let sizes = self.image_sizes(catalog, dpr);
+        let mut drawn = Vec::new();
+        if let Some(enlarging) = self.enlarging.take() {
+            let ended = loop {
+                match enlarging.try_recv() {
+                    Ok(image) => drawn.push(image),
+                    Err(error) => break error == TryRecvError::Disconnected,
+                }
+            };
+            drawn.retain(|(key, ..)| {
+                let size = sizes.get(key);
+                size.is_some_and(|[_, size]| catalog.page_image(*key, *size, false).is_some())
+            });
+            self.enlarging = (!ended).then_some(enlarging);
+        }
+        let mut changed = !drawn.is_empty();
+        self.set_page_images(catalog, drawn)?;
+        let mut now = Vec::new();
+        let mut later = Vec::new();
+        for (key, [flat, scaled]) in sizes {
+            if let Some(image) = catalog.page_image(key, scaled, shrink) {
+                let waits = !shrink && !new.contains(&key) && catalog.covers(key, flat);
+                if waits { &mut later } else { &mut now }.push((key, image));
             }
         }
-        made.sort_unstable_by_key(|(_, sized)| sized.0);
-        let shared = &*catalog;
-        let bitmaps: Vec<_> = made
-            .par_iter()
-            .map(|&(_, sized)| shared.bitmap(sized, resources))
+        now.sort_unstable_by_key(|(key, _)| key.0);
+        changed |= !now.is_empty();
+        let drawn = now
+            .into_par_iter()
+            .map(|(key, image)| {
+                let bitmap = image.draw();
+                (key, image, bitmap)
+            })
             .collect();
-        for ((key, sized), bitmap) in made.into_iter().zip(bitmaps) {
+        self.set_page_images(catalog, drawn)?;
+        if self.enlarging.is_none() && !later.is_empty() {
+            let zoomed = self.zoomed.map_or(REST, |zoomed| zoomed.elapsed());
+            let rest = REST.saturating_sub(zoomed);
+            if !rest.is_zero() {
+                // The next frame after that starts it, with the sizes of then.
+                later.clear();
+            }
+            later.sort_unstable_by_key(|(key, _)| key.0);
+            self.enlarge(rest, later)?;
+        }
+        Ok(changed)
+    }
+
+    /// Draws SVG images on another thread after a `rest`, one after the other,
+    /// which leaves the other cores to the page.
+    fn enlarge(
+        &mut self,
+        rest: Duration,
+        images: Vec<(ImageKey, PageImage)>,
+    ) -> Result<(), EngineError> {
+        let (send, drawn) = mpsc::channel();
+        let demand = self.demand.clone();
+        std::thread::Builder::new()
+            .name("vellium-svg-images".into())
+            .spawn(move || {
+                std::thread::sleep(rest);
+                for (key, image) in images {
+                    let bitmap = image.draw();
+                    if send.send((key, image, bitmap)).is_err() {
+                        return;
+                    }
+                    demand.request_frame();
+                }
+                // The page may want other sizes by now.
+                drop(send);
+                demand.request_frame();
+            })
+            .map_err(|error| EngineError::Resource(error.to_string()))?;
+        self.enlarging = Some(drawn);
+        Ok(())
+    }
+
+    /// Whether a worker waits for a zoom to rest, or draws SVG images.
+    pub fn is_enlarging(&self) -> bool {
+        self.enlarging.is_some()
+    }
+
+    fn set_page_images(
+        &mut self,
+        catalog: &mut ImageCatalog,
+        drawn: Vec<DrawnImage>,
+    ) -> Result<(), EngineError> {
+        for (key, image, bitmap) in drawn {
+            let Some((sized, last)) = catalog.set_page_image(key, &image) else {
+                continue;
+            };
             // Without one the page draws it at its natural size.
             if let Some(bitmap) = bitmap {
                 self.send_image(catalog, sized, bitmap)?;
                 self.send(ResourceUpdate::SizeImage { key, sized })?;
             }
+            self.free_images(last.into_iter().collect())?;
         }
-        self.free_images(unused)
+        Ok(())
     }
 
     pub fn free_images(&mut self, unused: Vec<ImageKey>) -> Result<(), EngineError> {
@@ -463,16 +603,19 @@ impl Uploads {
         &mut self,
         fragments: impl Iterator<Item = (&'a Fragment, Point)>,
         layout: &mut LayoutEngine,
+        images_near: ImagesNear<'_>,
         resources: Resources<'_>,
         dpr: f64,
-    ) -> Result<(), EngineError> {
+    ) -> Result<bool, EngineError> {
         // They hold once all that is wanted is made.
         let counts = self.counts.take();
         let mut unsent = Vec::new();
         let mut images = Vec::new();
-        let mut vectors: FxHashMap<ImageKey, [f64; 2]> = FxHashMap::default();
         let mut pending = FxHashSet::default();
-        let rescaled = self.image_dpr.replace(dpr) != Some(dpr);
+        let mut other_vectors = self.image_dpr != Some(dpr) || self.is_enlarging();
+        for id in images_near.removed {
+            other_vectors |= self.vectors.remove(&id).is_some();
+        }
         let catalog = layout.images();
         let unscaled = GlyphKey::units(dpr);
         let mut add_glyph = |key: GlyphKey| {
@@ -491,19 +634,14 @@ impl Uploads {
                 images.push(key);
             }
         };
-        let mut add_vector = |key: ImageKey, scale: Option<[f32; 2]>| {
-            let Some(scale) = scale else { return };
-            let most = vectors.entry(key).or_default();
-            for (most, scale) in most.iter_mut().zip(scale) {
-                *most = most.max(f64::from(scale) * dpr);
-            }
-        };
         for (fragment, origin) in fragments {
+            let mut vectors = Vec::new();
             for layer in &fragment.style.box_paint.backgrounds {
                 if let BackgroundImage::Image(key) = layer.image {
                     add_image(key, &mut pending);
                     if let Some(natural) = catalog.vector_size(key) {
-                        add_vector(key, image_scale::background(fragment, layer, natural));
+                        let scale = image_scale::background(fragment, layer, natural);
+                        vectors.extend(scale.map(|scale| (key, scale)));
                     }
                 }
             }
@@ -511,7 +649,8 @@ impl Uploads {
                 FragmentContent::Image { key, .. } => {
                     add_image(*key, &mut pending);
                     if let Some(natural) = catalog.vector_size(*key) {
-                        add_vector(*key, image_scale::content(fragment, natural));
+                        let scale = image_scale::content(fragment, natural);
+                        vectors.extend(scale.map(|scale| (*key, scale)));
                     }
                 }
                 FragmentContent::Text(runs) => {
@@ -525,9 +664,15 @@ impl Uploads {
                 }
                 _ => {}
             }
+            other_vectors |= if vectors.is_empty() {
+                self.vectors.remove(&fragment.id).is_some()
+            } else {
+                self.vectors.insert(fragment.id, vectors.clone()) != Some(vectors)
+            };
         }
         // Most frames have nothing to make, and need not wait for a worker.
         let idle = unsent.is_empty() && images.is_empty();
+        let new_images = images.iter().copied().collect();
         let (bitmaps, images): (Vec<_>, Vec<_>) = if idle {
             Default::default()
         } else {
@@ -580,10 +725,23 @@ impl Uploads {
         for (key, bitmap) in images {
             self.send_image(layout.images_mut(), key, bitmap)?;
         }
-        self.size_images(layout.images_mut(), resources, vectors, rescaled)?;
+        if !self.vectors.is_empty() && self.image_scales != *images_near.scales {
+            self.image_scales.clone_from(images_near.scales);
+            self.zoomed = Some(Instant::now());
+            other_vectors = true;
+        }
+        let resized = other_vectors && self.size_images(layout.images_mut(), &new_images, dpr)?;
         self.counts = counts;
-        Ok(())
+        Ok(resized)
     }
+}
+
+/// What decides the sizes of SVG images besides the changed fragments.
+pub(crate) struct ImagesNear<'a> {
+    /// The scale by transforms of each box near the screen that draws an image,
+    /// where that is not 1.
+    pub scales: &'a FxHashMap<FragmentId, f32>,
+    pub removed: &'a mut dyn Iterator<Item = FragmentId>,
 }
 
 fn transparent_image() -> Bitmap {

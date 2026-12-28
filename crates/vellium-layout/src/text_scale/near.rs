@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! The scaled text near the screen. The text in each group is kept in the
+//! The scaled text and images near the screen. The text in each group is kept in the
 //! group's own space, so that a group or a transform around it that moves takes
 //! no walk through what is below. An out-of-flow box keeps its text too, so
 //! that a change in one takes no walk through those beside it.
@@ -8,8 +8,8 @@ use rustc_hash::FxHashMap;
 use vellium_types::{
     Point, Rect,
     fragment::{
-        Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, FragmentsSeen,
-        PositionKind,
+        BackgroundImage, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree,
+        FragmentsSeen, PositionKind,
     },
 };
 
@@ -55,12 +55,32 @@ impl Way {
     }
 }
 
-/// A text, with its rect in the unit, or another unit in it.
+/// Something in a unit, with its rect in it.
+#[derive(Clone, Copy, Debug)]
+enum What {
+    Text(Rect),
+    Image(Rect),
+    Unit,
+}
+
 #[derive(Debug)]
 struct Item {
     id: FragmentId,
-    text: Option<Rect>,
+    what: What,
     way: Way,
+}
+
+/// What [`Units::find`] found, a text with where its space starts.
+pub(super) enum Found {
+    Text(FragmentId, Point),
+    Image(FragmentId),
+}
+
+/// Whether a box draws an image, itself or behind its content.
+fn draws_image(fragment: &Fragment) -> bool {
+    matches!(fragment.content, FragmentContent::Image { .. })
+        || (fragment.style.box_paint.backgrounds.iter())
+            .any(|layer| matches!(layer.image, BackgroundImage::Image(_)))
 }
 
 /// A group, an out-of-flow box or a box with a transform that scales, without
@@ -72,6 +92,8 @@ struct Unit {
     ink: Option<Rect>,
     way: Way,
     top_layer: bool,
+    /// Its own box, if that draws an image.
+    image: Option<Rect>,
     /// Listed once the unit is near.
     items: Option<Box<[Item]>>,
 }
@@ -102,6 +124,7 @@ impl Unit {
             ink: fragment.ink_overflow(),
             way: Way::default().into_box(fragment),
             top_layer: is_in_top_layer(fragment),
+            image: draws_image(fragment).then_some(fragment.border_box),
             items: None,
         }
     }
@@ -121,8 +144,8 @@ fn items(
                 continue;
             };
             if is_unit(fragment) {
-                let text = None;
-                items.push(Item { id, text, way });
+                let what = What::Unit;
+                items.push(Item { id, what, way });
                 continue;
             }
             if is_in_top_layer(fragment) {
@@ -130,8 +153,11 @@ fn items(
             }
             let way = way.into_box(fragment);
             if matches!(fragment.content, FragmentContent::Text(_)) {
-                let text = Some(fragment.border_box);
-                items.push(Item { id, text, way });
+                let what = What::Text(fragment.border_box);
+                items.push(Item { id, what, way });
+            } else if draws_image(fragment) {
+                let what = What::Image(fragment.border_box);
+                items.push(Item { id, what, way });
             }
             pending.push((fragment, way.inside(fragment)));
         }
@@ -186,15 +212,15 @@ impl Units {
         self.seen = tree.nodes.seen();
     }
 
-    /// Adds the text below a space that shows in `reach`, without that in the
-    /// spaces inside it. The space starts at `origin` in the document.
+    /// Finds the text below a space and the images in it that show in `reach`,
+    /// without those in the spaces inside it. The space starts at `origin` in the document.
     pub fn find(
         &mut self,
         tree: &FragmentTree,
         (space, view, origin): (FragmentId, Option<View>, Point),
         reach: Rect,
         is_space: impl Fn(FragmentId) -> bool,
-        mut found: impl FnMut(FragmentId, Point),
+        mut found: impl FnMut(Found),
     ) {
         let shows = |view: Option<View>, origin: Point, rect: Rect| {
             let origin = origin.offset(rect.origin);
@@ -221,15 +247,23 @@ impl Units {
             if unit.ink.is_some_and(|ink| !shows(inner, origin, ink)) {
                 continue;
             }
+            if unit.image.is_some_and(|rect| shows(inner, origin, rect)) {
+                found(Found::Image(id));
+            }
             let items = unit
                 .items
                 .get_or_insert_with(|| items(tree, &tree.nodes[&id], &is_space));
             for item in items {
                 let inner = item.way.of(inner, view);
-                match item.text {
-                    Some(rect) if shows(inner, origin, rect) => found(item.id, origin),
-                    Some(_) => {}
-                    None => pending.push((item.id, inner, origin)),
+                match item.what {
+                    What::Text(rect) if shows(inner, origin, rect) => {
+                        found(Found::Text(item.id, origin));
+                    }
+                    What::Image(rect) if shows(inner, origin, rect) => {
+                        found(Found::Image(item.id));
+                    }
+                    What::Text(_) | What::Image(_) => {}
+                    What::Unit => pending.push((item.id, inner, origin)),
                 }
             }
         }

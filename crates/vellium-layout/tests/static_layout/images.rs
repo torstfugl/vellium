@@ -6,6 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use vellium_assets::Pack;
 use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId, Size,
@@ -754,17 +755,13 @@ fn sends_all_that_is_shown_again_for_a_new_device() {
     });
 }
 
-#[test]
-fn sends_an_svg_image_at_the_size_the_page_draws_it() {
-    // 20 by 12 pixels, as the image is, in a viewport of 640.
-    let mut fixture = Fixture::new("body { margin: 0 } img { width: 3.125vw; height: 12px }");
-    fixture.element(BODY, "img", &[("src", DATA_SVG)]);
-    fixture.element(BODY, "img", &[("src", DATA_SVG), ("style", "width: 10px")]);
-    let pack = fixture.pack();
+/// The image updates of a document for each width of its viewport and device
+/// scale.
+fn image_updates(pack: &Pack) -> impl FnMut(f32, f64) -> Vec<String> {
     let (publisher, updates) = resource_channel();
     let mut engine =
-        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), publisher).unwrap();
-    let mut sent = |width: f32, scale: f64| {
+        StaticDocument::from_pack(pack, "https://app.test/".parse().unwrap(), publisher).unwrap();
+    move |width: f32, scale: f64| {
         let mut input = frame();
         input.tick.viewport.css.width = width;
         input.tick.viewport.scale = scale;
@@ -776,14 +773,78 @@ fn sends_an_svg_image_at_the_size_the_page_draws_it() {
             update => panic!("unexpected {update:?}"),
         });
         updates.collect::<Vec<_>>()
-    };
+    }
+}
+
+#[test]
+fn sends_an_svg_image_at_the_size_the_page_draws_it() {
+    // 20 by 12 pixels, as the image is, in a viewport of 640.
+    let mut fixture = Fixture::new("body { margin: 0 } img { width: 3.125vw; height: 12px }");
+    fixture.element(BODY, "img", &[("src", DATA_SVG)]);
+    fixture.element(BODY, "img", &[("src", DATA_SVG), ("style", "width: 10px")]);
+    let pack = fixture.pack();
+    let mut sent = image_updates(&pack);
     assert_eq!(sent(640.0, 1.0), ["1 [20, 12]"]);
     assert_eq!(sent(1280.0, 1.0), ["2 [40, 12]", "1 as 2"]);
-    // Another place may still need the larger one.
+    // A slightly smaller one is drawn from the one there is.
     assert!(sent(960.0, 1.0).is_empty());
     // All of them are drawn anew for another device scale.
     assert_eq!(
         sent(640.0, 2.0),
         ["3 [40, 24]", "1 as 3", "free Image(ImageKey(2))"]
     );
+}
+
+#[test]
+fn sends_an_svg_image_at_the_size_a_transform_shows_it_at() {
+    let mut fixture = Fixture::new(
+        "body { margin: 0 } img, i { display: block; width: 20px; height: 12px }
+         i { background: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='12'/%3E\") 0 0 / 20px 12px; margin-top: -12px }
+         div { transform-origin: 0 0 }
+         .far { position: absolute; top: 9000px; width: 7px }
+         @media (min-width: 700px) { div { transform: scale(2) } }
+         @media (min-width: 800px) { div { transform: scale(8) } }
+         @media (min-width: 900px) { div { transform: scale(5) } }
+         @media (min-width: 1000px) { div { transform: scale(0.5) } }
+         @media (min-width: 1100px) { div { transform: scale(4000) } }",
+    );
+    let zoomed = fixture.element(BODY, "div", &[]);
+    fixture.element(zoomed, "img", &[("src", DATA_SVG)]);
+    fixture.element(zoomed, "i", &[]);
+    let far =
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='12'/%3E";
+    fixture.element(zoomed, "img", &[("src", far), ("class", "far")]);
+    let pack = fixture.pack();
+    let mut sent = image_updates(&pack);
+    // The images of `width`, some of which come in later frames.
+    let mut sizes = |width: f32, count: usize| {
+        let start = Instant::now();
+        let mut sizes = Vec::new();
+        while sizes.len() < count && start.elapsed() < Duration::from_secs(10) {
+            let updates = sent(width, 1.0);
+            let size = |update: &String| Some(update[update.find('[')?..].to_owned());
+            sizes.extend(updates.iter().filter_map(size));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sizes.extend(sent(width, 1.0));
+        sizes.sort();
+        sizes
+    };
+    assert_eq!(
+        sizes(640.0, 4),
+        ["[10, 12]", "[20, 12]", "[20, 12]", "[7, 12]"]
+    );
+    // The image far from the screen keeps its size.
+    assert_eq!(sizes(700.0, 2), ["[40, 24]", "[40, 24]"]);
+    assert_eq!(sizes(800.0, 2), ["[160, 96]", "[160, 96]"]);
+    assert!(sizes(900.0, 0).is_empty());
+    assert_eq!(sizes(1000.0, 2), ["[20, 12]", "[20, 12]"]);
+    // Both images together take no more than their share of the memory.
+    let huge = sizes(1100.0, 2);
+    assert_eq!(huge.len(), 2);
+    for size in huge {
+        let sides = size.trim_matches(['[', ']']).split(", ");
+        let pixels: u64 = sides.map(|side| side.parse::<u64>().unwrap()).product();
+        assert!((7_000_000..=8_500_000).contains(&pixels), "{size}");
+    }
 }

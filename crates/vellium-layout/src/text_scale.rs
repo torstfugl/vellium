@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! The scale text is rasterized at. Glyph bitmaps are made for the size that
 //! the transforms above the text show it at, in every frame. Text far from the
-//! screen keeps the bitmaps of its own size.
+//! screen keeps the bitmaps of its own size. SVG images take the same scale.
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_types::{
@@ -17,7 +17,7 @@ use crate::query::{Geometry, around};
 
 mod near;
 pub(crate) use near::NearChanges;
-use near::Units;
+use near::{Found, Units};
 
 /// The largest font sizes, in device pixels, that a transform enlarges glyph
 /// bitmaps to, from the best down to those that take the least memory. Text
@@ -243,6 +243,9 @@ pub(crate) struct TextScales {
     /// The text fragments with a run at another scale than 1.
     scaled: FxHashSet<FragmentId>,
     near: Vec<Near>,
+    /// The scale of the space of each box near the screen that draws an image,
+    /// where that is not 1.
+    images: FxHashMap<FragmentId, f32>,
     units: Units,
 }
 
@@ -317,9 +320,9 @@ impl TextScales {
         }
     }
 
-    /// Finds the text that is on the screen or less than a screen away, below
-    /// a transform that scales it. Tells what is new or has another place or
-    /// scale than the last time.
+    /// Finds the text and the images that are on the screen or less than a
+    /// screen away, below a transform that scales them. Tells which text is new
+    /// or has another place or scale than the last time.
     pub fn find_near(&mut self, tree: &FragmentTree) -> NearChanges {
         let screen = tree.nodes[&tree.root].border_box;
         let Size { width, height } = screen.size;
@@ -333,14 +336,23 @@ impl TextScales {
         self.units.follow(tree, is_space);
         let mut views = FxHashMap::with_capacity_and_hasher(self.spaces.len(), Default::default());
         let mut near = Vec::with_capacity(self.near.len());
+        self.images.clear();
         for (&id, space) in &self.spaces {
             let scale = space.projected.unwrap_or(space.scale);
             if scale != 1.0 {
                 let (view, origin) = self.view(tree, id, &mut views);
-                self.units
-                    .find(tree, (id, view, origin), reach, is_space, |id, origin| {
-                        near.push(Near { id, origin, scale });
-                    });
+                self.units.find(
+                    tree,
+                    (id, view, origin),
+                    reach,
+                    is_space,
+                    |found| match found {
+                        Found::Text(id, origin) => near.push(Near { id, origin, scale }),
+                        Found::Image(id) => {
+                            self.images.insert(id, scale);
+                        }
+                    },
+                );
             }
         }
         let changes = NearChanges::between(&self.near, &near);
@@ -356,6 +368,11 @@ impl TextScales {
     /// What [`Self::find_near`] found.
     pub fn near(&self) -> &[Near] {
         &self.near
+    }
+
+    /// The scales of the boxes with images that [`Self::find_near`] found.
+    pub fn images(&self) -> &FxHashMap<FragmentId, f32> {
+        &self.images
     }
 
     /// Gives the text near the screen its scales, within a size that fits, and

@@ -66,8 +66,8 @@ mod remote_images;
 mod svg;
 mod svg_fonts;
 pub use images::{
-    BlobResolver, DecodedImage, ElementImage, Image, ImageCatalog, IntrinsicSize, Resource,
-    Resources, SizedImage, premultiply_rgba, svg_intrinsic,
+    BlobResolver, DecodedImage, ElementImage, Image, ImageCatalog, IntrinsicSize, PageImage,
+    Resource, Resources, SizedImage, premultiply_rgba, svg_intrinsic,
 };
 pub use remote_images::RemoteResources;
 pub use svg::{svg_bounds, svg_geometry};

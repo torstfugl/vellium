@@ -293,6 +293,14 @@ impl Vector {
         }
     }
 
+    fn on_page(&self, scale: [f64; 2]) -> PageImage {
+        PageImage {
+            svg: self.svg.clone(),
+            natural: self.natural_size,
+            scale,
+        }
+    }
+
     /// The nearest scale to `wanted` that gives whole pixels, and not too many.
     fn whole(&self, wanted: [f64; 2]) -> Option<[f64; 2]> {
         let natural = self.natural_size.map(f64::from);
@@ -304,6 +312,31 @@ impl Vector {
         let limit = limit.min(MAX_VECTOR_SIDE / size[0].max(size[1])).min(1.0);
         let side = |i: usize| (size[i] * limit).round().max(1.0) / natural[i];
         Some([side(0), side(1)])
+    }
+}
+
+/// An SVG image at the size that a page wants, which any thread can draw.
+#[derive(Clone, Debug)]
+pub struct PageImage {
+    svg: Arc<[u8]>,
+    natural: [u32; 2],
+    scale: [f64; 2],
+}
+
+impl PageImage {
+    pub fn draw(&self) -> Option<Bitmap> {
+        let [x, y] = self.scale;
+        let size = [
+            f64::from(self.natural[0]) * x,
+            f64::from(self.natural[1]) * y,
+        ];
+        // A canvas always stretches the image. A page does not.
+        if (x / y - 1.0).abs() > 0.01
+            && let Some(svg) = resize_svg(&self.svg, size)
+        {
+            return rasterize_svg(&svg, size.map(|side| side.round() as u32), [1.0; 2]);
+        }
+        rasterize_svg(&self.svg, self.natural, self.scale)
     }
 }
 
@@ -486,15 +519,7 @@ impl ImageCatalog {
         for vector in self.vectors.values() {
             let natural = vector.natural_size;
             if let Some(sized) = vector.page.filter(|sized| sized.key == key) {
-                let [x, y] = sized.scale;
-                let size = [f64::from(natural[0]) * x, f64::from(natural[1]) * y];
-                // A canvas always stretches the image. A page does not.
-                if (x / y - 1.0).abs() > 0.01
-                    && let Some(svg) = resize_svg(&vector.svg, size)
-                {
-                    return rasterize_svg(&svg, size.map(|side| side.round() as u32), [1.0; 2]);
-                }
-                return rasterize_svg(&vector.svg, natural, sized.scale);
+                return vector.on_page(sized.scale).draw();
             }
             if let Some(sized) = vector.sizes.iter().find(|sized| sized.key == key) {
                 return rasterize_svg(&vector.svg, natural, sized.scale);
@@ -582,31 +607,45 @@ impl ImageCatalog {
         Some(self.vectors.get(&key)?.natural_size)
     }
 
-    /// Notes that a page draws an SVG image with `scale` pixels for each one
-    /// of its natural size. Returns the bitmap to have for it, if that takes
-    /// another than the last, which comes with it. A smaller one than another
-    /// place on the page needs would blur that, so `shrink` tells that all of
-    /// them are to be drawn anew.
-    pub fn page_scale(
-        &mut self,
-        key: ImageKey,
-        scale: [f64; 2],
-        shrink: bool,
-    ) -> Option<(ImageKey, Option<ImageKey>)> {
-        let vector = self.vectors.get_mut(&key)?;
+    /// What to draw an SVG image from that a page shows with `scale` pixels for
+    /// each one of its natural size, if the last bitmap does not do. One that is larger than the
+    /// page needs stays until it has twice the size, unless `shrink` is set.
+    pub fn page_image(&self, key: ImageKey, scale: [f64; 2], shrink: bool) -> Option<PageImage> {
+        let vector = self.vectors.get(&key)?;
         let scale = vector.whole(scale)?;
         let last = vector.page;
         let enough = last.map_or(scale == [1.0; 2], |last| {
-            last.scale == scale || !shrink && last.scale[0] >= scale[0] && last.scale[1] >= scale[1]
+            let times = [last.scale[0] / scale[0], last.scale[1] / scale[1]];
+            let fits = times.iter().all(|times| *times >= 1.0);
+            last.scale == scale || !shrink && fits && times.iter().any(|times| *times < 2.0)
         });
-        if enough {
-            return None;
-        }
+        (!enough).then(|| vector.on_page(scale))
+    }
+
+    /// Whether the bitmap that pages draw an SVG image from has `scale` pixels
+    /// for each one of its natural size.
+    pub fn covers(&self, key: ImageKey, scale: [f64; 2]) -> bool {
+        let page = self.vectors.get(&key).and_then(|vector| vector.page);
+        let has = page.map_or([1.0; 2], |page| page.scale);
+        // A bitmap has whole pixels.
+        has.iter()
+            .zip(scale)
+            .all(|(has, wanted)| has * 1.1 >= wanted)
+    }
+
+    /// Has pages draw an SVG image from this bitmap of it. Returns its key and
+    /// that of the last.
+    pub fn set_page_image(
+        &mut self,
+        key: ImageKey,
+        image: &PageImage,
+    ) -> Option<(ImageKey, Option<ImageKey>)> {
+        let vector = self.vectors.get_mut(&key)?;
         let sized = SizedImage {
             key: sized_key(&mut self.urls),
-            scale,
+            scale: image.scale,
         };
-        vector.page = Some(sized);
+        let last = vector.page.replace(sized);
         Some((sized.key, last.map(|last| last.key)))
     }
 

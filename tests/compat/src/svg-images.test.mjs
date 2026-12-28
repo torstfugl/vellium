@@ -92,6 +92,18 @@ function rows(png, scale) {
   });
 }
 
+// Rows of 40 again. A transform draws each at 80 by 40.
+const ZOOMED = `<!DOCTYPE html><html><head><style>
+  body { margin: 0 } section { height: 40px } section > *, div > img { display: block; width: 10px; height: 5px; transform-origin: 0 0 }
+</style></head><body>
+<section><img src="${own}" style="transform: scale(8)"></section>
+<section><div style="transform: scale(8)"><img src="${own}"></div></section>
+<section><div style="transform: scale(2)"><div style="transform: scale(4); transform-origin: 0 0"><img src="${own}"></div></div></section>
+<section><div style="transform: scale(8); background: url('${own}') 0 0 / 100% 100%"></div></section>
+<section><div style="transform: scale(8)"><img src="${own}" style="position: absolute"></div></section>
+<section><div id="zooms"><img src="${own}"></div></section>
+</body></html>`;
+
 const skip = process.env.VELLIUM_GPU_TESTS !== "1";
 
 test("a page draws SVG images sharp at any size", { skip, timeout: 60_000 }, async () => {
@@ -117,6 +129,25 @@ test("a page draws SVG images sharp at any size", { skip, timeout: 60_000 }, asy
     } finally {
       await close();
     }
+  }
+});
+
+test("a page draws SVG images sharp below a transform", { skip, timeout: 60_000 }, async () => {
+  const { driver, close } = await open(ZOOMED);
+  try {
+    const shot = async () => { await driver.waitForIdle(3); return rows(PNG.sync.read(await driver.screenshot()), 1); };
+    const sharp = [[0, 40], [255, 40]];
+    assert.deepEqual((await shot()).slice(0, 5), Array(5).fill(sharp));
+    for (const scale of [8, 3, 8]) {
+      await driver.eval(`zooms.style.transform = "translateY(${20 - scale * 2.5}px) scale(${scale})"; 0`);
+      // A larger one comes some frames later.
+      let [row] = (await shot()).slice(5);
+      for (let turn = 0; turn < 100 && scale === 8 && row.length !== 2; turn++) [row] = (await shot()).slice(5);
+      if (scale === 8) assert.deepEqual(row, sharp);
+      else assert.deepEqual([row[0], row.at(-1)[0]], [[0, 15], 255], "drawn from a larger one");
+    }
+  } finally {
+    await close();
   }
 });
 

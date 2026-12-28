@@ -233,6 +233,7 @@ impl<'pack> StaticDocument<'pack> {
 
     pub fn with_image_frame_demand(mut self, demand: FrameDemand) -> Self {
         self.font_loads.set_frame_demand(demand.clone());
+        self.uploads.demand = demand.clone();
         self.image_loads.set_frame_demand(demand);
         self
     }
@@ -582,7 +583,7 @@ impl<'pack> StaticDocument<'pack> {
     }
 
     /// Gives text its scale and sends what the changed fragments draw with.
-    /// Tells whether the scale of any text changed.
+    /// Tells whether the scale of any text or the size of any SVG image changed.
     fn publish_resources_of(
         &mut self,
         changes: &crate::fragments::Changes,
@@ -616,9 +617,14 @@ impl<'pack> StaticDocument<'pack> {
                 crate::resources::draws_unscaled(fragment, dpr)
                     .then(|| (fragment, snapshot.origin(*id)))
             });
-        self.uploads
-            .prepare(fragments, &mut self.layout, self.cascade.resources(), dpr)?;
-        Ok(!rescaled.is_empty())
+        let images = crate::resources::ImagesNear {
+            scales: self.text_scales.images(),
+            removed: &mut changes.removed.iter().map(|fragment| fragment.id),
+        };
+        let resources = self.cascade.resources();
+        let resized =
+            (self.uploads).prepare(fragments, &mut self.layout, images, resources, dpr)?;
+        Ok(resized || !rescaled.is_empty())
     }
 
     /// Gives text the scale of its transforms and frees the bitmaps of scales
@@ -1116,8 +1122,11 @@ impl DocumentEngine for StaticDocument<'_> {
         if only_fields && self.edited_textareas.is_empty() {
             // A scroll alone keeps the generation, so a painter moves the
             // scroll nodes of what it built instead of building again.
-            if self.apply_scroll_commands(input, false) {
+            let scrolled = self.apply_scroll_commands(input, false);
+            if scrolled {
                 self.snapshot.scroll_revision = self.snapshot.scroll_revision.wrapping_add(1);
+            }
+            if scrolled || self.uploads.is_enlarging() {
                 // Scaled text can have come near the screen.
                 self.repaint |=
                     self.publish_resources_of(&Default::default(), &[], viewport.scale)?;
