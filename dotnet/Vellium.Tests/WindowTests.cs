@@ -94,11 +94,13 @@ public class WindowTests
         {
             // Same configuration as this assembly, in the sibling project's output.
             var host = AppContext.BaseDirectory.Replace("Vellium.Tests", "Vellium.TestHost");
-            var start = new ProcessStartInfo("dotnet", [Path.Combine(host, "Vellium.TestHost.dll"), scenario, data.FullName])
-            {
-                RedirectStandardOutput = true,
-                StandardOutputEncoding = System.Text.Encoding.UTF8,
-            };
+            // A host that was published as native code runs the same scenarios.
+            var native = Environment.GetEnvironmentVariable("VELLIUM_TEST_HOST");
+            var start = native is null
+                ? new ProcessStartInfo("dotnet", [Path.Combine(host, "Vellium.TestHost.dll"), scenario, data.FullName])
+                : new ProcessStartInfo(native, [scenario, data.FullName]);
+            start.RedirectStandardOutput = true;
+            start.StandardOutputEncoding = System.Text.Encoding.UTF8;
             using var process = Process.Start(start)!;
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             try

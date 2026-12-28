@@ -104,6 +104,21 @@ With `AssetRoot` it opens without a single request.
 The window waits until the page has drawn. On Windows, `WindowOptions.Background`
 opens it earlier, filled with one color.
 
+## Native code
+
+`Vellium` and `Vellium.AspNetCore` work with .NET's Native AOT. The app then
+compiles to one executable that starts without the .NET runtime, and ASP.NET
+Core can stay. Set `PublishAot` in the app's project:
+
+```xml
+<PublishAot>true</PublishAot>
+```
+
+The app's own code has to allow it too. JSON types need a
+`JsonSerializerContext`, COM interfaces need `[GeneratedComInterface]`, and code
+that finds types by reflection has to name them instead. `dotnet publish` warns
+about each place.
+
 ## Memory on Windows
 
 The page uses less memory when the process runs on the segment heap. The
@@ -130,6 +145,13 @@ cargo test -p vellium-ffi
 dotnet test dotnet/Vellium.Tests
 ```
 
-Set `VELLIUM_WINDOW_TESTS=1` to include the tests that open windows. A test can
-also drive the page through Vellium's test-control protocol with
+Set `VELLIUM_WINDOW_TESTS=1` to include the tests that open windows. To run
+those against native code, publish the test host and name it:
+
+```
+dotnet publish dotnet/Vellium.TestHost -p:PublishAot=true -o build/native-host
+VELLIUM_TEST_HOST=$PWD/build/native-host/Vellium.TestHost dotnet test dotnet/Vellium.Tests
+```
+
+A test can also drive the page through Vellium's test-control protocol with
 `WindowOptions.TestControlPath`.
