@@ -2150,6 +2150,49 @@ fn retained_tiles_rasterize_only_damage_and_match_full_rendering() {
 }
 
 #[test]
+fn a_new_size_of_an_image_is_drawn_over_the_last_frame() {
+    let Some(mut gpu) = gpu() else { return };
+    let (sender, inbox) = resource_channel();
+    let [image, sized] = [ImageKey(1), ImageKey(2)];
+    let put = |key, side: u32, color: [u8; 4]| ResourceUpdate::PutImage {
+        key,
+        bitmap: Bitmap {
+            size: [side; 2],
+            stride: side * 4,
+            format: BitmapFormat::Rgba8SrgbPremultiplied,
+            pixels: color.repeat((side * side) as usize).into(),
+        },
+    };
+    let mut scene = Scene::new([64, 64], 1.0, PaintValues::default());
+    let place = Rect::new(8.0, 8.0, 16.0, 16.0);
+    scene.add(ROOT, place, PaintValues::default()).content = FragmentContent::Image {
+        key: image,
+        intrinsic_size: Size {
+            width: 4.0,
+            height: 4.0,
+        },
+    };
+    let mut shows = |frame: &CommittedFrame, color| {
+        assert_eq!(
+            gpu.drain_resources(&inbox).unwrap(),
+            frame.frame.resource_updates
+        );
+        let data = gpu.render_cached_rgba(frame).unwrap();
+        assert_eq!(Pixels { width: 64, data }.at(16, 16), color);
+    };
+    let first = scene.commit(sender.send(put(image, 4, RED)).unwrap());
+    shows(&first, RED);
+
+    let blue = [0, 0, 255, 255];
+    sender.send(put(sized, 16, blue)).unwrap();
+    let seq = sender.send(ResourceUpdate::SizeImage { key: image, sized });
+    let mut next = scene.commit(seq.unwrap());
+    next.id = FrameId(2);
+    next.frame.damage = frame_damage(&first, next.viewport, &next.frame, sender.changed());
+    shows(&next, blue);
+}
+
+#[test]
 fn effects_that_show_nothing_leave_the_tiles_alone() {
     let Some(mut gpu) = gpu() else { return };
     let mut scene = Scene::new([1100, 650], 1.0, solid(color(0.9, 0.9, 0.9)));
