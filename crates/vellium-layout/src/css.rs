@@ -22,7 +22,7 @@ pub(crate) mod stylo {
     pub(crate) use style::values::specified::align::{AlignFlags, ContentDistribution};
     pub(crate) use style::values::specified::border::BorderStyle;
     pub(crate) use style::values::specified::box_::{
-        Display, DisplayInside, DisplayOutside, Overflow,
+        Clear, Display, DisplayInside, DisplayOutside, Float, Overflow,
     };
     pub(crate) use style::values::specified::position::GridTemplateAreas;
     pub(crate) use style::values::specified::position::NamedArea;
@@ -226,6 +226,34 @@ pub(crate) fn size_containment(style: &stylo::ComputedValues) -> [bool; 2] {
 pub(crate) fn paint_containment(style: &stylo::ComputedValues) -> bool {
     let box_style = style.get_box();
     contain(box_style.contain, box_style.display).contains(taffy::Contain::PAINT)
+}
+
+/// Which side a box floats to in a block, in which text goes from right to left
+/// if `rtl`.
+pub(crate) fn float(input: stylo::Float, rtl: bool) -> taffy::Float {
+    match (input, rtl) {
+        (stylo::Float::None, _) => taffy::Float::None,
+        (stylo::Float::Left, _)
+        | (stylo::Float::InlineStart, false)
+        | (stylo::Float::InlineEnd, true) => taffy::Float::Left,
+        (stylo::Float::Right, _)
+        | (stylo::Float::InlineStart, true)
+        | (stylo::Float::InlineEnd, false) => taffy::Float::Right,
+    }
+}
+
+/// The floats that a box in such a block goes below.
+pub(crate) fn clear(input: stylo::Clear, rtl: bool) -> taffy::Clear {
+    match (input, rtl) {
+        (stylo::Clear::None, _) => taffy::Clear::None,
+        (stylo::Clear::Both, _) => taffy::Clear::Both,
+        (stylo::Clear::Left, _)
+        | (stylo::Clear::InlineStart, false)
+        | (stylo::Clear::InlineEnd, true) => taffy::Clear::Left,
+        (stylo::Clear::Right, _)
+        | (stylo::Clear::InlineStart, true)
+        | (stylo::Clear::InlineEnd, false) => taffy::Clear::Right,
+    }
 }
 
 fn direction(input: stylo::Direction) -> taffy::Direction {
@@ -673,6 +701,8 @@ impl Calcs {
         taffy::Style {
             display: display_value,
             position: position_value,
+            float: float(css.get_box().float, rtl),
+            clear: clear(css.get_box().clear, rtl),
             direction: direction(direction_value),
             box_sizing: box_sizing(*css.get_box_sizing()),
             contain: contain(*css.get_contain(), display),

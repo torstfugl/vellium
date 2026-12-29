@@ -323,7 +323,11 @@ impl BoxTree<'_> {
         let Size { width, height } = node.layout.size;
         let margin = node.layout.margin;
         let at = self.flow_origin(id, around);
-        let bottom = end.pass(node, at.y);
+        let bottom = if node.style.float.is_floated() {
+            at.y + height + margin.bottom.max(-height)
+        } else {
+            end.pass(node, at.y)
+        };
         if let Content::Segment(segment) = &node.content {
             return moved(segment.margins, at);
         }
@@ -340,6 +344,7 @@ impl BoxTree<'_> {
         let node = &self[id];
         let basis = node
             .asked
+            .as_ref()
             .map_or(Size::NONE, |asked| asked.input.parent_size);
         let rtl = self[around].style.direction.is_rtl();
         let by = crate::relative_offset(&node.style, basis, rtl, &self.calcs);

@@ -480,8 +480,8 @@ impl<'a> BoxTree<'a> {
             }
             for (_, id) in pending {
                 let id = Id::from(id);
-                if let Some(question) = self[id].asked {
-                    self.ask(id, question);
+                if let Some(question) = self[id].asked.clone() {
+                    self.ask(id, &question);
                 }
             }
         }
@@ -496,7 +496,7 @@ impl<'a> BoxTree<'a> {
         while let Some(id) = next {
             let parent = self.boxes.layout_parent(id);
             let node = &mut self[id];
-            let asked = node.asked;
+            let asked = node.asked.clone();
             let old = std::mem::take(&mut node.cache);
             // A table moves the contents of its cells after laying them out.
             // A box that takes a percentage of the height was also laid out
@@ -510,11 +510,11 @@ impl<'a> BoxTree<'a> {
                 if !same {
                     break;
                 }
-                let output = self.ask(id, answer.question);
                 // A new out-of-flow box can have the id of one that is gone,
                 // so equal answers can still leave it for a box further up.
-                same = output == answer.output
-                    && output
+                same = self.answers_alike(id, answer)
+                    && answer
+                        .output
                         .oof_candidates
                         .iter()
                         .all(|candidate| self[candidate.node].asked.is_some());

@@ -350,6 +350,7 @@ fn has_blocks(document: &Document, owner: NodeId) -> bool {
     document.flat_children(owner).iter().any(|&child| {
         document.computed_style(child).is_some_and(|css| {
             !css.get_box().position.is_absolutely_positioned()
+                && !css.get_box().float.is_floating()
                 && css.get_display().outside() == DisplayOutside::Block
         })
     })

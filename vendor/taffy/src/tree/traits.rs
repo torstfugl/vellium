@@ -385,6 +385,14 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
         let _ = block_ctx;
         self.compute_child_layout(node_id, inputs)
     }
+
+    /// Vellium: whether a block has floats in it that content after it can be beside. If so, its
+    /// size alone does not do to lay out what comes after it.
+    #[cfg(feature = "float_layout")]
+    fn lets_out_floats(&self, node_id: NodeId) -> bool {
+        let _ = node_id;
+        true
+    }
 }
 
 // --- PRIVATE TRAITS

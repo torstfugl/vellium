@@ -2,7 +2,11 @@
 //! The layout results a box keeps. Unlike Taffy's own cache these can be
 //! checked again after the box changed: when it still gives its parent the
 //! same answers, nothing around it needs another layout.
-use taffy::{LayoutInput, LayoutOutput, RequestedAxis, RunMode};
+use std::rc::Rc;
+
+use taffy::{
+    BlockContext, BlockPlace, FloatRecord, LayoutInput, LayoutOutput, RequestedAxis, RunMode,
+};
 
 /// Flex boxes in one another ask the inner ones in ever more ways. One that
 /// forgets an answer measures all that is in it again, and so does each box
@@ -25,14 +29,16 @@ pub(crate) struct Results {
 pub(crate) struct Answer {
     pub question: Question,
     pub output: LayoutOutput,
+    /// What it had from the floats around it, and the floats in it.
+    pub floats: Option<Rc<FloatRecord>>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Question {
     pub input: LayoutInput,
     /// Whether the box shares its parent's block formatting context, so that
-    /// its margins can collapse with those around it.
-    pub in_block: bool,
+    /// its margins can collapse with those around it. This has the floats there.
+    pub in_block: Option<BlockPlace>,
 }
 
 impl Question {
@@ -43,12 +49,22 @@ impl Question {
 }
 
 impl Results {
-    pub fn get(&self, input: &LayoutInput) -> Option<LayoutOutput> {
+    /// An answer that is still right. If the box is among floats, this takes note
+    /// of its own.
+    pub fn get(
+        &self,
+        input: &LayoutInput,
+        mut block: Option<&mut BlockContext<'_>>,
+    ) -> Option<LayoutOutput> {
+        let mut fits = |answer: &Answer| match &mut block {
+            Some(block) => block.reuse(&answer.floats),
+            None => answer.floats.is_none(),
+        };
         match input.run_mode {
             RunMode::PerformLayout => self
                 .full
                 .as_ref()
-                .filter(|full| same_layout(&full.question.input, input))
+                .filter(|full| same_layout(&full.question.input, input) && fits(full))
                 .map(|full| full.output.clone()),
             RunMode::ComputeSize => self
                 .sizes
@@ -58,15 +74,15 @@ impl Results {
                     same_constraints(known, input)
                         && (known.axis == RequestedAxis::Both || known.axis == input.axis)
                         && known.parent_size == input.parent_size
+                        && fits(answer)
                 })
                 .map(|answer| answer.output.clone()),
             RunMode::PerformHiddenLayout => None,
         }
     }
 
-    pub fn store(&mut self, question: Question, output: LayoutOutput) {
-        let answer = Answer { question, output };
-        match question.input.run_mode {
+    pub fn store(&mut self, answer: Answer) {
+        match answer.question.input.run_mode {
             RunMode::PerformLayout => self.full = Some(Box::new(answer)),
             RunMode::ComputeSize => {
                 if self.sizes.len() == SIZES {

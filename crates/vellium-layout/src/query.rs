@@ -131,11 +131,14 @@ fn tree_position(tree: &FragmentTree, id: FragmentId) -> Vec<usize> {
     position
 }
 
-/// Whether an element takes no place in the flow around it.
-fn is_out_of_flow(css: &ComputedValues) -> bool {
+/// Whether an element takes no place in the inline box around it.
+fn leaves_line(css: &ComputedValues) -> bool {
     let display = css.get_display();
-    // Without a box, an element has no position.
-    display.is_none() || !display.is_contents() && css.get_box().position.is_absolutely_positioned()
+    // Without a box, an element has no position and does not float.
+    display.is_none()
+        || !display.is_contents()
+            && (css.get_box().position.is_absolutely_positioned()
+                || css.get_box().float.is_floating())
 }
 
 /// One line's piece of an inline element, which has no margins of its own.
@@ -328,7 +331,7 @@ impl<'a> Geometry<'a> {
             let Some(css) = self.document.computed_style(child) else {
                 continue;
             };
-            if is_out_of_flow(&css) {
+            if leaves_line(&css) {
                 continue;
             }
             if css.get_display().is_contents() || self.is_inline_box(child) {
@@ -351,7 +354,7 @@ impl<'a> Geometry<'a> {
     /// The area of one block in the flow of an inline box, if it is in it.
     pub fn area_in(&self, inline: NodeId, block: NodeId) -> Option<Area<'a>> {
         let css = self.document.computed_style(block)?;
-        if is_out_of_flow(&css) || css.get_display().is_contents() || self.is_inline_box(block) {
+        if leaves_line(&css) || css.get_display().is_contents() || self.is_inline_box(block) {
             return None;
         }
         let mut between = Vec::new();
@@ -360,7 +363,7 @@ impl<'a> Geometry<'a> {
             node = self.document.flat_parent(node)?;
             let css = self.document.computed_style(node)?;
             let around = css.get_display().is_contents() || self.is_inline_box(node);
-            if is_out_of_flow(&css) || !around {
+            if leaves_line(&css) || !around {
                 return None;
             }
             between.push(node);

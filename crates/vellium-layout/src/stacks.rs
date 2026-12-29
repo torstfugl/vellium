@@ -6,8 +6,8 @@
 //!
 //! A segment has no margin, padding or border, so margins collapse through
 //! it as they do between the children. A stack where that could place a
-//! box differently stays flat, and the reason is counted. Layout places no
-//! floats, which the style leaves out, so none can reach into a segment.
+//! box differently stays flat, and the reason is counted. Floats reach into
+//! the segments after them as they reach into any block.
 
 use taffy::{BlockContext, LayoutInput, LayoutOutput, Rect, ResolveOrZero};
 use vellium_types::fragment::FragmentKind;
@@ -128,6 +128,8 @@ pub(crate) struct Escapes {
     /// The height around the box can decide its height or place, or those of
     /// a box on one of its lines.
     pub percent: bool,
+    /// A float that boxes after this one can be beside.
+    pub floats: bool,
     /// Margins surely do not collapse through the box, as far as its style
     /// and boxes tell. A segment never starts with a box that is not.
     solid: bool,
@@ -201,7 +203,7 @@ impl BoxTree<'_> {
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         let top = stack.top.clone();
         let mut output = taffy::compute_block_layout(self, id, input, block.as_deref_mut());
-        if !full {
+        if !full || block.as_ref().is_some_and(|block| block.missed_floats()) {
             return output;
         }
         // A collapsed-through box at a segment's start sits where the margins
@@ -223,6 +225,9 @@ impl BoxTree<'_> {
             let children = self[id].children.clone();
             self[id].held = Some(Box::new(Held { reason, children }));
             self[id].cache.clear();
+            if let Some(block) = &mut block {
+                block.restart();
+            }
             return taffy::compute_block_layout(self, id, input, block);
         }
         if !scrolls(&self[id].style) {
@@ -913,6 +918,7 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
         inner.fixed |= child.fixed;
         inner.placed_absolute |= child.placed_absolute;
         inner.placed_fixed |= child.placed_fixed;
+        inner.floats |= child.floats;
     }
     let out_of_flow = style.position.is_out_of_flow();
     inner.absolute &= !node.claims.absolute;
@@ -944,8 +950,23 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
                         .any(|mover| mover.takes_percent_of_height())
             }
         },
+        floats: style.float.is_floated() || inner.floats && shares_floats(node),
         solid: solid(tree, id),
     }
+}
+
+/// Whether floats in a box reach out of it.
+fn shares_floats(node: &crate::tree::BoxNode) -> bool {
+    matches!(node.content, Content::Inline(_))
+        || matches!(node.content, Content::Container)
+            && node.style.display == taffy::Display::Block
+            && !node.style.position.is_out_of_flow()
+            && !scrolls(&node.style)
+            && !node
+                .style
+                .contain
+                .establishes_independent_formatting_context()
+            && node.style.align_content.keyword == taffy::style::AlignContentKeyword::Normal
 }
 
 fn takes_percent_of_height(style: &taffy::Style<style::Atom>) -> bool {
@@ -972,6 +993,9 @@ pub(crate) fn is_percent(value: taffy::LengthPercentageAuto) -> bool {
 fn solid(tree: &BoxTree<'_>, id: Id) -> bool {
     let node = &tree[id];
     let style = &node.style;
+    if style.float.is_floated() {
+        return false;
+    }
     if !matches!(node.content, Content::Container) || style.position.is_out_of_flow() {
         return true;
     }

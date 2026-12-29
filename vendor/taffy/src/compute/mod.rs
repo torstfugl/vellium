@@ -50,9 +50,9 @@ pub use self::flexbox::compute_flexbox_layout;
 pub use self::grid::compute_grid_layout;
 
 #[cfg(feature = "float_layout")]
-pub use self::block::FloatMark;
+pub use self::block::BlockPlace;
 #[cfg(feature = "float_layout")]
-pub use self::float::{BfcSlot, ContentSlot, FloatContext, FloatIntrinsicWidthCalculator};
+pub use self::float::{BfcSlot, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, LineSlot};
 
 use crate::geometry::{Line, Point, Size};
 use crate::style::{AvailableSpace, ContainingBlockClaims, CoreStyle, Overflow, Position};

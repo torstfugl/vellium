@@ -9,14 +9,14 @@ use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout, V
 use style::values::{computed::TextTransform, generics::text::GenericTextIndent};
 use taffy::prelude::TaffyAuto;
 use taffy::{
-    AvailableSpace, Baselines, Layout, LayoutInput, LayoutOutput, LayoutPartialTree, OofCandidates,
-    Rect, ResolveOrZero, RunMode, Size,
+    AvailableSpace, Baselines, BlockContext, BlockPlace, Layout, LayoutInput, LayoutOutput,
+    LayoutPartialTree, OofCandidates, Rect, ResolveOrZero, RunMode, Size,
 };
 use vellium_text::{EditText, TextBrush, TextPositions};
 use vellium_types::{NodeId, fragment::TextRange};
 
 use crate::{
-    Css, Id,
+    Css, Id, beside,
     fragments::Placed,
     relative::{Mover, Relative},
     sources::{Source, Sources},
@@ -63,6 +63,8 @@ pub(crate) enum Token {
         id: Id,
         opened: bool,
     },
+    /// A float at its place among inline content.
+    Float(Id),
     Bidi(&'static str),
     /// The start of an inline box.
     Open,
@@ -82,6 +84,27 @@ impl Token {
             Self::Text { units, .. } => !collapses(units),
             Self::Box { .. } | Self::Edge { .. } => true,
             _ => false,
+        }
+    }
+
+    /// Whether there is a line with this on it.
+    pub(crate) fn makes_line(&self) -> bool {
+        use style::computed_values::white_space_collapse::T as Collapse;
+        match self {
+            Self::Text { css, units, .. } => {
+                let collapse = css.get_inherited_text().white_space_collapse;
+                !collapses(units)
+                    || !units.is_empty()
+                        && match collapse {
+                            Collapse::Collapse => false,
+                            Collapse::PreserveBreaks => {
+                                units.iter().any(|&unit| matches!(unit, 0x0a | 0x0d))
+                            }
+                            _ => true,
+                        }
+            }
+            Self::Break { .. } => true,
+            _ => self.is_content(),
         }
     }
 
@@ -366,11 +389,19 @@ struct LineVariant {
     css: Css,
     segments: Rc<Vec<Segment>>,
     single_line: bool,
-    space: AvailableSpace,
-    /// Whether the text could choose its width in that space.
+    space: LineSpace,
+    layout: Rc<TextLayout<TextBrush>>,
+}
+
+/// The room there is for lines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LineSpace {
+    width: AvailableSpace,
+    /// Whether the text can choose its width up to that.
     open: bool,
     basis: Option<f32>,
-    layout: Rc<TextLayout<TextBrush>>,
+    /// Whether floats take some of it.
+    beside_floats: bool,
 }
 
 impl LineCache {
@@ -389,20 +420,21 @@ impl LineCache {
         owner: NodeId,
         inline: &Inline,
         css: &Css,
-        (space, open): (AvailableSpace, bool),
-        basis: Option<f32>,
+        space: LineSpace,
         build: impl FnOnce(&mut ShapingCache) -> TextLayout<TextBrush>,
     ) -> Rc<TextLayout<TextBrush>> {
         // Atomic inline boxes carry node IDs from the current Taffy tree.
-        if !inline.objects.is_empty() || inline.text.is_empty() || owner == NodeId::NONE {
+        if space.beside_floats
+            || !inline.objects.is_empty()
+            || inline.text.is_empty()
+            || owner == NodeId::NONE
+        {
             return Rc::new(build(&mut self.shapes));
         }
         let lines = self.entries.entry(owner).or_default();
         lines.used = true;
         if let Some(hit) = lines.variants.iter().position(|entry| {
             entry.space == space
-                && entry.open == open
-                && entry.basis == basis
                 && entry.single_line == inline.single_line
                 && style::servo_arc::Arc::ptr_eq(&entry.css, css)
                 && entry.text == inline.text
@@ -432,8 +464,6 @@ impl LineCache {
             segments: Rc::clone(&inline.segments),
             single_line: inline.single_line,
             space,
-            open,
-            basis,
             layout: Rc::clone(&layout),
         });
         layout
@@ -635,6 +665,12 @@ impl Inline {
                         ahead_of_space += 1;
                     }
                 }
+                Token::Float(id) => {
+                    result.push_object(id, InlineBoxKind::CustomOutOfFlow, relative);
+                    if space.is_some() {
+                        ahead_of_space += 1;
+                    }
+                }
                 Token::Mark { id, opened } => {
                     result.push_object(id, InlineBoxKind::OutOfFlow, relative);
                     result.objects.last_mut().expect("the new object").opened = opened;
@@ -692,7 +728,7 @@ impl Inline {
                 }
             }
         }
-        let out_of_flow = |object: &Object| object.kind == InlineBoxKind::OutOfFlow;
+        let out_of_flow = |object: &Object| object.kind != InlineBoxKind::InFlow;
         if !result.relatives.is_empty() || result.objects.iter().any(out_of_flow) {
             let objects = result.objects.iter().enumerate();
             let places = objects.map(|(place, object)| (object.id, place)).collect();
@@ -857,6 +893,33 @@ impl Inline {
             .take_while(|cluster| self.text[cluster.text_range()].chars().all(is_hanging))
             .map(|space| space.advance())
             .sum()
+    }
+
+    /// The widest spaces in the text that would not hang at the end of a line,
+    /// see `unhung_spaces`.
+    fn loose_spaces(&self, layout: &mut TextLayout<TextBrush>) -> f32 {
+        let rtl = layout.is_rtl();
+        if !rtl && self.text.chars().all(|char| char < '\u{590}') {
+            return 0.0;
+        }
+        layout.break_all_lines(None);
+        let mut widest = 0.0_f32;
+        for run in layout
+            .lines()
+            .flat_map(|line| line.runs().collect::<Vec<_>>())
+        {
+            let mut spaces = 0.0;
+            for cluster in (0..run.len()).filter_map(|index| run.get(index)) {
+                let hangs = self.text[cluster.text_range()].chars().all(is_hanging);
+                spaces = if hangs && run.is_rtl() != rtl {
+                    spaces + cluster.advance()
+                } else {
+                    0.0
+                };
+                widest = widest.max(spaces);
+            }
+        }
+        widest
     }
 
     /// The width of a line without the spaces that hang where it wraps.
@@ -1073,7 +1136,12 @@ impl BoxTree<'_> {
         }
     }
 
-    pub(crate) fn inline_layout(&mut self, id: Id, input: LayoutInput) -> LayoutOutput {
+    pub(crate) fn inline_layout(
+        &mut self,
+        id: Id,
+        input: LayoutInput,
+        mut block: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
         let style = self[id].style.clone();
         let calcs = Rc::clone(&self.calcs);
         let mut baselines = Baselines::NONE;
@@ -1084,7 +1152,7 @@ impl BoxTree<'_> {
             &*style,
             |handle, basis| calcs.resolve(handle, basis),
             |_, available| {
-                let result = self.format_lines(id, input, available);
+                let result = self.format_lines(id, input, available, block.as_deref_mut());
                 baselines = result.baselines;
                 out_of_flow = result.out_of_flow;
                 reach = result.reach;
@@ -1103,6 +1171,9 @@ impl BoxTree<'_> {
                 inline.plain_reach = inline.plain_reach.union(overflow.rect());
             }
         }
+        if let Some(block) = block {
+            block.note_extent(0.0, output.size.height);
+        }
         output
     }
 
@@ -1111,6 +1182,7 @@ impl BoxTree<'_> {
         id: Id,
         input: LayoutInput,
         available: Size<AvailableSpace>,
+        around: Option<&mut BlockContext<'_>>,
     ) -> InlineOutput {
         let content = std::mem::replace(&mut self[id].content, Content::Container);
         let Content::Inline(mut inline) = content else {
@@ -1125,6 +1197,11 @@ impl BoxTree<'_> {
             height: input.parent_size.height,
         };
         let mut objects = Vec::with_capacity(inline.objects.len());
+        // Whether the text can choose its width, up to the space there is.
+        let open = input.known_dimensions.width.is_none();
+        let mut floats = Vec::new();
+        // What the floats are as wide as with the least and the most room.
+        let mut float_widths = Vec::new();
         for &Object {
             index,
             id: child,
@@ -1221,6 +1298,54 @@ impl BoxTree<'_> {
             };
             constraints.available_space = available;
             let computed = self.compute_child_layout(child, constraints);
+            if kind == InlineBoxKind::CustomOutOfFlow {
+                let edges = margin.sum_axes();
+                let widths = match (open, available.width) {
+                    (true, AvailableSpace::Definite(_)) => {
+                        [AvailableSpace::MinContent, AvailableSpace::MaxContent].map(|width| {
+                            let question = LayoutInput {
+                                run_mode: RunMode::ComputeSize,
+                                known_dimensions: Size::NONE,
+                                available_space: Size { width, ..available },
+                                ..constraints
+                            };
+                            let size = self.compute_child_layout(child, question).size;
+                            size.width + edges.width
+                        })
+                    }
+                    _ => [computed.size.width + edges.width; 2],
+                };
+                let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+                float_widths.push(widths);
+                floats.push(beside::Float {
+                    id: usize::from(child) as u64,
+                    size: computed.size + edges,
+                    side: style.float.float_direction().expect("a float"),
+                    clear: style.clear,
+                });
+                objects.push((
+                    InlineBox {
+                        id: usize::from(child) as u64,
+                        kind,
+                        index,
+                        width: 0.0,
+                        height: 0.0,
+                        baseline: None,
+                        vertical_align: parley::VerticalAlign::BASELINE,
+                    },
+                    Layout {
+                        size: computed.size,
+                        padding: style.padding.resolve_or_zero(basis, resolve),
+                        border: style.border.resolve_or_zero(basis, resolve),
+                        margin,
+                        scrollable_overflow_rect: computed.scrollable_overflow_rect,
+                        ..Layout::new()
+                    },
+                    computed.oof_candidates,
+                    0.0,
+                ));
+                continue;
+            }
             let mut baseline = self[child]
                 .inline_block_baseline(computed.baselines)
                 .filter(|_| visible_overflow)
@@ -1269,8 +1394,6 @@ impl BoxTree<'_> {
                 correction,
             ));
         }
-        // Whether the text can choose its width, up to the space there is.
-        let open = input.known_dimensions.width.is_none();
         let single_line = inline.single_line;
         let text_style = |style_owner, css: &Css| {
             let mut style = vellium_text::style(style_owner, css);
@@ -1285,12 +1408,25 @@ impl BoxTree<'_> {
         let mut unbroken = inline.unbroken.take();
         let fonts = &mut self.fonts;
         let shaped = &mut self.counts.paragraphs_shaped;
+        let mut alone = BlockContext::again(&BlockPlace::default());
+        let around = match around {
+            Some(around) => around,
+            None => &mut alone,
+        };
+        let beside_floats = !floats.is_empty() || around.has_active_floats(0.0);
+        let mut float_places = Vec::new();
+        let mut line_ends = Vec::new();
+        let mut float_width = None;
         let layout = self.lines.layout(
             owner,
             &inline,
             &css,
-            (available.width, open),
-            basis,
+            LineSpace {
+                width: available.width,
+                open,
+                basis,
+                beside_floats,
+            },
             |shapes| {
                 let mut build = || {
                     let spans = inline
@@ -1403,14 +1539,37 @@ impl BoxTree<'_> {
                     hanging,
                     each_line,
                 } = css.get_inherited_text().text_indent.clone();
-                layout.set_text_indent(
-                    length
-                        .resolve(style::values::computed::CSSPixelLength::new(
-                            basis.unwrap_or(0.0),
-                        ))
-                        .px(),
-                    parley::IndentOptions { hanging, each_line },
-                );
+                let indent = length
+                    .resolve(style::values::computed::CSSPixelLength::new(
+                        basis.unwrap_or(0.0),
+                    ))
+                    .px();
+                layout.set_text_indent(indent, parley::IndentOptions { hanging, each_line });
+                if beside_floats {
+                    let width = match (available.width, open) {
+                        (AvailableSpace::Definite(width), false) => width,
+                        (space, _) => {
+                            let [min, max] =
+                                widths_with_floats(&mut layout, &floats, &float_widths);
+                            match space {
+                                AvailableSpace::Definite(width) => width.min(max).max(min),
+                                AvailableSpace::MinContent => min,
+                                AvailableSpace::MaxContent => max,
+                            }
+                        }
+                    };
+                    let loose = inline.loose_spaces(&mut layout);
+                    around.set_width(width.max(0.0));
+                    float_width = open.then_some(width);
+                    let indent = beside::Indent {
+                        amount: indent,
+                        hanging,
+                        each_line,
+                    };
+                    (float_places, line_ends) =
+                        beside::break_lines(&mut layout, indent, loose, around, &floats);
+                    return layout;
+                }
                 let limit = match available.width {
                     AvailableSpace::Definite(value) => {
                         let value = match open {
@@ -1504,6 +1663,41 @@ impl BoxTree<'_> {
                             continue;
                         }
                     };
+                    if item.kind == InlineBoxKind::CustomOutOfFlow {
+                        let child = Id::from(item.id as usize);
+                        let (mut layout, mut candidates, _, source) =
+                            layouts.remove(&item.id).expect("a float placed once");
+                        let place = floats.iter().position(|float| float.id == item.id);
+                        let place = float_places[place.expect("a float")];
+                        let own =
+                            crate::relative_offset(&self[child].style, block, rtl, &self.calcs);
+                        let offset = source
+                            .relative
+                            .map(|relative| inline.relatives[relative].offset)
+                            .unwrap_or_default();
+                        layout.location = taffy::Point {
+                            x: place.x + layout.margin.left + own.x + offset.x,
+                            y: place.y + layout.margin.top + own.y + offset.y,
+                        };
+                        self[child].layout = layout;
+                        if let Some(reach) = crate::stacks::overflow_contribution(&self[child]) {
+                            boxes_reach.add(Rect {
+                                left: layout.location.x + reach.left,
+                                right: layout.location.x + reach.right,
+                                top: layout.location.y + reach.top,
+                                bottom: layout.location.y + reach.bottom,
+                            });
+                        }
+                        candidates.translate(layout.location);
+                        match source.relative {
+                            Some(relative) if !candidates.is_empty() => {
+                                let waiting = in_relatives.entry(relative).or_default();
+                                waiting.extend(candidates.iter().copied());
+                            }
+                            _ => out_of_flow.append(&mut candidates),
+                        }
+                        continue;
+                    }
                     if item.kind == InlineBoxKind::OutOfFlow {
                         use taffy::{AxisStaticEdge, AxisStaticPosition, OofCandidate};
                         let child = Id::from(item.id as usize);
@@ -1665,7 +1859,9 @@ impl BoxTree<'_> {
             reach = Some(boxes_reach.rect);
         }
         let mut measured_width = inline.width(&layout);
-        if open
+        if let Some(width) = float_width {
+            measured_width = width;
+        } else if open
             && let AvailableSpace::Definite(available) = available.width
             && layout.calculate_content_widths().max > available
         {
@@ -1684,7 +1880,12 @@ impl BoxTree<'_> {
         }
         let size = Size {
             width: measured_width,
-            height: if line_count == layout.len() {
+            height: if beside_floats {
+                // Lines start on whole pixels, but floats can end between them.
+                line_count
+                    .checked_sub(1)
+                    .map_or(0.0, |last| line_ends[last])
+            } else if line_count == layout.len() {
                 layout.height()
             } else {
                 last.map_or(0.0, |line| line.metrics().block_max_coord)
@@ -1743,6 +1944,47 @@ impl BoxTree<'_> {
     }
 }
 
+/// The least and the greatest width of a paragraph with floats in it. Those on a
+/// line without breaks are beside each other and the text.
+fn widths_with_floats(
+    layout: &mut TextLayout<TextBrush>,
+    floats: &[beside::Float],
+    widths: &[[f32; 2]],
+) -> [f32; 2] {
+    let min = layout.calculate_content_widths().min;
+    let min = widths.iter().fold(min, |min, float| min.max(float[0]));
+    layout.break_all_lines(None);
+    let mut max = min;
+    for line in layout.lines() {
+        let metrics = line.metrics();
+        let text = metrics.indent + metrics.advance - metrics.hanging_advance;
+        let mut beside = 0.0;
+        let mut last = None;
+        for item in line.items() {
+            let parley::PositionedLayoutItem::InlineBox(item) = item else {
+                continue;
+            };
+            let Some(index) = floats.iter().position(|float| float.id == item.id) else {
+                continue;
+            };
+            let clears = match last {
+                Some(taffy::FloatDirection::Left) => taffy::Clear::Left,
+                Some(taffy::FloatDirection::Right) => taffy::Clear::Right,
+                None => taffy::Clear::None,
+            };
+            let clear = floats[index].clear;
+            if last.is_some() && (clear == clears || clear == taffy::Clear::Both) {
+                max = max.max(text + beside);
+                beside = 0.0;
+            }
+            beside += widths[index][1].max(0.0);
+            last = Some(floats[index].side);
+        }
+        max = max.max(text + beside);
+    }
+    [min, max]
+}
+
 struct InlineOutput {
     size: Size<f32>,
     baselines: Baselines,
@@ -1772,15 +2014,21 @@ mod tests {
             Inline::control(owner, css.clone(), value.encode_utf16().collect(), true)
         };
         let width = AvailableSpace::Definite(60.0);
+        let space = |width, basis| LineSpace {
+            width,
+            open: true,
+            basis,
+            beside_floats: false,
+        };
         let initial = text("Row 15", &css);
-        let layout = cache.layout(owner, &initial, &css, (width, true), None, |_| {
+        let layout = cache.layout(owner, &initial, &css, space(width, None), |_| {
             TextLayout::new()
         });
         cache.finish_layout();
 
         let same = text("Row 15", &css);
         assert!(Rc::ptr_eq(
-            &cache.layout(owner, &same, &css, (width, true), None, |_| panic!(
+            &cache.layout(owner, &same, &css, space(width, None), |_| panic!(
                 "expected reuse"
             )),
             &layout
@@ -1792,7 +2040,7 @@ mod tests {
             (text("Row 15", &css), width, Some(120.0)),
         ] {
             assert!(!Rc::ptr_eq(
-                &cache.layout(owner, &inline, &css, (width, true), basis, |_| {
+                &cache.layout(owner, &inline, &css, space(width, basis), |_| {
                     TextLayout::new()
                 }),
                 &layout

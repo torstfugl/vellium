@@ -20,10 +20,11 @@ use crate::{
     LayoutBlockContainer, RequestedAxis, TextAlign,
 };
 
-#[cfg(feature = "float_layout")]
-use super::float::{BfcSlot, ContentSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator};
-#[cfg(feature = "float_layout")]
+use super::float::{
+    BfcSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, FloatsAround, LineSlot,
+};
 use crate::{Clear, Float, FloatDirection};
+use ::alloc::rc::Rc;
 
 /// Compute the block-axis offset that `align-content` applies to the in-flow content of a block
 /// container, given the free space between the container's content box and its content.
@@ -37,21 +38,9 @@ pub fn compute_block_align_content_offset(align_content: AlignContent, free_spac
     compute_alignment_offset(free_space, 1, 0.0, keyword, false, true)
 }
 
-/// Context for positioning Block and Float boxes within a Block Formatting Context
-pub struct BlockFormattingContext {
-    /// The float positioning context that handles positioning floats within this Block Formatting Context
-    #[cfg(feature = "float_layout")]
-    float_context: FloatContext,
-}
-
-impl Default for BlockFormattingContext {
-    fn default() -> Self {
-        Self {
-            #[cfg(feature = "float_layout")]
-            float_context: FloatContext::new(),
-        }
-    }
-}
+/// The root of a Block Formatting Context
+#[derive(Default)]
+pub struct BlockFormattingContext {}
 
 impl BlockFormattingContext {
     /// Create a new `BlockFormattingContext` with the specified width constraint
@@ -61,122 +50,213 @@ impl BlockFormattingContext {
 
     /// Create an initial `BlockContext` for this `BlockFormattingContext`
     pub fn root_block_context(&mut self) -> BlockContext<'_> {
-        BlockContext {
-            bfc: self,
-            y_offset: 0.0,
-            insets: FloatInsets::ZERO,
-            content_box_insets: FloatInsets::ZERO,
-            float_content_contribution: f32::NEG_INFINITY,
-            is_root: true,
-            #[cfg(feature = "float_layout")]
-            adjoining_floats: [false, false],
-            #[cfg(feature = "float_layout")]
-            top_adjoining_floats: None,
-        }
+        let mut context = BlockContext::again(&BlockPlace::default());
+        context.is_root = true;
+        context
     }
 }
 
-/// A mark of how many floats a Block Formatting Context held when it was taken.
-/// See [`BlockContext::float_mark`].
-#[cfg(feature = "float_layout")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FloatMark {
-    /// The number of left floats
-    left: usize,
-    /// The number of right floats
-    right: usize,
+/// What a block had around it, to lay it out again without the blocks around it.
+/// See [`BlockContext::place`].
+#[derive(Debug, Clone, Default)]
+pub struct BlockPlace {
+    /// The floats that end below `from`
+    around: Option<Rc<FloatsAround>>,
+    /// A place in the block, not below its top
+    from: f32,
+    /// How far down floats reach that are not among them
+    above: Option<f32>,
+}
+
+/// Vellium: the block around one that is being laid out, and the place of that one in it
+struct Outer<'a> {
+    /// Its floats
+    floats: &'a FloatContext,
+    /// The top left corner
+    at: Point<f32>,
+    /// See [`BlockContext::adjoining_floats`]
+    adjoining: [bool; 2],
+    /// See [`BlockContext::strut`]
+    strut: CollapsibleMarginSet,
 }
 
 /// Context for each individual Block within a Block Formatting Context
 ///
-/// Contains a mutable reference to the BlockFormattingContext + block-specific data
+/// Vellium: each block has its own, with the floats around it in its space, and gives the block
+/// around it a [`FloatRecord`] when it is done.
 pub struct BlockContext<'bfc> {
-    /// A mutable reference to the root BlockFormatttingContext that this BlockContext belongs to
-    bfc: &'bfc mut BlockFormattingContext,
-    /// The y-offset of the border-top of the block node, relative to the to the border-top of the
-    /// root node of the Block Formatting Context it belongs to.
-    y_offset: f32,
-    /// The x-inset of the border-box in from each side of the block node, relative to the root node of the Block Formatting Context it belongs to.
-    insets: FloatInsets,
+    /// The block around it, if that is being laid out
+    outer: Option<Outer<'bfc>>,
+    /// The floats around and in the block
+    floats: FloatContext,
+    /// What the block had from the floats around it and its own floats, once it is laid out
+    record: Option<Option<Rc<FloatRecord>>>,
+    /// The width of the border box
+    width: f32,
     /// The x-insets of the content box
     content_box_insets: FloatInsets,
-    /// The height that floats take up in the element (`f32::NEG_INFINITY` if the element's
-    /// subtree does not contain any floats)
-    float_content_contribution: f32,
     /// Whether the node is the root of the Block Formatting Context is belongs to.
     is_root: bool,
     /// Whether a float has been placed (on each side) whose position adjoins the current
     /// margin-collapse strut of this block (i.e. whose final position can still be moved by
     /// margins that collapse into that strut). Such floats force clearance on cleared elements
     /// whose margins adjoin the same strut.
-    #[cfg(feature = "float_layout")]
     adjoining_floats: [bool; 2],
     /// The value of `adjoining_floats` frozen at the first point at which in-flow content was
     /// committed within this block (resolving the position of the block's top margin strut).
     /// `None` if no in-flow content has been committed yet.
-    #[cfg(feature = "float_layout")]
     top_adjoining_floats: Option<[bool; 2]>,
+    /// The margins above the block that its place includes. Those of its first children collapse
+    /// with them if they do with its own.
+    strut: CollapsibleMarginSet,
 }
 
 impl BlockContext<'_> {
-    /// Create a sub-`BlockContext` for a child block node
-    pub fn sub_context(&mut self, additional_y_offset: f32, insets: FloatInsets) -> BlockContext<'_> {
-        let insets = self.insets + insets;
-        BlockContext {
-            bfc: self.bfc,
-            y_offset: self.y_offset + additional_y_offset,
-            insets,
-            content_box_insets: insets,
-            float_content_contribution: f32::NEG_INFINITY,
-            is_root: false,
-            // Floats adjoining the parent's current strut also adjoin this block's top strut
-            // (if this block's top margin collapses with its first child's, which is checked separately)
-            #[cfg(feature = "float_layout")]
-            adjoining_floats: self.adjoining_floats,
-            #[cfg(feature = "float_layout")]
-            top_adjoining_floats: None,
-        }
-    }
-
     /// Returns whether this block is the root block of it's Block Formatting Context
     pub fn is_bfc_root(&self) -> bool {
         self.is_root
     }
-}
 
-#[cfg(feature = "float_layout")]
-impl BlockContext<'_> {
-    /// Set the width of the overall Block Formatting Context. This is used to resolve positions
-    /// that are relative to the right of the context such as right-floated boxes.
-    ///
-    /// Sub-blocks within a Block Formatting Context should use the `Self::sub_context` method to create
-    /// a sub-`BlockContext` with `insets` instead.
-    pub fn set_width(&mut self, available_width: f32) {
-        self.bfc.float_context.set_width(available_width);
+    /// Set the width of the border box
+    pub fn set_width(&mut self, width: f32) {
+        self.width = width;
     }
 
     /// Set the x-axis content-box insets of the `BlockContext`. These are the difference between the border-box
     /// and the content-box of the box (padding + border + scrollbar_gutter).
     pub fn apply_content_box_inset(&mut self, content_box_x_insets: FloatInsets) {
-        self.content_box_insets = self.insets + content_box_x_insets;
+        self.content_box_insets = content_box_x_insets;
+    }
+}
+
+impl<'bfc> BlockContext<'bfc> {
+    /// The context of a block with these floats around it
+    fn with_floats(
+        outer: Option<Outer<'bfc>>,
+        around: Option<Rc<FloatsAround>>,
+        from: f32,
+        above: f32,
+        adjoining_floats: [bool; 2],
+        strut: CollapsibleMarginSet,
+    ) -> Self {
+        BlockContext {
+            outer,
+            floats: FloatContext::new(around, from, above),
+            record: None,
+            width: 0.0,
+            content_box_insets: FloatInsets::ZERO,
+            is_root: false,
+            adjoining_floats,
+            top_adjoining_floats: None,
+            strut,
+        }
+    }
+
+    /// The context of a block that is laid out by itself, where it was before
+    pub fn again(place: &BlockPlace) -> Self {
+        let BlockPlace { around, from, above } = place;
+        let (adjoining, strut) =
+            around.as_ref().map_or(([false; 2], CollapsibleMarginSet::ZERO), |around| around.top());
+        Self::with_floats(None, around.clone(), *from, above.unwrap_or(f32::NEG_INFINITY), adjoining, strut)
+    }
+
+    /// The place of the block, for [`Self::again`]
+    pub fn place(&self) -> BlockPlace {
+        let (around, from, above) = self.floats.around();
+        BlockPlace { around: around.clone(), from, above: (above != f32::NEG_INFINITY).then_some(above) }
+    }
+
+    /// The context of a child at a place in this block, below or in the margins of `strut`
+    fn sub_context(&self, at: Point<f32>, strut: CollapsibleMarginSet) -> BlockContext<'_> {
+        // Floats adjoining the parent's current strut also adjoin this block's top strut
+        // (if this block's top margin collapses with its first child's, which is checked separately)
+        let adjoining = self.adjoining_floats;
+        let (around, above) = self.floats.around_block(at, 0.0, adjoining, strut);
+        let outer = Outer { floats: &self.floats, at, adjoining, strut };
+        BlockContext::with_floats(Some(outer), around, 0.0, above, adjoining, strut)
+    }
+
+    /// Whether the layout of the block that made this record is right here as well. If so, it
+    /// counts as the one of this context.
+    pub fn reuse(&mut self, record: &Option<Rc<FloatRecord>>) -> bool {
+        let holds = match record {
+            None => self.floats.around().0.is_none() && self.floats.around().2 <= 0.0,
+            Some(floats) => {
+                let (around, from, above) = self.floats.around();
+                match &self.outer {
+                    _ if floats.starts_at(from) => floats.holds_for(around, above),
+                    Some(outer) => {
+                        let from = floats.start();
+                        let (around, above) = outer.floats.around_block(outer.at, from, outer.adjoining, outer.strut);
+                        floats.holds_for(&around, above)
+                    }
+                    None => false,
+                }
+            }
+        };
+        if holds {
+            self.record = Some(record.clone());
+        }
+        holds
+    }
+
+    /// Begins the layout of the block again
+    pub fn restart(&mut self) {
+        let (around, from, above) = self.floats.around();
+        self.floats = FloatContext::new(around.clone(), from, above);
+        self.record = None;
+        self.top_adjoining_floats = None;
+        if let Some(outer) = &self.outer {
+            self.adjoining_floats = outer.adjoining;
+        }
+    }
+
+    /// Whether something in the block went above floats that it did not know of
+    pub fn missed_floats(&self) -> bool {
+        self.floats.missed().is_some()
+    }
+
+    /// Begins the layout of the block again with the floats that it missed. Returns whether it
+    /// missed any that the block around it knows of.
+    pub fn restart_with_missed(&mut self) -> bool {
+        let (Some(from), Some(outer)) = (self.floats.missed(), &self.outer) else {
+            return false;
+        };
+        let (around, above) = outer.floats.around_block(outer.at, from, outer.adjoining, outer.strut);
+        self.floats = FloatContext::new(around, from, above);
+        self.restart();
+        true
+    }
+
+    /// Ends the layout of the block. The record is what else than its input its layout depends on,
+    /// and the floats in it.
+    pub fn finish(&mut self) -> Option<Rc<FloatRecord>> {
+        if self.record.is_none() {
+            self.record = Some(self.floats.record(self.top_adjoining_floats()));
+        }
+        self.record.clone().flatten()
     }
 
     /// Whether the float context contains any floats
     #[inline(always)]
     pub fn has_floats(&self) -> bool {
-        self.bfc.float_context.has_floats()
+        !self.floats.is_empty()
     }
 
     /// Whether the float context contains any floats that extend to or below min_y
     #[inline(always)]
-    pub fn has_active_floats(&self, min_y: f32) -> bool {
-        self.bfc.float_context.has_active_floats(min_y + self.y_offset)
+    pub fn has_active_floats(&mut self, min_y: f32) -> bool {
+        self.floats.has_active_floats(min_y)
     }
 
-    /// Position a floated box with the context. `id` identifies the box in [`Self::floats_placed_since`].
+    /// The left and right edge of the content box
+    fn edges(&self) -> [f32; 2] {
+        [self.content_box_insets.left, self.width - self.content_box_insets.right]
+    }
+
+    /// Position a floated box within the content box
     pub fn place_floated_box(
         &mut self,
-        id: u64,
         floated_box: Size<f32>,
         min_y: f32,
         direction: FloatDirection,
@@ -186,83 +266,52 @@ impl BlockContext<'_> {
         if adjoins_unresolved_strut {
             self.adjoining_floats[direction as usize] = true;
         }
-        let mut pos = self.bfc.float_context.place_floated_box(
-            id,
-            floated_box,
-            min_y + self.y_offset,
-            self.content_box_insets,
-            direction,
-            clear,
-        );
-        pos.y -= self.y_offset;
-        pos.x -= self.insets.left;
-
-        self.float_content_contribution = self.float_content_contribution.max(pos.y + floated_box.height);
-
-        pos
+        let edges = self.edges();
+        self.floats.place(floated_box, min_y, edges, direction, clear)
     }
 
-    /// A mark of the floats placed in the Block Formatting Context so far, for [`Self::floats_placed_since`]
-    pub fn float_mark(&self) -> FloatMark {
-        let float_context = &self.bfc.float_context;
-        FloatMark { left: float_context.left_floats().len(), right: float_context.right_floats().len() }
+    /// Whether a float with this `clear` can start at `y`, for all floats before it
+    pub fn lets_float_start_at(&mut self, y: f32, clear: Clear) -> bool {
+        self.floats.lets_float_start_at(y, clear)
     }
 
-    /// The id and position of each floated box placed since `mark` was taken: left floats in the
-    /// order they were placed, then right floats. Positions are relative to this block, as
-    /// returned by [`Self::place_floated_box`].
-    pub fn floats_placed_since(&self, mark: FloatMark) -> impl Iterator<Item = (u64, Point<f32>)> + '_ {
-        let float_context = &self.bfc.float_context;
-        let left = float_context.left_floats()[mark.left..].iter().map(|placed| (placed, FloatDirection::Left));
-        let right = float_context.right_floats()[mark.right..].iter().map(|placed| (placed, FloatDirection::Right));
-        left.chain(right).map(move |(placed, direction)| {
-            let pos = float_context.placed_position(placed, direction);
-            (placed.id, Point { x: pos.x - self.insets.left, y: pos.y - self.y_offset })
-        })
+    /// Search a space for a line of the given height
+    pub fn find_line_slot(&mut self, y: f32, height: f32) -> LineSlot {
+        let edges = self.edges();
+        self.floats.find_line_slot(y, height, edges)
     }
 
-    /// Search a space suitable for laying out non-floated content of the given height into
-    pub fn find_content_slot(&self, min_y: f32, height: f32, clear: Clear, after: Option<usize>) -> ContentSlot {
-        let mut slot = self.bfc.float_context.find_content_slot(
-            min_y + self.y_offset,
-            height,
-            self.content_box_insets,
-            clear,
-            after,
-        );
-        slot.y -= self.y_offset;
-        slot.x -= self.insets.left;
-        slot
+    /// Notes that a part of the block goes by the floats beside it
+    pub fn note_extent(&mut self, top: f32, bottom: f32) {
+        self.floats.ask(top, bottom);
+    }
+
+    /// Where to go back to with [`Self::undo_floats`]
+    pub fn mark_floats(&self) -> FloatMark {
+        self.floats.mark()
+    }
+
+    /// Takes out the floats placed since `mark`
+    pub fn undo_floats(&mut self, mark: &FloatMark) {
+        self.floats.undo(mark);
     }
 
     /// Search for a space suitable for laying out a box that establishes an independent
     /// formatting context (whose border box must not overlap floats)
     pub fn find_bfc_slot(
-        &self,
+        &mut self,
         min_y: f32,
         min_height: f32,
         margins: FloatInsets,
         direction: Direction,
         clear: Clear,
-        after: Option<usize>,
     ) -> BfcSlot {
-        let mut slot = self.bfc.float_context.find_bfc_slot(
-            min_y + self.y_offset,
-            min_height,
-            self.content_box_insets,
-            margins,
-            direction,
-            clear,
-            after,
-        );
-        slot.y -= self.y_offset;
-        slot.x -= self.insets.left;
-        slot
+        self.floats.find_bfc_slot(min_y, min_height, self.width, self.content_box_insets, margins, direction, clear)
     }
 
     /// Get the bottom of lowest relevant float for the specific clear property
-    pub fn cleared_threshold(&self, clear: Clear) -> Option<f32> {
-        self.bfc.float_context.cleared_threshold(clear).map(|threshold| threshold - self.y_offset)
+    pub fn cleared_threshold(&mut self, clear: Clear) -> Option<f32> {
+        self.floats.cleared_threshold(clear)
     }
 
     /// Whether a float that is adjoining the current margin-collapse strut has been placed
@@ -276,12 +325,6 @@ impl BlockContext<'_> {
         }
     }
 
-    /// Merge adjoining float flags propagated from a child block into this block's flags
-    fn merge_adjoining_floats(&mut self, flags: [bool; 2]) {
-        self.adjoining_floats[0] |= flags[0];
-        self.adjoining_floats[1] |= flags[1];
-    }
-
     /// Record that in-flow content has been committed within this block, resolving the position of
     /// the current margin-collapse strut. Floats placed before this point no longer adjoin the
     /// current strut. The flags for the block's top strut are frozen at the first commit.
@@ -290,6 +333,7 @@ impl BlockContext<'_> {
             self.top_adjoining_floats = Some(self.adjoining_floats);
         }
         self.adjoining_floats = [false, false];
+        self.strut = CollapsibleMarginSet::ZERO;
     }
 
     /// The adjoining float flags for this block's top margin strut: floats placed while the
@@ -298,24 +342,21 @@ impl BlockContext<'_> {
         self.top_adjoining_floats.unwrap_or(self.adjoining_floats)
     }
 
-    /// Update the height that descendent floats consume with the height that floats consume
-    /// within a particular child (`child_contribution` is relative to this block's border-top)
-    pub fn add_child_floated_content_height_contribution(&mut self, child_contribution: f32) {
-        self.float_content_contribution = self.float_content_contribution.max(child_contribution);
+    /// Adds a child of some height that is laid out, with its floats
+    fn adopt(&mut self, child: &Option<Rc<FloatRecord>>, at: Point<f32>, height: f32) {
+        if let Some(child) = child {
+            // Floats placed while the position of the child's top margin strut was unresolved
+            // also adjoin this block's current strut
+            let adjoining = child.adjoining();
+            self.adjoining_floats[0] |= adjoining[0];
+            self.adjoining_floats[1] |= adjoining[1];
+        }
+        self.floats.adopt(child, at, height);
     }
 
     /// Returns the height that descendent floats consume
     pub fn floated_content_height_contribution(&self) -> f32 {
-        self.float_content_contribution
-    }
-}
-
-#[cfg(not(feature = "float_layout"))]
-impl BlockContext<'_> {
-    #[inline(always)]
-    /// Returns the height that descendent floats consume (always 0.0 when the float feature is disabled)
-    fn float_content_contribution(&self) -> f32 {
-        0.0
+        self.floats.end_inside()
     }
 }
 
@@ -350,10 +391,8 @@ struct BlockItem {
     /// Whether the child is a non-independent block or inline node
     is_in_same_bfc: bool,
 
-    #[cfg(feature = "float_layout")]
     /// The `float` style of the node
     float: Float,
-    #[cfg(feature = "float_layout")]
     /// The `clear` style of the node
     clear: Clear,
 
@@ -466,6 +505,9 @@ pub fn compute_block_layout(
 
     drop(style);
 
+    // Vellium: floats in a block reach what comes after it, whatever its own size is.
+    let lets_out_floats = block_ctx.is_some() && !establishes_new_bfc && tree.lets_out_floats(node_id);
+
     // If both min and max in a given axis are set and max <= min then this determines the size in that axis
     let min_max_definite_size = min_size.zip_map(max_size, |min, max| match (min, max) {
         (Some(min), Some(max)) if max <= min => Some(min),
@@ -478,7 +520,9 @@ pub fn compute_block_layout(
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
     // is ComputeSize (and thus the container's size is all that we're interested in)
     if run_mode == RunMode::ComputeSize {
-        if let Size { width: Some(width), height: Some(height) } = styled_based_known_dimensions {
+        if let (Size { width: Some(width), height: Some(height) }, false) =
+            (styled_based_known_dimensions, lets_out_floats)
+        {
             return LayoutOutput::from_outer_size(Size { width, height });
         }
 
@@ -555,10 +599,6 @@ fn compute_inner(
     let padding_border = padding + border;
     let padding_border_size = padding_border.sum_axes();
     let content_box_inset = padding_border + scrollbar_gutter;
-
-    // Apply content box inset
-    #[cfg(feature = "float_layout")]
-    block_ctx.apply_content_box_inset(FloatInsets::new(content_box_inset.left, content_box_inset.right));
 
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
@@ -647,7 +687,10 @@ fn compute_inner(
     });
 
     // Short-circuit if computing size and both dimensions known
-    if let (RunMode::ComputeSize, Some(container_outer_height)) = (run_mode, known_dimensions.height) {
+    let lets_out_floats = !block_ctx.is_bfc_root() && !establishes_new_bfc && tree.lets_out_floats(node_id);
+    if let (RunMode::ComputeSize, Some(container_outer_height), false) =
+        (run_mode, known_dimensions.height, lets_out_floats)
+    {
         return LayoutOutput::from_outer_size(Size { width: container_outer_width, height: container_outer_height });
     }
 
@@ -689,7 +732,6 @@ fn compute_inner(
         &mut items,
         container_outer_width,
         container_percentage_resolution_height,
-        content_box_inset,
         resolved_content_box_inset,
         resolved_border,
         #[cfg(feature = "content_size")]
@@ -706,7 +748,6 @@ fn compute_inner(
 
     // Root BFCs contain floats: the content height extends to the bottom margin edge of any
     // floated descendant, and the container's bottom padding and border sit below that
-    #[cfg(feature = "float_layout")]
     if block_ctx.is_bfc_root() || establishes_new_bfc {
         intrinsic_outer_height = intrinsic_outer_height
             .max(block_ctx.floated_content_height_contribution() + resolved_content_box_inset.bottom);
@@ -788,7 +829,6 @@ fn compute_inner(
 
     // Determine whether this node can be collapsed through
     let all_in_flow_children_can_be_collapsed_through = items.iter().all(|item| {
-        #[cfg(feature = "float_layout")]
         if item.float.is_floated() {
             return true;
         }
@@ -957,13 +997,8 @@ fn generate_item_list(
             let position = child_style.position();
             let overflow = child_style.overflow();
 
-            #[cfg(feature = "float_layout")]
             let float = child_style.float();
-            #[cfg(feature = "float_layout")]
             let is_not_floated = float == Float::None;
-
-            #[cfg(not(feature = "float_layout"))]
-            let is_not_floated = true;
 
             let is_block = child_style.is_block();
             let is_table = child_style.is_table();
@@ -994,9 +1029,7 @@ fn generate_item_list(
                 is_compressible_replaced,
                 min_content_width_cap,
                 is_in_same_bfc,
-                #[cfg(feature = "float_layout")]
                 float,
-                #[cfg(feature = "float_layout")]
                 clear: child_style.clear(),
                 size_style: child_style.size(),
                 size: child_style
@@ -1103,7 +1136,6 @@ fn determine_content_based_container_width(
     let available_space = Size { width: available_width, height: AvailableSpace::MinContent };
 
     let mut max_child_width = 0.0;
-    #[cfg(feature = "float_layout")]
     let mut float_contribution = FloatIntrinsicWidthCalculator::new(available_width);
     for item in items.iter().filter(|item| !item.position.is_out_of_flow()) {
         let known_dimensions = item.size.maybe_clamp(item.min_size, item.max_size);
@@ -1142,16 +1174,22 @@ fn determine_content_based_container_width(
 
         let width = f32_max(width, item.padding_border_sum.width) + item_x_margin_sum;
 
-        #[cfg(feature = "float_layout")]
         if let Some(direction) = item.float.float_direction() {
             float_contribution.add_float(width, direction, item.clear);
             continue;
+        }
+        if item.is_in_same_bfc {
+            float_contribution.add_block();
+        } else {
+            let margin =
+                item.margin.resolve_or_zero(available_space.width.into_option(), |val, basis| tree.calc(val, basis));
+            let margins = FloatInsets::new(margin.left, margin.right);
+            float_contribution.add_independent_box(width - item_x_margin_sum, margins, item.clear);
         }
 
         max_child_width = f32_max(max_child_width, width);
     }
 
-    #[cfg(feature = "float_layout")]
     {
         max_child_width = max_child_width.max(float_contribution.result());
     }
@@ -1237,7 +1275,6 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
     items: &mut [BlockItem],
     container_outer_width: f32,
     container_percentage_resolution_height: Option<f32>,
-    content_box_inset: Rect<f32>,
     resolved_content_box_inset: Rect<f32>,
     resolved_border: Rect<f32>,
     #[cfg(feature = "content_size")] resolved_padding: Rect<f32>,
@@ -1271,20 +1308,13 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
     let available_space =
         Size { width: AvailableSpace::Definite(container_inner_width), height: AvailableSpace::MaxContent };
 
-    // TODO: handle nested blocks with different widths
-    #[cfg(feature = "float_layout")]
-    if block_ctx.is_bfc_root() {
-        block_ctx.set_width(container_outer_width);
-        block_ctx.apply_content_box_inset(FloatInsets::new(
-            resolved_content_box_inset.left,
-            resolved_content_box_inset.right,
-        ));
-    }
+    block_ctx.set_width(container_outer_width);
+    block_ctx
+        .apply_content_box_inset(FloatInsets::new(resolved_content_box_inset.left, resolved_content_box_inset.right));
 
     // If this block's top margin does not collapse with its children's then the position of its
     // top margin strut is resolved relative to it, and floats adjoining ancestor struts do not
     // adjoin this block's strut.
-    #[cfg(feature = "float_layout")]
     if !own_margins_collapse_with_children.start {
         block_ctx.commit_strut();
     }
@@ -1302,10 +1332,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
     // margin does not collapse with the bottom margin of the parent block.
     let mut active_margin_set_has_clearance = false;
 
-    #[cfg(feature = "float_layout")]
-    let mut has_active_floats = block_ctx.has_active_floats(committed_y_offset);
-    #[cfg(not(feature = "float_layout"))]
-    let has_active_floats = false;
+    let mut has_active_floats = block_ctx.has_floats();
 
     for item in items.iter_mut() {
         if item.position.is_out_of_flow() {
@@ -1327,7 +1354,6 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             };
 
             // Handle floated boxes
-            #[cfg(feature = "float_layout")]
             if let Some(float_direction) = item.float.float_direction() {
                 has_active_floats = true;
 
@@ -1340,7 +1366,21 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     Some(container_inner_width),
                     |val, basis| tree.calc(val, basis),
                 ) {
-                    Some(SizingKeywordResolution::Measure(available)) => (None, available),
+                    // Vellium: the width is known when the boxes in it are laid out, so that
+                    // percentages are of that.
+                    Some(SizingKeywordResolution::Measure(available)) => {
+                        let width = tree.measure_child_size(
+                            item.node_id,
+                            Size::NONE,
+                            parent_size,
+                            Size { width: available, height: AvailableSpace::MaxContent },
+                            SizingMode::InherentSize,
+                            crate::AbsoluteAxis::Horizontal,
+                            Line::FALSE,
+                        );
+                        let width = width.maybe_clamp(item.min_size.width, item.max_size.width);
+                        (Some(width), AvailableSpace::Definite(width))
+                    }
                     Some(SizingKeywordResolution::Exact(width)) => (Some(width), AvailableSpace::Definite(width)),
                     None => (None, AvailableSpace::Definite(available_width)),
                 };
@@ -1381,7 +1421,6 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 };
 
                 let mut location = block_ctx.place_floated_box(
-                    item.node_id.into(),
                     margin_box,
                     y_offset_for_float,
                     float_direction,
@@ -1486,10 +1525,17 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 vertical_margins_are_collapsible: if item.is_in_same_bfc { Line::TRUE } else { Line::FALSE },
             };
 
+            let forced_clearance = block_ctx.has_adjoining_float(item.clear);
+            let margins_escape = is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start;
+            // The margins above the child that its own collapse with
+            let strut_above = if margins_escape { block_ctx.strut } else { CollapsibleMarginSet::ZERO }
+                .collapse_with_set(active_collapsible_margin_set);
+            // How far such margins, which are applied outside the container, move the floats down
+            // against the item
+            let outside = if margins_escape { block_ctx.strut.resolve() } else { 0.0 };
+
             let mut y_margin_offset: f32 = 0.0;
-            #[cfg(feature = "float_layout")]
             let mut item_avoids_floats = false;
-            #[cfg(feature = "float_layout")]
             let mut item_pushed_below_float = false;
 
             let (stretch_width, float_avoiding_position, float_avoiding_width) = if item.is_in_same_bfc {
@@ -1505,12 +1551,15 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                         y_margin_offset =
                             active_collapsible_margin_set.collapse_with_margin(item_non_auto_margin.top).resolve();
                     };
-                    let min_y = committed_y_offset + y_margin_offset;
+                    let escaped = |margins: CollapsibleMarginSet| {
+                        if margins_escape { margins.resolve() - outside } else { 0.0 }
+                    };
+                    let escaped_margin = escaped(strut_above.collapse_with_margin(item_non_auto_margin.top));
+                    let min_y = committed_y_offset + y_margin_offset + escaped_margin;
 
                     // In addition to the running flag, check the float context directly:
                     // floats placed by the subtree of a preceding in-flow sibling (in the same
                     // BFC) are not reflected in the flag
-                    #[cfg(feature = "float_layout")]
                     if has_active_floats || block_ctx.has_active_floats(min_y) {
                         let x_margins = FloatInsets::new(item_non_auto_margin.left, item_non_auto_margin.right);
                         // An auto width resolves to at least the negation of the margin sum
@@ -1536,7 +1585,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                                 .maybe_clamp(item.min_size.width, item.max_size.width)
                                 // The border box is never narrower than its padding and borders
                                 .max(item.padding_border_sum.width);
-                            width <= slot.border_width + FIT_TOLERANCE
+                            width <= slot.border_width.max(0.0) + FIT_TOLERANCE
                         };
 
                         // The item may be taller than its minimum height, and so extend down beside
@@ -1546,7 +1595,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                         // Gecko and Servo, only retry when the slot gets strictly narrower: slot widths
                         // come from float edges, so this terminates.
                         // Returns `None` if the item doesn't fit beside the floats at this position.
-                        let fit_to_height = |tree: &mut Tree, mut slot: BfcSlot, after: Option<usize>| {
+                        let fit_to_height = |tree: &mut Tree, block_ctx: &mut BlockContext<'_>, mut slot: BfcSlot| {
                             if slot.height == f32::INFINITY {
                                 return Some(slot);
                             }
@@ -1558,12 +1607,11 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                                     return Some(slot);
                                 }
                                 slot = block_ctx.find_bfc_slot(
-                                    min_y,
+                                    slot.y,
                                     height.max(min_height),
                                     x_margins,
                                     direction,
                                     item.clear,
-                                    after,
                                 );
                                 if !fits_in_slot(&slot) {
                                     return None;
@@ -1576,43 +1624,43 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                             }
                         };
 
-                        let mut slot_segment = None;
+                        let mut slot_y = min_y;
                         let slot = loop {
-                            let slot = block_ctx.find_bfc_slot(
-                                min_y,
-                                min_height,
-                                x_margins,
-                                direction,
-                                item.clear,
-                                slot_segment,
-                            );
-                            let Some(segment_id) = slot.segment_id else { break slot };
+                            let slot = block_ctx.find_bfc_slot(slot_y, min_height, x_margins, direction, item.clear);
+                            let Some(next) = slot.next else { break slot };
                             if fits_in_slot(&slot) {
-                                if let Some(slot) = fit_to_height(tree, slot, slot_segment) {
+                                if let Some(slot) = fit_to_height(tree, block_ctx, slot) {
                                     break slot;
                                 }
                             }
-                            slot_segment = Some(segment_id);
+                            slot_y = next;
                         };
 
                         // If the item had to move down to avoid floats then it "separates from the
                         // float": similarly to clearance, its top margin no longer collapses with
                         // the parent's margins.
-                        if slot.y > min_y {
+                        //
+                        // Vellium: one that `clear` moves down keeps its margin with those of the
+                        // parent, unless they would move the float too.
+                        let cleared_y = block_ctx.cleared_threshold(item.clear).unwrap_or(min_y).max(min_y);
+                        let y = if slot.y > cleared_y || forced_clearance {
                             item_pushed_below_float = true;
-                        }
+                            slot.y - escaped(strut_above)
+                        } else {
+                            slot.y - escaped_margin
+                        };
 
-                        has_active_floats = slot.segment_id.is_some();
+                        has_active_floats = slot.next.is_some();
                         item_avoids_floats = true;
                         let stretch_width = slot.stretch_width.max(min_auto_width).max(0.0);
-                        break 'block (stretch_width, Point { x: slot.x, y: slot.y }, slot.border_width);
+                        break 'block (stretch_width, Point { x: slot.x, y }, slot.border_width);
                     }
 
                     if !has_active_floats {
                         let stretch_width = (container_inner_width - item_non_auto_x_margin_sum).max(0.0);
                         break 'block (
                             stretch_width,
-                            Point { x: resolved_content_box_inset.left, y: min_y },
+                            Point { x: resolved_content_box_inset.left, y: min_y - escaped_margin },
                             container_inner_width,
                         );
                     }
@@ -1623,244 +1671,265 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
 
             let inputs = item_inputs(tree, stretch_width);
 
-            #[cfg(feature = "float_layout")]
             let clear_threshold = block_ctx.cleared_threshold(item.clear);
-            #[cfg(feature = "float_layout")]
             let clear_pos = clear_threshold.unwrap_or(f32::NEG_INFINITY);
-            #[cfg(not(feature = "float_layout"))]
-            let clear_pos = f32::NEG_INFINITY;
 
-            // The height consumed by floats within a same-BFC child, relative to the child's
-            // border-top. Added to the parent's contribution once the child's position is known.
-            #[cfg(feature = "float_layout")]
-            let mut child_float_contribution = f32::NEG_INFINITY;
-
-            let mut item_layout = if item.is_in_same_bfc {
-                // Replaced elements may not have a known width (they are sized by their
-                // measure function rather than stretch-sized)
-                let width = inputs.known_dimensions.width.unwrap_or(stretch_width).max(item.padding_border_sum.width);
-
-                // TODO: account for auto margins
-                let inset_left = item_non_auto_margin.left + content_box_inset.left;
-                let inset_right = container_outer_width - width - inset_left;
-                let insets = FloatInsets::new(inset_left, inset_right);
-
-                // Compute child layout. The child's position is estimated from its top margin collapsed with
-                // the preceding margins (the child's own collapsed-through margins are not yet known).
-                let estimated_y = committed_y_offset
-                    + active_collapsible_margin_set.collapse_with_margin(item_non_auto_margin.top).resolve();
-                let mut child_block_ctx = block_ctx.sub_context(estimated_y.max(clear_pos), insets);
-                let output = tree.compute_block_child_layout(item.node_id, inputs, Some(&mut child_block_ctx));
-
-                // Extract float contribution from child block context
-                #[cfg(feature = "float_layout")]
-                {
-                    child_float_contribution = child_block_ctx.floated_content_height_contribution();
-                    let child_top_adjoining_floats = child_block_ctx.top_adjoining_floats();
-                    // Floats placed while the position of the child's top margin strut was unresolved
-                    // also adjoin this block's current strut
-                    block_ctx.merge_adjoining_floats(child_top_adjoining_floats);
-                }
-
-                output
-            } else {
-                tree.compute_child_layout(item.node_id, inputs)
-            };
-            item.oof_candidates = item_layout.oof_candidates.take();
-            let final_size = item_layout.size;
-
-            let top_margin_set = item_layout.top_margin.collapse_with_margin(item_margin.top.unwrap_or(0.0));
-            let bottom_margin_set = item_layout.bottom_margin.collapse_with_margin(item_margin.bottom.unwrap_or(0.0));
-
-            // Expand auto margins to fill available space
-            // Note: Vertical auto-margins for relatively positioned block items simply resolve to 0.
-            // See: https://www.w3.org/TR/CSS21/visudet.html#abs-non-replaced-width
-            let free_x_space = f32_max(0.0, stretch_width - final_size.width);
-            let x_axis_auto_margin_size = {
-                let auto_margin_count = item_margin.left.is_none() as u8 + item_margin.right.is_none() as u8;
-                if auto_margin_count > 0 { free_x_space / auto_margin_count as f32 } else { 0.0 }
-            };
-            let resolved_margin = Rect {
-                left: item_margin.left.unwrap_or(x_axis_auto_margin_size),
-                right: item_margin.right.unwrap_or(x_axis_auto_margin_size),
-                top: item_margin.top.unwrap_or(0.0),
-                bottom: item_margin.bottom.unwrap_or(0.0),
-            };
-
-            // Resolve item inset
-            let inset_offset = resolve_relative_offset(item, parent_size, direction, tree);
-
-            // Set y_margin_offset (same bfc child)
-            if item.is_in_same_bfc
-                && (!is_collapsing_with_first_margin_set || !own_margins_collapse_with_children.start)
-            {
-                y_margin_offset = active_collapsible_margin_set.collapse_with_set(top_margin_set).resolve()
-            };
-
-            // Compute clearance (CSS2.2 9.5.2). Clearance is introduced if the hypothetical position of the
-            // item's top border edge (the position it would have with normal margin collapsing) is not past
-            // the bottom of the relevant floats. When clearance is introduced the item's border edge is
-            // placed at `max(float bottom, hypothetical position)`.
-            #[cfg(feature = "float_layout")]
-            let mut has_clearance = false;
-            #[cfg(not(feature = "float_layout"))]
-            let has_clearance = false;
-            #[cfg(feature = "float_layout")]
-            if item.is_in_same_bfc {
-                if let Some(threshold) = clear_threshold {
-                    // The hypothetical position always includes the item's collapsed top margin set, even
-                    // when those margins collapse with the container's own top margin (and are thus applied
-                    // outside the container): in that case they still move the container (and hence the item)
-                    // relative to the floats.
-                    let hypothetical_y =
-                        committed_y_offset + active_collapsible_margin_set.collapse_with_set(top_margin_set).resolve();
-                    // Clearance is forced (regardless of the hypothetical position) if a relevant float is
-                    // adjoining the margin-collapse strut that the item's top margin would collapse into:
-                    // if the margins were allowed to collapse they would pull the float down with the item,
-                    // so clearance is inserted to separate the two, placing the item just below the float.
-                    let forced_clearance = block_ctx.has_adjoining_float(item.clear);
-                    if forced_clearance || hypothetical_y < threshold {
-                        has_clearance = true;
-                        // Clearance stops the item's top margin collapsing with preceding margins. If those
-                        // preceding margins collapse with the container's own top margin they are applied
-                        // outside the container (moving it down), so the item's cleared position within the
-                        // container must be reduced by that amount to keep its absolute position correct.
-                        let escaped_margin =
-                            if is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start {
-                                active_collapsible_margin_set.resolve()
-                            } else {
-                                0.0
-                            };
-                        y_margin_offset = threshold - committed_y_offset - escaped_margin;
-                    }
-                }
-            }
-
-            item.computed_size = item_layout.size;
-            item.can_be_collapsed_through = item_layout.margins_can_collapse_through && !has_clearance;
-            item.static_position = if item.is_in_same_bfc {
-                let uncleared_y = committed_y_offset + active_collapsible_margin_set.resolve();
+            // Vellium: the margins of a child can collapse with those of its own children, and its
+            // width can come from them. So its place is only known when it is laid out, and it is
+            // laid out again there if floats are near.
+            let mut strut = strut_above.collapse_with_margin(item_non_auto_margin.top);
+            let mut place = {
+                let width = inputs.known_dimensions.width.unwrap_or(stretch_width);
+                let auto_margins = item_margin.left.is_none() as u8 + item_margin.right.is_none() as u8;
+                let auto_margin = f32_max(0.0, stretch_width - width) / auto_margins.max(1) as f32;
+                let y = if margins_escape { 0.0 } else { strut.resolve() };
                 Point {
                     x: match direction {
-                        Direction::Ltr => resolved_content_box_inset.left,
-                        Direction::Rtl => container_outer_width - resolved_content_box_inset.right - final_size.width,
-                    },
-                    y: uncleared_y.max(clear_pos),
-                }
-            } else {
-                // TODO: handle inset and margins
-                Point {
-                    x: match direction {
-                        Direction::Ltr => float_avoiding_position.x,
-                        Direction::Rtl => float_avoiding_position.x + float_avoiding_width - final_size.width,
-                    },
-                    y: float_avoiding_position.y,
-                }
-            };
-            let mut location = if item.is_in_same_bfc {
-                Point {
-                    x: match direction {
-                        Direction::Ltr => resolved_content_box_inset.left + inset_offset.x + resolved_margin.left,
+                        Direction::Ltr => resolved_content_box_inset.left + item_margin.left.unwrap_or(auto_margin),
                         Direction::Rtl => {
                             container_outer_width
                                 - resolved_content_box_inset.right
-                                - final_size.width
-                                - resolved_margin.right
-                                + inset_offset.x
+                                - width
+                                - item_margin.right.unwrap_or(auto_margin)
                         }
                     },
-                    y: committed_y_offset + y_margin_offset + inset_offset.y,
-                }
-            } else {
-                // When the item avoids floats, its non-auto margins are already accounted for in the
-                // slot's border-box position/width (margins may overlap floats), so only the auto
-                // portion of the resolved margin is added here.
-                #[cfg(feature = "float_layout")]
-                let (extra_margin_left, extra_margin_right) = if item_avoids_floats {
-                    (
-                        resolved_margin.left - item_non_auto_margin.left,
-                        resolved_margin.right - item_non_auto_margin.right,
-                    )
-                } else {
-                    (resolved_margin.left, resolved_margin.right)
-                };
-                #[cfg(not(feature = "float_layout"))]
-                let (extra_margin_left, extra_margin_right) = (resolved_margin.left, resolved_margin.right);
-
-                // TODO: handle inset and margins
-                Point {
-                    x: match direction {
-                        Direction::Ltr => float_avoiding_position.x + extra_margin_left + inset_offset.x,
-                        Direction::Rtl => {
-                            float_avoiding_position.x + float_avoiding_width - final_size.width - extra_margin_right
-                                + inset_offset.x
-                        }
-                    },
-                    y: float_avoiding_position.y + inset_offset.y,
+                    y: (committed_y_offset + y).max(clear_pos),
                 }
             };
+            let mut child_floats = None;
+            let mut tries = 0;
 
-            // Floats within the child are positioned relative to the child's border-top, so the
-            // child's (margin-collapsed) position, rather than its relative offset, is added.
-            #[cfg(feature = "float_layout")]
-            if item.is_in_same_bfc {
-                block_ctx.add_child_floated_content_height_contribution(
-                    location.y - inset_offset.y + child_float_contribution,
-                );
-            }
-
-            // Apply alignment. `justify-self` aligns the item's margin box within its alignment
-            // container and takes precedence over legacy `text-align`, but auto margins (which have
-            // already absorbed the free space) take precedence over `justify-self`.
-            let has_auto_x_margin = item_margin.left.is_none() || item_margin.right.is_none();
-            let item_outer_width = item_layout.size.width + resolved_margin.horizontal_axis_sum();
-            if let (Some(justify_self), false) = (non_stretch_justify_self, has_auto_x_margin) {
-                // The alignment container is the containing block, except that a BFC-establishing
-                // box placed next to a float aligns within the space left over by the float (in
-                // which case the slot is already inset by the item's margins).
-                #[cfg(feature = "float_layout")]
-                let (container_start, free_x_space) = if item_avoids_floats {
-                    (float_avoiding_position.x - resolved_margin.left, float_avoiding_width - item_layout.size.width)
+            let (
+                item_layout,
+                top_margin_set,
+                bottom_margin_set,
+                resolved_margin,
+                inset_offset,
+                has_clearance,
+                location,
+            ) = loop {
+                let mut item_layout = if item.is_in_same_bfc {
+                    let mut child_block_ctx = block_ctx.sub_context(place, strut);
+                    let output = tree.compute_block_child_layout(item.node_id, inputs, Some(&mut child_block_ctx));
+                    {
+                        child_floats = child_block_ctx.finish();
+                    }
+                    output
                 } else {
-                    (resolved_content_box_inset.left, container_inner_width - item_outer_width)
+                    tree.compute_child_layout(item.node_id, inputs)
                 };
-                #[cfg(not(feature = "float_layout"))]
-                let (container_start, free_x_space) =
-                    (resolved_content_box_inset.left, container_inner_width - item_outer_width);
+                item.oof_candidates = item_layout.oof_candidates.take();
+                let final_size = item_layout.size;
 
-                let keyword = if matches!(justify_self.safety, AlignmentSafety::Safe) && free_x_space < 0.0 {
-                    AlignItemsKeyword::Start
-                } else {
-                    justify_self.keyword
+                let top_margin_set = item_layout.top_margin.collapse_with_margin(item_margin.top.unwrap_or(0.0));
+                let bottom_margin_set =
+                    item_layout.bottom_margin.collapse_with_margin(item_margin.bottom.unwrap_or(0.0));
+
+                // Expand auto margins to fill available space
+                // Note: Vertical auto-margins for relatively positioned block items simply resolve to 0.
+                // See: https://www.w3.org/TR/CSS21/visudet.html#abs-non-replaced-width
+                let free_x_space = f32_max(0.0, stretch_width - final_size.width);
+                let x_axis_auto_margin_size = {
+                    let auto_margin_count = item_margin.left.is_none() as u8 + item_margin.right.is_none() as u8;
+                    if auto_margin_count > 0 { free_x_space / auto_margin_count as f32 } else { 0.0 }
                 };
-                let align_to_end = match keyword {
-                    AlignItemsKeyword::Center => None,
-                    AlignItemsKeyword::End | AlignItemsKeyword::FlexEnd | AlignItemsKeyword::SelfEnd => Some(true),
-                    _ => Some(false),
+                let resolved_margin = Rect {
+                    left: item_margin.left.unwrap_or(x_axis_auto_margin_size),
+                    right: item_margin.right.unwrap_or(x_axis_auto_margin_size),
+                    top: item_margin.top.unwrap_or(0.0),
+                    bottom: item_margin.bottom.unwrap_or(0.0),
                 };
-                let offset = match align_to_end {
-                    None => free_x_space / 2.0,
-                    Some(end) if end != direction.is_rtl() => free_x_space,
-                    Some(_) => 0.0,
+
+                // Resolve item inset
+                let inset_offset = resolve_relative_offset(item, parent_size, direction, tree);
+
+                // Set y_margin_offset (same bfc child)
+                if item.is_in_same_bfc
+                    && (!is_collapsing_with_first_margin_set || !own_margins_collapse_with_children.start)
+                {
+                    y_margin_offset = active_collapsible_margin_set.collapse_with_set(top_margin_set).resolve()
                 };
-                location.x = container_start + resolved_margin.left + inset_offset.x + offset;
-            } else if non_stretch_justify_self.is_none() && item_outer_width < container_inner_width {
-                let free_x_space = container_inner_width - item_outer_width;
-                match (text_align, direction) {
-                    (TextAlign::Auto, _) => {
-                        // Do nothing
+
+                // Compute clearance (CSS2.2 9.5.2). Clearance is introduced if the hypothetical position of the
+                // item's top border edge (the position it would have with normal margin collapsing) is not past
+                // the bottom of the relevant floats. When clearance is introduced the item's border edge is
+                // placed at `max(float bottom, hypothetical position)`.
+                let mut has_clearance = false;
+                if item.is_in_same_bfc {
+                    if let Some(threshold) = clear_threshold {
+                        // The hypothetical position always includes the item's collapsed top margin set, even
+                        // when those margins collapse with the container's own top margin (and are thus applied
+                        // outside the container): in that case they still move the container (and hence the item)
+                        // relative to the floats.
+                        let hypothetical_y =
+                            committed_y_offset + strut_above.collapse_with_set(top_margin_set).resolve() - outside;
+                        // Clearance is forced (regardless of the hypothetical position) if a relevant float is
+                        // adjoining the margin-collapse strut that the item's top margin would collapse into:
+                        // if the margins were allowed to collapse they would pull the float down with the item,
+                        // so clearance is inserted to separate the two, placing the item just below the float.
+                        // Like Chromium, an empty item that no height keeps from the floats counts
+                        // as one with clearance, also when it is below them.
+                        let is_empty = item_layout.margins_can_collapse_through
+                            && threshold > hypothetical_y - committed_y_offset;
+                        if forced_clearance || hypothetical_y < threshold || is_empty {
+                            has_clearance = true;
+                            // Clearance stops the item's top margin collapsing with preceding margins. If those
+                            // preceding margins collapse with the container's own top margin they are applied
+                            // outside the container (moving it down), so the item's cleared position within the
+                            // container must be reduced by that amount to keep its absolute position correct.
+                            let escaped_margin = if margins_escape { strut_above.resolve() - outside } else { 0.0 };
+                            y_margin_offset = threshold.max(hypothetical_y) - committed_y_offset - escaped_margin;
+                        }
                     }
-                    (TextAlign::LegacyLeft, Direction::Ltr) => {
-                        // Do nothing. Left aligned by default.
-                    }
-                    (TextAlign::LegacyLeft, Direction::Rtl) => location.x -= free_x_space,
-                    (TextAlign::LegacyRight, Direction::Ltr) => location.x += free_x_space,
-                    (TextAlign::LegacyRight, Direction::Rtl) => {
-                        // Do nothing. Right aligned by default.
-                    }
-                    (TextAlign::LegacyCenter, Direction::Ltr) => location.x += free_x_space / 2.0,
-                    (TextAlign::LegacyCenter, Direction::Rtl) => location.x -= free_x_space / 2.0,
                 }
+
+                item.computed_size = item_layout.size;
+                item.can_be_collapsed_through = item_layout.margins_can_collapse_through && !has_clearance;
+                item.static_position = if item.is_in_same_bfc {
+                    let uncleared_y = committed_y_offset + active_collapsible_margin_set.resolve();
+                    Point {
+                        x: match direction {
+                            Direction::Ltr => resolved_content_box_inset.left,
+                            Direction::Rtl => {
+                                container_outer_width - resolved_content_box_inset.right - final_size.width
+                            }
+                        },
+                        y: uncleared_y.max(clear_pos),
+                    }
+                } else {
+                    // TODO: handle inset and margins
+                    Point {
+                        x: match direction {
+                            Direction::Ltr => float_avoiding_position.x,
+                            Direction::Rtl => float_avoiding_position.x + float_avoiding_width - final_size.width,
+                        },
+                        y: float_avoiding_position.y,
+                    }
+                };
+                let mut location = if item.is_in_same_bfc {
+                    Point {
+                        x: match direction {
+                            Direction::Ltr => resolved_content_box_inset.left + inset_offset.x + resolved_margin.left,
+                            Direction::Rtl => {
+                                container_outer_width
+                                    - resolved_content_box_inset.right
+                                    - final_size.width
+                                    - resolved_margin.right
+                                    + inset_offset.x
+                            }
+                        },
+                        y: committed_y_offset + y_margin_offset + inset_offset.y,
+                    }
+                } else {
+                    // When the item avoids floats, its non-auto margins are already accounted for in the
+                    // slot's border-box position/width (margins may overlap floats), so only the auto
+                    // portion of the resolved margin is added here.
+                    let (extra_margin_left, extra_margin_right) = if item_avoids_floats {
+                        (
+                            resolved_margin.left - item_non_auto_margin.left,
+                            resolved_margin.right - item_non_auto_margin.right,
+                        )
+                    } else {
+                        (resolved_margin.left, resolved_margin.right)
+                    };
+
+                    // TODO: handle inset and margins
+                    Point {
+                        x: match direction {
+                            Direction::Ltr => float_avoiding_position.x + extra_margin_left + inset_offset.x,
+                            Direction::Rtl => {
+                                float_avoiding_position.x + float_avoiding_width - final_size.width - extra_margin_right
+                                    + inset_offset.x
+                            }
+                        },
+                        y: float_avoiding_position.y + inset_offset.y,
+                    }
+                };
+
+                // Apply alignment. `justify-self` aligns the item's margin box within its alignment
+                // container and takes precedence over legacy `text-align`, but auto margins (which have
+                // already absorbed the free space) take precedence over `justify-self`.
+                let has_auto_x_margin = item_margin.left.is_none() || item_margin.right.is_none();
+                let item_outer_width = item_layout.size.width + resolved_margin.horizontal_axis_sum();
+                if let (Some(justify_self), false) = (non_stretch_justify_self, has_auto_x_margin) {
+                    // The alignment container is the containing block, except that a BFC-establishing
+                    // box placed next to a float aligns within the space left over by the float (in
+                    // which case the slot is already inset by the item's margins).
+                    let (container_start, free_x_space) = if item_avoids_floats {
+                        (
+                            float_avoiding_position.x - resolved_margin.left,
+                            float_avoiding_width - item_layout.size.width,
+                        )
+                    } else {
+                        (resolved_content_box_inset.left, container_inner_width - item_outer_width)
+                    };
+
+                    let keyword = if matches!(justify_self.safety, AlignmentSafety::Safe) && free_x_space < 0.0 {
+                        AlignItemsKeyword::Start
+                    } else {
+                        justify_self.keyword
+                    };
+                    let align_to_end = match keyword {
+                        AlignItemsKeyword::Center => None,
+                        AlignItemsKeyword::End | AlignItemsKeyword::FlexEnd | AlignItemsKeyword::SelfEnd => Some(true),
+                        _ => Some(false),
+                    };
+                    let offset = match align_to_end {
+                        None => free_x_space / 2.0,
+                        Some(end) if end != direction.is_rtl() => free_x_space,
+                        Some(_) => 0.0,
+                    };
+                    location.x = container_start + resolved_margin.left + inset_offset.x + offset;
+                } else if non_stretch_justify_self.is_none() && item_outer_width < container_inner_width {
+                    let free_x_space = container_inner_width - item_outer_width;
+                    match (text_align, direction) {
+                        (TextAlign::Auto, _) => {
+                            // Do nothing
+                        }
+                        (TextAlign::LegacyLeft, Direction::Ltr) => {
+                            // Do nothing. Left aligned by default.
+                        }
+                        (TextAlign::LegacyLeft, Direction::Rtl) => location.x -= free_x_space,
+                        (TextAlign::LegacyRight, Direction::Ltr) => location.x += free_x_space,
+                        (TextAlign::LegacyRight, Direction::Rtl) => {
+                            // Do nothing. Right aligned by default.
+                        }
+                        (TextAlign::LegacyCenter, Direction::Ltr) => location.x += free_x_space / 2.0,
+                        (TextAlign::LegacyCenter, Direction::Rtl) => location.x -= free_x_space / 2.0,
+                    }
+                }
+
+                if item.is_in_same_bfc {
+                    let found = Point { x: location.x - inset_offset.x, y: location.y - inset_offset.y };
+                    let known = strut_above.collapse_with_set(if has_clearance {
+                        CollapsibleMarginSet::ZERO
+                    } else {
+                        top_margin_set
+                    });
+                    let is_there = (found.x - place.x).abs() < 1.0 / 128.0 && (found.y - place.y).abs() < 1.0 / 128.0;
+                    if block_ctx.has_floats()
+                        && tries < 4
+                        && !(is_there && (known == strut || item.clear == Clear::None && tries > 0))
+                    {
+                        (place, strut) = (found, known);
+                        tries += 1;
+                        continue;
+                    }
+                    block_ctx.adopt(&child_floats, found, final_size.height);
+                }
+                break (
+                    item_layout,
+                    top_margin_set,
+                    bottom_margin_set,
+                    resolved_margin,
+                    inset_offset,
+                    has_clearance,
+                    location,
+                );
+            };
+            if !item.is_in_same_bfc {
+                let y = location.y - inset_offset.y;
+                block_ctx.floats.ask(y, y + item_layout.size.height);
             }
 
             // A block container's first baseline is the first baseline of its first in-flow child
@@ -1872,7 +1941,6 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             }
 
             // Used auto margins include float-avoidance offsets, unlike the alignment margins above.
-            #[cfg(feature = "float_layout")]
             let resolved_margin = {
                 let mut margin = resolved_margin;
                 if item_avoids_floats {
@@ -1911,7 +1979,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 };
                 inflow_overflow_rect = inflow_overflow_rect.union(compute_scrollable_overflow_contribution(
                     contribution_location,
-                    final_size,
+                    item_layout.size,
                     item_layout.scrollable_overflow_rect.rect(),
                     item.border,
                     item.overflow,
@@ -1925,7 +1993,6 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             //
             // The top margin of an item with clearance does not collapse with the container's top margin,
             // so clearance terminates collapsing without contributing the item's own margins.
-            #[cfg(feature = "float_layout")]
             if is_collapsing_with_first_margin_set && item_pushed_below_float {
                 // The item's top margin "separated from the float" and must not
                 // propagate to the parent
@@ -1969,7 +2036,6 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 y_offset_for_absolute = committed_y_offset + active_collapsible_margin_set.resolve();
                 // Committing in-flow content resolves the position of the current margin-collapse strut,
                 // so floats placed before this point no longer force clearance
-                #[cfg(feature = "float_layout")]
                 block_ctx.commit_strut();
             }
         }

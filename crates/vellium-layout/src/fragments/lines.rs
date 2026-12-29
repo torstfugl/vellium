@@ -510,7 +510,7 @@ impl Emitter<'_, '_> {
                     .flat_map(|line| line.items())
                 {
                     if let PositionedLayoutItem::InlineBox(item) = item
-                        && item.kind == InlineBoxKind::OutOfFlow
+                        && item.kind != InlineBoxKind::InFlow
                     {
                         let child = Id::from(item.id as usize);
                         if matches!(self.tree[child].content, Content::InlineMark) {

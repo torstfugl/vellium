@@ -3,6 +3,7 @@
 
 mod accessibility;
 mod anchor;
+mod beside;
 mod boxes;
 mod canvas;
 mod controls;

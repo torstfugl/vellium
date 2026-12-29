@@ -50,6 +50,8 @@ mod depth_tests;
 mod edit_cost;
 #[path = "static_layout/editor.rs"]
 mod editor;
+#[path = "static_layout/floats.rs"]
+mod float_tests;
 #[path = "static_layout/grips.rs"]
 mod grip_tests;
 #[path = "static_layout/highlights.rs"]

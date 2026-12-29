@@ -116,7 +116,7 @@ fn build(edits: &mut Edits, parent: u32, children: &Value, nodes: &mut Vec<u32>)
 /// Markup, and what `measure_element` gives for each element in it.
 type Page<'a> = (&'a str, &'a [([f32; 4], [i32; 4])]);
 
-fn check(pages: &[Page<'_>]) {
+pub(super) fn check(pages: &[Page<'_>]) {
     let mut wrong = String::new();
     for (markup, expected) in pages {
         let mut fixture = Fixture::new(

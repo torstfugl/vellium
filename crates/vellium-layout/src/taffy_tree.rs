@@ -4,16 +4,16 @@ use std::{rc::Rc, slice};
 use style::Atom;
 use taffy::prelude::*;
 use taffy::{
-    BlockContainerStyle, BlockContext, BlockFormattingContext, BoxGenerationMode, BoxSizing,
-    CacheTree, CalcHandle, Contain, ContainingBlockClaims, CoreStyle, DetailedLayoutInfo,
-    FlexboxContainerStyle, GridContainerStyle, Layout, LayoutBlockContainer, LayoutContainingBlock,
+    BlockContainerStyle, BlockContext, BoxGenerationMode, BoxSizing, CacheTree, CalcHandle,
+    Contain, ContainingBlockClaims, CoreStyle, DetailedLayoutInfo, FlexboxContainerStyle,
+    FloatRecord, GridContainerStyle, Layout, LayoutBlockContainer, LayoutContainingBlock,
     LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
     MaybeResolve, Overflow, ResolveOrZero, TraversePartialTree,
 };
 use vellium_types::fragment::FragmentKind;
 
 use crate::{
-    results::Question,
+    results::{Answer, Question},
     tree::{BoxTree, Content},
 };
 
@@ -171,21 +171,21 @@ impl BoxTree<'_> {
         &mut self,
         id: Id,
         mut input: LayoutInput,
-        block: Option<&mut BlockContext<'_>>,
+        mut block: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         if fits_content_height(&self[id].style) {
             input.known_dimensions_are_definite.height = false;
         }
         let question = Question {
             input,
-            in_block: block.is_some(),
+            in_block: block.as_ref().map(|block| block.place()),
         };
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         if full && self.placing {
-            self[id].asked = Some(question);
+            self[id].asked = Some(question.clone());
         }
         self.counts.taffy_calls += 1;
-        if let Some(output) = self[id].cache.get(&input) {
+        if let Some(output) = self[id].cache.get(&input, block.as_deref_mut()) {
             self.counts.taffy_cache_hits += 1;
             return output;
         }
@@ -203,21 +203,39 @@ impl BoxTree<'_> {
             }
         }
         let outer = std::mem::replace(&mut self.placing, full);
-        let output = self.compute_uncached(id, input, block);
+        let mut output = self.compute_uncached(id, input, block.as_deref_mut());
+        let mut floats = None;
+        if let Some(block) = block {
+            while block.missed_floats() && block.restart_with_missed() {
+                output = self.compute_uncached(id, input, Some(block));
+            }
+            floats = block.finish();
+        }
         self.placing = outer;
-        self[id].cache.store(question, output.clone());
+        self[id].cache.store(Answer {
+            question,
+            output: output.clone(),
+            floats,
+        });
         output
     }
 
     /// Lays a box out as its parent did before.
-    pub fn ask(&mut self, id: Id, question: Question) -> LayoutOutput {
-        if !question.in_block {
-            return self.compute(id, question.input, None);
-        }
-        let mut formatting = BlockFormattingContext::new();
-        let mut root = formatting.root_block_context();
-        let mut block = root.sub_context(0.0, taffy::FloatInsets::ZERO);
-        self.compute(id, question.input, Some(&mut block))
+    pub fn ask(&mut self, id: Id, question: &Question) -> LayoutOutput {
+        let mut block = question.in_block.as_ref().map(BlockContext::again);
+        self.compute(id, question.input, block.as_mut())
+    }
+
+    /// Whether a box answers a question as it did before. What comes after it
+    /// can be beside the floats in it.
+    pub fn answers_alike(&mut self, id: Id, before: &Answer) -> bool {
+        let Some(place) = &before.question.in_block else {
+            return self.ask(id, &before.question) == before.output;
+        };
+        let mut block = BlockContext::again(place);
+        self.compute(id, before.question.input, Some(&mut block)) == before.output
+            && !block.missed_floats()
+            && FloatRecord::is_like(&block.finish(), &before.floats)
     }
 
     fn compute_uncached(
@@ -275,7 +293,7 @@ impl BoxTree<'_> {
             input.known_dimensions_are_definite.height = true;
         }
         let mut output = match &tree[id].content {
-            Content::Inline(_) => tree.inline_layout(id, input),
+            Content::Inline(_) => tree.inline_layout(id, input, block),
             Content::Part(_) | Content::Column(_) => {
                 unreachable!("a table lays out its rows and columns")
             }
@@ -627,14 +645,18 @@ impl BoxTree<'_> {
 
 impl CacheTree for BoxTree<'_> {
     fn cache_get(&self, id: Id, input: &LayoutInput) -> Option<LayoutOutput> {
-        self[id].cache.get(input)
+        self[id].cache.get(input, None)
     }
     fn cache_store(&mut self, id: Id, input: &LayoutInput, output: LayoutOutput) {
         let question = Question {
             input: *input,
-            in_block: false,
+            in_block: None,
         };
-        self[id].cache.store(question, output);
+        self[id].cache.store(Answer {
+            question,
+            output,
+            floats: None,
+        });
     }
     fn cache_clear(&mut self, id: Id) {
         self[id].cache.clear();
@@ -692,6 +714,9 @@ impl LayoutBlockContainer for BoxTree<'_> {
         block: Option<&mut BlockContext<'_>>,
     ) -> LayoutOutput {
         self.compute(id, input, block)
+    }
+    fn lets_out_floats(&self, id: Id) -> bool {
+        self[id].escapes.floats
     }
 }
 

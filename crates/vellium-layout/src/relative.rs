@@ -217,6 +217,7 @@ impl BoxTree<'_> {
         }
         let basis = node
             .asked
+            .as_ref()
             .map_or(Size::NONE, |asked| asked.input.parent_size);
         let rtl = node
             .parent
@@ -331,7 +332,7 @@ impl BoxTree<'_> {
                             continue;
                         };
                         let mut part = Found::default();
-                        if item.kind == InlineBoxKind::OutOfFlow {
+                        if item.kind != InlineBoxKind::InFlow {
                             if inline.starts_next_line(&line, child) {
                                 carried.push(innermost);
                                 continue;

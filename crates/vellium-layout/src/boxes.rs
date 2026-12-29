@@ -414,12 +414,16 @@ impl<'a, 'b> Builder<'a, 'b> {
             let block = was_block(&style);
             let id = self.make_box(owner, style);
             tokens.push(Token::Positioned { id, block });
+        } else if !flex_grid && style.get_box().float.is_floating() {
+            let id = self.make_box(owner, style);
+            self.fit_into(id, parent);
+            tokens.push(Token::Float(id));
         } else if flex_grid || display.outside() != DisplayOutside::Inline {
             let in_flow = !matches!(
                 style.get_box().position,
                 style::computed_values::position::T::Absolute
                     | style::computed_values::position::T::Fixed
-            ) && !style.get_box().float.is_floating();
+            );
             if !flex_grid && in_flow {
                 self.carry_markers(tokens);
             }
@@ -491,12 +495,13 @@ impl<'a, 'b> Builder<'a, 'b> {
             if inside.iter().all(Token::takes_no_place)
                 && added
                     .iter()
-                    .all(|&child| self.tree[child].style.position.is_out_of_flow())
+                    .map(|&child| &self.tree[child].style)
+                    .all(|style| style.position.is_out_of_flow() || style.float.is_floated())
             {
                 // With an out-of-flow box in it, it goes along with that one.
                 let opened = inside
                     .iter()
-                    .any(|token| matches!(token, Token::Positioned { .. }));
+                    .any(|token| matches!(token, Token::Positioned { .. } | Token::Float(_)));
                 self.inline_mark(owner, &style, opened, tokens);
             }
             if let Some((_, exit)) = controls {
@@ -524,6 +529,32 @@ impl<'a, 'b> Builder<'a, 'b> {
         if matches!(self.tree[child].content, Content::Control(_)) {
             let stretches = self.tree[parent].style.display == taffy::Display::Grid;
             Rc::make_mut(&mut self.tree[child].style).item_is_replaced = !stretches;
+        }
+        self.float_in(child, parent);
+    }
+
+    /// The direction of the box around it gives the side of a box that floats
+    /// to the start or end. In a flex or grid box nothing floats.
+    fn float_in(&mut self, child: Id, parent: Id) {
+        let around = &self.tree[parent].style;
+        let rtl = around.direction.is_rtl();
+        let floats = !matches!(around.display, Display::Flex | Display::Grid);
+        let node = &mut self.tree[child];
+        let Some(css) = &node.css else {
+            return;
+        };
+        let (float, clear) = if floats {
+            let css = css.get_box();
+            (
+                crate::css::float(css.float, rtl),
+                crate::css::clear(css.clear, rtl),
+            )
+        } else {
+            (taffy::Float::None, taffy::Clear::None)
+        };
+        if (node.style.float, node.style.clear) != (float, clear) {
+            let style = Rc::make_mut(&mut node.style);
+            (style.float, style.clear) = (float, clear);
         }
     }
 
@@ -725,6 +756,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             _ => unreachable!("generated content slot"),
         };
         let child = self.generated_box(owner, kind, &css, &text);
+        self.float_in(child, parent);
         self.note_inline(child, true);
         if !blockified
             && css.get_box().position.is_absolutely_positioned()
@@ -732,6 +764,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         {
             let block = was_block(&css);
             tokens.push(Token::Positioned { id: child, block });
+        } else if !blockified && css.get_box().float.is_floating() {
+            tokens.push(Token::Float(child));
         } else if blockified || css.get_display().outside() != DisplayOutside::Inline {
             self.flush_parent_inline(parent, tokens);
             self.tree[parent].children.push(child);
@@ -844,6 +878,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         if tokens.is_empty() {
             return;
         }
+        self.take_out_floats(parent, tokens);
         self.turn_edges(css, tokens);
         let inline = Inline::new(std::mem::take(tokens));
         // Relative inline boxes go on after the block that ends this line.
@@ -870,6 +905,35 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.tree[id].claims = taffy::ContainingBlockClaims::NONE;
         self.tree[id].children = children;
         self.tree[parent].children.push(id);
+    }
+
+    /// Floats with no line to be on are blocks like others.
+    fn take_out_floats(&mut self, parent: Id, tokens: &mut Vec<Token>) {
+        let is_float = |token: &Token| matches!(token, Token::Float(_));
+        if !tokens.iter().any(is_float) || tokens.iter().any(Token::makes_line) {
+            return;
+        }
+        let mut movers = Vec::new();
+        let mut floats = Vec::new();
+        tokens.retain(|token| {
+            match token {
+                Token::Relative(mover) => movers.push(mover.clone()),
+                Token::EndRelative => {
+                    movers.pop();
+                }
+                Token::Float(id) => {
+                    floats.push((*id, movers.clone()));
+                    return false;
+                }
+                _ => {}
+            }
+            true
+        });
+        for (id, movers) in floats {
+            self.tree.move_with(id, &movers);
+            self.tree[parent].moves_children |= !movers.is_empty();
+            self.tree[parent].children.push(id);
+        }
     }
 
     /// The anonymous table around a run of table parts with no table.

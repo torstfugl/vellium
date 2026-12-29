@@ -27,3 +27,14 @@ with `Vellium:` marks it. The tests are in
   maximum size over to the other axis only if that has no size of its own.
 - `alignment.rs`: `space-between` packs items that overflow to the start of the
   flex direction, not to the start of the box.
+- `float.rs`, `block.rs`: the float context is written again. Each block has the
+  floats around it in its own space, and gives back a record of what it asked
+  about them and of its own floats. With that record its layout can be kept
+  while the floats near it stay the same. A float also counts only where it
+  reaches between the edges of the block, as in Chromium.
+- `block.rs`: a block whose margins collapse with those of its children is laid
+  out again at its final place if floats are near. `traits.rs` asks the tree
+  whether a block has floats that reach out of it, since its size alone is then
+  not enough. `Cargo.toml` turns floats on wherever blocks are.
+- `block.rs`, `float.rs`: a box with a context of its own counts its width beside
+  the floats before it in what its parent is sized by.
