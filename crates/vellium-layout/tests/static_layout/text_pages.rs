@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: MIT
+//! Random pages of text in many styles and scripts, to compare what two ways
+//! of laying text out give.
+use std::{
+    fmt::Write as _,
+    hash::{DefaultHasher, Hash, Hasher},
+};
+
+use vellium_layout::StaticDocument;
+use vellium_types::{
+    Size,
+    engine::{DocumentEngine, FrameInput},
+    render::{ResourceMessage, resource_channel},
+};
+
+use super::{
+    BODY, Fixture, editor::Edits, incremental::Random, inline_tests::SANS, query_tests::input,
+};
+
+const CSS: &str = "
+    @font-face { font-family: Web; src: url(/sans.woff2) }
+    @font-face { font-family: Web; src: url(/sans.woff2); font-weight: 700;
+        unicode-range: U+20-5F, U+400-4FF }
+    body { margin: 0; font: 15px/1.5 sans-serif; overflow-wrap: break-word }
+    div { margin: 3px 0 }
+    b { font-weight: 700 } i { font-style: italic } code { font: 13px monospace }
+    .pad { padding: 0 4px; border: 1px solid } .big { font-size: 1.4em }
+    .web { font-family: Web, serif } .tight { letter-spacing: -.3px }
+    .wide { letter-spacing: 1.5px; word-spacing: 3px } .up { text-transform: uppercase }
+    .cap { text-transform: capitalize } .sup { vertical-align: super; font-size: .7em }
+    .top { vertical-align: top } .mid { vertical-align: middle; line-height: 30px }
+    .atom { display: inline-block; padding: 1px 3px; max-width: 90px }
+    .moved { position: relative; top: 2px } .out { position: absolute }
+    .tabs { white-space: pre; font-variant-ligatures: none }
+    .lined { text-decoration: underline wavy } .isolate { unicode-bidi: isolate; direction: rtl }
+    .solid { white-space: nowrap } .features { font-feature-settings: 'tnum', 'kern' 0 }
+    .dot { overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+    .mark::before { content: '\\2022  ' } .none { display: none }
+    .row { display: flex; gap: 6px } .row > * { flex: 1 1 auto }
+    .fit { width: fit-content } .grid { display: grid; grid-template-columns: auto 1fr }";
+const BLOCKS: [&str; 24] = [
+    "",
+    "white-space: pre-wrap",
+    "white-space: break-spaces",
+    "white-space: pre-line",
+    "white-space: pre",
+    "direction: rtl",
+    "unicode-bidi: plaintext; text-align: end",
+    "text-align: justify",
+    "text-align: justify; text-align-last: center",
+    "text-align: center; line-height: normal",
+    "text-align: right; width: 60%",
+    "text-indent: 2em",
+    "text-indent: 1em hanging each-line; white-space: pre-line",
+    "word-break: break-all",
+    "word-break: keep-all",
+    "word-break: break-word; width: 90px",
+    "line-break: anywhere",
+    "line-break: loose; font: 17px/1.2 serif",
+    "overflow-wrap: anywhere; width: 40px",
+    "overflow-wrap: normal; width: 70px",
+    "width: min-content",
+    "width: max-content",
+    "float: left; padding: 3px 5%",
+    "font: italic 300 12.5px/1.65 Inter; letter-spacing: .01em",
+];
+const CLASSES: [&str; 22] = [
+    "",
+    "pad",
+    "big",
+    "web",
+    "tight",
+    "wide",
+    "up",
+    "cap",
+    "sup",
+    "top",
+    "mid",
+    "atom",
+    "moved",
+    "out",
+    "tabs",
+    "lined",
+    "isolate",
+    "solid",
+    "features",
+    "pad moved",
+    "mark",
+    "none",
+];
+const WORDS: [&str; 44] = [
+    "layout",
+    "To",
+    "AVA",
+    "office",
+    "a",
+    "in",
+    "fjord",
+    "waffle",
+    "token",
+    "matrix",
+    "WAVE.",
+    "(gradient)",
+    "e\u{301}te\u{301}",
+    "naïve",
+    "hyphen-ated",
+    "soft\u{ad}hyphen",
+    "x\u{200b}y",
+    "no\u{a0}break",
+    "1,234.50",
+    "https://example.org/a/b?c=d",
+    "supercalifragilistic",
+    "–",
+    "…",
+    "“quoted”",
+    "漢字",
+    "かな漢字",
+    "한국어",
+    "，標點。",
+    "العربية",
+    "لا",
+    "שלום",
+    "ไทย",
+    "हिन्दी",
+    "Ελλάδα",
+    "Русский",
+    "👩‍👩‍👧",
+    "🇳🇴",
+    "❤️",
+    "☃",
+    "\u{202b}ab\u{202c}",
+    "∑",
+    "\t",
+    "\n",
+    "  ",
+];
+const LANGUAGES: [&str; 5] = ["en", "ja", "ar", "tr", "zh-Hant"];
+
+fn words(random: &mut Random, most: usize) -> String {
+    let mut text = String::new();
+    // Most text is plain.
+    let all = if random.below(3) == 0 {
+        WORDS.len()
+    } else {
+        12
+    };
+    for _ in 0..random.below(most + 1) {
+        text.push_str(WORDS[random.below(all)]);
+        if random.below(9) != 0 {
+            text.push(' ');
+        }
+    }
+    text
+}
+
+fn inline(random: &mut Random, edits: &mut Edits, parent: u32, depth: usize) {
+    for _ in 0..random.below(5) + 1 {
+        if depth > 2 || random.below(2) == 0 {
+            let text = words(random, 12);
+            edits.text(parent, &text);
+        } else if random.below(14) == 0 {
+            edits.element(parent, "br", &[]);
+        } else {
+            let tag = random.pick(&["span", "b", "i", "code", "span"]);
+            let class = random.pick(&CLASSES);
+            let mut attributes = Vec::new();
+            if !class.is_empty() {
+                attributes.push(("class", class));
+            }
+            if random.below(12) == 0 {
+                attributes.push(("lang", random.pick(&LANGUAGES)));
+            }
+            let node = edits.element(parent, tag, &attributes);
+            inline(random, edits, node, depth + 1);
+        }
+    }
+}
+
+fn block(random: &mut Random, edits: &mut Edits, parent: u32) -> u32 {
+    if random.below(10) == 0 {
+        let class = random.pick(&["row", "fit", "grid", "dot", "none"]);
+        let around = edits.element(parent, "div", &[("class", class)]);
+        for _ in 0..random.below(3) + 1 {
+            block(random, edits, around);
+        }
+        return around;
+    }
+    let style = if random.below(3) == 0 {
+        random.pick(&BLOCKS)
+    } else {
+        ""
+    };
+    let mut attributes = vec![("style", style)];
+    if random.below(12) == 0 {
+        attributes.push(("lang", random.pick(&LANGUAGES)));
+    }
+    let node = edits.element(parent, "div", &attributes);
+    inline(random, edits, node, 0);
+    node
+}
+
+/// One way to lay out the pages.
+struct Way<'a> {
+    engine: StaticDocument<'a>,
+    updates: std::sync::mpsc::Receiver<ResourceMessage>,
+}
+
+impl Way<'_> {
+    /// All fragments, and the resources that the update sent.
+    fn describe(&mut self, frame: &FrameInput<'_>) -> String {
+        self.engine.update_layout(frame).unwrap();
+        let mut out = String::new();
+        let tree = self.engine.snapshot().0;
+        let mut fragments: Vec<_> = tree.nodes.values().collect();
+        fragments.sort_unstable_by_key(|fragment| fragment.id.0);
+        for fragment in fragments {
+            writeln!(out, "{fragment:?}").unwrap();
+        }
+        let sent = self.updates.try_iter();
+        let mut sent: Vec<_> = sent
+            .map(|ResourceMessage { update, .. }| {
+                let mut hash = DefaultHasher::new();
+                format!("{update:?}").hash(&mut hash);
+                hash.finish()
+            })
+            .collect();
+        sent.sort_unstable();
+        writeln!(out, "{sent:?}").unwrap();
+        out
+    }
+}
+
+/// Lays out one random page in each way, and again after each of its edits.
+fn run(seed: u64, pack: &vellium_assets::Pack, ways: usize, mut check: impl FnMut(Vec<String>)) {
+    let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut ways: Vec<_> = (0..ways)
+        .map(|_| {
+            let (send, updates) = resource_channel();
+            let url = "https://app.test/index.html".parse().unwrap();
+            Way {
+                engine: StaticDocument::from_pack(pack, url, send).unwrap(),
+                updates,
+            }
+        })
+        .collect();
+    let mut edits = Edits::new();
+    let mut frame = input();
+    frame.tick.viewport.scale = random.pick(&[1.0, 1.25, 1.5]);
+    let mut blocks = Vec::new();
+    for _ in 0..random.below(30) + 1 {
+        blocks.push(block(&mut random, &mut edits, BODY));
+    }
+    for step in 0..6 {
+        if step > 0 {
+            match random.below(6) {
+                0 => {
+                    let width = [640.0, 300.0, 411.5, 97.0][random.below(4)];
+                    frame.tick.viewport.css = Size {
+                        width,
+                        height: 480.0,
+                    };
+                }
+                1 if !edits.texts.is_empty() => {
+                    let mut texts: Vec<_> = edits.texts.keys().copied().collect();
+                    texts.sort_unstable();
+                    let text = random.pick(&texts);
+                    let value = words(&mut random, 14);
+                    edits.set_text(text, &value);
+                }
+                2 => {
+                    let node = random.pick(&blocks);
+                    let style = random.pick(&BLOCKS);
+                    edits.attribute(node, "style", style);
+                }
+                _ => {
+                    for _ in 0..random.below(20) + 1 {
+                        blocks.push(block(&mut random, &mut edits, BODY));
+                    }
+                }
+            }
+        }
+        let mut engines: Vec<_> = ways.iter_mut().map(|way| &mut way.engine).collect();
+        edits.flush(&mut engines);
+        check(ways.iter_mut().map(|way| way.describe(&frame)).collect());
+    }
+}
+
+fn pack() -> vellium_assets::Pack {
+    Fixture::new(CSS).pack_with_assets(&[("/sans.woff2", 5, SANS)])
+}
+
+/// Writes a digest of every page to the file `VELLIUM_TEXT_DIGESTS`, to
+/// compare two builds. `VELLIUM_LAYOUT_SEEDS` says which pages.
+#[test]
+#[ignore = "writes digests to compare two builds"]
+fn digests_of_text_pages() {
+    let path = std::env::var("VELLIUM_TEXT_DIGESTS").expect("VELLIUM_TEXT_DIGESTS");
+    let pack = pack();
+    let mut lines = String::new();
+    for seed in super::incremental::seeds("0..200") {
+        let mut hash = DefaultHasher::new();
+        run(seed, &pack, 1, |pages| pages.hash(&mut hash));
+        writeln!(lines, "{seed} {:016x}", hash.finish()).unwrap();
+    }
+    std::fs::write(path, lines).unwrap();
+}

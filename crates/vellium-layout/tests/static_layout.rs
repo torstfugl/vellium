@@ -96,6 +96,10 @@ mod stack_tests;
 mod table_row_tests;
 #[path = "static_layout/tables.rs"]
 mod table_tests;
+#[path = "static_layout/text_cost.rs"]
+mod text_cost;
+#[path = "static_layout/text_pages.rs"]
+mod text_page_tests;
 #[path = "static_layout/text_scale.rs"]
 mod text_scale_tests;
 #[path = "static_layout/theme_cost.rs"]
