@@ -309,12 +309,13 @@ function letGo(tracker: NodeTracker, state: NodeState, root: Node, tree: readonl
 /** Must run before a node of the tree gets or loses a parent, a child or its id. */
 function wake(tracker: NodeTracker, state: NodeState, node: Node): void {
   const entry = tracker.slots[state.id & MAX_SLOT];
-  if (entry !== node && entry !== undefined) wakeTree(tracker, entry as DormantTree);
+  if (entry === node || entry === undefined) return;
+  let root = node;
+  for (let above: Node | undefined | null = node; above; above = nodeState(above).parent ?? nodeState(above).host) root = above;
+  wakeTree(tracker, entry as DormantTree, root);
 }
 
-function wakeTree(tracker: NodeTracker, tree: DormantTree): void {
-  const root = tree.root.deref();
-  if (root === undefined) return;
+function wakeTree(tracker: NodeTracker, tree: DormantTree, root: Node): void {
   tree.ids = [];
   for (const node of treeNodes(root, Infinity)!) tracker.slots[nodeState(node).id & MAX_SLOT] = node;
   noteRoot(tracker, nodeState(root), root);
@@ -328,7 +329,10 @@ export function nodeById(journal: Journal | null, id: number): Node | undefined 
   let entry = tracker.slots[slot];
   if (entry === undefined) return undefined;
   if (!nodes.has(entry)) {
-    wakeTree(tracker, entry as DormantTree);
+    const tree = entry as DormantTree;
+    const root = tree.root.deref();
+    if (root === undefined) return undefined;
+    wakeTree(tracker, tree, root);
     entry = tracker.slots[slot];
   }
   return nodes.find(entry)?.id === id ? entry as Node : undefined;
