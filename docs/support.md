@@ -121,7 +121,7 @@ then judged by the property tables above.
 
 ## Web APIs
 
-vellium-dom defines 261 of the 1,015 interfaces, functions and
+vellium-dom defines 270 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -142,13 +142,13 @@ and the full list follows it.
 | [Events](#events) | 38 | 26 | 12 |
 | [CSSOM](#cssom) | 79 | 28 | 51 |
 | [Geometry](#geometry) | 22 | 17 | 5 |
-| [Timing](#timing) | 71 | 27 | 44 |
+| [Timing](#timing) | 71 | 36 | 35 |
 | [Network, storage](#network-storage) | 107 | 47 | 60 |
 | [Graphics, media](#graphics-media) | 325 | 12 | 313 |
 | [Forms, editing](#forms-editing) | 30 | 16 | 14 |
 | [Window and navigation](#window-and-navigation) | 51 | 11 | 40 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
-| **All** | **1,015** | **261** | **754** |
+| **All** | **1,015** | **270** | **745** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -195,13 +195,13 @@ with the GlobalShortcuts portal.
 
 ### Timing
 
-**Defined (27):** `Animation`, `AnimationEffect`, `AnimationPlaybackEvent`, `AnimationTimeline`, `BroadcastChannel`, `cancelAnimationFrame()`, `cancelIdleCallback()`, `clearInterval()`, `clearTimeout()`, `DocumentTimeline`, `IdleDeadline`, `KeyframeEffect`, `MessageChannel`, `MessageEvent`, `MessagePort`, `Performance`, `performance`, `PerformanceEntry`, `PerformanceMark`, `PerformanceMeasure`, `queueMicrotask()`, `requestAnimationFrame()`, `requestIdleCallback()`, `setInterval()`, `setTimeout()`, `structuredClone()`, `Worker`.
+**Defined (36):** `Animation`, `AnimationEffect`, `AnimationPlaybackEvent`, `AnimationTimeline`, `BroadcastChannel`, `cancelAnimationFrame()`, `cancelIdleCallback()`, `clearInterval()`, `clearTimeout()`, `DocumentTimeline`, `IdleDeadline`, `KeyframeEffect`, `MessageChannel`, `MessageEvent`, `MessagePort`, `Performance`, `performance`, `PerformanceEntry`, `PerformanceLongTaskTiming`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver`, `PerformanceObserverEntryList`, `queueMicrotask()`, `requestAnimationFrame()`, `requestIdleCallback()`, `Scheduler`, `scheduler`, `setInterval()`, `setTimeout()`, `structuredClone()`, `TaskAttributionTiming`, `TaskController`, `TaskPriorityChangeEvent`, `TaskSignal`, `Worker`.
 
-**Not defined (44):** `AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `Performance…` (15), `Profiler`, `Scheduler`, `scheduler`, `Scheduling`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TaskAttributionTiming`, `TaskController`, `TaskPriorityChangeEvent`, `TaskSignal`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`.
+**Not defined (35):** `AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `Performance…` (12), `Profiler`, `Scheduling`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`.
 
 <details><summary>Every name not defined in Timing</summary>
 
-`AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `PerformanceElementTiming`, `PerformanceEventTiming`, `PerformanceLongAnimationFrameTiming`, `PerformanceLongTaskTiming`, `PerformanceNavigation`, `PerformanceNavigationTiming`, `PerformanceObserver`, `PerformanceObserverEntryList`, `PerformancePaintTiming`, `PerformanceResourceTiming`, `PerformanceScriptTiming`, `PerformanceServerTiming`, `PerformanceSoftNavigation`, `PerformanceTiming`, `PerformanceTimingConfidence`, `Profiler`, `Scheduler`, `scheduler`, `Scheduling`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TaskAttributionTiming`, `TaskController`, `TaskPriorityChangeEvent`, `TaskSignal`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`
+`AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `PerformanceElementTiming`, `PerformanceEventTiming`, `PerformanceLongAnimationFrameTiming`, `PerformanceNavigation`, `PerformanceNavigationTiming`, `PerformancePaintTiming`, `PerformanceResourceTiming`, `PerformanceScriptTiming`, `PerformanceServerTiming`, `PerformanceSoftNavigation`, `PerformanceTiming`, `PerformanceTimingConfidence`, `Profiler`, `Scheduling`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`
 
 </details>
 

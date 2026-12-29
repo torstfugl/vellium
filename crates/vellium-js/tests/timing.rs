@@ -130,6 +130,48 @@ fn a_task_posted_by_a_long_task_runs_before_the_timers_that_came_due_in_it() {
     );
 }
 
+/// The order is Chromium's. tests/compat/src/task-priority.test.mjs compares random programs with it.
+#[test]
+fn scheduler_tasks_run_by_priority_and_then_in_their_order() {
+    initialize_v8();
+    let isolate = &mut v8::Isolate::new(Default::default());
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let time = Rc::new(Cell::new(0.0));
+    let host = install_task_host(scope, {
+        let time = time.clone();
+        move || time.get()
+    })
+    .unwrap();
+    let fixture = load_dom_fixture(scope, "timing.mjs", include_str!("fixtures/timing.mjs"));
+    let receiver = v8::undefined(scope);
+    let installed = export(scope, fixture, "install")
+        .call(scope, receiver.into(), &[host.into()])
+        .unwrap();
+    let installed = v8::Local::<v8::Object>::try_from(installed).unwrap();
+    let runtime = TaskLoop::new(scope, installed).unwrap();
+
+    read_fixture(scope, fixture, "seedPriorities");
+    assert!(runtime.has_posted_tasks(scope));
+    assert_eq!(runtime.next_timer_deadline(scope), Some(20.0));
+    runtime.run_ready(scope, 1.0, 100).unwrap();
+    assert_eq!(
+        read_fixture(scope, fixture, "drain"),
+        "moved up|blocking|blocking yielded|message|timer|visible|visible yielded|background|AbortError|moved down"
+    );
+    assert!(!runtime.has_posted_tasks(scope));
+    // One that was aborted no longer wakes the document.
+    assert_eq!(runtime.next_timer_deadline(scope), Some(30.0));
+    time.set(30.0);
+    runtime.run_ready(scope, 31.0, 100).unwrap();
+    assert_eq!(
+        read_fixture(scope, fixture, "drain"),
+        "delayed blocking|delayed|timer 30"
+    );
+    assert_eq!(runtime.next_timer_deadline(scope), None);
+}
+
 #[test]
 fn idle_periods_wait_for_ready_tasks_and_end_at_timers_budgets_and_timeouts() {
     initialize_v8();

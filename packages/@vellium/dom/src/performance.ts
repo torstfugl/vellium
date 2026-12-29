@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: MIT
 
 // The Performance interface with the User Timing marks and measures of the
-// Performance Timeline. Vellium records no navigation, resource or
-// paint timing, so those entry types stay empty and PerformanceObserver and
-// performance.timing are not defined.
+// Performance Timeline, and PerformanceObserver for them and for long tasks.
+// Vellium records no navigation, resource, paint or event timing, so
+// supportedEntryTypes leaves those out and performance.timing is not defined.
 
-import { DOMException, EventTarget } from "./events.js";
+import { cleanUpAfterCallback, DOMException, EventTarget } from "./events.js";
+import { webInterfaces } from "./interfaces.js";
 
 type PerformanceHost = {
   now(): number;
   cloneMessage(data: unknown): unknown;
+  postTask(callback: () => void): void;
 };
 type MarkOptions = { detail?: unknown; startTime?: number };
 type MeasureOptions = { detail?: unknown; start?: string | number; duration?: number; end?: string | number };
@@ -47,7 +49,33 @@ function timestamp(value: unknown, name: string): number {
   return number;
 }
 
-export function installPerformance(global: Record<PropertyKey, unknown>, host: PerformanceHost): void {
+/** What a long task came from. Like Chromium, it only tells that this was the window. */
+class TaskAttributionTiming extends PerformanceEntry {
+  get containerType(): string { return "window"; }
+  get containerSrc(): string { return ""; }
+  get containerId(): string { return ""; }
+  get containerName(): string { return ""; }
+  override toJSON(): object {
+    const { containerType, containerSrc, containerId, containerName } = this;
+    return { ...super.toJSON(), containerType, containerSrc, containerId, containerName };
+  }
+}
+
+class PerformanceLongTaskTiming extends PerformanceEntry {
+  readonly #attribution = Object.freeze([
+    new TaskAttributionTiming(token, { name: "unknown", entryType: "taskattribution", startTime: 0, duration: 0 }),
+  ]);
+  get attribution(): readonly TaskAttributionTiming[] { return this.#attribution; }
+  override toJSON(): object { return { ...super.toJSON(), attribution: this.attribution }; }
+}
+
+/** Entries for `buffered` observers, as many as Chromium keeps. */
+const LONG_TASKS_KEPT = 200;
+
+type ObserverInit = { entryTypes?: Iterable<string>; type?: string; buffered?: boolean };
+
+/** Returns what adds a long task, by its start and duration in ms and where it ran. */
+export function installPerformance(global: Record<PropertyKey, unknown>, host: PerformanceHost, measuresTasks: boolean) {
   const timeOrigin = Date.now() - host.now();
   const marks: PerformanceMark[] = [];
   const measures: PerformanceMeasure[] = [];
@@ -87,6 +115,121 @@ export function installPerformance(global: Record<PropertyKey, unknown>, host: P
     throw new DOMException(`The mark "${name}" does not exist`, "SyntaxError");
   }
 
+  const longTasks: PerformanceLongTaskTiming[] = [];
+  const supported = Object.freeze([...(measuresTasks ? ["longtask"] : []), "mark", "measure"]);
+  const observers = new Set<PerformanceObserver>();
+  let deliver: (observer: PerformanceObserver) => void;
+  let offer: (observer: PerformanceObserver, entry: PerformanceEntry) => boolean;
+  let delivering = false;
+
+  function queueDelivery(): void {
+    if (delivering) return;
+    delivering = true;
+    host.postTask(() => {
+      delivering = false;
+      for (const observer of [...observers]) deliver(observer);
+    });
+  }
+
+  function publish(entry: PerformanceEntry): void {
+    let wanted = false;
+    for (const observer of observers) wanted = offer(observer, entry) || wanted;
+    if (wanted) queueDelivery();
+  }
+
+  class PerformanceObserverEntryList {
+    readonly #entries: PerformanceEntry[];
+    constructor(check: symbol, list: PerformanceEntry[]) {
+      if (check !== token) throw new TypeError("Illegal constructor");
+      this.#entries = sorted(list);
+    }
+    getEntries(): PerformanceEntry[] { return [...this.#entries]; }
+    getEntriesByType(type: string): PerformanceEntry[] {
+      if (arguments.length === 0) throw new TypeError("getEntriesByType requires a type");
+      return this.#entries.filter(entry => entry.entryType === String(type));
+    }
+    getEntriesByName(name: string, type?: string): PerformanceEntry[] {
+      if (arguments.length === 0) throw new TypeError("getEntriesByName requires a name");
+      return this.#entries.filter(entry => entry.name === String(name) && (type === undefined || entry.entryType === String(type)));
+    }
+  }
+
+  type ObserverCallback = (list: PerformanceObserverEntryList, observer: PerformanceObserver, options: { droppedEntriesCount?: number }) => void;
+
+  class PerformanceObserver {
+    readonly #callback: ObserverCallback;
+    /** The member of observe() that the first call used, which the later ones must use too. */
+    #kind: "entryTypes" | "type" | null = null;
+    #types = new Set<string>();
+    #queue: PerformanceEntry[] = [];
+    #tellDropped = false;
+
+    constructor(callback: ObserverCallback) {
+      if (typeof callback !== "function") throw new TypeError("Failed to construct 'PerformanceObserver': parameter 1 is not of type 'Function'.");
+      this.#callback = callback;
+    }
+
+    static get supportedEntryTypes(): readonly string[] { return supported; }
+
+    observe(init?: ObserverInit | null): void {
+      const type = init?.type === undefined ? undefined : String(init.type);
+      const given: unknown = init?.entryTypes;
+      if (given === undefined && type === undefined) {
+        throw new TypeError("Failed to execute 'observe' on 'PerformanceObserver': An observe() call must include either entryTypes or type arguments.");
+      }
+      if (given !== undefined && type !== undefined) {
+        throw new TypeError("Failed to execute 'observe' on 'PerformanceObserver': An observe() call must not include both entryTypes and type arguments.");
+      }
+      if (given !== undefined && (typeof given !== "object" || given === null || !(Symbol.iterator in given))) {
+        throw new TypeError("Failed to execute 'observe' on 'PerformanceObserver': The provided value cannot be converted to a sequence.");
+      }
+      const kind = type === undefined ? "entryTypes" : "type";
+      if (this.#kind !== null && this.#kind !== kind) {
+        throw new DOMException(`This PerformanceObserver has performed observe({${this.#kind}:...}, therefore it cannot perform observe({${kind}:...})`, "InvalidModificationError");
+      }
+      this.#kind = kind;
+      const types = (type === undefined ? [...given as Iterable<unknown>].map(String) : [type]).filter(name => supported.includes(name));
+      // As in Chromium, a call that names nothing it could observe changes nothing.
+      if (types.length === 0) return;
+      if (type === undefined) this.#types.clear();
+      for (const name of types) this.#types.add(name);
+      this.#tellDropped = true;
+      observers.add(this);
+      if (type !== undefined && init!.buffered) {
+        this.#queue.push(...sorted(type === "mark" ? marks : type === "measure" ? measures : longTasks));
+        if (this.#queue.length !== 0) queueDelivery();
+      }
+    }
+
+    disconnect(): void {
+      observers.delete(this);
+      this.#types.clear();
+      this.#queue = [];
+    }
+
+    takeRecords(): PerformanceEntry[] {
+      const records = this.#queue;
+      this.#queue = [];
+      return records;
+    }
+
+    static {
+      offer = (observer, entry) => {
+        const wanted = observer.#types.has(entry.entryType);
+        if (wanted) observer.#queue.push(entry);
+        return wanted;
+      };
+      deliver = observer => {
+        if (observer.#queue.length === 0) return;
+        const options = observer.#tellDropped ? { droppedEntriesCount: 0 } : {};
+        observer.#tellDropped = false;
+        try { observer.#callback.call(observer, new PerformanceObserverEntryList(token, observer.takeRecords()), observer, options); }
+        catch (error) { (global.reportError as ((error: unknown) => void) | undefined)?.(error); }
+        cleanUpAfterCallback();
+      };
+    }
+  }
+
   function sorted(list: readonly PerformanceEntry[]): PerformanceEntry[] {
     return [...list].sort((left, right) => left.startTime - right.startTime);
   }
@@ -105,6 +248,7 @@ export function installPerformance(global: Record<PropertyKey, unknown>, host: P
       if (arguments.length === 0) throw new TypeError("performance.mark requires a name");
       const mark = new PerformanceMark(markName, markOptions);
       marks.push(mark);
+      publish(mark);
       return mark;
     }
 
@@ -137,6 +281,7 @@ export function installPerformance(global: Record<PropertyKey, unknown>, host: P
       const detail = dictionary ? cloneDetail(options!.detail) : null;
       const measure = new PerformanceMeasure(token, { name, entryType: "measure", startTime: start, duration: end - start, detail });
       measures.push(measure);
+      publish(measure);
       return measure;
     }
 
@@ -160,8 +305,15 @@ export function installPerformance(global: Record<PropertyKey, unknown>, host: P
     list.splice(0, list.length, ...kept);
   }
 
-  for (const type of [PerformanceEntry, PerformanceMark, PerformanceMeasure, Performance]) {
-    Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
-  }
-  Object.assign(global, { performance: new Performance(token), Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure });
+  webInterfaces(PerformanceEntry, PerformanceMark, PerformanceMeasure, Performance, PerformanceObserver, PerformanceObserverEntryList,
+    PerformanceLongTaskTiming, TaskAttributionTiming);
+  Object.assign(global, {
+    performance: new Performance(token), Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure,
+    PerformanceObserver, PerformanceObserverEntryList, ...(measuresTasks && { PerformanceLongTaskTiming, TaskAttributionTiming }),
+  });
+  return (startTime: number, duration: number, name: string) => {
+    const entry = new PerformanceLongTaskTiming(token, { name, entryType: "longtask", startTime, duration: Math.round(duration) });
+    if (longTasks.length < LONG_TASKS_KEPT) longTasks.push(entry);
+    publish(entry);
+  };
 }

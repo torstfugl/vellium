@@ -204,7 +204,12 @@ impl<'engine> DocumentRunner<'engine> {
                 .is_some_and(|realm| {
                     self.isolate.enter(realm, |scope, realm| {
                         let mut invoke = report_failures();
-                        realm.is_active(scope) && realm.tasks.run_one(scope, now, &mut invoke)
+                        let ran =
+                            realm.is_active(scope) && realm.tasks.run_one(scope, now, &mut invoke);
+                        if ran {
+                            realm.tasks.report_if_long(scope, now, "self");
+                        }
+                        ran
                     })
                 });
             self.shutdown.check()?;
@@ -218,6 +223,24 @@ impl<'engine> DocumentRunner<'engine> {
             }
         }
         Ok(())
+    }
+
+    /// Tells of an input or a frame that began at `start`, if it took long.
+    /// Beside frames, it may be the work of any of the documents.
+    pub(super) fn report_if_long(&mut self, start: Instant) {
+        let source = if self.children.is_empty() {
+            "self"
+        } else {
+            "unknown"
+        };
+        let start = millis(start, self.realm.origin);
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            self.isolate.enter(realm, |scope, realm| {
+                if realm.is_active(scope) {
+                    realm.tasks.report_if_long(scope, start, source);
+                }
+            });
+        }
     }
 
     /// How long idle callbacks wait at `now` because someone types or scrolls.

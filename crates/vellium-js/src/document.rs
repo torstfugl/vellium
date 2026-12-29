@@ -1530,12 +1530,14 @@ impl<'engine> DocumentRunner<'engine> {
 
     fn deliver_input(&mut self, mut queued: QueuedInput) {
         queued.finish();
+        let start = (self.realm.clock)();
         let outcome = self.route_input(
             &queued.task,
             queued.reply.is_some(),
             queued.coordinates.as_deref(),
         );
         self.schedule.caught_up((self.realm.clock)());
+        self.report_if_long(start);
         if let Some(reply) = queued.reply {
             let _ = reply.send(outcome);
         } else if let Err(error) = outcome
@@ -1562,6 +1564,7 @@ impl<'engine> DocumentRunner<'engine> {
         };
         self.hold_timers(true);
         self.run_tasks(deadline, &mut || false)?;
+        let start = (self.realm.clock)();
         self.animation_callbacks(tick)?;
         let resize = self.enter(|scope, realm| realm.prepare_render(scope))?;
         let had_children = !self.children.is_empty();
@@ -1612,6 +1615,7 @@ impl<'engine> DocumentRunner<'engine> {
             self.isolate
                 .enter(child, |scope, realm| realm.finish_render(scope, entries))?;
         }
+        self.report_if_long(start);
         self.enter(|scope, realm| {
             realm.finish_render(scope, intersections.clone())?;
             Ok(FrameResult {
@@ -1738,6 +1742,7 @@ impl Realm {
 
     fn advance_startup(&mut self, scope: &mut PinScope<'_, '_>) -> Result<(), DocumentError> {
         while !self.started {
+            let start = millis((self.clock)(), self.origin);
             if let Some(promise) = &self.pending {
                 let promise = Local::new(scope, promise);
                 match promise.state() {
@@ -1759,6 +1764,7 @@ impl Realm {
                 self.started = true;
             }
             self.tasks.checkpoint_after_startup(scope);
+            self.tasks.report_if_long(scope, start, "self");
         }
         Ok(())
     }

@@ -139,7 +139,6 @@ test("performance records User Timing marks and measures", () => {
   assert.deepEqual(performance.getEntriesByType("measure"), []);
   performance.clearMarks();
   assert.deepEqual(performance.getEntries(), []);
-  assert.equal("PerformanceObserver" in global, false);
 });
 
 test("an idle callback timeout runs it as a timer task with didTimeout", () => {
@@ -158,4 +157,56 @@ test("an idle callback timeout runs it as a timer task with didTimeout", () => {
   clock.now = 35;
   loop.fireTimer();
   assert.deepEqual(seen, [[true, 0], "idle"], "running in an idle period cancels the timeout");
+});
+
+test("PerformanceObserver tells of marks, measures and long tasks", () => {
+  const clock = { now: 10 };
+  const global = {};
+  const posted = [];
+  const loop = installTiming(global, {
+    now: () => clock.now, armTimer() {}, queueMicrotask, postTask: task => posted.push(task), cloneMessage: value => structuredClone(value),
+  });
+  const run = () => { for (const task of posted.splice(0)) task(); };
+  const { performance, PerformanceObserver } = global;
+  assert.deepEqual(PerformanceObserver.supportedEntryTypes, ["longtask", "mark", "measure"]);
+  assert.throws(() => new PerformanceObserver(), TypeError);
+
+  const seen = [];
+  const observe = () => new PerformanceObserver(function (list, observer, options) {
+    assert(list instanceof global.PerformanceObserverEntryList && observer === this);
+    seen.push([list.getEntries().map(entry => entry.name).join(" "), options.droppedEntriesCount]);
+  });
+  const observer = observe();
+  assert.throws(() => observer.observe(), TypeError);
+  assert.throws(() => observer.observe({ type: "mark", entryTypes: ["mark"] }), TypeError);
+  observer.observe({ type: "paint" });
+  assert.throws(() => observer.observe({ entryTypes: ["mark"] }), { name: "InvalidModificationError" });
+
+  performance.mark("before");
+  loop.longTask(5, 61.4, "self");
+  loop.longTask(100, 50, "unknown");
+  run();
+  assert.deepEqual(seen, []);
+  observer.observe({ type: "mark", buffered: true });
+  performance.mark("early", { startTime: 1 });
+  assert.equal(posted.length, 1, "one task for all of them");
+  run();
+  performance.mark("later");
+  run();
+  assert.deepEqual(seen.splice(0), [["early before", 0], ["later", undefined]]);
+  observer.observe({ type: "longtask", buffered: true });
+  const [first, second] = observer.takeRecords();
+  assert.deepEqual([first.name, first.startTime, first.duration, second.name], ["self", 5, 61, "unknown"]);
+  assert.equal(first.attribution[0].containerType, "window");
+  assert.equal(performance.getEntriesByType("longtask").length, 0);
+  run();
+  assert.deepEqual(seen, []);
+
+  const both = observe();
+  both.observe({ entryTypes: ["measure", "mark", "paint"] });
+  performance.mark("a", { startTime: 3 });
+  performance.measure("m", "early");
+  observer.disconnect();
+  run();
+  assert.deepEqual(seen, [["m a", 0]]);
 });

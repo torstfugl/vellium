@@ -2,12 +2,14 @@
 
 import { dispatchTrustedEvent, DOMException, Event, EventTarget } from "./events.js";
 
-const constructSignal = Symbol("construct AbortSignal");
+export const constructSignal = Symbol("construct AbortSignal");
 type SignalState = {
   aborted: boolean;
   reason: unknown;
   dependents: Set<WeakRef<AbortSignal>>;
   sources: Set<AbortSignal>;
+  /** What the realm's own code does before the event. */
+  algorithms: Set<() => void>;
   handler: ((event: Event) => unknown) | null;
   listener?: (event: Event) => void;
 };
@@ -34,14 +36,48 @@ function cancel(signal: AbortSignal, reason: unknown): void {
     state.dependents.clear();
   };
   visit(signal);
-  for (const target of marked) dispatchTrustedEvent(target, new Event("abort"));
+  for (const target of marked) {
+    const { algorithms } = states.get(target)!;
+    for (const algorithm of algorithms) algorithm();
+    algorithms.clear();
+    dispatchTrustedEvent(target, new Event("abort"));
+  }
+}
+
+/** Runs the algorithm when the signal aborts, before its event, until the returned function is called. */
+export function whenAborted(signal: AbortSignal, algorithm: () => void): () => void {
+  const { algorithms } = states.get(signal)!;
+  algorithms.add(algorithm);
+  return () => { algorithms.delete(algorithm); };
+}
+
+/** Has a new signal abort with the first of the others. */
+export function followSignals(signal: AbortSignal, signals: Iterable<AbortSignal>): void {
+  const inputs = [...signals];
+  if (inputs.some(input => !states.has(input))) throw new TypeError("Expected AbortSignals");
+  const aborted = inputs.find(input => input.aborted);
+  const state = states.get(signal)!;
+  if (aborted !== undefined) {
+    state.aborted = true;
+    state.reason = aborted.reason;
+    return;
+  }
+  for (const input of inputs) {
+    const source = states.get(input)!;
+    for (const original of source.sources.size === 0 ? [input] : source.sources) {
+      if (!state.sources.has(original)) {
+        state.sources.add(original);
+        states.get(original)!.dependents.add(new WeakRef(signal));
+      }
+    }
+  }
 }
 
 export class AbortSignal extends EventTarget {
   constructor(token: typeof constructSignal) {
     if (token !== constructSignal) throw new TypeError("Illegal AbortSignal constructor");
     super();
-    states.set(this, { aborted: false, reason: undefined, dependents: new Set(), sources: new Set(), handler: null });
+    states.set(this, { aborted: false, reason: undefined, dependents: new Set(), sources: new Set(), algorithms: new Set(), handler: null });
   }
 
   get aborted(): boolean { return states.get(this)!.aborted; }
@@ -71,21 +107,8 @@ export class AbortSignal extends EventTarget {
   }
 
   static any(signals: Iterable<AbortSignal>): AbortSignal {
-    const inputs = [...signals];
-    if (inputs.some(signal => !states.has(signal))) throw new TypeError("Expected AbortSignals");
-    const aborted = inputs.find(signal => signal.aborted);
-    if (aborted !== undefined) return AbortSignal.abort(aborted.reason);
     const signal = new AbortSignal(constructSignal);
-    const state = states.get(signal)!;
-    for (const input of inputs) {
-      const source = states.get(input)!;
-      for (const original of source.sources.size === 0 ? [input] : source.sources) {
-        if (!state.sources.has(original)) {
-          state.sources.add(original);
-          states.get(original)!.dependents.add(new WeakRef(signal));
-        }
-      }
-    }
+    followSignals(signal, signals);
     return signal;
   }
 
@@ -115,7 +138,10 @@ function performanceNow(): number {
 }
 
 export class AbortController {
-  #signal = new AbortSignal(constructSignal);
+  #signal: AbortSignal;
+  constructor(...own: unknown[]) {
+    this.#signal = own[0] === constructSignal ? own[1] as AbortSignal : new AbortSignal(constructSignal);
+  }
   get signal(): AbortSignal { return this.#signal; }
   abort(reason?: unknown): void { cancel(this.#signal, defaultReason(reason)); }
 }

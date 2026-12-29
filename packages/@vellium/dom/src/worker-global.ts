@@ -114,7 +114,8 @@ export function installWorkerGlobal(global: Record<PropertyKey, unknown>, host: 
     get [Symbol.toStringTag](): string { return "WorkerNavigator"; }
   }
 
-  const timing = installTiming(global, host);
+  // Long tasks are of the window, also in Chromium.
+  const timing = installTiming(global, host, false);
   installConsole(global as Record<string, unknown>, host);
   Object.assign(global, { URL: makeURL(host), URLSearchParams });
   const network = installTransport(global, host, () => location.href);

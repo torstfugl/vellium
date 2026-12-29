@@ -59,6 +59,31 @@ export function seedOverdue() {
 
 export function finishOverdue() { postOverdue(); }
 
+export function seedPriorities() {
+  const task = (text, options) => scheduler.postTask(() => note(text), options);
+  const yielding = (text, options) => scheduler.postTask(async () => {
+    note(text);
+    await scheduler.yield();
+    note(text + " yielded");
+  }, options);
+  const up = new TaskController({ priority: "background" }), down = new TaskController(), gone = new TaskController();
+  scheduler.postTask(() => { note("background"); gone.abort(); }, { priority: "background" });
+  task("moved down", { signal: down.signal });
+  task("moved up", { signal: up.signal });
+  const { port1, port2 } = new MessageChannel();
+  port2.onmessage = () => note("message");
+  port1.postMessage(null);
+  setTimeout(() => note("timer"), 0);
+  yielding("visible");
+  yielding("blocking", { priority: "user-blocking" });
+  up.setPriority("user-blocking");
+  down.setPriority("background");
+  task("gone", { signal: gone.signal, delay: 20 }).catch(error => note(error.name));
+  task("delayed", { delay: 30 });
+  setTimeout(() => note("timer 30"), 30);
+  task("delayed blocking", { delay: 30, priority: "user-blocking" });
+}
+
 export function seedNesting() {
   const repeat = setInterval(() => {
     note("interval");

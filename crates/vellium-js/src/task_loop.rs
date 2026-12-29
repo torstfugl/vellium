@@ -3,7 +3,7 @@
 //! Document-thread task turns for V8. The clock and frame deadlines are host inputs.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 
@@ -35,6 +35,41 @@ struct Posted {
     after_microtasks: Option<Global<Function>>,
 }
 
+/// The ranks that `scheduler` gives its tasks, from 0. Other tasks and timers
+/// have the one of `user-visible`. What is odd comes after its continuations.
+const RANKS: u8 = 6;
+const USUAL_RANK: u8 = 3;
+
+/// The turn of a task of `scheduler`: its rank, its place, the deadline of one
+/// that had a delay, and its own number.
+#[derive(Clone, Copy, Debug)]
+struct Turn {
+    rank: u8,
+    place: u64,
+    due: f64,
+    id: u64,
+}
+
+impl Ord for Turn {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.rank, self.place)
+            .cmp(&(other.rank, other.place))
+            .then(self.due.total_cmp(&other.due))
+            .then(self.id.cmp(&other.id))
+    }
+}
+impl PartialOrd for Turn {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl PartialEq for Turn {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for Turn {}
+
 struct Queue {
     clock: Box<dyn Fn() -> f64>,
     id: u64,
@@ -64,6 +99,17 @@ struct Line {
     patient: bool,
     /// The place of the first posted task.
     posted: Option<u64>,
+    /// The tasks of `scheduler` that can run.
+    scheduled: BTreeMap<Turn, Global<Function>>,
+    /// Those that wait for their deadline. They have no place yet.
+    delayed: Vec<(Turn, Global<Function>)>,
+}
+
+impl Line {
+    fn first_delayed(&self) -> f64 {
+        let deadlines = self.delayed.iter().map(|(turn, _)| turn.due);
+        deadlines.fold(f64::INFINITY, f64::min)
+    }
 }
 
 /// The order of the tasks and timers of all documents in an isolate. An
@@ -88,6 +134,7 @@ pub(crate) type SharedOrder = Rc<RefCell<TaskOrder>>;
 enum Task {
     Timer,
     Posted(Posted),
+    Scheduled(Global<Function>),
 }
 
 impl TaskOrder {
@@ -105,14 +152,27 @@ impl TaskOrder {
         let timers = self.lines.iter().filter_map(|line| self.timer(line));
         let first = timers.fold(f64::INFINITY, f64::min);
         self.seen.retain(|(time, _)| first <= *time);
-        if now < first {
+        let delayed = self.lines.iter().any(|line| line.first_delayed() <= now);
+        if now < first && !delayed {
             return;
         }
-        match self.seen.back_mut() {
-            Some((time, place)) if *place >= self.after_posted => *time = now,
+        let place = match self.seen.back_mut() {
+            Some((time, place)) if *place >= self.after_posted => {
+                *time = now;
+                *place
+            }
             _ => {
                 let place = self.place();
                 self.seen.push_back((now, place));
+                place
+            }
+        };
+        if !delayed {
+            return;
+        }
+        for line in &mut self.lines {
+            for (turn, callback) in line.delayed.extract_if(.., |(turn, _)| turn.due <= now) {
+                line.scheduled.insert(Turn { place, ..turn }, callback);
             }
         }
     }
@@ -134,8 +194,20 @@ impl TaskOrder {
         line.timer.map(|deadline| deadline.max(held))
     }
 
-    /// The place of what a document runs first, and the deadline if it is a timer.
-    fn first(&self, line: &Line) -> Option<(u64, f64)> {
+    /// The turn of what a document runs first.
+    fn first(&self, line: &Line) -> Option<Turn> {
+        let usual = self.first_usual(line).map(|(place, due)| Turn {
+            rank: USUAL_RANK,
+            place,
+            due,
+            id: 0,
+        });
+        let scheduled = line.scheduled.keys().next().copied();
+        usual.into_iter().chain(scheduled).min()
+    }
+
+    /// The place of the first posted task or timer, and the deadline if it is a timer.
+    fn first_usual(&self, line: &Line) -> Option<(u64, f64)> {
         let timer = self.timer(line).and_then(|deadline| {
             let (_, place) = self.seen.iter().find(|(time, _)| deadline <= *time)?;
             Some((*place, deadline))
@@ -154,7 +226,7 @@ impl TaskOrder {
             .iter()
             .filter(|line| may_run(line.id))
             .filter_map(|line| Some((self.first(line)?, line.id)))
-            .min_by(|((a, due_a), _), ((b, due_b), _)| a.cmp(b).then(due_a.total_cmp(due_b)))
+            .min()
             .map(|(_, id)| id)
     }
 
@@ -168,9 +240,13 @@ impl Queue {
         let mut order = self.order.borrow_mut();
         order.see_due_timers(now);
         let line = order.lines.iter().find(|line| line.id == self.id).unwrap();
-        let (_, deadline) = order.first(line)?;
+        let turn = order.first(line)?;
         let line = order.line(self.id);
-        if deadline.is_finite() {
+        // Posted tasks and timers have no number.
+        if turn.id != 0 {
+            return line.scheduled.remove(&turn).map(Task::Scheduled);
+        }
+        if turn.due.is_finite() {
             line.timer = None;
             return Some(Task::Timer);
         }
@@ -191,10 +267,72 @@ impl Queue {
         });
     }
 
+    /// Adds a task of `scheduler` and returns its number.
+    fn schedule(&mut self, callback: Global<Function>, rank: u8, delay: f64) -> u64 {
+        let mut order = self.order.borrow_mut();
+        let place = order.place();
+        let id = place + 1;
+        if delay > 0.0 {
+            let due = (self.clock)() + delay;
+            let turn = Turn {
+                rank,
+                place,
+                due,
+                id,
+            };
+            order.line(self.id).delayed.push((turn, callback));
+        } else {
+            order.after_posted = order.next;
+            let due = f64::NEG_INFINITY;
+            let turn = Turn {
+                rank,
+                place,
+                due,
+                id,
+            };
+            order.line(self.id).scheduled.insert(turn, callback);
+        }
+        id
+    }
+
+    /// Changes the rank of tasks that wait. They keep their place.
+    fn move_scheduled(&mut self, ids: &HashSet<u64>, rank: u8) {
+        let mut order = self.order.borrow_mut();
+        let line = order.line(self.id);
+        for (turn, _) in &mut line.delayed {
+            if ids.contains(&turn.id) {
+                turn.rank = rank;
+            }
+        }
+        let moved: Vec<_> = line
+            .scheduled
+            .extract_if(.., |turn, _| ids.contains(&turn.id))
+            .collect();
+        for (turn, callback) in moved {
+            line.scheduled.insert(Turn { rank, ..turn }, callback);
+        }
+    }
+
     fn timer(&self) -> Option<f64> {
         let order = self.order.borrow();
         let line = order.lines.iter().find(|line| line.id == self.id)?;
-        order.timer(line)
+        let delayed = Some(line.first_delayed()).filter(|due| due.is_finite());
+        order
+            .timer(line)
+            .into_iter()
+            .chain(delayed)
+            .reduce(f64::min)
+    }
+
+    /// Whether there is a task that needs no deadline to run.
+    fn is_ready(&self) -> bool {
+        !self.posted.is_empty()
+            || self
+                .order
+                .borrow()
+                .lines
+                .iter()
+                .any(|line| line.id == self.id && !line.scheduled.is_empty())
     }
 }
 
@@ -214,6 +352,10 @@ pub fn install_task_host<'s>(
         ("armTimer", Function::new(scope, arm_timer)),
         ("queueMicrotask", Function::new(scope, queue_microtask)),
         ("postTask", Function::new(scope, post_task)),
+        ("scheduleTask", Function::new(scope, schedule_task)),
+        ("moveTasks", Function::new(scope, move_tasks)),
+        ("cancelTasks", Function::new(scope, cancel_tasks)),
+        ("taskState", Function::new(scope, task_state)),
         (
             "cloneMessage",
             Function::new(scope, crate::clone_value::clone_message),
@@ -240,6 +382,8 @@ pub fn install_task_host<'s>(
         timer: None,
         patient: false,
         posted: None,
+        scheduled: BTreeMap::new(),
+        delayed: Vec::new(),
     });
     scope.set_context_slot(Queue {
         clock: Box::new(clock),
@@ -315,6 +459,79 @@ fn post_task(
     enqueue_posted(scope, callback, after_microtasks);
 }
 
+/// The numbers that `schedule_task` gave.
+fn task_numbers(scope: &mut PinScope<'_, '_>, list: Local<'_, Value>) -> Option<HashSet<u64>> {
+    let list = Local::<v8::Array>::try_from(list).ok()?;
+    (0..list.length())
+        .map(|index| {
+            let number = list.get_index(scope, index)?.number_value(scope)?;
+            Some(number as u64)
+        })
+        .collect()
+}
+
+fn schedule_task(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut result: v8::ReturnValue,
+) {
+    let rank = args.get(1).uint32_value(scope).unwrap_or(RANKS.into());
+    let delay = args.get(2).number_value(scope).unwrap_or(0.0);
+    let (Ok(callback), true) = (
+        Local::<Function>::try_from(args.get(0)),
+        rank < RANKS.into(),
+    ) else {
+        throw_type_error(scope, "scheduleTask requires a function and a rank");
+        return;
+    };
+    let callback = Global::new(scope, callback);
+    let queue = scope.context_slot_mut::<Queue>().unwrap();
+    result.set_double(queue.schedule(callback, rank as u8, delay) as f64);
+}
+
+fn move_tasks(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    let rank = args.get(1).uint32_value(scope).unwrap_or(RANKS.into());
+    let (Some(ids), true) = (task_numbers(scope, args.get(0)), rank < RANKS.into()) else {
+        throw_type_error(scope, "moveTasks requires numbers of tasks and a rank");
+        return;
+    };
+    let queue = scope.context_slot_mut::<Queue>().unwrap();
+    queue.move_scheduled(&ids, rank as u8);
+}
+
+fn cancel_tasks(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _: v8::ReturnValue,
+) {
+    let Some(ids) = task_numbers(scope, args.get(0)) else {
+        throw_type_error(scope, "cancelTasks requires numbers of tasks");
+        return;
+    };
+    let queue = scope.context_slot::<Queue>().unwrap();
+    let mut order = queue.order.borrow_mut();
+    let line = order.line(queue.id);
+    line.delayed.retain(|(turn, _)| !ids.contains(&turn.id));
+    line.scheduled.retain(|turn, _| !ids.contains(&turn.id));
+}
+
+/// Reads what `scheduler` keeps for the task that runs, and with an argument
+/// sets it. V8 carries it to the promise reactions that the task leaves.
+fn task_state(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut result: v8::ReturnValue,
+) {
+    result.set(scope.get_continuation_preserved_embedder_data());
+    if args.length() > 0 {
+        scope.set_continuation_preserved_embedder_data(args.get(0));
+    }
+}
+
 pub(crate) fn enqueue_posted(
     scope: &mut PinScope,
     callback: Global<Function>,
@@ -330,6 +547,9 @@ fn throw_type_error(scope: &mut PinScope<'_, '_>, message: &str) {
         scope.throw_exception(error);
     }
 }
+
+/// A task that takes this long is one for the Long Tasks API.
+const LONG_TASK_MS: f64 = 50.0;
 
 /// The longest idle period, as the requestIdleCallback standard bounds it.
 pub const MAX_IDLE_PERIOD_MS: f64 = 50.0;
@@ -349,6 +569,7 @@ pub struct TaskLoop {
     idle_timeout: Global<Function>,
     begin_idle: Global<Function>,
     next_idle: Global<Function>,
+    long_task: Global<Function>,
     /// How long an idle callback can take, from those that ran, in ms.
     idle_cost: std::cell::Cell<f64>,
 }
@@ -380,6 +601,7 @@ impl TaskLoop {
             idle_timeout: binding(scope, timing, "idleTimeout")?,
             begin_idle: binding(scope, timing, "beginIdle")?,
             next_idle: binding(scope, timing, "nextIdle")?,
+            long_task: binding(scope, timing, "longTask")?,
             idle_cost: std::cell::Cell::new(0.0),
         })
     }
@@ -394,7 +616,7 @@ impl TaskLoop {
     }
 
     pub fn has_posted_tasks(&self, scope: &mut PinScope<'_, '_>) -> bool {
-        !scope.context_slot::<Queue>().unwrap().posted.is_empty()
+        scope.context_slot::<Queue>().unwrap().is_ready()
     }
 
     /// When the next idle period may start, while idle callbacks wait for one.
@@ -430,7 +652,7 @@ impl TaskLoop {
         let now = (queue.clock)();
         let timer = queue.timer();
         if start > now
-            || !queue.posted.is_empty()
+            || queue.is_ready()
             || timer.is_some_and(|deadline| deadline <= now)
             || waiting(false)
         {
@@ -444,7 +666,9 @@ impl TaskLoop {
         let next = Local::new(scope, &self.next_idle);
         let mut ran = false;
         while scope.get_current_context().get_microtask_queue().is_some() {
-            if waiting(ran) {
+            // As in Chromium, what a callback posted goes before the next one.
+            let ready = ran && scope.context_slot::<Queue>().unwrap().is_ready();
+            if ready || waiting(ran) {
                 // The callbacks that are left need not wait for the deadline.
                 let begin = Local::new(scope, &self.begin_idle);
                 let now = v8::Number::new(scope, now);
@@ -462,9 +686,24 @@ impl TaskLoop {
                 let took = (scope.context_slot::<Queue>().unwrap().clock)() - start;
                 // A long one counts for a while, since they often differ.
                 self.idle_cost.set(took.max(self.idle_cost.get() * 0.9));
+                self.report_if_long(scope, start, "self");
             }
         }
         Ok(())
+    }
+
+    /// Tells PerformanceObserver of a task from `start` until now, if it was long.
+    pub(crate) fn report_if_long(&self, scope: &mut PinScope<'_, '_>, start: f64, source: &str) {
+        let took = (scope.context_slot::<Queue>().unwrap().clock)() - start;
+        if took < LONG_TASK_MS || scope.get_current_context().get_microtask_queue().is_none() {
+            return;
+        }
+        let report = Local::new(scope, &self.long_task);
+        let start = v8::Number::new(scope, start);
+        let took = v8::Number::new(scope, took);
+        if let Some(source) = v8::String::new(scope, source) {
+            let _ = call(scope, report, &[start.into(), took.into(), source.into()]);
+        }
     }
 
     pub(crate) fn idle_cost(&self) -> std::time::Duration {
@@ -524,6 +763,7 @@ impl TaskLoop {
             Some(Task::Posted(posted)) => {
                 (Local::new(scope, posted.callback), posted.after_microtasks)
             }
+            Some(Task::Scheduled(callback)) => (Local::new(scope, callback), None),
             None => return false,
         };
         let completed = invoke(scope, callback, &[]);

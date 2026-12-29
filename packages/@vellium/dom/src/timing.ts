@@ -3,6 +3,8 @@
 import { messageListenersChanged, dispatchTrustedEvent, DOMException, Event, EventTarget, runDispatchTask } from "./events.js";
 import { reflectedEvent } from "./handlers.js";
 import { installPerformance } from "./performance.js";
+import { installScheduler, runIdleCallback } from "./scheduler.js";
+import type { SchedulerHost } from "./scheduler.js";
 
 type Callback = (...args: unknown[]) => void;
 type FrameCallback = (timestamp: number) => void;
@@ -17,7 +19,7 @@ type TimingHost = {
   queueMicrotask(callback: () => void): void;
   postTask(callback: () => void): void;
   cloneMessage(data: unknown, transfers?: unknown[]): unknown;
-};
+} & Partial<SchedulerHost>;
 
 type Timer = {
   id: number;
@@ -89,6 +91,8 @@ type TimingCallbacks = {
   idleTimeout(): number | null;
   beginIdle(deadline: number): void;
   nextIdle(): (() => void) | undefined;
+  /** Tells of a task that took 50 ms or more. */
+  longTask(startTime: number, duration: number, name: string): void;
   /** The original requestIdleCallback, whatever the page puts in its place. */
   whenIdle(callback: IdleCallback, options: { timeout: number }): number;
 };
@@ -115,7 +119,7 @@ export class MessageEvent extends Event {
   }
 }
 
-export function installTiming(global: Record<PropertyKey, unknown>, host: TimingHost): TimingCallbacks {
+export function installTiming(global: Record<PropertyKey, unknown>, host: TimingHost, measuresTasks = true): TimingCallbacks {
   let nextTimer = 1;
   let order = 0;
   let nesting = 0;
@@ -309,7 +313,9 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     idleRequests.set(id, request);
     if (timeout > 0) {
       request.timeout = internalTimer(() => {
-        if (takeIdle(id) !== undefined) callback.call(global, new IdleDeadline(deadlineToken, host.now(), true));
+        if (takeIdle(id) === undefined) return;
+        const deadline = new IdleDeadline(deadlineToken, host.now(), true);
+        runIdleCallback(host, () => callback.call(global, deadline));
       }, timeout);
     }
     return id;
@@ -340,7 +346,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     if (first.done || host.now() >= idleDeadline) return undefined;
     const request = takeIdle(first.value)!;
     const deadline = new IdleDeadline(deadlineToken, idleDeadline, false);
-    return () => request.callback.call(global, deadline);
+    return () => runIdleCallback(host, () => request.callback.call(global, deadline));
   }
 
   type MessageHandler = ((event: MessageEvent) => void) | null;
@@ -418,7 +424,8 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     constructor() { [this.port1, this.port2] = MessagePort.pair(); }
   }
 
-  installPerformance(global, host);
+  const longTask = installPerformance(global, host, measuresTasks);
+  if (host.scheduleTask !== undefined) installScheduler(global, host as SchedulerHost);
   Object.assign(global, {
     setTimeout(handler: Callback | string, delay = 0, ...args: unknown[]) {
       if (arguments.length === 0) throw new TypeError("setTimeout requires a handler");
@@ -467,5 +474,6 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     beginIdle,
     nextIdle: nextIdleCallback,
     whenIdle: requestIdleCallback,
+    longTask,
   };
 }
