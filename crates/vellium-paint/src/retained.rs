@@ -403,6 +403,7 @@ fn is_flat(fragment: &Fragment, refs: PropertyRefs) -> bool {
         && style.position == Position::Static
         && !style.floating
         && !style.flex_or_grid_item
+        && !style.atomic
         && !style.creates_context()
         && style.inside.is_empty()
         && style.top_layer.is_none()

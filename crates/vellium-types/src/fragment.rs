@@ -792,6 +792,9 @@ pub struct StackingValues {
     pub isolation: bool,
     pub floating: bool,
     pub flex_or_grid_item: bool,
+    /// Whether what is in the box is drawn in one go, as an inline-block is. It
+    /// is set for flex and grid items that can have floats among them.
+    pub atomic: bool,
     pub containment: Containment,
     pub top_layer_order: Option<u32>,
 }

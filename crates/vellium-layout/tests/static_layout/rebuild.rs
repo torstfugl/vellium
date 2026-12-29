@@ -382,7 +382,7 @@ const QUERIES: [&str; 14] = [
 ];
 
 /// Floats, and what decides where they go and what is beside them.
-const FLOATS: [Declaration; 44] = [
+const FLOATS: [Declaration; 45] = [
     ("float", "left"),
     ("float", "left"),
     ("float", "left"),
@@ -401,6 +401,7 @@ const FLOATS: [Declaration; 44] = [
     ("display", "block"),
     ("display", "inline"),
     ("display", "flex"),
+    ("display", "grid"),
     ("overflow", "hidden"),
     ("overflow", "visible"),
     ("position", "relative"),

@@ -132,6 +132,8 @@ pub(crate) struct Escapes {
     pub percent: bool,
     /// A float that boxes after this one can be beside.
     pub floats: bool,
+    /// It is a float or has one in it, at any depth.
+    pub floating: bool,
     /// Margins surely do not collapse through the box, as far as its style
     /// and boxes tell. A segment never starts with a box that is not.
     solid: bool,
@@ -421,6 +423,7 @@ impl BoxTree<'_> {
     /// Updates the stacks around a box restyled in place, as far up as what
     /// escapes the boxes changed.
     fn recheck(&mut self, mut id: Id, mut old: Escapes, fresh: &FxHashSet<Id>, enabled: bool) {
+        self.draw_items_apart(id, old);
         while let Some(parent) = self[id].parent {
             let new = self[id].escapes;
             if !fresh.contains(&parent) {
@@ -451,7 +454,23 @@ impl BoxTree<'_> {
             }
             old = self[parent].escapes;
             self[parent].escapes = escapes(self, parent);
+            self.draw_items_apart(parent, old);
             id = parent;
+        }
+    }
+
+    /// Draws the items of a flex or grid box again if it got its first float
+    /// or lost its last one, since each is then drawn in one go or no longer.
+    fn draw_items_apart(&mut self, id: Id, old: Escapes) {
+        use taffy::Display;
+        let node = &self[id];
+        if node.escapes.floating != old.floating
+            && matches!(node.style.display, Display::Flex | Display::Grid)
+        {
+            for index in 0..node.children.len() {
+                let item = self[id].children[index];
+                self.boxes.mark_stale(item);
+            }
         }
     }
 
@@ -638,13 +657,21 @@ impl BoxTree<'_> {
         };
         let Some(reason) = reason else {
             let mut items = segments.iter().flat_map(|&segment| &self[segment].children);
-            let floats = items.any(|&item| self[item].escapes.floats);
-            if let Some(stack) = &mut self[stack].stack {
-                stack.floats |= floats;
+            let old = self[stack].escapes;
+            // Nothing else can escape the items of a stack with segments.
+            let changed = old.floating || items.any(|&item| self[item].escapes.floating);
+            if changed {
+                let new = escapes(self, stack);
+                self[stack].escapes = new;
+                let mut items = self[stack].children.iter();
+                let floats = items.any(|&item| self[item].escapes.floats);
+                if let Some(stack) = &mut self[stack].stack {
+                    stack.floats = floats;
+                }
             }
             self.counts.stacks_segmented += 1;
             self.cut_again(stack, segments);
-            return None;
+            return changed.then_some((stack, old));
         };
         self.flatten(stack, reason);
         let old = self[stack].escapes;
@@ -950,6 +977,7 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
         inner.placed_absolute |= child.placed_absolute;
         inner.placed_fixed |= child.placed_fixed;
         inner.floats |= child.floats;
+        inner.floating |= child.floating;
     }
     let out_of_flow = style.position.is_out_of_flow();
     inner.absolute &= !node.claims.absolute;
@@ -982,6 +1010,7 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
             }
         },
         floats: style.float.is_floated() || inner.floats && shares_floats(tree, node),
+        floating: style.float.is_floated() || inner.floating,
         solid: solid(tree, id),
     }
 }

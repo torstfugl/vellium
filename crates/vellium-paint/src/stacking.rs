@@ -112,7 +112,7 @@ impl Context {
 }
 
 /// The actual stacking context owns positioned and stacking descendants of
-/// atomic in-flow groups such as floats and inline-blocks.
+/// atomic in-flow groups such as floats, inline-blocks and some flex items.
 pub(crate) fn paint_order(
     fragments: &[PaintFragment],
     root: FragmentId,
@@ -180,7 +180,11 @@ pub(crate) fn paint_order(
                 top_layer.push((order, inner));
             }
             (inner, inner)
-        } else if positioned || style.floating || style.display == Display::InlineBlock {
+        } else if positioned
+            || style.floating
+            || style.atomic
+            || style.display == Display::InlineBlock
+        {
             let inner = contexts.len();
             contexts.push(Context {
                 root: Some(index),

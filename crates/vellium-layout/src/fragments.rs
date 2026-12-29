@@ -364,6 +364,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             scroll_owner: around.scroll_owner,
             content: around.content,
             flex_or_grid_item: parent.is_some_and(lays_out_items),
+            atomic: parent.is_some_and(lays_out_items)
+                && node
+                    .parent
+                    .is_some_and(|parent| self.tree[parent].escapes.floating),
         };
         let emission = &node.emission;
         let moved = origin != emission.origin;
@@ -378,7 +382,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             } == context
         });
         let stale = emission.stale
-            || old.is_none_or(|old| old.flex_or_grid_item != context.flex_or_grid_item)
+            || old.is_none_or(|old| {
+                old.flex_or_grid_item != context.flex_or_grid_item || old.atomic != context.atomic
+            })
             // Their art is drawn at an absolute position.
             || moved && matches!(node.content, Content::Control(_))
             || emission.recolored
@@ -631,6 +637,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 scroll_owner: around.scroll_owner,
                 content: Rect::default(),
                 flex_or_grid_item: false,
+                atomic: false,
             }),
             origin: rect.origin,
             pass: self.out.pass,

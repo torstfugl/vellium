@@ -45,6 +45,7 @@ impl Emitter<'_, '_> {
             scroll_owner: around.scroll_owner,
             content: around.content,
             flex_or_grid_item: false,
+            atomic: false,
         };
         let Content::Inline(inline) = &data.content else {
             unreachable!("a paragraph")

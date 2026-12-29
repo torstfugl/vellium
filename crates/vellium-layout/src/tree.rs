@@ -175,6 +175,8 @@ pub(crate) struct Context {
     /// The parent's content box, which limits a sticky box.
     pub content: Rect,
     pub flex_or_grid_item: bool,
+    /// Such an item in a box with floats.
+    pub atomic: bool,
 }
 
 #[derive(Debug)]

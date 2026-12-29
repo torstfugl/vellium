@@ -695,6 +695,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> inpu
         inside: stacking.inside.clone(),
         floating: stacking.floating,
         flex_or_grid_item: stacking.flex_or_grid_item,
+        atomic: stacking.atomic,
         top_layer: stacking.top_layer_order,
         isolation: stacking.isolation,
         will_move: props.will_change_transform && takes_transform,
