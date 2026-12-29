@@ -19,3 +19,5 @@ The source is from the crates.io release at Parley commit
 - `line_break.rs`: a line that wraps at a soft hyphen shows a hyphen and has the
   room for it, and `data.rs` counts it in the content widths. Whoever overrides
   the opportunities reads `TextStyle::soft_hyphens`.
+- `shape/mod.rs`: an emoji takes the emoji font before the generic families, and
+  before all fonts if the text asks for one with U+FE0F.

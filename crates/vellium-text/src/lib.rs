@@ -462,3 +462,52 @@ fn shares_one_font_mapping_across_relayouts_and_contexts() {
     }
     std::fs::remove_file(&file).unwrap();
 }
+
+/// Emoji are in color where the system has a font for them, whatever other fonts
+/// have a drawing.
+#[cfg(test)]
+#[test]
+fn emoji_come_from_the_font_for_them() {
+    use parley::{FontFamily, FontFamilyName, GenericFamily, TextStyle};
+
+    fn font_of(fonts: &mut Fonts, text: &str, family: GenericFamily) -> Option<u64> {
+        let families = vec![
+            FontFamilyName::Named("No such font".into()),
+            FontFamilyName::Generic(family),
+        ];
+        let mut builder = fonts
+            .layout
+            .style_run_builder(&mut fonts.context, text, 1.0, true);
+        let style = builder.push_style(TextStyle {
+            font_family: FontFamily::List(families.into()),
+            ..TextStyle::default()
+        });
+        builder.push_style_run(style, ..);
+        let mut layout = builder.build(text);
+        layout.break_all_lines(None);
+        let line = layout.lines().next()?;
+        line.items().find_map(|item| match item {
+            parley::PositionedLayoutItem::GlyphRun(run) => Some(run.run().font().data.id()),
+            parley::PositionedLayoutItem::InlineBox(_) => None,
+        })
+    }
+
+    let mut fonts = Fonts::default();
+    let installed = installed::EMOJI
+        .iter()
+        .any(|name| fonts.context.collection.family_id(name).is_some());
+    if !installed {
+        return;
+    }
+    let emoji = font_of(&mut fonts, "\u{1f600}", GenericFamily::Emoji);
+    assert!(emoji.is_some());
+    for text in ["\u{1f600}", "\u{263a}\u{fe0f}", "\u{1f1f3}\u{1f1f4}"] {
+        assert_eq!(
+            font_of(&mut fonts, text, GenericFamily::SansSerif),
+            emoji,
+            "{text}"
+        );
+    }
+    let letters = font_of(&mut fonts, "abc", GenericFamily::SansSerif);
+    assert_ne!(letters, emoji);
+}

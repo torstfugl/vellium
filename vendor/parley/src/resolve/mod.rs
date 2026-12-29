@@ -128,6 +128,8 @@ pub(crate) struct ResolveContext {
     variations: Cache<FontVariation>,
     features: Cache<FontFeature>,
     tmp_families: Vec<FamilyId>,
+    /// Vellium: how many of the last families resolved come before the first generic one.
+    named_families: usize,
     tmp_variations: Vec<FontVariation>,
     tmp_features: Vec<FontFeature>,
 }
@@ -182,6 +184,8 @@ impl ResolveContext {
         ResolvedStyle {
             parent: 0,
             font_family: self.resolve_font_family(fcx, &raw_style.font_family),
+            // Set by the line above.
+            named_families: self.named_families,
             font_size: raw_style.font_size * scale,
             font_width: raw_style.font_width,
             font_style: raw_style.font_style,
@@ -252,6 +256,7 @@ impl ResolveContext {
             },
             FontFamily::List(families) => {
                 let families: &[FontFamilyName<'_>] = families.borrow();
+                self.named_families = usize::MAX;
                 for family in families {
                     match family {
                         FontFamilyName::Named(name) => {
@@ -260,6 +265,8 @@ impl ResolveContext {
                             }
                         }
                         FontFamilyName::Generic(family) => {
+                            self.named_families =
+                                self.named_families.min(self.tmp_families.len());
                             self.tmp_families
                                 .extend(fcx.collection.generic_families(*family));
                         }
@@ -415,6 +422,8 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) parent: u16,
     /// `font-family`.
     pub(crate) font_family: Resolved<FamilyId>,
+    /// Vellium: how many of them come before the first generic family.
+    pub(crate) named_families: usize,
     /// Font size.
     pub(crate) font_size: f32,
     /// Font width.
@@ -464,7 +473,10 @@ impl<B: Brush> ResolvedStyle<B> {
     pub(crate) fn apply(&mut self, property: ResolvedProperty<B>) {
         use ResolvedProperty::*;
         match property {
-            FontFamily(value) => self.font_family = value,
+            FontFamily(value) => {
+                self.font_family = value;
+                self.named_families = usize::MAX;
+            }
             FontSize(value) => self.font_size = value,
             FontWidth(value) => self.font_width = value,
             FontStyle(value) => self.font_style = value,

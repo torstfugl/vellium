@@ -39,6 +39,9 @@ const MORE_SYMBOLS: &[&str] = if cfg!(windows) {
     &["Noto Sans Math", "DejaVu Sans"]
 };
 
+/// The fonts with colored emoji.
+pub(crate) const EMOJI: &[&str] = &["Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji"];
+
 fn read_with_symbols() -> Collection {
     let mut fonts = Collection::default();
     // Fontique falls back to the font for Han after that of any other script.
@@ -50,6 +53,13 @@ fn read_with_symbols() -> Collection {
     };
     let (first, last) = (named(SYMBOLS), named(MORE_SYMBOLS));
     fonts.set_fallbacks(han, first.into_iter().chain(system).chain(last));
+    // Fontique can put a font with some drawings of emoji first.
+    let generic = fontique::GenericFamily::Emoji;
+    if let Some(emoji) = EMOJI.iter().find_map(|name| fonts.family_id(name)) {
+        let others: Vec<_> = fonts.generic_families(generic).collect();
+        let others = others.into_iter().filter(|&other| other != emoji);
+        fonts.set_generic_families(generic, std::iter::once(emoji).chain(others));
+    }
     fonts
 }
 

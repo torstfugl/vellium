@@ -331,7 +331,14 @@ impl<'a, 'b, B: Brush> parley_engine::FontSelector for FontSelector<'a, 'b, B> {
             if is_emoji {
                 use core::iter::once;
                 let emoji_family = QueryFamily::Generic(GenericFamily::Emoji);
-                self.query.set_families(fonts.chain(once(emoji_family)));
+                // Vellium: as in Chromium, the fonts that a page names come first, unless the text
+                // asks for an emoji. The other fonts of the system come last.
+                let asks = cluster.chars().iter().any(|char| char.ch == '\u{fe0f}');
+                let own = if asks { 0 } else { style.named_families };
+                let own = own.min(fonts.len());
+                self.query.set_families(
+                    fonts.clone().take(own).chain(once(emoji_family)).chain(fonts.skip(own)),
+                );
                 self.fonts_id = None;
                 self.query_yields_font = None;
             } else if self.fonts_id != Some(fonts_id) {
