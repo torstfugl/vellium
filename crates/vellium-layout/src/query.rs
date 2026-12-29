@@ -2,6 +2,7 @@
 
 use std::{
     cell::Cell,
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
 };
 
@@ -110,25 +111,36 @@ impl BoxIndex {
         }
         for owner in reordered {
             let boxes = self.boxes.get_mut(&owner).expect("an indexed element");
-            boxes.sort_by_cached_key(|&id| tree_position(tree, id));
+            let mut ways: Vec<_> = boxes.iter().map(|&id| (way_to(tree, id), id)).collect();
+            ways.sort_by(|(a, _), (b, _)| in_tree_order(tree, a, b));
+            *boxes = ways.into_iter().map(|(_, id)| id).collect();
         }
     }
 }
 
-/// The child indices on the way from the root, which sort in tree order.
-fn tree_position(tree: &FragmentTree, id: FragmentId) -> Vec<usize> {
-    let mut position = Vec::new();
-    let mut child = id;
-    while let Some(parent) = tree.nodes[&child].parent {
-        let index = tree.nodes[&parent]
-            .children
-            .iter()
-            .position(|&sibling| sibling == child);
-        position.push(index.unwrap_or(usize::MAX));
-        child = parent;
+/// The fragments on the way from the root to `id`.
+fn way_to(tree: &FragmentTree, id: FragmentId) -> Vec<FragmentId> {
+    let mut way: Vec<_> = std::iter::successors(Some(id), |id| tree.nodes[id].parent).collect();
+    way.reverse();
+    way
+}
+
+/// Orders two fragments by where their ways part. The children there can be all
+/// blocks of a page, so this looks at no others.
+fn in_tree_order(tree: &FragmentTree, a: &[FragmentId], b: &[FragmentId]) -> Ordering {
+    let shared = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let (Some(first), Some(second)) = (a.get(shared), b.get(shared)) else {
+        return a.len().cmp(&b.len());
+    };
+    let Some(around) = shared.checked_sub(1).map(|last| &tree.nodes[&a[last]]) else {
+        return Ordering::Equal;
+    };
+    let mut children = around.children.iter();
+    match children.find(|&id| id == first || id == second) {
+        Some(id) if id == first => Ordering::Less,
+        Some(_) => Ordering::Greater,
+        None => Ordering::Equal,
     }
-    position.reverse();
-    position
 }
 
 /// Whether an element takes no place in the inline box around it.
