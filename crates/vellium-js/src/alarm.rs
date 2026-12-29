@@ -143,7 +143,13 @@ mod tests {
                 .collect();
             late.sort_unstable();
             // The middle one, since a busy machine can hold up some of them.
-            assert!(late[7] < Duration::from_millis(5), "{wait:?} {late:?}");
+            if late[7] >= Duration::from_millis(5) {
+                // Tells a machine that is late for everyone from a late alarm.
+                let start = Instant::now();
+                (0..15).for_each(|_| thread::sleep(wait));
+                let sleeps = start.elapsed() / 15;
+                panic!("{wait:?} {late:?}, and a sleep takes {sleeps:?}");
+            }
         }
     }
 

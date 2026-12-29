@@ -136,34 +136,50 @@ fn a_key_that_came_during_another_goes_before_what_that_one_posted() {
     runner
         .eval(
             "globalThis.order = [];
-             onkeydown = ({ key }) => {
+             globalThis.ends = [];
+             globalThis.came = 0;
+             onkeydown = ({ key, timeStamp }) => {
                order.push(key);
+               came = timeStamp;
                setTimeout(() => order.push('task of ' + key), 0);
                const start = performance.now();
                while (performance.now() < start + 150);
+               ends.push(performance.now());
              };",
         )
         .unwrap();
     let (send, receive) = mpsc::channel();
-    let (reply, response) = mpsc::channel();
     let user = std::thread::spawn(move || {
-        for (key, wait) in [("a", 50), ("b", 600)] {
-            send.send(DocumentTask::Input {
-                coordinates: None,
-                task: key_task(Instant::now(), key, "KeyA", 0),
-                reply: None,
-            })
-            .unwrap();
-            std::thread::sleep(Duration::from_millis(wait));
+        // A busy machine can send the second key after the first is done. That
+        // says nothing about the order, so it goes again.
+        for _ in 0..10 {
+            for (key, wait) in [("a", 50), ("b", 600)] {
+                send.send(DocumentTask::Input {
+                    coordinates: None,
+                    task: key_task(Instant::now(), key, "KeyA", 0),
+                    reply: None,
+                })
+                .unwrap();
+                std::thread::sleep(Duration::from_millis(wait));
+            }
+            let (reply, response) = mpsc::channel();
+            let script = "(() => {
+                const during = came < ends[0] - 20;
+                return [during, order.splice(0).join(), ends.splice(0).length];
+            })()"
+                .into();
+            send.send(DocumentTask::Eval { script, reply }).unwrap();
+            let seen = response.recv().unwrap().unwrap();
+            if seen.starts_with("[true") {
+                return seen;
+            }
         }
-        let script = "order.join()".into();
-        send.send(DocumentTask::Eval { script, reply }).unwrap();
+        panic!("the second key never came during the first");
     });
     runner.run(receive, |_| {}).unwrap();
-    user.join().unwrap();
     assert_eq!(
-        response.recv().unwrap().unwrap(),
-        r#""a,b,task of a,task of b""#
+        user.join().unwrap(),
+        r#"[true,"a,b,task of a,task of b",2]"#
     );
 }
 
