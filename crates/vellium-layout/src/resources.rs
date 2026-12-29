@@ -597,7 +597,7 @@ impl Uploads {
         Ok(all_new)
     }
 
-    /// Sends what the fragments draw with, each given with the origin of
+    /// Sends what the fragments draw with, each text given with the origin of
     /// its space, and the glyphs that [`Self::fit`] found missing.
     pub fn prepare<'a>(
         &mut self,

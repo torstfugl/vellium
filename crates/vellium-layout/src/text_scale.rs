@@ -324,6 +324,12 @@ impl TextScales {
     /// screen away, below a transform that scales them. Tells which text is new
     /// or has another place or scale than the last time.
     pub fn find_near(&mut self, tree: &FragmentTree) -> NearChanges {
+        if self.spaces.is_empty() {
+            self.units.clear();
+            self.units.skip_changes(tree);
+            self.images.clear();
+            return NearChanges::between(&std::mem::take(&mut self.near), &[]);
+        }
         let screen = tree.nodes[&tree.root].border_box;
         let Size { width, height } = screen.size;
         let reach = Rect::new(

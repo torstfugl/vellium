@@ -24,7 +24,8 @@ use vellium_types::{
         Query, QueryValue, ResizeBox, ResizeDelivery, ScrollerOffset, SelectMode, TextMetrics,
     },
     fragment::{
-        DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, MirrorRead, PaintValues,
+        DisplayKind, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, MirrorRead,
+        PaintValues,
     },
     journal::{Opcode, Record, SELECTION_KEEP_SCROLL},
     render::{FrameDemand, ResourceSender, ResourceUpdate, Viewport},
@@ -623,8 +624,12 @@ impl<'pack> StaticDocument<'pack> {
             .chain(&rescaled)
             .filter_map(|id| {
                 let fragment = snapshot.nodes.get(id)?;
-                crate::resources::draws_unscaled(fragment, dpr)
-                    .then(|| (fragment, snapshot.origin_among(fragment, &mut origins)))
+                // Only the bitmaps of glyphs depend on where their space starts.
+                let origin = match fragment.content {
+                    FragmentContent::Text(_) => snapshot.origin_among(fragment, &mut origins),
+                    _ => Point::default(),
+                };
+                crate::resources::draws_unscaled(fragment, dpr).then_some((fragment, origin))
             });
         let images = crate::resources::ImagesNear {
             scales: self.text_scales.images(),
