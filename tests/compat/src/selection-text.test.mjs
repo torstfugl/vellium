@@ -24,6 +24,7 @@ const cases = [
   ["<div id=a><table><tbody><tr><td></td><td>b</td></tr><tr><td>c</td><td></td></tr></tbody></table></div>", all],
   ["<div id=a>a<span style='position:absolute'>b</span>c<span style='float:left'>d</span><span style='display:inline-block'>e</span></div>", all],
   ["<div id=a style='display:flex'><span>a</span><span>b</span></div>", all],
+  ["<div id=a style='display:flex'><i style='float:left'>a</i><b style='display:contents'><i style='float:right'>b</i></b><div>c<i style='float:left'>d</i></div></div>", all],
   ["<div id=a>a <span style='display:none'>h</span> b <span style='visibility:hidden'>v</span> c<span style='user-select:none'>n</span></div>", all],
   ["<div id=a>x<textarea>t</textarea>y<input value=q><select><option>o</option></select><button>z</button></div>", all],
   ["<div id=a style='text-transform:uppercase'>straße</div>", all],

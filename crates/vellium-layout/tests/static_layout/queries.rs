@@ -3045,6 +3045,41 @@ fn document_selection_copies_selectable_spans_and_resolves_pointer_units() {
     assert_eq!(layout.selection_text(&doc, (b, 1), (b, 0)), "B");
 }
 
+/// `float` does nothing to an item, so a line breaks beside one as beside any
+/// other block.
+#[test]
+fn selection_text_goes_on_beside_a_float_but_not_beside_an_item() {
+    use super::{Cascade, LayoutEngine, Url, screen};
+    for (display, all) in [
+        ("block", "abcd"),
+        ("flex", "a\nb\ncd"),
+        ("grid", "a\nb\ncd"),
+    ] {
+        let css =
+            format!("#all {{ display: {display} }} b {{ display: contents }} i {{ float: left }}");
+        let mut f = Fixture::new(&css);
+        let root = f.element(BODY, "div", &[("id", "all")]);
+        let item = f.element(root, "i", &[]);
+        f.text(item, "a");
+        let none = f.element(root, "b", &[]);
+        let item = f.element(none, "i", &[]);
+        f.text(item, "b");
+        let last = f.element(root, "span", &[]);
+        f.text(last, "c");
+        let float = f.element(last, "i", &[]);
+        f.text(float, "d");
+        let pack = f.pack();
+        let media = screen(VIEWPORT.width, VIEWPORT.height, 1.0);
+        let url = Url::parse("https://app.test/").unwrap();
+        let (mut doc, _, mut cascade) = Cascade::from_pack(&pack, url, media.clone()).unwrap();
+        cascade.update(&mut doc, media).unwrap();
+        let mut layout = LayoutEngine::default();
+        layout.layout(&doc, &cascade, VIEWPORT);
+        let (start, end) = ((id(root), 0), (id(root), 3));
+        assert_eq!(layout.selection_text(&doc, start, end), all, "{display}");
+    }
+}
+
 /// The expected strings are what the pinned Chromium's `Selection.toString()`
 /// returns for the same markup.
 #[test]

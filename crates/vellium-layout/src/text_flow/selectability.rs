@@ -413,11 +413,26 @@ fn is_block(document: &Document, node: NodeId) -> bool {
     document.computed_style(node).is_some_and(|css| {
         let display = css.get_display();
         !css.get_box().position.is_absolutely_positioned()
-            && !css.get_box().float.is_floating()
+            && (!css.get_box().float.is_floating() || is_item(document, node))
             && (matches!(
                 display.outside(),
                 DisplayOutside::Block | DisplayOutside::TableCaption
             ) || display.inside() == DisplayInside::TableRow)
+    })
+}
+
+/// Whether an element is an item of a flex or grid container, where `float` does
+/// nothing.
+fn is_item(document: &Document, node: NodeId) -> bool {
+    let around = ancestors(document, node)
+        .skip(1)
+        .filter_map(|around| document.computed_style(around))
+        .find(|css| !css.get_display().is_contents());
+    around.is_some_and(|css| {
+        matches!(
+            css.get_display().inside(),
+            DisplayInside::Flex | DisplayInside::Grid
+        )
     })
 }
 
