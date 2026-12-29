@@ -82,3 +82,18 @@ test("declarations set one by one read the same as their text", () => {
     }
   }
 });
+
+test("inline style text without functions reads as the same text with a comment in it does", () => {
+  const document = installDOM({});
+  const parts = ["color: red", " COLOR : blue ", "width:10px", "", "  ", "nonsense", ": 1px", "margin: 0 auto", "--x: a:b", "--x:", "height: ", "bogus: 1"];
+  for (let seed = 0; seed < 500; seed++) {
+    let state = seed * 7919;
+    const text = Array.from({ length: 1 + seed % 6 }, () => parts[(state = state * 31 + 17 & 0xffff) % parts.length]).join(";");
+    const [plain, general] = [text, `/**/${text}`].map(value => {
+      const { style } = document.createElement("p");
+      style.cssText = value;
+      return [style.cssText, ...Array.from({ length: style.length }, (_, index) => style.item(index))];
+    });
+    assert.deepEqual(plain, general, text);
+  }
+});

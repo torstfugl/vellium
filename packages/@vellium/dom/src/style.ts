@@ -131,6 +131,17 @@ function specified(owner: InlineStyle, name: string, value: string): string | nu
 function parse(owner: InlineStyle, text: string | null = owner.read()): Map<string, Declaration> {
   const result = new Map<string, Declaration>();
   if (!text) return result;
+  // Without any of these, every semicolon ends a declaration and none has a priority.
+  if (!/["'\\()[\]{}/!]/.test(text)) {
+    for (const declaration of text.split(";")) {
+      const colon = declaration.indexOf(":");
+      if (colon < 0) continue;
+      const name = canonical(declaration.slice(0, colon).trim());
+      const value = supported(name, owner) ? specified(owner, name, declaration.slice(colon + 1).trim()) : null;
+      if (value) result.set(name, { value, important: false });
+    }
+    return result;
+  }
   for (const declaration of declarations(text.replace(/\/\*[\s\S]*?\*\//g, ""))) {
     const colon = declaration.indexOf(":");
     if (colon < 0) continue;
