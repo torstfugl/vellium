@@ -38,3 +38,6 @@ with `Vellium:` marks it. The tests are in
   not enough. `Cargo.toml` turns floats on wherever blocks are.
 - `block.rs`, `float.rs`: a box with a context of its own counts its width beside
   the floats before it in what its parent is sized by.
+- `traits.rs`: the tree can say that a block only groups some of the children of
+  the block around it (`is_group`). Margins and floats at its start then go where
+  they would without the group.
