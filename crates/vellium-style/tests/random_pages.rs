@@ -516,3 +516,17 @@ fn an_element_without_a_slot_restyles_those_after_it() {
         assert_restyled([rule, ""], &[&hide[..], &[set(116, "class", "b")]].concat());
     }
 }
+
+#[test]
+fn parts_follow_the_attributes_that_name_them() {
+    let rule = "div::part(p) { width: 7px }";
+    let part = [set(102, "part", "p"), Edit::Update];
+    assert_restyled([rule, ""], &part);
+    assert_restyled([rule, ""], &[&part[..], &[set(102, "part", "q")]].concat());
+    // The document names a part of the tree in a shadow tree.
+    let inner = [set(112, "part", "q"), Edit::Update];
+    let export = [set(110, "exportparts", "q: p"), Edit::Update];
+    assert_restyled([rule, ""], &[&inner[..], &export].concat());
+    let edits = [&inner[..], &export, &[set(110, "exportparts", "")]].concat();
+    assert_restyled([rule, ""], &edits);
+}

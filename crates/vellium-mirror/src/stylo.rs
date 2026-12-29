@@ -211,6 +211,25 @@ impl NodeRef<'_> {
         self.mark_ancestors_dirty();
     }
 
+    /// Restyles the parts in the shadow tree of an element, and those that the
+    /// shadow trees in it export.
+    fn restyle_parts(self) {
+        let mut pending = vec![self];
+        while let Some(host) = pending.pop() {
+            let Some(root) = TElement::shadow_root(&host) else {
+                continue;
+            };
+            for element in root.dom_descendants().filter_map(|node| node.as_element()) {
+                if element.has_part_attr() {
+                    element.add_hint(RestyleHint::RESTYLE_SELF);
+                }
+                if element.exports_any_part() {
+                    pending.push(element);
+                }
+            }
+        }
+    }
+
     fn flags(self) -> ElementSelectorFlags {
         ElementSelectorFlags::from_bits_retain(self.0.selector_flags.get())
     }
@@ -1697,7 +1716,15 @@ impl Document {
                     continue;
                 }
                 node.handled_snapshot.set(false);
-                snapshot_map.insert(TNode::opaque(&element), snapshot(old, new));
+                let snapshot = snapshot(old, new);
+                for attr in &snapshot.changed_attrs {
+                    match &*attr.0 {
+                        "part" => element.add_hint(RestyleHint::RESTYLE_SELF),
+                        "exportparts" => element.restyle_parts(),
+                        _ => {}
+                    }
+                }
+                snapshot_map.insert(TNode::opaque(&element), snapshot);
                 let old = &old.element;
                 let [hints, cell_hints] = super::hints::changed(old, new);
                 if node.has_data.get()
