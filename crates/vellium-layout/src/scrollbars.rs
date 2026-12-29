@@ -789,10 +789,20 @@ pub(crate) fn layout(
         }
     }
     for bar in bars.0.values() {
-        if !tree[bar.id].emission.stale {
+        let emission = &tree[bar.id].emission;
+        let stale = emission.stale;
+        if !(stale || emission.reached) {
             continue;
         }
         let style = appearance::resolve(bar, tree, document, cascade, theme);
+        if tree[bar.id].scrollbars.as_deref() == style.as_ref() {
+            continue;
+        }
         tree[bar.id].scrollbars = style.map(std::sync::Arc::new);
+        if !stale {
+            // A transform changed what the box scrolls. A scrollbar that takes
+            // up no room comes and goes without a layout.
+            tree.boxes.mark_stale(bar.id);
+        }
     }
 }

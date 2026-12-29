@@ -23,8 +23,8 @@ use vellium_paint::{ClipShape, Frame, ProjectionCache, PropertyRefs, SelectionPa
 use vellium_types::{
     DocumentId, NodeId, Point, Rect, Size,
     a11y::accesskit::TreeId,
-    engine::{DocumentEngine, FrameInput, Pseudo, Query, QueryValue, SelectMode},
-    fragment::{FragmentKind, FragmentTree},
+    engine::{DocumentEngine, FrameInput, Pseudo, Query, QueryValue, ScrollbarTheme, SelectMode},
+    fragment::{Fragment, FragmentKind, FragmentTree},
     journal::{ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, Opcode},
     render::ResourceSeq,
 };
@@ -68,6 +68,8 @@ enum Op {
     Scroll(u32, f32, f32),
     Focus(u32, bool),
     Resize(f32, f32),
+    /// Has scrollbars take up no room from here on.
+    OverlayScrollbars,
     /// Reads that make the engine update part of what is pending.
     ReadStyle(u32),
     ReadBox(u32),
@@ -606,6 +608,18 @@ fn bars(side: &Side<'_>) -> Bars {
         .collect()
 }
 
+/// The scrollbars that show, also those that take up no room.
+fn shown(fragment: &Fragment) -> [bool; 2] {
+    let gutter = fragment.scroll.as_deref().map(|scroll| scroll.gutter);
+    let room = gutter.map_or([0.0; 2], |gutter| {
+        [gutter.bottom, gutter.left + gutter.right]
+    });
+    let look = fragment.style.box_paint.scrollbars.as_deref();
+    let over = look.filter(|look| look.overlay);
+    let over = over.map_or([0.0; 2], |look| look.thickness);
+    [0, 1].map(|axis| room[axis] > 0.0 || over[axis] > 0.0)
+}
+
 /// The elements around one, from itself up, with their `display`.
 type Around = Vec<(u32, String)>;
 
@@ -721,7 +735,19 @@ fn overflows(
     model: &Model,
     frame: &FrameInput<'_>,
 ) -> Result<(), Failure> {
-    let plain = bars(plain);
+    let plain: HashMap<Place, [bool; 2]> = plain
+        .engine
+        .snapshot()
+        .0
+        .nodes
+        .values()
+        .filter_map(|fragment| {
+            let name = *plain.names.get(&fragment.owner.raw())?;
+            // An anonymous box of the same element has none.
+            let axes = shown(fragment);
+            (axes != [false; 2]).then_some(((name, fragment.kind as u8), axes))
+        })
+        .collect();
     let fragments: Vec<_> = side
         .engine
         .snapshot()
@@ -746,10 +772,11 @@ fn overflows(
             Kind::Element("textarea") => 1.0,
             _ => 0.0,
         };
-        let has = [gutter.bottom > 0.0, gutter.left + gutter.right > 0.0];
+        let has = shown(&fragment);
         let new = plain
             .get(&(name, fragment.kind as u8))
-            .map_or([false; 2], |(_, axes)| *axes);
+            .copied()
+            .unwrap_or_default();
         let mut computed = |name, properties: [&str; 2]| {
             properties.map(|property| {
                 let query = Query::ComputedStyle {
@@ -840,6 +867,7 @@ struct Model {
     sheets: [Vec<String>; SHEETS],
     focused: Option<u32>,
     size: Size,
+    scrollbars: ScrollbarTheme,
 }
 
 fn css(within: &str, selector: &str, declarations: &[Declaration]) -> String {
@@ -871,6 +899,7 @@ impl Model {
             sheets: Default::default(),
             focused: None,
             size: super::VIEWPORT,
+            scrollbars: ScrollbarTheme::Fluent,
         }
     }
 
@@ -1126,6 +1155,7 @@ impl Model {
                 side.record(Opcode::Focus, name, flags, 0);
             }
             &Op::Resize(width, height) => self.size = Size { width, height },
+            Op::OverlayScrollbars => self.scrollbars = ScrollbarTheme::MacOverlay,
             Op::ReadStyle(_) | Op::ReadBox(_) | Op::Select(_) | Op::Frame(..) => {}
         }
         true
@@ -1212,6 +1242,7 @@ impl Model {
 
     fn input(&self) -> FrameInput<'static> {
         let mut frame = input();
+        frame.media.scrollbars.theme = self.scrollbars;
         let viewport = &mut frame.tick.viewport;
         viewport.css = self.size;
         viewport.device = [self.size.width as u32, self.size.height as u32];
@@ -2469,7 +2500,7 @@ fn report(ops: &[Op], Failure(kind, text): &Failure) -> String {
 }
 
 /// Runs the seeds that a variable names, or else the usual ones.
-fn run_seeds(variable: &str, usual: &str, mixed: bool) {
+fn run_seeds(variable: &str, usual: &str, mixed: bool, overlay: bool) {
     let seeds = std::env::var(variable);
     let is_usual = seeds.is_err();
     let seeds = seeds.unwrap_or_else(|_| usual.into());
@@ -2478,7 +2509,10 @@ fn run_seeds(variable: &str, usual: &str, mixed: bool) {
     let mut paths = Paths::default();
     let mut failures = Vec::new();
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
-        let ops = write(&pack, seed, mixed);
+        let mut ops = write(&pack, seed, mixed);
+        if overlay {
+            ops.insert(0, Op::OverlayScrollbars);
+        }
         if let Some(failure) = outcome(&pack, &ops, 0, &mut paths) {
             let (ops, failure) = reduce(&pack, ops, failure);
             eprintln!("seed {seed}, {}", report(&ops, &failure));
@@ -2503,10 +2537,16 @@ fn run_seeds(variable: &str, usual: &str, mixed: bool) {
 
 #[test]
 fn random_edits_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_LAYOUT_SEEDS", "5..9", false);
+    run_seeds("VELLIUM_LAYOUT_SEEDS", "5..9", false, false);
 }
 
 #[test]
 fn mixed_edits_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_MIXED_SEEDS", "5..9", true);
+    run_seeds("VELLIUM_MIXED_SEEDS", "5..9", true, false);
+}
+
+/// On macOS a scrollbar can come and go without a layout.
+#[test]
+fn edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_MIXED_SEEDS", "3..7", true, true);
 }

@@ -1053,6 +1053,59 @@ fn a_scroller_as_wide_as_its_scrollbars_leaves_the_page_its_own() {
     assert_eq!((gutter.right, gutter.bottom), (15.0, 0.0));
 }
 
+/// A transform changes what a box scrolls without a layout. Scrollbars that
+/// take up no room show and go with it, and a track gets its other style.
+#[test]
+fn a_transform_changes_scrollbars_that_leave_the_layout_alone() {
+    let css = "body { margin: 0 } .port { width: 100px; height: 60px; overflow: auto }
+        .port div { width: 40px; height: 40px }
+        .own { overflow: scroll } .own::-webkit-scrollbar { width: 10px; height: 10px }
+        .own::-webkit-scrollbar-track:disabled { background: red }
+        .own::-webkit-scrollbar-track:enabled { background: lime }";
+    let pack = Fixture::new(css).pack();
+    for theme in [ScrollbarTheme::MacOverlay, ScrollbarTheme::Fluent] {
+        let engine = |full| {
+            let (send, updates) = resource_channel();
+            std::mem::forget(updates);
+            StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send)
+                .unwrap()
+                .with_visible_scrollbars(true)
+                .with_full_layout(full)
+        };
+        let (mut updated, mut reference) = (engine(false), engine(true));
+        let mut edits = Edits::new();
+        let ports = ["port", "port own"].map(|class| {
+            let port = edits.element(BODY, "div", &[("class", class)]);
+            let around = edits.element(port, "div", &[]);
+            (port, edits.element(around, "div", &[]))
+        });
+        let mut looks = Vec::new();
+        for transform in ["none", "translateY(100px)", "none"] {
+            for (_, inner) in ports {
+                edits.inline_style(inner, "transform", transform);
+            }
+            edits.flush(&mut [&mut updated, &mut reference]);
+            let [new, expected] = [&mut updated, &mut reference].map(|engine| {
+                engine.update_layout(&input(theme)).unwrap();
+                ports.map(|(port, _)| {
+                    let fragment = super::find(engine.snapshot().0, port);
+                    fragment.style.box_paint.scrollbars.clone()
+                })
+            });
+            assert_eq!(new, expected, "{theme:?}, {transform}");
+            looks.push(new);
+        }
+        let [before, moved, after] = &looks[..] else {
+            unreachable!()
+        };
+        assert_eq!(before, after, "{theme:?}");
+        assert_eq!(before[0], None, "{theme:?}");
+        let thickness = moved[0].as_ref().unwrap().thickness;
+        assert_eq!(thickness, [0.0, 15.0], "{theme:?}");
+        assert!(before[1].is_some() && before[1] != moved[1], "{theme:?}");
+    }
+}
+
 /// `scrollbar-gutter: stable` leaves room at the side, and content that ends
 /// there needs no scrollbar unless there is a vertical one in it. The sizes are
 /// Chromium's.
