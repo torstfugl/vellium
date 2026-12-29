@@ -18,7 +18,7 @@ const box = (name, style, content, more = "") => `<div id=${name} class=s style=
 const tall = "<div style=height:1500px></div>";
 const page = box("a", "", lines(40)) + tall;
 const nested = box("b", "height:200px", box("a", "position:static", lines(20)) + lines(40)) + tall;
-const frame = `<iframe id=f srcdoc="<style>body{margin:0;font:16px/20px sans-serif}</style>${lines(20)}"></iframe>${tall}`;
+const frame = `<iframe id=f srcdoc="<style>body{margin:0;font:16px/20px Liberation Sans,Arial,sans-serif}</style>${lines(20)}"></iframe>${tall}`;
 // The markup, the points of the press, of a first move and of the last, and what
 // scrolled before the drag.
 const cases = {
@@ -119,7 +119,7 @@ test("the drag of a selection scrolls as in Chromium", {
   const drivers = [];
   try {
     const html = path.join(work, "index.html");
-    fs.writeFileSync(html, `<!doctype html><meta charset=utf-8><style>body{margin:0;font:16px/20px sans-serif}
+    fs.writeFileSync(html, `<!doctype html><meta charset=utf-8><style>body{margin:0;font:16px/20px Liberation Sans,Arial,sans-serif}
       .s{position:absolute;left:50px;top:50px;width:100px;height:100px;overflow:auto;scrollbar-width:none;box-sizing:border-box;
       margin:0;border:0;padding:0;font:inherit;resize:none}
       iframe{position:absolute;left:50px;top:50px;width:100px;height:100px;border:0}</style><body></body>`);
