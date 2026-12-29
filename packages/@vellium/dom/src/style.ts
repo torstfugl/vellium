@@ -20,14 +20,15 @@ const properties = new Set(`
   align-content align-items align-self alignment-baseline all animation animation-composition
   animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count
   animation-name animation-play-state animation-timing-function appearance aspect-ratio background
-  background-attachment background-clip background-color background-image background-origin
+  background-attachment background-blend-mode background-clip background-color background-image background-origin
   background-position background-position-x background-position-y background-repeat background-size
   baseline-shift baseline-source block-size border border-block border-block-color border-block-end
   border-block-end-color border-block-end-style border-block-end-width border-block-start
   border-block-start-color border-block-start-style border-block-start-width border-block-style
   border-block-width border-bottom border-bottom-color border-bottom-left-radius border-bottom-right-radius
   border-bottom-style border-bottom-width border-collapse border-color border-end-end-radius
-  border-end-start-radius border-image-outset border-image-repeat border-inline border-inline-color
+  border-end-start-radius border-image border-image-outset border-image-repeat border-image-slice border-image-source
+  border-image-width border-inline border-inline-color
   border-inline-end border-inline-end-color border-inline-end-style border-inline-end-width
   border-inline-start border-inline-start-color border-inline-start-style border-inline-start-width
   border-inline-style border-inline-width border-left border-left-color border-left-style border-left-width
@@ -68,12 +69,13 @@ const properties = new Set(`
   -webkit-align-self -webkit-animation -webkit-animation-delay -webkit-animation-direction
   -webkit-animation-duration -webkit-animation-fill-mode -webkit-animation-iteration-count
   -webkit-animation-name -webkit-animation-play-state -webkit-animation-timing-function -webkit-appearance
-  -webkit-background-clip -webkit-background-origin -webkit-background-size
+  -webkit-background-clip -webkit-background-origin -webkit-background-size -webkit-border-image
   -webkit-border-bottom-left-radius -webkit-border-bottom-right-radius -webkit-border-radius
   -webkit-border-top-left-radius -webkit-border-top-right-radius -webkit-box-orient -webkit-box-shadow
   -webkit-box-sizing -webkit-clip-path -webkit-filter -webkit-flex -webkit-flex-basis -webkit-flex-direction
   -webkit-flex-flow -webkit-flex-grow -webkit-flex-shrink -webkit-flex-wrap -webkit-font-feature-settings
   -webkit-justify-content -webkit-line-clamp -webkit-order -webkit-perspective -webkit-perspective-origin
+  -webkit-text-fill-color -webkit-text-stroke -webkit-text-stroke-color -webkit-text-stroke-width
   -webkit-transform -webkit-transform-origin -webkit-transform-style -webkit-transition
   -webkit-transition-delay -webkit-transition-duration -webkit-transition-property
   -webkit-transition-timing-function -webkit-user-select

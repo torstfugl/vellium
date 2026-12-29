@@ -22,6 +22,18 @@ test("inline styles keep every property the engine draws", () => {
   assert.ok("transitionTimingFunction" in style);
 });
 
+test("inline styles keep what paints backgrounds, borders and strokes of text", () => {
+  const style = inline();
+  style.backgroundBlendMode = "multiply";
+  style.borderImage = "linear-gradient(red, blue) 1";
+  style.webkitTextFillColor = "transparent";
+  style.webkitTextStroke = "1px red";
+  assert.equal(style.cssText, "background-blend-mode: multiply; border-image: linear-gradient(red, blue) 1; "
+    + "-webkit-text-fill-color: transparent; -webkit-text-stroke: 1px red;");
+  for (const name of ["borderImageSlice", "borderImageSource", "borderImageWidth", "webkitBorderImage",
+    "webkitTextStrokeColor", "webkitTextStrokeWidth"]) assert.ok(name in style, name);
+});
+
 test("a property the engine does not know is not a style property", () => {
   const style = inline("column-count: 2; color: red;");
   assert.equal("columnCount" in style, false);
