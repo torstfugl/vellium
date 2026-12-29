@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+import { AttributeList } from "./attribute-list.js";
 import { createRecords } from "./records.js";
 import { shared, sharedSymbol } from "./related-realms.js";
 
@@ -96,7 +97,7 @@ type NodeState = {
   value: string | null;
   templateContent?: true;
   tracked?: TrackedNode;
-  attributes?: Map<string, Attribute>;
+  attributes?: AttributeList<Attribute>;
   /** A shadow root's host. */
   host?: Element;
   /** The shadow root an element hosts. */
@@ -1283,7 +1284,7 @@ export class Element extends ParentNode {
   getAttributeNames(): string[] { return [...this.attributes].map(({ name }) => name); }
   hasAttributes(): boolean {
     unsyncedStyles.delete(this);
-    return (nodeState(this).attributes?.size ?? 0) > 0;
+    return nodeState(this).attributes?.empty === false;
   }
   hasAttribute(name: string): boolean { return this.getAttribute(name) !== null; }
   hasAttributeNS(namespace: string | null, localName: string): boolean { return this.getAttributeNS(namespace, localName) !== null; }
@@ -1292,9 +1293,7 @@ export class Element extends ParentNode {
 
   #normalAttribute(name: string): Attribute | undefined {
     if (name === "style") unsyncedStyles.delete(this);
-    const attributes = nodeState(this).attributes;
-    if (attributes !== undefined) for (const attribute of attributes.values()) if (attribute.name === name) return attribute;
-    return undefined;
+    return nodeState(this).attributes?.named(name);
   }
 
   getAttribute(qualifiedName: string): string | null { return this.#namedAttribute(qualifiedName)?.value ?? null; }
@@ -1502,7 +1501,7 @@ const namedNodeMapOwners = new WeakMap<NamedNodeMap, Element>();
 
 function attributeRecords(element: Element): Attribute[] {
   unsyncedStyles.delete(element);
-  return [...(nodeState(element).attributes?.values() ?? [])];
+  return nodeState(element).attributes?.values() ?? [];
 }
 
 /** NamedNodeMap's supported property names leave out uppercase names of HTML elements in HTML documents. */
@@ -5715,7 +5714,7 @@ const STYLE_KEY = attributeKey(null, "style");
 const unsyncedStyles = new WeakSet<Element>();
 
 /** The element's attributes, with the style attribute read when `key` names it. */
-function attributesFor(element: Element, key: string): Map<string, Attribute> | undefined {
+function attributesFor(element: Element, key: string): AttributeList<Attribute> | undefined {
   if (key === STYLE_KEY) unsyncedStyles.delete(element);
   return nodeState(element).attributes;
 }
@@ -5723,10 +5722,11 @@ function attributesFor(element: Element, key: string): Map<string, Attribute> | 
 function storeAttribute(element: Element, attribute: Attribute, key: string): void {
   matchVersion++;
   if (namesElement(attribute)) elementNames.add(attribute.value);
-  const attributes = nodeState(element).attributes ??= new Map();
-  const style = key !== STYLE_KEY && !attributes.has(key) ? attributes.get(STYLE_KEY) : undefined;
+  const attributes = nodeState(element).attributes ??= new AttributeList();
+  const style = key !== STYLE_KEY ? attributes.get(STYLE_KEY) : undefined;
+  const moves = style !== undefined && unsyncedStyles.has(element) && attributes.get(key) === undefined;
   attributes.set(key, attribute);
-  if (style !== undefined && unsyncedStyles.has(element)) {
+  if (moves) {
     attributes.delete(STYLE_KEY);
     attributes.set(STYLE_KEY, style);
   }
