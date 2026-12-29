@@ -47,7 +47,7 @@ impl Random {
 type Declaration = (&'static str, &'static str);
 
 /// What can be given to any box, and taken from it.
-const LOOKS: [Declaration; 46] = [
+const LOOKS: [Declaration; 69] = [
     ("opacity", ".5"),
     ("opacity", ".9"),
     ("opacity", "1"),
@@ -92,6 +92,38 @@ const LOOKS: [Declaration; 46] = [
     ("overflow", "visible"),
     ("background-image", "linear-gradient(30deg, #fc0, #0cf)"),
     ("background-image", "none"),
+    ("background-clip", "text"),
+    ("background-clip", "border-box"),
+    ("background-clip", "content-box"),
+    ("background", "linear-gradient(90deg, #f00, #00f) text"),
+    ("background", "linear-gradient(90deg, #f00, #00f) fixed"),
+    ("background", "linear-gradient(#0a0, #a0f) fixed text"),
+    (
+        "background",
+        "repeating-linear-gradient(20deg, #0a08 0 9px, #a0f8 0 20px) local",
+    ),
+    (
+        "background",
+        "radial-gradient(#fff, #000) 5px 5px/40px 30px, linear-gradient(#0f0, #f0f)",
+    ),
+    ("background-blend-mode", "multiply"),
+    ("background-blend-mode", "difference, luminosity"),
+    ("background-blend-mode", "normal"),
+    ("border-image", "linear-gradient(#f00, #00f) 1"),
+    (
+        "border-image",
+        "conic-gradient(#f00, #0f0, #00f, #f00) 5 fill/7px/3px round",
+    ),
+    ("border-image", "none"),
+    ("-webkit-text-stroke", "1px #f00"),
+    ("-webkit-text-stroke", "3px #00f8"),
+    ("-webkit-text-stroke", "0"),
+    ("-webkit-text-fill-color", "transparent"),
+    ("-webkit-text-fill-color", "currentcolor"),
+    ("clip-path", "path(\"M5 5h90l-20 60z\")"),
+    ("clip-path", "circle(45%) margin-box"),
+    ("clip", "rect(4px, 70px, 30px, 6px)"),
+    ("clip", "auto"),
     ("visibility", "hidden"),
     ("visibility", "visible"),
 ];

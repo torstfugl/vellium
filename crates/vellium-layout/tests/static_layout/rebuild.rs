@@ -99,7 +99,7 @@ const TAGS: [&str; 30] = [
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-const DECLARATIONS: [Declaration; 140] = [
+const DECLARATIONS: [Declaration; 154] = [
     ("border-collapse", "collapse"),
     ("border-collapse", "separate"),
     ("border", "3px double #0a0"),
@@ -239,6 +239,23 @@ const DECLARATIONS: [Declaration; 140] = [
     ("list-style-type", "none"),
     ("contain", "strict"),
     ("aspect-ratio", "2"),
+    ("background", "linear-gradient(90deg, #f00, #00f) text"),
+    ("background-clip", "text"),
+    ("background", "linear-gradient(90deg, #f00, #00f) fixed"),
+    (
+        "background",
+        "repeating-linear-gradient(20deg, #0a08 0 9px, #a0f8 0 20px) local",
+    ),
+    ("background-blend-mode", "multiply"),
+    ("border-image", "linear-gradient(#f00, #00f) 1"),
+    ("border-image", "none"),
+    ("-webkit-text-stroke", "1px #f00"),
+    ("-webkit-text-fill-color", "transparent"),
+    ("clip-path", "path(\"M5 5h90l-20 60z\")"),
+    ("clip-path", "none"),
+    ("clip", "rect(4px, 70px, 30px, 6px)"),
+    ("background-image", "linear-gradient(red, blue)"),
+    ("box-decoration-break", "clone"),
     ("content", "'gen '"),
 ];
 
@@ -363,7 +380,7 @@ const QUERIES: [&str; 14] = [
 ];
 
 /// What boxes take without another layout, with what paints by it.
-const COLORS: [Declaration; 24] = [
+const COLORS: [Declaration; 29] = [
     ("color", "green"),
     ("color", "rgb(9 8 200 / 50%)"),
     ("color", "transparent"),
@@ -383,6 +400,11 @@ const COLORS: [Declaration; 24] = [
     ("outline", "1px solid"),
     ("box-shadow", "1px 2px 3px"),
     ("text-shadow", "1px 1px"),
+    ("background", "linear-gradient(currentcolor, red) text"),
+    ("border-image", "linear-gradient(currentcolor, red) 1"),
+    ("-webkit-text-stroke", "1px"),
+    ("-webkit-text-fill-color", "red"),
+    ("-webkit-text-fill-color", "currentcolor"),
     ("text-decoration", "underline"),
     ("filter", "drop-shadow(2px 2px)"),
     ("scrollbar-color", "currentcolor var(--x)"),

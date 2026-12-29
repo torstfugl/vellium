@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use vellium_layout::StaticDocument;
+use vellium_paint::ProjectionCache;
 use vellium_types::{
     NodeId, Point,
     engine::{DocumentEngine, Query},
@@ -15,10 +16,11 @@ use super::{
     Fixture,
     editor::{self, CSS, Edits, sentence},
     query_tests::input,
+    rebuild_tests::paint,
 };
 
-fn measure(blocks: usize) {
-    let pack = Fixture::new(CSS).pack();
+fn measure(blocks: usize, more: &str) {
+    let pack = Fixture::new(&format!("{CSS}{more}")).pack();
     let (send, updates) = resource_channel();
     let mut engine =
         StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
@@ -99,6 +101,25 @@ fn measure(blocks: usize) {
             edits.attribute(block, "class", ["active", "none"][run % 2]);
         },
     );
+    let mut cache = ProjectionCache::default();
+    paint(&engine, &mut cache);
+    let mut painted: Vec<Duration> = (0..runs.max(9))
+        .map(|run| {
+            let value = format!("{}{}", sentence(middle, 8), "y".repeat(run % 3 + 1));
+            edits.set_text(text, &value);
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&frame).unwrap();
+            let start = Instant::now();
+            paint(&engine, &mut cache);
+            start.elapsed()
+        })
+        .collect();
+    painted.sort();
+    println!(
+        "{blocks:>6} blocks {:<24} {:>9.3} ms",
+        "paint after a character",
+        painted[painted.len() / 2].as_secs_f64() * 1000.0
+    );
     let mut inserted = Vec::new();
     time(
         "insert a block",
@@ -159,6 +180,21 @@ fn measure(blocks: usize) {
 #[ignore = "prints timings"]
 fn edit_cost() {
     for blocks in [500, 2000, 10000] {
-        measure(blocks);
+        measure(blocks, "");
+    }
+}
+
+/// All of the text shows a gradient over a fixed background.
+#[test]
+#[ignore = "prints timings"]
+fn edit_cost_with_backgrounds() {
+    for blocks in [1000, 10000] {
+        measure(
+            blocks,
+            "#editor { background: linear-gradient(#fff, #eef) fixed;
+                border: 4px solid; border-image: linear-gradient(red, blue) 1 }
+            p { background: linear-gradient(90deg, red, blue) text; color: transparent }
+            h2 { -webkit-text-stroke: 1px red }",
+        );
     }
 }
