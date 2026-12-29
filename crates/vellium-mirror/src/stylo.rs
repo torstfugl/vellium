@@ -1242,15 +1242,26 @@ struct Restyled {
 /// share a style mostly share the new one too.
 #[derive(Default)]
 struct Compared {
-    styles: std::sync::Mutex<FxHashMap<[usize; 2], Comparison>>,
+    styles: std::sync::Mutex<FxHashMap<[usize; 2], ComparedPair>>,
     /// The new style in place of which each old one was kept, or `None` where
     /// elements that kept the same one had different new ones.
     kept: std::sync::Mutex<FxHashMap<usize, Option<usize>>>,
 }
 
-/// How two styles differ, which it keeps alive so that no other gets their
-/// addresses.
-type Comparison = (Difference, [Arc<ComputedValues>; 2]);
+/// A comparison with its two styles, so that no others get their addresses.
+type ComparedPair = (Comparison, [Arc<ComputedValues>; 2]);
+
+/// How two styles differ.
+#[derive(Clone, Copy)]
+struct Comparison {
+    difference: Difference,
+    /// Whether the color of the caret is the same.
+    same_caret: bool,
+    /// As in `Restyled`.
+    decorated: bool,
+    placed: bool,
+    lifted: bool,
+}
 
 /// What another style changes about the boxes made from it, the least first.
 /// None of them counts the color of the caret.
@@ -1321,22 +1332,55 @@ impl Difference {
     }
 }
 
+impl Comparison {
+    fn between(a: &ComputedValues, b: &ComputedValues) -> Self {
+        let difference = Difference::between(a, b);
+        // No size or place is new without another box.
+        let boxes = difference == Difference::Boxes;
+        let lifted = |css: &ComputedValues| css.get_box().position.is_absolutely_positioned();
+        Self {
+            difference,
+            same_caret: a.get_caret_color() == b.get_caret_color(),
+            decorated: is_decorated(a) || is_decorated(b),
+            placed: boxes && !has_same_place(a, b),
+            lifted: boxes && lifted(a) != lifted(b),
+        }
+    }
+
+    fn of_same(css: &ComputedValues) -> Self {
+        Self {
+            difference: Difference::None,
+            same_caret: true,
+            decorated: is_decorated(css),
+            placed: false,
+            lifted: false,
+        }
+    }
+}
+
+/// Whether there are lines on the text in an element with this style.
+fn is_decorated(css: &ComputedValues) -> bool {
+    let lines = ComputedValueFlags::HAS_TEXT_DECORATION_LINES;
+    css.flags.contains(lines)
+}
+
 impl Compared {
-    fn difference(&self, a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> Difference {
+    fn compare(&self, a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> Comparison {
         if Arc::ptr_eq(a, b) {
-            return Difference::None;
+            return Comparison::of_same(a);
         }
         self.styles
             .lock()
             .unwrap()
             .entry([a, b].map(|css| (&raw const **css).addr()))
-            .or_insert_with(|| (Difference::between(a, b), [a.clone(), b.clone()]))
+            .or_insert_with(|| (Comparison::between(a, b), [a.clone(), b.clone()]))
             .0
     }
 
     /// Notes that an element keeps `old`, and returns whether the elements that
     /// keep it all had the same new style. Two with the same new style match
-    /// the same selectors, as do the elements around them.
+    /// the same selectors, as do the elements around them, or Stylo has noted
+    /// that only their rules are the same.
     fn keep(&self, old: &Arc<ComputedValues>, new: &Arc<ComputedValues>) -> bool {
         let [old, new] = [old, new].map(|css| (&raw const **css).addr());
         let mut kept = self.kept.lock().unwrap();
@@ -1452,32 +1496,34 @@ fn is_hidden(styles: &style::data::ElementStyles) -> bool {
 }
 
 /// How two style sets differ, so that a traversal that changed nothing leaves
-/// an element's boxes alone, and whether the colors of carets are the same.
+/// an element's boxes alone.
 fn compare_styles(
     compared: &Compared,
     a: &style::data::ElementStyles,
     b: &style::data::ElementStyles,
-) -> (Difference, bool) {
-    let difference = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| match (a, b)
-    {
-        (Some(a), Some(b)) => compared.difference(a, b),
-        (None, None) => Difference::None,
-        _ => Difference::Boxes,
+) -> Comparison {
+    let mut all = match (&a.primary, &b.primary) {
+        (Some(a), Some(b)) => compared.compare(a, b),
+        (a, b) => Comparison {
+            difference: Difference::Boxes,
+            same_caret: true,
+            decorated: a.iter().chain(b).any(|css| is_decorated(css)),
+            placed: false,
+            lifted: false,
+        },
     };
-    let same_caret = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| {
-        let colors = a.zip(b);
-        colors.is_none_or(|(a, b)| a.get_caret_color() == b.get_caret_color())
-    };
-    let pseudos = a.pseudos.as_array().iter().zip(b.pseudos.as_array());
-    let carets = same_caret(a.primary.as_ref(), b.primary.as_ref())
-        && pseudos
-            .clone()
-            .all(|(a, b)| same_caret(a.as_ref(), b.as_ref()));
-    let own = difference(a.primary.as_ref(), b.primary.as_ref());
-    let most = pseudos
-        .map(|(a, b)| difference(a.as_ref(), b.as_ref()))
-        .fold(own, Ord::max);
-    (most, carets)
+    for (a, b) in a.pseudos.as_array().iter().zip(b.pseudos.as_array()) {
+        match (a, b) {
+            (Some(a), Some(b)) => {
+                let pseudo = compared.compare(a, b);
+                all.difference = all.difference.max(pseudo.difference);
+                all.same_caret &= pseudo.same_caret;
+            }
+            (None, None) => {}
+            _ => all.difference = Difference::Boxes,
+        }
+    }
+    all
 }
 
 impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
@@ -1544,7 +1590,13 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 .get_primary()
                 .is_some_and(|css| document.reads_lazy_pseudos(id, css));
             let lazy_rules_changed = matched && reads_lazy_pseudos;
-            let (difference, same_caret) = compare_styles(&self.4, &before, &data.styles);
+            let Comparison {
+                difference,
+                same_caret,
+                decorated,
+                placed,
+                lifted,
+            } = compare_styles(&self.4, &before, &data.styles);
             let same = difference == Difference::None;
             // Other rules can match `::selection` now, and nothing holds its
             // style to compare.
@@ -1570,22 +1622,6 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 self.5.store(true, Ordering::Relaxed);
                 self.7.lock().unwrap().push(id);
             } else {
-                let decorated = |styles: &style::data::ElementStyles| {
-                    styles.get_primary().is_some_and(|css| {
-                        css.flags
-                            .contains(ComputedValueFlags::HAS_TEXT_DECORATION_LINES)
-                    })
-                };
-                let decorated = decorated(&before) || decorated(&data.styles);
-                let [placed, lifted] = match (before.get_primary(), data.styles.get_primary()) {
-                    (Some(a), Some(b)) => {
-                        let lifted = |css: &ComputedValues| {
-                            css.get_box().position.is_absolutely_positioned()
-                        };
-                        [!has_same_place(a, b), lifted(a) != lifted(b)]
-                    }
-                    _ => [false; 2],
-                };
                 self.3.lock().unwrap().push(Restyled {
                     id,
                     decorated,
@@ -1978,37 +2014,25 @@ impl Document {
         self.parsed_values = parsed.load(Ordering::Relaxed);
         // Marks on elements the traversal did not reach stay, without a list.
         self.dirty_children.get_mut().clear();
-        for Restyled {
-            id,
-            decorated,
-            hidden,
-            placed,
-            lifted,
-            repainted,
-        } in changed.into_inner().unwrap()
-        {
-            let first = self.layout_changes.styles.insert(id);
-            if first && hidden {
-                self.layout_changes.hidden.insert(id);
-            }
-            if !repainted {
-                self.layout_changes.repainted.remove(&id);
-            } else if first {
-                self.layout_changes.repainted.insert(id);
-            }
-            if decorated {
-                self.layout_changes.decorated.insert(id);
-            }
-            if placed {
-                self.layout_changes.placed.insert(id);
-            }
-            if lifted {
-                self.layout_changes.lifted.insert(id);
-            }
+        let changed = changed.into_inner().unwrap();
+        let changes = &mut self.layout_changes;
+        let known = std::mem::take(&mut changes.styles);
+        let ids = |wanted: fn(&Restyled) -> bool| {
+            let wanted = changed.iter().filter(move |change| wanted(change));
+            wanted.map(|change| change.id)
+        };
+        let first = |id: &NodeId| !known.contains(id);
+        changes.hidden.extend(ids(|it| it.hidden).filter(first));
+        for id in ids(|it| !it.repainted) {
+            changes.repainted.remove(&id);
         }
-        self.layout_changes
-            .unseen
-            .extend(unseen.into_inner().unwrap());
+        add_ids(&mut changes.repainted, ids(|it| it.repainted).filter(first));
+        changes.decorated.extend(ids(|it| it.decorated));
+        changes.placed.extend(ids(|it| it.placed));
+        changes.lifted.extend(ids(|it| it.lifted));
+        changes.styles = known;
+        add_ids(&mut changes.styles, ids(|_| true));
+        add_ids(&mut changes.unseen, unseen.into_inner().unwrap());
         self.layout_changes.overlays |= overlays.into_inner();
         self.containers.reanimated.get_mut().clear();
         self.drop_restarted_events();
@@ -2929,6 +2953,15 @@ fn refresh_selector_data(
         node.selector_classes = classes(element).collect();
         node.inline_style = inline_style(element, lock, url, quirks);
         node.hints = super::hints::hints(element, lock, url);
+    }
+}
+
+/// Adds to a set, in one go if it is empty, which is faster for long lists.
+fn add_ids(set: &mut std::collections::BTreeSet<NodeId>, ids: impl IntoIterator<Item = NodeId>) {
+    if set.is_empty() {
+        *set = ids.into_iter().collect();
+    } else {
+        set.extend(ids);
     }
 }
 

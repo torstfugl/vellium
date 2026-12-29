@@ -550,6 +550,11 @@ impl StrongRuleNode {
         Self { p }
     }
 
+    /// The address of the node, which no other has as long as this one is kept.
+    pub(crate) fn address(&self) -> usize {
+        std::ptr::from_ref(&*self.p).addr()
+    }
+
     unsafe fn downgrade(&self) -> WeakRuleNode {
         unsafe {
             WeakRuleNode {

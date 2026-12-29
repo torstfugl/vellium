@@ -1848,6 +1848,19 @@ impl DocumentAnimationSet {
         })
     }
 
+    /// Whether the node or its `::before` or `::after` has a set or effects of
+    /// script, also if none of them is active.
+    pub fn knows(&self, node: OpaqueNode) -> bool {
+        let (sets, scripts) = (self.sets.read(), self.scripts.read());
+        if sets.is_empty() && scripts.is_empty() {
+            return false;
+        }
+        [None, Some(PseudoElement::Before), Some(PseudoElement::After)]
+            .map(|pseudo| AnimationSetKey::new(node, pseudo))
+            .iter()
+            .any(|key| sets.contains_key(key) || scripts.contains_key(key))
+    }
+
     /// Return whether or not the provided node has active CSS animations.
     pub fn has_active_animations(&self, key: &AnimationSetKey) -> bool {
         self.sets

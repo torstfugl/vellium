@@ -22,6 +22,7 @@ use crate::rule_cache::RuleCache;
 use crate::rule_tree::{RuleCascadeFlags, StrongRuleNode};
 use crate::selector_parser::{EAGER_PSEUDO_COUNT, SnapshotMap};
 use crate::shared_lock::StylesheetGuards;
+use crate::sharing::by_rules::StylesByRules;
 use crate::sharing::StyleSharingCache;
 use crate::stylist::Stylist;
 use crate::thread_state::{self, ThreadState};
@@ -642,6 +643,8 @@ pub struct ThreadLocalStyleContext<E: TElement> {
     pub sharing_cache: StyleSharingCache<E>,
     /// A cache from matched properties to elements that match those.
     pub rule_cache: RuleCache,
+    /// The styles made so far, by their rules and parents.
+    pub styles_by_rules: StylesByRules,
     /// The bloom filter used to fast-reject selector-matching.
     pub bloom_filter: StyleBloom<E>,
     /// The DOM depth of the element we're currently styling.
@@ -677,6 +680,7 @@ impl<E: TElement> ThreadLocalStyleContext<E> {
         ThreadLocalStyleContext {
             sharing_cache: StyleSharingCache::new(),
             rule_cache: RuleCache::new(),
+            styles_by_rules: StylesByRules::default(),
             bloom_filter: StyleBloom::new(),
             current_dom_depth: 0,
             tasks: SequentialTaskList(Vec::new()),

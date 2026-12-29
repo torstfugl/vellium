@@ -1939,6 +1939,25 @@ impl ComputedValues {
         unsafe { Arc::from_raw_addrefed(self) }
     }
 
+    /// Checks that a style reused by its rules is what they come to.
+    #[cfg(debug_assertions)]
+    pub(crate) fn assert_same(&self, other: &Self) {
+        % for style_struct in data.active_style_structs():
+        assert_eq!(self.${style_struct.ident}, other.${style_struct.ident});
+        % endfor
+        assert_eq!(self.custom_properties(), other.custom_properties());
+        assert_eq!(self.attribute_references, other.attribute_references);
+        assert_eq!(self.writing_mode, other.writing_mode);
+        assert_eq!(self.effective_zoom, other.effective_zoom);
+        assert_eq!(self.flags, other.flags);
+        assert_eq!(self.rules, other.rules);
+        assert_eq!(self.pseudo, other.pseudo);
+        match (&self.visited_style, &other.visited_style) {
+            (Some(own), Some(other)) => own.assert_same(other),
+            (own, other) => assert_eq!(own.is_some(), other.is_some()),
+        }
+    }
+
     /// Serializes the computed value of this property as a string.
     pub fn computed_value_to_string(&self, property: PropertyDeclarationId) -> String {
         match property {

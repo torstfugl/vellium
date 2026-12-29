@@ -14,6 +14,7 @@ use crate::properties::longhands::display::computed_value::T as Display;
 use crate::properties::{AnimationDeclarations, ComputedValues, FirstLineReparenting};
 use crate::rule_tree::{RuleCascadeFlags, RuleTree, StrongRuleNode};
 use crate::selector_parser::{PseudoElement, SelectorImpl};
+use crate::sharing::by_rules::Key;
 use crate::stylist::RuleInclusion;
 use log::Level::Trace;
 use selectors::matching::{
@@ -69,7 +70,7 @@ pub struct PrimaryStyle {
     /// The style itself.
     pub style: ResolvedStyle,
     /// Whether the style was reused from another element via the rule node (see
-    /// `StyleSharingCache::lookup_by_rules`).
+    /// `StylesByRules`).
     pub reused_via_rule_node: bool,
 }
 
@@ -257,38 +258,15 @@ where
         parent_style: Option<&ComputedValues>,
         layout_parent_style: Option<&ComputedValues>,
     ) -> PrimaryStyle {
-        // Before doing the cascade, check the sharing cache and see if we can
-        // reuse the style via rule node identity.
-        let may_reuse = self.element.matches_user_and_content_rules()
-            && parent_style.is_some()
-            && inputs.rules.is_some()
-            && inputs.included_cascade_flags.is_empty();
-
-        if may_reuse {
-            let cached = self.context.thread_local.sharing_cache.lookup_by_rules(
-                self.context.shared,
-                parent_style.unwrap(),
-                &inputs,
-                self.element,
-                self.context.thread_local.current_dom_depth,
-            );
-            if let Some(mut primary_style) = cached {
-                self.context.thread_local.statistics.styles_reused += 1;
-                primary_style.reused_via_rule_node |= true;
-                return primary_style;
-            }
-        }
-
-        // No style to reuse. Cascade the style, starting with visited style
-        // if necessary.
+        let (style, reused_via_rule_node) = self.cascade_or_reuse(
+            inputs,
+            parent_style,
+            layout_parent_style,
+            /* pseudo = */ None,
+        );
         PrimaryStyle {
-            style: self.cascade_style_and_visited(
-                inputs,
-                parent_style,
-                layout_parent_style,
-                /* pseudo = */ None,
-            ),
-            reused_via_rule_node: false,
+            style,
+            reused_via_rule_node,
         }
     }
 
@@ -394,13 +372,61 @@ where
         layout_parent_style: Option<&ComputedValues>,
         pseudo: Option<&PseudoElement>,
     ) -> ResolvedStyle {
+        self.cascade_or_reuse(inputs, parent_style, layout_parent_style, pseudo)
+            .0
+    }
+
+    /// Takes the style that the same rules came to below the same parent style
+    /// in this traversal, or cascades them. Also returns whether it took one.
+    fn cascade_or_reuse(
+        &mut self,
+        inputs: CascadeInputs,
+        parent_style: Option<&ComputedValues>,
+        layout_parent_style: Option<&ComputedValues>,
+        pseudo: Option<&PseudoElement>,
+    ) -> (ResolvedStyle, bool) {
+        let element = self.element;
+        let parents = parent_style
+            .zip(layout_parent_style)
+            .filter(|_| !self.context.shared.options.disable_style_sharing_cache);
+        let key =
+            parents.and_then(|(parent, layout)| Key::new(element, pseudo, &inputs, parent, layout));
+        if let Some(key) = key {
+            let styles = &self.context.thread_local.styles_by_rules;
+            if let Some(style) = styles.find(&key, element).cloned() {
+                #[cfg(all(debug_assertions, feature = "servo"))]
+                style.assert_same(&self.cascade(
+                    &inputs,
+                    parent_style,
+                    layout_parent_style,
+                    pseudo,
+                ));
+                self.context.thread_local.statistics.styles_reused += 1;
+                return (ResolvedStyle(style), true);
+            }
+        }
+        let style = self.cascade(&inputs, parent_style, layout_parent_style, pseudo);
+        if let Some((key, (parent, layout))) = key.zip(parents) {
+            let styles = &mut self.context.thread_local.styles_by_rules;
+            styles.insert(key, element, &style, [parent, layout].map(|css| css.to_arc()));
+        }
+        (ResolvedStyle(style), false)
+    }
+
+    fn cascade(
+        &mut self,
+        inputs: &CascadeInputs,
+        parent_style: Option<&ComputedValues>,
+        layout_parent_style: Option<&ComputedValues>,
+        pseudo: Option<&PseudoElement>,
+    ) -> Arc<ComputedValues> {
         debug_assert!(pseudo.is_none_or(|p| p.is_eager()));
 
         let mut conditions = Default::default();
         let values = self.context.shared.stylist.cascade_style_and_visited(
             Some(self.element),
             pseudo,
-            &inputs,
+            inputs,
             &self.context.shared.guards,
             parent_style,
             layout_parent_style,
@@ -415,11 +441,11 @@ where
             &self.context.shared.guards,
             &values,
             pseudo,
-            &inputs,
+            inputs,
             &conditions,
         );
 
-        ResolvedStyle(values)
+        values
     }
 
     /// Cascade the element and pseudo-element styles with the default parents.

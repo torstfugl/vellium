@@ -36,7 +36,7 @@ use crate::values::specified::align::AlignFlags;
 ///   Given same tag name, namespace, rules and parent style, two elements would
 ///   end up with exactly the same style.
 ///
-/// Then you need to adjust the lookup_by_rules conditions in the sharing cache.
+/// Then you need to adjust the key in `sharing/by_rules.rs`.
 pub struct StyleAdjuster<'a, 'b: 'a> {
     style: &'a mut StyleBuilder<'b>,
 }

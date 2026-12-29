@@ -92,6 +92,8 @@ mod table_row_tests;
 mod table_tests;
 #[path = "static_layout/text_scale.rs"]
 mod text_scale_tests;
+#[path = "static_layout/theme_cost.rs"]
+mod theme_cost;
 #[path = "static_layout/transform_overflow.rs"]
 mod transform_overflow_tests;
 #[path = "static_layout/web_animations.rs"]

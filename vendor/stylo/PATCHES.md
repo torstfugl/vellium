@@ -231,9 +231,8 @@ The embedding tells the sizes in `query_container_size`, and needs to know what
 to style again when one changes:
 
 - `DEPENDS_ON_CONTAINER_SIZE_QUERY` in `properties/computed_value_flags.rs` marks
-  a style whose rules asked for a size, whatever the answer. `sharing/mod.rs`
-  treats it like the flag for style queries. In `style_resolver.rs`, the style of
-  the element gets the flags for rules of a pseudo-element that is not there with
+  a style whose rules asked for a size, whatever the answer. In
+  `style_resolver.rs`, the style of the element gets the flags for rules of a pseudo-element that is not there with
   this answer. Upstream candidate: with style queries such an element was not
   matched again.
 - `ContainerCondition::may_change` in `stylesheets/container_rule.rs` compares
@@ -248,3 +247,21 @@ to style again when one changes:
 - In `matching.rs`, all descendants are matched again when an element gets another
   `container-type` or `container-name`, or a container another writing mode, or
   comes to or from `display: contents`. Gecko leaves a part of that to its layout.
+
+## Cascade the same rules once for the same parent style
+
+Upstream candidate. Elements that were not matched against the last 32 at their
+depth cascaded their rules again, although others with the same rules below the
+same parent style had done so, and links and pseudo-elements always did. In
+`sharing/by_rules.rs`, a traversal now keeps every style by what a cascade reads:
+the rules, the styles of the parent and the layout parent, the flags from
+matching and the name of the element. It takes the place of `lookup_by_rules` in
+`sharing/mod.rs`. Styles that depend on more than that, such as those with
+`attr()`, `sibling-index()` or container units, are not kept. A debug build
+cascades each reused style again and compares.
+
+## Skip the animations of elements that have none
+
+In `matching.rs`, `process_animations` returns at once in Servo builds if the new
+styles name no animation or transition and `DocumentAnimationSet` knows none for
+the element. It took a write lock on all animation sets for each element.

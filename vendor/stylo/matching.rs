@@ -550,6 +550,18 @@ trait PrivateMatchMethods: TElement {
         use crate::animation::AnimationSetKey;
         use crate::dom::TDocument;
 
+        let specifies_motion = |css: &Arc<ComputedValues>| {
+            let ui = css.get_ui();
+            ui.specifies_animations() || ui.specifies_transitions()
+        };
+        let mut pseudos = new_resolved_styles.pseudos.as_array().iter().flatten();
+        if !specifies_motion(new_resolved_styles.primary_style())
+            && !pseudos.any(specifies_motion)
+            && !context.shared.animations.knows(self.as_node().opaque())
+        {
+            return;
+        }
+
         let mut before_change = self.before_change_styles();
         let old_styles = before_change.as_mut().unwrap_or(old_styles);
 

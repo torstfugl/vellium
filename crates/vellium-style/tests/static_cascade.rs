@@ -1950,6 +1950,80 @@ fn values_with_variables_are_parsed_once_for_a_parent() {
     }
 }
 
+/// Elements in reach of the same rules keep sharing one style when a variable
+/// changes further up, however many other styles lie between them.
+#[test]
+fn a_changed_variable_makes_each_style_once() {
+    const KINDS: u32 = 50;
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let mut strings: Vec<String> = [":root { --ink: red }", ":root.blue { --ink: blue }"]
+        .map(str::to_owned)
+        .into();
+    strings.extend((0..KINDS).map(|kind| {
+        format!(
+            ".k{kind} {{ color: var(--ink); width: {kind}px }} .k{kind}::before {{ content: 'x' }}"
+        )
+    }));
+    strings.extend((0..KINDS).map(|kind| format!("k{kind}")));
+    strings.push("a".into());
+    strings.push("href".into());
+    strings.push("#x".into());
+    let name = strings.len() as u32 - 3;
+    let mut setup = vec![
+        record(Opcode::DefineAtom, 40, name, 1),
+        record(Opcode::DefineAtom, 41, name + 1, 2),
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+    ];
+    for index in 0..2 + KINDS {
+        setup.push(record(Opcode::SheetInsert, 900, index, index));
+    }
+    // Blocks with one of each kind, half of them links.
+    let block = |index: u32| 1000 * (index + 1);
+    let child = |index: u32, kind: u32| block(index) + 1 + kind;
+    for index in 0..4 {
+        setup.push(record(Opcode::CreateElement, block(index), 6, 1));
+        setup.push(record(Opcode::Insert, BODY, block(index), CARD));
+        for kind in 0..KINDS {
+            let node = child(index, kind);
+            let tag = if kind % 2 == 0 { 40 } else { 7 };
+            setup.push(record(Opcode::CreateElement, node, tag, 1));
+            setup.push(record(Opcode::SetAttr, node, CLASS, 2 + KINDS + kind));
+            if kind % 2 == 0 {
+                setup.push(record(Opcode::SetAttr, node, 41, name + 2));
+            }
+            setup.push(record(Opcode::Insert, block(index), node, 0));
+        }
+    }
+    let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
+    let setup = batch_bytes(&setup, &strings);
+    document.apply_journal(&mut decoder, &setup).unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    for class in ["blue", ""] {
+        let edit = batch_bytes(&[record(Opcode::SetAttr, HTML, CLASS, 0)], &[class]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert!(document.restyled_elements() > 4 * KINDS as usize);
+        let blue = f32::from(u8::from(!class.is_empty()));
+        for kind in 0..KINDS {
+            let first = document.computed_style(id(child(0, kind))).unwrap();
+            assert_eq!(
+                first.get_color().raw_components()[..3],
+                [1.0 - blue, 0.0, blue]
+            );
+            for index in 1..4 {
+                let other = document.computed_style(id(child(index, kind))).unwrap();
+                assert!(
+                    style::servo_arc::Arc::ptr_eq(&first, &other),
+                    "'{class}': kind {kind} in block {index}"
+                );
+            }
+        }
+    }
+}
+
 /// Children get a new style from a changed parent only where a value they
 /// inherit changed.
 #[test]

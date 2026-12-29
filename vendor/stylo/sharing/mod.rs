@@ -66,7 +66,7 @@
 
 use crate::bloom::StyleBloom;
 use crate::computed_value_flags::ComputedValueFlags;
-use crate::context::{CascadeInputs, SharedStyleContext, StyleContext};
+use crate::context::{SharedStyleContext, StyleContext};
 use crate::dom::{SendElement, TElement, TNode};
 use crate::properties::ComputedValues;
 use crate::rule_tree::StyleSource;
@@ -85,6 +85,7 @@ use std::ptr::NonNull;
 use thin_vec::ThinVec;
 use uluru::LRUCache;
 
+pub mod by_rules;
 mod checks;
 
 /// The amount of nodes that the style sharing candidate cache should hold at most.
@@ -110,10 +111,6 @@ impl OpaqueComputedValues {
         let p =
             unsafe { NonNull::new_unchecked(cv as *const ComputedValues as *const () as *mut ()) };
         OpaqueComputedValues(p)
-    }
-
-    fn eq(&self, cv: &ComputedValues) -> bool {
-        Self::from(cv) == *self
     }
 }
 
@@ -902,99 +899,5 @@ impl<E: TElement> StyleSharingCache<E> {
             target.element, candidate.element
         );
         Some(candidate.element.borrow_data().unwrap().share_styles())
-    }
-
-    /// Attempts to find an element in the cache with the given primary rule
-    /// node and parent.
-    ///
-    /// FIXME(emilio): re-measure this optimization, and remove if it's not very
-    /// useful... It's probably not worth the complexity / obscure bugs.
-    pub fn lookup_by_rules(
-        &mut self,
-        shared_context: &SharedStyleContext,
-        inherited: &ComputedValues,
-        inputs: &CascadeInputs,
-        target: E,
-        dom_depth: usize,
-    ) -> Option<PrimaryStyle> {
-        debug_assert_eq!(target.as_node().depth(), dom_depth);
-        if shared_context.options.disable_style_sharing_cache {
-            return None;
-        }
-
-        let cache = self.cache_mut_at(dom_depth);
-        if cache.dom_depth != dom_depth {
-            return None;
-        }
-
-        cache.entries.lookup(|candidate| {
-            debug_assert_ne!(candidate.element, target);
-            if !candidate.parent_style_identity().eq(inherited) {
-                return None;
-            }
-            let data = candidate.element.borrow_data().unwrap();
-            let style = data.styles.primary();
-            if style.rules.as_ref() != Some(inputs.rules.as_ref().unwrap()) {
-                return None;
-            }
-            if style.visited_rules() != inputs.visited_rules.as_ref() {
-                return None;
-            }
-            let sharing_target = StyleSharingTarget::new(target);
-            if !checks::have_same_referenced_attrs(&sharing_target, candidate) {
-                return None;
-            }
-            if !checks::have_shareable_element_dependent_functions(&sharing_target, candidate) {
-                return None;
-            }
-            // NOTE(emilio): We only need to check name / namespace because we
-            // do name-dependent style adjustments, like the display: contents
-            // to display: none adjustment.
-            if target.namespace() != candidate.element.namespace()
-                || target.local_name() != candidate.element.local_name()
-            {
-                return None;
-            }
-            // When using container units, inherited style + rules matched aren't enough to
-            // determine whether the style is the same. We could actually do a full container
-            // lookup but for now we just check that our actual traversal parent matches.
-            if data
-                .styles
-                .primary()
-                .flags
-                .intersects(ComputedValueFlags::USES_CONTAINER_UNITS)
-                && candidate.element.traversal_parent() != target.traversal_parent()
-            {
-                return None;
-            }
-            // Rule nodes and styles are computed independent of the element's actual visitedness,
-            // but at the end of the cascade (in `adjust_for_visited`) we do store the
-            // RELEVANT_LINK_VISITED flag, so we can't share by rule node between visited and
-            // unvisited styles. We don't check for visitedness and just refuse to share for links
-            // entirely, so that visitedness doesn't affect timing.
-            if target.is_link() || candidate.element.is_link() {
-                return None;
-            }
-
-            // If we're considering sharing across two elements, target
-            // depends on container queries and candidate doesn't, right
-            // now we can share it, but by cloning the candidate style
-            // if we adjust the flags.
-            // If we're considering sharing across two elements, target
-            // does not depend on container queries and candidate does, we
-            // can share them with the same flags, but that would
-            // overinvalidate if we already know we don't need to keep
-            // the flags.
-            let queries = ComputedValueFlags::container_query_flags();
-            if inputs.flags & queries != style.flags & queries {
-                let new_flags = (inputs.flags & queries) | (style.flags - queries);
-                return Some(PrimaryStyle {
-                    style: data.clone_style_with_flags(new_flags | inputs.flags),
-                    reused_via_rule_node: true,
-                });
-            }
-
-            Some(data.share_primary_style())
-        })
     }
 }
