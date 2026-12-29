@@ -66,7 +66,16 @@ impl ServoRestyleDamage {
             };
         }
 
-        let mut damage = compute_damage(old, new);
+        // A new inherited value has all children cascaded whatever else is new,
+        // and the embedding finds out itself what to lay out. The rest of the
+        // styles need no comparison then, which costs more than this one.
+        let same_inherited = same_inherited_structs(old, new)
+            && old.custom_properties().inherited == new.custom_properties().inherited;
+        let mut damage = if same_inherited {
+            compute_damage(old, new)
+        } else {
+            ServoRestyleDamage::RELAYOUT
+        };
         if damage.contains(ServoRestyleDamage::RELAYOUT) {
             damage |= E::compute_layout_damage(old, new);
         }
@@ -74,20 +83,11 @@ impl ServoRestyleDamage {
         let mut any_style_changed = !damage.is_empty();
         // Children that inherit no reset property need no cascade when only
         // those changed.
-        let mut reset_only = !any_style_changed || same_inherited_structs(old, new);
+        let reset_only = !any_style_changed || same_inherited;
 
-        let old_custom_props = old.custom_properties();
-        let new_custom_props = new.custom_properties();
-        let mut custom_properties_changed = false;
-        if old_custom_props.inherited != new_custom_props.inherited {
-            any_style_changed = true;
-            custom_properties_changed = true;
-            reset_only = false;
-        } else if old_custom_props.non_inherited != new_custom_props.non_inherited {
-            any_style_changed = true;
-            custom_properties_changed = true;
-        };
+        let custom_properties_changed = old.custom_properties() != new.custom_properties();
         if custom_properties_changed {
+            any_style_changed = true;
             // Paint worklets may depend on custom properties, so if they have changed we should repaint.
             damage.insert(ServoRestyleDamage::REPAINT);
         }

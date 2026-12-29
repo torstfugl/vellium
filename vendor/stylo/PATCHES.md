@@ -167,3 +167,10 @@ properties of the same parent and none of its own, the same writing mode, and
 the value has no `attr()`. A debug build parses the value again and compares.
 `custom_properties_map.rs` can tell whether two maps are the same one.
 `SubstitutionCache::parsed` counts the values parsed, for the embedding's tests.
+
+## Skip the damage of a style with new inherited values
+
+In `servo/restyle_damage.rs`, `compute_style_difference` compares the structs of
+inherited properties first. When they differ, all children are cascaded, and the
+damage is `RELAYOUT` without a comparison of the other structs. The embedding
+does not use the kind of damage. It compares the styles itself.
