@@ -124,7 +124,8 @@ fn analyze<B: Brush>(
 }
 
 /// [`wraps_at_edges`] where all edges are between words of plain letters and
-/// digits, with at most one space, which needs no analysis of the text.
+/// digits, with a space on one side at most, which needs no analysis of the
+/// text.
 fn wraps_beside_words<B: Brush>(
     text: &str,
     edges: &[(usize, bool)],
@@ -152,7 +153,9 @@ fn wraps_beside_words<B: Brush>(
         let word = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_alphanumeric);
         let space = bytes[..start].last() == Some(&b' ');
         let before = start.checked_sub(1 + usize::from(space))?;
-        if !word(before) || !word(end) {
+        // A line does not wrap ahead of a space.
+        let goes_on = !space && bytes.get(end) == Some(&b' ');
+        if !word(before) || !word(end) && !goes_on {
             return None;
         }
         let place = place.unwrap_or(end);
