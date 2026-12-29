@@ -2496,8 +2496,7 @@ fn random_rules_style_what_a_query_finds() {
         };
         let selectors: Vec<String> = (0..20)
             .map(|_| {
-                // A query does not take `of`.
-                let selector = random_selector(&mut random, 1, 2).replace(" of .a", "");
+                let selector = random_selector(&mut random, 1, 2);
                 match random(4) {
                     0 => selector,
                     1 => format!(":is({selector})"),
