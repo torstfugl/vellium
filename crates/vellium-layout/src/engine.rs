@@ -615,6 +615,7 @@ impl<'pack> StaticDocument<'pack> {
                 .map(|fragment| fragment.id)
                 .collect();
         }
+        let mut origins = rustc_hash::FxHashMap::default();
         let fragments = changes
             .made
             .iter()
@@ -623,7 +624,7 @@ impl<'pack> StaticDocument<'pack> {
             .filter_map(|id| {
                 let fragment = snapshot.nodes.get(id)?;
                 crate::resources::draws_unscaled(fragment, dpr)
-                    .then(|| (fragment, snapshot.origin(*id)))
+                    .then(|| (fragment, snapshot.origin_among(fragment, &mut origins)))
             });
         let images = crate::resources::ImagesNear {
             scales: self.text_scales.images(),

@@ -227,7 +227,12 @@ pub(crate) fn plan(
             .collect();
         let mut after = None;
         let mut elements = Vec::new();
-        for &child in children {
+        // Tells most of the others apart without looking them up.
+        let slots = || new.iter().chain(&shown).map(|node| node.slot());
+        let first = slots().min().unwrap_or_default();
+        let last = slots().max().unwrap_or_default();
+        let near = |child: &&NodeId| (first..=last).contains(&child.slot());
+        for &child in children.iter().filter(near) {
             if new.contains(&child) {
                 if makes_item(child) {
                     if document

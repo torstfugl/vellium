@@ -190,6 +190,27 @@ impl FragmentTree {
         self.group_origin(id).unwrap_or_default()
     }
 
+    /// [`Self::origin`] for many fragments, with those of the boxes around the
+    /// last ones in `known`.
+    pub fn origin_among(
+        &self,
+        fragment: &Fragment,
+        known: &mut FxHashMap<FragmentId, Point>,
+    ) -> Point {
+        let Some(around) = fragment.parent.and_then(|id| self.nodes.get(&id)) else {
+            return Point::default();
+        };
+        if let Some(origin) = known.get(&around.id) {
+            return *origin;
+        }
+        let mut origin = self.origin_among(around, known);
+        if around.kind == FragmentKind::Group {
+            origin = Self::inside(origin, around);
+        }
+        known.insert(around.id, origin);
+        origin
+    }
+
     /// A rectangle in the space of fragment `id`, in the document's.
     pub fn resolve(&self, id: FragmentId, rect: Rect) -> Rect {
         match self.group_origin(id) {
