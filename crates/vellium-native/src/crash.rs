@@ -234,8 +234,13 @@ impl CrashReports {
         if key.is_empty() || key.len() > 64 || value.as_ref().is_some_and(|v| v.len() > 256) {
             return Err(invalid("crash annotation exceeds size limit"));
         }
-        let mut extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = extra.clone();
+        // Orders the writers. A crash takes the annotations only if they are not
+        // locked, so that lock is never held while the file is written.
+        let endpoint = self
+            .monitor_annotations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut next = self.annotations();
         let key = self.clean(key, 64);
         if let Some(value) = value {
             if next.len() >= 16 && !next.contains_key(&key) {
@@ -245,16 +250,15 @@ impl CrashReports {
         } else {
             next.remove(&key);
         }
-        if let Some(path) = self
-            .monitor_annotations
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-        {
+        if let Some(path) = endpoint.as_ref() {
             sync_annotations(path, &next)?;
         }
-        *extra = next;
+        *self.extra.lock().unwrap_or_else(|e| e.into_inner()) = next;
         Ok(())
+    }
+    fn annotations(&self) -> BTreeMap<String, String> {
+        let extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
+        extra.clone()
     }
     /// Publish a consistent annotation snapshot for the out-of-process monitor.
     #[doc(hidden)]
@@ -262,12 +266,11 @@ impl CrashReports {
         let dir = self.output_dir()?;
         let _lock = self.lock_store(dir)?;
         self.hold_run(dir, process::id(), self.since)?;
-        let extra = self.extra.lock().unwrap_or_else(|e| e.into_inner());
         let mut endpoint = self
             .monitor_annotations
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        sync_annotations(&path, &extra)?;
+        sync_annotations(&path, &self.annotations())?;
         *endpoint = Some(path);
         Ok(())
     }
@@ -1318,6 +1321,29 @@ mod tests {
         store.clear_monitor_annotations();
         store.remove_extra("channel").unwrap();
         assert_eq!(fs::read_to_string(&second).unwrap(), r#"{"channel":"new"}"#);
+    }
+
+    #[test]
+    fn a_crash_while_annotations_are_written_reports_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = test_store(dir.path());
+        store.set_extra("channel", "beta").unwrap();
+        let path = dir.path().join("annotations.json");
+        let writes: [&(dyn Fn() + Sync); 2] =
+            [&|| store.set_extra("other", "new").unwrap(), &|| {
+                store.monitor_annotations(path.clone()).unwrap()
+            }];
+        for write in writes {
+            // Both wait for this where they write the file.
+            let endpoint = store.monitor_annotations.lock().unwrap();
+            thread::scope(|scope| {
+                scope.spawn(write);
+                thread::sleep(Duration::from_millis(100));
+                let report = store.capture("panic", "elsewhere", None);
+                drop(endpoint);
+                assert_eq!(report.extra.get("channel").unwrap(), "beta");
+            });
+        }
     }
 
     #[test]
