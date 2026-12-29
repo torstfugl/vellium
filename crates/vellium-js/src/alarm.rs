@@ -143,13 +143,21 @@ mod tests {
                 .collect();
             late.sort_unstable();
             // The middle one, since a busy machine can hold up some of them.
-            if late[7] >= Duration::from_millis(5) {
-                // Tells a machine that is late for everyone from a late alarm.
-                let start = Instant::now();
-                (0..15).for_each(|_| thread::sleep(wait));
-                let sleeps = start.elapsed() / 15;
-                panic!("{wait:?} {late:?}, and a sleep takes {sleeps:?}");
+            let mut limit = Duration::from_millis(5);
+            if late[7] >= limit && cfg!(not(windows)) {
+                // Some machines end every wait late. The alarm uses the wait of
+                // the system here and can be no better. Windows has its own.
+                let mut sleeps: Vec<_> = (0..15)
+                    .map(|_| {
+                        let start = Instant::now();
+                        thread::sleep(wait);
+                        start.elapsed().saturating_sub(wait)
+                    })
+                    .collect();
+                sleeps.sort_unstable();
+                limit += sleeps[7];
             }
+            assert!(late[7] < limit, "{wait:?} {late:?}, not {limit:?}");
         }
     }
 
