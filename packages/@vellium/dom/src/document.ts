@@ -80,6 +80,16 @@ type Attribute = {
   value: string;
 };
 
+/** The objects by which script sees parts of a node, made when it first asks for them. */
+type Views = {
+  childNodes?: NodeList<Node>;
+  children?: HTMLCollection<Element>;
+  classList?: DOMTokenList;
+  style?: CSSStyleDeclaration;
+  dataset?: Record<string, string>;
+  attributes?: NamedNodeMap;
+};
+
 type NodeState = {
   editable?: boolean;
   interfaces: Map<string, Function>;
@@ -101,6 +111,9 @@ type NodeState = {
   /** Stands for the tree of this root while the tree is dormant. */
   dormant?: DormantTree;
   attributes?: AttributeList<Attribute>;
+  views?: Views;
+  /** Whether the style attribute waits for `syncStyle`. */
+  unsyncedStyle?: boolean;
   /** A shadow root's host. */
   host?: Element;
   /** The shadow root an element hosts. */
@@ -515,8 +528,11 @@ export function nodeId(node: Node): number {
 
 function fail(name: string, message: string): never { throw new DOMException(message, name); }
 
-const nodeLists = new WeakMap<Node, NodeList<Node>>();
-const elementLists = new WeakMap<Node, HTMLCollection<Element>>();
+function viewsOf(node: Node): Views {
+  return nodeState(node).views ??= {
+    childNodes: undefined, children: undefined, classList: undefined, style: undefined, dataset: undefined, attributes: undefined,
+  };
+}
 
 function withNamedProperties(node: Node, named: NamedProperty): Node {
   const proxy: Node = new Proxy(node, {
@@ -622,12 +638,7 @@ export class Node extends EventTarget {
   get isConnected(): boolean { return nodeState(shadowIncludingRoot(this)).type === NodeType.Document; }
 
   get childNodes(): NodeList<Node> {
-    let list = nodeLists.get(this);
-    if (list === undefined) {
-      list = new NodeList(() => childrenOf(this));
-      nodeLists.set(this, list);
-    }
-    return list;
+    return viewsOf(this).childNodes ??= new NodeList(() => childrenOf(this));
   }
 
   hasChildNodes(): boolean { return this.firstChild !== null; }
@@ -871,12 +882,7 @@ export function flatTreeContains(ancestor: Node, node: Node): boolean {
 
 abstract class ParentNode extends Node {
   get children(): HTMLCollection<Element> {
-    let list = elementLists.get(this);
-    if (list === undefined) {
-      list = new HTMLCollection(() => childElements(this));
-      elementLists.set(this, list);
-    }
-    return list;
+    return viewsOf(this).children ??= new HTMLCollection(() => childElements(this));
   }
 
   get childElementCount(): number { return this.children.length; }
@@ -1264,10 +1270,6 @@ function qualifiedName(namespace: string | null, qualified: string): { prefix: s
   return { prefix, localName };
 }
 
-const classLists = new WeakMap<Element, DOMTokenList>();
-const styles = new WeakMap<Element, CSSStyleDeclaration>();
-const datasets = new WeakMap<Element, Record<string, string>>();
-const attributeLists = new WeakMap<Element, NamedNodeMap>();
 
 /** The style attribute as the CSSOM reads and writes it, without synchronizing it. */
 class ElementStyle implements InlineStyle {
@@ -1286,7 +1288,7 @@ class ElementStyle implements InlineStyle {
     const element = this.#element;
     const oldValue = this.read();
     storeAttribute(element, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text }, STYLE_KEY);
-    if (oldValue === null) unsyncedStyles.add(element);
+    if (oldValue === null) nodeState(element).unsyncedStyle = true;
     const journal = journalFor(element);
     if (journal !== null) {
       for (const [name, declaration] of changes) {
@@ -1388,58 +1390,43 @@ export class Element extends ParentNode {
   set className(value: string) { reflectAttribute(this, "class", String(value)); }
 
   get classList(): DOMTokenList {
-    let list = classLists.get(this);
-    if (list === undefined) {
-      list = new DOMTokenList({ read: () => this.getAttributeNS(null, "class"), write: (value) => { this.className = value; } });
-      classLists.set(this, list);
-    }
-    return list;
+    return viewsOf(this).classList ??= new DOMTokenList({
+      read: () => this.getAttributeNS(null, "class"), write: (value) => { this.className = value; },
+    });
   }
 
   // [PutForwards=value]
   set classList(value: string) { this.classList.value = value; }
 
   get dataset(): Record<string, string> {
-    let data = datasets.get(this);
-    if (data === undefined) {
-      data = dataset({
-        names: () => [...this.attributes].filter(({ name, namespaceURI }) =>
-          namespaceURI === null && name.startsWith("data-") && !/[A-Z]/.test(name)).map(({ name }) => name),
-        read: name => {
-          // Chromium goes through the whole list, which reads the style attribute too.
-          unsyncedStyles.delete(this);
-          return this.getAttributeNS(null, name);
-        },
-        write: (name, value) => this.setAttribute(name, value),
-        remove: (name) => this.removeAttribute(name),
-      });
-      datasets.set(this, data);
-    }
-    return data;
+    return viewsOf(this).dataset ??= dataset({
+      names: () => [...this.attributes].filter(({ name, namespaceURI }) =>
+        namespaceURI === null && name.startsWith("data-") && !/[A-Z]/.test(name)).map(({ name }) => name),
+      read: name => {
+        // Chromium goes through the whole list, which reads the style attribute too.
+        syncStyle(this);
+        return this.getAttributeNS(null, name);
+      },
+      write: (name, value) => this.setAttribute(name, value),
+      remove: (name) => this.removeAttribute(name),
+    });
   }
 
   get style(): CSSStyleDeclaration {
-    let style = styles.get(this);
-    if (style === undefined) {
-      style = new CSSStyleDeclaration(new ElementStyle(this));
-      styles.set(this, style);
-    }
-    return style;
+    return viewsOf(this).style ??= new CSSStyleDeclaration(new ElementStyle(this));
   }
 
   // [PutForwards=cssText]
   set style(value: string) { this.style.cssText = value; }
 
   get attributes(): NamedNodeMap {
-    unsyncedStyles.delete(this);
-    let map = attributeLists.get(this);
-    if (map === undefined) attributeLists.set(this, map = new NamedNodeMap(namedNodeMapToken, this));
-    return map;
+    syncStyle(this);
+    return viewsOf(this).attributes ??= new NamedNodeMap(namedNodeMapToken, this);
   }
 
   getAttributeNames(): string[] { return [...this.attributes].map(({ name }) => name); }
   hasAttributes(): boolean {
-    unsyncedStyles.delete(this);
+    syncStyle(this);
     return nodeState(this).attributes?.empty === false;
   }
   hasAttribute(name: string): boolean { return this.getAttribute(name) !== null; }
@@ -1448,7 +1435,7 @@ export class Element extends ParentNode {
   #namedAttribute(name: string): Attribute | undefined { return this.#normalAttribute(this.#normalName(name)); }
 
   #normalAttribute(name: string): Attribute | undefined {
-    if (name === "style") unsyncedStyles.delete(this);
+    if (name === "style") syncStyle(this);
     return nodeState(this).attributes?.named(name);
   }
 
@@ -1656,7 +1643,7 @@ const namedNodeMapToken = Symbol("NamedNodeMap constructor");
 const namedNodeMapOwners = new WeakMap<NamedNodeMap, Element>();
 
 function attributeRecords(element: Element): Attribute[] {
-  unsyncedStyles.delete(element);
+  syncStyle(element);
   return nodeState(element).attributes?.values() ?? [];
 }
 
@@ -5866,13 +5853,16 @@ const STYLE_KEY = attributeKey(null, "style");
 // Chromium keeps a style attribute that the CSSOM created out of the element's
 // attribute list until something reads the attribute or the whole list, so
 // an attribute added in between comes first: KaTeX sets a symbol's margin
-// before its class and Chromium serializes `class` before `style`. These
-// elements hold such an attribute, which stays last until it is read.
-const unsyncedStyles = new WeakSet<Element>();
+// before its class and Chromium serializes `class` before `style`. Such an
+// attribute is `unsyncedStyle` and stays last until this.
+function syncStyle(element: Element): void {
+  const state = nodeState(element);
+  if (state.unsyncedStyle === true) state.unsyncedStyle = false;
+}
 
 /** The element's attributes, with the style attribute read when `key` names it. */
 function attributesFor(element: Element, key: string): AttributeList<Attribute> | undefined {
-  if (key === STYLE_KEY) unsyncedStyles.delete(element);
+  if (key === STYLE_KEY) syncStyle(element);
   return nodeState(element).attributes;
 }
 
@@ -5881,7 +5871,7 @@ function storeAttribute(element: Element, attribute: Attribute, key: string): vo
   if (namesElement(attribute)) elementNames.add(attribute.value);
   const attributes = nodeState(element).attributes ??= new AttributeList();
   const style = key !== STYLE_KEY ? attributes.get(STYLE_KEY) : undefined;
-  const moves = style !== undefined && unsyncedStyles.has(element) && attributes.get(key) === undefined;
+  const moves = style !== undefined && nodeState(element).unsyncedStyle === true && attributes.get(key) === undefined;
   attributes.set(key, attribute);
   if (moves) {
     attributes.delete(STYLE_KEY);

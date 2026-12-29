@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { DOMException } from "./events.js";
+import { createRecords } from "./records.js";
 
 type Declaration = { value: string; important: boolean };
 export type StyleChanges = ReadonlyMap<string, Declaration>;
@@ -175,7 +176,7 @@ function single(value: string): boolean {
   return /^[\w\s.,%#+-]+$/.test(value) || !/!\s*important\s*$/i.test(value) && [...declarations(value)].length === 1;
 }
 
-const owners = new WeakMap<CSSStyleDeclaration, InlineStyle>();
+const owners = createRecords<CSSStyleDeclaration, InlineStyle>();
 const propertyNames = [...properties].sort();
 
 function writable(style: CSSStyleDeclaration): InlineStyle {
