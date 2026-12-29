@@ -590,7 +590,7 @@ fn restyles_controls_that_become_valid_or_invalid() {
     let mut fixture = Fixture::new(
         "
         body { margin: 0 }
-        input { appearance: none; width: 20px; }
+        input { appearance: none; border: 0; padding: 0; width: 20px; }
         input:valid { width: 31px; }
         input:invalid { width: 42px; }
         input:out-of-range { width: 53px; }
