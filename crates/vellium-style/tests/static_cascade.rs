@@ -2288,6 +2288,62 @@ fn a_class_reaches_a_sibling_that_was_made_earlier() {
     assert_eq!([101, 102].map(|node| width(&document, node)), [12.0; 2]);
 }
 
+/// Two links that keep the style they shared are not the same to the rules for
+/// what is in them, once one of them has a state that the other has not.
+#[test]
+fn children_of_links_with_an_equal_style_are_matched_apart() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let hover = vellium_types::journal::ElementState::HOVER.bits();
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let mut setup = vec![
+        record(Opcode::DefineAtom, 14, 3, 1),
+        record(Opcode::DefineAtom, 15, 4, 2),
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+        record(Opcode::SheetInsert, 900, 0, 0),
+        record(Opcode::SheetInsert, 900, 1, 1),
+        record(Opcode::SheetInsert, 900, 2, 2),
+        record(Opcode::CreateElement, 100, 6, 1),
+        record(Opcode::Insert, BODY, 100, CARD),
+        record(Opcode::CreateElement, 200, 7, 1),
+    ];
+    for (parent, child) in [(101, 111), (102, 112), (103, 113)] {
+        setup.push(record(Opcode::CreateElement, parent, 14, 1));
+        setup.push(record(Opcode::SetAttr, parent, 15, 5));
+        setup.push(record(Opcode::CreateElement, child, 6, 1));
+        setup.push(record(Opcode::Insert, parent, child, 0));
+        setup.push(record(Opcode::Insert, 100, parent, 0));
+    }
+    let strings = [
+        "div { width: 5px }",
+        "a:hover > div { width: 12px }",
+        "a:nth-child(9) { height: 1px }",
+        "a",
+        "href",
+        "/",
+    ];
+    document
+        .apply_journal(&mut decoder, &batch_bytes(&setup, &strings))
+        .unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    let edits = [
+        record(Opcode::SetState, 101, hover, hover),
+        // It restyles all the elements beside it.
+        record(Opcode::Insert, 100, 200, 101),
+    ];
+    for edit in edits {
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&[edit], &[]))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert_eq!(
+            [111, 112, 113].map(|node| width(&document, node)),
+            [12.0, 5.0, 5.0]
+        );
+    }
+}
+
 /// A part of a selector for one element. `inside` is how deep it is in others.
 fn random_compound(random: &mut dyn FnMut(u32) -> u32, inside: u32) -> String {
     const PLAIN: [&str; 9] = ["*", "*", "div", "span", ".a", ".a", ".b", ".c", ".d"];

@@ -1110,7 +1110,12 @@ struct Restyled {
 /// The styles compared in one traversal, by their addresses. Elements that
 /// share a style mostly share the new one too.
 #[derive(Default)]
-struct Compared(std::sync::Mutex<FxHashMap<[usize; 2], Comparison>>);
+struct Compared {
+    styles: std::sync::Mutex<FxHashMap<[usize; 2], Comparison>>,
+    /// The new style in place of which each old one was kept, or `None` where
+    /// elements that kept the same one had different new ones.
+    kept: std::sync::Mutex<FxHashMap<usize, Option<usize>>>,
+}
 
 /// How two styles differ, which it keeps alive so that no other gets their
 /// addresses.
@@ -1190,12 +1195,26 @@ impl Compared {
         if Arc::ptr_eq(a, b) {
             return Difference::None;
         }
-        self.0
+        self.styles
             .lock()
             .unwrap()
             .entry([a, b].map(|css| (&raw const **css).addr()))
             .or_insert_with(|| (Difference::between(a, b), [a.clone(), b.clone()]))
             .0
+    }
+
+    /// Notes that an element keeps `old`, and returns whether the elements that
+    /// keep it all had the same new style. Two with the same new style match
+    /// the same selectors, as do the elements around them.
+    fn keep(&self, old: &Arc<ComputedValues>, new: &Arc<ComputedValues>) -> bool {
+        let [old, new] = [old, new].map(|css| (&raw const **css).addr());
+        let mut kept = self.kept.lock().unwrap();
+        let first = kept.entry(old).or_insert(Some(new));
+        // One that shares the style of an element that kept it has the old one.
+        if *first != Some(new) && old != new {
+            *first = None;
+        }
+        first.is_some()
     }
 }
 
@@ -1386,6 +1405,13 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
             if !lazy_rules_changed && same && same_caret {
                 // Stylo cascades every child again when any value of the
                 // parent changes. The old style shows that nothing came of it.
+                // It also tells Stylo that the children of two elements can
+                // share styles, which is not so where the new ones differed.
+                if let (Some(old), Some(new)) = (before.get_primary(), data.styles.get_primary())
+                    && !self.4.keep(old, new)
+                {
+                    data.set_traversed_without_styling();
+                }
                 data.styles = before;
                 self.5.fetch_or(selection_changed, Ordering::Relaxed);
             } else if !reads_lazy_pseudos && same {
