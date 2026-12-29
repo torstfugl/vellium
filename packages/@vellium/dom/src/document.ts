@@ -35,7 +35,7 @@ import { AbortController, AbortSignal } from "./abort.js";
 import { hasTransientActivation } from "./activation.js";
 import { sliderKey, syncSlider } from "./range-input.js";
 import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
-import { NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
+import { hasNodeIterators, NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
 import { MutationObserver, MutationRecord, observeDetachedSubtree, observing, queueMutation, signalSlotChange } from "./mutation.js";
 import {
   AbstractRange, createRange, installRangeGeometry, NodeRange, Range, rangesAfterInsert, rangesBeforeRemove, rangesMergeText,
@@ -677,8 +677,13 @@ export class Node extends EventTarget {
     else if (implementsNode(this, Element) || implementsNode(this, DocumentFragment)) {
       const text = value == null ? "" : String(value);
       const state = nodeState(this);
-      if (text !== "" && state.type === ELEMENT && !state.reacts && !state.children?.length &&
-          insertNew(this, new Text(text, ownerOf(this)), null)) return;
+      const { children } = state;
+      if (text !== "" && state.type === ELEMENT && !state.reacts && (children === undefined || children.length < 2)) {
+        const added = new Text(text, ownerOf(this));
+        if (!children?.length ? insertNew(this, added, null) : replaceWithNew(this, added, children[0])) return;
+        this.replaceChildren(added);
+        return;
+      }
       this.replaceChildren(...(text === "" ? [] : [text]));
     }
   }
@@ -687,7 +692,8 @@ export class Node extends EventTarget {
 
   insertBefore<T extends Node>(child: T, before: Node | null): T {
     if (arguments.length < 2) throw new TypeError("insertBefore requires a child and reference");
-    if (!insertNew(this, child, before ?? null)) mutate(this, [child], before ?? null);
+    before ??= null;
+    if (!insertNew(this, child, before) && !insertFragment(this, child, before)) mutate(this, [child], before);
     return child;
   }
 
@@ -864,12 +870,16 @@ abstract class ParentNode extends Node {
   get firstElementChild(): Element | null { return this.children.item(0); }
   get lastElementChild(): Element | null { return this.children.item(this.children.length - 1); }
 
-  append(...nodes: (Node | string)[]): void { mutate(this, convertNodes(this, nodes), null); }
+  append(...nodes: (Node | string)[]): void {
+    const added = convertNodes(this, nodes);
+    if (added.length === 1 && (insertNew(this, added[0], null) || insertFragment(this, added[0], null))) return;
+    mutate(this, added, null);
+  }
   prepend(...nodes: (Node | string)[]): void { mutate(this, convertNodes(this, nodes), this.firstChild); }
   replaceChildren(...nodes: (Node | string)[]): void {
     const added = convertNodes(this, nodes);
-    const blurred = blurRemoved(this.childNodes);
-    mutate(this, added, null, [...this.childNodes], blurred);
+    const blurred = blurRemoved(childrenOf(this));
+    mutate(this, added, null, childrenOf(this).slice(), blurred);
   }
 }
 
@@ -929,6 +939,8 @@ function relativeInsert(node: Node, values: (Node | string)[], position: "before
   const parent = node.parentNode;
   if (parent === null) return;
   const incoming = convertNodes(node, values);
+  if (incoming.length === 1 && position !== "replace" &&
+      insertNew(parent, incoming[0], position === "after" ? node.nextSibling : node)) return;
   mutate(parent, incoming, position === "after" ? node.nextSibling : node, position === "replace" ? [node] : []);
 }
 
@@ -5915,6 +5927,8 @@ function unlink(parent: Node, child: Node, suppressObserver = false, syncText = 
 
 function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade = true): Node {
   let clone: Node;
+  const { type } = nodeState(source);
+  if (type === TEXT) return targetDoc.createTextNode(nodeState(source).value!);
   if (implementsNode(source, Attr)) {
     const { name, localName, prefix, namespaceURI, value } = source;
     return createAttr(targetDoc, { name, localName, prefix, namespaceURI, value });
@@ -5932,8 +5946,7 @@ function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade
       shadowState(root).declarative = declarative;
       for (const child of childrenOf(shadow)) root.appendChild(cloneNodeInto(child, targetDoc, true, upgrade));
     }
-  } else if (implementsNode(source, Text)) clone = targetDoc.createTextNode(source.data);
-  else if (implementsNode(source, Comment)) clone = targetDoc.createComment(source.data);
+  } else if (implementsNode(source, Comment)) clone = targetDoc.createComment(source.data);
   else if (implementsNode(source, DocumentType)) {
     const id = allocate(targetDoc);
     journalFor(targetDoc)?.record(Opcode.CreateNode, id, NodeType.DocumentType, source.name);
@@ -5945,12 +5958,29 @@ function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade
       : new Document(journal, 0, quirks, allocator, html, contentType);
   } else clone = targetDoc.createDocumentFragment();
   if (deep) {
-    for (const child of source.childNodes) clone.appendChild(cloneNodeInto(child, targetDoc, true, upgrade));
+    cloneChildren(source, clone, targetDoc, upgrade);
     if (implementsNode(source, TemplateElement) && implementsNode(clone, TemplateElement) && source.content && clone.content) {
-      for (const child of source.content.childNodes) clone.content.appendChild(cloneNodeInto(child, targetDoc, true, false));
+      cloneChildren(source.content, clone.content, targetDoc, false);
     }
   }
   return clone;
+}
+
+function cloneChildren(source: Node, clone: Node, targetDoc: Document, upgrade: boolean): void {
+  const state = nodeState(clone);
+  const journal = journalFor(clone);
+  const { type } = state;
+  for (const child of childrenOf(source)) {
+    const item = cloneNodeInto(child, targetDoc, true, upgrade);
+    // A new node in a new one needs nothing but the link, unless `treeChanged` has something to do.
+    if (type === NodeType.Document || state.reacts || nodeState(item).reacts || made.selects || made.shadows ||
+        customElementsActive.enabled) {
+      clone.appendChild(item);
+      continue;
+    }
+    journal?.record(Opcode.Insert, state.id, linkFreshChild(clone, state, item), 0);
+    if (state.editable) updateEditability(item, true);
+  }
 }
 
 function recordSubtree(journal: Journal, allocateId: () => number, node: Node,
@@ -6193,7 +6223,51 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   return true;
 }
 
-function mutate(parent: Node, incoming: readonly Node[], before: Node | null, removed: readonly Node[] = [], blurred = false): void {
+/**
+ * Moves the children of a fragment into an element of the same document at
+ * once, as `mutate` does one by one. Returns whether it did. It takes only
+ * fragments of plain nodes, and only while nothing watches the tree.
+ */
+function insertFragment(parent: Node, fragment: Node, before: Node | null): boolean {
+  const state = nodes.find(fragment);
+  const parentState = nodeState(parent);
+  if (state?.type !== NodeType.DocumentFragment || state.host !== undefined || state.reacts || !state.children?.length ||
+      parentState.type !== ELEMENT || parentState.reacts && implementsNode(parent, HTMLStyleElement) ||
+      state.owner !== parentState.owner || before !== null && nodes.find(before)?.parent !== parent ||
+      made.selects || made.shadows || customElementsActive.enabled || observing.started || hasNodeIterators() ||
+      shadowIncludingContains(fragment, parent)) return false;
+  const journal = journalFor(parent);
+  const tracker = journal?.nodes;
+  if (tracker !== undefined) {
+    wake(tracker, parentState, parent);
+    wake(tracker, state, fragment);
+  }
+  const moved = state.children;
+  const siblings = parentState.children ??= [];
+  const index = before === null ? siblings.length : childIndex(before);
+  for (const child of moved) {
+    rangesBeforeRemove(child, fragment, 0);
+    journal?.record(Opcode.Remove, state.id, nodeState(child).id, 0);
+  }
+  matchVersion++;
+  state.children = [];
+  state.childElements = undefined;
+  const after = siblings.splice(index);
+  for (const [offset, child] of moved.entries()) {
+    const childState = nodeState(child);
+    rangesAfterInsert(parent, index + offset);
+    childState.place = siblings.push(child) - 1;
+    childState.parent = parent;
+    childListChanged(parentState, childState);
+    journal?.record(Opcode.Insert, nodeId(parent), childState.id, before === null ? 0 : nodeId(before));
+  }
+  for (const child of after) siblings.push(child);
+  for (const child of moved) treeChanged(parent, child, true);
+  return true;
+}
+
+/** Replaces and inserts children the general way. Exported for tests, which compare the short ways with it. */
+export function mutate(parent: Node, incoming: readonly Node[], before: Node | null, removed: readonly Node[] = [], blurred = false): void {
   if (!implementsNode(parent, ParentNode)) fail("HierarchyRequestError", "This node cannot have children");
   if (before !== null) {
     expectNode(before);

@@ -6,7 +6,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { bootstrapDocument, installDOM } from "@vellium/dom";
 import { ElementState, Journal, Opcode, RECORD_BYTES } from "@vellium/dom/journal";
-import { journalFor, nodeId } from "../dist/document.js";
+import { journalFor, mutate, nodeId } from "../dist/document.js";
 
 const names = ["div", "span", "input", "select", "option", "style", "label", "p", "svg", "x-late"];
 
@@ -26,7 +26,7 @@ const quick = {
   text: (element, value) => { element.textContent = value; },
 };
 const general = {
-  add: (parent, child, before) => before ? before.before(child) : parent.append(child),
+  add: (parent, child, before) => mutate(parent, [child], before),
   replace: (_parent, child, old) => { old.replaceWith(child); },
   text: (element, value) => {
     if (element.replaceChildren === undefined) element.data = value;
@@ -34,12 +34,13 @@ const general = {
   },
 };
 
-function edit(seed, { add, text }) {
+function edit(seed, { add, text }, fragments = false) {
   const global = {};
   const document = installDOM(global);
   const next = numbers(seed);
   const { body } = document;
   const nodes = [body];
+  const range = document.createRange();
   const log = [];
   const name = node => node === null ? null : nodes.includes(node) ? nodes.indexOf(node) : node.data ?? node.localName;
   let observer;
@@ -71,13 +72,24 @@ function edit(seed, { add, text }) {
       const children = parent.childNodes;
       const before = next(2) === 0 ? null : children[next(children.length + 1)] ?? null;
       if (before === child || parent.append === undefined) continue;
+      if (kind === 11 && fragments) {
+        const fragment = document.createDocumentFragment();
+        for (let count = next(5); count > 0; count--) {
+          const item = next(3) === 0 ? document.createTextNode(`item ${step}`) : document.createElement(names[next(names.length)]);
+          general.add(fragment, item, null);
+          nodes.push(item);
+        }
+        child = fragment;
+        if (next(2) === 0) range.setStart(fragment, next(fragment.childNodes.length + 1));
+        else range.setStart(parent, next(children.length + 1));
+      }
       try {
         add(parent, child, before);
       } catch (error) {
         log.push(error.name);
       }
     }
-    log.push(body.outerHTML);
+    log.push(body.outerHTML, name(range.startContainer), range.startOffset, name(range.endContainer), range.endOffset);
   }
   for (const record of observer?.takeRecords() ?? []) {
     log.push([name(record.target), [...record.addedNodes].map(name), [...record.removedNodes].map(name),
@@ -163,6 +175,17 @@ test("replacing rejects what is no node, no child and an ancestor", () => {
 test("a new node goes in the same way whichever method inserts it", () => {
   for (let seed = 1; seed <= 150; seed++) {
     const [short, long] = [quick, general].map(way => edit(seed, way));
+    assert.deepEqual(short.log, long.log, `seed ${seed}`);
+    assert.deepEqual(short.journal, long.journal, `the journal of seed ${seed}`);
+  }
+});
+
+test("the children of a fragment go in the same way at once and one by one", async () => {
+  // VELLIUM_FRAGMENT_SEEDS=1000..2000 runs others.
+  const [first, end] = (process.env.VELLIUM_FRAGMENT_SEEDS ?? "1..81").split("..").map(Number);
+  for (let seed = first; seed < end; seed++) {
+    await new Promise(resolve => setImmediate(resolve));
+    const [short, long] = [quick, general].map(way => edit(seed, way, true));
     assert.deepEqual(short.log, long.log, `seed ${seed}`);
     assert.deepEqual(short.journal, long.journal, `the journal of seed ${seed}`);
   }

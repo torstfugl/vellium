@@ -279,6 +279,8 @@ export function nodeIterator(root: Node, whatToShow: number, filter: Filter | nu
   return new NodeIterator(token, root, whatToShow >>> 0, filter);
 }
 
+export function hasNodeIterators(): boolean { return iterators.size !== 0; }
+
 /** Runs before `node` leaves its parent, so live iterators keep a reference node in the tree. */
 export function nodeIteratorsBeforeRemove(node: Node): void {
   if (iterators.size === 0) return;
