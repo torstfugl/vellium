@@ -976,31 +976,20 @@ impl<E: TElement> StyleSharingCache<E> {
                 return None;
             }
 
-            let target_depends_on_style_queries = inputs
-                .flags
-                .contains(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY);
-            let candidate_depends_on_style_queries = style
-                .flags
-                .contains(ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY);
-
-            if target_depends_on_style_queries != candidate_depends_on_style_queries {
-                // If we're considering sharing across two elements, target
-                // depends on style queries and candidate doesn't, right
-                // now we can share it, but by cloning the candidate style
-                // if we adjust the flags.
-                // If we're considering sharing across two elements, target
-                // does not depend on style queries and candidate does, we
-                // can share them with the same flags, but that would
-                // overinvalidate if we already know we don't need to keep
-                // `DEPENDS_ON_CONTAINER_STYLE_QUERY`.
-                let mut new_flags = inputs.flags | style.flags;
-                new_flags.set(
-                    ComputedValueFlags::DEPENDS_ON_CONTAINER_STYLE_QUERY,
-                    target_depends_on_style_queries,
-                );
-
+            // If we're considering sharing across two elements, target
+            // depends on container queries and candidate doesn't, right
+            // now we can share it, but by cloning the candidate style
+            // if we adjust the flags.
+            // If we're considering sharing across two elements, target
+            // does not depend on container queries and candidate does, we
+            // can share them with the same flags, but that would
+            // overinvalidate if we already know we don't need to keep
+            // the flags.
+            let queries = ComputedValueFlags::container_query_flags();
+            if inputs.flags & queries != style.flags & queries {
+                let new_flags = (inputs.flags & queries) | (style.flags - queries);
                 return Some(PrimaryStyle {
-                    style: data.clone_style_with_flags(new_flags),
+                    style: data.clone_style_with_flags(new_flags | inputs.flags),
                     reused_via_rule_node: true,
                 });
             }

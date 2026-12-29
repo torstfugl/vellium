@@ -87,7 +87,7 @@ fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool {
     use style::values::computed::{
         Perspective, Rotate, Scale, Translate, transform::TransformStyle,
     };
-    use style::values::specified::box_::{Contain, ContainerType, WillChangeBits};
+    use style::values::specified::box_::{Contain, WillChangeBits};
 
     let box_style = style.get_box();
     if !box_style.transform.0.is_empty()
@@ -108,12 +108,9 @@ fn establishes_fixed_containing_block(style: &stylo::ComputedValues) -> bool {
         return true;
     }
     if !is_table_part(box_style.display)
-        && (box_style
+        && box_style
             .contain
             .intersects(Contain::LAYOUT | Contain::PAINT)
-            || box_style
-                .container_type
-                .intersects(ContainerType::SIZE | ContainerType::INLINE_SIZE))
     {
         return true;
     }
@@ -171,14 +168,49 @@ fn contain(input: stylo::Contain, display: stylo::Display) -> taffy::Contain {
     result
 }
 
+/// The containment of a box, with the style and size containment of a size
+/// container.
+pub(crate) fn effective_contain(style: &stylo::ComputedValues) -> stylo::Contain {
+    use style::values::specified::box_::ContainerType;
+
+    let box_style = style.get_box();
+    let mut contain = box_style.contain;
+    if box_style.container_type.intersects(ContainerType::SIZE) {
+        contain |= stylo::Contain::STYLE | stylo::Contain::SIZE;
+    } else if box_style
+        .container_type
+        .intersects(ContainerType::INLINE_SIZE)
+    {
+        contain |= stylo::Contain::STYLE | stylo::Contain::INLINE_SIZE;
+    }
+    contain
+}
+
+/// Whether a box answers size queries. As in Chromium, inline boxes, tables and
+/// the parts of tables do not.
+pub(crate) fn is_size_container(style: &stylo::ComputedValues) -> bool {
+    let box_style = style.get_box();
+    let display = box_style.display;
+    let inside = display.inside();
+    box_style.container_type.is_size_container_type()
+        && display.outside() != stylo::DisplayOutside::InternalTable
+        && !(display.outside() == stylo::DisplayOutside::Inline
+            && inside == stylo::DisplayInside::Flow)
+        && !matches!(
+            inside,
+            stylo::DisplayInside::Table
+                | stylo::DisplayInside::None
+                | stylo::DisplayInside::Contents
+        )
+}
+
 /// The axes in which size containment sizes the box as if it were empty:
 /// `[inline, block]`. Like layout and paint containment it skips non-atomic
 /// inline boxes, and it skips internal table boxes too
 /// (<https://drafts.csswg.org/css-contain-2/#containment-size>).
 pub(crate) fn size_containment(style: &stylo::ComputedValues) -> [bool; 2] {
-    let box_style = style.get_box();
-    let display = box_style.display;
-    let contain = box_style.contain;
+    let display = style.get_box().display;
+    let contain = effective_contain(style);
     if display.outside() == stylo::DisplayOutside::InternalTable
         || (display.outside() == stylo::DisplayOutside::Inline
             && display.inside() == stylo::DisplayInside::Flow)
@@ -610,6 +642,8 @@ impl Calcs {
             stylo::DisplayInside::Grid | stylo::DisplayInside::Table => taffy::Display::Grid,
             stylo::DisplayInside::FlowRoot => taffy::Display::FlowRoot,
             stylo::DisplayInside::None => taffy::Display::None,
+            // As in Chromium, a size container has a formatting context of its own.
+            _ if is_size_container(css) => taffy::Display::FlowRoot,
             _ => taffy::Display::Block,
         };
         let border_size = |width: &stylo::BorderSideWidth, edge: stylo::BorderStyle| {

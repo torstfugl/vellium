@@ -280,9 +280,6 @@ pub const GAPS: &[Gap] = &[
             "shape-outside",
             "shape-margin",
             "shape-image-threshold",
-            "container",
-            "container-type",
-            "container-name",
             "anchor-name",
             "position-anchor",
             "position-area",
@@ -385,17 +382,7 @@ const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["text-orientation"], &["mixed"]),
     (&["zoom"], &["1", "100%"]),
     (&["tab-size", "-moz-tab-size"], &["8"]),
-    (
-        &[
-            "float",
-            "clear",
-            "shape-outside",
-            "container-type",
-            "container-name",
-            "container",
-        ],
-        &["none", "normal"],
-    ),
+    (&["float", "clear", "shape-outside"], &["none", "normal"]),
     (
         &["mask", "mask-image", "border-image", "border-image-source"],
         &["none"],
@@ -965,7 +952,6 @@ p { clear: none; writing-mode: horizontal-tb; }
         assert!(kept("@keyframes"));
         // The cascade parses author sheets without loading imports.
         assert!(!kept("@import"));
-        // Only Gecko builds parse container rules.
-        assert!(!kept("@container"));
+        assert!(kept("@container"));
     }
 }

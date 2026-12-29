@@ -300,6 +300,68 @@ const MIXED: [Declaration; 52] = [
     ("direction", "ltr"),
 ];
 
+/// Containers, and what decides their size or takes it.
+const CONTAINERS: [Declaration; 40] = [
+    ("container-type", "inline-size"),
+    ("container-type", "inline-size"),
+    ("container-type", "inline-size"),
+    ("container-type", "size"),
+    ("container-type", "size"),
+    ("container-type", "normal"),
+    ("container-name", "one"),
+    ("container-name", "one two"),
+    ("container-name", "none"),
+    ("container", "two / inline-size"),
+    ("width", "90px"),
+    ("width", "160px"),
+    ("width", "240px"),
+    ("width", "50%"),
+    ("width", "50cqw"),
+    ("width", "calc(100cqi - 9px)"),
+    ("height", "30cqh"),
+    ("height", "120px"),
+    ("height", "40px"),
+    ("max-width", "80cqmin"),
+    ("padding", "3cqmax"),
+    ("font-size", "4cqw"),
+    ("font-size", "18px"),
+    ("letter-spacing", "0.5cqi"),
+    ("margin-left", "10cqb"),
+    ("display", "flex"),
+    ("display", "grid"),
+    ("display", "inline-block"),
+    ("display", "inline"),
+    ("display", "none"),
+    ("display", "block"),
+    ("display", "contents"),
+    ("display", "table-cell"),
+    ("grid-template-columns", "90px 1fr"),
+    ("flex", "1"),
+    ("overflow", "auto"),
+    ("position", "absolute"),
+    ("position", "static"),
+    ("color", "green"),
+    ("--x", "purple"),
+];
+
+/// What a rule can ask containers.
+const QUERIES: [&str; 14] = [
+    "@container (width >= 100px)",
+    "@container (width < 200px)",
+    "@container (width > 300px)",
+    "@container (height > 50px)",
+    "@container (width > 150px) and (height > 20px)",
+    "@container one (width > 120px)",
+    "@container two (inline-size < 250px)",
+    "@container not (width > 180px)",
+    "@container (aspect-ratio > 2) or (orientation: portrait)",
+    "@container (width > 10em)",
+    "@container (width > 50cqw)",
+    "@container (width > 30vw)",
+    "@container one",
+    "@container style(--x: purple)",
+];
+
 /// What boxes take without another layout, with what paints by it.
 const COLORS: [Declaration; 24] = [
     ("color", "green"),
@@ -1925,6 +1987,8 @@ struct Author<'a> {
     mixed: bool,
     /// Whether most edits are of `COLORS`.
     colors: bool,
+    /// Whether most edits are of `CONTAINERS`, and most rules ask one.
+    containers: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -1933,6 +1997,7 @@ enum Most {
     Usual,
     Mixed,
     Colors,
+    Containers,
 }
 
 impl Author<'_> {
@@ -2002,6 +2067,8 @@ impl Author<'_> {
     fn declaration(&mut self) -> Declaration {
         if self.mixed && self.random.below(3) != 0 {
             self.random.pick(&MIXED)
+        } else if self.containers && self.random.below(3) != 0 {
+            self.random.pick(&CONTAINERS)
         } else {
             self.random.pick(&DECLARATIONS)
         }
@@ -2013,6 +2080,7 @@ impl Author<'_> {
             0 => "@media (min-width: 600px)",
             1 => "@media (max-height: 400px)",
             2 => "@layer one",
+            _ if self.containers && random.below(3) != 0 => random.pick(&QUERIES),
             _ => "",
         };
         let mut selector = selector(random);
@@ -2416,6 +2484,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         stack: None,
         mixed: most == Most::Mixed,
         colors: most == Most::Colors,
+        containers: most == Most::Containers,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -2614,6 +2683,12 @@ fn mixed_edits_give_what_a_new_document_gives() {
 #[test]
 fn edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_MIXED_SEEDS", "3..7", Most::Mixed, true);
+}
+
+/// A new document has no sizes of containers to start from.
+#[test]
+fn edits_in_containers_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_CONTAINER_SEEDS", "0..8", Most::Containers, false);
 }
 
 /// Boxes and text take these styles in place.

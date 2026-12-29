@@ -88,6 +88,8 @@ pub struct LayoutEngine {
     last: Fragments,
     scrollbar_theme: vellium_types::engine::ScrollbarTheme,
     hide_scrollbars: bool,
+    /// Whether a scrollbar that is no longer needed stays.
+    keep_scrollbars: bool,
     measure_timings: bool,
     /// Lays long block stacks out without segments.
     flat_stacks: bool,

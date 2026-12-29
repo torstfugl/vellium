@@ -8,7 +8,7 @@ use std::{
 use rustc_hash::FxHashMap;
 use style::{
     properties::ComputedValues,
-    values::specified::box_::{DisplayInside, DisplayOutside},
+    values::specified::box_::{DisplayInside, DisplayOutside, ScrollbarGutter},
 };
 use taffy::{Baselines, ContainingBlockClaims, DetailedLayoutInfo, Layout};
 use vellium_assets::{Image, IntrinsicSize};
@@ -21,6 +21,7 @@ use vellium_types::{
 use crate::{
     Css, Id, LayoutCounts, controls, css,
     css::Calcs,
+    css::stylo::Overflow,
     inline::{Inline, LineCache},
     reach::{Reach, Transformed, scrolls},
     relative::Mover,
@@ -104,12 +105,14 @@ pub(crate) struct BoxNode {
     /// The area the box adds to the one around it, where transforms change it.
     pub shown: Option<taffy::Rect<f32>>,
     pub scrollbars: Option<std::sync::Arc<ScrollbarAppearance>>,
-    pub used_overflow: Option<[css::stylo::Overflow; 2]>,
+    pub used_overflow: Option<[Overflow; 2]>,
     pub gutter: Edges<f32>,
     pub cache: Results,
     /// What the parent asked when it last placed this box.
     pub asked: Option<Question>,
     pub baselines: Baselines,
+    /// Laid out at a height that comes from what is in it, or from its limits.
+    pub open_height: bool,
     /// Being measured as if it had no `aspect-ratio`.
     pub without_ratio: bool,
     pub details: DetailedLayoutInfo<style::Atom>,
@@ -334,6 +337,30 @@ impl Content {
 }
 
 impl BoxNode {
+    /// The room that scrollbars take up which are only there for the content.
+    pub fn auto_scrollbars(&self) -> taffy::Size<f32> {
+        let axes = crate::scrollbars::axes(self.gutter);
+        let Some(css) = self.css.as_ref().filter(|_| axes != [false; 2]) else {
+            return taffy::Size::ZERO;
+        };
+        let stable = css.get_scrollbar_gutter().contains(ScrollbarGutter::STABLE);
+        let [x, y] = self
+            .used_overflow
+            .unwrap_or([*css.get_overflow_x(), *css.get_overflow_y()]);
+        taffy::Size {
+            width: if y == Overflow::Auto && !stable {
+                self.gutter.left + self.gutter.right
+            } else {
+                0.0
+            },
+            height: if x == Overflow::Auto {
+                self.gutter.bottom
+            } else {
+                0.0
+            },
+        }
+    }
+
     /// The scrollable overflow, with the transforms in the box.
     pub fn reached_overflow(&self) -> taffy::Rect<f32> {
         match &self.reach {
@@ -569,6 +596,7 @@ impl<'a> BoxTree<'a> {
             cache: Results::default(),
             asked: None,
             baselines: Baselines::NONE,
+            open_height: false,
             without_ratio: false,
             details: DetailedLayoutInfo::None,
             claims,

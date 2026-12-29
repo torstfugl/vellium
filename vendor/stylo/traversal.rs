@@ -446,7 +446,10 @@ pub fn recalc_style_at<E, D, F>(
     traverse_children = traverse_children && !data.styles.is_display_none();
 
     // Examine our children, and enqueue the appropriate ones for traversal.
-    if traverse_children {
+    if traverse_children && element.postpones_children(data.styles.primary()) {
+        // The children keep the hints for the traversal that gets to them.
+        note_children::<E, D, _>(context, element, propagated_hint, is_initial_style, |_| {});
+    } else if traverse_children {
         note_children::<E, D, F>(
             context,
             element,

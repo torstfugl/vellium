@@ -11,8 +11,8 @@ use std::{
     rc::Rc,
 };
 
-use style::selector_parser::PseudoElement;
-use vellium_mirror::{ChildChanges, Document, LayoutChanges};
+use style::{selector_parser::PseudoElement, values::specified::box_::ContainerType};
+use vellium_mirror::{ChildChanges, ContainerSize, Document, LayoutChanges, container_size};
 use vellium_style::Cascade;
 use vellium_types::{
     NodeId, Size,
@@ -22,7 +22,7 @@ use vellium_types::{
 use crate::{
     Css, Id, LayoutEngine,
     boxes::{Builder, Principals},
-    css::{Calcs, containing_block_claims},
+    css::{Calcs, containing_block_claims, is_size_container},
     fragments::Emitter,
     reach::Transformed,
     relative::Mover,
@@ -200,8 +200,18 @@ impl LayoutEngine {
         let boxes_done = timer();
         if full || parts_moved || !answering.is_empty() {
             scrollbars::layout(
-                &mut tree, &mut bars, &fresh, &answering, root, document, cascade, viewport, theme,
-                full, &carried,
+                &mut tree,
+                &mut bars,
+                &fresh,
+                &answering,
+                root,
+                document,
+                cascade,
+                viewport,
+                theme,
+                full,
+                &carried,
+                self.keep_scrollbars,
             );
         }
         for &id in &sticky {
@@ -269,6 +279,61 @@ impl LayoutEngine {
             transformed,
             viewport,
         });
+    }
+}
+
+impl LayoutEngine {
+    /// The sizes of the containers whose children wait for one, and unless
+    /// `only_new` those of the containers that got new fragments.
+    pub(crate) fn container_sizes(
+        &self,
+        document: &Document,
+        fragments: &FragmentTree,
+        only_new: bool,
+    ) -> Vec<(NodeId, ContainerSize)> {
+        let Some(retained) = &self.retained else {
+            return Vec::new();
+        };
+        let made = self.out.made();
+        // Going through the shorter list finds the same ones.
+        let all = !only_new && document.container_count() <= made.len();
+        let mut containers = document.containers(all);
+        if !only_new && !all {
+            containers.extend(
+                made.iter()
+                    .filter_map(|id| Some(fragments.nodes.get(id)?.owner))
+                    .filter(|&owner| document.is_container(owner)),
+            );
+        }
+        let size = |id: NodeId| (id, retained.container_size(id));
+        containers.into_iter().map(size).collect()
+    }
+}
+
+impl Retained {
+    /// The content box of a size container, on the axes that it answers for.
+    /// Another element has none.
+    fn container_size(&self, owner: NodeId) -> ContainerSize {
+        let none = ContainerSize::default();
+        let Some(&id) = self.principals.get(&owner) else {
+            return none;
+        };
+        let node = &self.boxes[id];
+        let Some(css) = node.css.as_ref().filter(|css| is_size_container(css)) else {
+            return none;
+        };
+        let layout = &node.layout;
+        // As in Chromium, a query does not see the `auto` scrollbars of the
+        // container itself, so that they cannot come and go with its answers.
+        let edges = (layout.border + layout.padding).sum_axes();
+        let mut size = layout.size - edges + node.auto_scrollbars();
+        // Chromium asks for the height that percentages inside go by. That of a
+        // box with `height: auto` is that of its content, which does not count.
+        if node.open_height {
+            size.height = 0.0;
+        }
+        let sizes_block = css.get_container_type().intersects(ContainerType::SIZE);
+        container_size(size.width, sizes_block.then_some(size.height))
     }
 }
 
@@ -466,7 +531,7 @@ impl<'c> Dirty<'_, 'c> {
         let (a, b) = (old.get_box(), new.get_box());
         a.overflow_x == b.overflow_x
             && a.overflow_y == b.overflow_y
-            && a.contain == b.contain
+            && crate::css::effective_contain(old) == crate::css::effective_contain(&new)
             && !self.bars.are_styled_by(self.document, self.cascade, body)
     }
 
@@ -802,6 +867,7 @@ impl Update<'_> {
             let containing_inline = old.containing_inline;
             let movers = std::mem::take(&mut old.movers);
             let (reach, shown) = (old.reach.take(), old.shown);
+            let open_height = old.open_height;
             let viewport_source =
                 matches!(self.document.html_element(owner), Some("html" | "body"));
             let overflow = old.style.overflow;
@@ -814,6 +880,7 @@ impl Update<'_> {
             node.reach = reach;
             node.shown = shown;
             node.baselines = baselines;
+            node.open_height = open_height;
             node.containing = containing;
             node.containing_inline = containing_inline;
             node.segment = segment;

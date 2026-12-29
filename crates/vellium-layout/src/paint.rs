@@ -140,7 +140,7 @@ pub(crate) fn project(
     let outline = css.get_outline();
     let contain = match crate::css::is_table_part(box_style.display) {
         true => Contain::empty(),
-        false => box_style.contain,
+        false => crate::css::effective_contain(css),
     };
     let position = css.get_position();
     PaintValues {

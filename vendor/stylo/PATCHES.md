@@ -219,3 +219,32 @@ such a selector counts elements by what is around, beside or in them, or is in
 a `:has()`. In `stylist.rs`, what is named after an `of` inside of a `:has()`
 is noted too. The embedding restyles the siblings of a changed element that an
 `:nth-child()` counts, or the page where it can be for others.
+
+## Answer container queries in Servo builds
+
+Servo builds parse `@container`, the `container` shorthand and the `cq*` units
+like Gecko builds do, in `stylesheets/rule_parser.rs`,
+`properties/shorthands.toml` and `values/specified/length.rs`. The preference
+`layout.css.container-queries.enabled` turns on the rule and the properties.
+
+The embedding tells the sizes in `query_container_size`, and needs to know what
+to style again when one changes:
+
+- `DEPENDS_ON_CONTAINER_SIZE_QUERY` in `properties/computed_value_flags.rs` marks
+  a style whose rules asked for a size, whatever the answer. `sharing/mod.rs`
+  treats it like the flag for style queries. In `style_resolver.rs`, the style of
+  the element gets the flags for rules of a pseudo-element that is not there with
+  this answer. Upstream candidate: with style queries such an element was not
+  matched again.
+- `ContainerCondition::may_change` in `stylesheets/container_rule.rs` compares
+  the answers of a container for two sizes. `CascadeData::container_conditions`
+  in `stylist.rs` lists the conditions.
+- `TElement::postpones_children` in `dom.rs` has the traversal leave the children
+  of a new container for later. They keep their hints.
+- `TElement::keyframes_changed` has the keyframes of an element computed again when
+  they can use the units of a container with another size.
+- `TElement::before_change_styles` gives the styles to start transitions from
+  when one update takes several traversals.
+- In `matching.rs`, all descendants are matched again when an element gets another
+  `container-type` or `container-name`, or a container another writing mode, or
+  comes to or from `display: contents`. Gecko leaves a part of that to its layout.

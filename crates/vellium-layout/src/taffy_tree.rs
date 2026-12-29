@@ -375,6 +375,8 @@ impl BoxTree<'_> {
                 });
             }
             tree[id].baselines = output.baselines;
+            tree[id].open_height =
+                contained_height.is_some() || !input.known_dimensions_are_definite.height;
         }
         output
     }

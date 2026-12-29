@@ -550,6 +550,9 @@ trait PrivateMatchMethods: TElement {
         use crate::animation::AnimationSetKey;
         use crate::dom::TDocument;
 
+        let mut before_change = self.before_change_styles();
+        let old_styles = before_change.as_mut().unwrap_or(old_styles);
+
         let style_changed = self.process_animations_for_style(
             context,
             &mut old_styles.primary,
@@ -715,7 +718,8 @@ trait PrivateMatchMethods: TElement {
             old_values.as_deref(),
             new_values,
             pseudo_element,
-        ) || context.shared.animations.has_new_script_effects(&key);
+        ) || context.shared.animations.has_new_script_effects(&key)
+            || self.keyframes_changed();
 
         let might_need_transitions_update = self.might_need_transitions_update(
             context,
@@ -1125,18 +1129,15 @@ pub trait MatchMethods: TElement {
             child_restyle_hint |= RestyleHint::RESTYLE_IF_AFFECTED_BY_WM_OR_ANCESTOR_FONT;
         }
 
+        // Another container answers the queries and gives the units of the descendants.
         let old_container_type = *old_primary_style.get_container_type();
-        if old_container_type != new_container_type && !new_container_type.is_size_container_type()
+        if old_container_type != new_container_type
+            || (new_container_type.is_size_container_type()
+                && (old_primary_style.is_display_contents()
+                    != new_primary_style.is_display_contents()
+                    || !old_primary_style.writing_mode_equals(new_primary_style)))
+            || old_primary_style.get_container_name() != new_primary_style.get_container_name()
         {
-            // Stopped being a size container. Re-evaluate container queries and units on all our descendants.
-            // Changes into and between different size containment is handled in `UpdateContainerQueryStyles`.
-            child_restyle_hint |= RestyleHint::restyle_subtree();
-        } else if old_container_type.is_size_container_type()
-            && !old_primary_style.is_display_contents()
-            && new_primary_style.is_display_contents()
-        {
-            // Also re-evaluate when a container gets 'display: contents', since size queries will now evaluate to unknown.
-            // Other displays like 'inline' will keep generating a box, so they are handled in `UpdateContainerQueryStyles`.
             child_restyle_hint |= RestyleHint::restyle_subtree();
         }
 

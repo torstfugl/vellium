@@ -43,6 +43,8 @@ where
     context: &'a mut StyleContext<'ctx, E>,
     rule_inclusion: RuleInclusion,
     pseudo_resolution: PseudoElementResolution,
+    /// The container queries that rules for pseudo-elements of the element asked.
+    pseudo_queries: ComputedValueFlags,
     _marker: ::std::marker::PhantomData<&'le E>,
 }
 
@@ -182,6 +184,7 @@ where
             context,
             rule_inclusion,
             pseudo_resolution,
+            pseudo_queries: ComputedValueFlags::empty(),
             _marker: ::std::marker::PhantomData,
         }
     }
@@ -295,7 +298,8 @@ where
         parent_style: Option<&ComputedValues>,
         layout_parent_style: Option<&ComputedValues>,
     ) -> ResolvedElementStyles {
-        let primary_style = self.resolve_primary_style(parent_style, layout_parent_style);
+        let mut primary_style = self.resolve_primary_style(parent_style, layout_parent_style);
+        self.pseudo_queries = ComputedValueFlags::empty();
 
         let mut pseudo_styles = EagerPseudoStyles::default();
 
@@ -322,6 +326,16 @@ where
                     pseudo_styles.set(&pseudo, style.0);
                 }
             })
+        }
+
+        // A pseudo-element that is not there with this answer has no style to keep the flags.
+        let flags = primary_style.style().flags;
+        if !flags.contains(self.pseudo_queries) {
+            let pseudo = primary_style.style().pseudo();
+            let style = primary_style
+                .style()
+                .clone_with_flags(flags | self.pseudo_queries, pseudo.as_ref());
+            primary_style.style = ResolvedStyle(style);
         }
 
         ResolvedElementStyles {
@@ -601,6 +615,8 @@ where
             &mut matching_context,
         );
 
+        self.pseudo_queries |= matching_context.extra_data.cascade_input_flags
+            & ComputedValueFlags::container_query_flags();
         if applicable_declarations.is_empty() {
             return None;
         }

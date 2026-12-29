@@ -337,6 +337,16 @@ impl<'a> Cascade<'a> {
         }
     }
 
+    /// Takes over the sizes that layout gave the containers, and returns whether
+    /// that leaves anything to restyle.
+    pub fn resize_containers(
+        &self,
+        document: &mut Document,
+        measured: impl IntoIterator<Item = (NodeId, vellium_mirror::ContainerSize)>,
+    ) -> bool {
+        document.resize_containers(&self.stylist, measured)
+    }
+
     pub fn sample_animations(&mut self, document: &mut Document) {
         document.restyle(&mut self.stylist, &self.document_url.clone().into());
     }
@@ -714,7 +724,7 @@ impl<'a> Cascade<'a> {
         use style::{color::AbsoluteColor, values::specified::Color};
         let url = self.document_url.clone().into();
         let context = author_context(&url, document);
-        let current = document.computed_style(canvas);
+        let current = document.awaited_style(canvas, &self.stylist);
         let current = current
             .as_ref()
             .map_or(&AbsoluteColor::BLACK, |css| css.get_color());
@@ -1013,6 +1023,9 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);
     // Layout sizes, lays out and clips contained boxes.
     stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
+    // The document restyles what is in a container once layout knows its size.
+    stylo_static_prefs::set_pref!("layout.css.container-queries.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.style-queries.enabled", true);
     // Paint and the GPU renderer filter what lies behind the box.
     stylo_static_prefs::set_pref!("layout.css.backdrop-filter.enabled", true);
     // Text shaping sets the variation axes and the optical size.

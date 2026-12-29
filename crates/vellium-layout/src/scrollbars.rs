@@ -556,7 +556,7 @@ fn viewport_style(
         tree[id]
             .css
             .as_ref()
-            .is_some_and(|css| css.get_contain().is_empty())
+            .is_some_and(|css| crate::css::effective_contain(css).is_empty())
     };
     let source = body
         .filter(|&body| {
@@ -621,7 +621,7 @@ fn relayout(tree: &mut BoxTree<'_>, rebuilt: &[Id]) {
 ///
 /// As in Chromium, a box starts with the scrollbars it had. One goes only
 /// when the content fits beside it, so content that fits just because of the
-/// room the scrollbar takes up leaves it there.
+/// room the scrollbar takes up leaves it there. With `keep` none goes.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layout(
     tree: &mut BoxTree<'_>,
@@ -635,6 +635,7 @@ pub(crate) fn layout(
     theme: Option<ScrollbarTheme>,
     full: bool,
     carried: &Carried,
+    keep: bool,
 ) {
     let layout_root = |tree: &mut BoxTree<'_>| {
         taffy::compute_root_layout(
@@ -763,7 +764,7 @@ pub(crate) fn layout(
             let full = bar.edges(tree, viewport, false, had);
             let edges = if started.insert(id) && full != current {
                 full
-            } else if grown.contains(&id) {
+            } else if keep || grown.contains(&id) {
                 bar.edges(tree, viewport, true, had)
             } else {
                 // As in Chromium, a transform alone does not make both go.

@@ -11,7 +11,7 @@ use crate::applicable_declarations::ApplicableDeclarationBlock;
 #[cfg(feature = "gecko")]
 use crate::context::UpdateAnimationsTasks;
 use crate::context::{SharedStyleContext, TreeCountingCaches};
-use crate::data::{ElementData, ElementDataMut, ElementDataRef};
+use crate::data::{ElementData, ElementDataMut, ElementDataRef, ElementStyles};
 use crate::device::Device;
 use crate::properties::{AnimationDeclarations, ComputedValues, PropertyDeclarationBlock};
 use crate::selector_map::PrecomputedHashMap;
@@ -952,6 +952,24 @@ pub trait TElement:
         &self,
         display: &Display,
     ) -> euclid::default::Size2D<Option<app_units::Au>>;
+
+    /// Whether the children wait for a later traversal, once layout knows the size of this
+    /// container.
+    fn postpones_children(&self, _style: &ComputedValues) -> bool {
+        false
+    }
+
+    /// Whether the keyframes of the animations have to be computed again, although the style asks
+    /// for the same animations.
+    fn keyframes_changed(&self) -> bool {
+        false
+    }
+
+    /// The styles to start transitions from where they are not the last ones, since an earlier
+    /// traversal of the same update went by another size of a container.
+    fn before_change_styles(&self) -> Option<ElementStyles> {
+        None
+    }
 
     /// Returns true if the element has all of specified selector flags.
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool;

@@ -143,6 +143,9 @@ bitflags! {
 
         /// Whether this style uses an element-scoped `random()`.
         const USES_ELEMENT_SCOPED_RANDOM = 1 << 29;
+
+        /// Whether a rule for this element asked for the size of a container, whatever the answer.
+        const DEPENDS_ON_CONTAINER_SIZE_QUERY = 1 << 30;
     }
 }
 
@@ -180,6 +183,7 @@ impl ComputedValueFlags {
         Self::USES_VIEWPORT_UNITS_ON_CONTAINER_QUERIES
             | Self::CONSIDERED_NONTRIVIAL_SCOPED_STYLE
             | Self::DEPENDS_ON_CONTAINER_STYLE_QUERY
+            | Self::DEPENDS_ON_CONTAINER_SIZE_QUERY
             | Self::USES_FONT_OR_WM_RELATIVE_UNITS_ON_CONTAINER_QUERIES
     }
 
@@ -187,6 +191,12 @@ impl ComputedValueFlags {
     #[inline]
     pub fn tree_counting_function_flags() -> Self {
         Self::USES_SIBLING_COUNT | Self::USES_SIBLING_INDEX
+    }
+
+    /// Flags of styles that depend on the answers of containers.
+    #[inline]
+    pub fn container_query_flags() -> Self {
+        Self::DEPENDS_ON_CONTAINER_STYLE_QUERY | Self::DEPENDS_ON_CONTAINER_SIZE_QUERY
     }
 
     /// Returns the flags that are always propagated to descendants.

@@ -449,6 +449,7 @@ impl Document {
             self.snapshots.remove(id);
             self.selector_dirty.remove(id);
             self.selector_pending.remove(id);
+            self.containers.forget(*id);
             self.sheets.remove(&id.raw());
         }
         // Moving an ancestor moves the sheets below it too.

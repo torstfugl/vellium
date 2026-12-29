@@ -40,6 +40,8 @@ mod cascade_tests;
 mod clip_only;
 #[path = "static_layout/columns.rs"]
 mod column_tests;
+#[path = "static_layout/containers.rs"]
+mod container_tests;
 #[path = "static_layout/controls.rs"]
 mod control_tests;
 #[path = "static_layout/depth.rs"]

@@ -209,8 +209,9 @@
     {"name":"column-width","kind":"longhand","support":"dropped","noOps":["auto","none","normal"],"cssSupports":false},
     {"name":"columns","kind":"shorthand","support":"dropped","noOps":["auto","none","normal"],"cssSupports":false},
     {"name":"contain","kind":"longhand","support":"supported","cssSupports":true},
-    {"name":"container-name","kind":"longhand","support":"dropped","noOps":["none","normal","auto"],"cssSupports":false},
-    {"name":"container-type","kind":"longhand","support":"dropped","noOps":["none","normal","auto"],"cssSupports":false},
+    {"name":"container","kind":"shorthand","support":"supported","cssSupports":true},
+    {"name":"container-name","kind":"longhand","support":"supported","cssSupports":true},
+    {"name":"container-type","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"content","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"corner-block-end-shape","kind":"shorthand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"corner-block-start-shape","kind":"shorthand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
@@ -504,7 +505,7 @@
     {"name":"@media","kept":true,"example":"@media (min-width: 1px) { a { color: red } }"},
     {"name":"@supports","kept":true,"example":"@supports (color: red) { a { color: red } }"},
     {"name":"@layer","kept":true,"example":"@layer base { a { color: red } }"},
-    {"name":"@container","kept":false,"example":"@container (min-width: 1px) { a { color: red } }"},
+    {"name":"@container","kept":true,"example":"@container (min-width: 1px) { a { color: red } }"},
     {"name":"@scope","kept":false,"example":"@scope (.card) { a { color: red } }"},
     {"name":"@starting-style","kept":false,"example":"@starting-style { a { opacity: 0 } }"},
     {"name":"@keyframes","kept":true,"example":"@keyframes fade { from { opacity: 0 } }"},
@@ -520,5 +521,5 @@
     {"name":"@custom-media","kept":false,"example":"@custom-media --narrow (max-width: 30em);"}
   ],
   "droppedSelectors": ["::-webkit-scrollbar-track-piece"],
-  "unknownGapProperties": ["-moz-tab-size","-webkit-line-clamp","column-fill","container","shape-image-threshold","shape-margin","shape-outside","transform-box"]
+  "unknownGapProperties": ["-moz-tab-size","-webkit-line-clamp","column-fill","shape-image-threshold","shape-margin","shape-outside","transform-box"]
 }

@@ -44,6 +44,7 @@ use stylo_dom::ElementState;
 use vellium_types::NodeId;
 use vellium_types::journal::ElementState as JournalState;
 
+use super::containers::{ANIMATED, ContainerSize, QUERIES, UNITS, is_container};
 use super::holders::Key;
 use super::{Document, Element, ElementSnapshot, Node, NodeKind, StructuralEdit};
 
@@ -275,6 +276,15 @@ impl NodeRef<'_> {
             let flags = &parent.0.selector_flags;
             flags.set(flags.get() | HOLDS_ANCHOR);
         }
+    }
+
+    /// Whether the size of an element around this one can decide its style.
+    fn is_in_container(self) -> bool {
+        TElement::traversal_parent(&self)
+            .and_then(|parent| Some(parent.borrow_data()?.styles.primary().flags))
+            .is_some_and(|flags| {
+                flags.contains(ComputedValueFlags::SELF_OR_ANCESTOR_HAS_SIZE_CONTAINER_TYPE)
+            })
     }
 
     fn is_shadow_root(self) -> bool {
@@ -993,6 +1003,7 @@ impl<'a> TElement for NodeRef<'a> {
 
     // SAFETY: Stylo clears data only when the element has no outstanding data borrows.
     unsafe fn clear_data(&self) {
+        self.doc().containers.forget(self.0.id);
         self.0.clear_style();
     }
 
@@ -1137,11 +1148,35 @@ impl<'a> TElement for NodeRef<'a> {
     fn namespace(&self) -> &Namespace {
         &self.element().namespace
     }
-    fn query_container_size(
-        &self,
-        _: &style::values::specified::Display,
-    ) -> euclid::default::Size2D<Option<app_units::Au>> {
-        Default::default()
+    fn query_container_size(&self, _: &style::values::specified::Display) -> ContainerSize {
+        let sizes = self.doc().containers.sizes.borrow();
+        sizes.get(&self.0.id).copied().unwrap_or_default()
+    }
+
+    /// Controls read the styles of what is in them, whatever their size.
+    fn postpones_children(&self, css: &ComputedValues) -> bool {
+        let containers = &self.doc().containers;
+        let postpones = containers.measured
+            && is_container(css)
+            && !containers.sizes.borrow().contains_key(&self.0.id)
+            && self.is_html_element()
+            && !matches!(&**self.local_name(), "select" | "input" | "textarea");
+        if postpones {
+            containers.postponed.borrow_mut().insert(self.0.id);
+        }
+        postpones
+    }
+
+    fn keyframes_changed(&self) -> bool {
+        self.doc()
+            .containers
+            .reanimated
+            .borrow()
+            .contains(&self.0.id)
+    }
+
+    fn before_change_styles(&self) -> Option<ElementStyles> {
+        self.doc().containers.before_change(self.0.id)
     }
 
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool {
@@ -1477,11 +1512,27 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                     children.dedup();
                     (id, document.with_siblings_in_order(&children))
                 });
+            let containers = &document.containers;
+            if containers.update.is_some()
+                && data.restyle_kind(&self.0).is_some()
+                && element.is_in_container()
+                && containers.start_again(id, TNode::opaque(&element).0, &before, &document.motion)
+                && element.may_have_animations()
+            {
+                // The rules that matched can hold a transition that is undone.
+                data.hint.insert(RestyleHint::RESTYLE_SELF);
+            }
             let matched = matches!(
                 data.restyle_kind(&self.0),
                 Some(RestyleKind::MatchAndCascade)
             );
             recalc_style_at(self, context, element, &mut data, note_child);
+            if containers.measured {
+                let css = data.styles.primary();
+                let lazy = || document.reads_lazy_pseudos(id, css);
+                containers.note(id, &before, &data.styles, lazy);
+                containers.end_again();
+            }
             let parsed = context.thread_local.rule_cache.substitutions.parsed();
             self.8.store(parsed, Ordering::Relaxed);
             // The changes noted below say what to lay out. Stylo would visit an
@@ -1697,6 +1748,7 @@ impl Document {
         let start = timer();
         self.queried.get_mut().clear();
         let animation_targets = self.advance_animations(false);
+        self.note_earlier_events();
         let lock = self.style_lock.clone();
         let quirks = self.quirks;
         let structural_edits = std::mem::take(&mut self.structural_edits);
@@ -1958,6 +2010,8 @@ impl Document {
             .unseen
             .extend(unseen.into_inner().unwrap());
         self.layout_changes.overlays |= overlays.into_inner();
+        self.containers.reanimated.get_mut().clear();
+        self.drop_restarted_events();
         let animated = self.advance_animations(true);
         if let (Some(tracking), Some(restyled)) = (&mut self.accessibility, restyled) {
             tracking
@@ -1966,6 +2020,128 @@ impl Document {
                 .extend(restyled.into_inner().unwrap());
             tracking.changes.restyled.extend(animated);
         }
+    }
+
+    /// Takes over the sizes that layout gave the containers. Marks what has to
+    /// be styled again and returns whether anything has.
+    pub fn resize_containers(
+        &mut self,
+        stylist: &Stylist,
+        measured: impl IntoIterator<Item = (NodeId, ContainerSize)>,
+    ) -> bool {
+        let mut resized = Vec::new();
+        let mut resumed = Vec::new();
+        for (id, size) in measured {
+            if self.containers.postponed.get_mut().remove(&id) {
+                self.containers.sizes.get_mut().insert(id, size);
+                resumed.push(id);
+            } else if let Some(known) = self.containers.sizes.get_mut().get_mut(&id)
+                && *known != size
+            {
+                let old = std::mem::replace(known, size);
+                resized.push((id, old, size));
+                if let Some(update) = &mut self.containers.update {
+                    update.resized(id, old, size);
+                }
+            }
+        }
+        if resumed.is_empty() && resized.is_empty() {
+            return false;
+        }
+        let _layout = LayoutThread::enter();
+        let _tree = TraversalTree::new(self);
+        let mut marked = false;
+        for id in resumed {
+            if let Some(node) = self.node(id) {
+                node.dirty_descendants.set(true);
+                // Nothing says which of the children wait.
+                self.dirty_children.borrow_mut().remove(&id);
+                // Its own `::before` was styled along with it.
+                if self.containers.is_dependent(id) {
+                    node.style
+                        .borrow_mut()
+                        .hint
+                        .insert(RestyleHint::RESTYLE_SELF);
+                }
+                NodeRef(node).mark_ancestors_dirty();
+                marked = true;
+            }
+        }
+        if resized.is_empty() {
+            return marked;
+        }
+        let mut dependents = self.containers.dependents();
+        // Keyframes can use units of a container that the style does not.
+        let animated = self.motion.owners.borrow();
+        let animated = animated.values().map(|&id| (id, ANIMATED));
+        dependents.extend(animated);
+        if dependents.is_empty() {
+            return marked;
+        }
+        // Whether any answer changes, for each container with another size.
+        // Containers beside each other mostly share their style and size.
+        let conditions: Vec<_> = stylist
+            .iter_origins()
+            .flat_map(|(data, _)| data.container_conditions())
+            .chain(
+                self.shadow_styles
+                    .values()
+                    .flat_map(|data| data.container_conditions()),
+            )
+            .collect();
+        let mut answers = FxHashMap::default();
+        let resized: FxHashMap<_, _> = resized
+            .into_iter()
+            .filter_map(|(id, old, new)| {
+                let css = self.computed_style(id)?;
+                let element = NodeRef(self.node(id)?);
+                let sizes = [old.width, old.height, new.width, new.height];
+                let changed = *answers
+                    .entry(((&raw const *css).addr(), sizes))
+                    .or_insert_with(|| {
+                        conditions
+                            .iter()
+                            .any(|condition| condition.may_change(stylist, element, &css, old, new))
+                    });
+                Some((id, changed))
+            })
+            .collect();
+        // Whether an element is in one of those, and in one with other answers.
+        let mut inside: FxHashMap<NodeId, [bool; 2]> = FxHashMap::default();
+        let mut path = Vec::new();
+        for (id, flags) in dependents {
+            let mut around = Some(id);
+            let mut found = [false; 2];
+            while let Some(node) = around {
+                if let Some(&known) = inside.get(&node) {
+                    found = known;
+                    break;
+                }
+                path.push(node);
+                around = self.flat_parent(node);
+            }
+            for node in path.drain(..).rev() {
+                if let Some(&changed) = resized.get(&node) {
+                    found = [true, found[1] || changed];
+                }
+                inside.insert(node, found);
+            }
+            let hint = if found[0] && flags == ANIMATED {
+                self.containers.reanimated.borrow_mut().insert(id);
+                RestyleHint::RESTYLE_SELF
+            } else if found[1] && flags.contains(QUERIES) {
+                RestyleHint::RESTYLE_SELF
+            } else if found[0] && flags.contains(UNITS) {
+                RestyleHint::RECASCADE_SELF
+            } else {
+                continue;
+            };
+            if let Some(node) = self.node(id).filter(|node| node.has_data.get()) {
+                NodeRef(node).add_hint(hint);
+                marked = true;
+            }
+        }
+        marked
     }
 
     /// Drops the computed styles of an element that left the document and of
@@ -1978,6 +2154,7 @@ impl Document {
             if node.element().is_some() && !node.has_data.get() {
                 continue;
             }
+            self.containers.forget(node.id);
             node.clear_style();
             pending.extend(
                 node.children
@@ -2483,9 +2660,9 @@ impl Document {
         environment: Option<NodeId>,
         block: PropertyDeclarationBlock,
     ) -> Arc<ComputedValues> {
+        let parent = environment.and_then(|id| self.awaited_style(id, stylist));
         let _layout = LayoutThread::enter();
         let _tree = TraversalTree::new(self);
-        let parent = environment.and_then(|id| self.computed_style(id));
         let parent = parent
             .as_deref()
             .unwrap_or_else(|| stylist.device().default_computed_values());
@@ -2591,6 +2768,15 @@ impl Document {
         let style = self.lazy_style(id, &pseudo, stylist)?;
         self.queried.borrow_mut().insert(key, style.clone());
         Some(style)
+    }
+
+    /// The style of an element, also in a container that waits for its size.
+    pub fn awaited_style(&self, id: NodeId, stylist: &Stylist) -> Option<Arc<ComputedValues>> {
+        if self.awaits_containers() && self.is_connected(id) {
+            self.queried_style(id, None, stylist)
+        } else {
+            self.computed_style(id)
+        }
     }
 
     /// The style a script reads, also of what no restyle gives one: elements

@@ -18,6 +18,7 @@ use vellium_types::NodeId;
 use vellium_types::journal::DocumentSelection;
 
 mod arena;
+mod containers;
 mod forms;
 mod hints;
 mod holders;
@@ -30,6 +31,7 @@ pub use script_motion::{CssEffect, Steer};
 #[allow(unsafe_code)]
 mod stylo;
 
+pub use containers::{ContainerSize, container_size};
 pub use replay::{FlushReport, ReplayError};
 pub use stylo::makes_same_boxes;
 
@@ -89,6 +91,7 @@ pub struct Document {
     /// builds and Stylo reads for the elements of that shadow tree.
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
     holders: RefCell<holders::Holders>,
+    containers: containers::Containers,
     /// The styles that scripts read since the last change and no restyle gives.
     queried: RefCell<QueriedStyles>,
 }
@@ -140,6 +143,30 @@ pub struct LayoutChanges {
     pub overlays: bool,
     /// Elements taken from one parent or slot and put in another.
     pub moved: BTreeSet<NodeId>,
+}
+
+impl LayoutChanges {
+    /// Adds the changes that a later layout of the same update went by, for
+    /// what looks at both layouts as one.
+    pub fn extend(&mut self, later: Self) {
+        self.content.extend(later.content);
+        for (parent, change) in later.children {
+            self.children.entry(parent).or_default().extend(change);
+        }
+        for id in later.styles.difference(&later.repainted) {
+            self.repainted.remove(id);
+        }
+        let first = later.repainted.difference(&self.styles).copied();
+        self.repainted.extend(first.collect::<Vec<_>>());
+        self.styles.extend(later.styles);
+        self.hidden.extend(later.hidden);
+        self.unseen.extend(later.unseen);
+        self.decorated.extend(later.decorated);
+        self.placed.extend(later.placed);
+        self.lifted.extend(later.lifted);
+        self.overlays |= later.overlays;
+        self.moved.extend(later.moved);
+    }
 }
 
 /// The elements and Text nodes put into and taken out of a child list. One
@@ -585,6 +612,7 @@ impl Document {
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
             holders: RefCell::default(),
+            containers: Default::default(),
             queried: RefCell::default(),
         })
     }

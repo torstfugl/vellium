@@ -133,6 +133,11 @@ impl Output {
         }
     }
 
+    /// The fragments made since the last `take_changes`.
+    pub fn made(&self) -> &FxHashSet<FragmentId> {
+        &self.made
+    }
+
     /// Forgets what a removed box put out. Its fragments stay in the tree
     /// until no new fragment takes their id.
     pub fn retire(&mut self, node: &BoxNode, tree: &FragmentTree) {
@@ -639,7 +644,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn propagated_background(&mut self, root: Id) -> Option<(Id, PaintValues)> {
         let element = self.tree[root].children.first().copied()?;
         let contained = |css: &crate::Css| {
-            css.get_contain().intersects(
+            crate::css::effective_contain(css).intersects(
                 Contain::PAINT
                     | Contain::LAYOUT
                     | Contain::STYLE

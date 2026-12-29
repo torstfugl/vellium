@@ -13,7 +13,7 @@ use style::{
 };
 use url::Url;
 use vellium_assets::Pack;
-use vellium_mirror::{Document, ScrollCommand};
+use vellium_mirror::{Document, LayoutChanges, ScrollCommand};
 use vellium_style::{Cascade, screen};
 use vellium_types::{
     NodeId, Point, Rect,
@@ -39,6 +39,10 @@ use crate::{
     query::{self, Geometry},
     resources::Uploads,
 };
+
+/// How often an update goes back to the styles in containers whose size keeps
+/// changing. Containers in each other take one time for each level.
+const MAX_CONTAINER_PASSES: usize = 32;
 
 /// The runtime keeps this engine on the document thread and commits the
 /// snapshot through `FramePainter` after a successful frame update.
@@ -69,6 +73,8 @@ pub struct StaticDocument<'pack> {
     time_origin: Option<Instant>,
     measure_timings: bool,
     full_layout: bool,
+    /// How often the last update went back to the styles in containers.
+    container_passes: usize,
     motion: crate::motion::Published,
     text_scales: crate::text_scale::TextScales,
     detached: BTreeMap<u32, Document>,
@@ -163,7 +169,7 @@ impl<'pack> StaticDocument<'pack> {
     }
 
     fn from_parts(
-        document: Document,
+        mut document: Document,
         mut cascade: Cascade<'pack>,
         pack: &Pack,
         resources: ResourceSender,
@@ -177,6 +183,7 @@ impl<'pack> StaticDocument<'pack> {
             ..LayoutEngine::default()
         };
         cascade.set_font_metrics(&document, layout.fonts.metrics_source());
+        document.measure_containers();
         Self {
             document,
             cascade,
@@ -201,6 +208,7 @@ impl<'pack> StaticDocument<'pack> {
             time_origin: None,
             measure_timings,
             full_layout: std::env::var_os("VELLIUM_FULL_LAYOUT").is_some_and(|value| value == "1"),
+            container_passes: 0,
             motion: Default::default(),
             text_scales: Default::default(),
             detached: BTreeMap::new(),
@@ -721,6 +729,12 @@ impl<'pack> StaticDocument<'pack> {
         self.layout.counts
     }
 
+    /// How often the last update went back to the styles in containers.
+    #[doc(hidden)]
+    pub fn container_passes(&self) -> usize {
+        self.container_passes
+    }
+
     /// How many blocks were looked at so far to place the inline boxes around
     /// them.
     #[doc(hidden)]
@@ -760,7 +774,11 @@ impl<'pack> StaticDocument<'pack> {
         (origin, animated)
     }
 
+    /// Brings all styles up to date. Those in containers need a layout first.
     fn update_computed_style(&mut self, input: &FrameInput<'_>) -> Result<(), EngineError> {
+        if self.document.has_containers() {
+            return self.update_layout(input);
+        }
         self.set_media_state(&input.tick.viewport, &input.media);
         self.collect_fonts();
         let (_, animated) = self.advance_animation_time(input);
@@ -771,6 +789,9 @@ impl<'pack> StaticDocument<'pack> {
         if self.cascade_dirty {
             self.restyle_before_read()?;
             self.restyle_for_font_metrics()?;
+        }
+        if self.document.awaits_containers() {
+            return self.update_layout(input);
         }
         Ok(())
     }
@@ -797,6 +818,69 @@ impl<'pack> StaticDocument<'pack> {
                 .restyle(&mut self.document)
                 .map_err(|error| EngineError::Resource(error.to_string()))?;
         }
+        Ok(())
+    }
+
+    /// Downloads and decodes the fonts that new styles ask for.
+    fn start_fonts(&mut self, changes: &LayoutChanges) -> Result<(), EngineError> {
+        self.font_loads
+            .start_used(&self.document, changes, self.cascade.resources())?;
+        if self.layout.fonts.has_waiting_fonts() {
+            let styles: Vec<_> = changes
+                .styles
+                .iter()
+                .filter_map(|&node| self.document.computed_style(node))
+                .collect();
+            self.layout
+                .fonts
+                .decode_ahead(styles.iter().map(|style| style.get_font()));
+        }
+        Ok(())
+    }
+
+    /// Restyles what is in containers that came out of the layout with another
+    /// size, and lays that out, until all of them have the size that the styles
+    /// in them went by. Adds to the changes that the first layout was for.
+    fn settle_containers(
+        &mut self,
+        viewport: Viewport,
+        changes: &mut LayoutChanges,
+    ) -> Result<(), EngineError> {
+        self.container_passes = 0;
+        while self.document.has_containers() {
+            // Containers in each other settle from the outside in. A size that
+            // hangs on what is inside could go back and forth for ever. Once one
+            // does, scrollbars only come and no longer go, as in Chromium. Later
+            // on only new containers get their size.
+            let settled = self.container_passes >= MAX_CONTAINER_PASSES;
+            let sizes = self
+                .layout
+                .container_sizes(&self.document, &self.snapshot, settled);
+            if !self.cascade.resize_containers(&mut self.document, sizes) {
+                break;
+            }
+            self.container_passes += 1;
+            self.document.follow_containers(true);
+            self.layout.keep_scrollbars = self.document.containers_repeat();
+            self.cascade
+                .restyle(&mut self.document)
+                .map_err(|error| EngineError::Resource(error.to_string()))?;
+            self.restyle_for_font_metrics()?;
+            self.resolve_viewport_units();
+            let later = self.document.take_layout_changes();
+            self.start_fonts(&later)?;
+            self.layout.update(
+                &self.document,
+                &self.cascade,
+                viewport.css,
+                Some(&later),
+                !self.full_layout,
+                &mut self.snapshot,
+            );
+            changes.extend(later);
+        }
+        self.document.follow_containers(false);
+        self.layout.keep_scrollbars = false;
         Ok(())
     }
 
@@ -1138,6 +1222,8 @@ impl DocumentEngine for StaticDocument<'_> {
         }
         let media = viewport_media(&viewport, &input.media);
         let style_start = self.measure_timings.then(Instant::now);
+        self.document
+            .follow_containers(self.document.has_containers());
         if !self.cascade_dirty && !animated && self.layout_input == Some(layout_input) {
             // Only the selection, the focus or a field's value changed.
         } else if animated && !self.changed && self.layout_input == Some(layout_input) {
@@ -1152,24 +1238,12 @@ impl DocumentEngine for StaticDocument<'_> {
         self.restyle_for_font_metrics()?;
         self.layout.scrollbar_theme = input.media.scrollbars.theme;
         self.resolve_viewport_units();
-        let changes = self.document.take_layout_changes();
-        self.font_loads
-            .start_used(&self.document, &changes, self.cascade.resources())?;
-        if self.layout.fonts.has_waiting_fonts() {
-            let styles: Vec<_> = changes
-                .styles
-                .iter()
-                .filter_map(|&node| self.document.computed_style(node))
-                .collect();
-            self.layout
-                .fonts
-                .decode_ahead(styles.iter().map(|style| style.get_font()));
-        }
+        let mut changes = self.document.take_layout_changes();
+        self.start_fonts(&changes)?;
         let layout_start = self.measure_timings.then(Instant::now);
         // The user can have scrolled what the last layout made.
         self.scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
-        let edits = Edits::new(&changes);
         self.scroll.choose_anchors(&Anchoring {
             geometry: Geometry {
                 document: &self.document,
@@ -1177,7 +1251,7 @@ impl DocumentEngine for StaticDocument<'_> {
                 index: &self.boxes,
             },
             anonymous: &self.layout.out.anonymous,
-            edits: &edits,
+            edits: &Edits::new(&changes),
         });
         let keep = self.layout_input == Some(layout_input) && !self.full_layout;
         self.layout.update(
@@ -1188,6 +1262,8 @@ impl DocumentEngine for StaticDocument<'_> {
             keep,
             &mut self.snapshot,
         );
+        self.settle_containers(viewport, &mut changes)?;
+        let edits = Edits::new(&changes);
         if let (Some(style_start), Some(layout_start)) = (style_start, layout_start) {
             eprintln!(
                 "vellium-engine frame={} style_us={} layout_us={} fragments={}",

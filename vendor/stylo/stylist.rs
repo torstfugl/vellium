@@ -3887,6 +3887,13 @@ impl CascadeData {
         self.layers.layer_by_id[id.0 as usize].order
     }
 
+    /// The conditions of all `@container` rules.
+    pub fn container_conditions(&self) -> impl Iterator<Item = &ContainerCondition> {
+        self.container_conditions
+            .iter()
+            .flat_map(|rule| rule.conditions.iter())
+    }
+
     pub(crate) fn container_condition_matches<E>(
         &self,
         mut id: ContainerConditionId,

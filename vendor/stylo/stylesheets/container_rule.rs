@@ -149,6 +149,9 @@ pub struct ContainerCondition {
     flags: FeatureFlags,
     #[css(skip)]
     attributes_referenced: AttrReferenceSet,
+    /// Whether the condition can use lengths of the containers around the one that answers it.
+    #[css(skip)]
+    may_use_container_units: bool,
 }
 
 /// The result of a successful container query lookup.
@@ -240,7 +243,11 @@ impl ContainerCondition {
         let flags = condition
             .as_ref()
             .map_or(FeatureFlags::empty(), |c| c.cumulative_flags());
+        let may_use_container_units = condition
+            .as_ref()
+            .is_some_and(|c| c.to_css_string().contains("cq"));
         Ok(Self {
+            may_use_container_units,
             name,
             condition,
             flags,
@@ -334,6 +341,9 @@ impl ContainerCondition {
     where
         E: TElement,
     {
+        if !self.flags.container_axes().is_empty() {
+            invalidation_flags.insert(ComputedValueFlags::DEPENDS_ON_CONTAINER_SIZE_QUERY);
+        }
         let result = self.find_container(element, originating_element_style);
         let condition = match self.condition {
             Some(ref c) => c,
@@ -399,6 +409,61 @@ impl ContainerCondition {
                 matches
             },
         )
+    }
+
+    /// Whether an element inside `container` can get another answer now that the container has
+    /// the size `new` and not `old`.
+    pub fn may_change<E>(
+        &self,
+        stylist: &Stylist,
+        container: E,
+        style: &Arc<ComputedValues>,
+        old: Size2D<Option<Au>>,
+        new: Size2D<Option<Au>>,
+    ) -> bool
+    where
+        E: TElement,
+    {
+        let axes = self.flags.container_axes();
+        let Some(condition) = self.condition.as_ref().filter(|_| !axes.is_empty()) else {
+            return false;
+        };
+        if self.may_use_container_units {
+            return true;
+        }
+        let names = style.get_container_name();
+        let wm = style.writing_mode;
+        if !container_type_axes(*style.get_container_type(), wm).contains(axes)
+            || !self.name.0.iter().all(|name| names.0.contains(name))
+        {
+            return false;
+        }
+        let answer = |size| {
+            let info = ContainerInfo {
+                size,
+                wm,
+                inherited_style: container.traversal_parent().and_then(|parent| {
+                    let data = parent.borrow_data()?;
+                    data.styles.get_primary().cloned()
+                }),
+            };
+            Context::for_container_query_evaluation(
+                stylist.device(),
+                Some(stylist),
+                Some((info, style.clone())),
+                ContainerSizeQuery::none(),
+                &container,
+                |context| {
+                    let mut attribute_tracker = AttributeTracker::new(&container);
+                    condition.matches(
+                        context,
+                        &mut CustomMediaEvaluator::none(),
+                        &mut attribute_tracker,
+                    )
+                },
+            )
+        };
+        answer(old) != answer(new)
     }
 
     /// Get the attribute functions referenced by this condition, if any.
