@@ -409,6 +409,9 @@ fn narrows(edges: [f32; 2], around: [f32; 2]) -> bool {
     edges[1] - edges[0] < around[1] - around[0] && around[0] < around[1]
 }
 
+/// How many floats are looked through without leaving out those that end above
+const MANY: usize = 32;
+
 /// The nearest multiple of 1/64
 fn snap(value: f32) -> f32 {
     (value * 64.0).round() / 64.0
@@ -632,8 +635,12 @@ impl FloatContext {
         clear: Clear,
     ) -> Point<f32> {
         self.asked.ends = true;
-        self.reach(min_y);
         let mut y = min_y.max(self.lowest_top()).max(self.end_of(clear));
+        self.reach(y);
+        // The floats after this one go no higher.
+        if self.near.len() > MANY {
+            self.pass(y);
+        }
         let (left, right) = loop {
             let beside = self.beside(y, 0.0);
             let left = beside.left.map_or(edges[0], |left| left.max(edges[0]));

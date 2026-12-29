@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What an edit costs in long pages with floats.
+use std::time::Instant;
+
 use vellium_layout::{LayoutCounts, StaticDocument};
 use vellium_types::{
     NodeId,
@@ -165,5 +167,58 @@ fn an_empty_block_clears_a_float_far_above_it() {
         }
         edits.remove(all, float);
         assert_eq!(height(&mut edits), 0.0, "{blocks}");
+    }
+}
+
+/// Run with `cargo test --release -p vellium-layout --test static_layout float_edit_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "prints timings"]
+fn float_edit_cost() {
+    let css = "body { margin: 0; font: 15px/20px sans-serif } #all { width: 400px }
+        p { margin: 10px 0 } i { float: left; width: 50px; height: 34px } u { display: block; clear: both }
+        .tile { float: left; width: 80px; height: 40px }";
+    for kind in ["plain", "between", "rows", "gallery"] {
+        for blocks in [1000, 10_000] {
+            let pack = Fixture::new(css).pack();
+            let (send, updates) = resource_channel();
+            let url = "https://app.test/index.html".parse().unwrap();
+            let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+            let mut edits = Edits::new();
+            let all = edits.element(BODY, "div", &[("id", "all")]);
+            let mut texts = Vec::new();
+            for block in 0..blocks {
+                if kind == "between" {
+                    edits.element(all, "i", &[]);
+                }
+                let around = match kind {
+                    "plain" | "between" => edits.element(all, "p", &[]),
+                    _ => edits.element(all, "div", &[("class", "tile")]),
+                };
+                texts.push(edits.text(around, &sentence(block, 3)));
+                if kind == "rows" && block % 4 == 3 {
+                    edits.element(all, "u", &[]);
+                }
+            }
+            let mut time = |edits: &mut Edits| {
+                let start = Instant::now();
+                edits.flush(&mut [&mut engine]);
+                engine.update_layout(&input()).unwrap();
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                while updates.try_recv().is_ok() {}
+                elapsed
+            };
+            let open = time(&mut edits);
+            let mut typed: Vec<_> = (0..15)
+                .map(|run| {
+                    edits.set_text(texts[blocks / 2], &sentence(run, 3));
+                    time(&mut edits)
+                })
+                .collect();
+            typed.sort_by(f64::total_cmp);
+            println!(
+                "{kind:>8} {blocks:>6}: open {open:8.2} ms, type {:6.2} ms",
+                typed[7]
+            );
+        }
     }
 }
