@@ -402,6 +402,9 @@ fn shape_segment(
     // returns the same font, or a single inline object.
     let mut run: Option<(FontInstance, TextRange)> = None;
     let mut run_is_inline_object = false;
+    // The ASCII characters for which `select_font` returned the font of `run`, for characters of
+    // this style.
+    let mut selected = (0_u16, 0_u128);
 
     // The segment's characters with their analysis data and style indices.
     let mut chars = segment_text
@@ -421,6 +424,20 @@ fn shape_segment(
 
     for grapheme_length in grapheme_lengths {
         let (byte_start, char_start) = (byte_end, char_end);
+        let style_index = segment_char_style_indices[char_start - char_range.start];
+        let ascii = Some(text.as_bytes()[byte_start])
+            .filter(|byte| grapheme_length == 1 && byte.is_ascii())
+            .map(|byte| 1_u128 << byte);
+        if selected.0 == style_index
+            && ascii.is_some_and(|ascii| selected.1 & ascii != 0)
+            && let Some((_, run_range)) = &mut run
+        {
+            _ = chars.next();
+            (byte_end, char_end) = (byte_start + 1, char_start + 1);
+            run_range.byte_range.end = byte_end;
+            run_range.char_range.end = char_end;
+            continue;
+        }
         char_cluster.fill(chars.by_ref().take(grapheme_length), &mut byte_end);
         char_end += grapheme_length;
         let grapheme = TextRange {
@@ -435,6 +452,7 @@ fn shape_segment(
             shape_run(&run_font, run_range);
             run = Some((run_font, grapheme));
             run_is_inline_object = true;
+            selected = (0, 0);
             continue;
         }
 
@@ -448,13 +466,20 @@ fn shape_segment(
         {
             run_range.byte_range.end = byte_end;
             run_range.char_range.end = char_end;
+            if selected.0 != style_index {
+                selected = (style_index, 0);
+            }
         } else {
+            selected = (style_index, 0);
             if let Some((run_font, run_range)) = run.take() {
                 // The font changed: shape the previous run.
                 shape_run(&run_font, run_range);
             }
             run = Some((font.into(), grapheme));
             run_is_inline_object = is_inline_object;
+        }
+        if !is_inline_object {
+            selected.1 |= ascii.unwrap_or(0);
         }
     }
     if let Some((run_font, run_range)) = run {
@@ -496,7 +521,10 @@ pub trait FontSelector {
         let _ = (segment, options);
     }
 
-    /// Called once per character cluster within the current segment.
+    /// Called for the character clusters within the current segment.
+    ///
+    /// The font for an ASCII character is taken again for the same character after it, while the
+    /// style and the font stay the same.
     ///
     /// A character cluster will usually be a grapheme, though if text direction or script changes
     /// mid-grapheme, it will be split over segments.

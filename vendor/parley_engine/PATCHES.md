@@ -18,3 +18,7 @@ not tell an edge from an atomic box.
 Clones of a `ShapedText` share its data until one of them changes, and shaping
 gives back the capacity it did not use. Parley clones a shaped layout for each
 width it breaks lines at, and these are kept.
+
+Shaping does not ask for the font of an ASCII character again while the style
+and the font stay the same. Asking reads the character map of the font for each
+character.
