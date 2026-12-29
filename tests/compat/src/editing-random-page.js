@@ -13,6 +13,26 @@
   const isField = () => kind === "input" || kind === "textarea";
   const busy = ms => { const until = performance.now() + ms; while (performance.now() < until); };
 
+  function selected() {
+    const root = host.getRootNode();
+    const { anchorNode, anchorOffset, focusNode, focusOffset } = (root.getSelection ? root : page).getSelection();
+    return [anchorNode, anchorOffset, focusNode, focusOffset];
+  }
+
+  // ProseMirror looks at the selection 20 ms after it got the focus. A key that
+  // moved it just then has no selectionchange yet, and it puts the old one back.
+  // That happens in Chromium too. A timer that ran early does not count.
+  const { setTimeout: later } = window;
+  window.setTimeout = (run, delay, ...rest) => {
+    if (delay !== 20 || typeof run !== "function") return later(run, delay, ...rest);
+    const set = Date.now();
+    return later((...values) => {
+      const before = selected();
+      run(...values);
+      if (Date.now() - set >= delay && selected().some((value, i) => value !== before[i])) random.putBack = true;
+    }, delay, ...rest);
+  };
+
   function editor(lines) {
     if (isField()) {
       host = tree.ownerDocument.createElement(kind);
@@ -134,6 +154,7 @@
 
   globalThis.random = {
     ready: false,
+    putBack: false,
     set slow(value) { slow = value; },
     async load(editorKind, place, text) {
       this.ready = false;

@@ -296,6 +296,9 @@ const same = (a, b) => a.text === b.text && String(a.selection) === String(b.sel
 
 const show = step => step.do === "key" ? `${step.ctrl ? "ctrl+" : ""}${step.shift ? "shift+" : ""}${step.key}` : JSON.stringify(step);
 
+/** ProseMirror put its old selection over that of a key. What the engine does with the steps is not known. */
+const AGAIN = Symbol("again");
+
 async function run(inputs, seed) {
   const random = generator(seed);
   const one = list => list[random(list.length)];
@@ -319,6 +322,7 @@ async function run(inputs, seed) {
     return null;
   };
   for (let round = 0; round < STEPS; round++) {
+    await session.eval("void (random.putBack = false)");
     await session.perform({ do: "slow", types: Object.fromEntries(SLOW.filter(() => random(6) === 0).map(type => [type, one([4, 25, 60])])) });
     if (random(5) === 0) {
       await session.perform({ do: "wheel", by: (random(2) ? 1 : -1) * (50 + random(600)) });
@@ -364,6 +368,7 @@ async function run(inputs, seed) {
     const states = await session.look();
     const wrong = session.compare(states);
     if (wrong !== null) {
+      if (editor === "prosemirror" && (await session.eval("random.putBack"))[1]) return AGAIN;
       // An editor can lose a race in Chromium as well.
       const right = editor === "prosemirror" ? await settled(session) : undefined;
       if (right === null || right && same(right, states[1]) && !same(right, states[0])) return null;
@@ -402,7 +407,11 @@ test("text stays whole in random editing", {
     const inputs = [new ChromiumInput(drivers[0]), new VelliumInput(drivers[1])];
     const failures = [];
     for (let seed = FIRST; seed < LAST; seed++) {
-      const failure = await run(inputs, seed);
+      let failure = AGAIN;
+      for (let tries = 0; failure === AGAIN; tries++) {
+        assert.ok(tries < 5, `ProseMirror put its old selection back every time in seed ${seed}`);
+        failure = await run(inputs, seed);
+      }
       if (failure !== null) failures.push(failure);
     }
     assert.equal(failures.length, 0, failures.join("\n\n"));
