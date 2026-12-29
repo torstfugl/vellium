@@ -276,6 +276,8 @@ impl Emitter<'_, '_> {
                 }
                 self.visit_in_relative(child, inline, &mut parts, on_line);
             }
+            // The spaces where the line wraps can be far from the text before them.
+            let mut hanging = Vec::new();
             for item in line.items() {
                 match item {
                     PositionedLayoutItem::InlineBox(item) => {
@@ -378,7 +380,11 @@ impl Emitter<'_, '_> {
                             inside.origin.x = left.min(kept[1]);
                             inside.size.width = (right - left).max(0.0);
                         }
-                        slices.text(self.document, style_owner, owner, inside, baseline);
+                        if inside.size.width == 0.0 && text_box.size.width > 0.0 {
+                            hanging.push((style_owner, inside, baseline));
+                        } else {
+                            slices.text(self.document, style_owner, owner, inside, baseline);
+                        }
                         let paint = match css {
                             Some(css) => self.paints.text(css),
                             None => self.empty_paint.clone(),
@@ -508,6 +514,11 @@ impl Emitter<'_, '_> {
                             parts.push(relative, place, id);
                         }
                     }
+                }
+            }
+            for (inside, space, baseline) in hanging {
+                if !slices.has(inside) {
+                    slices.text(self.document, inside, owner, space, baseline);
                 }
             }
             if line_index + 1 == line_count {

@@ -96,6 +96,11 @@ impl<'a> Slices<'a> {
         });
     }
 
+    /// Whether the inline box `owner` has a part on this line yet.
+    pub fn has(&self, owner: NodeId) -> bool {
+        self.list.iter().any(|slice| slice.owner == owner)
+    }
+
     /// Adds a box, or a place with no width, that is right in the inline box
     /// `owner`.
     pub fn inside(

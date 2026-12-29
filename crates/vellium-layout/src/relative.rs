@@ -315,10 +315,14 @@ impl BoxTree<'_> {
                         let left = run.offset().max(visible[0]);
                         let right = (run.offset() + run.advance()).min(visible[1]);
                         let own = inline.relatives[innermost].mover.owner == owner;
+                        // The spaces where the line wraps can be far from the
+                        // text before them.
+                        let hangs = right <= left && run.advance() > 0.0;
                         (
                             innermost,
                             Found {
-                                x: Some([left, right.max(left)]),
+                                x: (!hangs).then_some([left, right.max(left)]),
+                                empty: hangs.then_some(left.min(visible[1])),
                                 baseline: Some(run.baseline()),
                                 own: own.then_some([span.ascent, span.descent]),
                                 full: true,
