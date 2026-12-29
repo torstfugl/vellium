@@ -318,7 +318,7 @@ const MIXED: [Declaration; 52] = [
 ];
 
 /// Containers, and what decides their size or takes it.
-const CONTAINERS: [Declaration; 40] = [
+const CONTAINERS: [Declaration; 42] = [
     ("container-type", "inline-size"),
     ("container-type", "inline-size"),
     ("container-type", "inline-size"),
@@ -357,6 +357,8 @@ const CONTAINERS: [Declaration; 40] = [
     ("overflow", "auto"),
     ("position", "absolute"),
     ("position", "static"),
+    ("float", "left"),
+    ("clear", "both"),
     ("color", "green"),
     ("--x", "purple"),
 ];
@@ -377,6 +379,54 @@ const QUERIES: [&str; 14] = [
     "@container (width > 30vw)",
     "@container one",
     "@container style(--x: purple)",
+];
+
+/// Floats, and what decides where they go and what is beside them.
+const FLOATS: [Declaration; 44] = [
+    ("float", "left"),
+    ("float", "left"),
+    ("float", "left"),
+    ("float", "right"),
+    ("float", "right"),
+    ("float", "inline-start"),
+    ("float", "inline-end"),
+    ("float", "none"),
+    ("clear", "left"),
+    ("clear", "right"),
+    ("clear", "both"),
+    ("clear", "none"),
+    ("clear", "inline-start"),
+    ("display", "flow-root"),
+    ("display", "inline-block"),
+    ("display", "block"),
+    ("display", "inline"),
+    ("display", "flex"),
+    ("overflow", "hidden"),
+    ("overflow", "visible"),
+    ("position", "relative"),
+    ("position", "static"),
+    ("width", "40px"),
+    ("width", "120px"),
+    ("width", "50%"),
+    ("width", "auto"),
+    ("width", "33.3%"),
+    ("height", "15px"),
+    ("height", "64px"),
+    ("height", "300px"),
+    ("height", "auto"),
+    ("margin", "0"),
+    ("margin", "7px 11px"),
+    ("margin", "0 auto"),
+    ("margin-top", "-9px"),
+    ("margin-top", "26px"),
+    ("margin-bottom", "17px"),
+    ("margin-left", "-30px"),
+    ("margin-right", "-8px"),
+    ("padding", "4px"),
+    ("direction", "rtl"),
+    ("white-space", "nowrap"),
+    ("text-align", "right"),
+    ("text-indent", "20px"),
 ];
 
 /// What boxes take without another layout, with what paints by it.
@@ -2011,6 +2061,8 @@ struct Author<'a> {
     colors: bool,
     /// Whether most edits are of `CONTAINERS`, and most rules ask one.
     containers: bool,
+    /// Whether most styles are those of floats and what is around them.
+    floats: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2020,6 +2072,7 @@ enum Most {
     Mixed,
     Colors,
     Containers,
+    Floats,
 }
 
 impl Author<'_> {
@@ -2091,6 +2144,8 @@ impl Author<'_> {
             self.random.pick(&MIXED)
         } else if self.containers && self.random.below(3) != 0 {
             self.random.pick(&CONTAINERS)
+        } else if self.floats && self.random.below(3) != 0 {
+            self.random.pick(&FLOATS)
         } else {
             self.random.pick(&DECLARATIONS)
         }
@@ -2507,6 +2562,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         mixed: most == Most::Mixed,
         colors: most == Most::Colors,
         containers: most == Most::Containers,
+        floats: most == Most::Floats,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -2699,6 +2755,11 @@ fn random_edits_give_what_a_new_document_gives() {
 #[test]
 fn mixed_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_MIXED_SEEDS", "5..9", Most::Mixed, false);
+}
+
+#[test]
+fn float_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_FLOAT_SEEDS", "0..6", Most::Floats, false);
 }
 
 /// On macOS a scrollbar can come and go without a layout.

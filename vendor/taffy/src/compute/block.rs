@@ -21,7 +21,8 @@ use crate::{
 };
 
 use super::float::{
-    BfcSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, FloatsAround, LineSlot,
+    BfcSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, FloatsAround,
+    LineSlot, Strut,
 };
 use crate::{Clear, Float, FloatDirection};
 use ::alloc::rc::Rc;
@@ -77,7 +78,7 @@ struct Outer<'a> {
     /// See [`BlockContext::adjoining_floats`]
     adjoining: [bool; 2],
     /// See [`BlockContext::strut`]
-    strut: CollapsibleMarginSet,
+    strut: Strut,
     /// Whether the block has floats in it
     has_floats: bool,
 }
@@ -117,7 +118,7 @@ pub struct BlockContext<'bfc> {
     top_adjoining_floats: Option<[bool; 2]>,
     /// The margins above the block that its place includes. Those of its first children collapse
     /// with them if they do with its own.
-    strut: CollapsibleMarginSet,
+    strut: Strut,
 }
 
 impl BlockContext<'_> {
@@ -146,7 +147,7 @@ impl<'bfc> BlockContext<'bfc> {
         from: f32,
         above: f32,
         adjoining_floats: [bool; 2],
-        strut: CollapsibleMarginSet,
+        strut: Strut,
     ) -> Self {
         BlockContext {
             outer,
@@ -164,8 +165,7 @@ impl<'bfc> BlockContext<'bfc> {
     /// The context of a block that is laid out by itself, where it was before
     pub fn again(place: &BlockPlace) -> Self {
         let BlockPlace { around, from, above } = place;
-        let (adjoining, strut) =
-            around.as_ref().map_or(([false; 2], CollapsibleMarginSet::ZERO), |around| around.top());
+        let (adjoining, strut) = around.as_ref().map_or(([false; 2], Strut::NONE), |around| around.top());
         Self::with_floats(None, around.clone(), *from, above.unwrap_or(f32::NEG_INFINITY), adjoining, strut)
     }
 
@@ -176,7 +176,7 @@ impl<'bfc> BlockContext<'bfc> {
     }
 
     /// The context of a child at a place in this block, below or in the margins of `strut`
-    fn sub_context(&self, at: Point<f32>, strut: CollapsibleMarginSet, has_floats: bool) -> BlockContext<'_> {
+    fn sub_context(&self, at: Point<f32>, strut: Strut, has_floats: bool) -> BlockContext<'_> {
         // Floats adjoining the parent's current strut also adjoin this block's top strut
         // (if this block's top margin collapses with its first child's, which is checked separately)
         let adjoining = self.adjoining_floats;
@@ -342,7 +342,7 @@ impl<'bfc> BlockContext<'bfc> {
             self.top_adjoining_floats = Some(self.adjoining_floats);
         }
         self.adjoining_floats = [false, false];
-        self.strut = CollapsibleMarginSet::ZERO;
+        self.strut = Strut::NONE;
     }
 
     /// The adjoining float flags for this block's top margin strut: floats placed while the
@@ -1422,10 +1422,13 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 // In the latter case the position of the float is not fully resolved: margins contributed
                 // by later siblings can still collapse into the strut and move the container (and float).
                 // Such floats force clearance on cleared elements whose margins adjoin the same strut.
-                let adjoins_unresolved_strut =
-                    is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start;
-                let y_offset_for_float = if adjoins_unresolved_strut {
-                    committed_y_offset
+                //
+                // Vellium: a block that only groups others does not move the floats at its start with
+                // the margins after them.
+                let margins_escape = is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start;
+                let adjoins_unresolved_strut = margins_escape && block_ctx.strut.above_group.is_none();
+                let y_offset_for_float = if margins_escape {
+                    committed_y_offset + block_ctx.strut.float_offset(active_collapsible_margin_set)
                 } else {
                     committed_y_offset + active_collapsible_margin_set.resolve()
                 };
@@ -1538,11 +1541,11 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             let margins_escape = is_collapsing_with_first_margin_set && own_margins_collapse_with_children.start;
             let forced_clearance = margins_escape && block_ctx.has_adjoining_float(item.clear);
             // The margins above the child that its own collapse with
-            let strut_above = if margins_escape { block_ctx.strut } else { CollapsibleMarginSet::ZERO }
+            let strut_above = if margins_escape { block_ctx.strut.margins } else { CollapsibleMarginSet::ZERO }
                 .collapse_with_set(active_collapsible_margin_set);
             // How far such margins, which are applied outside the container, move the floats down
             // against the item
-            let outside = if margins_escape { block_ctx.strut.resolve() } else { 0.0 };
+            let outside = if margins_escape { block_ctx.strut.margins.resolve() } else { 0.0 };
 
             let mut y_margin_offset: f32 = 0.0;
             let mut item_avoids_floats = false;
@@ -1702,12 +1705,19 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             // Vellium: the margins of a child can collapse with those of its own children, and its
             // width can come from them. So its place is only known when it is laid out, and it is
             // laid out again there if floats are near.
-            let mut strut = strut_above.collapse_with_margin(item_non_auto_margin.top);
+            let above_group = if !tree.is_group(item.node_id) {
+                None
+            } else if margins_escape {
+                block_ctx.strut.above_group.map(|above| above.collapse_with_set(active_collapsible_margin_set))
+            } else {
+                Some(active_collapsible_margin_set)
+            };
+            let mut strut = Strut { margins: strut_above.collapse_with_margin(item_non_auto_margin.top), above_group };
             let mut place = {
                 let width = inputs.known_dimensions.width.unwrap_or(stretch_width);
                 let auto_margins = item_margin.left.is_none() as u8 + item_margin.right.is_none() as u8;
                 let auto_margin = f32_max(0.0, stretch_width - width) / auto_margins.max(1) as f32;
-                let y = if margins_escape { 0.0 } else { strut.resolve() };
+                let y = if margins_escape { 0.0 } else { strut.margins.resolve() };
                 Point {
                     x: match direction {
                         Direction::Ltr => resolved_content_box_inset.left + item_margin.left.unwrap_or(auto_margin),
@@ -1774,7 +1784,10 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     && (!is_collapsing_with_first_margin_set || !own_margins_collapse_with_children.start)
                 {
                     y_margin_offset = active_collapsible_margin_set.collapse_with_set(top_margin_set).resolve()
-                };
+                } else if item_layout.margins_can_collapse_through && has_floats_inside {
+                    y_margin_offset =
+                        block_ctx.strut.float_offset(active_collapsible_margin_set.collapse_with_set(top_margin_set));
+                }
 
                 // Compute clearance (CSS2.2 9.5.2). Clearance is introduced if the hypothetical position of the
                 // item's top border edge (the position it would have with normal margin collapsing) is not past
@@ -1929,8 +1942,14 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
 
                 if item.is_in_same_bfc {
                     let found = Point { x: location.x - inset_offset.x, y: location.y - inset_offset.y };
-                    let known =
-                        if has_clearance { top_margin_set } else { strut_above.collapse_with_set(top_margin_set) };
+                    let known = Strut {
+                        margins: if has_clearance {
+                            top_margin_set
+                        } else {
+                            strut_above.collapse_with_set(top_margin_set)
+                        },
+                        above_group,
+                    };
                     let is_there = (found.x - place.x).abs() < 1.0 / 128.0 && (found.y - place.y).abs() < 1.0 / 128.0;
                     if (block_ctx.has_floats() || has_floats_inside) && tries < 4 && !(is_there && known == strut) {
                         (place, strut) = (found, known);

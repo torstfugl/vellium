@@ -36,6 +36,8 @@ pub(crate) struct Stack {
     pub top: Vec<Id>,
     /// Whether an item's marker may count the items before it.
     pub numbered: bool,
+    /// Whether an item may have floats that others are beside.
+    pub floats: bool,
 }
 
 /// A box that gained or lost children, and the segments of a stack they were
@@ -133,6 +135,13 @@ pub(crate) struct Escapes {
     /// Margins surely do not collapse through the box, as far as its style
     /// and boxes tell. A segment never starts with a box that is not.
     solid: bool,
+}
+
+impl Escapes {
+    /// Whether this is a float, or a box with floats and maybe nothing else.
+    fn only_floats(&self) -> bool {
+        self.floats && !self.solid
+    }
 }
 
 /// Why a stack is laid out without segments.
@@ -268,6 +277,7 @@ impl BoxTree<'_> {
         }
         let mut data = Segment::default();
         let mut end = FlowEnd::new(0.0);
+        let mut at_start = true;
         for (index, &item) in self[id].children.iter().enumerate() {
             let node = &self[item];
             let location = node.layout.location;
@@ -281,8 +291,11 @@ impl BoxTree<'_> {
                 }
                 continue;
             }
-            if index == 0 {
-                data.leading = collapses_through(node);
+            if at_start {
+                // Floats are where the margins before the segment put them.
+                at_start = node.escapes.only_floats()
+                    && (node.style.float.is_floated() || collapses_through(node));
+                data.leading = !at_start && collapses_through(node);
             }
             if let Some(far) = overflow_contribution(node) {
                 data.add(location, far, far);
@@ -414,6 +427,7 @@ impl BoxTree<'_> {
                 let counts = self[id].css.as_ref().is_some_and(counts_items);
                 if let Some(stack) = &mut self[parent].stack {
                     stack.numbered |= counts;
+                    stack.floats |= new.floats;
                     if let Some(reason) = child_fallback(self, id) {
                         self.flatten(parent, reason);
                         self.boxes.invalidate(parent);
@@ -466,8 +480,7 @@ impl BoxTree<'_> {
         let reason = stack_fallback(self, id)
             .or_else(|| {
                 // Every segment but the stack's first starts with a solid box.
-                let first = self[id].children[0];
-                (!self[first].escapes.solid).then_some(StackFallback::CollapseCase)
+                (!self.starts_solid(id)).then_some(StackFallback::CollapseCase)
             })
             .or_else(|| {
                 self[id]
@@ -549,9 +562,14 @@ impl BoxTree<'_> {
         for segment in old.into_values() {
             self.drop_segment(segment);
         }
+        let floats = self[id]
+            .children
+            .iter()
+            .any(|&item| self[item].escapes.floats);
         self[id].stack = Some(Box::new(Stack {
             top: items,
             numbered,
+            floats,
         }));
     }
 
@@ -573,6 +591,14 @@ impl BoxTree<'_> {
         node.parent = Some(stack);
         node.children = items;
         segment
+    }
+
+    /// Whether the first item after floats at the start of a stack is solid.
+    fn starts_solid(&self, stack: Id) -> bool {
+        let mut items = self[stack].children.iter().map(|&item| &self[item].escapes);
+        items
+            .find(|item| !item.only_floats())
+            .is_some_and(|item| item.solid)
     }
 
     /// The segment that holds a stack's first items.
@@ -602,7 +628,7 @@ impl BoxTree<'_> {
         }
         let reason = if node.children.len() < ENTER {
             Some(StackFallback::FewChildren)
-        } else if !self[node.children[0]].escapes.solid {
+        } else if !self.starts_solid(stack) {
             Some(StackFallback::CollapseCase)
         } else {
             segments
@@ -611,6 +637,11 @@ impl BoxTree<'_> {
                 .find_map(|&item| child_fallback(self, item))
         };
         let Some(reason) = reason else {
+            let mut items = segments.iter().flat_map(|&segment| &self[segment].children);
+            let floats = items.any(|&item| self[item].escapes.floats);
+            if let Some(stack) = &mut self[stack].stack {
+                stack.floats |= floats;
+            }
             self.counts.stacks_segmented += 1;
             self.cut_again(stack, segments);
             return None;

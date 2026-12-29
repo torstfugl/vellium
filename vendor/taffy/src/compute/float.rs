@@ -156,6 +156,25 @@ fn collect(placed: &[Placed], at: Point<f32>, y: f32, out: &mut Vec<Exclusion>) 
     }
 }
 
+/// The margins at the top of a block
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Strut {
+    /// Those above the block that collapse with its own, with those of its own that are known
+    pub margins: CollapsibleMarginSet,
+    /// For a block that only groups others, those above it. Floats at its start go below these.
+    pub above_group: Option<CollapsibleMarginSet>,
+}
+
+impl Strut {
+    /// No margins
+    pub const NONE: Self = Self { margins: CollapsibleMarginSet::ZERO, above_group: None };
+
+    /// How far down floats are at the start of the block, after these margins in it
+    pub fn float_offset(&self, inside: CollapsibleMarginSet) -> f32 {
+        self.above_group.map_or(0.0, |above| above.collapse_with_set(inside).resolve() - self.margins.resolve())
+    }
+}
+
 /// The floats that a block has around it, in its own space. Lengths are multiples of 1/64, so that
 /// they are the same wherever the block is.
 #[derive(Debug, Clone, PartialEq)]
@@ -168,13 +187,13 @@ pub struct FloatsAround {
     ceiling: f32,
     /// See [`BlockContext::has_adjoining_float`](super::BlockContext::has_adjoining_float)
     adjoining: [bool; 2],
-    /// The margins above the block that collapse with its own, with those of its own that are known
-    strut: CollapsibleMarginSet,
+    /// The margins at its top
+    strut: Strut,
 }
 
 impl FloatsAround {
     /// What is around the top of the block
-    pub(super) fn top(&self) -> ([bool; 2], CollapsibleMarginSet) {
+    pub(super) fn top(&self) -> ([bool; 2], Strut) {
         (self.adjoining, self.strut)
     }
 }
@@ -288,7 +307,7 @@ impl FloatRecord {
         let adjoining = |around: Option<&FloatsAround>| around.map_or([false; 2], |around| around.adjoining);
         let ends_of = |around: Option<&FloatsAround>| {
             let ends = around.map_or([NONE; 3], |around| [around.cleared[0], around.cleared[1], around.ceiling]);
-            (ends.map(|end| end.max(top)), around.map_or(CollapsibleMarginSet::ZERO, |around| around.strut))
+            (ends.map(|end| end.max(top)), around.map_or(Strut::NONE, |around| around.strut))
         };
         near(old).eq(near(new)) && adjoining(old) == adjoining(new) && (!ends || ends_of(old) == ends_of(new))
     }
@@ -418,11 +437,11 @@ impl FloatContext {
         at: Point<f32>,
         from: f32,
         adjoining: [bool; 2],
-        strut: CollapsibleMarginSet,
+        strut: Strut,
         has_floats: bool,
     ) -> (Option<Rc<FloatsAround>>, f32) {
         // Without floats around it, the margins count for those in the block.
-        let needs_strut = has_floats && strut != CollapsibleMarginSet::ZERO;
+        let needs_strut = has_floats && strut != Strut::NONE;
         if self.is_empty() && !needs_strut {
             return (None, NONE);
         }

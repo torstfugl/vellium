@@ -393,6 +393,14 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
         let _ = node_id;
         true
     }
+
+    /// Vellium: whether a block only groups some children of the one around it, which has to look as
+    /// if they were its own
+    #[cfg(feature = "float_layout")]
+    fn is_group(&self, node_id: NodeId) -> bool {
+        let _ = node_id;
+        false
+    }
 }
 
 // --- PRIVATE TRAITS

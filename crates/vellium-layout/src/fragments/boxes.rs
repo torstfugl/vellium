@@ -331,6 +331,7 @@ impl Emitter<'_, '_> {
                 style.box_paint.resize_grip =
                     resize_grip(data, self.document.html_element(owner) == Some("textarea"));
                 style.stacking.flex_or_grid_item = context.flex_or_grid_item;
+                style.stacking.floating &= !context.flex_or_grid_item;
                 style.box_paint.background_propagated = self.out.propagation == Some(node);
                 style.stacking.top_layer_order = self.document.top_layer_order(owner);
                 let state = self.document.control_state(owner);

@@ -717,7 +717,16 @@ impl LayoutBlockContainer for BoxTree<'_> {
         self.compute(id, input, block)
     }
     fn lets_out_floats(&self, id: Id) -> bool {
-        self[id].escapes.floats
+        match (&self[id].content, self[id].parent) {
+            (Content::Segment(_), Some(parent)) => {
+                let stack = &self[parent].stack;
+                stack.as_ref().is_some_and(|stack| stack.floats)
+            }
+            _ => self[id].escapes.floats,
+        }
+    }
+    fn is_group(&self, id: Id) -> bool {
+        self.is_segment(id)
     }
 }
 
