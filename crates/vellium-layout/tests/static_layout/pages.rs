@@ -299,6 +299,11 @@ fn a_table_takes_its_width_from_a_keyword() {
 }
 
 #[test]
+fn kerning_and_first_letters_are_as_in_chromium() {
+    check_cases(include_str!("characters.jsonl"));
+}
+
+#[test]
 fn inline_boxes_reach_over_justified_text() {
     check_cases(include_str!("justified.jsonl"));
 }

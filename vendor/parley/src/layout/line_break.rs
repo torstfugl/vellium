@@ -1209,7 +1209,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let whitespace = first_cluster.whitespace();
                         let is_newline = whitespace == Whitespace::Newline;
                         // Whether this atom is a justification opportunity.
-                        let is_separator = is_justification_opportunity(whitespace);
+                        let is_separator =
+                            is_justification_opportunity(&atom, self.layout.data.justify);
                         let is_soft_wrap_opportunity =
                             first_cluster.is_soft_wrap_opportunity_before();
                         let max_height_exceeded = self.state.line.max_height_exceeded;
@@ -1440,7 +1441,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let first_cluster = atom.shaped_clusters()[0];
                         let whitespace = first_cluster.whitespace();
                         let is_newline = whitespace == Whitespace::Newline;
-                        let is_separator = is_justification_opportunity(whitespace);
+                        let is_separator =
+                            is_justification_opportunity(&atom, self.layout.data.justify);
                         let advance = spacing.atom_advance(&atom);
 
                         // Compute the x position.
@@ -1874,6 +1876,7 @@ fn commit_line<B: Brush>(
         num_justification_opportunities,
         justification: Justification {
             justification_end_cluster,
+            justify: layout.data.justify,
             ..Justification::NONE
         },
         metrics: LineMetrics {
@@ -2002,7 +2005,7 @@ fn hanging_whitespace<B: Brush>(
                     // Justification can't stretch within an atom, so it stops at the start of the
                     // last atom that hangs in its entirety or only partially.
                     justification_end_cluster = atom.shaped_clusters_range().start;
-                    if is_justification_opportunity(whitespace) {
+                    if is_justification_opportunity(&atom, layout.data.justify) {
                         hanging_opportunities += 1;
                     }
                     if !all_hang {

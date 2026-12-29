@@ -14,6 +14,7 @@ use crate::{
     itemize::{Segment, TextRange},
 };
 
+use super::expandable::is_expandable;
 use super::{
     Character, CharacterFlags, ShapedCluster, ShapedClusterFlags, Whitespace, atom::ShapedSlice,
     shaper::ShapeOptions,
@@ -511,12 +512,17 @@ impl ShapedText {
         // Push all characters.
         let characters_start = parts.characters.len();
         let mut has_soft_hyphen = false;
+        // The characters that justified lines get wider beside.
+        let mut expandable = Vec::new();
         for (((byte_offset, ch), info), style_index) in text[range.byte_range.clone()]
             .char_indices()
             .zip(&char_info[range.char_range.clone()])
             .zip(&char_style_indices[range.char_range.clone()])
         {
             has_soft_hyphen |= ch == '\u{ad}';
+            if is_expandable(ch) {
+                expandable.push(parts.characters.len() as u32);
+            }
             parts.characters.push(Character {
                 text_byte_start: (range.byte_range.start + byte_offset) as u32,
                 style_index: *style_index,
@@ -581,6 +587,24 @@ impl ShapedText {
                 if cluster.glyph_len() > 1 {
                     let start = cluster.glyph_offset as usize;
                     parts.glyphs[start..start + cluster.glyph_len() as usize].reverse();
+                }
+            }
+        }
+
+        let next = text[range.byte_range.end..].chars().next();
+        if next.is_some_and(is_expandable) {
+            expandable.push(parts.characters.len() as u32);
+        }
+        if !expandable.is_empty() {
+            let mut expandable = expandable.into_iter().peekable();
+            for cluster in &mut parts.shaped_clusters[shaped_clusters_start..] {
+                let end = cluster.chars_range.1;
+                let mut beside = false;
+                while expandable.next_if(|&at| at < end).is_some() {
+                    beside = true;
+                }
+                if beside || expandable.peek() == Some(&end) {
+                    cluster.flags = cluster.flags.with_expandable_after();
                 }
             }
         }

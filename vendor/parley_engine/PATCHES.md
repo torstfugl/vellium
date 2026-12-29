@@ -32,3 +32,7 @@ stops are placed by.
 A soft hyphen has no glyph until `ShapedText::set_soft_hyphen` shows the one in
 `ShapedRun::hyphen`. The rules for Chinese and Japanese in `analysis.rs` go to the
 languages that Chromium has them for with `line-break: auto` and `loose`.
+
+`expandable.rs` has the characters that Chromium widens justified lines beside,
+found by laying each one out in Chromium 159. `ShapedCluster::is_expandable_after`
+tells the clusters beside one.

@@ -434,7 +434,7 @@ const FLOATS: [Declaration; 45] = [
     ("text-indent", "20px"),
 ];
 /// How lines break and where they go.
-const TEXTS: [Declaration; 45] = [
+const TEXTS: [Declaration; 48] = [
     ("text-wrap", "balance"),
     ("text-wrap", "pretty"),
     ("display", "-webkit-box"),
@@ -468,6 +468,9 @@ const TEXTS: [Declaration; 45] = [
     ("hyphens", "none"),
     ("hyphens", "manual"),
     ("line-break", "loose"),
+    ("text-justify", "inter-character"),
+    ("text-justify", "none"),
+    ("text-transform", "capitalize"),
     ("overflow", "hidden"),
     ("text-overflow", "ellipsis"),
     ("direction", "rtl"),
@@ -2193,6 +2196,9 @@ impl Author<'_> {
                 }
                 if self.texts && self.random.below(3) == 0 {
                     text = text.replace('e', "e\u{ad}");
+                }
+                if self.texts && self.random.below(4) == 0 {
+                    text = text.replace('o', "漢");
                 }
                 text
             }

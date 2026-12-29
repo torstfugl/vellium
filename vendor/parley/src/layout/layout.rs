@@ -9,7 +9,7 @@ use crate::layout::{
     ContentWidths, SpanMetrics, Style, alignment::Alignment, alignment::AlignmentOptions,
     line::Line, line_break::BreakLines,
 };
-use crate::style::Brush;
+use crate::style::{Brush, TextJustify};
 
 use core::cmp::Ordering;
 use core::fmt;
@@ -279,6 +279,12 @@ impl<B: Brush> Layout<B> {
     pub fn set_tab_spacing(&mut self, word: f32, letter: f32) {
         self.data.tab_stops.word_spacing = word;
         self.data.tab_stops.letter_spacing = letter;
+    }
+
+    /// Vellium: sets where justified lines get wider. Like the text-indent it must be set before
+    /// breaking lines.
+    pub fn set_text_justify(&mut self, justify: TextJustify) {
+        self.data.justify = justify;
     }
 
     /// Set the alignment for the layout.

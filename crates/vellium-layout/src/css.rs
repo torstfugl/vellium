@@ -782,7 +782,7 @@ impl Calcs {
             justify_items: default_item_alignment((pos.justify_items.computed.0).0, rtl),
             justify_self: item_alignment(pos.justify_self.0, rtl),
             text_align: text_align(*css.get_text_align()),
-            flex_direction: flex_direction,
+            flex_direction,
             flex_wrap: if legacy_box {
                 taffy::FlexWrap::NoWrap
             } else {

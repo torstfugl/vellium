@@ -348,6 +348,16 @@ fn in_64ths(width: f32) -> f32 {
     (width * 64.0 - 0.001).ceil() / 64.0
 }
 
+/// Whether a letter after `ch` is the first of its word. `before` is what this was for
+/// `ch`.
+fn starts_word(before: bool, ch: char) -> bool {
+    match ch {
+        // They can be in the middle of a word.
+        '\'' | '\u{2019}' | '\u{b7}' | '_' | '\u{ad}' | '\u{300}'..='\u{36f}' => before,
+        _ => !ch.is_alphanumeric(),
+    }
+}
+
 /// A line that ends with a marker.
 pub(crate) struct MarkedLine {
     /// Where the marker starts.
@@ -702,7 +712,7 @@ impl Inline {
                             };
                         if transform.is_empty() {
                             result.push(ch.encode_utf8(&mut [0; 4]), style_owner, &css, source);
-                            at_word_start = !ch.is_alphanumeric();
+                            at_word_start = starts_word(at_word_start, ch);
                             continue;
                         }
                         let transformed: String = if transform.contains(TextTransform::UPPERCASE)
@@ -715,7 +725,7 @@ impl Inline {
                             ch.to_string()
                         };
                         result.push(&transformed, style_owner, &css, source);
-                        at_word_start = !ch.is_alphanumeric();
+                        at_word_start = starts_word(at_word_start, ch);
                     }
                 }
                 Token::Break { owner, css } => {
@@ -1029,20 +1039,22 @@ impl Inline {
         line.justified_advance() - metrics.hanging_advance
     }
 
-    /// The width of the widest line, as Parley adds it up.
-    fn width(&self, layout: &TextLayout<TextBrush>) -> f32 {
+    /// The width of the widest line, as Parley adds it up. An indent below
+    /// `least_indent` is not taken from it.
+    fn width(layout: &TextLayout<TextBrush>, least_indent: f32) -> f32 {
         let lines = layout.lines().map(|line| {
             let metrics = line.metrics();
-            let end = metrics.inline_min_coord + metrics.advance + metrics.indent.max(0.0);
+            let end = metrics.inline_min_coord + metrics.advance + metrics.indent.max(least_indent);
             end - metrics.hanging_advance
         });
         lines.fold(0.0, f32::max)
     }
 
-    /// The width of the widest line in the last layout.
+    /// The width of the widest line in the last layout, as a box with only this
+    /// text scrolls it.
     pub(crate) fn text_width(&self) -> f32 {
         let layout = self.layout.as_ref();
-        layout.map_or(0.0, |layout| self.width(layout))
+        layout.map_or(0.0, |layout| Self::width(layout, 0.0))
     }
 
     pub(crate) fn line_count(&self, layout: &TextLayout<TextBrush>) -> usize {
@@ -1703,6 +1715,7 @@ impl BoxTree<'_> {
                         continues: inline.continues,
                     },
                 );
+                layout.set_text_justify(vellium_text::text_justify(&css));
                 if inline.text.contains('\t') {
                     let [word, letter] = vellium_text::spacing(&css);
                     layout.set_tab_spacing(word, letter);
@@ -2058,7 +2071,7 @@ impl BoxTree<'_> {
             inline.basis = basis;
             reach = Some(boxes_reach.rect);
         }
-        let mut measured_width = inline.width(&layout);
+        let mut measured_width = Inline::width(&layout, f32::NEG_INFINITY);
         if let Some(width) = float_width {
             measured_width = width;
         } else if open

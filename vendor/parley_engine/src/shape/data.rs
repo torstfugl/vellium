@@ -58,6 +58,8 @@ impl ShapedClusterFlags {
     const DEFAULT_IGNORABLE: u32 = 1 << 17;
     /// Whether the cluster is a soft hyphen.
     const SOFT_HYPHEN: u32 = 1 << 18;
+    /// Whether a justified line gets wider after the cluster without a space.
+    const EXPANDABLE_AFTER: u32 = 1 << 19;
 
     #[inline(always)]
     pub(crate) const fn new(glyph_len: u8) -> Self {
@@ -99,6 +101,12 @@ impl ShapedClusterFlags {
     #[inline(always)]
     pub(crate) const fn with_soft_hyphen(mut self, set: bool) -> Self {
         self.0 = self.0 & !Self::SOFT_HYPHEN | if set { Self::SOFT_HYPHEN } else { 0 };
+        self
+    }
+
+    #[inline(always)]
+    pub(crate) const fn with_expandable_after(mut self) -> Self {
+        self.0 |= Self::EXPANDABLE_AFTER;
         self
     }
 
@@ -318,6 +326,13 @@ impl ShapedCluster {
     #[inline(always)]
     pub fn is_inline_object(self) -> bool {
         self.flags.is_inline_object()
+    }
+
+    /// Whether a justified line gets wider after this cluster because of an ideograph or symbol in it
+    /// or right after it.
+    #[inline(always)]
+    pub fn is_expandable_after(self) -> bool {
+        self.flags.0 & ShapedClusterFlags::EXPANDABLE_AFTER != 0
     }
 
     /// Whether this cluster is a soft hyphen, U+00AD.

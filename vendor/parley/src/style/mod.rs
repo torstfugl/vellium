@@ -368,6 +368,20 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub soft_hyphens: bool,
 }
 
+/// Vellium: where justified lines get wider, corresponding to CSS `text-justify`.
+#[derive(Copy, Clone, PartialEq, Eq, Default, Debug)]
+pub enum TextJustify {
+    /// At spaces and tabs, and beside ideographs, kana and symbols.
+    #[default]
+    Auto,
+    /// Nowhere.
+    None,
+    /// At spaces and tabs.
+    InterWord,
+    /// After each character.
+    InterCharacter,
+}
+
 /// Vellium: how far apart the tab stops of a line are, corresponding to CSS `tab-size`.
 #[derive(Copy, Clone, PartialEq, Debug)]
 pub enum TabSize {

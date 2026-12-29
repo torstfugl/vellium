@@ -20,9 +20,11 @@ pub(crate) mod stylo {
     pub(crate) use style::properties::style_structs::Font;
     pub(crate) use style::values::computed::AlignmentBaseline;
     pub(crate) use style::values::computed::BaselineShift;
+    pub(crate) use style::values::computed::FontKerning;
     pub(crate) use style::values::computed::Hyphens;
     pub(crate) use style::values::computed::LineBreak;
     pub(crate) use style::values::computed::OverflowWrap;
+    pub(crate) use style::values::computed::TextJustify;
     pub(crate) use style::values::computed::TextTransform;
     pub(crate) use style::values::computed::WordBreak;
     pub(crate) use style::values::computed::font::FontFamilyList;
@@ -269,9 +271,6 @@ fn font_variant_east_asian(input: stylo::FontVariantEastAsian, out: &mut Vec<par
 /// high-level `font-variant-*` properties are applied first, and the low-level
 /// `font-feature-settings` property is applied last so that it takes precedence.
 ///
-/// Parley stably sorts the feature list by tag and HarfBuzz applies the last of any
-/// duplicate tags, so appending `font-feature-settings` after the `font-variant-*`
-/// features gives it the higher precedence required by the spec.
 fn font_features(font_styles: &stylo::Font) -> Vec<parley::FontFeature> {
     let mut features = Vec::new();
 
@@ -281,8 +280,13 @@ fn font_features(font_styles: &stylo::Font) -> Vec<parley::FontFeature> {
     self::font_variant_east_asian(font_styles.font_variant_east_asian, &mut features);
     self::font_variant_position(font_styles.font_variant_position, &mut features);
 
+    if font_styles.font_kerning == stylo::FontKerning::None {
+        features.push(feature(b"kern", 0));
+    }
     self::font_feature_settings(&font_styles.font_feature_settings, &mut features);
 
+    // Of features with the same tag, the last wins.
+    features.reverse();
     features.sort_by_key(|feature| feature.tag);
     features.dedup_by_key(|feature| feature.tag);
 
@@ -299,6 +303,16 @@ pub fn base_direction(
     match direction {
         stylo::Direction::Ltr => parley::BaseDirection::Ltr,
         stylo::Direction::Rtl => parley::BaseDirection::Rtl,
+    }
+}
+
+/// Where a justified line gets wider.
+pub fn text_justify(style: &stylo::ComputedValues) -> parley::TextJustify {
+    match style.get_inherited_text().text_justify {
+        stylo::TextJustify::Auto => parley::TextJustify::Auto,
+        stylo::TextJustify::None => parley::TextJustify::None,
+        stylo::TextJustify::InterWord => parley::TextJustify::InterWord,
+        stylo::TextJustify::InterCharacter => parley::TextJustify::InterCharacter,
     }
 }
 

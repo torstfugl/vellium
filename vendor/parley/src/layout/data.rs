@@ -7,7 +7,7 @@ use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placemen
 use crate::layout::whitespace::whitespace_hangs;
 use crate::layout::{ContentWidths, LineMetrics, Style, TabStops};
 use crate::resolve::ResolvedStyle;
-use crate::style::Brush;
+use crate::style::{Brush, TextJustify};
 use crate::{IndentOptions, LineHeight, OverflowWrap, TextWrapMode, WhiteSpaceCollapse};
 use core::ops::Range;
 
@@ -217,6 +217,8 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) indent_options: IndentOptions,
     /// Vellium: where the tab stops are.
     pub(crate) tab_stops: TabStops,
+    /// Vellium: where justified lines get wider.
+    pub(crate) justify: TextJustify,
 
     // Output of line breaking
     /// The lines in the
@@ -268,6 +270,7 @@ impl<B: Brush> Default for LayoutData<B> {
             indent_amount: 0.0,
             indent_options: IndentOptions::default(),
             tab_stops: TabStops::default(),
+            justify: TextJustify::default(),
         }
     }
 }
@@ -285,6 +288,7 @@ impl<B: Brush> LayoutData<B> {
         self.indent_amount = 0.0;
         self.indent_options = IndentOptions::default();
         self.tab_stops = TabStops::default();
+        self.justify = TextJustify::default();
         self.styles.clear();
         self.style_metrics.clear();
         self.inline_boxes.clear();

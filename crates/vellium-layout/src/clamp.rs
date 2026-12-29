@@ -257,7 +257,7 @@ impl BoxTree<'_> {
             let asked = self[*id].asked.as_ref();
             asked.is_some_and(|asked| asked.lines.is_some())
         };
-        let around = std::iter::successors(Some(id), |&id| self.boxes.layout_parent(id));
-        counts(&id).then(|| around.skip_while(counts).next())?
+        let mut around = std::iter::successors(Some(id), |&id| self.boxes.layout_parent(id));
+        counts(&id).then(|| around.find(|id| !counts(id)))?
     }
 }

@@ -5,6 +5,8 @@
 
 use parley_engine::{Atom, Grapheme, ShapedSlice, shape::Whitespace};
 
+use crate::style::TextJustify;
+
 /// Whether the whitespace is a word separator.
 ///
 /// This mostly follows [CSS Text 3 § 7.1][css-word-separator], in that fixed-width spaces are not
@@ -19,10 +21,23 @@ pub(crate) fn is_word_separator(whitespace: Whitespace) -> bool {
     whitespace.is_space_or_nbsp()
 }
 
-/// Vellium: whether justified lines get wider at this whitespace. As in Chromium they also do at a
-/// tab.
-pub(crate) fn is_justification_opportunity(whitespace: Whitespace) -> bool {
-    is_word_separator(whitespace) || whitespace == Whitespace::Tab
+/// Vellium: whether justified lines get wider after `atom`. As in Chromium they also do at a tab
+/// and beside ideographs.
+#[inline(always)]
+pub(crate) fn is_justification_opportunity(atom: &Atom<'_>, justify: TextJustify) -> bool {
+    let clusters = atom.shaped_clusters();
+    let whitespace = clusters[0].whitespace();
+    let at_space = is_word_separator(whitespace) || whitespace == Whitespace::Tab;
+    match justify {
+        TextJustify::Auto => at_space || clusters[clusters.len() - 1].is_expandable_after(),
+        TextJustify::None => false,
+        TextJustify::InterWord => at_space,
+        TextJustify::InterCharacter => {
+            whitespace != Whitespace::Newline
+                && !clusters[0].is_default_ignorable()
+                && !clusters[0].is_inline_object()
+        }
+    }
 }
 
 /// Additional gaps to apply around a shaped advance.
@@ -153,6 +168,9 @@ pub(crate) struct Justification {
     /// part of the last atom that doesn't fully hang (e.g., an NBSP doesn't hang, but if it closes
     /// the line, it shouldn't get justified).
     pub(crate) justification_end_cluster: u32,
+
+    /// Vellium: where the line gets wider.
+    pub(crate) justify: TextJustify,
 }
 
 impl Justification {
@@ -160,6 +178,7 @@ impl Justification {
     pub(crate) const NONE: Self = Self {
         amount_per_opportunity: 0.,
         justification_end_cluster: u32::MAX,
+        justify: TextJustify::Auto,
     };
 }
 
@@ -202,7 +221,8 @@ impl EffectiveSpacing {
             .spacing
             .gaps(whitespace, first_cluster.is_default_ignorable());
 
-        if is_justification_opportunity(whitespace)
+        if self.justification.amount_per_opportunity != 0.
+            && is_justification_opportunity(atom, self.justification.justify)
             && atom.shaped_clusters_range().end <= self.justification.justification_end_cluster
         {
             gaps.after += self.justification.amount_per_opportunity;
