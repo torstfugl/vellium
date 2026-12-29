@@ -144,6 +144,17 @@ const PLACES: [&str; 13] = [
     "display:inline-block;width:45%;vertical-align:top",
 ];
 
+/// What a box can have on a page with floats.
+const FLOATS: [Declaration; 7] = [
+    ("float", "left"),
+    ("float", "right"),
+    ("float", "inline-end"),
+    ("float", "none"),
+    ("clear", "left"),
+    ("clear", "both"),
+    ("clear", "none"),
+];
+
 const WORDS: [&str; 8] = [
     "lorem ",
     "ipsum dolor ",
@@ -158,6 +169,7 @@ const WORDS: [&str; 8] = [
 struct Page {
     html: String,
     boxes: usize,
+    floats: bool,
 }
 
 impl Page {
@@ -193,6 +205,11 @@ impl Page {
         if effects > 0 && random.one_in(effects) {
             style += &Self::look(random, 3);
         }
+        if self.floats && random.one_in(3) {
+            let (name, value) = random.of(&FLOATS);
+            let width = random.of(&["auto", "40%", "90px"]);
+            let _ = write!(style, "{name}:{value};width:{width};");
+        }
         let scrolls = depth > 0 && random.one_in(16);
         if scrolls {
             let height = 60 + random.below(260);
@@ -216,12 +233,13 @@ impl Page {
     }
 
     /// Either the window scrolls, or a pane beside bars as in an app.
-    fn new(random: &mut Random) -> Self {
+    fn new(random: &mut Random, floats: bool) -> Self {
         let mut page = Self {
             html: String::from(
                 "<!doctype html><html id=root><body style='margin:0;font:14px/1.3 sans-serif'>",
             ),
             boxes: 0,
+            floats,
         };
         let effects = random.of(&[0, 0, 4, 20, 60]);
         let app = random.one_in(2);
@@ -315,6 +333,7 @@ struct Edits {
     strings: Vec<Vec<u16>>,
     atoms: Vec<&'static str>,
     last: Option<NodeId>,
+    floats: bool,
 }
 
 impl Edits {
@@ -376,6 +395,11 @@ impl Edits {
         };
         self.last = Some(node);
         let raw = node.raw();
+        if self.floats && random.one_in(4) {
+            let (name, value) = random.of(&FLOATS);
+            self.style(node, name, value);
+            return format!("{raw} {name}:{value}");
+        }
         match random.below(12) {
             0..3 => {
                 let color = random.color();
@@ -430,7 +454,7 @@ fn random_pages_draw_over_the_last_frame_what_a_whole_draw_shows() {
     if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
         return;
     }
-    let seeds = std::env::var("VELLIUM_PAGE_SEEDS").unwrap_or_else(|_| "0..16".into());
+    let seeds = std::env::var("VELLIUM_PAGE_SEEDS").unwrap_or_else(|_| "0..20".into());
     let (from, to) = seeds.split_once("..").unwrap();
     let adapter = vellium_gpu::AdapterPreference::Software;
     let mut counts = Counts::default();
@@ -456,7 +480,8 @@ fn random_pages_draw_over_the_last_frame_what_a_whole_draw_shows() {
 
 fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Result<(), String> {
     let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let page = Page::new(&mut random);
+    let floats = seed / 4 % 5 == 4;
+    let page = Page::new(&mut random, floats);
     let compiled = vellium_packer::compile_html_to_document_bin(&page.html, "/index.html").unwrap();
     let mut pack = vellium_packer::PackBuilder::new();
     let mime = vellium_packer::MimeSpec::Builtin(0);
@@ -483,7 +508,10 @@ fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Resul
     };
     let (tasks, received) = mpsc::channel();
     let mut router = InputRouter::default();
-    let mut edits = Edits::default();
+    let mut edits = Edits {
+        floats,
+        ..Edits::default()
+    };
     let mut seen = (0, 0, Vec::new());
     let nodes = Nodes::find(&engine);
     let mut steps: Vec<String> = Vec::new();
