@@ -138,7 +138,7 @@ impl Paragraph {
             spans.map(|span| (span.range.clone(), span.styled(*single_line)))
         };
         let wraps = vellium_text::wraps_at_edges(text, &self.edges, spans());
-        let wrap = move |context: parley::LineBreakContext| wraps.get(&context.byte).copied();
+        let wrap = move |context: parley::LineBreakContext| wraps.get(context.byte);
         let mut builder = layout.style_run_builder(fonts, text, 1.0, true);
         let default = builder.push_style(parley::TextStyle {
             // Letter spacing applies to text runs, not the boxes.
