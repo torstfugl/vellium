@@ -204,3 +204,10 @@ each of them. With another class, an element whose parent has the `lang` no
 longer had a language before the change. It now also goes from a shadow tree to
 its host. In `stylist.rs`, a selector with `:lang()` counts as one that depends
 on the `lang` attribute, so that the embedding knows when to restyle for it.
+
+## Go on to the ancestors after siblings without an anchor
+
+Upstream candidate. In `invalidation/element/relative_selector.rs`, the search
+for the anchors of `:has(~ .a .b)` goes through the siblings before each
+ancestor. It ended at the first one that is no anchor's sibling, and now goes on
+with the next ancestor.

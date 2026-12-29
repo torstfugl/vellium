@@ -549,3 +549,20 @@ fn a_language_reaches_what_is_in_the_element() {
         assert_restyled(rules.each_ref().map(String::as_str), &edits);
     }
 }
+
+/// Between the changed element and the one beside the anchor is one that no
+/// anchor is beside.
+#[test]
+fn a_has_selector_sees_changes_deep_in_a_sibling() {
+    let insert = |parent, node| Edit::Insert(parent, node, None);
+    let edits = [
+        set(101, "class", "b"),
+        insert(100, 122),
+        insert(122, 124),
+        insert(122, 130),
+        insert(130, 126),
+        Edit::Update,
+        set(126, "class", "a"),
+    ];
+    assert_restyled([".b:has(~ span .a) { width: 7px }", ""], &edits);
+}
