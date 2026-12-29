@@ -7,7 +7,7 @@ use vellium_types::{
     engine::{
         AnimationEventType as Event, ColorScheme, CssLength, DecodedBatch, Direction,
         DocumentEngine, EngineError, FrameInput, IntersectionOptions, LogicalSize, MeasureText,
-        ParsedNode, Pseudo, Query, QueryValue, ResizeBox, ScrollSync, SelectMode,
+        ParsedNode, Pseudo, Query, QueryValue, ResizeBox, ScrollSync, ScrollbarTheme, SelectMode,
     },
     journal::{FOCUS_PREVENT_SCROLL, Opcode, Record},
     render::{FrameTick, Viewport, resource_channel},
@@ -18,9 +18,11 @@ use super::{BODY, Fixture, NodeId, VIEWPORT};
 fn id(raw: u32) -> NodeId {
     NodeId::from_raw(raw)
 }
+
+/// A frame with scrollbars that take up room, whatever the system has.
 pub(super) fn input() -> FrameInput<'static> {
     let now = Instant::now();
-    FrameInput {
+    let mut frame = FrameInput {
         tick: FrameTick {
             sequence: 1,
             vsync: now,
@@ -35,7 +37,9 @@ pub(super) fn input() -> FrameInput<'static> {
         },
         media: Default::default(),
         scroll: Default::default(),
-    }
+    };
+    frame.media.scrollbars.theme = ScrollbarTheme::Fluent;
+    frame
 }
 
 fn record(op: Opcode, a: u32, b: u32, c: u32) -> Record {

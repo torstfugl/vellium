@@ -1048,7 +1048,14 @@ fn a_scroller_as_wide_as_its_scrollbars_leaves_the_page_its_own() {
     f.element(BODY, "div", &[("id", "tall")]);
     let around = f.element(BODY, "div", &[("id", "around")]);
     f.element(around, "p", &[]);
-    let tree = super::layout(&f.pack());
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), send).unwrap();
+    engine
+        .update_layout(&input(ScrollbarTheme::Fluent))
+        .unwrap();
+    let tree = engine.snapshot().0;
     let gutter = tree.nodes[&tree.root].scroll.as_deref().unwrap().gutter;
     assert_eq!((gutter.right, gutter.bottom), (15.0, 0.0));
 }
