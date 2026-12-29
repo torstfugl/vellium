@@ -9,6 +9,7 @@ use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId,
     engine::{DocumentEngine, Pseudo, Query},
+    journal::{ElementState as State, Opcode},
     render::resource_channel,
 };
 
@@ -137,6 +138,7 @@ struct Element {
     parent: usize,
     tag: &'static str,
     class: String,
+    has_states: bool,
     style: BTreeMap<&'static str, &'static str>,
 }
 
@@ -156,6 +158,34 @@ fn inline(edits: &mut Edits, id: u32, element: &Element) {
     }
 }
 
+/// Sets the classes. Those that start with a colon are states instead:
+/// `:good` and `:bad` for the validity of a custom element in a form, and any
+/// other name for its CustomStateSet.
+fn classes(edits: &mut Edits, id: u32, element: &Element) {
+    let (states, classes): (Vec<_>, Vec<_>) = element
+        .class
+        .split_whitespace()
+        .partition(|name| name.starts_with(':'));
+    edits.attribute(id, "class", &classes.join(" "));
+    if element.has_states {
+        let bad = states.contains(&":bad");
+        let mut value = 0;
+        if bad || states.contains(&":good") {
+            value |= State::FORM_ASSOCIATED.bits();
+        }
+        if bad {
+            value |= State::INVALID.bits();
+        }
+        let mask = State::FORM_ASSOCIATED.bits() | State::INVALID.bits();
+        edits.record(Opcode::SetState, id, value, mask);
+        let names: Vec<_> = states.iter().map(|name| &name[1..]).collect();
+        match names.is_empty() {
+            true => edits.remove_attribute(id, "-vellium-states"),
+            false => edits.attribute(id, "-vellium-states", &names.join(" ")),
+        }
+    }
+}
+
 /// Ids only depend on the elements, so they are the same in each page.
 fn open<'a>(pack: &'a vellium_assets::Pack, elements: &[Element]) -> Page<'a> {
     let (send, updates) = resource_channel();
@@ -169,7 +199,7 @@ fn open<'a>(pack: &'a vellium_assets::Pack, elements: &[Element]) -> Page<'a> {
         edits.text(id, "wo rd");
     }
     for (element, &id) in elements.iter().zip(&ids) {
-        edits.attribute(id, "class", &element.class);
+        classes(&mut edits, id, element);
         inline(&mut edits, id, element);
     }
     Page {
@@ -265,6 +295,7 @@ fn run(pack: &vellium_assets::Pack, classes: &[&str], seed: u64) -> (usize, Opti
         let element = &mut elements[at];
         if random.below(4) == 0 {
             element.class = random.pick(classes).to_owned();
+            element.has_states = classes.iter().any(|name| name.starts_with(':'));
             if random.below(2) == 0 {
                 element.class += " ";
                 element.class += random.pick(classes);
@@ -301,7 +332,7 @@ fn run(pack: &vellium_assets::Pack, classes: &[&str], seed: u64) -> (usize, Opti
         for _ in 0..random.below(3) + 1 {
             let (at, edit) = change(&mut random, &mut elements);
             let id = page.ids[at];
-            page.edits.attribute(id, "class", &elements[at].class);
+            self::classes(&mut page.edits, id, &elements[at]);
             if let Some((property, value)) = edit {
                 if property == "all" {
                     page.edits.remove_attribute(id, "style");
@@ -380,6 +411,33 @@ fn style_edits_match_with_variables_in_rules() {
     compare(
         &css,
         &["a", "c", "p", "u", "u", "v", "v", "w"],
+        "0..40",
+        &[],
+    );
+}
+
+/// Rules that match by the states and the validity of custom elements, of the
+/// element itself and of those around it.
+#[test]
+fn style_edits_match_with_custom_states() {
+    let css = format!(
+        "{CSS}
+        :state(on) {{ width: 23px; color: teal }}
+        :state(on)::before {{ content: 's'; opacity: 0.3 }}
+        :state(on) + * {{ min-width: 13px; display: flex }}
+        :state(on):not(:state(in)) .a, :not(:state(on)) > .c {{ font-size: 19px }}
+        :has(> :state(in)) {{ height: 77px }}
+        .b:has(~ :state(on)) {{ margin-left: 9px }}
+        :state(in) ~ :nth-child(even of :state(on)) {{ letter-spacing: 2px }}
+        :invalid {{ border-left: 3px solid red }}
+        :valid + * {{ padding-left: 6px }}
+        :has(:invalid) > .d {{ text-indent: 8px }}"
+    );
+    compare(
+        &css,
+        &[
+            "a", "b", "c", "d", "p", ":on", ":on", ":in", ":good", ":bad",
+        ],
         "0..40",
         &[],
     );
