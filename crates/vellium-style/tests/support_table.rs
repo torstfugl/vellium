@@ -153,8 +153,8 @@ fn table_is_valid_json() {
     assert_eq!(support("mask-image")["cssSupports"], false);
     let display = support("display");
     assert_eq!(display["support"], "exceptions");
-    assert_eq!(display["gaps"][0]["values"], "keywords");
-    assert_eq!(display["gaps"][0]["list"][0], "table-caption");
+    assert_eq!(display["gaps"][0]["values"], "containing");
+    assert_eq!(display["gaps"][0]["list"][0], "ruby");
     assert_eq!(display["gaps"][0]["consumer"], "layout");
     assert_eq!(display["cssSupports"], true);
 }

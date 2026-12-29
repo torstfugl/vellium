@@ -794,7 +794,10 @@ fn takes_styles(boxes: &Boxes, id: Id) -> bool {
 /// was, so that its parent need not be built again.
 fn same_placement(old: &Css, new: &Css) -> bool {
     let (a, b) = (old.get_box(), new.get_box());
+    let is_caption =
+        a.display.outside() == style::values::specified::box_::DisplayOutside::TableCaption;
     a.display == b.display
+        && (!is_caption || old.get_caption_side() == new.get_caption_side())
         && a.original_display == b.original_display
         && a.position == b.position
         && a.float == b.float

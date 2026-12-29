@@ -678,6 +678,9 @@ impl Calcs {
             stylo::DisplayInside::Flex | stylo::DisplayInside::WebkitBox => taffy::Display::Flex,
             stylo::DisplayInside::Grid | stylo::DisplayInside::Table => taffy::Display::Grid,
             stylo::DisplayInside::FlowRoot => taffy::Display::FlowRoot,
+            _ if display.outside() == stylo::DisplayOutside::TableCaption => {
+                taffy::Display::FlowRoot
+            }
             stylo::DisplayInside::None => taffy::Display::None,
             // As in Chromium, a size container has a formatting context of its own.
             _ if is_size_container(css) => taffy::Display::FlowRoot,

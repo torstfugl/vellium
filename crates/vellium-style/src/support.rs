@@ -263,12 +263,6 @@ pub const GAPS: &[Gap] = &[
         Consumer::Layout,
     ),
     gap(&["writing-mode"], Values::All, Consumer::Layout),
-    // Layout builds tables, but not their captions.
-    gap(
-        &["display"],
-        Values::Keywords(&["table-caption"]),
-        Consumer::Layout,
-    ),
     gap(
         &["display"],
         Values::Containing(&["ruby"]),
@@ -744,20 +738,13 @@ p { clear: none; writing-mode: horizontal-tb; }
     }
 
     #[test]
-    fn reports_only_the_table_displays_layout_ignores() {
+    fn reports_no_display_of_a_table() {
         let url = Url::parse("https://example.test/css/tables.css").unwrap();
         let css = "\
 .t { display: inline-table } .g { display: table-row-group } .r { display: table-row }
 .c { display: table-cell } .h { display: table-header-group } .f { display: table-footer-group }
 .k { display: table-caption } .o { display: table-column } .p { display: table-column-group }";
-        let warnings: Vec<_> = stylesheet(css, &url, None)
-            .iter()
-            .map(|warning| (warning.value.clone(), warning.consumer))
-            .collect();
-        assert_eq!(
-            warnings,
-            ["table-caption"].map(|value| (value.to_owned(), Consumer::Layout))
-        );
+        assert_eq!(stylesheet(css, &url, None), []);
     }
 
     fn property(name: &str) -> PropertySupport {
@@ -797,10 +784,10 @@ p { clear: none; writing-mode: horizontal-tb; }
         };
         assert!(gaps.contains(&Gap {
             properties: &["display"],
-            values: Values::Keywords(&["table-caption"]),
+            values: Values::Containing(&["ruby"]),
             consumer: Consumer::Layout,
         }));
-        assert_eq!(ignored("display", "table-caption"), Some(Consumer::Layout));
+        assert_eq!(ignored("display", "ruby"), Some(Consumer::Layout));
         assert_eq!(ignored("display", "flex"), None);
 
         // An alias is judged as the property it names.

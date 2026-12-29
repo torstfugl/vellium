@@ -1036,7 +1036,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                     | DisplayInside::TableRow
                     | DisplayInside::TableCell
             )
-        )
+        ) || self.is_caption(node)
     }
 
     fn is_caption(&self, node: NodeId) -> bool {
@@ -1051,10 +1051,69 @@ impl<'a, 'b> Builder<'a, 'b> {
         is_space(self.document, node)
     }
 
+    /// Builds a table from its children. One with captions gets a box inside
+    /// for its rows and columns.
+    fn make_table(&mut self, table: Id, owner: NodeId, children: Vec<NodeId>) {
+        use style::computed_values::caption_side::T as CaptionSide;
+
+        let (captions, children): (Vec<_>, _) = children
+            .into_iter()
+            .partition(|&node| self.is_caption(node));
+        if captions.is_empty() {
+            return self.make_grid(table, owner, children);
+        }
+        let node = &self.tree[table];
+        let css = node.css.clone();
+        let style = Style {
+            position: taffy::Position::Static,
+            margin: taffy::Rect::<taffy::LengthPercentageAuto>::ZERO,
+            ..Style::clone(&node.style)
+        };
+        let grid = self
+            .tree
+            .add(owner, FragmentKind::Box, css, style, Content::Container);
+        self.tree[grid].anonymous = true;
+        self.tree[grid].claims = taffy::ContainingBlockClaims::NONE;
+        self.make_grid(grid, owner, children);
+        let (padding, border) = {
+            let style = &self.tree[grid].style;
+            (style.padding, style.border)
+        };
+        let node = &mut self.tree[table];
+        node.content = Content::Captioned;
+        let style = Rc::make_mut(&mut node.style);
+        // The height is that of the rows. The captions add to it.
+        style.size.height = Dimension::AUTO;
+        style.min_size.height = taffy::LengthPercentageAuto::AUTO;
+        style.max_size.height = taffy::LengthPercentageAuto::AUTO;
+        style.aspect_ratio = None;
+        style.overflow = taffy::Point {
+            x: taffy::Overflow::Visible,
+            y: taffy::Overflow::Visible,
+        };
+        style.padding = padding;
+        style.border = border;
+        let mut above = Vec::new();
+        let mut below = Vec::new();
+        for caption in captions {
+            let Some(css) = self.document.computed_style(caption) else {
+                continue;
+            };
+            let side = match *css.get_caption_side() {
+                CaptionSide::Top => &mut above,
+                CaptionSide::Bottom => &mut below,
+            };
+            side.push(self.make_box(caption, css));
+        }
+        above.push(grid);
+        above.append(&mut below);
+        self.tree[table].children = above;
+    }
+
     /// Builds a table's rows and cells from its children. Content that is
     /// not a table part goes into anonymous cells, and cells outside a row
     /// into anonymous rows.
-    fn make_table(&mut self, table: Id, owner: NodeId, children: Vec<NodeId>) {
+    fn make_grid(&mut self, table: Id, owner: NodeId, children: Vec<NodeId>) {
         use style::computed_values::{
             border_collapse::T as BorderCollapse, table_layout::T as TableLayout,
         };
@@ -1145,6 +1204,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         self.tree[table].content = Content::Table(Box::new(crate::table::Table {
             spacing,
+            least_width: 0.0,
             fixed,
             rows: grid.rows,
             cells: grid.cells,
@@ -1281,8 +1341,6 @@ impl<'a, 'b> Builder<'a, 'b> {
                 self.table_row(table, grid, node, group);
             }
             Some(DisplayInside::TableColumn | DisplayInside::TableColumnGroup) => {}
-            // Captions are not laid out yet.
-            _ if self.is_caption(node) => {}
             _ if self.is_space(node) && grid.loose.is_empty() => {}
             display => {
                 if !grid.anonymous_row {

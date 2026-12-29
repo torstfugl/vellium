@@ -38,7 +38,6 @@ about; the tables below list them where they matter.
 | --- | --- | --- |
 | `backdrop-filter` | any value containing `url(` | paint |
 | `clip-path` (`-webkit-clip-path`) | any value containing `url(` | paint |
-| `display` | `table-caption` | layout |
 | `display` | any value containing `ruby` | layout |
 | `filter` (`-webkit-filter`) | any value containing `url(` | paint |
 | `grid-template` | any value containing `subgrid` | layout |

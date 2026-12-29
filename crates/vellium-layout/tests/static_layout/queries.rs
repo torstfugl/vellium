@@ -1474,7 +1474,8 @@ fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
     assert!(!supports("(Clip-Path: url(#a))"));
     assert!(supports("(Clip: rect(0, 0, 0, 0))"));
     assert!(supports("(float: left)"));
-    assert!(!supports("(display: table-caption)"));
+    assert!(supports("(display: table-caption)"));
+    assert!(!supports("(display: ruby)"));
     assert!(!supports("(display: grid) and (columns: 2)"));
     assert!(supports("(display: grid) or (columns: 2)"));
     assert!(supports("not (filter: url(#a))"));

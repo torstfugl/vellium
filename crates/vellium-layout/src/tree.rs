@@ -196,6 +196,8 @@ pub(crate) enum Content {
     Container,
     Segment(Box<stacks::Segment>),
     Table(Box<table::Table>),
+    /// Captions, with a box between them for the table that they belong to.
+    Captioned,
     /// A row or row group. The table lays it out with the cells in it.
     Part(Box<table::PartContent>),
     /// The background of a table column or column group. These come before all
@@ -466,6 +468,15 @@ impl<'a> BoxTree<'a> {
             parent = self[parent].parent?;
         }
         matches!(self[parent].content, Content::Table(_)).then_some(parent)
+    }
+
+    /// Whether a box is the inner one of a table with captions.
+    pub fn has_captions(&self, id: Id) -> bool {
+        let node = &self[id];
+        matches!(node.content, Content::Table(_))
+            && node
+                .parent
+                .is_some_and(|parent| matches!(self[parent].content, Content::Captioned))
     }
 
     /// Whether a box is a table with collapsed borders or a cell in one.

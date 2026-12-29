@@ -6,8 +6,8 @@ use vellium_types::{
     Point, Rect, Size,
     fragment::{
         BackgroundClip, DisplayKind, Edges, Fragment, FragmentContent, FragmentId, FragmentKind,
-        PaintValues, PointerEvents, PositionKind, ResizeGrip, ScrollFrame, StickyConstraints,
-        Visibility,
+        PaintColor, PaintValues, PointerEvents, PositionKind, ResizeGrip, ScrollFrame,
+        StackingValues, StickyConstraints, Visibility,
     },
 };
 
@@ -64,6 +64,26 @@ fn column_paint(style: &mut PaintValues) {
     style.box_paint.background_clip = paint.box_paint.background_clip;
 }
 
+/// Leaves out what the inner box of a table with captions draws.
+fn captioned_paint(style: &mut PaintValues) {
+    style.box_paint.overflow = Default::default();
+    style.box_paint.backgrounds = Default::default();
+    style.box_paint.border = Default::default();
+    style.art.background_color = PaintColor::TRANSPARENT;
+    style.art.box_shadows = Default::default();
+}
+
+/// Leaves only what the inner box of a table with captions draws.
+fn inner_table_paint(style: &mut PaintValues) {
+    style.properties = Default::default();
+    style.stacking = StackingValues {
+        display: DisplayKind::Block,
+        visibility: style.stacking.visibility,
+        ..Default::default()
+    };
+    style.box_paint.outline = Default::default();
+}
+
 impl Emitter<'_, '_> {
     /// Makes a box's own fragment. Without `repaint` only its place changed,
     /// and the fragment keeps its paint values and content.
@@ -92,6 +112,7 @@ impl Emitter<'_, '_> {
             Content::Part(part) => Some(part.index),
             _ => None,
         };
+        let captioned = matches!(data.content, Content::Captioned);
         let table = match part {
             Some(_) => self.tree.table_of_cell(data),
             None => Some(node),
@@ -114,7 +135,7 @@ impl Emitter<'_, '_> {
         let margin = edges(layout.margin);
         let scrollport = inset(rect, layout_border);
         let content_box = inset(scrollport, padding);
-        let overflow_rect = self.tree[node].scrolled_overflow();
+        let overflow_rect = data.scrolled_overflow();
         let mut overflow = Rect::new(
             scrollport.origin.x + overflow_rect.left,
             scrollport.origin.y + overflow_rect.top,
@@ -145,7 +166,7 @@ impl Emitter<'_, '_> {
         if let Some([x, y]) = data.used_overflow {
             (overflow_x, overflow_y) = (x, y);
         }
-        if part.is_some() {
+        if part.is_some() || captioned {
             (overflow_x, overflow_y) = (Overflow::Visible, Overflow::Visible);
         }
         let editable = matches!(
@@ -302,6 +323,9 @@ impl Emitter<'_, '_> {
                 if matches!(data.content, Content::Column(_)) {
                     column_paint(&mut style);
                 }
+                if captioned {
+                    captioned_paint(&mut style);
+                }
                 if self.tree.shares_borders(data) {
                     // The table draws them, and the backgrounds of the cells stay
                     // inside.
@@ -335,6 +359,9 @@ impl Emitter<'_, '_> {
                 style.stacking.atomic = context.atomic;
                 style.box_paint.background_propagated = self.out.propagation == Some(node);
                 style.stacking.top_layer_order = self.document.top_layer_order(owner);
+                if data.anonymous && self.tree.has_captions(node) {
+                    inner_table_paint(&mut style);
+                }
                 let state = self.document.control_state(owner);
                 if self.document.html_element(owner) == Some("button")
                     && data.css.as_ref().is_some_and(|css| {

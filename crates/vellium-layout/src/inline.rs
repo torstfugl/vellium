@@ -1487,8 +1487,10 @@ impl BoxTree<'_> {
             // baseline. Grid track sizing needs the same baseline used by
             // final layout, or it measures a taller line at the margin edge.
             constraints.run_mode = if visible_overflow
-                && matches!(self[child].content, Content::Container | Content::Table(_))
-            {
+                && matches!(
+                    self[child].content,
+                    Content::Container | Content::Table(_) | Content::Captioned
+                ) {
                 RunMode::PerformLayout
             } else {
                 input.run_mode

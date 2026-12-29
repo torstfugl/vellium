@@ -394,6 +394,7 @@ impl BoxTree<'_> {
             }
             Content::Control(_) => crate::controls::compute(tree, id, input),
             Content::Table(_) => crate::table::compute(tree, id, input),
+            Content::Captioned => crate::table::captioned::compute(tree, id, input),
             Content::Container => match display {
                 Display::Flex => taffy::compute_flexbox_layout(tree, id, input),
                 Display::Grid => taffy::compute_grid_layout(tree, id, input),
@@ -430,7 +431,7 @@ impl BoxTree<'_> {
                     if child.style.position.is_out_of_flow()
                         || child.style.float.is_floated()
                         || child.style.overflow.y != taffy::Overflow::Visible
-                        || matches!(child.content, Content::Table(_))
+                        || matches!(child.content, Content::Table(_) | Content::Captioned)
                     {
                         return None;
                     }

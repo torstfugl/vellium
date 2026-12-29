@@ -271,6 +271,11 @@ fn balanced_and_pretty_lines_break_where_they_do_in_chromium() {
 }
 
 #[test]
+fn captions_go_above_and_below_a_table() {
+    check_cases(include_str!("captions.jsonl"));
+}
+
+#[test]
 fn a_table_takes_its_width_from_a_keyword() {
     check_cases(include_str!("tables.jsonl"));
 }

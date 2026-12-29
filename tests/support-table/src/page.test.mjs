@@ -30,7 +30,7 @@ test("the page shows the classes the code gives known properties", () => {
     assert.equal(support(name).support, "supported", name);
   }
   assert.equal(support("mask-image").support, "dropped");
-  assert.ok(support("display").gaps.some((gap) => gap.list.includes("table-caption") && gap.consumer === "layout"));
+  assert.ok(support("display").gaps.some((gap) => gap.list.includes("ruby") && gap.consumer === "layout"));
 
   const page = readFileSync(PAGE, "utf8");
   const section = (heading) => {
@@ -40,7 +40,7 @@ test("the page shows the classes the code gives known properties", () => {
   };
   assert.match(section("### Dropped by style"), /`mask-image` \(`-webkit-mask-image`\)/);
   assert.match(section("### Supported"), /`color`/);
-  assert.match(section("### Supported with exceptions"), /\| `display` \| `table-caption`/);
+  assert.match(section("### Supported with exceptions"), /\| `display` \| any value containing `ruby`/);
   // A name that is not defined would have no row.
   const limits = section("### Defined with exceptions");
   for (const name of Object.keys(EXCEPTIONS)) assert.ok(limits.includes(`| \`${name}\` |`), name);

@@ -6,6 +6,7 @@
 //! `vertical-align` places the cell's content inside it. A table's baseline
 //! is its first row's baseline.
 
+pub(crate) mod captioned;
 mod collapsed;
 
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
@@ -32,6 +33,8 @@ use crate::{
 pub(crate) struct Table {
     /// `border-spacing`, or zero when borders collapse.
     pub(crate) spacing: Size<f32>,
+    /// What the captions around it need.
+    pub(crate) least_width: f32,
     /// `table-layout: fixed`, which applies only when the table's width is
     /// not `auto`.
     pub(crate) fixed: bool,
@@ -641,7 +644,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     };
     let extras = inline_spacing + inset.left + inset.right;
     let min_sum: f32 = columns.iter().map(|column| column.min).sum();
-    let table_min = min_sum + extras;
+    let table_min = (min_sum + extras).max(table.least_width);
     // The share that columns want of the table does not widen what a flex or
     // grid box or a cell around it gets for its content.
     let intrinsic = !matches!(input.available_space.width, AvailableSpace::Definite(_));
@@ -650,7 +653,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     } else {
         max_content(&columns)
     };
-    let table_max = content_max.max(min_sum) + extras;
+    let table_max = (content_max.max(min_sum) + extras).max(table_min);
     let css_width = css_width.or(match keyword {
         Some(size) if size == Dimension::min_content() => Some(table_min),
         Some(size) if size == Dimension::max_content() => Some(table_max),
@@ -1164,7 +1167,9 @@ pub(crate) fn in_flex_grid_or_cell(tree: &BoxTree<'_>, id: Id) -> bool {
         let around = &tree[around];
         let display = around.style.display;
         // The content of a table is taken out while it is laid out.
-        around.cell.is_some() || matches!(display, taffy::Display::Flex | taffy::Display::Grid)
+        around.cell.is_some()
+            || matches!(display, taffy::Display::Flex | taffy::Display::Grid)
+                && !matches!(around.content, Content::Captioned)
     })
 }
 

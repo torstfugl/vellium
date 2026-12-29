@@ -242,7 +242,7 @@
     {"name":"cy","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"d","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"direction","kind":"longhand","support":"supported","cssSupports":true},
-    {"name":"display","kind":"longhand","support":"exceptions","gaps":[{"consumer":"layout","values":"keywords","list":["table-caption"]},{"consumer":"layout","values":"containing","list":["ruby"]}],"cssSupports":true},
+    {"name":"display","kind":"longhand","support":"exceptions","gaps":[{"consumer":"layout","values":"containing","list":["ruby"]}],"cssSupports":true},
     {"name":"dominant-baseline","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"empty-cells","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"fill","kind":"longhand","support":"supported","cssSupports":true},

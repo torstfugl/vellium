@@ -236,7 +236,7 @@ select:disabled { color: #808080; border-color: rgb(118 118 118 / 30%); }
 ::placeholder { color: #757575; }
 :focus-visible { outline: 2px solid #101010; outline-offset: -1px; }
 table { display: table; border-spacing: 2px; box-sizing: border-box; text-indent: initial; }
-caption { display: table-caption; text-align: center; }
+caption { display: table-caption; text-align: -webkit-center; }
 thead { display: table-header-group; }
 tbody { display: table-row-group; }
 tfoot { display: table-footer-group; }

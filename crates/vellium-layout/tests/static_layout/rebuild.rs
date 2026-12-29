@@ -91,15 +91,15 @@ const SCROLLS: [&str; 5] = [
     "SetScrollOffset",
 ];
 
-const TAGS: [&str; 30] = [
+const TAGS: [&str; 32] = [
     "div", "div", "div", "div", "div", "p", "p", "span", "span", "span", "b", "ul", "ol", "li",
-    "li", "li", "table", "tbody", "tr", "td", "td", "button", "input", "textarea", "br", "h2",
-    "style", "slot", "slot", "a",
+    "li", "li", "table", "tbody", "tr", "td", "td", "caption", "caption", "button", "input",
+    "textarea", "br", "h2", "style", "slot", "slot", "a",
 ];
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-const DECLARATIONS: [Declaration; 154] = [
+const DECLARATIONS: [Declaration; 156] = [
     ("border-collapse", "collapse"),
     ("border-collapse", "separate"),
     ("border", "3px double #0a0"),
@@ -114,6 +114,8 @@ const DECLARATIONS: [Declaration; 154] = [
     ("display", "table"),
     ("display", "table-row"),
     ("display", "table-cell"),
+    ("display", "table-caption"),
+    ("caption-side", "bottom"),
     ("display", "list-item"),
     ("display", "flow-root"),
     ("display", "none"),
@@ -261,7 +263,7 @@ const DECLARATIONS: [Declaration; 154] = [
 
 /// What the mixed pages use far more than the others: gutters, boxes out of
 /// flow, transforms, tables and what they are placed by.
-const MIXED: [Declaration; 52] = [
+const MIXED: [Declaration; 54] = [
     ("scrollbar-gutter", "stable"),
     ("scrollbar-gutter", "stable"),
     ("scrollbar-gutter", "stable both-edges"),
@@ -306,6 +308,8 @@ const MIXED: [Declaration; 52] = [
     ("display", "table"),
     ("display", "table-cell"),
     ("display", "table-row"),
+    ("display", "table-caption"),
+    ("caption-side", "bottom"),
     ("display", "inline-table"),
     ("display", "flex"),
     ("display", "grid"),
