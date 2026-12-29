@@ -72,12 +72,13 @@ type QuirksMode = 0 | 1 | 2;
 type NamedProperty = (node: Node, name: string) => unknown;
 type ReadyState = "loading" | "interactive" | "complete";
 type BootstrapBatch = readonly [records: ArrayBuffer, strings: readonly string[]];
+/** Never changed, so an element and its clones can share it. */
 type Attribute = {
-  name: string;
-  localName: string;
-  prefix: string | null;
-  namespaceURI: string | null;
-  value: string;
+  readonly name: string;
+  readonly localName: string;
+  readonly prefix: string | null;
+  readonly namespaceURI: string | null;
+  readonly value: string;
 };
 
 /** The objects by which script sees parts of a node, made when it first asks for them. */
@@ -5905,7 +5906,7 @@ function writeAttribute(element: Element, attribute: Attribute, initial = false)
     customElementAttributeChanged(element, attribute.localName, oldValue, attribute.value, attribute.namespaceURI);
     if (attribute.namespaceURI === null) slotAttributeChanged(element, attribute.localName, oldValue, attribute.value);
   }
-  if (attribute.namespaceURI === null && implementsNode(element, HTMLElement)) element[attributeChanged](attribute.name, oldValue);
+  if (attribute.namespaceURI === null && element.namespaceURI === HTML_NAMESPACE) (element as HTMLElement)[attributeChanged](attribute.name, oldValue);
 }
 
 function eraseAttribute(element: Element, attribute: Attribute): void {
@@ -5921,7 +5922,7 @@ function eraseAttribute(element: Element, attribute: Attribute): void {
   queueMutation(element, { type: "attributes", name: attribute.localName, namespace: attribute.namespaceURI, oldValue: attribute.value });
   customElementAttributeChanged(element, attribute.localName, attribute.value, null, attribute.namespaceURI);
   if (attribute.namespaceURI === null) slotAttributeChanged(element, attribute.localName, attribute.value, null);
-  if (attribute.namespaceURI === null && implementsNode(element, HTMLElement)) element[attributeChanged](attribute.name, attribute.value);
+  if (attribute.namespaceURI === null && element.namespaceURI === HTML_NAMESPACE) (element as HTMLElement)[attributeChanged](attribute.name, attribute.value);
 }
 
 function unlink(parent: Node, child: Node, suppressObserver = false, syncText = true): void {
@@ -5941,16 +5942,16 @@ function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade
   let clone: Node;
   const { type } = nodeState(source);
   if (type === TEXT) return targetDoc.createTextNode(nodeState(source).value!);
-  if (implementsNode(source, Attr)) {
+  if (type === ATTRIBUTE && implementsNode(source, Attr)) {
     const { name, localName, prefix, namespaceURI, value } = source;
     return createAttr(targetDoc, { name, localName, prefix, namespaceURI, value });
   }
-  if (implementsNode(source, Element)) {
+  if (type === ELEMENT && implementsNode(source, Element)) {
     clone = targetDoc[createElementInternal](source.localName, source.namespaceURI, source.prefix);
     const definition = upgrade ? lookupDefinition(targetDoc, source.namespaceURI, source.localName) : null;
     if (definition !== null) enqueueUpgrade(clone as Element, definition);
-    for (const attribute of attributeRecords(source)) writeAttribute(clone as Element, { ...attribute }, true);
-    if (implementsNode(source, HTMLInputElement) && implementsNode(clone, HTMLInputElement)) source[cloneInput](clone);
+    for (const attribute of attributeRecords(source)) writeAttribute(clone as Element, attribute, true);
+    if (source.localName === "input" && implementsNode(source, HTMLInputElement) && implementsNode(clone, HTMLInputElement)) source[cloneInput](clone);
     const shadow = nodeState(source).shadow;
     if (shadow !== undefined && shadowState(shadow).clonable) {
       const { mode, delegatesFocus, slotAssignment, serializable, declarative } = shadowState(shadow);
@@ -5971,7 +5972,7 @@ function cloneNodeInto(source: Node, targetDoc: Document, deep: boolean, upgrade
   } else clone = targetDoc.createDocumentFragment();
   if (deep) {
     cloneChildren(source, clone, targetDoc, upgrade);
-    if (implementsNode(source, TemplateElement) && implementsNode(clone, TemplateElement) && source.content && clone.content) {
+    if (type === ELEMENT && implementsNode(source, TemplateElement) && implementsNode(clone, TemplateElement) && source.content && clone.content) {
       cloneChildren(source.content, clone.content, targetDoc, false);
     }
   }
@@ -6896,7 +6897,7 @@ function fillParsed(document: Document, journal: Journal | null, element: Elemen
 
 function parsingContext(context: Element, realm: Document): Element {
   const standIn = realm[createElementInternal](context.localName, context.namespaceURI, context.prefix);
-  for (const attribute of nodeState(context).attributes?.values() ?? []) writeAttribute(standIn, { ...attribute }, true);
+  for (const attribute of nodeState(context).attributes?.values() ?? []) writeAttribute(standIn, attribute, true);
   for (let ancestor = context.parentElement; ancestor !== null; ancestor = ancestor.parentElement) {
     if (ancestor.namespaceURI === HTML_NAMESPACE && ancestor.localName === "form") {
       realm[createElementInternal]("form", HTML_NAMESPACE, null).appendChild(standIn);
