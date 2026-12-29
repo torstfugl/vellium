@@ -895,6 +895,80 @@ fn matches_ids_and_classes_given_to_detached_elements_since_the_last_restyle() {
     assert_eq!(rect.size.width, 30.0);
 }
 
+/// The page parses for an HTML element by its name and only the engine knows
+/// all of it, so both have to give the same nodes.
+#[test]
+fn parses_for_the_name_of_an_html_element_as_for_the_element() {
+    let names = [
+        "div", "p", "table", "tbody", "tr", "td", "colgroup", "caption", "select", "option",
+        "button", "template", "textarea", "title", "style", "script", "noscript", "iframe", "pre",
+        "body", "html", "head", "frameset", "form", "x-late",
+    ];
+    let pieces = [
+        "<p>",
+        "</p>",
+        "text ",
+        "\n",
+        "<table>",
+        "<tr>",
+        "<td class=a>",
+        "</table>",
+        "<form id=f>",
+        "</form>",
+        "<input name=n>",
+        "<select>",
+        "<option>",
+        "<b>",
+        "</b>",
+        "<svg><a xlink:href=x>",
+        "</svg>",
+        "<template>",
+        "</template>",
+        "<!--c-->",
+        "&amp;",
+        "<li>",
+        "<body class=b>",
+        "\u{e9}\u{1f600}",
+    ];
+    let mut f = Fixture::new("");
+    let form = f.element(BODY, "form", &[]);
+    let outer = f.element(form, "section", &[]);
+    let contexts: Vec<_> = names
+        .iter()
+        .flat_map(|name| [(name, BODY, false), (name, outer, true)])
+        .map(|(name, parent, in_form)| {
+            (
+                name,
+                f.element(parent, name, &[("class", "c")]),
+                in_form || *name == "form",
+            )
+        })
+        .collect();
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let mut state = 1u32;
+    for round in 0..2000 {
+        let mut html = Vec::new();
+        for _ in 0..1 + round % 12 {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            html.extend(pieces[(state >> 16) as usize % pieces.len()].encode_utf16());
+        }
+        if round % 50 == 0 {
+            html.push(0xd800);
+        }
+        let (name, node, in_form) = contexts[round % contexts.len()];
+        assert_eq!(
+            engine.parse_fragment(FragmentContext::Html { name, in_form }, &html),
+            engine.parse_fragment(FragmentContext::Node(id(node)), &html),
+            "{} in {name}",
+            String::from_utf16_lossy(&html)
+        );
+    }
+}
+
 #[test]
 fn parses_detached_html_in_context_and_round_trips_utf16() {
     let mut f = Fixture::new("");
