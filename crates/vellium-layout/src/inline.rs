@@ -798,6 +798,21 @@ impl Inline {
         self.segments_mut().push(segment);
     }
 
+    /// Gives the text and the relative inline boxes the style that `style`
+    /// has for their elements, which lays them out the same.
+    pub(crate) fn restyle(&mut self, mut style: impl FnMut(NodeId) -> Option<Css>) {
+        for segment in Rc::make_mut(&mut self.segments) {
+            if let Some(css) = style(segment.owner) {
+                segment.css = css;
+            }
+        }
+        for Relative { mover, .. } in &mut self.relatives {
+            if let Some(css) = style(mover.owner) {
+                mover.css = css;
+            }
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.sources.is_empty() && self.objects.is_empty()
     }

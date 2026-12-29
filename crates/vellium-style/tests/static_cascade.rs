@@ -1935,11 +1935,14 @@ fn only_inherited_changes_give_the_children_new_styles() {
         let edit = batch_bytes(&[record(Opcode::SetAttr, 100, CLASS, 0)], &[class]);
         document.apply_journal(&mut decoder, &edit).unwrap();
         cascade.update(&mut document, media.clone()).unwrap();
-        assert_eq!(
-            document.take_layout_changes().styles.len(),
-            changed,
-            "{class}"
-        );
+        let changes = document.take_layout_changes();
+        // An empty rule or a custom property changes nothing about the boxes.
+        let expected = match class {
+            "back none" | "ink variable" => [0, changed],
+            _ => [changed, 0],
+        };
+        let counts = [&changes.styles, &changes.unseen].map(|nodes| nodes.len());
+        assert_eq!(counts, expected, "{class}");
         let new = document.computed_style(id(105)).unwrap();
         assert_eq!(Arc::ptr_eq(&old, &new), changed == 1, "{class}");
     }

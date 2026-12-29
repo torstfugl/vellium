@@ -5,11 +5,19 @@
 //! built again in its place, boxes inside it that nothing touched move over
 //! as they are, and the cached layouts above it are dropped. Layout and
 //! fragment emission then pass over everything that stayed the same.
-use std::{borrow::Cow, collections::BTreeMap, rc::Rc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
+use style::selector_parser::PseudoElement;
 use vellium_mirror::{ChildChanges, Document, LayoutChanges};
 use vellium_style::Cascade;
-use vellium_types::{NodeId, Size, fragment::FragmentTree};
+use vellium_types::{
+    NodeId, Size,
+    fragment::{FragmentKind, FragmentTree},
+};
 
 use crate::{
     Css, Id, LayoutEngine,
@@ -21,7 +29,7 @@ use crate::{
     scrollbars::{self, Bars, Carried},
     splice::{self, Splice, SpliceFallback},
     stacks::Spliced,
-    tree::{BoxTree, Boxes, Content},
+    tree::{BoxNode, BoxTree, Boxes, Content},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -99,6 +107,8 @@ impl LayoutEngine {
                     rejected: Default::default(),
                     seen: FxHashSet::default(),
                     canvas: false,
+                    recolored: BTreeSet::new(),
+                    takes_styles: FxHashMap::default(),
                 };
                 let keeps = dirty.collect(changes);
                 tree.counts.splices_rejected = dirty.rejected;
@@ -107,9 +117,10 @@ impl LayoutEngine {
                     parts,
                     splices,
                     canvas,
+                    recolored,
                     ..
                 } = dirty;
-                keeps.then_some((units, parts, splices, canvas, changes))
+                keeps.then_some((units, parts, splices, canvas, recolored, changes))
             }
             _ => None,
         };
@@ -139,12 +150,13 @@ impl LayoutEngine {
         };
         let full = dirty.is_none();
         let root = match (dirty, kept_root) {
-            (Some((units, parts, splices, canvas, changes)), Some(root)) => {
+            (Some((units, parts, splices, canvas, recolored, changes)), Some(root)) => {
                 if canvas {
                     tree.boxes.mark_stale(root);
                 }
                 update.rebuild(&mut tree, &units, splices);
                 update.restyle_parts(&mut tree, &parts);
+                update.recolor(&mut tree, &recolored, &changes.repainted);
                 update.check_tables(&mut tree);
                 // Decorations reach text from wherever it is now.
                 for &node in changes.decorated.iter().chain(&changes.moved) {
@@ -268,7 +280,8 @@ fn moved_elsewhere(
     changes: &LayoutChanges,
 ) -> FxHashSet<NodeId> {
     let inserted = changes.children.values().flat_map(|list| &list.inserted);
-    let restyled = changes.styles.iter().filter(|node| {
+    let restyled = changes.styles.difference(&changes.repainted);
+    let restyled = restyled.filter(|node| {
         let old = principals.get(node).and_then(|&id| boxes[id].css.as_ref());
         let new = document.computed_style(**node);
         match (old, new) {
@@ -329,6 +342,11 @@ struct Dirty<'a, 'c> {
     seen: FxHashSet<NodeId>,
     /// Whether the viewport can have another background.
     canvas: bool,
+    /// Elements whose boxes take new styles for themselves or the inline
+    /// elements in them, without another layout.
+    recolored: BTreeSet<NodeId>,
+    /// Whether a box can do that.
+    takes_styles: FxHashMap<Id, bool>,
 }
 
 impl<'c> Dirty<'_, 'c> {
@@ -368,7 +386,18 @@ impl<'c> Dirty<'_, 'c> {
         for node in built_again {
             self.mark(node);
         }
+        for &node in &changes.unseen {
+            if let Some(around) = self.recolors(node) {
+                self.recolored.insert(around);
+            }
+        }
         for &node in &changes.styles {
+            if changes.repainted.contains(&node)
+                && let Some(around) = self.recolors(node)
+            {
+                self.recolored.insert(around);
+                continue;
+            }
             if self.document.html_element(node) == Some("html")
                 || self.document.parent(node) == Some(root)
             {
@@ -405,6 +434,27 @@ impl<'c> Dirty<'_, 'c> {
         true
     }
 
+    /// The nearest element with a box, from `node` up, if that box and the text
+    /// in it can take new styles as they are.
+    fn recolors(&mut self, node: NodeId) -> Option<NodeId> {
+        let mut around = node;
+        let id = loop {
+            if let Some(&id) = self.principals.get(&around) {
+                break id;
+            }
+            around = self
+                .document
+                .flat_parent(around)
+                .or_else(|| self.document.shadow_host(around))?;
+        };
+        let boxes = self.boxes;
+        let takes = self
+            .takes_styles
+            .entry(id)
+            .or_insert_with(|| takes_styles(boxes, id));
+        takes.then_some(around)
+    }
+
     /// Whether the viewport scrolls as it did before the body got its style.
     fn keeps_viewport(&self, body: NodeId) -> bool {
         let old = self.principals.get(&body).map(|&id| &self.boxes[id]);
@@ -426,7 +476,7 @@ impl<'c> Dirty<'_, 'c> {
         let mut lists: BTreeMap<_, _> = lists
             .map(|(&node, children)| (node, Cow::Borrowed(children)))
             .collect();
-        for &node in &changes.styles {
+        for &node in changes.styles.difference(&changes.repainted) {
             let Some(parent) = self.document.parent(node) else {
                 continue;
             };
@@ -579,6 +629,49 @@ impl<'c> Dirty<'_, 'c> {
                 .or_else(|| self.document.shadow_host(node));
         }
     }
+}
+
+/// Whether the styles that a box and the lines and generated boxes in it hold
+/// are those of elements, and nothing else was made from them.
+fn takes_styles(boxes: &Boxes, id: Id) -> bool {
+    let node = &boxes[id];
+    let plain = match &node.content {
+        Content::Container => true,
+        Content::Replaced(_) => return true,
+        Content::Table(table) => table.collapsed.is_none() && table.column_parts.is_empty(),
+        _ => false,
+    };
+    // The colors of borders that a table collapses come from its cells too.
+    let shares_borders = || {
+        node.cell.is_some()
+            && std::iter::successors(node.parent, |&id| boxes[id].parent)
+                .find_map(|id| match &boxes[id].content {
+                    Content::Table(table) => Some(table.collapsed.is_some()),
+                    _ => None,
+                })
+                .unwrap_or(true)
+    };
+    let holds = |id: Id, what: &dyn Fn(&BoxNode) -> bool| {
+        let children = boxes[id].children.iter().map(|&child| &boxes[child]);
+        children.into_iter().any(what)
+    };
+    let mut lines = node.children.iter().copied();
+    let is_line = |id: &Id| matches!(boxes[*id].content, Content::Inline(_));
+    plain
+        && !node.anonymous
+        && !shares_borders()
+        // Its marker can be on a line further in.
+        && (node.label.is_none()
+            || holds(id, &|child| {
+                matches!(child.content, Content::Inline(_))
+                    && child.children.iter().any(|&inner| {
+                        boxes[inner].kind == FragmentKind::Marker
+                            && boxes[inner].owner == node.owner
+                    })
+            }))
+        // The styles of anonymous boxes are made from the one around them.
+        && !holds(id, &|child| child.anonymous)
+        && !lines.any(|id| is_line(&id) && holds(id, &|child| child.anonymous))
 }
 
 /// Whether a box with the new style goes where the one with the old style
@@ -756,6 +849,105 @@ impl Update<'_> {
             tree.transformed.note(id, &tree.boxes[id]);
             tree.boxes.mark_stale(id);
             self.parts_moved = true;
+        }
+    }
+
+    /// Gives the boxes of `elements` and the text and generated boxes in them
+    /// the styles that the document has now. Those from elements in `repainted`
+    /// are painted again.
+    fn recolor(
+        &mut self,
+        tree: &mut BoxTree<'_>,
+        elements: &BTreeSet<NodeId>,
+        repainted: &BTreeSet<NodeId>,
+    ) {
+        for owner in elements {
+            let (Some(&id), Some(css)) = (
+                self.principals.get(owner),
+                self.document.computed_style(*owner),
+            ) else {
+                continue;
+            };
+            // A new box has them already.
+            if tree[id].built != tree.boxes.epoch {
+                self.recolor_box(tree, id, css, repainted);
+            }
+        }
+    }
+
+    fn recolor_box(&self, tree: &mut BoxTree<'_>, id: Id, css: Css, repainted: &BTreeSet<NodeId>) {
+        let generated = self.principals.get(&tree[id].owner) != Some(&id);
+        if repainted.contains(&tree[id].owner) {
+            tree.boxes.mark_stale(id);
+        }
+        let children = std::mem::take(&mut tree[id].children);
+        for &child in &children {
+            if matches!(tree[child].content, Content::Inline(_)) {
+                self.recolor_line(tree, child, &css, generated, repainted);
+            } else {
+                self.recolor_inner(tree, child, repainted);
+            }
+        }
+        let node = &mut tree[id];
+        node.children = children;
+        node.css = Some(css);
+    }
+
+    /// A paragraph in a box with the style `css`, which the text of generated
+    /// boxes has as well.
+    fn recolor_line(
+        &self,
+        tree: &mut BoxTree<'_>,
+        id: Id,
+        css: &Css,
+        generated: bool,
+        repainted: &BTreeSet<NodeId>,
+    ) {
+        let node = &mut tree[id];
+        node.css = Some(css.clone());
+        let mut paints = repainted.contains(&node.owner);
+        let Content::Inline(inline) = &mut node.content else {
+            unreachable!("a paragraph")
+        };
+        inline.restyle(|owner| {
+            paints |= repainted.contains(&owner);
+            if generated {
+                Some(css.clone())
+            } else {
+                self.document.computed_style(owner)
+            }
+        });
+        let children = std::mem::take(&mut node.children);
+        for &child in &children {
+            paints |= repainted.contains(&tree[child].owner);
+            self.recolor_inner(tree, child, repainted);
+        }
+        tree[id].children = children;
+        if paints {
+            tree.boxes.mark_stale(id);
+        }
+    }
+
+    /// A box in another one. Those of elements take their own turn.
+    fn recolor_inner(&self, tree: &mut BoxTree<'_>, id: Id, repainted: &BTreeSet<NodeId>) {
+        let node = &mut tree[id];
+        let owner = node.owner;
+        for mover in &mut node.movers {
+            if let Some(css) = self.document.computed_style(mover.owner) {
+                mover.css = css;
+            }
+        }
+        let css = match node.kind {
+            FragmentKind::Before => self.document.pseudo_style(owner, PseudoElement::Before),
+            FragmentKind::After => self.document.pseudo_style(owner, PseudoElement::After),
+            FragmentKind::Marker => self.document.computed_style(owner),
+            _ if matches!(node.content, Content::InlineEdge(_) | Content::InlineMark) => {
+                self.document.computed_style(owner)
+            }
+            _ => None,
+        };
+        if let Some(css) = css {
+            self.recolor_box(tree, id, css, repainted);
         }
     }
 

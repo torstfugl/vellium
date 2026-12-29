@@ -848,7 +848,7 @@ fn removed_text_decorations_leave_the_text_in_blocks_that_have_their_own() {
     use vellium_types::fragment::DecorationKind::{LineThrough, Underline};
     let css = "
         .done { text-decoration: line-through } .title { text-decoration: underline }
-        .contents { display: contents } .hidden { display: none } .other { color: red }";
+        .contents { display: contents } .hidden { display: none } .other { z-index: 1 }";
     let pack = Fixture::new(css).pack();
     for (tag, class, lines) in [
         ("div", "", &[Underline, LineThrough][..]),
@@ -900,7 +900,7 @@ fn removed_text_decorations_leave_the_text_in_blocks_that_have_their_own() {
             );
             visited.push(run.updated.layout_counts().boxes_visited);
         }
-        // As many as for a color, which reaches no other element.
+        // As many as for a `z-index`, which reaches no other element.
         assert_eq!(visited, [visited[3]; 4], "{tag} {class}");
         assert!(visited[3] < 150, "{visited:?}");
     }

@@ -26,7 +26,7 @@ use style::invalidation::element::restyle_hints::RestyleHint;
 use style::invalidation::element::sibling_reach::SiblingReach;
 use style::properties::{
     ComputedValues, PropertyDeclarationBlock, PropertyId, parse_style_attribute,
-    style_structs::InheritedUI,
+    style_structs::{InheritedText, InheritedUI},
 };
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
 use style::selector_parser::{AttrValue, Lang, NonTSPseudoClass, PseudoElement, SelectorImpl};
@@ -1086,6 +1086,8 @@ struct RecalcStyle<'a>(
     &'a AtomicBool,
     /// Whether some text of the document is selected.
     bool,
+    /// The elements with a new style that changes nothing about their boxes.
+    &'a std::sync::Mutex<Vec<NodeId>>,
 );
 
 /// An element that a traversal gave another style.
@@ -1099,6 +1101,8 @@ struct Restyled {
     placed: bool,
     /// Whether it left the flow or came back to it.
     lifted: bool,
+    /// Whether the new style only paints its boxes in another way.
+    repainted: bool,
 }
 
 /// The styles compared in one traversal, by their addresses. Elements that
@@ -1106,20 +1110,90 @@ struct Restyled {
 #[derive(Default)]
 struct Compared(std::sync::Mutex<FxHashMap<[usize; 2], Comparison>>);
 
-/// Whether two styles are the same, which it keeps alive so that no other gets
-/// their addresses.
-type Comparison = (bool, [Arc<ComputedValues>; 2]);
+/// How two styles differ, which it keeps alive so that no other gets their
+/// addresses.
+type Comparison = (Difference, [Arc<ComputedValues>; 2]);
+
+/// What another style changes about the boxes made from it, the least first.
+/// None of them counts the color of the caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Difference {
+    None,
+    /// Only custom properties, or rules that come to the same. What takes a
+    /// value from one differs itself.
+    Unseen,
+    /// The color or the cursor, which no size or place depends on.
+    Paint,
+    Boxes,
+}
+
+impl Difference {
+    fn between(a: &ComputedValues, b: &ComputedValues) -> Self {
+        if same_values(a, b, &[]) {
+            return Self::None;
+        }
+        const APART: &[&str] = &[
+            "rules",
+            "flags",
+            "custom_properties",
+            "inherited_text",
+            "inherited_ui",
+            "visited_style",
+        ];
+        // Some boxes are there only if they have a background to show.
+        let clear = |css: &ComputedValues| {
+            let color = &css.get_background().background_color;
+            color.resolve_to_absolute(css.get_color()).alpha == 0.0
+        };
+        // The other flags tell the cascade where values come from.
+        let lines = |css: &ComputedValues| {
+            let lines = ComputedValueFlags::HAS_TEXT_DECORATION_LINES;
+            css.flags.contains(lines)
+        };
+        let visited = match (a.visited_style(), b.visited_style()) {
+            (Some(a), Some(b)) => Self::between(a, b),
+            (None, None) => Self::None,
+            _ => Self::Boxes,
+        };
+        if !same_values(a, b, APART)
+            || clear(a) != clear(b)
+            || lines(a) != lines(b)
+            || visited == Self::Boxes
+        {
+            return Self::Boxes;
+        }
+        let (text, ui) = (a.get_inherited_text(), a.get_inherited_ui());
+        let (new_text, new_ui) = (b.get_inherited_text(), b.get_inherited_ui());
+        if same(text, new_text) && same_but_caret(ui, new_ui) {
+            return visited.max(Self::Unseen);
+        }
+        let text = InheritedText {
+            color: new_text.color,
+            ..text.clone()
+        };
+        let ui = InheritedUI {
+            cursor: new_ui.cursor.clone(),
+            ..ui.clone()
+        };
+        if text == *new_text && same_but_caret(&ui, new_ui) {
+            Self::Paint
+        } else {
+            Self::Boxes
+        }
+    }
+}
 
 impl Compared {
-    fn same(&self, a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> bool {
-        Arc::ptr_eq(a, b)
-            || self
-                .0
-                .lock()
-                .unwrap()
-                .entry([a, b].map(|css| (&raw const **css).addr()))
-                .or_insert_with(|| (same_values(a, b), [a.clone(), b.clone()]))
-                .0
+    fn difference(&self, a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> Difference {
+        if Arc::ptr_eq(a, b) {
+            return Difference::None;
+        }
+        self.0
+            .lock()
+            .unwrap()
+            .entry([a, b].map(|css| (&raw const **css).addr()))
+            .or_insert_with(|| (Difference::between(a, b), [a.clone(), b.clone()]))
+            .0
     }
 }
 
@@ -1128,13 +1202,13 @@ impl Compared {
 macro_rules! parts_of_a_style {
     ($($part:ident: |$a:ident, $b:ident| $same:expr,)*) => {
         /// Whether two styles hold the same values from the same rules, but for
-        /// the color of the caret. A style that is only cascaded again shares
-        /// most of them with the old one.
-        fn same_values(a: &ComputedValues, b: &ComputedValues) -> bool {
-            true $(&& {
+        /// the color of the caret and the parts named in `apart`. A style that
+        /// is only cascaded again shares most of them with the old one.
+        fn same_values(a: &ComputedValues, b: &ComputedValues, apart: &[&str]) -> bool {
+            true $(&& (apart.contains(&stringify!($part)) || {
                 let ($a, $b) = (a, b);
                 $same
-            })*
+            }))*
         }
 
         #[cfg(test)]
@@ -1146,9 +1220,10 @@ fn same<T: PartialEq>(a: &T, b: &T) -> bool {
     std::ptr::eq(a, b) || a == b
 }
 
-/// Whether the same boxes are made from two styles.
+/// Whether the boxes made from one style can take the other in place of it.
+/// They may have to be painted again.
 pub fn makes_same_boxes(a: &Arc<ComputedValues>, b: &Arc<ComputedValues>) -> bool {
-    Arc::ptr_eq(a, b) || same_values(a, b)
+    Arc::ptr_eq(a, b) || Difference::between(a, b) <= Difference::Paint
 }
 
 /// Whether two styles set the same size and place, as far as scroll anchoring
@@ -1175,7 +1250,7 @@ fn has_same_place(a: &ComputedValues, b: &ComputedValues) -> bool {
         && (std::ptr::eq(a.get_margin(), b.get_margin()) || margins(a) == margins(b))
 }
 
-/// `same_styles` compares the color of the caret on its own.
+/// `compare_styles` compares the color of the caret on its own.
 fn same_but_caret(a: &InheritedUI, b: &InheritedUI) -> bool {
     same(a, b)
         || InheritedUI {
@@ -1194,7 +1269,7 @@ parts_of_a_style! {
     attribute_references: |a, b| a.attribute_references == b.attribute_references,
     custom_properties: |a, b| same(a.custom_properties(), b.custom_properties()),
     visited_style: |a, b| match (a.visited_style(), b.visited_style()) {
-        (Some(a), Some(b)) => same_values(a, b),
+        (Some(a), Some(b)) => same_values(a, b, &[]),
         (a, b) => a.is_none() && b.is_none(),
     },
     background: |a, b| same(a.get_background(), b.get_background()),
@@ -1224,31 +1299,33 @@ fn is_hidden(styles: &style::data::ElementStyles) -> bool {
     primary.is_some_and(|css| css.get_display().is_none())
 }
 
-/// Whether two style sets hold equal styles, so that a traversal that changed
-/// nothing leaves an element's boxes alone. The second answer is for the colors
-/// of carets and the first for all others.
-fn same_styles(
+/// How two style sets differ, so that a traversal that changed nothing leaves
+/// an element's boxes alone, and whether the colors of carets are the same.
+fn compare_styles(
     compared: &Compared,
     a: &style::data::ElementStyles,
     b: &style::data::ElementStyles,
-) -> [bool; 2] {
-    let same = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| match (a, b) {
-        (Some(a), Some(b)) => compared.same(a, b),
-        (None, None) => true,
-        _ => false,
+) -> (Difference, bool) {
+    let difference = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| match (a, b)
+    {
+        (Some(a), Some(b)) => compared.difference(a, b),
+        (None, None) => Difference::None,
+        _ => Difference::Boxes,
     };
     let same_caret = |a: Option<&Arc<ComputedValues>>, b: Option<&Arc<ComputedValues>>| {
         let colors = a.zip(b);
         colors.is_none_or(|(a, b)| a.get_caret_color() == b.get_caret_color())
     };
-    let mut pseudos = a.pseudos.as_array().iter().zip(b.pseudos.as_array());
+    let pseudos = a.pseudos.as_array().iter().zip(b.pseudos.as_array());
     let carets = same_caret(a.primary.as_ref(), b.primary.as_ref())
         && pseudos
             .clone()
             .all(|(a, b)| same_caret(a.as_ref(), b.as_ref()));
-    let others = same(a.primary.as_ref(), b.primary.as_ref())
-        && pseudos.all(|(a, b)| same(a.as_ref(), b.as_ref()));
-    [others, carets]
+    let own = difference(a.primary.as_ref(), b.primary.as_ref());
+    let most = pseudos
+        .map(|(a, b)| difference(a.as_ref(), b.as_ref()))
+        .fold(own, Ord::max);
+    (most, carets)
 }
 
 impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
@@ -1297,7 +1374,8 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 .get_primary()
                 .is_some_and(|css| document.reads_lazy_pseudos(id, css));
             let lazy_rules_changed = matched && reads_lazy_pseudos;
-            let [same, same_caret] = same_styles(&self.4, &before, &data.styles);
+            let (difference, same_caret) = compare_styles(&self.4, &before, &data.styles);
+            let same = difference == Difference::None;
             // Other rules can match `::selection` now, and nothing holds its
             // style to compare.
             let selection_changed = matched && self.6;
@@ -1310,6 +1388,10 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 // No box is made from these. What is painted over the boxes
                 // takes them from the document, other than in a field.
                 self.5.store(true, Ordering::Relaxed);
+            } else if !reads_lazy_pseudos && difference == Difference::Unseen {
+                // Rules for what is painted over the boxes can use them.
+                self.5.store(true, Ordering::Relaxed);
+                self.7.lock().unwrap().push(id);
             } else {
                 let decorated = |styles: &style::data::ElementStyles| {
                     styles.get_primary().is_some_and(|css| {
@@ -1333,6 +1415,7 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                     hidden: is_hidden(&before),
                     placed,
                     lifted,
+                    repainted: !reads_lazy_pseudos && difference == Difference::Paint,
                 });
             }
             element.0.dirty_descendants.set(false);
@@ -1526,6 +1609,7 @@ impl Document {
             .map(|_| std::sync::Mutex::new(Vec::new()));
         let changed = std::sync::Mutex::new(Vec::new());
         let overlays = AtomicBool::new(false);
+        let unseen = std::sync::Mutex::new(Vec::new());
         let tree = TraversalTree::new(self);
         if let Some(root) = tree.document().first_element_child() {
             let _layout = LayoutThread::enter();
@@ -1640,6 +1724,7 @@ impl Document {
                         &overlays,
                         self.document_selection
                             .is_some_and(|selection| selection.anchor != selection.focus),
+                        &unseen,
                     ),
                     token,
                     None,
@@ -1677,10 +1762,17 @@ impl Document {
             hidden,
             placed,
             lifted,
+            repainted,
         } in changed.into_inner().unwrap()
         {
-            if self.layout_changes.styles.insert(id) && hidden {
+            let first = self.layout_changes.styles.insert(id);
+            if first && hidden {
                 self.layout_changes.hidden.insert(id);
+            }
+            if !repainted {
+                self.layout_changes.repainted.remove(&id);
+            } else if first {
+                self.layout_changes.repainted.insert(id);
             }
             if decorated {
                 self.layout_changes.decorated.insert(id);
@@ -1692,6 +1784,9 @@ impl Document {
                 self.layout_changes.lifted.insert(id);
             }
         }
+        self.layout_changes
+            .unseen
+            .extend(unseen.into_inner().unwrap());
         self.layout_changes.overlays |= overlays.into_inner();
         let animated = self.advance_animations(true);
         if let (Some(tracking), Some(restyled)) = (&mut self.accessibility, restyled) {

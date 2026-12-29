@@ -300,6 +300,34 @@ const MIXED: [Declaration; 52] = [
     ("direction", "ltr"),
 ];
 
+/// What boxes take without another layout, with what paints by it.
+const COLORS: [Declaration; 24] = [
+    ("color", "green"),
+    ("color", "rgb(9 8 200 / 50%)"),
+    ("color", "transparent"),
+    ("color", "var(--x, blue)"),
+    ("color", "inherit"),
+    ("cursor", "pointer"),
+    ("cursor", "wait"),
+    ("caret-color", "red"),
+    ("--x", "purple"),
+    ("--x", "orange"),
+    ("--unused", "1"),
+    ("--unused", "2"),
+    ("background-color", "currentcolor"),
+    ("background-image", "linear-gradient(currentcolor, red)"),
+    ("border-left", "3px dashed currentcolor"),
+    ("border", "2px solid"),
+    ("outline", "1px solid"),
+    ("box-shadow", "1px 2px 3px"),
+    ("text-shadow", "1px 1px"),
+    ("text-decoration", "underline"),
+    ("filter", "drop-shadow(2px 2px)"),
+    ("scrollbar-color", "currentcolor var(--x)"),
+    ("overflow", "auto"),
+    ("display", "table-cell"),
+];
+
 const MIXED_TAGS: [&str; 8] = [
     "div", "div", "div", "canvas", "canvas", "table", "td", "textarea",
 ];
@@ -1895,6 +1923,16 @@ struct Author<'a> {
     /// Whether to put what is in `MIXED` in many places, and to edit the
     /// elements at the top.
     mixed: bool,
+    /// Whether most edits are of `COLORS`.
+    colors: bool,
+}
+
+/// What the pages and the edits have the most of.
+#[derive(Clone, Copy, PartialEq)]
+enum Most {
+    Usual,
+    Mixed,
+    Colors,
 }
 
 impl Author<'_> {
@@ -2148,7 +2186,31 @@ impl Author<'_> {
         }
     }
 
+    fn color_edit(&mut self) {
+        let mut node = self.element();
+        // Colors reach further from an element with others in it.
+        for _ in 0..self.random.below(3) {
+            let around = self
+                .model
+                .up(node)
+                .find(|&up| up != node && matches!(self.model.nodes[&up].kind, Kind::Element(_)));
+            node = around.unwrap_or(node);
+        }
+        let at = if self.random.below(4) == 0 {
+            COLORS.len()
+        } else {
+            12
+        };
+        let (name, value) = COLORS[self.random.below(at)];
+        let value = if self.random.below(4) == 0 { "" } else { value };
+        self.push(Op::Style(node, name, value));
+    }
+
     fn edit(&mut self) {
+        if self.colors && self.random.below(5) != 0 {
+            self.color_edit();
+            return;
+        }
         if self.mixed && self.random.below(3) == 0 {
             self.mixed_edit();
             return;
@@ -2344,7 +2406,7 @@ impl Author<'_> {
 
 const STEPS: usize = 16;
 
-fn write(pack: &Pack, seed: u64, mixed: bool) -> Vec<Op> {
+fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
     let mut author = Author {
         random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
         model: Model::new(),
@@ -2352,7 +2414,8 @@ fn write(pack: &Pack, seed: u64, mixed: bool) -> Vec<Op> {
         ops: Vec::new(),
         next: FIRST,
         stack: None,
-        mixed,
+        mixed: most == Most::Mixed,
+        colors: most == Most::Colors,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -2500,7 +2563,7 @@ fn report(ops: &[Op], Failure(kind, text): &Failure) -> String {
 }
 
 /// Runs the seeds that a variable names, or else the usual ones.
-fn run_seeds(variable: &str, usual: &str, mixed: bool, overlay: bool) {
+fn run_seeds(variable: &str, usual: &str, most: Most, overlay: bool) {
     let seeds = std::env::var(variable);
     let is_usual = seeds.is_err();
     let seeds = seeds.unwrap_or_else(|_| usual.into());
@@ -2509,7 +2572,7 @@ fn run_seeds(variable: &str, usual: &str, mixed: bool, overlay: bool) {
     let mut paths = Paths::default();
     let mut failures = Vec::new();
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
-        let mut ops = write(&pack, seed, mixed);
+        let mut ops = write(&pack, seed, most);
         if overlay {
             ops.insert(0, Op::OverlayScrollbars);
         }
@@ -2530,23 +2593,36 @@ fn run_seeds(variable: &str, usual: &str, mixed: bool, overlay: bool) {
         kept_bars: _,
     } = paths;
     // Edits at the top lay out the whole page.
+    let mixed = most == Most::Mixed;
     let enough = if mixed { frames / 8 } else { frames / 2 };
-    let ran = partial > enough && (mixed || spliced > 0) && repainted > 5 && patched > 5;
+    let ran =
+        partial > enough && (most != Most::Usual || spliced > 0) && repainted > 5 && patched > 5;
     assert!(ran || !is_usual, "{paths:?}");
 }
 
 #[test]
 fn random_edits_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_LAYOUT_SEEDS", "5..9", false, false);
+    run_seeds("VELLIUM_LAYOUT_SEEDS", "5..9", Most::Usual, false);
 }
 
 #[test]
 fn mixed_edits_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_MIXED_SEEDS", "5..9", true, false);
+    run_seeds("VELLIUM_MIXED_SEEDS", "5..9", Most::Mixed, false);
 }
 
 /// On macOS a scrollbar can come and go without a layout.
 #[test]
 fn edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
-    run_seeds("VELLIUM_MIXED_SEEDS", "3..7", true, true);
+    run_seeds("VELLIUM_MIXED_SEEDS", "3..7", Most::Mixed, true);
+}
+
+/// Boxes and text take these styles in place.
+#[test]
+fn color_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_COLOR_SEEDS", "0..6", Most::Colors, false);
+}
+
+#[test]
+fn color_edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_COLOR_SEEDS", "6..10", Most::Colors, true);
 }

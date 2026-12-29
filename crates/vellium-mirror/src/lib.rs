@@ -116,7 +116,13 @@ pub struct LayoutChanges {
     pub styles: BTreeSet<NodeId>,
     /// Those of them that had `display: none` when layout last read them.
     pub hidden: BTreeSet<NodeId>,
-    /// Those of them with lines on their text, from themselves or an element
+    /// Those of them whose boxes keep their size and place, and are only painted
+    /// in another way.
+    pub repainted: BTreeSet<NodeId>,
+    /// Elements with a new style, not in `styles`, that changes nothing about
+    /// their boxes.
+    pub unseen: BTreeSet<NodeId>,
+    /// Those of `styles` with lines on their text, from themselves or an element
     /// around them, before or after the change.
     pub decorated: BTreeSet<NodeId>,
     /// Those of them with another size or place set, which keeps the boxes

@@ -75,6 +75,84 @@ fn a_new_style_for_the_body_lays_out_only_the_body() {
     }
 }
 
+/// What no size or place depends on reaches the elements inside without a
+/// layout, and what nothing paints with reaches no fragment either.
+#[test]
+fn inherited_colors_lay_out_nothing() {
+    let pack = Fixture::new(CSS).pack();
+    for (name, value, paints) in [
+        ("color", "red", true),
+        ("cursor", "wait", true),
+        ("--unused", "1px", false),
+    ] {
+        let mut updated = engine(&pack);
+        let mut reference = engine(&pack).with_full_layout(true);
+        let mut edits = Edits::new();
+        let around = page(&mut edits, 100, true);
+        let frame = input();
+        for value in ["", value, ""] {
+            edits.inline_style(around, name, value);
+            edits.flush(&mut [&mut updated, &mut reference]);
+            updated.update_layout(&frame).unwrap();
+            reference.update_layout(&frame).unwrap();
+            let shown = dump(updated.snapshot().0);
+            assert_eq!(shown, dump(reference.snapshot().0), "{name}: {value}");
+        }
+        let counts = updated.layout_counts();
+        assert_eq!(counts.layouts_recomputed, 0, "{name}");
+        assert_eq!(counts.paragraphs_shaped, 0, "{name}");
+        let changed = if paints { 301 } else { 0 };
+        assert_eq!(counts.fragments_changed, changed, "{name}");
+    }
+}
+
+/// Highlights are painted over text with the colors around it.
+#[test]
+fn highlighted_text_takes_new_colors() {
+    let css = "
+        ::selection { color: var(--ink); background-color: var(--mark) }
+        .in { background-color: rgb(1 2 3 / 20%); padding: 0 2px }";
+    let pack = Fixture::new(&format!("{CSS}{css}")).pack();
+    let mut updated = engine(&pack);
+    let mut reference = engine(&pack).with_full_layout(true);
+    let mut edits = Edits::new();
+    let around = edits.element(BODY, "div", &[]);
+    let mut texts = Vec::new();
+    for index in 0..6 {
+        let block = edits.element(around, "p", &[]);
+        let start = edits.create_text(&sentence(index, 9));
+        edits.insert(block, start, 0);
+        let inside = edits.element(block, "span", &[("class", "in")]);
+        let end = edits.create_text(&sentence(index + 3, 5));
+        edits.insert(inside, end, 0);
+        texts.push([start, end]);
+    }
+    let frame = input();
+    let mut step = |edits: &mut Edits, what: &str| {
+        edits.flush(&mut [&mut updated, &mut reference]);
+        updated.update_layout(&frame).unwrap();
+        reference.update_layout(&frame).unwrap();
+        let shown = dump(updated.snapshot().0);
+        assert_eq!(shown, dump(reference.snapshot().0), "{what}");
+    };
+    edits.select((texts[1][0], 3), (texts[3][1], 4));
+    step(&mut edits, "selected");
+    for (name, value) in [
+        ("color", "green"),
+        ("--mark", "yellow"),
+        ("--ink", "red"),
+        ("cursor", "wait"),
+        ("--mark", ""),
+        ("color", ""),
+    ] {
+        edits.inline_style(around, name, value);
+        step(&mut edits, &format!("{name}: {value}"));
+    }
+    edits.inline_style(around, "color", "blue");
+    edits.select((texts[2][1], 1), (texts[4][0], 2));
+    step(&mut edits, "both");
+}
+
 /// The body gives the viewport its background and `overflow`, and can have the
 /// rules for its scrollbars. `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds.
 #[test]
