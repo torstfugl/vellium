@@ -666,7 +666,7 @@ vellium/
 ├─ dotnet/         the .NET library over vellium-ffi and its tests
 ├─ samples/        HelloDotnet: Kestrel and React in one .NET process
 ├─ apps/           test apps: counter, todomvc, shadcn, virtual-list, workbench, one lib-* app per library, excalidraw
-├─ vendor/         Excalidraw (submodule) and patched Stylo
+├─ vendor/         Excalidraw (submodule), patched Stylo, Taffy, Parley and others
 ├─ scripts/        check.sh, check.mjs and other tooling
 └─ tests/
    ├─ wpt/         imported Web Platform Tests subsets (DOM, Canvas 2D)
