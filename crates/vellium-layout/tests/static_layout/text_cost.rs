@@ -63,7 +63,11 @@ impl Bench<'_> {
             while self.updates.try_recv().is_ok() {}
         }
         samples.sort_by(f64::total_cmp);
-        println!("{name:<36} {:>9.2} ms", samples[runs / 2]);
+        println!(
+            "{name:<36} {:>9.2} ms, a tenth below {:.2}",
+            samples[runs / 2],
+            samples[runs / 10]
+        );
     }
 }
 
@@ -102,9 +106,9 @@ fn size(width: f32) -> Size {
 
 #[test]
 #[ignore = "prints timings"]
-fn text_cost() {
+fn new_paragraphs() {
     let pack = Fixture::new(CSS).pack();
-    let (mut bench, page, short) = page(&pack, 10_000, 1);
+    let (mut bench, page, _) = page(&pack, 10_000, 1);
     let mut next = 10_000;
     for count in [40, 1] {
         bench.time(&format!("new paragraphs: {count}"), 201, |_, bench| {
@@ -114,6 +118,13 @@ fn text_cost() {
             }
         });
     }
+}
+
+#[test]
+#[ignore = "prints timings"]
+fn a_letter() {
+    let pack = Fixture::new(CSS).pack();
+    let (mut bench, page, short) = page(&pack, 10_000, 1);
     bench.time("a letter, short paragraph", 101, |run, bench| {
         bench.edits.set_text(short, &format!("b9999 {run} "));
     });
@@ -127,10 +138,10 @@ fn text_cost() {
 
 #[test]
 #[ignore = "prints timings"]
-fn text_cost_of_a_resize() {
+fn a_resize() {
     let pack = Fixture::new(CSS).pack();
     let (mut bench, ..) = page(&pack, 10_000, 1);
-    bench.time("resize, 10,000 paragraphs", 9, |run, bench| {
+    bench.time("resize, 10,000 paragraphs", 5, |run, bench| {
         bench.frame.tick.viewport.css = size(600.0 + run as f32 * 10.0);
     });
 }
