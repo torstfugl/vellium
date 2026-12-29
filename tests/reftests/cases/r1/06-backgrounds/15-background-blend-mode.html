@@ -1,0 +1,31 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":400,"height":300,"dpr":1,"maxChannelDelta":4,"maxDiffRatio":0.005} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Background layers that blend with each other</title>
+  <link rel="stylesheet" href="../_assets/r1.css">
+  <style>
+    body { margin: 0; display: grid; grid-template-columns: repeat(5, 70px); gap: 8px; padding: 8px; }
+    div { height: 84px; background: url(../_assets/images/photo-64x48.png) center / 50px, linear-gradient(90deg, red, lime) content-box, linear-gradient(#0088ff88, #ffaa00), #aa33cc; padding: 8px; box-sizing: border-box; }
+  </style>
+</head>
+<body>
+  <div style="background-blend-mode:multiply,normal,multiply"></div>
+  <div style="background-blend-mode:screen,normal,screen"></div>
+  <div style="background-blend-mode:overlay,normal,overlay"></div>
+  <div style="background-blend-mode:darken,normal,darken"></div>
+  <div style="background-blend-mode:lighten,normal,lighten"></div>
+  <div style="background-blend-mode:color-dodge,normal,color-dodge"></div>
+  <div style="background-blend-mode:color-burn,normal,color-burn"></div>
+  <div style="background-blend-mode:hard-light,normal,hard-light"></div>
+  <div style="background-blend-mode:soft-light,normal,soft-light"></div>
+  <div style="background-blend-mode:difference,normal,difference"></div>
+  <div style="background-blend-mode:exclusion,normal,exclusion"></div>
+  <div style="background-blend-mode:hue,normal,hue"></div>
+  <div style="background-blend-mode:saturation,normal,saturation"></div>
+  <div style="background-blend-mode:color,normal,color"></div>
+  <div style="background-blend-mode:luminosity,normal,luminosity"></div>
+</body>
+</html>

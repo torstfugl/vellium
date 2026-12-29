@@ -1,0 +1,48 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":400,"height":300,"dpr":1,"maxChannelDelta":4,"maxDiffRatio":0.005} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Border images from bitmaps and gradients</title>
+  <link rel="stylesheet" href="../_assets/r1.css">
+  <style>
+    body { margin: 0; }
+    div { position: absolute; box-sizing: border-box; width: 83px; height: 29px; border: 8px solid gray; }
+  </style>
+</head>
+<body>
+  <div style="left:8px;top:8px;border-image:url(../_assets/images/photo-64x48.png) 1"></div>
+  <div style="left:105px;top:8px;border-image:linear-gradient(90deg,red,blue) 1"></div>
+  <div style="left:202px;top:8px;border-image:radial-gradient(red,lime 50%,blue) 1"></div>
+  <div style="left:299px;top:8px;border-image:conic-gradient(red,yellow,lime,blue,red) 1"></div>
+  <div style="left:8px;top:44px;border-image:url(../_assets/images/photo-64x48.png) 8"></div>
+  <div style="left:105px;top:44px;border-image:linear-gradient(90deg,red,blue) 8"></div>
+  <div style="left:202px;top:44px;border-image:radial-gradient(red,lime 50%,blue) 8"></div>
+  <div style="left:299px;top:44px;border-image:conic-gradient(red,yellow,lime,blue,red) 8"></div>
+  <div style="left:8px;top:80px;border-image:url(../_assets/images/photo-64x48.png) 8 fill"></div>
+  <div style="left:105px;top:80px;border-image:linear-gradient(90deg,red,blue) 8 fill"></div>
+  <div style="left:202px;top:80px;border-image:radial-gradient(red,lime 50%,blue) 8 fill"></div>
+  <div style="left:299px;top:80px;border-image:conic-gradient(red,yellow,lime,blue,red) 8 fill"></div>
+  <div style="left:8px;top:116px;border-image:url(../_assets/images/photo-64x48.png) 30%"></div>
+  <div style="left:105px;top:116px;border-image:linear-gradient(90deg,red,blue) 30%"></div>
+  <div style="left:202px;top:116px;border-image:radial-gradient(red,lime 50%,blue) 30%"></div>
+  <div style="left:299px;top:116px;border-image:conic-gradient(red,yellow,lime,blue,red) 30%"></div>
+  <div style="left:8px;top:152px;border-image:url(../_assets/images/photo-64x48.png) 8 / 14px"></div>
+  <div style="left:105px;top:152px;border-image:linear-gradient(90deg,red,blue) 8 / 14px"></div>
+  <div style="left:202px;top:152px;border-image:radial-gradient(red,lime 50%,blue) 8 / 14px"></div>
+  <div style="left:299px;top:152px;border-image:conic-gradient(red,yellow,lime,blue,red) 8 / 14px"></div>
+  <div style="left:8px;top:188px;border-image:url(../_assets/images/photo-64x48.png) 8 / 1 / 4px"></div>
+  <div style="left:105px;top:188px;border-image:linear-gradient(90deg,red,blue) 8 / 1 / 4px"></div>
+  <div style="left:202px;top:188px;border-image:radial-gradient(red,lime 50%,blue) 8 / 1 / 4px"></div>
+  <div style="left:299px;top:188px;border-image:conic-gradient(red,yellow,lime,blue,red) 8 / 1 / 4px"></div>
+  <div style="left:8px;top:224px;border-image:url(../_assets/images/photo-64x48.png) 8 round"></div>
+  <div style="left:105px;top:224px;border-image:linear-gradient(90deg,red,blue) 8 round"></div>
+  <div style="left:202px;top:224px;border-image:radial-gradient(red,lime 50%,blue) 8 round"></div>
+  <div style="left:299px;top:224px;border-image:conic-gradient(red,yellow,lime,blue,red) 8 round"></div>
+  <div style="left:8px;top:260px;border-image:url(../_assets/images/photo-64x48.png) 8 repeat"></div>
+  <div style="left:105px;top:260px;border-image:linear-gradient(90deg,red,blue) 8 repeat"></div>
+  <div style="left:202px;top:260px;border-image:radial-gradient(red,lime 50%,blue) 8 repeat"></div>
+  <div style="left:299px;top:260px;border-image:conic-gradient(red,yellow,lime,blue,red) 8 repeat"></div>
+</body>
+</html>

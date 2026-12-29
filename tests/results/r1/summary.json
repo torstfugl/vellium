@@ -2,19 +2,19 @@
   "suite": "r1",
   "mode": "compare",
   "gpuAdapter": "software",
-  "total": 161,
-  "passed": 160,
+  "total": 181,
+  "passed": 180,
   "failed": 1,
   "renderErrors": 0,
-  "passRate": 0.9937888198757764,
+  "passRate": 0.994475138121547,
   "cases": [
     {
       "id": "01-inline/01-whitespace-across-spans",
       "pass": true,
-      "diffRatio": 0.0023166666666666665,
+      "diffRatio": 0.0023083333333333332,
       "maxDelta": 61,
-      "diffPixels": 278,
-      "meanChannelError": 0.0595375,
+      "diffPixels": 277,
+      "meanChannelError": 0.05950833333333334,
       "diffBounds": {
         "x": 35,
         "y": 30,
@@ -71,10 +71,10 @@
     {
       "id": "01-inline/05-mixed-bidi-inline-image",
       "pass": true,
-      "diffRatio": 0.007233333333333333,
-      "maxDelta": 231,
-      "diffPixels": 868,
-      "meanChannelError": 0.47129583333333336,
+      "diffRatio": 0.00255,
+      "maxDelta": 59,
+      "diffPixels": 306,
+      "meanChannelError": 0.04663333333333333,
       "diffBounds": {
         "x": 39,
         "y": 31,
@@ -89,7 +89,7 @@
       "diffRatio": 0.0016166666666666666,
       "maxDelta": 46,
       "diffPixels": 194,
-      "meanChannelError": 0.040591666666666665,
+      "meanChannelError": 0.04058333333333333,
       "diffBounds": {
         "x": 18,
         "y": 23,
@@ -131,10 +131,10 @@
     {
       "id": "01-inline/09-inline-clipping-ellipsis",
       "pass": true,
-      "diffRatio": 0.0017166666666666667,
-      "maxDelta": 231,
-      "diffPixels": 206,
-      "meanChannelError": 0.0609,
+      "diffRatio": 0.0015,
+      "maxDelta": 56,
+      "diffPixels": 180,
+      "meanChannelError": 0.039108333333333335,
       "diffBounds": {
         "x": 36,
         "y": 32,
@@ -146,10 +146,10 @@
     {
       "id": "01-inline/10-missing-image-fallback",
       "pass": true,
-      "diffRatio": 0.00605,
+      "diffRatio": 0.006066666666666666,
       "maxDelta": 231,
-      "diffPixels": 726,
-      "meanChannelError": 0.34395,
+      "diffPixels": 728,
+      "meanChannelError": 0.3442145833333333,
       "diffBounds": {
         "x": 30,
         "y": 27,
@@ -176,15 +176,15 @@
     {
       "id": "01-inline/12-line-height-unitless-and-px",
       "pass": true,
-      "diffRatio": 0.0032333333333333333,
-      "maxDelta": 49,
-      "diffPixels": 388,
-      "meanChannelError": 0.08580416666666667,
+      "diffRatio": 0.0037833333333333334,
+      "maxDelta": 113,
+      "diffPixels": 454,
+      "meanChannelError": 0.12364166666666666,
       "diffBounds": {
         "x": 17,
-        "y": 19,
+        "y": 5,
         "width": 380,
-        "height": 267
+        "height": 291
       },
       "reason": null
     },
@@ -236,14 +236,14 @@
     {
       "id": "01-inline/16-text-decoration-lines",
       "pass": true,
-      "diffRatio": 0.0042,
-      "maxDelta": 233,
-      "diffPixels": 504,
-      "meanChannelError": 0.31237916666666665,
+      "diffRatio": 0.0021333333333333334,
+      "maxDelta": 52,
+      "diffPixels": 256,
+      "meanChannelError": 0.05628958333333333,
       "diffBounds": {
-        "x": 16,
+        "x": 17,
         "y": 29,
-        "width": 161,
+        "width": 160,
         "height": 125
       },
       "reason": null
@@ -254,7 +254,7 @@
       "diffRatio": 0.003608333333333333,
       "maxDelta": 57,
       "diffPixels": 433,
-      "meanChannelError": 0.11534791666666666,
+      "meanChannelError": 0.11534375,
       "diffBounds": {
         "x": 18,
         "y": 27,
@@ -266,14 +266,14 @@
     {
       "id": "01-inline/18-inline-padding-border-bg",
       "pass": true,
-      "diffRatio": 0.00265,
-      "maxDelta": 251,
-      "diffPixels": 318,
-      "meanChannelError": 0.07465,
+      "diffRatio": 0.0018166666666666667,
+      "maxDelta": 59,
+      "diffPixels": 218,
+      "meanChannelError": 0.03734166666666667,
       "diffBounds": {
         "x": 28,
         "y": 30,
-        "width": 208,
+        "width": 201,
         "height": 82
       },
       "reason": null
@@ -561,45 +561,45 @@
     {
       "id": "02-block/20-inline-table-baseline",
       "pass": true,
-      "diffRatio": 0.00478515625,
-      "maxDelta": 63,
-      "diffPixels": 735,
-      "meanChannelError": 0.12474283854166666,
+      "diffRatio": 0.00521484375,
+      "maxDelta": 113,
+      "diffPixels": 801,
+      "meanChannelError": 0.154296875,
       "diffBounds": {
         "x": 17,
-        "y": 19,
+        "y": 5,
         "width": 460,
-        "height": 290
+        "height": 311
       },
       "reason": null
     },
     {
       "id": "02-block/21-table-anonymous-boxes",
       "pass": true,
-      "diffRatio": 0.002138888888888889,
-      "maxDelta": 62,
-      "diffPixels": 308,
-      "meanChannelError": 0.054984375,
+      "diffRatio": 0.002597222222222222,
+      "maxDelta": 113,
+      "diffPixels": 374,
+      "meanChannelError": 0.08652083333333334,
       "diffBounds": {
         "x": 12,
-        "y": 19,
+        "y": 5,
         "width": 465,
-        "height": 274
+        "height": 291
       },
       "reason": null
     },
     {
       "id": "02-block/22-math-vertical-lists",
       "pass": true,
-      "diffRatio": 0.0016840277777777778,
-      "maxDelta": 60,
-      "diffPixels": 291,
-      "meanChannelError": 0.05016637731481482,
+      "diffRatio": 0.002065972222222222,
+      "maxDelta": 113,
+      "diffPixels": 357,
+      "meanChannelError": 0.07644241898148148,
       "diffBounds": {
         "x": 15,
-        "y": 14,
+        "y": 5,
         "width": 462,
-        "height": 323
+        "height": 351
       },
       "reason": null
     },
@@ -746,14 +746,14 @@
     {
       "id": "03-flex/14-flex-min-width-zero-truncation",
       "pass": true,
-      "diffRatio": 0.0008583333333333333,
-      "maxDelta": 114,
-      "diffPixels": 103,
-      "meanChannelError": 0.021345833333333335,
+      "diffRatio": 0.0007416666666666666,
+      "maxDelta": 51,
+      "diffPixels": 89,
+      "meanChannelError": 0.015289583333333334,
       "diffBounds": {
         "x": 26,
         "y": 26,
-        "width": 218,
+        "width": 201,
         "height": 28
       },
       "reason": null
@@ -1159,7 +1159,7 @@
       "diffRatio": 0,
       "maxDelta": 3,
       "diffPixels": 0,
-      "meanChannelError": 0.16173125,
+      "meanChannelError": 0.16173958333333333,
       "diffBounds": null,
       "reason": null
     },
@@ -1179,7 +1179,7 @@
       "diffRatio": 0.007825,
       "maxDelta": 18,
       "diffPixels": 939,
-      "meanChannelError": 0.04792291666666667,
+      "meanChannelError": 0.04847708333333333,
       "diffBounds": {
         "x": 22,
         "y": 31,
@@ -1220,6 +1220,61 @@
       "maxDelta": 0,
       "diffPixels": 0,
       "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "06-backgrounds/13-background-clip-text",
+      "pass": true,
+      "diffRatio": 0.005716666666666667,
+      "maxDelta": 100,
+      "diffPixels": 686,
+      "meanChannelError": 0.07614375,
+      "diffBounds": {
+        "x": 5,
+        "y": 8,
+        "width": 272,
+        "height": 241
+      },
+      "reason": null
+    },
+    {
+      "id": "06-backgrounds/14-background-attachment",
+      "pass": true,
+      "diffRatio": 0.0014,
+      "maxDelta": 64,
+      "diffPixels": 168,
+      "meanChannelError": 0.10643958333333334,
+      "diffBounds": {
+        "x": 140,
+        "y": 10,
+        "width": 110,
+        "height": 80
+      },
+      "reason": null
+    },
+    {
+      "id": "06-backgrounds/15-background-blend-mode",
+      "pass": true,
+      "diffRatio": 0.0018166666666666667,
+      "maxDelta": 9,
+      "diffPixels": 218,
+      "meanChannelError": 0.08852083333333334,
+      "diffBounds": {
+        "x": 87,
+        "y": 108,
+        "width": 69,
+        "height": 166
+      },
+      "reason": null
+    },
+    {
+      "id": "06-backgrounds/16-background-of-the-root",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 2,
+      "diffPixels": 0,
+      "meanChannelError": 0.0955125,
       "diffBounds": null,
       "reason": null
     },
@@ -1334,7 +1389,7 @@
       "diffRatio": 0,
       "maxDelta": 3,
       "diffPixels": 0,
-      "meanChannelError": 0.07692083333333333,
+      "meanChannelError": 0.07691875,
       "diffBounds": null,
       "reason": null
     },
@@ -1359,7 +1414,7 @@
       "diffRatio": 0.0005083333333333333,
       "maxDelta": 57,
       "diffPixels": 61,
-      "meanChannelError": 0.04816875,
+      "meanChannelError": 0.048147916666666665,
       "diffBounds": {
         "x": 37,
         "y": 36,
@@ -1389,12 +1444,27 @@
       "diffRatio": 0.0016,
       "maxDelta": 34,
       "diffPixels": 192,
-      "meanChannelError": 0.20105833333333334,
+      "meanChannelError": 0.2010625,
       "diffBounds": {
         "x": 44,
         "y": 63,
         "width": 286,
         "height": 81
+      },
+      "reason": null
+    },
+    {
+      "id": "07-borders/13-border-image",
+      "pass": true,
+      "diffRatio": 0.004383333333333334,
+      "maxDelta": 102,
+      "diffPixels": 526,
+      "meanChannelError": 0.0893125,
+      "diffBounds": {
+        "x": 8,
+        "y": 47,
+        "width": 374,
+        "height": 239
       },
       "reason": null
     },
@@ -1551,10 +1621,10 @@
     {
       "id": "08-effects/12-clip-path-inset-circle-polygon",
       "pass": true,
-      "diffRatio": 0.00355,
-      "maxDelta": 59,
-      "diffPixels": 426,
-      "meanChannelError": 0.062495833333333334,
+      "diffRatio": 0.0033083333333333333,
+      "maxDelta": 57,
+      "diffPixels": 397,
+      "meanChannelError": 0.056925,
       "diffBounds": {
         "x": 40,
         "y": 36,
@@ -1569,7 +1639,7 @@
       "diffRatio": 0.005716666666666667,
       "maxDelta": 87,
       "diffPixels": 686,
-      "meanChannelError": 0.11898125,
+      "meanChannelError": 0.11898541666666666,
       "diffBounds": {
         "x": 51,
         "y": 43,
@@ -1609,16 +1679,86 @@
       "reason": null
     },
     {
+      "id": "08-effects/16-transform-scaled-text",
+      "pass": true,
+      "diffRatio": 0.03998376623376623,
+      "maxDelta": 255,
+      "diffPixels": 7389,
+      "meanChannelError": 1.6634780844155843,
+      "diffBounds": {
+        "x": 10,
+        "y": 9,
+        "width": 446,
+        "height": 303
+      },
+      "reason": null
+    },
+    {
+      "id": "08-effects/17-transform-3d-flat-boxes",
+      "pass": true,
+      "diffRatio": 0.012240646258503402,
+      "maxDelta": 213,
+      "diffPixels": 2879,
+      "meanChannelError": 0.586797406462585,
+      "diffBounds": {
+        "x": 8,
+        "y": 9,
+        "width": 517,
+        "height": 288
+      },
+      "reason": null
+    },
+    {
+      "id": "08-effects/18-clip-path-paths-and-boxes",
+      "pass": true,
+      "diffRatio": 0.007916666666666667,
+      "maxDelta": 79,
+      "diffPixels": 950,
+      "meanChannelError": 0.14601875,
+      "diffBounds": {
+        "x": 106,
+        "y": 18,
+        "width": 267,
+        "height": 272
+      },
+      "reason": null
+    },
+    {
+      "id": "08-effects/19-clip-property",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "08-effects/20-text-stroke-and-fill",
+      "pass": true,
+      "diffRatio": 0.0189125,
+      "maxDelta": 255,
+      "diffPixels": 9078,
+      "meanChannelError": 0.19027708333333335,
+      "diffBounds": {
+        "x": 12,
+        "y": 21,
+        "width": 379,
+        "height": 541
+      },
+      "reason": null
+    },
+    {
       "id": "09-content/01-inline-svg-basic-shapes",
       "pass": true,
-      "diffRatio": 0.006841666666666667,
+      "diffRatio": 0.00675,
       "maxDelta": 80,
-      "diffPixels": 821,
-      "meanChannelError": 0.09569375,
+      "diffPixels": 810,
+      "meanChannelError": 0.09130833333333334,
       "diffBounds": {
         "x": 35,
         "y": 35,
-        "width": 304,
+        "width": 303,
         "height": 184
       },
       "reason": null
@@ -1626,10 +1766,10 @@
     {
       "id": "09-content/02-inline-svg-paths-fill-stroke-dash",
       "pass": true,
-      "diffRatio": 0.013575,
-      "maxDelta": 100,
-      "diffPixels": 1629,
-      "meanChannelError": 0.18873125,
+      "diffRatio": 0.012525,
+      "maxDelta": 62,
+      "diffPixels": 1503,
+      "meanChannelError": 0.15637291666666667,
       "diffBounds": {
         "x": 42,
         "y": 36,
@@ -1641,10 +1781,10 @@
     {
       "id": "09-content/03-inline-svg-viewbox-scaling",
       "pass": true,
-      "diffRatio": 0.004375,
+      "diffRatio": 0.004366666666666666,
       "maxDelta": 76,
-      "diffPixels": 525,
-      "meanChannelError": 0.05622916666666666,
+      "diffPixels": 524,
+      "meanChannelError": 0.05628333333333333,
       "diffBounds": {
         "x": 30,
         "y": 37,
@@ -1681,10 +1821,10 @@
     {
       "id": "09-content/06-img-intrinsic-and-explicit-size",
       "pass": true,
-      "diffRatio": 0.0018083333333333332,
+      "diffRatio": 0.0018,
       "maxDelta": 14,
-      "diffPixels": 217,
-      "meanChannelError": 0.013116666666666667,
+      "diffPixels": 216,
+      "meanChannelError": 0.0150875,
       "diffBounds": {
         "x": 152,
         "y": 28,
@@ -1696,10 +1836,10 @@
     {
       "id": "09-content/07-img-object-fit-modes",
       "pass": true,
-      "diffRatio": 0.007,
+      "diffRatio": 0.006991666666666667,
       "maxDelta": 196,
-      "diffPixels": 840,
-      "meanChannelError": 0.34110833333333335,
+      "diffPixels": 839,
+      "meanChannelError": 0.34182083333333335,
       "diffBounds": {
         "x": 80,
         "y": 30,
@@ -1789,7 +1929,7 @@
       "diffRatio": 0.0018,
       "maxDelta": 82,
       "diffPixels": 216,
-      "meanChannelError": 0.03213125,
+      "meanChannelError": 0.032127083333333334,
       "diffBounds": {
         "x": 20,
         "y": 20,
@@ -1816,15 +1956,15 @@
     {
       "id": "09-content/15-font-face-descriptor-matching",
       "pass": true,
-      "diffRatio": 0.0084140625,
-      "maxDelta": 55,
-      "diffPixels": 1077,
-      "meanChannelError": 0.21466796875,
+      "diffRatio": 0.0089296875,
+      "maxDelta": 113,
+      "diffPixels": 1143,
+      "meanChannelError": 0.250140625,
       "diffBounds": {
         "x": 17,
-        "y": 18,
+        "y": 5,
         "width": 380,
-        "height": 292
+        "height": 311
       },
       "reason": null
     },
@@ -1840,6 +1980,36 @@
         "y": 19,
         "width": 277,
         "height": 120
+      },
+      "reason": null
+    },
+    {
+      "id": "09-content/17-inline-svg-css-strokes",
+      "pass": true,
+      "diffRatio": 0.010027027027027027,
+      "maxDelta": 83,
+      "diffPixels": 1855,
+      "meanChannelError": 0.14912972972972974,
+      "diffBounds": {
+        "x": 11,
+        "y": 9,
+        "width": 318,
+        "height": 414
+      },
+      "reason": null
+    },
+    {
+      "id": "09-content/18-text-decoration-styles",
+      "pass": true,
+      "diffRatio": 0.007239454094292804,
+      "maxDelta": 255,
+      "diffPixels": 1167,
+      "meanChannelError": 0.2324410669975186,
+      "diffBounds": {
+        "x": 19,
+        "y": 42,
+        "width": 473,
+        "height": 175
       },
       "reason": null
     },
@@ -1906,10 +2076,10 @@
     {
       "id": "10-excalidraw/05-floating-toolbar-island",
       "pass": true,
-      "diffRatio": 0.0014333333333333333,
-      "maxDelta": 44,
-      "diffPixels": 172,
-      "meanChannelError": 0.056070833333333334,
+      "diffRatio": 0.0012416666666666667,
+      "maxDelta": 56,
+      "diffPixels": 149,
+      "meanChannelError": 0.05266666666666667,
       "diffBounds": {
         "x": 106,
         "y": 40,
@@ -1996,10 +2166,10 @@
     {
       "id": "10-excalidraw/11-button-states-data-attr-selectors",
       "pass": true,
-      "diffRatio": 0.0015416666666666667,
+      "diffRatio": 0.0015333333333333334,
       "maxDelta": 40,
-      "diffPixels": 185,
-      "meanChannelError": 0.022304166666666667,
+      "diffPixels": 184,
+      "meanChannelError": 0.022297916666666667,
       "diffBounds": {
         "x": 26,
         "y": 45,
@@ -2014,7 +2184,7 @@
       "diffRatio": 0.0018,
       "maxDelta": 43,
       "diffPixels": 216,
-      "meanChannelError": 0.031066666666666666,
+      "meanChannelError": 0.03106875,
       "diffBounds": {
         "x": 20,
         "y": 20,
@@ -2026,10 +2196,10 @@
     {
       "id": "10-excalidraw/13-toolbar-svg-icons-stroke-currentcolor",
       "pass": true,
-      "diffRatio": 0.0020416666666666665,
-      "maxDelta": 62,
-      "diffPixels": 245,
-      "meanChannelError": 0.0349125,
+      "diffRatio": 0.0019666666666666665,
+      "maxDelta": 43,
+      "diffPixels": 236,
+      "meanChannelError": 0.032710416666666665,
       "diffBounds": {
         "x": 29,
         "y": 28,
@@ -2071,15 +2241,105 @@
     {
       "id": "10-excalidraw/16-excalidraw-workspace-shell",
       "pass": true,
-      "diffRatio": 0.00215234375,
+      "diffRatio": 0.00215625,
       "maxDelta": 70,
-      "diffPixels": 551,
-      "meanChannelError": 0.0735517578125,
+      "diffPixels": 552,
+      "meanChannelError": 0.073568359375,
       "diffBounds": {
         "x": 15,
         "y": 15,
         "width": 611,
         "height": 371
+      },
+      "reason": null
+    },
+    {
+      "id": "11-avif/01-img-and-background",
+      "pass": true,
+      "diffRatio": 0.0016190476190476191,
+      "maxDelta": 81,
+      "diffPixels": 204,
+      "meanChannelError": 0.03184920634920635,
+      "diffBounds": {
+        "x": 198,
+        "y": 28,
+        "width": 60,
+        "height": 44
+      },
+      "reason": null
+    },
+    {
+      "id": "11-avif/02-image-set",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 1,
+      "diffPixels": 0,
+      "meanChannelError": 0.0075,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "11-avif/03-alpha",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "11-avif/04-orientation",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "11-avif/05-data-uri",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "11-avif/06-animated",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 0,
+      "diffPixels": 0,
+      "meanChannelError": 0,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "11-avif/07-gray-and-12-bit",
+      "pass": true,
+      "diffRatio": 0,
+      "maxDelta": 1,
+      "diffPixels": 0,
+      "meanChannelError": 0.018666666666666668,
+      "diffBounds": null,
+      "reason": null
+    },
+    {
+      "id": "11-avif/08-10-bit-422",
+      "pass": true,
+      "diffRatio": 0.0037333333333333333,
+      "maxDelta": 65,
+      "diffPixels": 224,
+      "meanChannelError": 0.08527083333333334,
+      "diffBounds": {
+        "x": 26,
+        "y": 26,
+        "width": 33,
+        "height": 48
       },
       "reason": null
     }

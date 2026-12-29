@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":400,"height":300,"dpr":1,"maxChannelDelta":4,"maxDiffRatio":0.012} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>clip-path with path(), shape() and each reference box</title>
+  <link rel="stylesheet" href="../_assets/r1.css">
+  <style>
+    body { margin: 0; }
+    div { position: absolute; box-sizing: border-box; width: 76px; height: 76px; padding: 9px; border: 6px solid #0008; margin: 3px 6px 9px 3px; background: linear-gradient(red, blue); outline: 12px solid lime; }
+  </style>
+</head>
+<body>
+  <div style="left:10px;top:10px;clip-path:path('M10 10h50v40l-30 20z')"></div>
+  <div style="left:107px;top:10px;clip-path:path(evenodd,'M0 0h70v70h-70zM20 20a15 15 0 1 0 30 0a15 15 0 1 0 -30 0')"></div>
+  <div style="left:204px;top:10px;clip-path:shape(from 10% 10%, line to 90% 10%, curve to 50% 100% with 100% 60%, arc to 10% 10% of 50px cw)"></div>
+  <div style="left:301px;top:10px;clip-path:shape(evenodd from 0 0, hline by 70px, vline to 100%, hline to 0, close, move to 20px 20px, smooth by 30px 30px with 20px 0, smooth to 40px 60px, close)"></div>
+  <div style="left:10px;top:107px;clip-path:margin-box"></div>
+  <div style="left:107px;top:107px;clip-path:circle(50%) margin-box"></div>
+  <div style="left:204px;top:107px;clip-path:padding-box"></div>
+  <div style="left:301px;top:107px;clip-path:content-box"></div>
+  <div style="left:10px;top:204px;clip-path:polygon(0 0,100% 0,50% 100%) padding-box"></div>
+  <div style="left:107px;top:204px;clip-path:view-box"></div>
+  <div style="left:204px;top:204px;clip-path:path('M10 60Q42 10 75 60T70 60l5 -40A30 50 -45 0 1 50 5')"></div>
+  <div style="left:301px;top:204px;clip-path:circle(40%) view-box"></div>
+</body>
+</html>

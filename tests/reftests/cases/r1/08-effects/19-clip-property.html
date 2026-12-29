@@ -1,0 +1,27 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":400,"height":300,"dpr":1,"maxChannelDelta":4,"maxDiffRatio":0.005} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>The clip property on positioned boxes</title>
+  <link rel="stylesheet" href="../_assets/r1.css">
+  <style>
+    body { margin: 0; }
+    div > p { margin: 0; width: 70px; height: 70px; background: red; border: 5px solid blue; outline: 8px solid lime; }
+    b { position: absolute; left: 30px; top: 30px; width: 80px; height: 20px; background: yellow; }
+    i { position: fixed; left: 200px; top: 250px; width: 60px; height: 30px; background: purple; }
+  </style>
+</head>
+<body>
+  <div style="position:absolute;left:16px;top:16px;clip:rect(10px,60px,50px,20px)"><p></p><b></b></div>
+  <div style="position:absolute;left:136px;top:16px;clip:rect(auto,60px,auto,auto)"><p></p><b></b></div>
+  <div style="position:absolute;left:256px;top:16px;clip:rect(-10px 200px 200px 40px)"><p></p><b></b></div>
+  <div style="position:absolute;left:16px;top:126px;clip:rect(10px,5px,20px,30px)"><p></p><b></b></div>
+  <div style="position:absolute;left:136px;top:126px;clip:rect(0,0,0,0)"><p></p><b></b></div>
+  <div style="position:absolute;left:256px;top:126px;clip:auto"><p></p><b></b></div>
+  <div style="clip:rect(0,0,0,0);margin-top:230px;width:50px;height:20px;background:teal"></div>
+  <div style="position:relative;clip:rect(0,0,0,0);width:50px;height:20px;background:navy"></div>
+  <div style="position:absolute;clip:rect(0,230px,400px,0);left:0;top:0"><i></i></div>
+</body>
+</html>

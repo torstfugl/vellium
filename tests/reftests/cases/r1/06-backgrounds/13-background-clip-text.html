@@ -1,0 +1,23 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":400,"height":300,"dpr":1,"maxChannelDelta":4,"maxDiffRatio":0.008} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Backgrounds clipped to text</title>
+  <link rel="stylesheet" href="../_assets/r1.css">
+  <style>
+    body { margin: 0; font: 24px/30px "TestSans"; }
+    .g { background: linear-gradient(90deg, red, blue); -webkit-background-clip: text; color: transparent; margin: 2px 4px; }
+    .narrow { width: 150px; margin: 2px 4px; }
+  </style>
+</head>
+<body>
+  <div class="g"><u>under</u> <span style="position:relative">placed</span> text in a line</div>
+  <div class="narrow"><span class="g" style="margin:0">an inline box over lines</span></div>
+  <div class="narrow"><span class="g" style="margin:0;box-decoration-break:clone">each line its own</span></div>
+  <div class="g" style="background-image:url(../_assets/images/checker-16.png)">from an image</div>
+  <div style="background:linear-gradient(red,red) text,linear-gradient(90deg,lime,yellow) border-box,blue;color:transparent;margin:2px 4px">two layers</div>
+  <div class="g" style="border:4px solid #0003;padding:0 6px">in a border</div>
+</body>
+</html>

@@ -626,7 +626,7 @@ fn all_r1_reftest_cases_compile_and_validate_through_vellium_journal() {
             }
         }
     }
-    assert_eq!(count, 171, "expected all 171 R1 reftest cases");
+    assert_eq!(count, 181, "expected all 181 R1 reftest cases");
 }
 
 #[test]
