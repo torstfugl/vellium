@@ -146,6 +146,21 @@ impl<'a> Slices<'a> {
         }
     }
 
+    /// Whether a box takes a size from the width that contains the paragraph.
+    pub fn read_width(&self) -> bool {
+        self.list.iter().any(|slice| {
+            let css = slice.css.get_padding();
+            [
+                &css.padding_top,
+                &css.padding_right,
+                &css.padding_bottom,
+                &css.padding_left,
+            ]
+            .iter()
+            .any(|padding| padding.0.has_percentage())
+        })
+    }
+
     fn include(
         &mut self,
         document: &Document,

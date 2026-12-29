@@ -30,7 +30,7 @@ const CSS: &str = "
     .cap { text-transform: capitalize } .sup { vertical-align: super; font-size: .7em }
     .top { vertical-align: top } .mid { vertical-align: middle; line-height: 30px }
     .atom { display: inline-block; padding: 1px 3px; max-width: 90px }
-    .moved { position: relative; top: 2px } .out { position: absolute }
+    .moved { position: relative; top: 2px; left: 2% } .out { position: absolute }
     .tabs { white-space: pre; font-variant-ligatures: none }
     .lined { text-decoration: underline wavy } .isolate { unicode-bidi: isolate; direction: rtl }
     .solid { white-space: nowrap } .features { font-feature-settings: 'tnum', 'kern' 0 }

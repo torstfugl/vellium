@@ -311,7 +311,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     /// Lists the glyphs of the text to emit on several threads, if there is much.
     pub fn list_ahead(&mut self, root: Id) {
-        self.glyphs = glyphs::list_ahead(self.tree, root);
+        self.glyphs = glyphs::list_ahead(self.tree, self.out, root);
     }
 
     /// Brings the fragments up to date with the boxes below `root`. `stable`

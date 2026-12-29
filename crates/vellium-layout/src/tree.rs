@@ -154,6 +154,8 @@ pub(crate) struct Emission {
     pub origin: Point,
     /// The fragments have to be made again.
     pub stale: bool,
+    /// Something other than the layout changed that went into them.
+    pub outdated: bool,
     /// Only what the box scrolls changed.
     pub reached: bool,
     /// Only the colors and cursors in it changed.
@@ -300,6 +302,13 @@ impl Boxes {
     }
 
     pub fn mark_stale(&mut self, id: Id) {
+        self[id].emission.outdated = true;
+        self.mark_laid_out(id);
+    }
+
+    /// Has the next emission make the fragments of a box again, for which it can
+    /// go by what the layout changed.
+    pub fn mark_laid_out(&mut self, id: Id) {
         self[id].emission.stale = true;
         self.touch(id);
     }

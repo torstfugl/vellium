@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-use parley::{Glyph, InlineBoxKind, PositionedLayoutItem};
+use parley::{Alignment, Glyph, InlineBoxKind, LineMetrics, PositionedLayoutItem};
 use rustc_hash::FxHashMap;
 use style::computed_values::{direction::T as Direction, white_space_collapse::T as Collapse};
 use vellium_types::{
@@ -13,7 +13,7 @@ use vellium_types::{
 };
 
 use super::{
-    Around, Emitter, caret,
+    Around, Emitter, Output, caret,
     glyphs::{Lister, RunGlyphs, Shown},
     highlight, simple_fragment,
 };
@@ -53,12 +53,12 @@ impl Emitter<'_, '_> {
         };
         let old = &data.emission;
         let moved = origin != old.origin;
-        let stale = old.stale
-            || old.context.is_none_or(|old| old.parent != context.parent)
-            || origin.x != old.origin.x
-            || moved && inline.edit.is_some();
+        let same_place =
+            origin.x == old.origin.x && old.context.is_some_and(|old| old.parent == context.parent);
+        let stale = old.stale || !same_place || moved && inline.edit.is_some();
         let deep = around.deep || old.touched;
         let recolored = old.recolored;
+        let outdated = old.outdated || recolored;
         data.emission = Emission {
             fragment: None,
             context: Some(context),
@@ -74,7 +74,9 @@ impl Emitter<'_, '_> {
         let Content::Inline(mut inline) = content else {
             unreachable!("a paragraph")
         };
-        if stale || recolored && !self.recolor_line(node, &inline, around) {
+        // Another width often leaves the text where it is.
+        let widened = stale && same_place && !outdated && self.widen_lines(&inline);
+        if stale && !widened || recolored && !self.recolor_line(node, &inline, around) {
             let old = recolored.then(|| self.inline_paints(&inline));
             for placed in std::mem::take(&mut inline.placed) {
                 if let Some(fragment) = self.fragments.nodes.get(&placed.id) {
@@ -114,6 +116,34 @@ impl Emitter<'_, '_> {
         fragments.extend(&inline.tops);
         self.tree[node].content = Content::Inline(inline);
         self.visit_hoisted(node, origin);
+    }
+
+    /// Gives the lines of a paragraph the width they have now, if that is all
+    /// that is new since their fragments were made.
+    fn widen_lines(&mut self, inline: &Inline) -> bool {
+        if !only_widened(inline, self.out) {
+            return false;
+        }
+        let Some((id, layout)) = inline.flow.zip(inline.layout.as_ref()) else {
+            return false;
+        };
+        let Some(old) = self.out.flows.get(id) else {
+            return false;
+        };
+        for (line, id) in layout.lines().zip(&old.lines) {
+            let metrics = line.metrics();
+            let width = metrics.inline_max_coord - metrics.inline_min_coord;
+            let old = self.fragments.nodes.get(id);
+            if old.is_some_and(|old| old.border_box.size.width != width)
+                && let Some(fragment) = self.fragments.nodes.get_mut(id)
+            {
+                fragment.border_box.size.width = width;
+                fragment.scrollable_overflow = fragment.border_box;
+                self.out.made.insert(*id);
+            }
+        }
+        self.out.flows.set_layout(id, Arc::clone(layout));
+        true
     }
 
     fn emit_lines(&mut self, node: Id, inline: &mut Inline, place: Point, around: Around) {
@@ -609,6 +639,7 @@ impl Emitter<'_, '_> {
                 };
                 slices.place(relative.mover.owner, &relative.mover.css, &piece);
             }
+            inline.placed_by_width |= slices.read_width();
             let mut boxes = FxHashMap::default();
             let baseline = origin.y + metrics.baseline;
             let blank = inline.text.is_empty();
@@ -890,6 +921,35 @@ impl Emitter<'_, '_> {
         }
         id
     }
+}
+
+/// Whether all in a paragraph is where it was when its fragments were made, on
+/// lines of another width.
+pub(super) fn only_widened(inline: &Inline, out: &Output) -> bool {
+    // What the selection added to the fragments goes when they are made again.
+    let flow = inline.flow.filter(|&id| !out.marks.painted.holds(id));
+    let old = flow.and_then(|id| out.flows.get(id));
+    let Some((old, layout)) = old.zip(inline.layout.as_ref()) else {
+        return false;
+    };
+    inline.edit.is_none()
+        && inline.overflow_marker.is_none()
+        && !inline.placed_by_width
+        // Their offsets can be parts of the size of the block.
+        && inline.relatives.is_empty()
+        && !matches!(layout.alignment(), None | Some(Alignment::Justify))
+        && layout.alignment() == old.layout.alignment()
+        && layout.len() == old.layout.len()
+        && old.lines.len() == inline.line_count(layout)
+        && (old.layout.lines().zip(layout.lines())).all(|(old, new)| {
+            let metrics = LineMetrics {
+                inline_max_coord: old.metrics().inline_max_coord,
+                ..*new.metrics()
+            };
+            old.text_range() == new.text_range()
+                && old.break_reason() == new.break_reason()
+                && *old.metrics() == metrics
+        })
 }
 
 /// The fragments of a line and of the relative inline boxes on it.

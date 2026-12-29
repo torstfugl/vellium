@@ -80,7 +80,10 @@ fn a_new_style_for_the_body_lays_out_only_the_body() {
 /// boxes nor glyphs again.
 #[test]
 fn a_new_window_size_shapes_no_text() {
-    let pack = Fixture::new(&format!("{CSS} code {{ padding: 0 2px }}")).pack();
+    let pack = Fixture::new(&format!(
+        "{CSS} code {{ padding: 0 2px }} i {{ position: relative; left: 3% }}"
+    ))
+    .pack();
     let mut updated = engine(&pack);
     let mut reference = engine(&pack).with_full_layout(true);
     let mut edits = Edits::new();
@@ -88,16 +91,23 @@ fn a_new_window_size_shapes_no_text() {
     let block = edits.element(around, "p", &[]);
     let code = edits.element(block, "code", &[]);
     edits.text(code, &sentence(1, 30));
+    // Its place depends on the width however the lines wrap.
+    let moved = edits.element(block, "i", &[]);
+    edits.text(moved, "moved");
     edits.flush(&mut [&mut updated, &mut reference]);
     let mut frame = input();
-    for width in [640.0, 120.0, 121.0, 640.0] {
+    for width in [640.0, 120.0, 121.0, 640.0, 643.0] {
         frame.tick.viewport.css.width = width;
         updated.update_layout(&frame).unwrap();
         reference.update_layout(&frame).unwrap();
         let shown = dump(updated.snapshot().0);
         assert_eq!(shown, dump(reference.snapshot().0), "{width}");
     }
-    assert_eq!(updated.layout_counts().paragraphs_shaped, 0);
+    let counts = updated.layout_counts();
+    assert_eq!(counts.paragraphs_shaped, 0);
+    // Most lines wrap where they did, so the text on them keeps its fragments.
+    let nodes = updated.snapshot().0.nodes.len() as u64;
+    assert!(counts.fragments_changed < nodes * 3 / 4);
     assert!(reference.layout_counts().paragraphs_shaped > 0);
 }
 

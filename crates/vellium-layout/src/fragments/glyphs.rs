@@ -11,6 +11,7 @@ use vellium_types::{
     fragment::{PositionedGlyph, TextRange},
 };
 
+use super::{Output, lines::only_widened};
 use crate::{
     Id,
     sharing::{self, Share},
@@ -19,7 +20,7 @@ use crate::{
 };
 
 /// The least bytes of text whose glyphs are worth a thread of their own.
-const SHARE: usize = 3000;
+const SHARE: usize = 2000;
 
 /// The glyphs of a part of a line with one style, from where the paragraph
 /// starts.
@@ -143,7 +144,7 @@ impl Lines {
 /// if there are many.
 pub(super) type Listed = FxHashMap<Id, Vec<RunGlyphs>>;
 
-pub(super) fn list_ahead(tree: &BoxTree<'_>, root: Id) -> Listed {
+pub(super) fn list_ahead(tree: &BoxTree<'_>, out: &Output, root: Id) -> Listed {
     let mut ids = Vec::new();
     let mut size = 0;
     let mut pending = vec![root];
@@ -157,6 +158,7 @@ pub(super) fn list_ahead(tree: &BoxTree<'_>, root: Id) -> Listed {
             && let Content::Inline(inline) = &node.content
             && inline.edit.is_none()
             && inline.overflow_marker.is_none()
+            && (node.emission.outdated || !only_widened(inline, out))
         {
             ids.push(id);
             size += inline.text.len();

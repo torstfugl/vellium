@@ -194,6 +194,16 @@ impl Flows {
         id
     }
 
+    /// Gives a paragraph the layout for another width, in which its text is where
+    /// it was.
+    pub fn set_layout(&mut self, id: FlowId, layout: Arc<Layout<TextBrush>>) {
+        if let Some(flow) = self.flows.get_mut(&id) {
+            flow.layout = layout;
+            self.touch(id);
+            self.changes.emitted.insert(id);
+        }
+    }
+
     pub fn remove(&mut self, id: FlowId) {
         self.touch(id);
         let Some(flow) = self.flows.remove(&id) else {

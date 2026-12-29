@@ -196,7 +196,7 @@ impl BoxTree<'_> {
                 self.boxes.mark_stale(id);
             } else {
                 self.counts.layouts_recomputed += 1;
-                self.boxes.mark_stale(id);
+                self.boxes.mark_laid_out(id);
             }
             if !self.placing {
                 self.speculative.push(id);

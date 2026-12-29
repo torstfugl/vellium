@@ -239,6 +239,9 @@ pub(crate) struct Inline {
     /// Those of them that the box around the paragraph lists as children.
     pub(crate) tops: Box<[vellium_types::fragment::FragmentId]>,
     pub(crate) flow: Option<crate::text_flow::FlowId>,
+    /// Whether something on its lines depends on more of the box around it than
+    /// where the lines wrap.
+    pub(crate) placed_by_width: bool,
     /// How what is added next aligns, and whether that is new.
     align: VerticalAlign,
     starts_segment: bool,
@@ -525,6 +528,7 @@ impl Inline {
             placed: Vec::new(),
             tops: Box::default(),
             flow: None,
+            placed_by_width: false,
             align: VerticalAlign::BASELINE,
             starts_segment: false,
         };
@@ -757,6 +761,8 @@ impl Inline {
             let places = objects.map(|(place, object)| (object.id, place)).collect();
             result.lookup.get_or_insert_default().places = places;
         }
+        let is_flat = |object: &Object| object.edge.is_some();
+        result.placed_by_width = !result.objects.iter().all(is_flat);
         result.text_mut().shrink_to_fit();
         result.sources_mut().shrink_to_fit();
         result.segments_mut().shrink_to_fit();
