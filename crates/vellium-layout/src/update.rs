@@ -11,7 +11,10 @@ use std::{
     rc::Rc,
 };
 
-use style::{selector_parser::PseudoElement, values::specified::box_::ContainerType};
+use style::{
+    selector_parser::PseudoElement,
+    values::{computed::ui::ScrollbarColor, specified::box_::ContainerType},
+};
 use vellium_mirror::{ChildChanges, ContainerSize, Document, LayoutChanges, container_size};
 use vellium_style::Cascade;
 use vellium_types::{
@@ -108,6 +111,7 @@ impl LayoutEngine {
                     seen: FxHashSet::default(),
                     canvas: false,
                     recolored: BTreeMap::new(),
+                    recolored_tops: Vec::new(),
                     takes_styles: FxHashMap::default(),
                 };
                 let keeps = dirty.collect(changes);
@@ -118,9 +122,11 @@ impl LayoutEngine {
                     splices,
                     canvas,
                     recolored,
+                    recolored_tops,
                     ..
                 } = dirty;
-                keeps.then_some((units, parts, splices, canvas, recolored, changes))
+                let repainted = Repainted(&changes.repainted, recolored_tops);
+                keeps.then_some((units, parts, splices, canvas, recolored, repainted, changes))
             }
             _ => None,
         };
@@ -150,13 +156,13 @@ impl LayoutEngine {
         };
         let full = dirty.is_none();
         let root = match (dirty, kept_root) {
-            (Some((units, parts, splices, canvas, recolored, changes)), Some(root)) => {
+            (Some((units, parts, splices, canvas, recolored, repainted, changes)), Some(root)) => {
                 if canvas {
                     tree.boxes.mark_stale(root);
                 }
                 update.rebuild(&mut tree, &units, splices);
                 update.restyle_parts(&mut tree, &parts);
-                update.recolor(&mut tree, &recolored, &changes.repainted);
+                update.recolor(&mut tree, &recolored, &repainted);
                 update.check_tables(&mut tree);
                 // Decorations reach text from wherever it is now.
                 for &node in changes.decorated.iter().chain(&changes.moved) {
@@ -389,6 +395,16 @@ fn mark_subtree_stale(boxes: &mut Boxes, id: Id) {
     }
 }
 
+/// The elements whose boxes are painted again where they are, with the root
+/// element and the body apart.
+struct Repainted<'a>(&'a BTreeSet<NodeId>, Vec<NodeId>);
+
+impl Repainted<'_> {
+    fn contains(&self, node: &NodeId) -> bool {
+        self.0.contains(node) || self.1.contains(node)
+    }
+}
+
 /// Finds the boxes that a set of changes makes wrong.
 struct Dirty<'a, 'c> {
     document: &'a Document,
@@ -411,6 +427,8 @@ struct Dirty<'a, 'c> {
     /// them without boxes, without another layout, and whether one of those in
     /// them is painted in another way.
     recolored: BTreeMap<NodeId, bool>,
+    /// The root element and the body, if they are among those.
+    recolored_tops: Vec<NodeId>,
     /// Whether a box can do that.
     takes_styles: FxHashMap<Id, bool>,
 }
@@ -464,12 +482,23 @@ impl<'c> Dirty<'_, 'c> {
                 *self.recolored.entry(around).or_default() |= around != node;
                 continue;
             }
-            if self.document.html_element(node) == Some("html")
-                || self.document.parent(node) == Some(root)
+            let is_top = self.document.html_element(node) == Some("html")
+                || self.document.parent(node) == Some(root);
+            let is_body = self.document.html_element(node) == Some("body");
+            if (is_top || is_body)
+                && changes.alike_but_parts.contains(&node)
+                && self.keeps_bars(node)
+                && self.recolors(node) == Some(node)
             {
+                self.recolored.entry(node).or_default();
+                self.recolored_tops.push(node);
+                self.canvas = true;
+                continue;
+            }
+            if is_top {
                 return false;
             }
-            if self.document.html_element(node) == Some("body") {
+            if is_body {
                 if !self.keeps_viewport(node) {
                     return false;
                 }
@@ -519,6 +548,14 @@ impl<'c> Dirty<'_, 'c> {
             .entry(id)
             .or_insert_with(|| takes_styles(boxes, id));
         takes.then_some(around)
+    }
+
+    /// Whether the scrollbars of the viewport do not depend on what is new in
+    /// the style of the root element or the body, which moves nothing.
+    fn keeps_bars(&self, node: NodeId) -> bool {
+        let css = self.document.computed_style(node);
+        css.is_some_and(|css| matches!(css.get_scrollbar_color(), ScrollbarColor::Auto))
+            && !self.bars.are_styled_by(self.document, self.cascade, node)
     }
 
     /// Whether the viewport scrolls as it did before the body got its style.
@@ -927,7 +964,7 @@ impl Update<'_> {
         &mut self,
         tree: &mut BoxTree<'_>,
         elements: &BTreeMap<NodeId, bool>,
-        repainted: &BTreeSet<NodeId>,
+        repainted: &Repainted<'_>,
     ) {
         for (owner, &inside) in elements {
             let (Some(&id), Some(css)) = (
@@ -949,7 +986,7 @@ impl Update<'_> {
         }
     }
 
-    fn recolor_box(&self, tree: &mut BoxTree<'_>, id: Id, css: Css, repainted: &BTreeSet<NodeId>) {
+    fn recolor_box(&self, tree: &mut BoxTree<'_>, id: Id, css: Css, repainted: &Repainted<'_>) {
         let generated = self.principals.get(&tree[id].owner) != Some(&id);
         if repainted.contains(&tree[id].owner) {
             tree.boxes.mark_recolored(id);
@@ -975,7 +1012,7 @@ impl Update<'_> {
         id: Id,
         css: &Css,
         generated: bool,
-        repainted: &BTreeSet<NodeId>,
+        repainted: &Repainted<'_>,
     ) {
         let node = &mut tree[id];
         node.css = Some(css.clone());
@@ -1014,7 +1051,7 @@ impl Update<'_> {
     }
 
     /// A box in another one. Those of elements take their own turn.
-    fn recolor_inner(&self, tree: &mut BoxTree<'_>, id: Id, repainted: &BTreeSet<NodeId>) {
+    fn recolor_inner(&self, tree: &mut BoxTree<'_>, id: Id, repainted: &Repainted<'_>) {
         let node = &mut tree[id];
         let owner = node.owner;
         for mover in &mut node.movers {

@@ -232,9 +232,9 @@ to style again when one changes:
 
 - `DEPENDS_ON_CONTAINER_SIZE_QUERY` in `properties/computed_value_flags.rs` marks
   a style whose rules asked for a size, whatever the answer. In
-  `style_resolver.rs`, the style of the element gets the flags for rules of a pseudo-element that is not there with
-  this answer. Upstream candidate: with style queries such an element was not
-  matched again.
+  `style_resolver.rs`, the style of the element gets the flags for rules of a
+  pseudo-element that is not there with this answer. Upstream candidate: with
+  style queries such an element was not matched again.
 - `ContainerCondition::may_change` in `stylesheets/container_rule.rs` compares
   the answers of a container for two sizes. `CascadeData::container_conditions`
   in `stylist.rs` lists the conditions.

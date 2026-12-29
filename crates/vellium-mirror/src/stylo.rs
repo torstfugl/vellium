@@ -27,7 +27,7 @@ use style::invalidation::element::restyle_hints::RestyleHint;
 use style::invalidation::element::sibling_reach::SiblingReach;
 use style::properties::{
     ComputedValues, PropertyDeclarationBlock, PropertyId, parse_style_attribute,
-    style_structs::{InheritedText, InheritedUI},
+    style_structs::{Background, Border, InheritedText, InheritedUI, Outline, Text},
 };
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
 use style::selector_parser::{AttrValue, Lang, NonTSPseudoClass, PseudoElement, SelectorImpl};
@@ -38,7 +38,7 @@ use style::stylesheets::{CssRuleType, UrlExtraData, layer_rule::LayerOrder};
 use style::stylist::{CascadeData, Stylist};
 use style::thread_state::{self, ThreadState};
 use style::traversal::{DomTraversal, recalc_style_at};
-use style::values::{AtomIdent, AtomString, GenericAtomIdent};
+use style::values::{AtomIdent, AtomString, GenericAtomIdent, computed::Image};
 use style::{animation::AnimationSetKey, applicable_declarations::ApplicableDeclarationBlock};
 use stylo_dom::ElementState;
 use vellium_types::NodeId;
@@ -1236,6 +1236,8 @@ struct Restyled {
     lifted: bool,
     /// Whether the new style only paints its boxes in another way.
     repainted: bool,
+    /// Whether it does but for styles that layout asks for.
+    alike_but_parts: bool,
 }
 
 /// The styles compared in one traversal, by their addresses. Elements that
@@ -1271,7 +1273,8 @@ enum Difference {
     /// Only custom properties, or rules that come to the same. What takes a
     /// value from one differs itself.
     Unseen,
-    /// The color or the cursor, which no size or place depends on.
+    /// The cursor, a gradient, or the color of the text, its lines, the
+    /// background, the borders or the outline, which no size or place depends on.
     Paint,
     Boxes,
 }
@@ -1288,6 +1291,10 @@ impl Difference {
             "inherited_text",
             "inherited_ui",
             "visited_style",
+            "background",
+            "border",
+            "outline",
+            "text",
         ];
         // Some boxes are there only if they have a background to show.
         let clear = |css: &ComputedValues| {
@@ -1311,9 +1318,17 @@ impl Difference {
         {
             return Self::Boxes;
         }
+        let Some(same_colors) = compare_colors(a, b) else {
+            return Self::Boxes;
+        };
         let (text, ui) = (a.get_inherited_text(), a.get_inherited_ui());
         let (new_text, new_ui) = (b.get_inherited_text(), b.get_inherited_ui());
-        if same(text, new_text) && same_but_caret(ui, new_ui) {
+        let ui = InheritedUI {
+            // Only colors depend on it, which are resolved in the style.
+            color_scheme: new_ui.color_scheme.clone(),
+            ..ui.clone()
+        };
+        if same_colors && same(text, new_text) && same_but_caret(&ui, new_ui) {
             return visited.max(Self::Unseen);
         }
         let text = InheritedText {
@@ -1322,7 +1337,7 @@ impl Difference {
         };
         let ui = InheritedUI {
             cursor: new_ui.cursor.clone(),
-            ..ui.clone()
+            ..ui
         };
         if text == *new_text && same_but_caret(&ui, new_ui) {
             Self::Paint
@@ -1330,6 +1345,57 @@ impl Difference {
             Self::Boxes
         }
     }
+}
+
+/// Whether two styles have the same colors for the background, the gradients in
+/// it, the borders, the outline and the lines on the text. There is none if more
+/// than those differs.
+fn compare_colors(a: &ComputedValues, b: &ComputedValues) -> Option<bool> {
+    let new = (
+        b.get_background(),
+        b.get_border(),
+        b.get_outline(),
+        b.get_text(),
+    );
+    if same(a.get_background(), new.0)
+        && same(a.get_border(), new.1)
+        && same(a.get_outline(), new.2)
+        && same(a.get_text(), new.3)
+    {
+        return Some(true);
+    }
+    // One gradient takes the place of another.
+    let (images, new_images) = (
+        &a.get_background().background_image.0,
+        &new.0.background_image.0,
+    );
+    let alike = |(a, b): (&Image, &Image)| {
+        matches!((a, b), (Image::Gradient(_), Image::Gradient(_))) || a == b
+    };
+    if images.len() != new_images.len() || !images.iter().zip(new_images.iter()).all(alike) {
+        return None;
+    }
+    let background = Background {
+        background_color: new.0.background_color.clone(),
+        background_image: new.0.background_image.clone(),
+        ..a.get_background().clone()
+    };
+    let border = Border {
+        border_top_color: new.1.border_top_color.clone(),
+        border_right_color: new.1.border_right_color.clone(),
+        border_bottom_color: new.1.border_bottom_color.clone(),
+        border_left_color: new.1.border_left_color.clone(),
+        ..a.get_border().clone()
+    };
+    let outline = Outline {
+        outline_color: new.2.outline_color.clone(),
+        ..a.get_outline().clone()
+    };
+    let text = Text {
+        text_decoration_color: new.3.text_decoration_color.clone(),
+        ..a.get_text().clone()
+    };
+    ((&background, &border, &outline, &text) == new).then_some(false)
 }
 
 impl Comparison {
@@ -1629,6 +1695,7 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                     placed,
                     lifted,
                     repainted: !reads_lazy_pseudos && difference == Difference::Paint,
+                    alike_but_parts: reads_lazy_pseudos && difference <= Difference::Paint,
                 });
             }
             element.0.dirty_descendants.set(false);
@@ -2026,6 +2093,11 @@ impl Document {
         for id in ids(|it| !it.repainted) {
             changes.repainted.remove(&id);
         }
+        for id in ids(|it| !it.alike_but_parts) {
+            changes.alike_but_parts.remove(&id);
+        }
+        let alike = ids(|it| it.alike_but_parts).filter(first);
+        changes.alike_but_parts.extend(alike);
         add_ids(&mut changes.repainted, ids(|it| it.repainted).filter(first));
         changes.decorated.extend(ids(|it| it.decorated));
         changes.placed.extend(ids(|it| it.placed));

@@ -16,6 +16,7 @@ use super::{
     BODY, Fixture, HTML,
     accessibility::engine,
     editor::{Edits, sentence},
+    incremental::{Random, dump},
     query_tests::input,
 };
 
@@ -189,5 +190,135 @@ fn theme_cost() {
         }
         let (styled, all) = (median(&mut styled), median(&mut all));
         println!("{name:<10} style {styled:>8.2} ms  with layout {all:>8.2} ms");
+    }
+}
+
+/// Variables and colors that switch on the root element, the body or any other
+/// reach what uses them as they do in a page laid out anew after each edit.
+/// `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds.
+#[test]
+fn switched_variables_match_a_full_layout() {
+    const EDITS: [(&str, &[&str]); 22] = [
+        ("--c0", &["red", "teal"]),
+        ("--c1", &["transparent", "olive"]),
+        ("--c3", &["red", "currentcolor"]),
+        ("--c4", &["blue"]),
+        ("--c6", &["green", "transparent"]),
+        ("--c200", &["green"]),
+        ("--s8", &["7px", "0px"]),
+        ("color", &["red", "var(--c5)"]),
+        ("cursor", &["wait"]),
+        ("caret-color", &["red"]),
+        ("scrollbar-color", &["currentcolor blue"]),
+        ("background-color", &["currentcolor", "red"]),
+        ("color-scheme", &["dark"]),
+        ("font-size", &["18px"]),
+        (
+            "background-image",
+            &[
+                "linear-gradient(red, var(--c4))",
+                "radial-gradient(blue, 20%, lime)",
+                "linear-gradient(teal, 9px, currentcolor)",
+            ],
+        ),
+        ("border-left-color", &["red", "transparent", "var(--c6)"]),
+        ("border-top", &["2px solid", "2px solid var(--c4)"]),
+        ("outline", &["2px solid red", "2px solid var(--c4)"]),
+        ("outline-color", &["blue", "var(--c6)"]),
+        ("text-decoration-line", &["underline", "none"]),
+        ("text-decoration-color", &["red", "var(--c4)"]),
+        ("display", &["inline-block", "contents"]),
+    ];
+    let css = format!(
+        "{}
+        .bars::-webkit-scrollbar {{ width: 9px; background: currentcolor }}
+        .bars::-webkit-scrollbar-thumb {{ background: var(--c4) }}
+        .marked::before {{ content: 'm'; color: var(--c6) }}
+        .hidden {{ display: none }}
+        ::selection {{ background: var(--c4) }}",
+        theme_css()
+    );
+    let pack = Fixture::new(&css).pack();
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..24".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let mut kept = 0;
+    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+        let mut random = Random(seed * 7919 + 1);
+        let frame = input();
+        let mut updated = engine(&pack);
+        let mut reference = engine(&pack).with_full_layout(true);
+        let mut edits = Edits::new();
+        let text = paragraphs(&mut edits, random.pick(&[4, 30]));
+        if random.below(3) == 0 {
+            edits.text(BODY, "right in the body");
+        }
+        if random.below(2) == 0 {
+            edits.select((text, 1), (text, 6));
+        }
+        let mut elements: Vec<u32> = edits.tags.keys().copied().collect();
+        elements.sort_unstable();
+        let mut log = String::new();
+        for _ in 0..20 {
+            for _ in 0..=random.below(3) {
+                let node = match random.below(6) {
+                    0..=2 => HTML,
+                    3 => BODY,
+                    _ => elements[random.below(elements.len())],
+                };
+                match random.below(5) {
+                    0 => {
+                        let theme = random.pick(&["dark", "light"]);
+                        edits.attribute(HTML, "data-theme", theme);
+                        writeln!(log, "theme {theme}").unwrap();
+                    }
+                    1 => {
+                        let class = random.pick(&["", "wide", "bars", "marked", "u9", "hidden"]);
+                        edits.attribute(node, "class", class);
+                        writeln!(log, "{node} class {class}").unwrap();
+                    }
+                    _ => {
+                        let (name, values) = random.pick(&EDITS);
+                        if name == "display" && node <= BODY {
+                            continue;
+                        }
+                        let value = match random.below(3) {
+                            0 => "",
+                            _ => random.pick(values),
+                        };
+                        edits.inline_style(node, name, value);
+                        writeln!(log, "{node} {name}: {value}").unwrap();
+                    }
+                }
+            }
+            edits.flush(&mut [&mut updated, &mut reference]);
+            updated.update_layout(&frame).unwrap();
+            reference.update_layout(&frame).unwrap();
+            let shown = dump(updated.snapshot().0);
+            assert_eq!(shown, dump(reference.snapshot().0), "seed {seed}\n{log}");
+            kept += usize::from(updated.layout_counts().layouts_recomputed == 0);
+        }
+    }
+    assert!(kept > 40, "{kept}");
+}
+
+/// A variable that switches on the root element lays out nothing where only
+/// colors use it.
+#[test]
+fn a_variable_on_the_root_lays_out_nothing() {
+    let pack = Fixture::new(&format!("{} em {{ color: var(--c100) }}", theme_css())).pack();
+    let mut updated = engine(&pack);
+    let mut edits = Edits::new();
+    paragraphs(&mut edits, 40);
+    edits.flush(&mut [&mut updated]);
+    updated.update_layout(&input()).unwrap();
+    for (name, paints) in [("--c100", true), ("--c200", false)] {
+        edits.inline_style(HTML, name, "red");
+        edits.flush(&mut [&mut updated]);
+        updated.update_layout(&input()).unwrap();
+        let counts = updated.layout_counts();
+        assert_eq!(counts.layouts_recomputed, 0, "{name}");
+        assert_eq!(counts.paragraphs_shaped, 0, "{name}");
+        // The viewport, the root element and the body are looked at in any case.
+        assert_eq!(counts.fragments_changed > 3, paints, "{name}: {counts}");
     }
 }

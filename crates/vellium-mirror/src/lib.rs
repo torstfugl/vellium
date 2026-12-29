@@ -127,6 +127,9 @@ pub struct LayoutChanges {
     /// Those of them whose boxes keep their size and place, and are only painted
     /// in another way.
     pub repainted: BTreeSet<NodeId>,
+    /// Those of the others that would be in it or in `unseen`, but for the rules
+    /// of their scrollbar parts and the like, which only layout can compare.
+    pub alike_but_parts: BTreeSet<NodeId>,
     /// Elements with a new style, not in `styles`, that changes nothing about
     /// their boxes.
     pub unseen: BTreeSet<NodeId>,
@@ -153,11 +156,15 @@ impl LayoutChanges {
         for (parent, change) in later.children {
             self.children.entry(parent).or_default().extend(change);
         }
-        for id in later.styles.difference(&later.repainted) {
-            self.repainted.remove(id);
+        for (all, new) in [
+            (&mut self.repainted, later.repainted),
+            (&mut self.alike_but_parts, later.alike_but_parts),
+        ] {
+            for id in later.styles.difference(&new) {
+                all.remove(id);
+            }
+            all.extend(new.difference(&self.styles));
         }
-        let first = later.repainted.difference(&self.styles).copied();
-        self.repainted.extend(first.collect::<Vec<_>>());
         self.styles.extend(later.styles);
         self.hidden.extend(later.hidden);
         self.unseen.extend(later.unseen);
