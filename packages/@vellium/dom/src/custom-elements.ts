@@ -12,9 +12,9 @@ import { DOMException } from "./events.js";
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
 
 type Callback = (...args: unknown[]) => unknown;
-type LifecycleName = "connectedCallback" | "disconnectedCallback" | "adoptedCallback" | "attributeChangedCallback";
-const lifecycleNames: readonly LifecycleName[] = ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"];
-const formNames = ["formAssociatedCallback", "formResetCallback", "formDisabledCallback", "formStateRestoreCallback"];
+const lifecycleNames = ["connectedCallback", "disconnectedCallback", "adoptedCallback", "attributeChangedCallback"] as const;
+const formNames = ["formAssociatedCallback", "formResetCallback", "formDisabledCallback", "formStateRestoreCallback"] as const;
+type LifecycleName = typeof lifecycleNames[number] | typeof formNames[number];
 
 const alreadyConstructed: unique symbol = sharedSymbol("custom-elements.alreadyConstructed") as typeof alreadyConstructed;
 
@@ -26,6 +26,8 @@ export type CustomElementDefinition = {
   readonly observedAttributes: ReadonlySet<string>;
   /** `static disabledFeatures` lists "shadow": attachShadow() then throws. */
   readonly disableShadow: boolean;
+  readonly disableInternals: boolean;
+  readonly formAssociated: boolean;
   readonly callbacks: Readonly<Partial<Record<LifecycleName, Callback>>>;
   readonly constructionStack: (Element | typeof alreadyConstructed)[];
 };
@@ -194,6 +196,14 @@ export function lookupDefinition(document: Document, namespace: string | null, l
   return registry === undefined ? null : registry(localName) ?? null;
 }
 
+/** Whether a form lists the element, as a custom element that asked for it. */
+export function isFormAssociated(element: Element): boolean {
+  return customElementsActive.enabled && records.get(element)?.definition?.formAssociated === true;
+}
+
+/** The definition of an element that is one of a custom element class, also while its constructor runs. */
+export function definitionOf(element: Element): CustomElementDefinition | null { return records.get(element)?.definition ?? null; }
+
 export function isCustom(element: Element): boolean {
   return records.get(element)?.state === "custom";
 }
@@ -328,7 +338,7 @@ export class CustomElementRegistry {
       this.#running = true;
       const callbacks: Partial<Record<LifecycleName, Callback>> = {};
       let observedAttributes = new Set<string>();
-      let disableShadow = false;
+      let disableShadow = false, disableInternals = false, formAssociated = false;
       try {
         const prototype = (constructor as { prototype?: unknown }).prototype;
         if (typeof prototype !== "object" || prototype === null) throw new TypeError("The constructor prototype is not an object");
@@ -347,13 +357,21 @@ export class CustomElementRegistry {
           if (observed !== undefined) observedAttributes = new Set(toStringSequence(observed));
         }
         const disabled = (constructor as { disabledFeatures?: unknown }).disabledFeatures;
-        if (disabled !== undefined) disableShadow = toStringSequence(disabled).includes("shadow");
-        if ((constructor as { formAssociated?: unknown }).formAssociated) for (const key of formNames) callback(key);
+        if (disabled !== undefined) {
+          const features = toStringSequence(disabled);
+          disableShadow = features.includes("shadow");
+          disableInternals = features.includes("internals");
+        }
+        formAssociated = Boolean((constructor as { formAssociated?: unknown }).formAssociated);
+        if (formAssociated) for (const key of formNames) {
+          const value = callback(key);
+          if (value !== undefined) callbacks[key] = value;
+        }
       } finally {
         this.#running = false;
       }
       const definition: CustomElementDefinition = {
-        name, localName: name, constructor, document: this.#document, observedAttributes, disableShadow, callbacks,
+        name, localName: name, constructor, document: this.#document, observedAttributes, disableShadow, disableInternals, formAssociated, callbacks,
         constructionStack: [],
       };
       this.#byName.set(name, definition);

@@ -203,7 +203,8 @@ function relatedNames(element: NamedElement): string[] {
 export class HTMLCollection<T extends NamedElement, Named = T> implements Iterable<T> {
   readonly [index: number]: T;
 
-  constructor(items: () => readonly T[], named?: (name: string) => Named | undefined) {
+  /** `write` sets an item by its index, which most collections do not allow. */
+  constructor(items: () => readonly T[], named?: (name: string) => Named | undefined, write?: (index: number, value: unknown) => void) {
     if (typeof items !== "function") throw new TypeError("Illegal HTMLCollection constructor");
     const names = () => [...new Set(items().flatMap(relatedNames))];
     const item = named ?? ((key: string) => key === "" ? undefined : items().find(value => relatedNames(value).includes(key)));
@@ -214,6 +215,12 @@ export class HTMLCollection<T extends NamedElement, Named = T> implements Iterab
       },
       has(target, key) {
         return Reflect.has(target, key) || typeof key === "string" && item(key) !== undefined;
+      },
+      set(target, key, value, receiver) {
+        const index = write === undefined ? -1 : indexOfKey(key);
+        if (index < 0) return Reflect.set(target, key, value, receiver);
+        write!(index, value);
+        return true;
       },
       ownKeys(target) {
         const keys = Reflect.ownKeys(target);

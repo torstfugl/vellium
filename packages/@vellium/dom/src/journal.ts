@@ -81,6 +81,11 @@ export const ElementState = {
   Modal: 1 << 13,
   TopmostModal: 1 << 14,
   PopoverOpen: 1 << 15,
+  /** The user has been at a control, so :user-valid and :user-invalid can match. */
+  Touched: 1 << 16,
+  OutOfRange: 1 << 17,
+  /** A custom element that takes part in constraint validation. */
+  Validates: 1 << 18,
 } as const;
 
 export const ListenerFlags = {

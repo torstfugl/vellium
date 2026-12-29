@@ -161,9 +161,15 @@ impl ElementState {
     /// The element is a showing popover, so `:popover-open` matches it. The
     /// engine also puts it in the top layer, after the popovers shown before.
     pub const POPOVER_OPEN: Self = Self(1 << 15);
+    /// The user has been at a control, so `:user-valid` and `:user-invalid`
+    /// can match it.
+    pub const TOUCHED: Self = Self(1 << 16);
+    pub const OUT_OF_RANGE: Self = Self(1 << 17);
+    /// A custom element that takes part in constraint validation.
+    pub const VALIDATES: Self = Self(1 << 18);
 
     pub const fn from_bits(bits: u32) -> Option<Self> {
-        if bits >> 16 == 0 {
+        if bits >> 19 == 0 {
             Some(Self(bits))
         } else {
             None

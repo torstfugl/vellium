@@ -35,6 +35,7 @@ import { renderedInnerText } from "./inner-text.js";
 import type { DOMFile } from "./file-list.js";
 import { AbortController, AbortSignal } from "./abort.js";
 import { hasTransientActivation } from "./activation.js";
+import { sanitizeDate } from "./input-values.js";
 import { sliderKey, syncSlider } from "./range-input.js";
 import { computedStyle, CSSStyleDeclaration, type InlineStyle, type StyleChanges } from "./style.js";
 import { hasNodeIterators, NodeFilter, NodeIterator, nodeIterator, nodeIteratorsBeforeRemove, TreeWalker, treeWalker } from "./tree-walker.js";
@@ -45,7 +46,7 @@ import {
 } from "./range.js";
 import { documentSelection, editingHostFocused, holdSelectionChange, publishSelection, scheduleControl, scopedSelection, Selection, selectionAtControl, selectionTreeChanged, textControlFocused, textControlSelectionChanged } from "./selection.js";
 import {
-  ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved,
+  ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved, isFormAssociated,
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
   lookupDefinition, markCustom, markFailed, reportException,
 } from "./custom-elements.js";
@@ -1112,6 +1113,7 @@ type ShadowRootInit = {
 type ShadowRootState = ShadowRootInit & {
   host: Element;
   declarative: boolean;
+  slotNameOf?: (child: Node) => string;
   /** The shadow tree's slots in tree order, until a slot is inserted or removed. */
   slots?: HTMLSlotElement[];
   adopted: AdoptedSheets;
@@ -1222,10 +1224,17 @@ function attachShadowRoot(element: Element, init: ShadowRootInit): ShadowRoot {
   return new ShadowRoot(shadowToken, element, init);
 }
 
-/** A shadow root for the parts of a form control, which script cannot reach. */
-export function controlShadow(element: Element): ShadowRoot {
-  return new ShadowRoot(shadowToken, element, { mode: "closed", delegatesFocus: false, slotAssignment: "named", clonable: false, serializable: false });
+/**
+ * A shadow root for the parts of a form control, which script cannot reach.
+ * `slotNameOf` gives the slot of a child that has no say in it.
+ */
+export function controlShadow(element: Element, slotNameOf?: (child: Node) => string): ShadowRoot {
+  const root = new ShadowRoot(shadowToken, element, { mode: "closed", delegatesFocus: false, slotAssignment: "named", clonable: false, serializable: false });
+  shadowState(root).slotNameOf = slotNameOf;
+  return root;
 }
+/** Puts the children in the slots that are theirs now, after the slots or their names changed. */
+export { assignSlottablesForTree as assignSlots };
 
 type GetHTMLOptions = { serializableShadowRoots?: boolean; shadowRoots?: readonly ShadowRoot[] };
 
@@ -1314,6 +1323,16 @@ class ElementStyle implements InlineStyle {
 
 /** HTML elements that `treeChanged` has something to do for. */
 const reactingElements = new Set(["input", "style", "link", "script", "iframe"]);
+
+/** What builds the shadow tree of an element that has parts of its own, or brings it up to date, once it is in the page. */
+const partBuilders = new Map<string, (element: HTMLElement) => void>();
+export function buildParts(localName: string, build: (element: HTMLElement) => void): void {
+  partBuilders.set(localName, build);
+  reactingElements.add(localName);
+}
+function syncParts(node: Node): void {
+  if (implementsNode(node, HTMLElement) && node.isConnected) partBuilders.get(node.localName)?.(node);
+}
 
 export class Element extends ParentNode {
   readonly localName: string;
@@ -1748,7 +1767,7 @@ export class NamedNodeMap implements Iterable<Attr> {
 }
 Object.defineProperty(NamedNodeMap.prototype, Symbol.toStringTag, { value: "NamedNodeMap", configurable: true });
 
-const attributeChanged: unique symbol = sharedSymbol("document.attributeChanged") as typeof attributeChanged;
+export const attributeChanged: unique symbol = sharedSymbol("document.attributeChanged") as typeof attributeChanged;
 
 /**
  * Where document.ts calls the Popover API, which popover.ts installs after
@@ -1768,6 +1787,26 @@ export const popoverHooks = {
   /** A dialog is about to open: a showing popover dialog cannot open as a modal, and the popovers it is not inside close. */
   dialogOpening(_dialog: HTMLDialogElement, _modal: boolean): void {},
 };
+
+/** Where document.ts tells form-validation.ts, which loads after it, of what happens to controls. */
+export const formHooks = {
+  /** An attribute of a control or fieldset changed that can make it valid or invalid. */
+  attributeChanged(_control: Element, _name: string): void {},
+  /** The value, or what is checked or selected. `edited` tells whether the user or a script did it. */
+  changed(_control: Element, _edited?: boolean): void {},
+  /** An invalid control went in or out of the tree. */
+  moved(_control: Element): void {},
+  /** A control came with the packed document. */
+  parsed(_control: Element): void {},
+  touched(_control: Element, _touched: boolean): void {},
+  /** The engine is about to look at the page. */
+  settle(_document: Document): void {},
+  /** Checks what a form is about to submit and tells the user what is wrong. */
+  canSubmit(_form: HTMLFormElement, _submitter: HTMLElement | null): boolean { return true; },
+};
+
+const constrainingAttributes = new Set(["required", "pattern", "min", "max", "step", "minlength", "maxlength", "type", "multiple", "disabled",
+  "readonly", "value", "checked", "name", "form", "size"]);
 
 /** Whether the element is a dialog that is open as a modal, on top of the document's other content. */
 export function isModalDialog(element: Element): boolean {
@@ -1801,8 +1840,8 @@ function formControl(element: Element): element is HTMLInputElement | HTMLTextAr
 }
 
 export function disabledControl(element: Element): boolean {
-  if (!formControl(element)) return false;
-  if (element.disabled) return true;
+  if (!formControl(element) && !isFormAssociated(element)) return false;
+  if (element.hasAttribute("disabled")) return true;
   for (let parent = element.parentElement; parent !== null; parent = parent.parentElement) {
     if (parent.localName !== "fieldset" || parent.namespaceURI !== HTML_NAMESPACE || !parent.hasAttribute("disabled")) continue;
     const legend = [...parent.children].find(child => child.localName === "legend" && child.namespaceURI === HTML_NAMESPACE);
@@ -2465,6 +2504,8 @@ function isBuiltinInterface(constructor: Function): boolean {
 
 /** The attributes that `HTMLElement` does something for. */
 const watchedAttributes = new Set(["popover", "popovertarget", "contenteditable", "href", "disabled", "readonly"]);
+/** The controls that can have a constraint, by the names of their elements. */
+const constrainable = new Set(["input", "textarea", "select"]);
 
 export class HTMLElement extends Element {
   declare onclick: Handler;
@@ -2562,6 +2603,9 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
+    if (constrainingAttributes.has(name) && (constrainable.has(this.localName) || name === "disabled" && this.localName === "fieldset")) {
+      formHooks.attributeChanged(this, name);
+    }
     if (!watchedAttributes.has(name)) return;
     if (name === "popover" || name === "popovertarget") popoverHooks.attributeChanged(this, name);
     if (name === "contenteditable") {
@@ -2703,7 +2747,7 @@ export function queueDocumentTask(document: Document, task: () => void): void {
   }
 }
 
-function selectRange(element: TextControl, start: number, end: number, direction?: string): void {
+export function selectRange(element: TextControl, start: number, end: number, direction?: string): void {
   if (implementsNode(element, HTMLInputElement) && !selectionTypes.has(element.type)) {
     fail("InvalidStateError", "The input type does not support selection");
   }
@@ -2733,7 +2777,7 @@ const userValue: unique symbol = sharedSymbol("document.userValue") as typeof us
 const userChecked: unique symbol = sharedSymbol("document.userChecked") as typeof userChecked;
 const cloneInput: unique symbol = sharedSymbol("document.cloneInput") as typeof cloneInput;
 const copiedInputState: unique symbol = sharedSymbol("document.copiedInputState") as typeof copiedInputState;
-const resetControl: unique symbol = sharedSymbol("document.resetControl") as typeof resetControl;
+export const resetControl: unique symbol = sharedSymbol("document.resetControl") as typeof resetControl;
 const openFile: unique symbol = sharedSymbol("document.openFile") as typeof openFile;
 
 const sliderAttributes = new Set(["type", "min", "max", "step", "value", "class", "style"]);
@@ -2781,15 +2825,18 @@ export class HTMLInputElement extends HTMLElement {
     if (type === "file") {
       if (value !== "") fail("InvalidStateError", "File value can only be cleared");
       this.#files = null;
+      formHooks.changed(this, false);
       return;
     }
     if (this[userValue](type === "number" ? this.#sanitize(value) : value)) editingHistory.delete(this);
+    formHooks.changed(this, false);
   }
 
   get files(): FileList | null { return this.type === "file" ? this.#files ??= fileList() : null; }
   set files(files: FileList | null) {
     if (files !== null && !(files instanceof FileList)) throw new TypeError("Expected a FileList");
     if (this.type === "file" && files !== null) this.#files = files;
+    formHooks.changed(this);
   }
 
   async [openFile](open: NonNullable<PlatformActions["open"]>): Promise<void> {
@@ -2805,6 +2852,7 @@ export class HTMLInputElement extends HTMLElement {
         return;
       }
       this.#files = fileList(multiple ? result : result.slice(0, 1));
+      formHooks.touched(this, true);
       dispatchTrustedEvent(this, new Event("input", { bubbles: true, composed: true }));
       dispatchTrustedEvent(this, new Event("change", { bubbles: true }));
     } finally {
@@ -2816,6 +2864,7 @@ export class HTMLInputElement extends HTMLElement {
     const previous = this[shownText];
     this.#value = this.type === "number" ? value : this.#sanitize(value);
     if (previous === this[shownText]) return false;
+    formHooks.changed(this);
     if (!preview) {
       if (this.type === "range") syncSlider(this, false);
       writeControlValue(this);
@@ -2837,7 +2886,7 @@ export class HTMLInputElement extends HTMLElement {
       case "color": return /^#[0-9a-f]{6}$/i.test(value) ? lowerAscii(value) : "#000000";
       case "email":
       case "url": return value.replace(/[\r\n]/g, "").trim();
-      default: return value.replace(/[\r\n]/g, "");
+      default: return sanitizeDate(this.type, value) ?? value.replace(/[\r\n]/g, "");
     }
   }
 
@@ -2850,7 +2899,10 @@ export class HTMLInputElement extends HTMLElement {
   [userChecked](value: boolean): void {
     const previous = this.checked;
     this.#checked = value;
-    if (previous !== this.checked) stateOn(this, ElementState.Checked, this.checked);
+    if (previous !== this.checked) {
+      stateOn(this, ElementState.Checked, this.checked);
+      formHooks.changed(this);
+    }
     this.syncRadioGroup();
   }
 
@@ -2884,6 +2936,8 @@ export class HTMLInputElement extends HTMLElement {
     writeValue(this, textOf(this));
     stateOn(this, ElementState.Checked, this.checked);
     this.syncRadioGroup();
+    formHooks.changed(this, false);
+    formHooks.touched(this, false);
   }
 
   *radioGroup(): IterableIterator<HTMLInputElement> {
@@ -2936,7 +2990,9 @@ export class HTMLInputElement extends HTMLElement {
   }
   select(): void { selectAll(this); }
 }
-reflect(HTMLInputElement.prototype, { name: "name", placeholder: "placeholder", min: "min", max: "max", step: "step", accept: "accept", autoComplete: "autocomplete" });
+reflect(HTMLInputElement.prototype, {
+  name: "name", placeholder: "placeholder", min: "min", max: "max", step: "step", accept: "accept", autocomplete: "autocomplete", pattern: "pattern",
+});
 reflect(HTMLInputElement.prototype, { disabled: "disabled", readOnly: "readonly", required: "required", multiple: "multiple", autofocus: "autofocus" }, true);
 
 export class HTMLTextAreaElement extends HTMLElement {
@@ -2947,12 +3003,16 @@ export class HTMLTextAreaElement extends HTMLElement {
   get form(): HTMLFormElement | null { return formFor(this); }
   get type(): string { return "textarea"; }
   get value(): string { return this.#value ?? this.defaultValue.replace(/\r\n?/g, "\n"); }
-  set value(value: string) { if (this[userValue](String(value ?? ""))) editingHistory.delete(this); }
+  set value(value: string) {
+    if (this[userValue](String(value ?? ""))) editingHistory.delete(this);
+    formHooks.changed(this, false);
+  }
 
   [userValue](value: string, preview = false): boolean {
     const previous = this.value;
     this.#value = value.replace(/\r\n?/g, "\n");
     if (previous === this.value) return false;
+    formHooks.changed(this);
     if (!preview) {
       writeControlValue(this);
       moveCaret(this, this.value);
@@ -2976,9 +3036,14 @@ export class HTMLTextAreaElement extends HTMLElement {
     selectRange(this, start, end, direction);
   }
   select(): void { selectAll(this); }
-  [resetControl](): void { this.#value = null; writeValue(this, textOf(this)); }
+  [resetControl](): void {
+    this.#value = null;
+    writeValue(this, textOf(this));
+    formHooks.changed(this, false);
+    formHooks.touched(this, false);
+  }
 }
-reflect(HTMLTextAreaElement.prototype, { name: "name", placeholder: "placeholder", wrap: "wrap", autoComplete: "autocomplete" });
+reflect(HTMLTextAreaElement.prototype, { name: "name", placeholder: "placeholder", wrap: "wrap", autocomplete: "autocomplete" });
 reflect(HTMLTextAreaElement.prototype, { disabled: "disabled", readOnly: "readonly", required: "required", autofocus: "autofocus" }, true);
 
 function selectFor(option: HTMLOptionElement): HTMLSelectElement | null {
@@ -2992,9 +3057,12 @@ const resetOption: unique symbol = sharedSymbol("document.resetOption") as typeo
 
 export class HTMLOptionElement extends HTMLElement {
   #selected: boolean | null = null;
+  /** A script or the user selected it, so its attribute no longer does. */
+  #dirty = false;
   declare disabled: boolean;
 
   get form(): HTMLFormElement | null { return selectFor(this)?.form ?? null; }
+  get index(): number { return Math.max(0, [...selectFor(this)?.options ?? []].indexOf(this)); }
   get value(): string { return this.getAttribute("value") ?? this.text; }
   set value(value: string) { this.setAttribute("value", value); }
   get text(): string { return (this.textContent ?? "").replace(/[\t\n\f\r ]+/g, " ").trim(); }
@@ -3005,42 +3073,108 @@ export class HTMLOptionElement extends HTMLElement {
   set defaultSelected(value: boolean) { this.toggleAttribute("selected", Boolean(value)); }
   get selected(): boolean { return this.#selected ?? this.defaultSelected; }
   set selected(value: boolean) {
-    this[selectionState](Boolean(value));
+    this[selectionState](Boolean(value), true);
     selectFor(this)?.updateSelection(this.selected ? this : undefined);
   }
 
-  [selectionState](selected: boolean): void {
+  [selectionState](selected: boolean, dirty = false): void {
     const previous = this.selected;
     this.#selected = selected;
-    if (previous !== selected) stateOn(this, ElementState.Selected, selected);
+    if (dirty) this.#dirty = true;
+    if (previous === selected) return;
+    stateOn(this, ElementState.Selected, selected);
+    const select = selectFor(this);
+    if (select !== null) formHooks.changed(select);
   }
 
   [resetOption](): void {
     this.#selected = null;
+    this.#dirty = false;
     stateOn(this, ElementState.Selected, this.selected);
   }
 
   override [attributeChanged](name: string, _oldValue?: string | null): void {
     super[attributeChanged](name);
-    if (name === "selected" && this.#selected === null) {
+    if (name === "selected" && !this.#dirty) {
+      this.#selected = null;
       stateOn(this, ElementState.Selected, this.selected);
       selectFor(this)?.updateSelection(this.selected ? this : undefined);
+    }
+    if (name === "disabled") {
+      const select = selectFor(this);
+      if (select !== null && select.selectedIndex < 0) select.updateSelection();
     }
   }
 }
 reflect(HTMLOptionElement.prototype, { disabled: "disabled" }, true);
 
+const optionsToken = Symbol("HTMLOptionsCollection constructor");
+const selectOf = new WeakMap<object, HTMLSelectElement>();
+
+export class HTMLOptionsCollection extends HTMLCollection<HTMLOptionElement> {
+  constructor(token: symbol, select: HTMLSelectElement) {
+    if (token !== optionsToken) throw new TypeError("Illegal constructor");
+    super(() => [...descendants(select)].filter(
+      (option): option is HTMLOptionElement => implementsNode(option, HTMLOptionElement) && selectFor(option) === select,
+    ), undefined, (index, value) => {
+      if (value === null || value === undefined) { this.remove(index); return; }
+      if (!implementsNode(value, HTMLOptionElement)) throw new TypeError("parameter 2 is not of type 'HTMLOptionElement'.");
+      const old = this.item(index);
+      if (old !== null) { old.parentNode!.replaceChild(value, old); return; }
+      this.length = index;
+      select.appendChild(value);
+    });
+    selectOf.set(this, select);
+  }
+  override get length(): number { return super.length; }
+  override set length(value: number) {
+    const length = Number(value) >>> 0, now = this.length;
+    // As in Chromium, a list does not grow by more than this.
+    if (length > now && length > 100_000) return;
+    const select = selectOf.get(this)!;
+    if (length < now) for (const option of [...this].slice(length)) option.remove();
+    else if (length > now) select.append(...Array.from({ length: length - now }, () => select.ownerDocument.createElement("option")));
+  }
+  get selectedIndex(): number { return selectOf.get(this)!.selectedIndex; }
+  set selectedIndex(value: number) { selectOf.get(this)!.selectedIndex = value; }
+  add(element: HTMLElement, before: HTMLElement | number | null = null): void {
+    if (!implementsNode(element, HTMLElement) || element.localName !== "option" && element.localName !== "optgroup") {
+      throw new TypeError("The provided value is not of type '(HTMLOptGroupElement or HTMLOptionElement)'.");
+    }
+    // As in Chromium, only an index can lead into a group.
+    const at = implementsNode(before, Node) || before === null ? null : this.item(Number(before) | 0);
+    if (at === null) selectOf.get(this)!.insertBefore(element, implementsNode(before, Node) ? before : null);
+    else at.parentNode!.insertBefore(element, at);
+  }
+  remove(index: number): void {
+    if (arguments.length === 0) throw new TypeError("remove requires an index");
+    index = Number(index) | 0;
+    if (index >= 0) this.item(index)?.remove();
+  }
+}
+
 export class HTMLSelectElement extends HTMLElement {
-  #options = new NodeList(() => [...descendants(this)].filter(
-    (option): option is HTMLOptionElement => implementsNode(option, HTMLOptionElement) && selectFor(option) === this,
-  ));
+  #options?: HTMLOptionsCollection;
+  #selected?: HTMLCollection<HTMLOptionElement>;
   declare name: string;
   declare disabled: boolean;
   declare multiple: boolean;
 
   get form(): HTMLFormElement | null { return formFor(this); }
-  get options(): NodeList<HTMLOptionElement> { return this.#options; }
-  get length(): number { return this.#options.length; }
+  get options(): HTMLOptionsCollection { return this.#options ??= new HTMLOptionsCollection(optionsToken, this); }
+  get selectedOptions(): HTMLCollection<HTMLOptionElement> {
+    return this.#selected ??= new HTMLCollection(() => [...this.options].filter(option => option.selected));
+  }
+  get length(): number { return this.options.length; }
+  set length(value: number) { this.options.length = value; }
+  item(index: number): HTMLOptionElement | null { return this.options.item(index); }
+  namedItem(name: string): HTMLOptionElement | null { return this.options.namedItem(name); }
+  add(element: HTMLElement, before?: HTMLElement | number | null): void { this.options.add(element, before); }
+  /** Without an index this is the remove() of every element. */
+  override remove(index?: number): void {
+    if (arguments.length === 0) super.remove();
+    else this.options.remove(index!);
+  }
   get type(): string { return this.multiple ? "select-multiple" : "select-one"; }
   get size(): number { return Math.max(0, Number.parseInt(this.getAttribute("size") ?? "", 10) | 0); }
   set size(value: number) { this.setAttribute("size", String(value >>> 0)); }
@@ -3048,7 +3182,7 @@ export class HTMLSelectElement extends HTMLElement {
   get selectedIndex(): number { return [...this.options].findIndex(option => option.selected); }
   set selectedIndex(value: number) {
     const target = this.options.item(value | 0);
-    for (const option of this.options) option[selectionState](option === target);
+    for (const option of this.options) option[selectionState](option === target, option === target);
     writeValue(this, target?.value ?? "");
   }
 
@@ -3059,25 +3193,29 @@ export class HTMLSelectElement extends HTMLElement {
   }
 
   updateSelection(preferred?: HTMLOptionElement): void {
+    formHooks.changed(this);
     if (this.multiple) return;
     const options = [...this.options];
     const selected = preferred ?? options.findLast(option => option.selected);
-    const target = selected ?? (this.size <= 1 ? options.find(option => !option.disabled && !option.parentElement?.hasAttribute("disabled")) : undefined);
+    const target = selected ?? (this.size <= 1 ? options.find(option => !option.disabled && !(option.parentElement !== this && option.parentElement!.hasAttribute("disabled"))) : undefined);
     for (const option of options) if (option.selected !== (option === target)) option[selectionState](option === target);
   }
 
   override [attributeChanged](name: string, _oldValue?: string | null): void {
     super[attributeChanged](name);
-    if (name === "size" || name === "multiple") this.updateSelection();
+    // Of several selected options the first stays, when only one can.
+    if (name === "size" || name === "multiple") this.updateSelection(this.options.item(this.selectedIndex) ?? undefined);
   }
 
   [resetControl](): void {
     for (const option of this.options) option[resetOption]();
     this.updateSelection();
     writeValue(this, this.value);
+    formHooks.changed(this);
+    formHooks.touched(this, false);
   }
 }
-reflect(HTMLSelectElement.prototype, { name: "name", autoComplete: "autocomplete" });
+reflect(HTMLSelectElement.prototype, { name: "name", autocomplete: "autocomplete" });
 reflect(HTMLSelectElement.prototype, { disabled: "disabled", multiple: "multiple", required: "required", autofocus: "autofocus" }, true);
 
 function leaveModal(dialog: HTMLDialogElement): void {
@@ -3155,14 +3293,20 @@ export class HTMLButtonElement extends HTMLElement {
 reflect(HTMLButtonElement.prototype, { name: "name", value: "value" });
 reflect(HTMLButtonElement.prototype, { disabled: "disabled", autofocus: "autofocus" }, true);
 
-type FormControl = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement;
-
-function associatedControls(form: HTMLFormElement): FormControl[] {
-  return [...descendants(form.getRootNode())].filter((node): node is FormControl =>
-    implementsNode(node, Element) && formControl(node) && node.form === form);
+/** The elements that a form lists, beside form-associated custom elements. */
+const listedNames = new Set(["input", "textarea", "select", "button", "output", "fieldset", "object"]);
+function listed(node: Node): node is HTMLElement {
+  return implementsNode(node, HTMLElement) && (listedNames.has(node.localName) || isFormAssociated(node));
 }
 
-export class RadioNodeList extends NodeList<FormControl> {
+/** The controls of a form, or those inside a fieldset. */
+export function formControls(owner: HTMLElement): HTMLElement[] {
+  const form = implementsNode(owner, HTMLFormElement);
+  return [...descendants(form ? owner.getRootNode() : owner)].filter((node): node is HTMLElement =>
+    listed(node) && (!form || formFor(node) === owner));
+}
+
+export class RadioNodeList extends NodeList<HTMLElement> {
   get value(): string {
     for (const item of this) if (implementsNode(item, HTMLInputElement) && item.type === "radio" && item.checked) return item.value;
     return "";
@@ -3176,10 +3320,10 @@ export class RadioNodeList extends NodeList<FormControl> {
   }
 }
 
-export class HTMLFormControlsCollection extends HTMLCollection<FormControl, FormControl | RadioNodeList> {
+export class HTMLFormControlsCollection extends HTMLCollection<HTMLElement, HTMLElement | RadioNodeList> {
   constructor(token: symbol, form: HTMLFormElement) {
     if (token !== formControlsToken) throw new TypeError("Illegal constructor");
-    const controls = () => associatedControls(form).filter(
+    const controls = () => formControls(form).filter(
       control => !(implementsNode(control, HTMLInputElement) && control.type === "image"));
     super(controls, name => {
       const matches = () => controls().filter(control => control.id === name || getFormName(control) === name);
@@ -3200,7 +3344,7 @@ function formElements(form: HTMLFormElement): HTMLFormControlsCollection {
   return list;
 }
 
-function getFormName(control: FormControl): string { return control.getAttribute("name") ?? ""; }
+function getFormName(control: HTMLElement): string { return control.getAttribute("name") ?? ""; }
 
 export function formDataEntries(form: HTMLFormElement, submitter: HTMLInputElement | HTMLButtonElement | null,
                                 emptyFile: () => DOMFile): [string, string | DOMFile][] {
@@ -3209,7 +3353,7 @@ export function formDataEntries(form: HTMLFormElement, submitter: HTMLInputEleme
     if (submitter.form !== form) fail("NotFoundError", "The submitter belongs to a different form");
   }
   const entries: [string, string | DOMFile][] = [];
-  for (const control of associatedControls(form)) {
+  for (const control of formControls(form)) {
     if (disabledControl(control)) continue;
     const name = getFormName(control);
     if (implementsNode(control, HTMLInputElement) && control.type === "image") {
@@ -3256,10 +3400,7 @@ export class HTMLFormElement extends HTMLElement {
 
   reset(): void {
     if (!dispatchTrustedEvent(this, new Event("reset", { bubbles: true, cancelable: true }))) return;
-    for (const node of descendants(this.getRootNode())) {
-      if ((implementsNode(node, HTMLInputElement) || implementsNode(node, HTMLTextAreaElement) ||
-          implementsNode(node, HTMLSelectElement)) && node.form === this) node[resetControl]();
-    }
+    for (const control of formControls(this)) (control as { [resetControl]?(): void })[resetControl]?.();
   }
 
   get method(): string {
@@ -3293,9 +3434,9 @@ export class HTMLLabelElement extends HTMLElement {
 }
 reflect(HTMLLabelElement.prototype, { htmlFor: "for" });
 
-function labelable(element: Element): element is HTMLElement {
+export function labelable(element: Element): element is HTMLElement {
   return formControl(element) ? !(implementsNode(element, HTMLInputElement) && element.type === "hidden") :
-    implementsNode(element, HTMLElement) && ["meter", "output", "progress"].includes(element.localName);
+    implementsNode(element, HTMLElement) && (["meter", "output", "progress"].includes(element.localName) || isFormAssociated(element));
 }
 
 function isSubmitter(element: unknown): element is HTMLButtonElement | HTMLInputElement {
@@ -3304,6 +3445,7 @@ function isSubmitter(element: unknown): element is HTMLButtonElement | HTMLInput
 }
 
 function submitForm(form: HTMLFormElement, submitter: HTMLElement | null, time?: number): void {
+  if (!form.isConnected || !formHooks.canSubmit(form, submitter)) return;
   dispatchTrustedEvent(form, new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter }), time);
 }
 
@@ -3320,6 +3462,7 @@ function toggling(input: HTMLInputElement, event: MouseEvent): (canceled: boolea
       if (previous !== undefined && [...input.radioGroup()].includes(previous)) previous[userChecked](true);
       if (!radio && input.indeterminate !== indeterminate) input.indeterminate = indeterminate;
     } else if ((!radio || !checked) && input.isConnected) {
+      formHooks.touched(input, true);
       dispatchTrustedEvent(input, new Event("input", { bubbles: true, composed: true }), event.timeStamp);
       dispatchTrustedEvent(input, new Event("change", { bubbles: true }), event.timeStamp);
     }
@@ -3327,8 +3470,14 @@ function toggling(input: HTMLInputElement, event: MouseEvent): (canceled: boolea
 }
 
 export function detailsForSummary(element: Element): Element | null {
+  if (element.localName !== "summary" || element.namespaceURI !== HTML_NAMESPACE) return null;
   const parent = element.parentElement;
-  return element.namespaceURI === HTML_NAMESPACE && element.localName === "summary" && parent?.localName === "details" &&
+  // The one that a <details> without a summary shows is in its shadow tree.
+  if (parent?.localName === "slot") {
+    const host = nodeState(rootOf(element)).host;
+    return host !== undefined && (host as Element).localName === "details" ? host as Element : null;
+  }
+  return parent?.localName === "details" &&
     [...parent.children].find(child => child.namespaceURI === HTML_NAMESPACE && child.localName === "summary") === element ? parent : null;
 }
 
@@ -3687,13 +3836,17 @@ const uncommitted = new WeakMap<TextControl, string>();
 function commitChange(control: TextControl, time?: number): void {
   const before = uncommitted.get(control);
   uncommitted.delete(control);
-  if (before !== undefined && before !== control.value) dispatchTrustedEvent(control, new Event("change", { bubbles: true }), time);
+  if (before === undefined) return;
+  formHooks.touched(control, true);
+  if (before === control.value) return;
+  dispatchTrustedEvent(control, new Event("change", { bubbles: true }), time);
 }
 
 /** Edits the value and then the selection, which reports only whether it is another one in the end. */
 function editValue(control: TextControl, before: ControlSelection, edit: () => boolean): boolean {
   if (!uncommitted.has(control)) uncommitted.set(control, control.value);
   const changed = holdSelectionChange(control, edit);
+  if (changed) formHooks.changed(control, true);
   const { start, end } = selectionFor(control);
   if (start !== before.start || end !== before.end) scheduleControl(control);
   return changed;
@@ -4848,7 +5001,10 @@ const htmlElementTypes = new Map<string, typeof HTMLElement>([
   ["select", HTMLSelectElement], ["button", HTMLButtonElement], ["form", HTMLFormElement], ["label", HTMLLabelElement], ["iframe", HTMLIFrameElement],
   ["a", HTMLAnchorElement], ["canvas", HTMLCanvasElement], ["img", HTMLImageElement], ["script", HTMLScriptElement], ["style", HTMLStyleElement], ["link", HTMLLinkElement],
 ]);
-const elementInterfaces = new Set<typeof HTMLElement>();
+const elementInterfaces = new Set<Function>();
+
+/** Puts an interface on every window that is not one of an element. */
+export function exposeInterface(type: Function): void { elementInterfaces.add(type); }
 
 /** Makes `type` the interface of HTML elements with these local names and exposes it on windows. */
 export function defineElementInterface(type: typeof HTMLElement, ...localNames: string[]): void {
@@ -4859,6 +5015,11 @@ export function defineElementInterface(type: typeof HTMLElement, ...localNames: 
 }
 
 /** Marks the nodes above one that reacts, so that a change to any of them looks for it. */
+export function noteControl(control: Element): void {
+  nodeState(control).reacts = true;
+  if (control.parentNode !== null) noteReacting(control.parentNode);
+}
+
 function noteReacting(parent: Node): void {
   for (let node: Node | null = parent; node !== null;) {
     const state = nodeState(node);
@@ -4892,6 +5053,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
       child.syncRadioGroup();
       if (child.type === "range") syncSlider(child, true);
     }
+    syncParts(child);
     if (implementsNode(child, HTMLStyleElement)) syncStyleText(child);
     if (implementsNode(child, HTMLLinkElement)) syncLinkSheet(child);
     if (implementsNode(child, HTMLScriptElement) && child.isConnected && !parserInsertedScripts.has(child)) {
@@ -4899,11 +5061,14 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     }
     if (implementsNode(child, HTMLIFrameElement)) connectFrame(child);
     customElementInserted(child, connected);
+    if (implementsNode(child, Element)) formHooks.moved(child);
     for (const node of shadowIncludingDescendants(child)) {
+      if (implementsNode(node, Element)) formHooks.moved(node);
       if (implementsNode(node, HTMLInputElement)) {
         if (node.type === "radio") node.syncRadioGroup();
         else if (node.type === "range") syncSlider(node, true);
       }
+      syncParts(node);
       if (implementsNode(node, HTMLStyleElement)) syncStyleText(node);
       if (implementsNode(node, HTMLLinkElement)) syncLinkSheet(node);
       if (implementsNode(node, HTMLScriptElement) && node.isConnected && !parserInsertedScripts.has(node)) {
@@ -4922,7 +5087,9 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     if (implementsNode(child, HTMLIFrameElement)) disconnectFrame(child);
     if (isSheetOwner(child)) removeSheet(child);
     customElementRemoved(child, parentConnected);
+    if (reacts && implementsNode(child, Element)) formHooks.moved(child);
     if (reacts) for (const node of shadowIncludingDescendants(child)) {
+      if (implementsNode(node, Element)) formHooks.moved(node);
       if (implementsNode(node, HTMLIFrameElement)) disconnectFrame(node);
       if (isSheetOwner(node)) removeSheet(node);
       customElementRemoved(node, parentConnected);
@@ -4980,7 +5147,7 @@ function findSlot(slottable: Node, open = false): HTMLSlotElement | null {
   if (state.slotAssignment === "manual") {
     return slotsIn(shadow).find(slot => (slotStates.get(slot) ?? noSlotState).manual.includes(slottable)) ?? null;
   }
-  const name = implementsNode(slottable, Element) ? slottable.getAttributeNS(null, "slot") ?? "" : "";
+  const name = state.slotNameOf?.(slottable) ?? (implementsNode(slottable, Element) ? slottable.getAttributeNS(null, "slot") ?? "" : "");
   return slotsIn(shadow).find(slot => slotName(slot) === name) ?? null;
 }
 
@@ -5004,13 +5171,19 @@ function findFlattenedSlottables(slot: HTMLSlotElement): Node[] {
     findFlattenedSlottables(node) : [node]);
 }
 
+/** No script can listen at the slots of an element's own parts. */
+function slotChanged(slot: Node): void {
+  const root = rootOf(slot);
+  if (!implementsNode(root, ShadowRoot) || shadowState(root).slotNameOf === undefined) signalSlotChange(slot);
+}
+
 /** DOM's "assign slottables". */
 function assignSlottables(slot: HTMLSlotElement): void {
   const slottables = findSlottables(slot);
   const state = slotState(slot);
   const previous = state.assigned;
   if (slottables.length === previous.length && slottables.every((node, index) => node === previous[index])) return;
-  signalSlotChange(slot);
+  slotChanged(slot);
   state.assigned = slottables;
   for (const node of previous) {
     if (nodeState(node).assignedSlot === slot && !slottables.includes(node)) nodeState(node).assignedSlot = null;
@@ -5022,6 +5195,14 @@ function assignSlottables(slot: HTMLSlotElement): void {
     journal.record(Opcode.AssignSlot, id, 0, 0);
     for (const node of slottables) journal.record(Opcode.AssignSlot, id, nodeId(node), 0);
   }
+}
+
+/** What assignSlottables() does when the host's last child is all that is new. */
+function appendToSlot(slot: HTMLSlotElement, child: Node): void {
+  slotChanged(slot);
+  slotState(slot).assigned.push(child);
+  nodeState(child).assignedSlot = slot;
+  journalFor(slot)?.record(Opcode.AssignSlot, nodeId(slot), nodeId(child), 0);
 }
 
 function assignSlottablesForTree(root: Node): void {
@@ -5040,10 +5221,16 @@ function hasSlot(node: Node): boolean {
 /** DOM's insertion steps for slots: the node's own slot, an emptied slot's fallback, and moved slots. */
 function insertedIntoSlots(parent: Node, child: Node): void {
   const shadow = nodeState(parent).shadow;
-  if (shadow !== undefined && shadowState(shadow).slotAssignment === "named" && isSlottable(child)) assignASlot(child);
+  if (shadow !== undefined && shadowState(shadow).slotAssignment === "named" && isSlottable(child)) {
+    const slot = findSlot(child);
+    // A child that takes a slot by its place can push another one out.
+    if (slot !== null && shadowState(shadow).slotNameOf && slotName(slot) !== "") assignSlottablesForTree(shadow);
+    else if (slot !== null && childrenOf(parent).at(-1) === child && !nodeState(child).assignedSlot) appendToSlot(slot, child);
+    else if (slot !== null) assignSlottables(slot);
+  }
   const root = rootOf(parent);
   if (!implementsNode(root, ShadowRoot)) return;
-  if (implementsNode(parent, HTMLSlotElement) && slotState(parent).assigned.length === 0) signalSlotChange(parent);
+  if (implementsNode(parent, HTMLSlotElement) && slotState(parent).assigned.length === 0) slotChanged(parent);
   if (hasSlot(child)) {
     shadowState(root).slots = undefined;
     assignSlottablesForTree(root);
@@ -5052,10 +5239,15 @@ function insertedIntoSlots(parent: Node, child: Node): void {
 
 function removedFromSlots(parent: Node, child: Node): void {
   const assigned = nodeState(child).assignedSlot;
-  if (assigned) assignSlottables(assigned);
+  if (assigned) {
+    const own = rootOf(assigned);
+    // Another child can take the place of the one that went.
+    if (implementsNode(own, ShadowRoot) && shadowState(own).slotNameOf && slotName(assigned) !== "") assignSlottablesForTree(own);
+    else assignSlottables(assigned);
+  }
   const root = rootOf(parent);
   if (!implementsNode(root, ShadowRoot)) return;
-  if (implementsNode(parent, HTMLSlotElement) && slotState(parent).assigned.length === 0) signalSlotChange(parent);
+  if (implementsNode(parent, HTMLSlotElement) && slotState(parent).assigned.length === 0) slotChanged(parent);
   if (hasSlot(child)) {
     shadowState(root).slots = undefined;
     assignSlottablesForTree(root);
@@ -5189,6 +5381,39 @@ function recordElement(document: Document, id: number, name: string, namespace: 
   const tag = journal.intern(AtomKind.Tag, name);
   const ns = namespace === null ? 0 : journal.intern(AtomKind.Namespace, namespace);
   journal.record(Opcode.CreateElement, id, tag, ns);
+}
+
+/**
+ * Shows an element over the page that only the engine has, so that no script
+ * and no selector query finds it. Returns what takes it away.
+ */
+export function showOverlay(document: Document, attributes: Record<string, string>, lines: readonly string[]): () => void {
+  const journal = documents.get(document)!.journal!;
+  const root = nodeId(document.documentElement!);
+  const ids: number[] = [];
+  const make = (): number => {
+    const id = allocate(document);
+    ids.push(id);
+    recordElement(document, id, "vellium-overlay", HTML_NAMESPACE);
+    return id;
+  };
+  const box = make();
+  for (const [name, value] of Object.entries(attributes)) journal.record(Opcode.SetAttr, box, journal.intern(AtomKind.Attribute, name), value);
+  for (const line of lines) {
+    const row = make(), text = allocate(document);
+    ids.push(text);
+    journal.record(Opcode.SetAttr, row, journal.intern(AtomKind.Attribute, "style"), "display: block");
+    journal.record(Opcode.CreateText, text, line, 0);
+    journal.record(Opcode.Insert, row, text, 0);
+    journal.record(Opcode.Insert, box, row, 0);
+  }
+  journal.record(Opcode.SetState, box, ElementState.PopoverOpen, ElementState.PopoverOpen);
+  journal.record(Opcode.Insert, root, box, 0);
+  return () => {
+    if (documents.get(document)!.journal !== journal) return;
+    journal.record(Opcode.Remove, root, box, 0);
+    for (const id of ids) journal.release(id);
+  };
 }
 
 /** Template contents belong to an inert document in browsers, which has no custom element registry. */
@@ -6595,6 +6820,7 @@ export function bootstrapDocument(
   }
 
   for (const owner of descendants(document)) {
+    if (implementsNode(owner, Element) && constrainable.has(owner.localName)) formHooks.parsed(owner);
     if (implementsNode(owner, HTMLStyleElement)) {
       const state = backing(owner);
       state.text = styleText(owner);
@@ -6655,7 +6881,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     AbstractRange, NodeRange, StaticRange, Range,
     AbortController, AbortSignal, DOMException, NodeList, HTMLCollection, DOMTokenList, MutationObserver, MutationRecord, CSSStyleDeclaration,
     HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLBRElement,
-    HTMLDialogElement, HTMLButtonElement, HTMLFormElement, HTMLFormControlsCollection, RadioNodeList, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement,
+    HTMLDialogElement, HTMLButtonElement, HTMLFormElement, HTMLFormControlsCollection, HTMLOptionsCollection, RadioNodeList, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement,
     HTMLTemplateElement, ShadowRoot, HTMLSlotElement,
   };
   tagInterfaces(interfaces);
@@ -6681,6 +6907,18 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
   }
   Image.prototype = HTMLImageElement.prototype;
   global.Image = Image;
+  function Option(text = "", value?: string, defaultSelected = false, selected = false): HTMLOptionElement {
+    if (new.target === undefined) throw new TypeError("Option requires new");
+    const option = document.createElement("option") as HTMLOptionElement;
+    if (String(text) !== "") option.appendChild(document.createTextNode(String(text)));
+    if (value !== undefined) option.value = value;
+    if (defaultSelected) option.defaultSelected = true;
+    option[selectionState](Boolean(selected));
+    return option;
+  }
+  Object.defineProperty(Option, "length", { value: 0, configurable: true });
+  Option.prototype = HTMLOptionElement.prototype;
+  global.Option = Option;
   Object.defineProperties(global, {
     frameElement: { get: () => options?.frameElement ?? null, configurable: true, enumerable: true },
     parent: { get: () => options?.parent ?? global, configurable: true, enumerable: true },
@@ -7020,11 +7258,13 @@ function buildParserErrorDocument(doc: Document, message: string, line: number, 
 }
 
 export function hasPendingRecords(document: Document): boolean {
+  formHooks.settle(document);
   return (journalFor(document)?.hasPendingRecords ?? false) || documents.get(document)!.selected !== undefined ||
     highlightsChanged(document) !== undefined;
 }
 
 export function flushDocument(document: Document): void {
+  formHooks.settle(document);
   journalFor(document)?.flush();
   const ranges = highlightsChanged(document);
   if (ranges === undefined) return;
@@ -7179,6 +7419,7 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
   documents.get(document)!.bindings = bindings;
   for (const node of shadowIncludingDescendants(document)) {
     if (implementsNode(node, HTMLInputElement) && node.type === "range") syncSlider(node, true);
+    syncParts(node);
   }
   const generation = bindings.layoutGeneration;
   const tracer = journalFor(document)?.layoutTracer;

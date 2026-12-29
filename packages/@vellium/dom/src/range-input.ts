@@ -31,12 +31,12 @@ function build(input: HTMLInputElement): Slider {
 }
 
 /** `appearance: none` takes the platform's look off the parts, which no selector can tell. */
-function checkAppearance(input: HTMLInputElement, slider: Slider): void {
-  if (slider.checking) return;
-  slider.checking = true;
-  queueDocumentTask(input.ownerDocument, () => {
-    slider.checking = false;
-    if (input.isConnected) slider.container.toggleAttribute("native", computed(input, "appearance") !== "none");
+export function checkAppearance(element: HTMLElement, parts: { container: HTMLElement; checking: boolean }): void {
+  if (parts.checking) return;
+  parts.checking = true;
+  queueDocumentTask(element.ownerDocument, () => {
+    parts.checking = false;
+    if (element.isConnected) parts.container.toggleAttribute("native", computed(element, "appearance") !== "none");
   });
 }
 

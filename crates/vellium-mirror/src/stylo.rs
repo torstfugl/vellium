@@ -373,7 +373,6 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
             ElementState::CHECKED,
             ElementState::READONLY,
             ElementState::PLACEHOLDER_SHOWN,
-            ElementState::INVALID,
         ]
         .into_iter()
         .enumerate()
@@ -399,6 +398,14 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
             );
         }
         state.set(ElementState::MODAL, bits & JournalState::MODAL.bits() != 0);
+        state.insert(element.validation_state(bits, state.contains(ElementState::DISABLED)));
+        if name == "progress"
+            && element
+                .attr(&ns!(), &markup5ever::local_name!("value"))
+                .is_none()
+        {
+            state.insert(ElementState::INDETERMINATE);
+        }
         let writable = if matches!(name, "textarea" | "input") {
             let date_input = name == "input"
                 && element

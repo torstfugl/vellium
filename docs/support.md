@@ -121,7 +121,7 @@ then judged by the property tables above.
 
 ## Web APIs
 
-vellium-dom defines 275 of the 1,015 interfaces, functions and
+vellium-dom defines 284 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -138,17 +138,17 @@ and the full list follows it.
 
 | Area | In Chromium | Defined | Not defined |
 | --- | ---: | ---: | ---: |
-| [DOM](#dom) | 100 | 72 | 28 |
+| [DOM](#dom) | 100 | 73 | 27 |
 | [Events](#events) | 38 | 26 | 12 |
 | [CSSOM](#cssom) | 79 | 28 | 51 |
 | [Geometry](#geometry) | 22 | 22 | 0 |
 | [Timing](#timing) | 71 | 36 | 35 |
 | [Network, storage](#network-storage) | 107 | 47 | 60 |
 | [Graphics, media](#graphics-media) | 325 | 12 | 313 |
-| [Forms, editing](#forms-editing) | 30 | 16 | 14 |
+| [Forms, editing](#forms-editing) | 30 | 24 | 6 |
 | [Window and navigation](#window-and-navigation) | 51 | 11 | 40 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
-| **All** | **1,015** | **275** | **740** |
+| **All** | **1,015** | **284** | **731** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -159,13 +159,13 @@ with the GlobalShortcuts portal.
 
 ### DOM
 
-**Defined (72):** `AbortController`, `AbortSignal`, `AbstractRange`, `Attr`, `CharacterData`, `Comment`, `CustomElementRegistry`, `customElements`, `Document`, `document`, `DocumentFragment`, `DocumentType`, `DOMException`, `DOMImplementation`, `DOMParser`, `DOMTokenList`, `Element`, `HTMLAnchorElement`, `HTMLBaseElement`, `HTMLBodyElement`, `HTMLBRElement`, `HTMLCollection`, `HTMLDataElement`, `HTMLDialogElement`, `HTMLDivElement`, `HTMLDListElement`, `HTMLElement`, `HTMLHeadElement`, `HTMLHeadingElement`, `HTMLHRElement`, `HTMLHtmlElement`, `HTMLIFrameElement`, `HTMLLIElement`, `HTMLLinkElement`, `HTMLMenuElement`, `HTMLMetaElement`, `HTMLModElement`, `HTMLOListElement`, `HTMLParagraphElement`, `HTMLPreElement`, `HTMLQuoteElement`, `HTMLScriptElement`, `HTMLSlotElement`, `HTMLSpanElement`, `HTMLStyleElement`, `HTMLTableCaptionElement`, `HTMLTableCellElement`, `HTMLTableColElement`, `HTMLTableElement`, `HTMLTableRowElement`, `HTMLTableSectionElement`, `HTMLTemplateElement`, `HTMLTimeElement`, `HTMLTitleElement`, `HTMLUListElement`, `HTMLUnknownElement`, `MutationObserver`, `MutationRecord`, `NamedNodeMap`, `Node`, `NodeFilter()`, `NodeIterator`, `NodeList`, `NodeRange`, `Range`, `ShadowRoot`, `StaticRange`, `Text`, `TreeWalker`, `Window`, `XMLDocument`, `XMLSerializer`.
+**Defined (73):** `AbortController`, `AbortSignal`, `AbstractRange`, `Attr`, `CharacterData`, `Comment`, `CustomElementRegistry`, `customElements`, `Document`, `document`, `DocumentFragment`, `DocumentType`, `DOMException`, `DOMImplementation`, `DOMParser`, `DOMTokenList`, `Element`, `HTMLAnchorElement`, `HTMLBaseElement`, `HTMLBodyElement`, `HTMLBRElement`, `HTMLCollection`, `HTMLDataElement`, `HTMLDetailsElement`, `HTMLDialogElement`, `HTMLDivElement`, `HTMLDListElement`, `HTMLElement`, `HTMLHeadElement`, `HTMLHeadingElement`, `HTMLHRElement`, `HTMLHtmlElement`, `HTMLIFrameElement`, `HTMLLIElement`, `HTMLLinkElement`, `HTMLMenuElement`, `HTMLMetaElement`, `HTMLModElement`, `HTMLOListElement`, `HTMLParagraphElement`, `HTMLPreElement`, `HTMLQuoteElement`, `HTMLScriptElement`, `HTMLSlotElement`, `HTMLSpanElement`, `HTMLStyleElement`, `HTMLTableCaptionElement`, `HTMLTableCellElement`, `HTMLTableColElement`, `HTMLTableElement`, `HTMLTableRowElement`, `HTMLTableSectionElement`, `HTMLTemplateElement`, `HTMLTimeElement`, `HTMLTitleElement`, `HTMLUListElement`, `HTMLUnknownElement`, `MutationObserver`, `MutationRecord`, `NamedNodeMap`, `Node`, `NodeFilter()`, `NodeIterator`, `NodeList`, `NodeRange`, `Range`, `ShadowRoot`, `StaticRange`, `Text`, `TreeWalker`, `Window`, `XMLDocument`, `XMLSerializer`.
 
-**Not defined (28):** `CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `Trusted…` (6), `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`.
+**Not defined (27):** `CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `Trusted…` (6), `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`.
 
 <details><summary>Every name not defined in DOM</summary>
 
-`CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDetailsElement`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `TrustedHTML`, `TrustedHTMLParserOptions`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory`, `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`
+`CDATASection`, `CustomStateSet`, `DOMError`, `DOMStringList`, `DOMStringMap`, `ElementInternals`, `HTMLAllCollection`, `HTMLDirectoryElement`, `HTMLDocument`, `HTMLFontElement`, `HTMLFrameElement`, `HTMLFrameSetElement`, `HTMLMarqueeElement`, `OpaqueRange`, `ProcessingInstruction`, `Sanitizer`, `TrustedHTML`, `TrustedHTMLParserOptions`, `TrustedScript`, `TrustedScriptURL`, `TrustedTypePolicy`, `TrustedTypePolicyFactory`, `trustedTypes`, `WebKitMutationObserver`, `XPathEvaluator`, `XPathExpression`, `XPathResult`
 
 </details>
 
@@ -229,9 +229,9 @@ with the GlobalShortcuts portal.
 
 ### Forms, editing
 
-**Defined (16):** `FormData`, `FormDataEvent`, `getSelection()`, `HTMLButtonElement`, `HTMLFormControlsCollection`, `HTMLFormElement`, `HTMLInputElement`, `HTMLLabelElement`, `HTMLLegendElement`, `HTMLOptGroupElement`, `HTMLOptionElement`, `HTMLSelectElement`, `HTMLTextAreaElement`, `RadioNodeList`, `Selection`, `SubmitEvent`.
+**Defined (24):** `FormData`, `FormDataEvent`, `getSelection()`, `HTMLButtonElement`, `HTMLDataListElement`, `HTMLFieldSetElement`, `HTMLFormControlsCollection`, `HTMLFormElement`, `HTMLInputElement`, `HTMLLabelElement`, `HTMLLegendElement`, `HTMLMeterElement`, `HTMLOptGroupElement`, `HTMLOptionElement`, `HTMLOptionsCollection`, `HTMLOutputElement`, `HTMLProgressElement`, `HTMLSelectElement`, `HTMLTextAreaElement`, `Option`, `RadioNodeList`, `Selection`, `SubmitEvent`, `ValidityState`.
 
-**Not defined (14):** `CharacterBoundsUpdateEvent`, `EditContext`, `HTMLDataListElement`, `HTMLFieldSetElement`, `HTMLMeterElement`, `HTMLOptionsCollection`, `HTMLOutputElement`, `HTMLProgressElement`, `HTMLSelectedContentElement`, `Option`, `TextFormat`, `TextFormatUpdateEvent`, `TextUpdateEvent`, `ValidityState`.
+**Not defined (6):** `CharacterBoundsUpdateEvent`, `EditContext`, `HTMLSelectedContentElement`, `TextFormat`, `TextFormatUpdateEvent`, `TextUpdateEvent`.
 
 ### Window and navigation
 

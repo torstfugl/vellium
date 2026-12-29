@@ -30,6 +30,7 @@ export function chromiumRenderOptions({
       ...(classicScrollbars && process.platform === "darwin" ? ["--disable-features=OverlayScrollbar,FluentOverlayScrollbar"] : []),
       ...(headless ? ["--headless=new"] : []),
       "--no-sandbox",
+      "--lang=en-US",
       "--disable-gpu",
       "--disable-dev-shm-usage",
       "--force-color-profile=srgb",

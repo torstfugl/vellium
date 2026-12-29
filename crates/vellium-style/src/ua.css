@@ -8,7 +8,7 @@ div, dl, dt, fieldset, figcaption, figure, footer, form, h1, h2, h3, h4, h5,
 h6, header, hgroup, hr, legend, main, menu, nav, ol, p, pre, section, summary,
 ul { display: block; }
 
-head, base, link, meta, script, style, template, title { display: none; }
+head, base, datalist, link, meta, script, style, template, title { display: none; }
 noscript { display: none !important; }
 slot { display: contents; }
 [hidden]:not([hidden="until-found"]), input[type=hidden] { display: none; }
@@ -39,7 +39,12 @@ menu, ol, ul { padding-inline-start: 40px; }
 menu, ul { list-style-type: disc; }
 ol { list-style-type: decimal; }
 li { display: list-item; }
-summary { display: list-item; counter-increment: list-item 0; }
+details > summary:first-of-type { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
+/* The slots of a details element (details.ts), and the summary of one that has none. */
+[part=-vellium-details-content] { display: block; }
+[part=-vellium-details-summary] { display: list-item; counter-increment: list-item 0; list-style: disclosure-closed inside; }
+[part=-vellium-details-summary][open] { list-style-type: disclosure-open; }
 :is(ol, ul, menu) :is(ol, ul, menu) { margin-block: 0; }
 :is(ol, ul, menu) :is(ul, menu) { list-style-type: circle; }
 :is(ol, ul, menu) :is(ol, ul, menu) :is(ul, menu) { list-style-type: square; }
@@ -159,6 +164,53 @@ input[type=range i] {
   background-color: #efefef;
   box-shadow: -8px 0 #efefef;
 }
+progress, meter {
+  appearance: auto;
+  box-sizing: border-box;
+  display: inline-block;
+  width: 10em;
+  height: 1em;
+  vertical-align: -.2em;
+}
+meter { width: 5em; }
+/* The parts in their shadow trees (gauges.ts). */
+[part=-webkit-progress-inner-element], [part=-webkit-meter-inner-element] { box-sizing: border-box; width: 100%; height: 100%; }
+[part=-webkit-progress-bar] { box-sizing: border-box; width: 100%; height: 100%; background-color: gray; }
+[part=-webkit-meter-bar] { box-sizing: border-box; position: relative; top: 25%; width: 100%; height: 50%; }
+[part=-webkit-progress-value] { width: 0; height: 100%; background-color: green; }
+[part=-webkit-meter-bar] { background: linear-gradient(#ddd, #eee 20%, #ccc 45%, #ccc 55%, #ddd); }
+[part=-webkit-meter-optimum-value], [part=-webkit-meter-suboptimum-value], [part=-webkit-meter-even-less-good-value] { height: 100%; }
+[part=-webkit-meter-optimum-value] { background: linear-gradient(#ad7, #cea 20%, #7a3 45%, #7a3 55%, #ad7); }
+[part=-webkit-meter-suboptimum-value] { background: linear-gradient(#fe7, #ffc 20%, #db3 45%, #db3 55%, #fe7); }
+[part=-webkit-meter-even-less-good-value] { background: linear-gradient(#f77, #fcc 20%, #d44 45%, #d44 55%, #f77); }
+[part=-vellium-progress-edge], [part=-vellium-meter-edge] { display: none; }
+[native] > [part=-webkit-progress-bar], [native] > [part=-webkit-meter-bar] {
+  position: relative;
+  top: 25%;
+  height: 50%;
+  overflow: hidden;
+  border-radius: 99px;
+  background: #efefef;
+}
+[native] > * > [part=-webkit-progress-value] { background-color: #0075ff; }
+[native][indeterminate] > * > [part=-webkit-progress-value] {
+  width: 20%;
+  border-radius: 99px;
+  animation: -vellium-progress 1.25s linear infinite alternate;
+}
+@keyframes -vellium-progress { to { transform: translateX(400%); } }
+[native] > * > [part=-webkit-meter-optimum-value] { background: #107c10; }
+[native] > * > [part=-webkit-meter-suboptimum-value] { background: #ffb900; }
+[native] > * > [part=-webkit-meter-even-less-good-value] { background: #d83b01; }
+[native] > * > [part=-vellium-progress-edge], [native] > * > [part=-vellium-meter-edge] {
+  display: block;
+  position: absolute;
+  inset: 0;
+  box-sizing: border-box;
+  border: 1px solid rgb(118 118 118 / 50%);
+  border-radius: 99px;
+}
+[native] > * > [part=-vellium-meter-edge] { border-color: rgb(118 118 118 / 30%); }
 math|annotation, math|annotation-xml { display: none; }
 input[type=search i], select { box-sizing: border-box; }
 select {

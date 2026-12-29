@@ -1658,6 +1658,8 @@ fn symbol(name: &str) -> Option<&'static str> {
         "disc" => "•",
         "circle" => "◦",
         "square" => "▪",
+        "disclosure-closed" => "▸",
+        "disclosure-open" => "▾",
         _ => return None,
     })
 }

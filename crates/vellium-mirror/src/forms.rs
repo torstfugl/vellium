@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use markup5ever::{LocalName, ns};
+use std::borrow::Cow;
+
+use markup5ever::{LocalName, local_name, ns};
+use stylo_dom::ElementState as Matched;
 use vellium_types::{NodeId, journal::ElementState};
 
 use crate::{Document, Element};
@@ -39,21 +42,98 @@ impl Element {
             )
     }
 
-    pub(crate) fn input_kind(&self) -> Option<InputKind> {
-        if self.namespace != ns!(html) || &*self.name != "input" {
-            return None;
-        }
-        use std::borrow::Cow;
-        let name = self
-            .attr(&ns!(), &markup5ever::local_name!("type"))
+    /// The `type` attribute in lower case.
+    fn type_name(&self) -> Option<Cow<'_, str>> {
+        self.attr(&ns!(), &markup5ever::local_name!("type"))
             .map(|attr| {
                 if attr.scalar.bytes().any(|byte| byte.is_ascii_uppercase()) {
                     Cow::Owned(attr.scalar.to_ascii_lowercase())
                 } else {
                     Cow::Borrowed(attr.scalar.as_str())
                 }
+            })
+    }
+
+    /// What `:required`, `:valid` and their like match. The DOM only tells
+    /// which controls are invalid or out of range, so that a control without a
+    /// constraint costs it nothing.
+    pub(crate) fn validation_state(&self, bits: u32, disabled: bool) -> Matched {
+        use ElementState as S;
+        let mut state = Matched::empty();
+        let has = |name: LocalName| self.attr(&ns!(), &name).is_some();
+        let name: &str = &self.name;
+        let (validates, requires) = match name {
+            "form" | "fieldset" => (true, None),
+            "select" => (!disabled, Some(true)),
+            "textarea" => (!disabled && !has(local_name!("readonly")), Some(true)),
+            "button" => {
+                let kind = self.type_name();
+                let other = matches!(kind.as_deref(), Some("button" | "reset"));
+                (!disabled && !other, Some(false))
+            }
+            "input" => {
+                let kind = self.type_name();
+                let kind = kind.as_deref().unwrap_or_default();
+                let barred = matches!(kind, "hidden" | "button" | "reset" | "image");
+                let optional = barred || matches!(kind, "color" | "range" | "submit");
+                let validates = !disabled && !barred && !has(local_name!("readonly"));
+                let ranged = matches!(
+                    kind,
+                    "number" | "range" | "date" | "month" | "week" | "time" | "datetime-local"
+                );
+                if validates && ranged {
+                    let empty = || match &self.value {
+                        Some(value) => value.is_empty(),
+                        None => self
+                            .attr(&ns!(), &local_name!("value"))
+                            .is_none_or(|attr| attr.scalar.is_empty()),
+                    };
+                    if bits & S::OUT_OF_RANGE.bits() != 0 {
+                        state.insert(Matched::OUTOFRANGE);
+                    } else if kind == "range"
+                        || has(local_name!("min"))
+                        || has(local_name!("max"))
+                        || empty()
+                    {
+                        state.insert(Matched::INRANGE);
+                    }
+                }
+                (validates, Some(!optional))
+            }
+            // A custom element that takes part in forms.
+            _ if bits & (S::INVALID.bits() | S::VALIDATES.bits()) != 0 => (true, None),
+            _ => return state,
+        };
+        if let Some(can_be_required) = requires {
+            let required = can_be_required && has(local_name!("required"));
+            state.insert(if required {
+                Matched::REQUIRED
+            } else {
+                Matched::OPTIONAL_
             });
-        Some(match name.as_deref() {
+        }
+        if validates {
+            let invalid = bits & S::INVALID.bits() != 0;
+            let touched = bits & S::TOUCHED.bits() != 0;
+            state.insert(match invalid {
+                true => Matched::INVALID,
+                false => Matched::VALID,
+            });
+            if touched {
+                state.insert(match invalid {
+                    true => Matched::USER_INVALID,
+                    false => Matched::USER_VALID,
+                });
+            }
+        }
+        state
+    }
+
+    pub(crate) fn input_kind(&self) -> Option<InputKind> {
+        if self.namespace != ns!(html) || &*self.name != "input" {
+            return None;
+        }
+        Some(match self.type_name().as_deref() {
             Some("search") => InputKind::Search,
             Some("password") => InputKind::Password,
             Some("email") => InputKind::Email,

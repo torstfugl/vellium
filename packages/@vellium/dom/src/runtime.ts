@@ -10,6 +10,8 @@ export {
 export * from "./html-elements.js";
 // Adds the Popover API to the element interfaces, so it loads after them.
 import "./popover.js";
+export * from "./form-elements.js";
+export { HTMLDetailsElement } from "./details.js";
 export {
   Event, CompositionEvent, CustomEvent, EventTarget, DOMException, ErrorEvent, PromiseRejectionEvent, FocusEvent, InputEvent, KeyboardEvent, MouseEvent, PointerEvent,
   ProgressEvent, SubmitEvent, ToggleEvent, UIEvent, WheelEvent, Window,

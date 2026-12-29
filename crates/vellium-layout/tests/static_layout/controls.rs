@@ -586,6 +586,73 @@ fn shapes_set_value_and_masks_passwords_without_moving_following_boxes() {
 }
 
 #[test]
+fn restyles_controls_that_become_valid_or_invalid() {
+    let mut fixture = Fixture::new(
+        "
+        body { margin: 0 }
+        input { appearance: none; width: 20px; }
+        input:valid { width: 31px; }
+        input:invalid { width: 42px; }
+        input:out-of-range { width: 53px; }
+        input:user-invalid { width: 64px; }
+        input:user-valid { width: 75px; }
+        input:required { height: 9px; }
+        input:optional { height: 7px; }
+        form:invalid input + input { height: 5px; }
+    ",
+    );
+    let form = fixture.element(BODY, "form", &[]);
+    let input = fixture.element(form, "input", &[("type", "number"), ("required", "")]);
+    let other = fixture.element(form, "input", &[("type", "hidden"), ("required", "")]);
+    let other_text = fixture.element(form, "input", &[("readonly", "")]);
+    let pack = fixture.pack();
+    let (sender, _receiver) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://forms.test/".parse().unwrap(), sender).unwrap();
+    let input_frame = frame();
+    let mut decoder = decoder(&pack);
+    engine.update_layout(&input_frame).unwrap();
+    let mask = [State::INVALID, State::TOUCHED, State::OUT_OF_RANGE]
+        .into_iter()
+        .fold(0, |mask, bit| mask | bit.bits());
+    for (state, width) in [
+        (0, 31.0),
+        (State::INVALID.bits(), 42.0),
+        (State::INVALID.bits() | State::OUT_OF_RANGE.bits(), 53.0),
+        (State::INVALID.bits() | State::TOUCHED.bits(), 64.0),
+        (State::TOUCHED.bits(), 75.0),
+    ] {
+        let mut update = BatchWriter::new();
+        let invalid = state & State::INVALID.bits();
+        update
+            .record(Opcode::SetState, 0, input, state, mask)
+            .unwrap();
+        update
+            .record(Opcode::SetState, 0, form, invalid, State::INVALID.bits())
+            .unwrap();
+        apply(&mut engine, &mut decoder, update);
+        engine.update_layout(&input_frame).unwrap();
+        let (after, _) = engine.snapshot();
+        let size = box_fragment(after, input).border_box.size;
+        assert_eq!((size.width, size.height), (width, 9.0));
+        // One that cannot be edited is neither valid nor invalid.
+        let size = box_fragment(after, other_text).border_box.size;
+        assert_eq!(size.width, 20.0);
+        assert_eq!(size.height, if invalid == 0 { 7.0 } else { 5.0 });
+    }
+    let matches = |engine: &mut StaticDocument, id, selector| {
+        let query = Query::Selector {
+            scope: NodeId::from_raw(id),
+            selector,
+            mode: SelectMode::Match,
+        };
+        engine.query(&input_frame, query).unwrap() == QueryValue::Bool(true)
+    };
+    assert!(matches(&mut engine, other, ":optional"));
+    assert!(!matches(&mut engine, other, ":valid, :invalid, :required"));
+}
+
+#[test]
 fn restyles_control_pseudo_classes_from_masked_journal_state() {
     let mut fixture = Fixture::new(
         "

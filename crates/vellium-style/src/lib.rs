@@ -1160,16 +1160,33 @@ fn author_rule_count(css: &str, url: Url) -> usize {
     sheet.0.contents.read_with(&guard).rules(&guard).len()
 }
 
-/// The parts of a range input are real elements in its shadow tree, so the
-/// pseudo-elements that name them select those parts.
-fn slider_parts(css: &str) -> std::borrow::Cow<'_, str> {
-    if !css.contains("::-webkit-slider-") {
+/// The parts of a range input, a progress bar and a meter are real elements in
+/// its shadow tree, so the pseudo-elements that name them select those parts.
+fn control_parts(css: &str) -> std::borrow::Cow<'_, str> {
+    const PARTS: [&str; 10] = [
+        "slider-runnable-track",
+        "slider-thumb",
+        "progress-inner-element",
+        "progress-bar",
+        "progress-value",
+        "meter-inner-element",
+        "meter-bar",
+        "meter-optimum-value",
+        "meter-suboptimum-value",
+        "meter-even-less-good-value",
+    ];
+    let groups = ["slider-", "progress-", "meter-"];
+    if !groups
+        .iter()
+        .any(|group| css.contains(&format!("::-webkit-{group}")))
+    {
         return css.into();
     }
-    ["-webkit-slider-runnable-track", "-webkit-slider-thumb"]
+    PARTS
         .iter()
         .fold(css.to_owned(), |css, part| {
-            css.replace(&format!("::{part}"), &format!("::part({part})"))
+            let selector = format!("::part(-webkit-{part})");
+            css.replace(&format!("::-webkit-{part}"), &selector)
         })
         .into()
 }
@@ -1200,7 +1217,7 @@ fn parse_rules(
         Default::default(),
     );
     let media = MediaList::parse(&mut context, &mut Parser::new(&source.media));
-    let css = slider_parts(&source.css);
+    let css = control_parts(&source.css);
     let sheet = Stylesheet::from_str(
         &css,
         url,
