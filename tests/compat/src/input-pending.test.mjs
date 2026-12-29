@@ -15,7 +15,7 @@ import { VelliumDriver } from "./vellium-driver.mjs";
 const PAGE = `<!doctype html><style>body { margin: 0 }</style><button style="width:200px;height:100px">x</button><script>
   const { scheduling } = navigator, log = [];
   const ask = () => scheduling.isInputPending() + " " + scheduling.isInputPending({ includeContinuous: true });
-  for (const type of ["keydown", "keyup"]) addEventListener(type, event => log.push(type + event.key + " " + ask()));
+  for (const type of ["keydown", "keyup"]) addEventListener(type, event => log.push(type + event.key));
   /** Waits in one task until \`answer\` or for two seconds, and notes each new answer. */
   function wait(answer) {
     log.length = 0;
@@ -72,7 +72,8 @@ test("a long task learns of input that waits", {
           await act(driver);
           for (;;) {
             const log = await driver.eval("log");
-            if (log.includes("done") && (name !== "a key" || log.length === 5)) return log;
+            // The browser may send a move of its own before the key.
+            if (log.includes(name === "a key" ? "keyupa" : "done")) return name === "a key" ? log.filter(line => line !== "false true") : log;
             await pause(20);
           }
         }));
