@@ -652,9 +652,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     | Contain::INLINE_SIZE,
             )
         };
-        let none = Size::default();
+        let none = paint::BoxSizes::default();
         let css = self.tree[element].css.clone()?;
-        let style = paint::project(&css, self.resources, self.images, none, none, none);
+        let style = paint::project(&css, self.resources, self.images, none);
         if style.art.background_color.alpha != 0.0
             || css
                 .get_background()
@@ -678,7 +678,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         (!contained(&css)).then(|| {
             (
                 body,
-                paint::project(&css, self.resources, self.images, none, none, none),
+                paint::project(&css, self.resources, self.images, none),
             )
         })
     }

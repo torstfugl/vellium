@@ -645,6 +645,14 @@ impl Uploads {
                     }
                 }
             }
+            if let Some(border) = &fragment.style.box_paint.border_image
+                && let BackgroundImage::Image(key) = border.image
+            {
+                add_image(key, &mut pending);
+                if catalog.vector_size(key).is_some() {
+                    vectors.push((key, [1.0; 2]));
+                }
+            }
             match &fragment.content {
                 FragmentContent::Image { key, .. } => {
                     add_image(*key, &mut pending);

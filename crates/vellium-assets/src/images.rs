@@ -451,6 +451,12 @@ impl ImageCatalog {
         image
     }
 
+    /// The natural size of an image that [`Self::find`] gave.
+    pub fn intrinsic(&self, key: ImageKey) -> Option<IntrinsicSize> {
+        let image = self.images.get(self.url(key)?)?;
+        image.map(|image| image.intrinsic)
+    }
+
     pub fn url(&self, key: ImageKey) -> Option<&Url> {
         let index = usize::try_from(key.0.checked_sub(1)?).ok()?;
         self.urls.get(index)?.as_ref()

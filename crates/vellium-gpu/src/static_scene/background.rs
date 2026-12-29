@@ -118,6 +118,8 @@ mod tests {
             ]),
             position: Default::default(),
             repeat: [Repeat::Space, Repeat::NoRepeat],
+            attachment: Default::default(),
+            blend: Default::default(),
         };
         let tile = tile(
             &layer,

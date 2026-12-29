@@ -81,6 +81,8 @@ fn draws_image(fragment: &Fragment) -> bool {
     matches!(fragment.content, FragmentContent::Image { .. })
         || (fragment.style.box_paint.backgrounds.iter())
             .any(|layer| matches!(layer.image, BackgroundImage::Image(_)))
+        || (fragment.style.box_paint.border_image.iter())
+            .any(|border| matches!(border.image, BackgroundImage::Image(_)))
 }
 
 /// A group, an out-of-flow box or a box with a transform that scales, without

@@ -105,7 +105,7 @@ pub(super) fn colors(document: &Document, cascade: &Cascade<'_>, owner: NodeId) 
     });
     let normal = document
         .computed_style(owner)
-        .map_or(PaintColor::BLACK, |s| paint::color(s.get_color()));
+        .map_or(PaintColor::BLACK, |css| paint::text_fill(&css));
     if authored.ink.is_some() || authored.background.is_some() {
         Colors {
             inactive_ink: None,

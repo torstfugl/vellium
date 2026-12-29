@@ -272,13 +272,27 @@ impl Emitter<'_, '_> {
                             css,
                             self.resources,
                             self.images,
-                            rect.size,
-                            scrollport.size,
-                            content_box.size,
+                            paint::BoxSizes {
+                                margin: inset(
+                                    rect,
+                                    Edges {
+                                        top: -margin.top,
+                                        right: -margin.right,
+                                        bottom: -margin.bottom,
+                                        left: -margin.left,
+                                    },
+                                )
+                                .size,
+                                border: rect.size,
+                                padding: scrollport.size,
+                                content: content_box.size,
+                            },
                         )
                     })
                 });
                 style.properties.in_inline = data.in_inline;
+                style.art.symbol = kind == FragmentKind::Marker
+                    && data.css.as_ref().is_some_and(crate::boxes::has_symbol);
                 if data.is_generated_inline() {
                     untransformed(&mut style.properties);
                 }

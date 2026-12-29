@@ -106,6 +106,8 @@ pub struct PositionedRun {
     pub glyphs: Arc<[(GlyphKey, Point)]>,
     /// A rectangle around all the pixels of the glyphs.
     pub ink: Rect,
+    /// The outlines of the glyphs, where text is stroked.
+    pub outline: Option<Arc<kurbo::BezPath>>,
     pub under_and_overlines: Box<[TextLine]>,
     pub line_through: Box<[TextLine]>,
 }
@@ -130,8 +132,17 @@ pub enum BoxArea {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundLayer {
     pub area: BoxArea,
+    /// Where the image is placed, unless it is fixed to the viewport.
     pub origin: Rect,
     pub layer: vellium_types::fragment::BackgroundLayer,
+}
+
+/// See [`vellium_types::fragment::TextStroke`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStroke {
+    pub width: f32,
+    pub color: PaintColor,
+    pub under_fill: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,16 +166,24 @@ pub struct PaintValues {
     pub top_layer: Option<u32>,
     pub isolation: bool,
     pub stacking_containment: bool,
+    /// `will-change: transform`, which fixes backgrounds to the box.
+    pub will_move: bool,
     pub visible: bool,
     pub background: PaintColor,
     pub background_propagated: bool,
     pub background_clip: BoxArea,
     pub background_layers: Box<[BackgroundLayer]>,
+    /// The border image with the area it goes over and the width of a device
+    /// pixel.
+    pub border_image: Option<(Arc<vellium_types::fragment::BorderImage>, Rect, f32)>,
     pub radii: [Size; 4],
     pub border: [BorderSide; 4],
     pub outline: Option<Outline>,
     pub shadows: Box<[Shadow]>,
     pub text_color: PaintColor,
+    pub text_stroke: Option<TextStroke>,
+    /// The box holds the symbol of a list item.
+    pub symbol: bool,
     pub text_shadows: Box<[Shadow]>,
     pub image_sampling: SamplingMode,
     pub object_fit: ObjectFit,
@@ -185,6 +204,8 @@ pub struct PaintValues {
     /// The box is right in an inline one, which is always flat.
     pub in_inline: bool,
     pub clip: Option<ClipShape>,
+    /// What the `clip` property leaves of the box.
+    pub clip_rect: Option<Rect>,
     pub opacity: f32,
     pub filters: Box<[Filter]>,
     pub backdrop: Box<[Filter]>,
@@ -208,16 +229,20 @@ impl Default for PaintValues {
             top_layer: None,
             isolation: false,
             stacking_containment: false,
+            will_move: false,
             visible: true,
             background: PaintColor::srgb([0.0; 4]),
             background_propagated: false,
             background_clip: BoxArea::Border,
             background_layers: Box::new([]),
+            border_image: None,
             radii: [Size::default(); 4],
             border: [BorderSide::default(); 4],
             outline: None,
             shadows: Box::new([]),
             text_color: PaintColor::srgb([0.0, 0.0, 0.0, 1.0]),
+            text_stroke: None,
+            symbol: false,
             text_shadows: Box::new([]),
             image_sampling: SamplingMode::Linear,
             object_fit: ObjectFit::Fill,
@@ -232,6 +257,7 @@ impl Default for PaintValues {
             backface_hidden: false,
             in_inline: false,
             clip: None,
+            clip_rect: None,
             opacity: 1.0,
             filters: Box::new([]),
             backdrop: Box::new([]),

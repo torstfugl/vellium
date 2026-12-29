@@ -1028,6 +1028,12 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.style-queries.enabled", true);
     // Paint and the GPU renderer filter what lies behind the box.
     stylo_static_prefs::set_pref!("layout.css.backdrop-filter.enabled", true);
+    // Paint cuts backgrounds out to the shape of the text on them.
+    stylo_static_prefs::set_pref!("layout.css.background-clip.text.enabled", true);
+    // Paint clips to any path.
+    stylo_static_prefs::set_pref!("layout.css.basic-shape-shape.enabled", true);
+    // Text is painted in its fill color.
+    stylo_static_prefs::set_pref!("layout.css.webkit-text-fill-color.enabled", true);
     // Text shaping sets the variation axes and the optical size.
     stylo_static_prefs::set_pref!("layout.css.font-variations.enabled", true);
     // Glyph rasterization synthesizes bold and italic unless

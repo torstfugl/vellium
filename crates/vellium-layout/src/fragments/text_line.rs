@@ -6,7 +6,7 @@ use vellium_types::fragment::{
     DecorationKind, DecorationSpan, DecorationStyle, Fragment, FragmentContent, PaintColor,
 };
 
-use crate::{decorations, paint};
+use crate::decorations;
 
 /// The decoration a highlight adds, with `y` from the baseline.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,10 +39,7 @@ impl Line {
         Some(Self {
             kind,
             style: decorations::style(css)?,
-            color: paint::color(
-                &css.get_text_decoration_color()
-                    .resolve_to_absolute(css.get_color()),
-            ),
+            color: decorations::color(css),
             thickness,
             y,
         })

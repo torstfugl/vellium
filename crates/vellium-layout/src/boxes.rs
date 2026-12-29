@@ -1645,14 +1645,28 @@ pub(crate) fn marker_label(css: &Css, ordinal: impl FnOnce() -> Option<i32>) -> 
     Some(match &css.get_list_style_type().0 {
         CounterStyle::None => return None,
         CounterStyle::String(label) => label.as_str().to_owned(),
-        CounterStyle::Name(name) => match name.0.as_str() {
-            "disc" => "•".into(),
-            "circle" => "◦".into(),
-            "square" => "▪".into(),
-            _ => format!("{}.", ordinal()?),
+        CounterStyle::Name(name) => match symbol(name.0.as_str()) {
+            Some(symbol) => symbol.into(),
+            None => format!("{}.", ordinal()?),
         },
         CounterStyle::Symbols { .. } => return None,
     })
+}
+
+fn symbol(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "disc" => "•",
+        "circle" => "◦",
+        "square" => "▪",
+        _ => return None,
+    })
+}
+
+/// Whether the marker of a list item is a symbol and not text.
+pub(crate) fn has_symbol(css: &Css) -> bool {
+    use style::counter_style::CounterStyle;
+    matches!(&css.get_list_style_type().0,
+        CounterStyle::Name(name) if symbol(name.0.as_str()).is_some())
 }
 
 /// Whether a box with this style has a marker that changes with the items

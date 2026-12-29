@@ -265,3 +265,11 @@ cascades each reused style again and compares.
 In `matching.rs`, `process_animations` returns at once in Servo builds if the new
 styles name no animation or transition and `DocumentAnimationSet` knows none for
 the element. It took a write lock on all animation sets for each element.
+
+## Parse `-webkit-text-stroke` and `background-attachment: local` in Servo builds
+
+In `properties/longhands.toml`, `properties/shorthands.toml` and
+`properties/shorthands.rs`, remove the Gecko-only guards on
+`-webkit-text-stroke` and its two longhands. In
+`values/specified/background.rs`, remove the one on `local`. The embedding
+layout engine and painter draw both by their computed values.

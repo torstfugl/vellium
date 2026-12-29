@@ -10,6 +10,7 @@ use vellium_types::{DocumentId, DocumentNode, Point, render::ResourceSeq};
 use crate::{
     DisplayItem, Frame, HitRegion, ImageSource, Primitive, PropertyRefs, ScrollId,
     frame::{Source, emit, hit_target},
+    groups::{self, adds_nodes},
     input::*,
     properties::{Around, PropertyBuilder, ScrollAhead, TransformId, culled, own_transform},
     stacking::{PaintFragment, Phase},
@@ -25,6 +26,9 @@ pub(crate) struct Walk {
     /// See [`PropertyBuilder::hidden_effects`].
     pub hidden: Vec<bool>,
     pub steps: Vec<Step>,
+    /// The fragments among which there is text that a background is clipped
+    /// to.
+    pub masks: Vec<Range<usize>>,
     /// Where the compositor had scrolled ahead.
     pub ahead: BTreeMap<DocumentNode, ScrollAhead>,
 }
@@ -106,7 +110,11 @@ impl Walk {
             if Arc::ptr_eq(&fragment, &paint.fragment) {
                 continue;
             }
-            if !redraws_alone(paint, &fragment) {
+            if !redraws_alone(paint, &fragment)
+                || self.masks.iter().any(|masks| masks.contains(&index))
+                || fragment.border_box != paint.fragment.border_box
+                    && groups::places_canvas(&self.fragments, index)
+            {
                 return None;
             }
             if fragment.children != paint.fragment.children {
@@ -164,6 +172,10 @@ impl Walk {
             }
             for index in &mut grown {
                 *index = Relined::place(&relined, *index);
+            }
+            for masks in &mut self.masks {
+                let place = |index| Relined::place(&relined, index);
+                *masks = place(masks.start)..place(masks.end);
             }
         }
         let screen = self.fragments.first()?.fragment.border_box;
@@ -247,7 +259,6 @@ impl Walk {
                         steps: &mut Vec<Step>,
                         items: &mut Vec<DisplayItem>,
                         regions: &mut Vec<HitRegion>| {
-            let paint = &self.fragments[index];
             let (item, region) = (items.len(), regions.len());
             steps.push(Step {
                 index: index as u32,
@@ -256,10 +267,10 @@ impl Walk {
                 regions: region as u32,
             });
             emit(
-                (paint, phase),
+                (&self.fragments, index, phase),
                 &self.hidden,
                 resource_updates,
-                Some(mirror),
+                (mirror, true),
                 &mut properties,
                 (items, regions),
             );
@@ -367,6 +378,7 @@ fn in_line(
             origin: line.origin,
             space: refs.transform,
             plain: true,
+            will_move: line.will_move,
         })
     });
     fragments.collect()
@@ -395,6 +407,7 @@ fn is_flat(fragment: &Fragment, refs: PropertyRefs) -> bool {
         && style.inside.is_empty()
         && style.top_layer.is_none()
         && style.text_shadows.is_empty()
+        && !adds_nodes(style)
         && style.scrollbars.is_none()
         && style.resize_grip.is_none()
         && properties.add(fragment, refs, Around::NOTHING, FragmentId(0))
@@ -449,6 +462,8 @@ fn redraws_alone(paint: &PaintFragment, new: &Fragment) -> bool {
         && draws_plainly(content)
         && draws_plainly(&old.content)
         && style.text_shadows.is_empty()
+        && !adds_nodes(style)
+        && !adds_nodes(&old.style)
         && (*style == old.style || only_moves(&old.style, style))
 }
 

@@ -585,6 +585,9 @@ pub struct PositionedRun {
     pub glyphs: Box<[PositionedGlyph]>,
     pub source_ranges: Box<[TextRange]>,
     pub decoration_spans: Box<[DecorationSpan]>,
+    /// The outline of each glyph from its position, where
+    /// `-webkit-text-stroke` draws along them.
+    pub outlines: Option<Box<[Arc<[PathCommand]>]>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -916,6 +919,12 @@ pub struct BoxPaintValues {
     pub background_propagated: bool,
     pub background_clip: BackgroundClip,
     pub backgrounds: Box<[BackgroundLayer]>,
+    /// Drawn in place of the border.
+    pub border_image: Option<Arc<BorderImage>>,
+    /// Where an inline box is cut at the ends of lines, the width of its
+    /// pieces before this one and that of all. The backgrounds and the border
+    /// image go over all of them as if they were on one line.
+    pub strip: Option<[f32; 2]>,
     /// Elliptical corner radii in top-left, top-right, bottom-right and bottom-left order.
     pub radii: [Position2D; 4],
     pub border: Edges<BorderSide>,
@@ -960,6 +969,7 @@ pub enum BackgroundClip {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GeometryBox {
+    Margin,
     Border,
     Padding,
     Content,
@@ -991,6 +1001,67 @@ pub struct BackgroundLayer {
     pub size: ImageSize,
     pub position: Position2D,
     pub repeat: [Repeat; 2],
+    pub attachment: Attachment,
+    /// With the layers below it.
+    pub blend: BlendMode,
+}
+
+/// What a background image moves with.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Attachment {
+    #[default]
+    Scroll,
+    Fixed,
+    Local,
+}
+
+/// The computed values of the `border-image` properties, by side from the top
+/// on, clockwise.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderImage {
+    pub image: BackgroundImage,
+    /// The size of the image, or `None` for one that takes that of the area.
+    pub natural_size: Option<Size>,
+    pub slice: [ImageSlice; 4],
+    /// Whether the middle of the image is drawn too.
+    pub fill: bool,
+    pub width: [ImageSideWidth; 4],
+    pub outset: [ImageOutset; 4],
+    pub repeat: [ImageTiling; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImageSlice {
+    /// In pixels of the image.
+    Number(f32),
+    /// Of the size of the image.
+    Fraction(f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImageSideWidth {
+    /// That of the slice.
+    Auto,
+    /// A multiple of the width of the border.
+    Number(f32),
+    /// Of the border image area.
+    Length(LengthPercentage),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ImageOutset {
+    /// A multiple of the width of the border.
+    Number(f32),
+    Length(f32),
+}
+
+/// How the sides and the middle of a border image fill their place.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageTiling {
+    Stretch,
+    Repeat,
+    Round,
+    Space,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1090,9 +1161,22 @@ pub enum ObjectFit {
     ScaleDown,
 }
 
+/// The line that `-webkit-text-stroke` draws along the outlines of glyphs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStroke {
+    pub width: f32,
+    pub color: PaintColor,
+    /// `paint-order` puts the fill of the glyphs over it.
+    pub under_fill: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArtValues {
+    /// Of text, that of `-webkit-text-fill-color`.
     pub color: PaintColor,
+    pub text_stroke: Option<TextStroke>,
+    /// The box holds the symbol of a list item, such as a bullet.
+    pub symbol: bool,
     /// Alternative ink or rectangle fill for an unfocused system highlight.
     pub inactive_selection_color: Option<PaintColor>,
     pub accent_color: Option<PaintColor>,
@@ -1107,6 +1191,8 @@ impl Default for ArtValues {
     fn default() -> Self {
         Self {
             color: PaintColor::BLACK,
+            text_stroke: None,
+            symbol: false,
             inactive_selection_color: None,
             accent_color: None,
             background_color: PaintColor::TRANSPARENT,
@@ -1408,6 +1494,9 @@ pub struct PropertyValues {
     /// boxes too.
     pub will_change_effect: bool,
     pub clip: Option<Clip>,
+    /// What the `clip` property leaves of a positioned box, from the origin
+    /// of its border box. It makes no stacking context.
+    pub clip_rect: Option<Rect>,
     pub opacity: f32,
     pub filters: Box<[Filter]>,
     pub backdrop_filters: Box<[Filter]>,
@@ -1460,6 +1549,7 @@ impl Default for PropertyValues {
             will_change_context: false,
             will_change_effect: false,
             clip: None,
+            clip_rect: None,
             opacity: 1.0,
             filters: Box::default(),
             backdrop_filters: Box::default(),

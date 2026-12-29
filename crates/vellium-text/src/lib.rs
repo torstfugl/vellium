@@ -26,12 +26,12 @@ pub use raster::GlyphRasterizer;
 pub use web_fonts::{FaceSource, WebFont};
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use installed::InstalledFonts;
 use parley::{FontData, LayoutContext, fontique};
 use vellium_assets::Resources;
-use vellium_types::{NodeId, Point, render::FontInstanceId};
+use vellium_types::{NodeId, Point, fragment::PathCommand, render::FontInstanceId};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TextBrush(pub NodeId);
@@ -69,6 +69,9 @@ struct InstanceKey {
     synthesis: Synthesis,
 }
 
+/// A font, a glyph and the bits of a scale.
+type OutlineKey = (FontInstanceId, u32, u32);
+
 pub struct Fonts {
     pub context: LazyFontContext,
     installed: InstalledFonts,
@@ -82,6 +85,9 @@ pub struct Fonts {
     instances: Vec<FontInstance>,
     measured_sources: HashMap<u64, fontique::Blob<u8>>,
     canvas_ink: outline::CanvasInkBounds,
+    /// The device pixels in a CSS pixel, for which [`Self::outline`] hints.
+    pub outline_scale: f32,
+    outlines: Mutex<HashMap<OutlineKey, Arc<[PathCommand]>>>,
 }
 
 impl Default for Fonts {
@@ -101,6 +107,8 @@ impl Default for Fonts {
             instances: Vec::new(),
             measured_sources: HashMap::new(),
             canvas_ink: outline::CanvasInkBounds::default(),
+            outline_scale: 1.0,
+            outlines: Default::default(),
         }
     }
 }
@@ -185,6 +193,20 @@ impl Fonts {
     ) -> Vec<[f32; 2]> {
         let instance = self.instance(font);
         instance.map_or_else(Vec::new, |font| outline::ink_within(font, glyphs, band))
+    }
+
+    /// The outline of a glyph from its place on the baseline, hinted as its
+    /// bitmap is. It is empty for a glyph that has none.
+    pub fn outline(&self, font: FontInstanceId, glyph: u32) -> Arc<[PathCommand]> {
+        let scale = self.outline_scale;
+        let key = (font, glyph, scale.to_bits());
+        let mut known = self.outlines.lock().expect("no panic with outlines");
+        let outline = known.entry(key).or_insert_with(|| {
+            self.instance(font)
+                .and_then(|font| outline::outline(font, glyph, scale))
+                .unwrap_or_default()
+        });
+        outline.clone()
     }
 
     pub fn instance(&self, id: FontInstanceId) -> Option<&FontInstance> {

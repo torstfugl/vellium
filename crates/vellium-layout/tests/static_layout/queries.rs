@@ -1361,7 +1361,7 @@ fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
         @media screen {
             @supports (display: grid) and (not (tab-size: 4)) { .nested { width: 40px } }
         }
-        .outer { @supports (clip: rect(0, 0, 0, 0)) { width: 50px } }
+        .outer { @supports (clip-path: url(#a)) { width: 50px } }
         @SUPPORTS (float: none) { .no-op { width: 60px } }
         ",
     );
@@ -1383,7 +1383,7 @@ fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
         };
         rect.size.width
     });
-    // Floats are not laid out and clips are not painted, so the rules that
+    // Floats are not laid out and clips by an element are not painted, so the rules that
     // ask for them stay off and the fallback applies; a value that asks
     // for what the engine does anyway is supported.
     assert_eq!(widths, [10.0, 30.0, 40.0, 10.0, 60.0]);
@@ -1391,7 +1391,8 @@ fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
     let supports = |text: &str| engine.css_supports(&text.encode_utf16().collect::<Vec<_>>());
     assert!(!supports("(float: left)"));
     assert!(!supports("float: LEFT !important"));
-    assert!(!supports("(Clip: rect(0, 0, 0, 0))"));
+    assert!(!supports("(Clip-Path: url(#a))"));
+    assert!(supports("(Clip: rect(0, 0, 0, 0))"));
     assert!(!supports("(display: table-caption)"));
     assert!(!supports("(display: grid) and (tab-size: 4)"));
     assert!(supports("(display: grid) or (tab-size: 4)"));

@@ -315,9 +315,12 @@ impl<'a> Slices<'a> {
                     css,
                     resources,
                     images,
-                    rect.size,
-                    padding_size,
-                    content_size,
+                    paint::BoxSizes {
+                        margin: rect.size,
+                        border: rect.size,
+                        padding: padding_size,
+                        content: content_size,
+                    },
                 );
                 crate::fragments::untransformed(&mut style.properties);
                 if !left {

@@ -6,7 +6,7 @@ use std::{
 };
 
 use parley::{InlineBoxKind, PositionedLayoutItem};
-use style::computed_values::white_space_collapse::T as Collapse;
+use style::computed_values::{direction::T as Direction, white_space_collapse::T as Collapse};
 use vellium_types::{
     NodeId, Point, Rect,
     fragment::{
@@ -20,6 +20,7 @@ use crate::{
     Id, decorations, editing,
     inline::Inline,
     inline_paint::{PaintedSlice, Slices, WithBlocks},
+    paint,
     relative::Piece,
     text_flow::{Displaced, Flow},
     tree::{Content, Context, Emission},
@@ -183,6 +184,7 @@ impl Emitter<'_, '_> {
         });
         let mut next_piece = 0;
         let mut with_blocks = WithBlocks::new();
+        let mut strips = Vec::new();
         for (line_index, line) in layout.lines().take(line_count).enumerate() {
             let metrics = line.metrics();
             let line_box = Rect::new(
@@ -432,11 +434,20 @@ impl Emitter<'_, '_> {
                             }
                             decoration_spans = spans.into_boxed_slice();
                         }
+                        let outlines = |glyphs: &[PositionedGlyph]| {
+                            paint.art.text_stroke.is_some().then(|| {
+                                let glyphs = glyphs.iter();
+                                glyphs
+                                    .map(|glyph| self.tree.fonts.outline(font, glyph.glyph_id))
+                                    .collect()
+                            })
+                        };
                         let positioned = PositionedRun {
                             font,
                             scale: 1.0,
                             baseline,
                             bidi_level: u8::from(run.is_rtl()),
+                            outlines: outlines(&glyphs),
                             glyphs: glyphs.into_boxed_slice(),
                             source_ranges: ranges.into_boxed_slice(),
                             decoration_spans,
@@ -450,6 +461,7 @@ impl Emitter<'_, '_> {
                                     selection_paint.art.inactive_selection_color =
                                         colors.inactive_ink;
                                     let run = PositionedRun {
+                                        outlines: outlines(&selected_glyphs),
                                         glyphs: selected_glyphs.into_boxed_slice(),
                                         source_ranges: positioned.source_ranges.clone(),
                                         decoration_spans: Box::default(),
@@ -535,7 +547,11 @@ impl Emitter<'_, '_> {
                             .collect::<Vec<_>>(),
                         synthesis,
                     );
-                    let glyphs = part
+                    let paint = match self.tree[node].css.clone() {
+                        Some(css) => self.paints.text(&css),
+                        None => self.empty_paint.clone(),
+                    };
+                    let glyphs: Box<[_]> = part
                         .positioned_glyphs()
                         .map(|glyph| PositionedGlyph {
                             glyph_id: glyph.id,
@@ -546,7 +562,11 @@ impl Emitter<'_, '_> {
                             cluster: 0,
                         })
                         .collect();
+                    let outline =
+                        |glyph: &PositionedGlyph| self.tree.fonts.outline(font, glyph.glyph_id);
+                    let stroked = paint.art.text_stroke.is_some();
                     let painted = PositionedRun {
+                        outlines: stroked.then(|| glyphs.iter().map(outline).collect()),
                         font,
                         scale: 1.0,
                         baseline,
@@ -558,10 +578,6 @@ impl Emitter<'_, '_> {
                             end_utf16: 0,
                         }]),
                         decoration_spans: Box::default(),
-                    };
-                    let paint = match self.tree[node].css.clone() {
-                        Some(css) => self.paints.text(&css),
-                        None => self.empty_paint.clone(),
                     };
                     let id = self.out.ids.next(owner, FragmentKind::Text);
                     let rect = Rect::new(
@@ -625,6 +641,10 @@ impl Emitter<'_, '_> {
                 self.resources,
                 self.images,
             ) {
+                if paint::spans_lines(&slice.css, &slice.style) {
+                    let rtl = slice.css.get_inherited_box().direction == Direction::Rtl;
+                    strips.push((slice.owner, rtl, slice.rect.size.width));
+                }
                 let own = inline.relative_owned_by(slice.owner);
                 if let Some(relative) = own {
                     boxes.insert(relative, slice);
@@ -674,6 +694,7 @@ impl Emitter<'_, '_> {
             fragments.push(self.put(fragment, &mut placed, top));
             line_ids.push(line_id);
         }
+        self.join_pieces(&strips, &placed);
         placed.shrink_to_fit();
         inline.placed = placed;
         inline.tops = fragments.into_boxed_slice();
@@ -830,6 +851,37 @@ impl Emitter<'_, '_> {
         fragment.padding = slice.padding;
         fragment.border = slice.border;
         fragment
+    }
+
+    /// Tells the pieces of an inline box on several lines where they are in all
+    /// of it. `strips` has the owner of each piece, whether that goes from
+    /// the right to the left, and the width of the piece.
+    fn join_pieces(&mut self, strips: &[(NodeId, bool, f32)], placed: &[Placed]) {
+        for &(owner, rtl, _) in strips {
+            let widths: Vec<_> = (strips.iter())
+                .filter(|strip| strip.0 == owner)
+                .map(|strip| strip.2)
+                .collect();
+            if widths.len() < 2 {
+                continue;
+            }
+            let total: f32 = widths.iter().sum();
+            let pieces = placed.iter().map(|placed| placed.id).filter(|id| {
+                let fragment = &self.fragments.nodes[id];
+                fragment.owner == owner && fragment.kind == FragmentKind::Box
+            });
+            let pieces: Vec<_> = pieces.collect();
+            let mut before = 0.0;
+            for (id, width) in pieces.into_iter().zip(widths) {
+                let start = if rtl { total - before - width } else { before };
+                before += width;
+                let strip = Some([start, total]);
+                if self.fragments.nodes[&id].style.box_paint.strip != strip {
+                    let fragment = self.fragments.nodes.get_mut(&id).expect("a placed piece");
+                    Arc::make_mut(&mut fragment.style).box_paint.strip = strip;
+                }
+            }
+        }
     }
 
     /// Adds a fragment laid out from the paragraph's top to the tree.

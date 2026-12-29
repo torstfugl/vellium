@@ -40,7 +40,7 @@ use wgpu::util::DeviceExt;
 use self::{
     counts::{Counter, FrameCounts},
     draw_data::{DrawData, Groups, Parts},
-    effects::{Effects, Params},
+    effects::{Compose, Effects, Params},
     instances::{Batch, Prepared, RasterTransform},
     layers::{Layer, Round, Step},
     paths::Paths,
@@ -1463,16 +1463,18 @@ impl Passes<'_> {
     fn layer<'b>(&self, id: EffectId, batches: &'b [Batch]) -> Option<Layer<'b>> {
         let effect = &self.nodes[id.0 as usize];
         let clip = self.regions.clips[id.0 as usize];
-        (effect.is_plain() && batches.iter().all(|batch| batch.effect == id)).then(|| Layer {
-            batches,
-            area: self
-                .ink(id, batches)
-                .zip(clip)
-                .and_then(|(ink, clip)| intersection(ink, clip))
-                .unwrap_or_default(),
-            opacity: effect.opacity,
-            mask: self.data.masks[id.0 as usize].composite,
-        })
+        (effect.is_plain() && !effect.masks && batches.iter().all(|batch| batch.effect == id)).then(
+            || Layer {
+                batches,
+                area: self
+                    .ink(id, batches)
+                    .zip(clip)
+                    .and_then(|(ink, clip)| intersection(ink, clip))
+                    .unwrap_or_default(),
+                opacity: effect.opacity,
+                mask: self.data.masks[id.0 as usize].composite,
+            },
+        )
     }
 
     fn round(
@@ -1533,7 +1535,8 @@ impl Passes<'_> {
                 Step::Composite(index) => {
                     for area in parts(areas, round.layers[index].area) {
                         let area = Some(target.within(area));
-                        self.effects.run(&mut pass, &composites[index], true, area);
+                        self.effects
+                            .run(&mut pass, &composites[index], Compose::Over, area);
                     }
                 }
             }
@@ -1640,7 +1643,7 @@ impl Passes<'_> {
                     [&filtered, &original, &mask].map(|surface| &surface.target.view),
                     Params::backdrop(effect.opacity).between(&original, parent),
                 );
-                self.composite(parent, &bind, false, &shown);
+                self.composite(parent, &bind, Compose::Replace, &shown);
             }
         }
         if let Some((below, false)) = below {
@@ -1697,7 +1700,12 @@ impl Passes<'_> {
             [&filtered, &backdrop, mask_view].map(|surface| &surface.target.view),
             params.with_mask(mask.is_some()).between(&filtered, parent),
         );
-        self.composite(parent, &bind, plain, &shown);
+        let compose = match (effect.masks, plain) {
+            (true, _) => Compose::Within,
+            (false, true) => Compose::Over,
+            (false, false) => Compose::Replace,
+        };
+        self.composite(parent, &bind, compose, &shown);
     }
 
     /// Bring what is bound into some areas of a target.
@@ -1705,13 +1713,13 @@ impl Passes<'_> {
         &mut self,
         target: &Surface,
         bind: &wgpu::BindGroup,
-        over: bool,
+        compose: Compose,
         areas: &[PixelRect],
     ) {
         let mut pass = target.target.pass(self.encoder, wgpu::LoadOp::Load);
         for &area in areas {
             self.effects
-                .run(&mut pass, bind, over, Some(target.within(area)));
+                .run(&mut pass, bind, compose, Some(target.within(area)));
         }
     }
 }

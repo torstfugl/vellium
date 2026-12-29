@@ -8,8 +8,9 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use vellium_paint::{
     BorderStyle, ClipId, ClipShape, CommittedFrame, DisplayItem, EffectId, GradientGeometry,
-    ImageSource, InversePlane, Matrix, Primitive, PropertyRefs, PropertyTrees, RoundedRect,
-    SamplingMode, ScrollbarArrow, ScrollbarMark, pixel_aligned, project_bounds, resolve_gradient,
+    ImagePiece, ImageSource, InversePlane, Matrix, Primitive, PropertyRefs, PropertyTrees,
+    RoundedRect, SamplingMode, ScrollbarArrow, ScrollbarMark, pixel_aligned, project_bounds,
+    resolve_gradient,
 };
 use vellium_types::{
     Point, Rect, Size,
@@ -542,6 +543,70 @@ impl Prepared {
                         }
                     }
                 },
+                Primitive::ImagePiece(piece) => {
+                    let world = scene.matrices[props.transform.0 as usize];
+                    let Some(place) = PiecePlace::new(piece, world, scale) else {
+                        continue;
+                    };
+                    match piece.image {
+                        BackgroundImage::Gradient(_) => {
+                            let Some(ramp) = ramps.rows.get(&index) else {
+                                continue;
+                            };
+                            let (shape, tile, geometry) = place.gradient(piece, ramp.geometry);
+                            if matches!(geometry, GradientGeometry::Conic { .. }) {
+                                // An angle has no other shape, so the space is
+                                // stretched in place of the gradient.
+                                draw.flags[0] = scene.matrices.len() as u32;
+                                scene.matrices.push(multiply(world, place.stretch(piece)));
+                            }
+                            draw.bounds = rect(shape);
+                            // Whole pixels leave no edge to soften.
+                            let edge = RoundedRect::new(place.around(shape), Default::default());
+                            draw.gradient(edge, geometry, ramp.range, ramp.repeating);
+                            draw.flags[3] |= UNBLENDED_RAMP;
+                            draw.tile(tile);
+                            draw.texels = [0.0, ramp.row as f32, RAMP_WIDTH as f32, 1.0];
+                            scene.push(draw, props.effect, 2, scissor);
+                        }
+                        BackgroundImage::Image(key) => {
+                            let resource =
+                                resources.get(item.document, ResourceKey::Image(key), prefix)?;
+                            let levels = resources.image_levels(item.document, resource, prefix);
+                            let sides = |rect: [u32; 4]| {
+                                [
+                                    rect[2] as f32 / piece.size.width,
+                                    rect[3] as f32 / piece.size.height,
+                                ]
+                            };
+                            let [x, y] = sides(levels[0].rect);
+                            let src = Rect::new(
+                                0.0,
+                                0.0,
+                                piece.from.size.width * x,
+                                piece.from.size.height * y,
+                            );
+                            let level = piece_level(src.size, place.tile.rect, world, scale);
+                            let placed = &levels[level.min(levels.len() - 1)];
+                            let [x, y] = sides(placed.rect);
+                            draw.flags[2] = 4;
+                            draw.flags[3] = 1;
+                            draw.bounds = rect(place.to);
+                            draw.shape = rect(place.around(place.to));
+                            draw.tile(place.tile);
+                            // Nothing of the parts next to it shows at its edges.
+                            let [left, top, width, height] = placed.rect.map(|side| side as f32);
+                            let [from_x, from_width] =
+                                texels(piece.from.origin.x * x, piece.from.size.width * x, width);
+                            let [from_y, from_height] =
+                                texels(piece.from.origin.y * y, piece.from.size.height * y, height);
+                            draw.texels = [left + from_x, top + from_y, from_width, from_height];
+                            draw.sample_rect = draw.texels;
+                            let texture = scene.bind_texture(&placed.view);
+                            scene.push(draw, props.effect, texture, scissor);
+                        }
+                    }
+                }
                 Primitive::Backdrop => {
                     draw.shape(RoundedRect::new(item.bounds, Default::default()));
                     scene.push(draw, props.effect, 0, scissor);
@@ -1191,6 +1256,150 @@ fn mip_level(src: Rect, dst: Rect, world: Matrix, scale: f32, sampling: Sampling
         .max(0.0) as usize
 }
 
+/// The start and the length of a part of an image, which is at least one texel.
+fn texels(start: f32, length: f32, all: f32) -> [f32; 2] {
+    let more = (1.0 - length).max(0.0);
+    [
+        (start - more / 2.0).clamp(0.0, (all - length - more).max(0.0)),
+        length + more,
+    ]
+}
+
+/// The level that a part of an image is drawn from. As in Skia the side that
+/// shrinks the least decides.
+fn piece_level(from: Size, to: Rect, world: Matrix, scale: f32) -> usize {
+    let long = |axis: usize| world[axis][0].hypot(world[axis][1]) * scale;
+    let across = from.width / (to.size.width * long(0));
+    let down = from.height / (to.size.height * long(1));
+    across.min(down).log2().max(0.0) as usize
+}
+
+/// Where a part of a border image goes, on whole device pixels if its space is
+/// on them.
+struct PiecePlace {
+    to: Rect,
+    tile: Tile,
+    /// The width of a device pixel.
+    pixel: f32,
+}
+
+impl PiecePlace {
+    fn new(piece: &ImagePiece, world: Matrix, scale: f32) -> Option<Self> {
+        let to = snap_box(piece.to, world, scale);
+        if to.size.width <= 0.0 || to.size.height <= 0.0 {
+            return None;
+        }
+        // The copies stretch along with their place.
+        let [x, y] = [
+            to.size.width / piece.to.size.width,
+            to.size.height / piece.to.size.height,
+        ];
+        let tile = Tile {
+            rect: Rect::new(
+                to.origin.x + (piece.tile.origin.x - piece.to.origin.x) * x,
+                to.origin.y + (piece.tile.origin.y - piece.to.origin.y) * y,
+                piece.tile.size.width * x,
+                piece.tile.size.height * y,
+            ),
+            period: [piece.period[0] * x, piece.period[1] * y],
+        };
+        Some(Self {
+            to,
+            tile,
+            pixel: 1.0 / scale,
+        })
+    }
+
+    /// Room around a rectangle, so that its edges are as hard as the pixels.
+    fn around(&self, rect: Rect) -> Rect {
+        inflate(rect, 4.0 * self.pixel)
+    }
+
+    /// How much larger the part is drawn than it is in the image.
+    fn stretched(&self, piece: &ImagePiece) -> [f32; 2] {
+        [
+            self.tile.rect.size.width / piece.from.size.width,
+            self.tile.rect.size.height / piece.from.size.height,
+        ]
+    }
+
+    /// From the space of the image to that of the item.
+    fn stretch(&self, piece: &ImagePiece) -> Matrix {
+        let [x, y] = self.stretched(piece);
+        let tile = self.tile.rect.origin;
+        [
+            [x, 0.0, 0.0, 0.0],
+            [0.0, y, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [
+                tile.x - piece.from.origin.x * x,
+                tile.y - piece.from.origin.y * y,
+                0.0,
+                1.0,
+            ],
+        ]
+    }
+
+    /// The gradient of a part, with its place and its copies. That of a conic
+    /// one stays in the space of the image.
+    fn gradient(
+        &self,
+        piece: &ImagePiece,
+        geometry: GradientGeometry,
+    ) -> (Rect, Tile, GradientGeometry) {
+        let [x, y] = self.stretched(piece);
+        let tile = self.tile.rect.origin;
+        let place = |at: Point| Point {
+            x: tile.x + (at.x - piece.from.origin.x) * x,
+            y: tile.y + (at.y - piece.from.origin.y) * y,
+        };
+        let geometry = match geometry {
+            GradientGeometry::Linear { start, end } => {
+                // The lines of one color turn as the part is stretched, and the
+                // gradient stays at right angles to them.
+                let [dx, dy] = [end.x - start.x, end.y - start.y];
+                let [across, down] = [dx / x, dy / y];
+                let long = (dx * dx + dy * dy) / (across * across + down * down).max(1e-12);
+                let start = place(start);
+                let end = Point {
+                    x: start.x + across * long,
+                    y: start.y + down * long,
+                };
+                GradientGeometry::Linear { start, end }
+            }
+            GradientGeometry::Radial { center, radii } => GradientGeometry::Radial {
+                center: place(center),
+                radii: Size {
+                    width: radii.width * x,
+                    height: radii.height * y,
+                },
+            },
+            GradientGeometry::Conic { .. } => {
+                let back = |rect: Rect| {
+                    Rect::new(
+                        piece.from.origin.x + (rect.origin.x - tile.x) / x,
+                        piece.from.origin.y + (rect.origin.y - tile.y) / y,
+                        rect.size.width / x,
+                        rect.size.height / y,
+                    )
+                };
+                let copies = Tile {
+                    rect: piece.from,
+                    period: [self.tile.period[0] / x, self.tile.period[1] / y],
+                };
+                return (back(self.to), copies, geometry);
+            }
+        };
+        (self.to, self.tile, geometry)
+    }
+}
+
+fn multiply(a: Matrix, b: Matrix) -> Matrix {
+    std::array::from_fn(|column| {
+        std::array::from_fn(|row| (0..4).map(|at| a[at][row] * b[column][at]).sum())
+    })
+}
+
 struct Ramp {
     row: u32,
     range: [f32; 2],
@@ -1215,13 +1424,21 @@ impl Ramps {
         let mut rows = HashMap::new();
         let mut data = Vec::new();
         for (index, item) in list.iter().enumerate().filter(|(index, _)| visible[*index]) {
-            let Primitive::BackgroundImage { layer, origin, .. } = &item.primitive else {
-                continue;
+            let (image, tile) = match &item.primitive {
+                Primitive::BackgroundImage { layer, origin, .. } => {
+                    (&layer.image, tile(layer, *origin, None))
+                }
+                Primitive::ImagePiece(piece) => {
+                    let Size { width, height } = piece.size;
+                    let whole = Tile {
+                        rect: Rect::new(0.0, 0.0, width, height),
+                        period: [0.0; 2],
+                    };
+                    (&piece.image, Some(whole))
+                }
+                _ => continue,
             };
-            let BackgroundImage::Gradient(value) = &layer.image else {
-                continue;
-            };
-            let Some(mut tile) = tile(layer, *origin, None) else {
+            let (BackgroundImage::Gradient(value), Some(mut tile)) = (image, tile) else {
                 continue;
             };
             // A repeated pattern starts on a whole pixel, as in Chromium, or

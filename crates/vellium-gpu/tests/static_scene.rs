@@ -435,6 +435,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
     let run = scene.add(ROOT, Rect::new(10.0, 3.0, 15.0, 10.0), style);
     run.kind = FragmentKind::Text;
     run.content = FragmentContent::Text(Box::new([PositionedRun {
+        outlines: None,
         font: glyph.font,
         scale: 1.0,
         baseline: 8.0,
@@ -666,6 +667,7 @@ fn glyph_coverage_correction_depends_on_text_color() {
         let fragment = scene.add(ROOT, Rect::new(x, 1.0, 3.0, 1.0), style);
         fragment.kind = FragmentKind::Text;
         fragment.content = FragmentContent::Text(Box::new([PositionedRun {
+            outlines: None,
             font,
             scale: 1.0,
             baseline: 2.0,
@@ -741,6 +743,7 @@ fn glyphs_and_pattern_tiles_stay_on_whole_pixels_in_a_moved_space() {
         let fragment = scene.add(ROOT, Rect::new(1.0, 0.0, 3.0, 2.0), moved);
         fragment.kind = FragmentKind::Text;
         fragment.content = FragmentContent::Text(Box::new([PositionedRun {
+            outlines: None,
             font,
             scale: 1.0,
             baseline: 2.0,
@@ -791,6 +794,8 @@ fn stops() -> Box<[GradientStop]> {
 fn gradient(shape: GradientGeometry) -> PaintValues {
     let mut style = PaintValues::default();
     style.box_paint.backgrounds = Box::new([BackgroundLayer {
+        attachment: Default::default(),
+        blend: Default::default(),
         origin: GeometryBox::Border,
         clip: BackgroundClip::Border,
         size: ImageSize::Explicit([None; 2]),
@@ -822,6 +827,8 @@ fn takes_the_color_after_a_hard_stop_at_a_pixel_center() {
     };
     let mut style = PaintValues::default();
     style.box_paint.backgrounds = Box::new([BackgroundLayer {
+        attachment: Default::default(),
+        blend: Default::default(),
         origin: GeometryBox::Border,
         clip: BackgroundClip::Border,
         size: ImageSize::Explicit([Some(length(8.0)); 2]),
@@ -1256,6 +1263,8 @@ fn paints_resource_gradients_background_tiles_and_preserved_depth() {
     let mut scene = Scene::new([53, 31], 1.0, PaintValues::default());
     let mut repeat = PaintValues::default();
     repeat.box_paint.backgrounds = Box::new([BackgroundLayer {
+        attachment: Default::default(),
+        blend: Default::default(),
         image: BackgroundImage::Image(image),
         origin: GeometryBox::Border,
         clip: BackgroundClip::Border,
@@ -3300,6 +3309,7 @@ fn text_shadows_use_glyph_coverage_and_draw_the_first_shadow_on_top() {
     let position = point(4.0, 8.0);
     let font = FontInstanceId(1);
     fragment.content = FragmentContent::Text(Box::new([PositionedRun {
+        outlines: None,
         font,
         scale: 1.0,
         baseline: 8.0,
@@ -3348,6 +3358,7 @@ fn glyphs_made_for_a_transform_land_on_whole_pixels_and_can_be_sent_again() {
         let text = scene.add(parent, rect, PaintValues::default());
         text.kind = FragmentKind::Text;
         text.content = FragmentContent::Text(Box::new([PositionedRun {
+            outlines: None,
             font,
             scale,
             baseline: at.y,
@@ -3484,6 +3495,7 @@ fn letters_of_scaled_text_keep_their_places_to_each_other_while_it_pans() {
         let text = scene.add(parent, rect, PaintValues::default());
         text.kind = FragmentKind::Text;
         text.content = FragmentContent::Text(Box::new([PositionedRun {
+            outlines: None,
             font,
             scale,
             baseline: 7.0,
@@ -3545,6 +3557,7 @@ fn scaled_text_between_two_pixels_goes_to_the_lower_one() {
             let text = scene.add(parent, rect, PaintValues::default());
             text.kind = FragmentKind::Text;
             text.content = FragmentContent::Text(Box::new([PositionedRun {
+                outlines: None,
                 font,
                 scale,
                 baseline,
@@ -4350,6 +4363,7 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
                 _ => {
                     item.kind = FragmentKind::Text;
                     item.content = FragmentContent::Text(Box::new([PositionedRun {
+                        outlines: None,
                         font,
                         scale: 1.0,
                         baseline: y + 12.0,
@@ -4718,6 +4732,7 @@ fn random_changes(gpu: &mut StaticRenderer, scale: f64) {
                     }
                     item.border_box.size.width = 8.0 * glyphs.len() as f32;
                     *runs = Box::new([PositionedRun {
+                        outlines: None,
                         font,
                         scale: 1.0,
                         baseline: at.y + 12.0,
@@ -5317,6 +5332,7 @@ fn random_rows_that_come_and_go_while_a_page_scrolls_match_a_full_draw() {
                         }
                         node.kind = FragmentKind::Text;
                         node.content = FragmentContent::Text(Box::new([PositionedRun {
+                            outlines: None,
                             font,
                             scale: 1.0,
                             baseline,

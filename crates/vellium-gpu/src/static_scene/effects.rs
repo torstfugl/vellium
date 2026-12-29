@@ -87,12 +87,22 @@ impl Params {
     }
 }
 
+/// How what is drawn goes over what is there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Compose {
+    Replace,
+    Over,
+    /// Leaves of what is there only as much as is drawn over it.
+    Within,
+}
+
 #[derive(Debug)]
 pub(super) struct Effects {
     pub counter: Counter,
     bindings: wgpu::BindGroupLayout,
     replace: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
+    within: wgpu::RenderPipeline,
 }
 
 impl Effects {
@@ -165,6 +175,17 @@ impl Effects {
                 "vellium effect over",
                 Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
             ),
+            within: pipeline("vellium effect within", {
+                let keep = wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::SrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                };
+                Some(wgpu::BlendState {
+                    color: keep,
+                    alpha: keep,
+                })
+            }),
             bindings,
         }
     }
@@ -199,7 +220,12 @@ impl Effects {
         } else {
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
         };
-        self.run(&mut target.pass(encoder, load), &bind, over, area);
+        let compose = if over {
+            Compose::Over
+        } else {
+            Compose::Replace
+        };
+        self.run(&mut target.pass(encoder, load), &bind, compose, area);
     }
 
     pub fn bind(
@@ -243,7 +269,7 @@ impl Effects {
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         bind: &wgpu::BindGroup,
-        over: bool,
+        compose: Compose,
         area: Option<PixelRect>,
     ) {
         if let Some([x, y, width, height]) = area {
@@ -253,7 +279,11 @@ impl Effects {
                 ..Default::default()
             });
         }
-        pass.set_pipeline(if over { &self.over } else { &self.replace });
+        pass.set_pipeline(match compose {
+            Compose::Replace => &self.replace,
+            Compose::Over => &self.over,
+            Compose::Within => &self.within,
+        });
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -481,8 +511,12 @@ impl Filters<'_> {
         let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         let mut pass = surface.target.pass(self.encoder, clear);
         for &area in self.areas {
-            self.effects
-                .run(&mut pass, &bind, false, Some(surface.within(area)));
+            self.effects.run(
+                &mut pass,
+                &bind,
+                Compose::Replace,
+                Some(surface.within(area)),
+            );
         }
         drop(pass);
         surface

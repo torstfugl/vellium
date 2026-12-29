@@ -30,6 +30,8 @@ pub(crate) struct PaintFragment {
     pub origin: Point,
     /// The space around it, in which it was not [`crate::properties::culled`].
     pub space: crate::TransformId,
+    /// It or a box around it says that it will get a transform.
+    pub will_move: bool,
     /// It added no property nodes.
     pub plain: bool,
 }

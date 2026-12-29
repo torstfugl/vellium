@@ -628,7 +628,7 @@ fn project(
             dpr,
             active,
         ),
-        style: known.unwrap_or_else(|| Arc::new(style(fragment, border_box, active))),
+        style: known.unwrap_or_else(|| Arc::new(style(fragment, border_box, active, dpr))),
     }
 }
 
@@ -658,7 +658,7 @@ fn radii(corners: [css::Position2D; 4], size: Size) -> [Size; 4] {
 }
 
 /// `border` is the fragment's border box in the document's space.
-fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintValues {
+fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> input::PaintValues {
     use css::DisplayKind as D;
     let style = &fragment.style;
     let stacking = &style.stacking;
@@ -697,6 +697,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         flex_or_grid_item: stacking.flex_or_grid_item,
         top_layer: stacking.top_layer_order,
         isolation: stacking.isolation,
+        will_move: props.will_change_transform && takes_transform,
         stacking_containment: stacking.containment.layout
             || stacking.containment.paint
             || props.preserve_3d
@@ -711,10 +712,35 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
             .iter()
             .map(|layer| input::BackgroundLayer {
                 area: area(layer.clip),
-                origin: reference_box(fragment, border, layer.origin),
+                origin: match (layer.attachment, fragment.scroll.as_deref()) {
+                    (css::Attachment::Local, Some(frame)) => {
+                        let mut content = frame.content;
+                        content.origin.x += border.origin.x - fragment.border_box.origin.x;
+                        content.origin.y += border.origin.y - fragment.border_box.origin.y;
+                        let content = RoundedRect::new(content, [Size::default(); 4]);
+                        match layer.origin {
+                            css::GeometryBox::Border => {
+                                content.inset(edges(fragment.border).map(|side| -side)).rect
+                            }
+                            css::GeometryBox::Content => {
+                                content.inset(edges(fragment.padding)).rect
+                            }
+                            _ => content.rect,
+                        }
+                    }
+                    _ => strip(
+                        box_paint.strip,
+                        reference_box(fragment, border, layer.origin),
+                    ),
+                },
                 layer: layer.clone(),
             })
             .collect(),
+        border_image: box_paint.border_image.clone().map(|image| {
+            let border = strip(box_paint.strip, border);
+            let area = crate::border_image::area(&image, border, edges(fragment.border));
+            (image, area, (1.0 / dpr) as f32)
+        }),
         radii: radii(box_paint.radii, border.size),
         border: std::array::from_fn(|i| BorderSide {
             current_color: edges(box_paint.border_current_color)[i],
@@ -726,6 +752,12 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         }),
         shadows: art.box_shadows.iter().copied().map(shadow).collect(),
         text_color: color(selection_color(art, art.color, active)),
+        symbol: art.symbol,
+        text_stroke: art.text_stroke.map(|stroke| input::TextStroke {
+            width: stroke.width,
+            color: color(stroke.color),
+            under_fill: stroke.under_fill,
+        }),
         text_shadows: art.text_shadows.iter().copied().map(shadow).collect(),
         image_sampling: match style.image_rendering {
             css::ImageRendering::Pixelated | css::ImageRendering::CrispEdges => {
@@ -769,6 +801,10 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
             .clip
             .as_ref()
             .map(|clip| clip_shape(clip, reference_box(fragment, border, clip.reference_box))),
+        clip_rect: props.clip_rect.map(|rect| Rect {
+            origin: border.origin.offset(rect.origin),
+            size: rect.size,
+        }),
         opacity: props.opacity,
         filters: props.filters.iter().copied().map(filter).collect(),
         backdrop: props.backdrop_filters.iter().copied().map(filter).collect(),
@@ -777,6 +813,19 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool) -> input::PaintVa
         pointer_events: style.interaction.pointer_events != css::PointerEvents::None,
         cursor: style.interaction.cursor,
     }
+}
+
+/// The place on one line of all pieces of an inline box, from that of the one
+/// there.
+fn strip(strip: Option<[f32; 2]>, piece: Rect) -> Rect {
+    strip.map_or(piece, |[before, all]| {
+        Rect::new(
+            piece.origin.x - before,
+            piece.origin.y,
+            all,
+            piece.size.height,
+        )
+    })
 }
 
 fn selection_color(art: &css::ArtValues, normal: css::PaintColor, active: bool) -> css::PaintColor {
@@ -915,8 +964,16 @@ fn content(
                     let reach = resources
                         .filter(|_| run.scale == 1.0)
                         .and_then(|resources| resources.glyph_reach(run.font));
+                    let outline = run.outlines.as_ref().map(|outlines| {
+                        let mut all = kurbo::BezPath::new();
+                        for (outline, (_, at)) in outlines.iter().zip(&*glyphs) {
+                            all.extend(path(outline, *at, false));
+                        }
+                        Arc::new(all)
+                    });
                     input::PositionedRun {
                         ink: glyph_ink(&glyphs, border, reach),
+                        outline,
                         glyphs,
                         under_and_overlines: run
                             .decoration_spans
@@ -1042,14 +1099,15 @@ fn svg_stroke(style: &css::SvgStroke) -> kurbo::Stroke {
 fn reference_box(fragment: &css::Fragment, border: Rect, area: css::GeometryBox) -> Rect {
     let shape = RoundedRect::new(border, [Size::default(); 4]);
     match area {
+        css::GeometryBox::Margin => shape.inset(edges(fragment.margin).map(|side| -side)).rect,
         css::GeometryBox::Padding => shape.inset(edges(fragment.border)).rect,
-        css::GeometryBox::Content | css::GeometryBox::Fill | css::GeometryBox::View => {
+        css::GeometryBox::Content | css::GeometryBox::Fill => {
             shape
                 .inset(edges(fragment.border))
                 .inset(edges(fragment.padding))
                 .rect
         }
-        css::GeometryBox::Border | css::GeometryBox::Stroke => shape.rect,
+        css::GeometryBox::Border | css::GeometryBox::Stroke | css::GeometryBox::View => shape.rect,
     }
 }
 

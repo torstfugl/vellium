@@ -5,12 +5,14 @@ pub mod display_items;
 
 mod aligned;
 mod animation;
+mod border_image;
 mod counts;
 mod damage;
 mod debug_overlay;
 mod drag_image;
 mod frame;
 mod gradient;
+mod groups;
 mod hit;
 mod planes;
 mod properties;
@@ -29,6 +31,7 @@ mod input;
 mod tests;
 
 pub use animation::{AnimationSample, AnimationTarget};
+pub use border_image::ImagePiece;
 pub use counts::PaintCounts;
 pub use damage::{chrome_damage, drawn_damage, frame_damage, project_bounds, same_below};
 pub use debug_overlay::{DebugView, LayerKind, layers};

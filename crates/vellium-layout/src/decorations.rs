@@ -14,7 +14,7 @@ use vellium_mirror::Document;
 use vellium_text::TextBrush;
 use vellium_types::{
     NodeId,
-    fragment::{DecorationKind, DecorationSpan, DecorationStyle},
+    fragment::{DecorationKind, DecorationSpan, DecorationStyle, PaintColor},
 };
 
 use crate::paint;
@@ -108,6 +108,16 @@ pub(crate) fn style(css: &ComputedValues) -> Option<DecorationStyle> {
     })
 }
 
+pub(crate) fn color(css: &ComputedValues) -> PaintColor {
+    let color = css.get_text_decoration_color();
+    if color.is_currentcolor() {
+        // Chromium takes that of the stroke of the text, or else of its fill.
+        paint::line_color(css)
+    } else {
+        paint::color(&color.resolve_to_absolute(css.get_color()))
+    }
+}
+
 /// The thickness of a line, where `from-font` takes the font's own if it is known.
 pub(crate) fn thickness(css: &ComputedValues, font: Option<f32>) -> f32 {
     let size = css.get_font().font_size.used_size.0;
@@ -149,10 +159,7 @@ fn append(
     let Some(style) = style(css) else {
         return;
     };
-    let color = paint::color(
-        &css.get_text_decoration_color()
-            .resolve_to_absolute(css.get_color()),
-    );
+    let color = color(css);
     let font_size = css.get_font().font_size.used_size.0;
     let run = glyphs.run();
     let metrics = run.font_metrics();

@@ -5,11 +5,13 @@ use std::{collections::BTreeMap, sync::Arc, time::Instant};
 use color::{ColorSpaceTag as Tag, DynamicColor};
 use vellium_types::{
     NodeId, Point, Rect, Size,
+    fragment::{Attachment, GeometryBox},
     render::{FrameId, GlyphKey, ImageKey, PaintError, ResourceSeq, Viewport},
 };
 
 use crate::{
     ClipShape, FillRule, HitRegion, HitTestTree, PropertyRefs, PropertyTrees, ScrollAxis, ScrollId,
+    groups,
     hit::element_target,
     input::*,
     properties::{Around, PropertyBuilder},
@@ -383,6 +385,7 @@ pub enum Primitive {
         origin: Rect,
         layer: vellium_types::fragment::BackgroundLayer,
     },
+    ImagePiece(crate::ImagePiece),
     Backdrop,
     GradientRamp {
         shape: RoundedRect,
@@ -575,10 +578,10 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
             }
             let regions = self.hit_regions.len();
             emit(
-                (paint, phase),
+                (&fragments, index, phase),
                 &hidden,
                 self.resource_updates,
-                pickable.then_some(mirror),
+                (mirror, pickable),
                 &mut self.properties,
                 (&mut self.display_list, &mut self.hit_regions),
             );
@@ -620,8 +623,13 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
             }
         });
         if let Some(walk) = &mut self.walk {
+            let masks = (0..fragments.len())
+                .filter(|&index| groups::clips_to_text(&fragments[index].fragment.style))
+                .map(|index| groups::around_text(&fragments, index))
+                .collect();
             *walk = Walk {
                 document,
+                masks,
                 fragments,
                 skipped,
                 hidden,
@@ -633,16 +641,18 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
     }
 }
 
-/// Puts out what a fragment draws in a phase, and with a mirror also where it
-/// takes hits.
+/// Puts out what a fragment draws in a phase, and where it takes hits if it is
+/// pickable.
 pub(crate) fn emit(
-    (paint, phase): (&PaintFragment, Phase),
+    (fragments, index, phase): (&[PaintFragment], usize, Phase),
     hidden: &[bool],
     resource_updates: ResourceSeq,
-    mirror: Option<&dyn MirrorRead>,
+    (mirror, pickable): (&dyn MirrorRead, bool),
     properties: &mut PropertyBuilder,
     (items, regions): (&mut Vec<DisplayItem>, &mut Vec<HitRegion>),
 ) {
+    let paint = &fragments[index];
+    let fragment = &paint.fragment;
     let refs = match phase {
         Phase::Content => paint.content,
         _ => paint.decoration,
@@ -650,7 +660,12 @@ pub(crate) fn emit(
     if !hidden[refs.effect.0 as usize] {
         let mut painter = ItemBuilder::new(paint, phase, properties, items);
         match phase {
-            Phase::Decoration => painter.decoration(),
+            Phase::Decoration if fragment.kind == FragmentKind::Viewport => {
+                painter.canvas(paint.content, groups::canvas_box(fragments));
+            }
+            Phase::Decoration => {
+                painter.decoration(paint.content, || groups::texts_in(fragments, index, mirror))
+            }
             Phase::Content => painter.content(resource_updates),
             Phase::Collapsed => painter.collapsed(),
             Phase::Outline => painter.outline(),
@@ -660,7 +675,7 @@ pub(crate) fn emit(
             }
         }
     }
-    if let Some(mirror) = mirror {
+    if pickable {
         append_hit_regions(regions, phase, paint, mirror, properties);
     }
 }
@@ -719,6 +734,10 @@ fn prepare(
             .ok_or(PaintError::MissingFragment(id.0))?;
         if id == root {
             screen = fragment.border_box;
+            properties.screen = fragment
+                .scroll
+                .as_deref()
+                .map_or(screen, |frame| frame.scrollport);
         }
         if fragment.id != id || fragment.parent != parent {
             return Err(PaintError::InvalidFragment(id.0));
@@ -762,6 +781,7 @@ fn prepare(
             content,
             origin,
             space: inherited.transform,
+            will_move: around.will_move,
             plain: properties.node_count() == nodes,
         });
     }
@@ -889,7 +909,10 @@ struct ItemBuilder<'a, 'tree> {
     refs: PropertyRefs,
     scroll: ScrollId,
     slot: u32,
+    /// The next slot for text in a mask.
+    mask_slot: u32,
     decoration: RoundedRect,
+    will_move: bool,
 }
 
 impl<'a, 'tree> ItemBuilder<'a, 'tree> {
@@ -915,7 +938,42 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             refs,
             scroll: paint.content.scroll,
             slot,
+            mask_slot: 1 << 30,
             decoration: RoundedRect::new(fragment.border_box, fragment.style.radii),
+            will_move: paint.will_move,
+        }
+    }
+
+    /// The background of the page. Its images scroll with it and are placed on
+    /// the box of the root element.
+    fn canvas(&mut self, inside: PropertyRefs, root: Option<&Fragment>) {
+        let style = &self.fragment.style;
+        let screen = RoundedRect::new(self.fragment.border_box, Default::default());
+        let everywhere = RoundedRect::new(self.scrolled_area(), Default::default());
+        if style.background.rgba[3] > 0.0 {
+            self.background_color(self.refs, screen, style.background);
+        }
+        let blended = style.background_layers.iter().any(blends);
+        for layer in style.background_layers.iter().rev() {
+            let mut refs = inside;
+            if blended && blends(layer) {
+                refs = self
+                    .properties
+                    .add_group(refs, everywhere.rect, layer.layer.blend);
+            }
+            let placed = root.map(|root| {
+                let own = RoundedRect::new(root.border_box, Default::default());
+                match layer.layer.origin {
+                    GeometryBox::Padding => own.inset(root.border),
+                    GeometryBox::Content => own.inset(add_edges(root.border, root.padding)),
+                    _ => own,
+                }
+            });
+            let layer = BackgroundLayer {
+                origin: placed.map_or(layer.origin, |placed| placed.rect),
+                ..layer.clone()
+            };
+            self.background_layer(&layer, refs, refs, |_, _| everywhere);
         }
     }
 
@@ -938,15 +996,17 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
 
     fn area(&self, area: BoxArea) -> RoundedRect {
         match area {
-            BoxArea::Border => self.decoration,
+            BoxArea::Border | BoxArea::Text => self.decoration,
             BoxArea::Padding => self.decoration.inset(self.fragment.border),
-            BoxArea::Content | BoxArea::Text => self
+            BoxArea::Content => self
                 .decoration
                 .inset(add_edges(self.fragment.border, self.fragment.padding)),
         }
     }
 
-    fn decoration(&mut self) {
+    /// `inside` has the properties of what is in the box, and `texts` gives
+    /// the text that a background can be clipped to.
+    fn decoration(&mut self, inside: PropertyRefs, texts: impl Fn() -> Vec<&'tree Fragment>) {
         let style = &self.fragment.style;
         if matches!(self.fragment.kind, FragmentKind::Line | FragmentKind::Text) {
             return;
@@ -966,18 +1026,37 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             match &self.fragment.content {
                 FragmentContent::Cells(cells) => {
                     for &cell in cells {
-                        self.background(|_, _| cell);
+                        self.background(inside, &texts, |_, _| cell);
                     }
                 }
-                _ => self.background(Self::background_area),
+                _ => self.background(inside, &texts, Self::area),
             }
         }
         for &shadow in style.shadows.iter().rev().filter(|s| s.inset) {
             let shape = self.area(BoxArea::Padding);
             self.push(shape.rect, Primitive::Shadow { shape, shadow });
         }
-        if style.border.iter().any(|side| side.visible()) {
+        if let Some((image, area, pixel)) = &style.border_image {
+            self.border_image(image, *area, *pixel);
+        } else if style.border.iter().any(|side| side.visible()) {
             self.border(shape, style.border);
+        }
+    }
+
+    fn border_image(
+        &mut self,
+        image: &vellium_types::fragment::BorderImage,
+        area: Rect,
+        pixel: f32,
+    ) {
+        let own = crate::border_image::area(image, self.decoration.rect, self.fragment.border);
+        let mut refs = self.refs;
+        if own != area {
+            // Of an inline box that goes on in other lines.
+            refs = self.properties.add_clip(refs, ClipShape::Rect(own));
+        }
+        for piece in crate::border_image::pieces(image, area, self.fragment.border, pixel) {
+            self.push_with(refs, piece.to, Primitive::ImagePiece(piece));
         }
     }
 
@@ -1038,40 +1117,160 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         }
     }
 
-    fn background_area(&self, area: BoxArea) -> RoundedRect {
-        if self.fragment.kind == FragmentKind::Viewport {
-            RoundedRect::new(self.fragment.border_box, [Size::default(); 4])
-        } else {
-            self.area(area)
+    fn background(
+        &mut self,
+        inside: PropertyRefs,
+        texts: &dyn Fn() -> Vec<&'tree Fragment>,
+        shape: impl Fn(&Self, BoxArea) -> RoundedRect,
+    ) {
+        let style = &self.fragment.style;
+        let color = Some(style.background).filter(|color| color.rgba[3] > 0.0);
+        let mut layers = &*style.background_layers;
+        let mut refs = self.refs;
+        if layers.iter().any(blends) {
+            let bounds = shape(self, BoxArea::Border).rect;
+            refs = self.properties.add_group(refs, bounds, BlendMode::Normal);
+        }
+        let bottom = layers.last();
+        let color_shape = match bottom {
+            Some(layer) if layer.area == style.background_clip => {
+                self.layer_place(layer, inside, refs, &shape)
+            }
+            _ => (refs, shape(self, style.background_clip)),
+        };
+        if style.background_clip == BoxArea::Text && (color.is_some() || !layers.is_empty()) {
+            // The color and the last image are cut out together, or both would
+            // show at the soft edges of the glyphs.
+            self.in_text(
+                color_shape.0,
+                color_shape.1.rect,
+                texts,
+                |painter, group| {
+                    if let Some(color) = color {
+                        painter.background_color(group, color_shape.1, color);
+                    }
+                    if let Some(layer) = bottom.filter(|layer| layer.area == BoxArea::Text) {
+                        painter.background_layer(layer, inside, group, &shape);
+                    }
+                },
+            );
+            if bottom.is_some_and(|layer| layer.area == BoxArea::Text) {
+                layers = &layers[..layers.len() - 1];
+            }
+        } else if let Some(color) = color {
+            self.background_color(color_shape.0, color_shape.1, color);
+        }
+        for layer in layers.iter().rev() {
+            if layer.area == BoxArea::Text {
+                let (mut around, place) = self.layer_place(layer, inside, refs, &shape);
+                let rect = place.rect;
+                if blends(layer) {
+                    around = self.properties.add_group(around, rect, layer.layer.blend);
+                }
+                self.in_text(around, rect, texts, |painter, group| {
+                    painter.background_layer(layer, inside, group, &shape);
+                });
+            } else {
+                let mut refs = refs;
+                if blends(layer) {
+                    let rect = shape(self, layer.area).rect;
+                    refs = self.properties.add_group(refs, rect, layer.layer.blend);
+                }
+                self.background_layer(layer, inside, refs, &shape);
+            }
         }
     }
 
-    fn background(&mut self, shape: impl Fn(&Self, BoxArea) -> RoundedRect) {
-        let style = &self.fragment.style;
-        let background = shape(self, style.background_clip);
-        if style.background.rgba[3] > 0.0 && style.background_clip != BoxArea::Text {
-            self.push(
-                background.rect,
-                Primitive::RoundedRect {
-                    shape: background,
-                    color: style.background,
-                },
-            );
+    fn background_color(&mut self, refs: PropertyRefs, shape: RoundedRect, color: PaintColor) {
+        self.push_with(refs, shape.rect, Primitive::RoundedRect { shape, color });
+    }
+
+    /// Where a layer draws, and the properties it draws with. One that scrolls
+    /// with what is in the box fills all of that.
+    fn layer_place(
+        &self,
+        layer: &BackgroundLayer,
+        inside: PropertyRefs,
+        refs: PropertyRefs,
+        shape: impl Fn(&Self, BoxArea) -> RoundedRect,
+    ) -> (PropertyRefs, RoundedRect) {
+        if layer.layer.attachment != Attachment::Local || self.fragment.scroll.is_none() {
+            return (refs, shape(self, layer.area));
         }
-        for layer in style.background_layers.iter().rev() {
-            if layer.area == BoxArea::Text {
-                continue;
+        let mut all = RoundedRect::new(self.scrolled_area(), Default::default());
+        if layer.area == BoxArea::Content {
+            all = all.inset(self.fragment.padding);
+        }
+        let effect = refs.effect;
+        (PropertyRefs { effect, ..inside }, all)
+    }
+
+    /// The padding box with all that can be scrolled to.
+    fn scrolled_area(&self) -> Rect {
+        self.fragment
+            .scroll
+            .as_deref()
+            .map_or(self.fragment.border_box, |frame| frame.content)
+    }
+
+    fn background_layer(
+        &mut self,
+        layer: &BackgroundLayer,
+        inside: PropertyRefs,
+        refs: PropertyRefs,
+        shape: impl Fn(&Self, BoxArea) -> RoundedRect,
+    ) {
+        let (mut refs, mut shape) = self.layer_place(layer, inside, refs, shape);
+        let mut origin = layer.origin;
+        if layer.layer.attachment == Attachment::Fixed
+            && !self.will_move
+            && self.properties.only_scrolls(refs.transform)
+        {
+            // The image stays in the viewport and shows through the box, which
+            // the compositor can scroll.
+            refs = self
+                .properties
+                .add_clip(refs, ClipShape::RoundedRect(shape));
+            refs.transform = self.properties.viewport.transform;
+            origin = self.properties.screen;
+            shape = RoundedRect::new(origin, Default::default());
+        }
+        self.push_with(
+            refs,
+            shape.rect,
+            Primitive::BackgroundImage {
+                shape,
+                origin,
+                layer: layer.layer.clone(),
+            },
+        );
+    }
+
+    /// Draws something that shows only where the text of the box is.
+    fn in_text(
+        &mut self,
+        refs: PropertyRefs,
+        rect: Rect,
+        texts: &dyn Fn() -> Vec<&'tree Fragment>,
+        draw: impl FnOnce(&mut Self, PropertyRefs),
+    ) {
+        let group = self.properties.add_group(refs, rect, BlendMode::Normal);
+        draw(self, group);
+        let mask = self.properties.add_mask(group, rect);
+        // Transparent, but in view with the rest, so that the mask is there
+        // also where it has no text.
+        let shape = RoundedRect::new(rect, Default::default());
+        let color = PaintColor::srgb([1.0, 1.0, 1.0, 0.0]);
+        self.push_with(mask, rect, Primitive::RoundedRect { shape, color });
+        // How much text there is depends on the view, which has no say in the
+        // slots of what the box draws next.
+        let next = std::mem::replace(&mut self.slot, self.mask_slot);
+        for text in texts() {
+            if let FragmentContent::Text(runs) = &text.content {
+                self.text(text, runs, mask, Some(BLACK));
             }
-            let shape = shape(self, layer.area);
-            self.push(
-                shape.rect,
-                Primitive::BackgroundImage {
-                    shape,
-                    origin: layer.origin,
-                    layer: layer.layer.clone(),
-                },
-            );
         }
+        self.mask_slot = std::mem::replace(&mut self.slot, next);
     }
 
     fn content(&mut self, resource_updates: ResourceSeq) {
@@ -1093,9 +1292,9 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                     let refs =
                         self.properties
                             .add_text_shadow(self.refs, fragment.border_box, shadow);
-                    self.text(runs, refs, Some(PaintColor::srgb([0.0, 0.0, 0.0, 1.0])));
+                    self.text(fragment, runs, refs, Some(BLACK));
                 }
-                self.text(runs, self.refs, None);
+                self.text(fragment, runs, self.refs, None);
             }
             FragmentContent::Image {
                 key,
@@ -1134,18 +1333,53 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         }
     }
 
-    fn text(&mut self, runs: &[PositionedRun], refs: PropertyRefs, mask: Option<PaintColor>) {
+    /// Draws text, all in the color of `mask` if there is one.
+    fn text(
+        &mut self,
+        fragment: &Fragment,
+        runs: &[PositionedRun],
+        refs: PropertyRefs,
+        mask: Option<PaintColor>,
+    ) {
+        let style = &fragment.style;
         for run in runs {
             self.text_lines(&run.under_and_overlines, refs, mask);
+            let stroke = style.text_stroke.zip(run.outline.as_ref());
+            let stroke = stroke.map(|(stroke, outline)| {
+                let color = mask.unwrap_or(stroke.color);
+                // Skia's own miter limit.
+                let line = kurbo::Stroke::new(f64::from(stroke.width))
+                    .with_caps(kurbo::Cap::Butt)
+                    .with_join(kurbo::Join::Miter)
+                    .with_miter_limit(4.0);
+                let path = Primitive::Path(PathPaint {
+                    path: outline.clone(),
+                    fill: None,
+                    stroke: Some((PathBrush::Color(color), line)),
+                });
+                (stroke.under_fill, color, path)
+            });
+            let stroke = stroke.filter(|(_, color, _)| color.rgba[3] > 0.0);
+            let (under, over) = match stroke {
+                Some((true, _, path)) => (Some(path), None),
+                Some((false, _, path)) => (None, Some(path)),
+                None => (None, None),
+            };
+            if let Some(path) = under {
+                self.push_with(refs, fragment.border_box, path);
+            }
             self.push_with(
                 refs,
-                self.fragment.border_box,
+                fragment.border_box,
                 Primitive::GlyphRun(GlyphRun {
-                    color: mask.unwrap_or(self.fragment.style.text_color),
+                    color: mask.unwrap_or(style.text_color),
                     glyphs: run.glyphs.clone(),
                     ink: run.ink,
                 }),
             );
+            if let Some(path) = over {
+                self.push_with(refs, fragment.border_box, path);
+            }
             self.text_lines(&run.line_through, refs, mask);
         }
     }
@@ -1296,6 +1530,12 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             );
         }
     }
+}
+
+const BLACK: PaintColor = PaintColor::srgb([0.0, 0.0, 0.0, 1.0]);
+
+fn blends(layer: &BackgroundLayer) -> bool {
+    layer.layer.blend != BlendMode::Normal
 }
 
 fn add_edges(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {

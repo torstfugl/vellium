@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use skrifa::{
     FontRef, GlyphId, MetadataProvider,
@@ -20,6 +20,7 @@ use swash::{
 };
 use vellium_types::{
     Point,
+    fragment::PathCommand,
     render::{FontInstanceId, GlyphKey},
 };
 
@@ -347,6 +348,59 @@ pub(crate) fn ink_within(
     glyphs.filter_map(ink).collect()
 }
 
+/// See [`crate::Fonts::outline`].
+pub(crate) fn outline(
+    instance: &FontInstance,
+    glyph: u32,
+    scale: f32,
+) -> Option<Arc<[PathCommand]>> {
+    let font = FontRef::from_index(instance.font.data.as_ref(), instance.font.index).ok()?;
+    let coords = instance.coords.iter().copied();
+    let coords: Vec<_> = coords.map(NormalizedCoord::from_bits).collect();
+    let synthesis = instance.synthesis;
+    let mut path = Path {
+        flatten: synthesis.bold,
+        ..Path::default()
+    };
+    let size = Size::new(instance.size * scale);
+    let outlines = font.outline_glyphs();
+    let glyph = outlines.get(GlyphId::new(glyph))?;
+    // Chromium draws slanted glyphs unhinted.
+    let hint = (!synthesis.italic)
+        .then(|| light_hint(&outlines, size, &coords))
+        .flatten();
+    let settings = match &hint {
+        Some(hint) => DrawSettings::hinted(hint, false),
+        None => DrawSettings::unhinted(size, coords.as_slice()),
+    };
+    glyph.draw(settings, &mut path).ok()?;
+    if synthesis.italic {
+        skew(&mut path.commands);
+    }
+    if synthesis.bold {
+        embolden(&mut path.commands, fake_bold_width(instance.size) * scale);
+    }
+    let point = |at: Vector| Point {
+        x: at.x / scale,
+        y: -at.y / scale,
+    };
+    let commands = path.commands.into_iter().map(|command| match command {
+        Command::MoveTo(to) => PathCommand::Move(point(to)),
+        Command::LineTo(to) => PathCommand::Line(point(to)),
+        Command::QuadTo(control, to) => PathCommand::Quad {
+            control: point(control),
+            to: point(to),
+        },
+        Command::CurveTo(first, second, to) => PathCommand::Cubic {
+            control1: point(first),
+            control2: point(second),
+            to: point(to),
+        },
+        Command::Close => PathCommand::Close,
+    });
+    Some(commands.collect())
+}
+
 /// Skia's fake italic: a horizontal skew of a quarter of the height.
 pub(crate) const FAKE_ITALIC_SKEW: f32 = 0.25;
 
@@ -649,6 +703,37 @@ mod tests {
         let left = first as f32 + 1.0 - coverage(first);
         let right = last as f32 + coverage(last);
         image.placement.left as f32 + (left + right) / 2.0
+    }
+
+    #[test]
+    fn an_outline_is_hinted_for_the_pixels_it_is_drawn_on() {
+        let bytes = wuff::decompress_woff2(include_bytes!(
+            "../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2"
+        ))
+        .unwrap();
+        let id = FontRef::new(&bytes).unwrap().charmap().map('x').unwrap();
+        let id = id.to_u32();
+        let font = FontInstance {
+            font: FontData {
+                data: Blob::new(Arc::new(bytes)),
+                index: 0,
+            },
+            size: 15.0,
+            coords: Vec::new(),
+            synthesis: Synthesis::default(),
+        };
+        let top = |scale: f32| {
+            let outline = outline(&font, id, scale).unwrap();
+            let heights = outline.iter().filter_map(|command| match command {
+                PathCommand::Move(to) | PathCommand::Line(to) => Some(-to.y),
+                _ => None,
+            });
+            heights.fold(0.0, f32::max) * scale
+        };
+        for scale in [1.0, 1.25, 1.5] {
+            let top = top(scale);
+            assert!((top - top.round()).abs() < 1e-3, "{top} at {scale}");
+        }
     }
 
     #[test]

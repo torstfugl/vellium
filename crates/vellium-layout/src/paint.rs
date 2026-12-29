@@ -22,20 +22,33 @@ use style::{
             length::LengthPercentageOrAuto,
         },
         specified::{
-            background::{BackgroundClip as Clip, BackgroundOrigin, BackgroundRepeatKeyword},
+            background::{
+                BackgroundClip as Clip, BackgroundOrigin, BackgroundRepeatKeyword,
+                ImageLayerAttachment,
+            },
             box_::{DisplayInside, DisplayOutside, Overflow as CssOverflow},
         },
     },
 };
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_types::fragment::{
-    ArtValues, BackgroundClip, BackgroundImage, BackgroundLayer, BorderSide, BorderStyle,
-    BoxPaintValues, CellArea, CollapsedSide, ColorSpace, Containment, Cursor, DisplayKind, Edges,
-    GeometryBox, Gradient, GradientGeometry, GradientStop, HueInterpolation, ImageRendering,
-    ImageSize, InteractionValues, LengthPercentage, ObjectFit, Outline, Overflow,
+    ArtValues, Attachment, BackgroundClip, BackgroundImage, BackgroundLayer, BorderImage,
+    BorderSide, BorderStyle, BoxPaintValues, CellArea, CollapsedSide, ColorSpace, Containment,
+    Cursor, DisplayKind, Edges, GeometryBox, Gradient, GradientGeometry, GradientStop,
+    HueInterpolation, ImageOutset, ImageRendering, ImageSideWidth, ImageSize, ImageSlice,
+    ImageTiling, InteractionValues, LengthPercentage, ObjectFit, Outline, Overflow,
     OverscrollBehavior, PaintColor, PaintValues, PointerEvents, Position2D, PositionKind,
-    RadialExtent, Repeat, StackingValues, StopPosition, Visibility,
+    RadialExtent, Repeat, StackingValues, StopPosition, TextStroke, Visibility,
 };
+
+/// The sizes of the boxes of a fragment, one in the other.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BoxSizes {
+    pub margin: Size,
+    pub border: Size,
+    pub padding: Size,
+    pub content: Size,
+}
 
 /// Project one specified/computed background image. `image-set()` stores the
 /// candidate Stylo chose for the current device pixel ratio and supported MIME
@@ -66,13 +79,13 @@ pub(crate) fn project(
     css: &ComputedValues,
     resources: Resources<'_>,
     images: &mut ImageCatalog,
-    border_size: Size,
-    padding_size: Size,
-    content_size: Size,
+    sizes: BoxSizes,
 ) -> PaintValues {
     let background = css.get_background();
     let current = css.get_color();
     let mut backgrounds = Vec::new();
+    let attachments = &background.background_attachment.0;
+    let blends = &background.background_blend_mode.0;
     for (index, image) in background.background_image.0.iter().enumerate() {
         let Some(image) = project_background_image(image, current, resources, images) else {
             continue;
@@ -110,6 +123,12 @@ pub(crate) fn project(
                 y: length_percentage(&y[index % y.len()]),
             },
             repeat: [repetition(repeat.0), repetition(repeat.1)],
+            attachment: match attachments[index % attachments.len()] {
+                ImageLayerAttachment::Scroll => Attachment::Scroll,
+                ImageLayerAttachment::Fixed => Attachment::Fixed,
+                ImageLayerAttachment::Local => Attachment::Local,
+            },
+            blend: effects::blend(blends[index % blends.len()]),
         });
     }
     let bottom_layer =
@@ -183,6 +202,7 @@ pub(crate) fn project(
             resize_grip: None,
             background_clip: clip(background.background_clip.0[bottom_layer]),
             backgrounds: backgrounds.into_boxed_slice(),
+            border_image: border_image(css, resources, images),
             overflow: [
                 overflow(*css.get_overflow_x()),
                 overflow(*css.get_overflow_y()),
@@ -219,9 +239,69 @@ pub(crate) fn project(
             object_position: position2d(&position.object_position),
             ..Default::default()
         },
-        properties: effects::project(css, border_size, padding_size, content_size),
+        properties: effects::project(css, sizes),
         interaction: interaction(css),
     }
+}
+
+fn border_image(
+    css: &ComputedValues,
+    resources: Resources<'_>,
+    images: &mut ImageCatalog,
+) -> Option<Arc<BorderImage>> {
+    use style::values::{
+        computed::NumberOrPercentage,
+        generics::{border::GenericBorderImageSideWidth as Width, length::GenericLengthOrNumber},
+        specified::border::BorderImageRepeatKeyword as Keyword,
+    };
+    let border = css.get_border();
+    let source = &border.border_image_source;
+    if matches!(source, Image::None) {
+        return None;
+    }
+    let image = project_background_image(source, css.get_color(), resources, images)?;
+    let natural_size = match image {
+        BackgroundImage::Image(key) => images
+            .intrinsic(key)
+            .filter(|size| (size.width, size.height, size.ratio) != (None, None, None))
+            .map(|size| {
+                let [width, height] = size.default_object_size();
+                Size { width, height }
+            }),
+        BackgroundImage::Gradient(_) => None,
+    };
+    let slice = &border.border_image_slice;
+    let slices = &slice.offsets;
+    let widths = &border.border_image_width;
+    let outsets = &border.border_image_outset;
+    let tiling = |keyword| match keyword {
+        Keyword::Stretch => ImageTiling::Stretch,
+        Keyword::Repeat => ImageTiling::Repeat,
+        Keyword::Round => ImageTiling::Round,
+        Keyword::Space => ImageTiling::Space,
+    };
+    Some(Arc::new(BorderImage {
+        image,
+        natural_size,
+        slice: [&slices.0, &slices.1, &slices.2, &slices.3].map(|side| match side.0 {
+            NumberOrPercentage::Number(number) => ImageSlice::Number(number),
+            NumberOrPercentage::Percentage(percent) => ImageSlice::Fraction(percent.0),
+        }),
+        fill: slice.fill,
+        width: [&widths.0, &widths.1, &widths.2, &widths.3].map(|side| match side {
+            Width::Number(number) => ImageSideWidth::Number(number.0),
+            Width::LengthPercentage(length) => ImageSideWidth::Length(length_percentage(&length.0)),
+            Width::Auto => ImageSideWidth::Auto,
+        }),
+        outset: [&outsets.0, &outsets.1, &outsets.2, &outsets.3].map(|side| match side {
+            GenericLengthOrNumber::Number(number) => ImageOutset::Number(number.0),
+            GenericLengthOrNumber::Length(length) => ImageOutset::Length(length.0.px()),
+        }),
+        repeat: [
+            tiling(border.border_image_repeat.0),
+            tiling(border.border_image_repeat.1),
+        ],
+    }))
 }
 
 fn border_sides(css: &ComputedValues) -> Edges<BorderSide> {
@@ -537,6 +617,38 @@ fn project_gradient(gradient: &CssGradient, current: &AbsoluteColor) -> Gradient
     }
 }
 
+/// The color that text is filled with.
+pub(crate) fn text_fill(css: &ComputedValues) -> PaintColor {
+    let fill = &css.get_inherited_text()._webkit_text_fill_color;
+    color(&fill.resolve_to_absolute(css.get_color()))
+}
+
+fn text_stroke(css: &ComputedValues) -> Option<TextStroke> {
+    let text = css.get_inherited_text();
+    let width = text._webkit_text_stroke_width.to_f32_px();
+    let stroke = &text._webkit_text_stroke_color;
+    (width > 0.0).then(|| TextStroke {
+        width,
+        color: color(&stroke.resolve_to_absolute(css.get_color())),
+        under_fill: stroke_is_first(css),
+    })
+}
+
+fn stroke_is_first(css: &ComputedValues) -> bool {
+    use style::values::specified::svg::PaintOrder;
+    let order = css.get_inherited_svg().paint_order;
+    let place = |part| (0..3).find(|&at| order.order_at(at) == part);
+    matches!((place(PaintOrder::Stroke), place(PaintOrder::Fill)),
+        (Some(stroke), Some(fill)) if stroke < fill)
+}
+
+/// The color that `currentcolor` means for the lines on text.
+pub(crate) fn line_color(css: &ComputedValues) -> PaintColor {
+    text_stroke(css)
+        .filter(|stroke| stroke.color.alpha > 0.0)
+        .map_or_else(|| text_fill(css), |stroke| stroke.color)
+}
+
 pub(crate) fn text(css: &ComputedValues) -> PaintValues {
     use style::computed_values::visibility::T as CssVisibility;
     PaintValues {
@@ -549,7 +661,8 @@ pub(crate) fn text(css: &ComputedValues) -> PaintValues {
             ..Default::default()
         },
         art: ArtValues {
-            color: color(css.get_color()),
+            color: text_fill(css),
+            text_stroke: text_stroke(css),
             text_shadows: effects::text_shadows(css),
             ..Default::default()
         },
@@ -663,6 +776,14 @@ fn object_fit(value: style::values::specified::position::ObjectFit) -> ObjectFit
         Css::None => ObjectFit::None,
         Css::ScaleDown => ObjectFit::ScaleDown,
     }
+}
+
+/// Whether an inline box draws an image over all of its pieces together.
+pub(crate) fn spans_lines(css: &ComputedValues, style: &PaintValues) -> bool {
+    use style::values::computed::BoxDecorationBreak;
+    let paint = &style.box_paint;
+    (!paint.backgrounds.is_empty() || paint.border_image.is_some())
+        && css.get_border().box_decoration_break == BoxDecorationBreak::Slice
 }
 
 pub(crate) fn has_background(css: &ComputedValues) -> bool {

@@ -2,7 +2,7 @@
 
 use style::{
     color::AbsoluteColor,
-    computed_values::mix_blend_mode::T as CssBlend,
+    computed_values::{mix_blend_mode::T as CssBlend, position::T as Position},
     properties::{ComputedValues, animated_properties::AnimationValue},
     values::computed::{
         Angle, CSSPixelLength, ClipRectOrAuto, LengthPercentage as CssLengthPercentage, Overflow,
@@ -22,7 +22,7 @@ use vellium_types::{
     },
 };
 
-use super::{color, length_percentage, position2d};
+use super::{BoxSizes, color, length_percentage, position2d};
 use style::values::{animated::ToAnimatedValue, specified::box_::WillChangeBits};
 
 pub(crate) fn has_transform(css: &ComputedValues) -> bool {
@@ -112,12 +112,8 @@ pub(crate) fn transformed(
     }
 }
 
-pub(super) fn project(
-    css: &ComputedValues,
-    border: Size,
-    padding: Size,
-    content: Size,
-) -> PropertyValues {
+pub(super) fn project(css: &ComputedValues, sizes: BoxSizes) -> PropertyValues {
+    let border = sizes.border;
     let geometry = css.get_box();
     let effects = css.get_effects();
     let origin = &geometry.transform_origin;
@@ -153,7 +149,10 @@ pub(super) fn project(
             .will_change
             .bits
             .intersects(WillChangeBits::OPACITY | WillChangeBits::FIXPOS_CB_NON_SVG),
-        clip: super::shapes::clip(css.get_clip_path(), border, padding, content),
+        clip: super::shapes::clip(css.get_clip_path(), sizes),
+        clip_rect: matches!(geometry.position, Position::Absolute | Position::Fixed)
+            .then(|| super::shapes::clip_rect(&effects.clip, border))
+            .flatten(),
         opacity: effects.opacity,
         filters: filters(&effects.filter.0, css.get_color()),
         backdrop_filters: filters(&effects.backdrop_filter.0, css.get_color()),
@@ -228,7 +227,7 @@ pub(crate) fn groups_inline(css: &ComputedValues) -> bool {
 /// flat. As in Chromium, `contain` does not, and `will-change` only does with
 /// the opacity or a filter.
 fn grouped(css: &ComputedValues) -> bool {
-    use style::computed_values::{isolation::T as Isolation, position::T as Position};
+    use style::computed_values::isolation::T as Isolation;
 
     let geometry = css.get_box();
     let effects = css.get_effects();
@@ -437,7 +436,7 @@ pub(crate) fn filters(values: &[CssFilter], current: &AbsoluteColor) -> Box<[Fil
         .collect()
 }
 
-fn blend(value: CssBlend) -> BlendMode {
+pub(super) fn blend(value: CssBlend) -> BlendMode {
     match value {
         CssBlend::Normal => BlendMode::Normal,
         CssBlend::Multiply => BlendMode::Multiply,

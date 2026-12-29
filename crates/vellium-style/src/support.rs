@@ -327,33 +327,13 @@ pub const GAPS: &[Gap] = &[
         Consumer::Layout,
     ),
     gap(
-        &["background-attachment"],
-        Values::Except(&["scroll"]),
-        Consumer::Paint,
-    ),
-    gap(
-        &["background-clip"],
-        Values::Keywords(&["text"]),
-        Consumer::Paint,
-    ),
-    gap(
-        &["background-blend-mode"],
-        Values::Except(&["normal"]),
-        Consumer::Paint,
-    ),
-    gap(
         &[
             "mask",
             "mask-image",
             "mask-position",
             "mask-repeat",
             "mask-size",
-            "border-image",
-            "border-image-source",
-            "border-image-slice",
-            "border-image-width",
             "transform-box",
-            "clip",
         ],
         Values::All,
         Consumer::Paint,
@@ -365,7 +345,7 @@ pub const GAPS: &[Gap] = &[
     ),
     gap(
         &["clip-path"],
-        Values::Containing(&["url(", "path(", "shape(", "margin-box"]),
+        Values::Containing(&["url("]),
         Consumer::Paint,
     ),
 ];
@@ -376,17 +356,13 @@ pub const GAPS: &[Gap] = &[
 const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["hyphens"], &["none", "manual"]),
     (&["column-width", "column-count", "columns"], &["auto"]),
-    (&["clip"], &["auto"]),
     (&["transform-box"], &["border-box"]),
     (&["writing-mode"], &["horizontal-tb"]),
     (&["text-orientation"], &["mixed"]),
     (&["zoom"], &["1", "100%"]),
     (&["tab-size", "-moz-tab-size"], &["8"]),
     (&["float", "clear", "shape-outside"], &["none", "normal"]),
-    (
-        &["mask", "mask-image", "border-image", "border-image-source"],
-        &["none"],
-    ),
+    (&["mask", "mask-image"], &["none"]),
 ];
 
 /// Values of a property Stylo drops that usually name its initial value, so
@@ -764,7 +740,7 @@ mod tests {
   .fixture {
     float: left !important;
     background: linear-gradient(red, blue);
-    background-clip: text;
+    clip-path: url(#round);
     --test: 'column-count: 2';
     & > b { writing-mode: vertical-rl; }
   }
@@ -795,7 +771,7 @@ p { clear: none; writing-mode: horizontal-tb; }
             actual,
             [
                 ("float", "left !important", 4, 5, Consumer::Layout),
-                ("background-clip", "text", 6, 5, Consumer::Paint),
+                ("clip-path", "url(#round)", 6, 5, Consumer::Paint),
                 ("writing-mode", "vertical-rl", 8, 13, Consumer::Style),
                 ("tab-size", "4", 12, 9, Consumer::Layout),
                 ("scroll-behavior", "smooth", 13, 9, Consumer::Style),
@@ -878,13 +854,14 @@ p { clear: none; writing-mode: horizontal-tb; }
         assert_eq!(ignored("display", "flex"), None);
 
         // An alias is judged as the property it names.
-        let clip = property("-webkit-background-clip");
-        assert_eq!(clip.kind, PropertyKind::Alias("background-clip"));
-        assert_eq!(clip.support, property("background-clip").support);
+        let clip = property("-webkit-clip-path");
+        assert_eq!(clip.kind, PropertyKind::Alias("clip-path"));
+        assert_eq!(clip.support, property("clip-path").support);
         assert_eq!(
-            ignored("-webkit-background-clip", "text"),
+            ignored("-webkit-clip-path", "url(#round)"),
             Some(Consumer::Paint)
         );
+        assert_eq!(ignored("-webkit-background-clip", "text"), None);
         assert_eq!(
             property("-webkit-backface-visibility").support,
             Support::Supported

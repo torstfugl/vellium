@@ -551,6 +551,7 @@ fn outlines_and_text_decorations_keep_their_paint_order() {
         color,
     };
     text.content = FragmentContent::Text(Box::new([PositionedRun {
+        outline: None,
         glyphs: [(key, point(3.0, 10.0))].into(),
         ink: Rect::new(1.0, 0.0, 14.0, 12.0),
         under_and_overlines: Box::new([line(12.0, css::DecorationKind::Underline)]),
@@ -1884,6 +1885,7 @@ mod groups {
             Rect::new(at.x + 2.3125, at.y, 30.0, 20.0),
         );
         text.content = css::FragmentContent::Text(std::boxed::Box::new([css::PositionedRun {
+            outlines: None,
             font: FontInstanceId(7),
             scale: 1.0,
             baseline: at.y + 12.890625,
@@ -2438,6 +2440,7 @@ mod groups {
 
     fn run_of(glyphs: usize, at: Point) -> css::FragmentContent {
         css::FragmentContent::Text(std::boxed::Box::new([css::PositionedRun {
+            outlines: None,
             font: FontInstanceId(7),
             scale: 1.0,
             baseline: at.y + 14.0,

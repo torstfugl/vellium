@@ -1254,6 +1254,7 @@ impl DocumentEngine for StaticDocument<'_> {
             edits: &Edits::new(&changes),
         });
         let keep = self.layout_input == Some(layout_input) && !self.full_layout;
+        self.layout.fonts.outline_scale = viewport.scale as f32;
         self.layout.update(
             &self.document,
             &self.cascade,

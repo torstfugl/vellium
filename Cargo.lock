@@ -6682,6 +6682,7 @@ dependencies = [
  "cssparser",
  "euclid",
  "html5ever",
+ "kurbo",
  "parley",
  "rayon",
  "rustc-hash 2.1.3",

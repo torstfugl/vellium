@@ -163,12 +163,14 @@ pub struct TransformNode {
 pub(crate) struct Around {
     owner: NodeId,
     flat: bool,
+    pub will_move: bool,
 }
 
 impl Around {
     pub const NOTHING: Self = Self {
         owner: NodeId::NONE,
         flat: true,
+        will_move: false,
     };
 
     /// The box around what is right in `fragment`. Lines, groups and anonymous
@@ -184,6 +186,7 @@ impl Around {
         }
         Self {
             owner: fragment.owner,
+            will_move: self.will_move || fragment.style.will_move,
             flat: !fragment.style.preserve_3d && fragment.style.perspective.is_none(),
         }
     }
@@ -215,6 +218,9 @@ pub struct EffectNode {
     pub backdrop: Box<[Filter]>,
     pub blend: BlendMode,
     pub isolated: bool,
+    /// It draws nothing itself. The group around it keeps only as much of
+    /// each pixel as this one covers.
+    pub masks: bool,
 }
 
 impl EffectNode {
@@ -626,6 +632,9 @@ pub(crate) fn own_transform(fragment: &Fragment) -> Matrix {
 pub(crate) struct PropertyBuilder {
     pub document: DocumentId,
     pub viewport: PropertyRefs,
+    /// The part of the viewport that shows the document, without its
+    /// scrollbars.
+    pub screen: Rect,
     transforms: Vec<TransformNode>,
     clips: Vec<ClipNode>,
     /// The fragment that introduced an overflow clip, if any.
@@ -644,6 +653,7 @@ impl PropertyBuilder {
         Self {
             document: DocumentId::ROOT,
             viewport: PropertyRefs::default(),
+            screen: Rect::default(),
             transforms: vec![TransformNode {
                 fragment: None,
                 parent: TransformId(0),
@@ -671,6 +681,7 @@ impl PropertyBuilder {
                 backdrop: Box::new([]),
                 blend: BlendMode::Normal,
                 isolated: false,
+                masks: false,
             }],
             scrolls: vec![ScrollNode {
                 parent: ScrollId(0),
@@ -810,6 +821,9 @@ impl PropertyBuilder {
                 },
             });
         }
+        if let Some(rect) = style.clip_rect {
+            decoration = self.add_clip(decoration, ClipShape::Rect(rect));
+        }
         if let Some(shape) = &style.clip {
             decoration.clip = self.clip(
                 ClipNode {
@@ -833,6 +847,7 @@ impl PropertyBuilder {
                 backdrop: style.backdrop.clone(),
                 blend: style.blend,
                 isolated: style.isolation,
+                masks: false,
             });
         }
 
@@ -918,6 +933,18 @@ impl PropertyBuilder {
         rect: Rect,
         shadow: crate::Shadow,
     ) -> PropertyRefs {
+        refs = self.add_group(refs, rect, BlendMode::Normal);
+        self.effects[refs.effect.0 as usize].filters = Box::new([Filter::TextShadow(shadow)]);
+        refs
+    }
+
+    /// Starts a group that is drawn on its own and then blended.
+    pub fn add_group(
+        &mut self,
+        mut refs: PropertyRefs,
+        rect: Rect,
+        blend: BlendMode,
+    ) -> PropertyRefs {
         let parent = refs.effect;
         refs.effect = EffectId::next(self.effects.len());
         self.effects.push(EffectNode {
@@ -926,12 +953,33 @@ impl PropertyBuilder {
             space: refs.transform,
             clip: refs.clip,
             opacity: 1.0,
-            filters: Box::new([Filter::TextShadow(shadow)]),
+            filters: Box::new([]),
             backdrop: Box::new([]),
-            blend: BlendMode::Normal,
+            blend,
             isolated: true,
+            masks: false,
         });
         refs
+    }
+
+    /// Starts a group whose shape is all that stays of the one around it.
+    pub fn add_mask(&mut self, refs: PropertyRefs, rect: Rect) -> PropertyRefs {
+        let refs = self.add_group(refs, rect, BlendMode::Normal);
+        self.effects[refs.effect.0 as usize].masks = true;
+        refs
+    }
+
+    /// Whether no transform is between a space and the viewport, only
+    /// scrolling and boxes that stick.
+    pub fn only_scrolls(&self, mut space: TransformId) -> bool {
+        while space != self.viewport.transform {
+            let node = &self.transforms[space.0 as usize];
+            if node.scroll == ScrollId(0) && node.sticky.is_none() {
+                return false;
+            }
+            space = node.parent;
+        }
+        true
     }
 
     pub fn add_clip(&mut self, mut refs: PropertyRefs, shape: ClipShape) -> PropertyRefs {
