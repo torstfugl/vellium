@@ -29,6 +29,8 @@ pub(crate) fn install(
 ) -> Option<()> {
     let placement = Function::new(scope, window_placement)?;
     set(scope, host, "windowPlacement", placement.into())?;
+    let pending = Function::new(scope, crate::document::input_pending)?;
+    set(scope, host, "inputPending", pending.into())?;
     if let Some(sender) = sender {
         scope.set_context_slot(sender);
         for (name, callback) in [

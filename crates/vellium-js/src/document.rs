@@ -11,14 +11,17 @@ mod context_tests;
 mod frame_messages;
 mod frame_viewport;
 mod frames;
+mod inbox;
 mod memory;
 mod menu;
+pub(crate) use inbox::input_pending;
 pub use menu::MenuDocument;
 mod schedule;
 mod scheduling;
 mod typing;
 use context::{DocumentIsolate, RealmInit};
 pub use frames::{ChildDocumentFactory, ChildDocumentServices};
+use inbox::Inbox;
 use schedule::{Maintenance, Schedule, goes_first, is_input};
 
 use std::{
@@ -573,7 +576,9 @@ impl<'engine> DocumentRunner<'engine> {
         mut committed: impl FnMut(FrameResult),
     ) -> Result<(), DocumentError> {
         let mut messages = VecDeque::new();
-        let result = self.run_queue(&receiver, &mut messages, &mut committed);
+        let inbox = Rc::new(Inbox::new(receiver));
+        self.with_realm(|scope, _| scope.set_slot(Rc::downgrade(&inbox)));
+        let result = self.run_queue(&inbox, &mut messages, &mut committed);
         self.shutdown.close();
         for realm in &mut self.children {
             self.isolate.enter(realm, |scope, _| {
@@ -585,10 +590,8 @@ impl<'engine> DocumentRunner<'engine> {
             native::close(scope);
             worker::close_all(scope);
         });
-        messages
-            .into_iter()
-            .chain(receiver.try_iter())
-            .for_each(DocumentTask::reject_closed);
+        inbox.take(usize::MAX, &mut messages);
+        messages.into_iter().for_each(DocumentTask::reject_closed);
         if matches!(result, Ok(()) | Err(DocumentError::Closed)) {
             self.finish_indexed_db();
         }
@@ -637,7 +640,7 @@ impl<'engine> DocumentRunner<'engine> {
 
     fn run_queue(
         &mut self,
-        receiver: &Receiver<DocumentTask>,
+        inbox: &Inbox,
         messages: &mut VecDeque<DocumentTask>,
         committed: &mut impl FnMut(FrameResult),
     ) -> Result<(), DocumentError> {
@@ -664,17 +667,20 @@ impl<'engine> DocumentRunner<'engine> {
             if !left {
                 self.schedule.caught_up((self.realm.clock)());
             }
-            let first = receive_work(&mut alarm, receiver, wait, || self.isolate.heap_sample());
+            let first = match inbox.pop_early() {
+                Some(message) => Ok(message),
+                None => receive_work(&mut alarm, inbox.receiver(), wait, || {
+                    self.isolate.heap_sample()
+                }),
+            };
             match first {
                 Ok(message) => {
                     messages.push_back(message);
-                    messages.extend(receiver.try_iter().take(MAX_TASKS - 1));
+                    inbox.take(MAX_TASKS - 1, messages);
                 }
                 // A sample may have arrived just as the deadline expired.
                 // Deliver queued input and shutdown ahead of maintenance.
-                Err(RecvTimeoutError::Timeout) => {
-                    messages.extend(receiver.try_iter().take(MAX_TASKS))
-                }
+                Err(RecvTimeoutError::Timeout) => inbox.take(MAX_TASKS, messages),
                 Err(RecvTimeoutError::Disconnected) if left => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             }
@@ -714,6 +720,7 @@ impl<'engine> DocumentRunner<'engine> {
             while !messages.is_empty() {
                 self.shutdown.check()?;
                 let message = messages.pop_front().unwrap();
+                inbox.note(messages, pending.is_some());
                 if let DocumentTask::HeapSample(reply) = message {
                     let _ = reply.send(self.isolate.heap_sample());
                     continue;
@@ -865,6 +872,7 @@ impl<'engine> DocumentRunner<'engine> {
                 if let Some(previous) = pending.take() {
                     self.deliver_input(previous);
                 }
+                inbox.note(messages, false);
                 committed(self.commit_frame(tick)?);
                 // Scripts from a served origin can finish after the first frame.
                 if !startup_cached && self.realm.started && !self.shutdown.is_closed() {
@@ -894,12 +902,13 @@ impl<'engine> DocumentRunner<'engine> {
                 }
                 // The next input may have come during the last one. Tasks get
                 // their turn with the frame if input never stops.
-                messages.extend(receiver.try_iter().take(MAX_TASKS));
+                inbox.take(MAX_TASKS, messages);
                 if active && !accessibility_action && messages.iter().any(is_input) {
                     continue;
                 }
                 self.run_ready_until(&mut || {
-                    messages.extend(receiver.try_iter().take(MAX_TASKS));
+                    inbox.take(MAX_TASKS, messages);
+                    inbox.note(messages, pending.is_some());
                     messages.iter().any(goes_first)
                 })?;
                 if accessibility_action && self.accessibility.requested() {

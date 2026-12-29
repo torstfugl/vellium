@@ -18,6 +18,7 @@ import { registerWindowRequests } from "./native.js";
 import { registerUpdater } from "./updater.js";
 import { DragEvent } from "./drag.js";
 import { installScreen } from "./screen.js";
+import { webInterfaces } from "./interfaces.js";
 import { navigatorIdentity } from "./navigator-identity.js";
 import type { HostArch, HostOS } from "./navigator-identity.js";
 import { shared } from "./related-realms.js";
@@ -46,6 +47,8 @@ type Host = {
   updaterClose?(request: number, handle: number): void;
   utf8Encode(text: string): Bytes;
   utf8Decode(bytes: Bytes): string;
+  /** Whether input waits, with moves and wheel turns or without. */
+  inputPending(continuous: boolean): boolean;
   postTask(callback: () => void): void;
 };
 const navigatorToken = Symbol("Navigator constructor");
@@ -86,14 +89,33 @@ export class Navigator {
   // As WorkerNavigator does. The host does not watch connectivity yet, so
   // no online or offline event fires.
   readonly onLine = true;
-  constructor(token: symbol, clipboard: EventTarget, host: Pick<Host, "os" | "arch">) {
+  constructor(token: symbol, clipboard: EventTarget, host: Pick<Host, "os" | "arch" | "inputPending">) {
     if (token !== navigatorToken) throw new TypeError("Illegal constructor");
     const identity = navigatorIdentity(host.os, host.arch);
     this.userAgent = identity.userAgent;
     this.platform = identity.platform;
     Object.defineProperty(this, "clipboard", { enumerable: true, value: clipboard });
+    this.#scheduling = new Scheduling(navigatorToken, host);
+  }
+  readonly #scheduling: Scheduling;
+  get scheduling(): Scheduling { return this.#scheduling; }
+}
+
+/** Tells a long task whether input waits for it. */
+export class Scheduling {
+  readonly #host: Pick<Host, "inputPending">;
+  constructor(token: symbol, host: Pick<Host, "inputPending">) {
+    if (token !== navigatorToken) throw new TypeError("Illegal constructor");
+    this.#host = host;
+  }
+  isInputPending(options?: { includeContinuous?: boolean } | null): boolean {
+    if (options !== undefined && options !== null && typeof options !== "object" && typeof options !== "function") {
+      throw new TypeError("The provided value is not of type 'IsInputPendingOptions'.");
+    }
+    return this.#host.inputPending(Boolean(options?.includeContinuous));
   }
 }
+webInterfaces(Scheduling);
 
 export function installPlatform(global: Record<PropertyKey, unknown>, document: Document, host: Host) {
   installScreen(global, document, host);
@@ -183,7 +205,7 @@ export function installPlatform(global: Record<PropertyKey, unknown>, document: 
 
   const clipboard = new Clipboard(illegal);
   Object.assign(global, {
-    Navigator, Clipboard, ClipboardItem, ClipboardEvent, DataTransfer, DataTransferItem, DataTransferItemList, FileList, DragEvent,
+    Navigator, Scheduling, Clipboard, ClipboardItem, ClipboardEvent, DataTransfer, DataTransferItem, DataTransferItemList, FileList, DragEvent,
   });
   Object.defineProperty(global, "navigator", { configurable: true, enumerable: true, value: new Navigator(navigatorToken, clipboard, host) });
 

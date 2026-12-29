@@ -142,7 +142,7 @@ and the full list follows it.
 | [Events](#events) | 38 | 26 | 12 |
 | [CSSOM](#cssom) | 79 | 28 | 51 |
 | [Geometry](#geometry) | 22 | 22 | 0 |
-| [Timing](#timing) | 71 | 36 | 35 |
+| [Timing](#timing) | 71 | 37 | 34 |
 | [Network, storage](#network-storage) | 107 | 49 | 58 |
 | [Graphics, media](#graphics-media) | 325 | 12 | 313 |
 | [Forms, editing](#forms-editing) | 30 | 24 | 6 |
@@ -193,13 +193,13 @@ with the GlobalShortcuts portal.
 
 ### Timing
 
-**Defined (36):** `Animation`, `AnimationEffect`, `AnimationPlaybackEvent`, `AnimationTimeline`, `BroadcastChannel`, `cancelAnimationFrame()`, `cancelIdleCallback()`, `clearInterval()`, `clearTimeout()`, `DocumentTimeline`, `IdleDeadline`, `KeyframeEffect`, `MessageChannel`, `MessageEvent`, `MessagePort`, `Performance`, `performance`, `PerformanceEntry`, `PerformanceLongTaskTiming`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver`, `PerformanceObserverEntryList`, `queueMicrotask()`, `requestAnimationFrame()`, `requestIdleCallback()`, `Scheduler`, `scheduler`, `setInterval()`, `setTimeout()`, `structuredClone()`, `TaskAttributionTiming`, `TaskController`, `TaskPriorityChangeEvent`, `TaskSignal`, `Worker`.
+**Defined (37):** `Animation`, `AnimationEffect`, `AnimationPlaybackEvent`, `AnimationTimeline`, `BroadcastChannel`, `cancelAnimationFrame()`, `cancelIdleCallback()`, `clearInterval()`, `clearTimeout()`, `DocumentTimeline`, `IdleDeadline`, `KeyframeEffect`, `MessageChannel`, `MessageEvent`, `MessagePort`, `Performance`, `performance`, `PerformanceEntry`, `PerformanceLongTaskTiming`, `PerformanceMark`, `PerformanceMeasure`, `PerformanceObserver`, `PerformanceObserverEntryList`, `queueMicrotask()`, `requestAnimationFrame()`, `requestIdleCallback()`, `Scheduler`, `scheduler`, `Scheduling`, `setInterval()`, `setTimeout()`, `structuredClone()`, `TaskAttributionTiming`, `TaskController`, `TaskPriorityChangeEvent`, `TaskSignal`, `Worker`.
 
-**Not defined (35):** `AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `Performance…` (12), `Profiler`, `Scheduling`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`.
+**Not defined (34):** `AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `Performance…` (12), `Profiler`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`.
 
 <details><summary>Every name not defined in Timing</summary>
 
-`AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `PerformanceElementTiming`, `PerformanceEventTiming`, `PerformanceLongAnimationFrameTiming`, `PerformanceNavigation`, `PerformanceNavigationTiming`, `PerformancePaintTiming`, `PerformanceResourceTiming`, `PerformanceScriptTiming`, `PerformanceServerTiming`, `PerformanceSoftNavigation`, `PerformanceTiming`, `PerformanceTimingConfidence`, `Profiler`, `Scheduling`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`
+`AnimationTrigger`, `EventCounts`, `InteractionContentfulPaint`, `LargestContentfulPaint`, `LayoutShift`, `LayoutShiftAttribution`, `Observable`, `PerformanceElementTiming`, `PerformanceEventTiming`, `PerformanceLongAnimationFrameTiming`, `PerformanceNavigation`, `PerformanceNavigationTiming`, `PerformancePaintTiming`, `PerformanceResourceTiming`, `PerformanceScriptTiming`, `PerformanceServerTiming`, `PerformanceSoftNavigation`, `PerformanceTiming`, `PerformanceTimingConfidence`, `Profiler`, `ScrollTimeline`, `SharedWorker`, `Subscriber`, `TimelineTrigger`, `TimelineTriggerRange`, `TimelineTriggerRangeList`, `ViewTimeline`, `ViewTransition`, `ViewTransitionTypeSet`, `VisibilityStateEntry`, `webkitCancelAnimationFrame()`, `webkitRequestAnimationFrame()`, `when()`, `Worklet`
 
 </details>
 
