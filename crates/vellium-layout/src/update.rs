@@ -29,7 +29,7 @@ use crate::{
     scrollbars::{self, Bars, Carried},
     splice::{self, Splice, SpliceFallback},
     stacks::Spliced,
-    tree::{BoxNode, BoxTree, Boxes, Content},
+    tree::{BoxNode, BoxTree, Boxes, Content, Replacement},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -107,7 +107,7 @@ impl LayoutEngine {
                     rejected: Default::default(),
                     seen: FxHashSet::default(),
                     canvas: false,
-                    recolored: BTreeSet::new(),
+                    recolored: BTreeMap::new(),
                     takes_styles: FxHashMap::default(),
                 };
                 let keeps = dirty.collect(changes);
@@ -342,9 +342,10 @@ struct Dirty<'a, 'c> {
     seen: FxHashSet<NodeId>,
     /// Whether the viewport can have another background.
     canvas: bool,
-    /// Elements whose boxes take new styles for themselves or the inline
-    /// elements in them, without another layout.
-    recolored: BTreeSet<NodeId>,
+    /// Elements whose boxes take new styles for themselves or the elements in
+    /// them without boxes, without another layout, and whether one of those in
+    /// them is painted in another way.
+    recolored: BTreeMap<NodeId, bool>,
     /// Whether a box can do that.
     takes_styles: FxHashMap<Id, bool>,
 }
@@ -388,14 +389,14 @@ impl<'c> Dirty<'_, 'c> {
         }
         for &node in &changes.unseen {
             if let Some(around) = self.recolors(node) {
-                self.recolored.insert(around);
+                self.recolored.entry(around).or_default();
             }
         }
         for &node in &changes.styles {
             if changes.repainted.contains(&node)
                 && let Some(around) = self.recolors(node)
             {
-                self.recolored.insert(around);
+                *self.recolored.entry(around).or_default() |= around != node;
                 continue;
             }
             if self.document.html_element(node) == Some("html")
@@ -858,10 +859,10 @@ impl Update<'_> {
     fn recolor(
         &mut self,
         tree: &mut BoxTree<'_>,
-        elements: &BTreeSet<NodeId>,
+        elements: &BTreeMap<NodeId, bool>,
         repainted: &BTreeSet<NodeId>,
     ) {
-        for owner in elements {
+        for (owner, &inside) in elements {
             let (Some(&id), Some(css)) = (
                 self.principals.get(owner),
                 self.document.computed_style(*owner),
@@ -871,6 +872,12 @@ impl Update<'_> {
             // A new box has them already.
             if tree[id].built != tree.boxes.epoch {
                 self.recolor_box(tree, id, css, repainted);
+                // A drawing is made from the styles of the shapes in it.
+                if inside
+                    && matches!(&tree[id].content, Content::Replaced(of) if matches!(of.1, Replacement::Svg))
+                {
+                    tree.boxes.mark_recolored(id);
+                }
             }
         }
     }
