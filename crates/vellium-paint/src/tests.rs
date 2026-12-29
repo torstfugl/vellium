@@ -219,6 +219,28 @@ fn stacking_contexts_sort_and_group_in_css_paint_order() {
 }
 
 #[test]
+fn a_float_in_an_atomic_item_is_drawn_before_the_next_item() {
+    let order = |atomic| {
+        let item = || PaintValues { atomic, ..ink() };
+        let float = PaintValues {
+            floating: true,
+            ..ink()
+        };
+        let tree = tree([
+            fragment(1, None, &[2, 4], ink()),
+            fragment(2, Some(1), &[3], item()),
+            fragment(3, Some(2), &[], float),
+            fragment(4, Some(1), &[], item()),
+        ]);
+        let frame = build_resolved_frame(&tree, &Mirror::default(), ResourceSeq(0)).unwrap();
+        let items = frame.display_list.iter();
+        items.map(|item| item.id.0.0).collect::<Vec<_>>()
+    };
+    assert_eq!(order(true), [1, 2, 3, 4]);
+    assert_eq!(order(false), [1, 2, 4, 3]);
+}
+
+#[test]
 fn invisible_and_pointer_excluded_regions_pass_hits_through() {
     let tree = tree([
         fragment(1, None, &[2, 3, 4], ink()),

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! What an edit costs in long pages with floats.
 use vellium_layout::{LayoutCounts, StaticDocument};
-use vellium_types::{engine::DocumentEngine, render::resource_channel};
+use vellium_types::{engine::DocumentEngine, fragment::FragmentKind, render::resource_channel};
 
 use super::{
     BODY, Fixture,
@@ -82,5 +82,43 @@ fn an_edit_among_floats_costs_the_same_in_a_long_page() {
             assert!(layouts <= short_layouts * 2 + 10, "{what}");
             assert!(shaped <= short_shaped + 4, "{what}");
         }
+    }
+}
+
+/// An item is drawn in one go once a float comes into its container, and its own
+/// `float` does nothing.
+#[test]
+fn flex_and_grid_items_are_atomic_while_floats_are_among_them() {
+    for display in ["flex", "grid"] {
+        let css = "body { margin: 0 } b { float: left }";
+        let pack = Fixture::new(css).pack();
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let style = format!("display: {display}");
+        let all = edits.element(BODY, "div", &[("style", &style)]);
+        let one = edits.element(all, "div", &[]);
+        let two = edits.element(all, "div", &[("style", "float: right")]);
+        edits.text(one, "one");
+        edits.text(two, "two");
+        let mut flags = |edits: &mut Edits| {
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&input()).unwrap();
+            let (tree, _) = engine.snapshot();
+            [one, two].map(|item| {
+                let mut boxes = tree.nodes.values();
+                let item = boxes
+                    .find(|f| f.owner.raw() == item && f.kind == FragmentKind::Box)
+                    .unwrap();
+                let stacking = &item.style.stacking;
+                (stacking.atomic, stacking.floating)
+            })
+        };
+        assert_eq!(flags(&mut edits), [(false, false); 2], "{display}");
+        let float = edits.element(one, "b", &[]);
+        assert_eq!(flags(&mut edits), [(true, false); 2], "{display}");
+        edits.remove(one, float);
+        assert_eq!(flags(&mut edits), [(false, false); 2], "{display}");
     }
 }
