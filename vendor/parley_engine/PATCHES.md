@@ -28,3 +28,7 @@ character. The metrics of the last fonts and sizes are kept too.
 A tab takes the glyph of a space, and `ShapedText::set_tab_advance` sets how far
 it reaches. `FontMetrics::space_advance` gives the advance of a space, which tab
 stops are placed by.
+
+A soft hyphen has no glyph until `ShapedText::set_soft_hyphen` shows the one in
+`ShapedRun::hyphen`. The rules for Chinese and Japanese in `analysis.rs` go to the
+languages that Chromium has them for with `line-break: auto` and `loose`.

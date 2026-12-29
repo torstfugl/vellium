@@ -21,10 +21,10 @@ Stylo's Servo build knows 337 longhands and 77 shorthands, and 88 aliases for th
 | Class | Properties | `CSS.supports()` | What happens |
 | --- | ---: | :---: | --- |
 | [Supported](#supported) | 323 | true | Style computes it, and neither layout nor paint is known to skip it. |
-| [Supported with exceptions](#supported-with-exceptions) | 7 | true | Layout or paint ignores some of its values. |
+| [Supported with exceptions](#supported-with-exceptions) | 8 | true | Layout or paint ignores some of its values. |
 | [Ignored by layout](#ignored-by-layout) | 0 | – | Style computes it, but layout does not act on it. |
 | [Ignored by paint](#ignored-by-paint) | 0 | – | Style computes it, but paint does not draw it. |
-| [Dropped by style](#dropped-by-style) | 84 | false | Stylo knows the name but drops the declaration: a preference keeps it off, or the engine keeps it to itself. |
+| [Dropped by style](#dropped-by-style) | 83 | false | Stylo knows the name but drops the declaration: a preference keeps it off, or the engine keeps it to itself. |
 | [Not known to Stylo](#not-known-to-stylo) | 260 in Chromium | false | Stylo drops it as any browser drops an unknown property. |
 
 `CSS.supports()` and `@supports` answer `false` for a declaration layout or paint ignores, including
@@ -43,6 +43,7 @@ about; the tables below list them where they matter.
 | `grid-template` | any value containing `subgrid` | layout |
 | `grid-template-columns` | any value containing `subgrid` | layout |
 | `grid-template-rows` | any value containing `subgrid` | layout |
+| `hyphens` (`-moz-hyphens`) | `auto` | layout |
 
 ### Ignored by layout
 
@@ -58,7 +59,7 @@ Stylo drops these, so they never reach the cascade and `CSS.supports()` answers 
 and `normal` are not warned about, nor are the values in brackets after a name: they leave the
 property where the engine has it anyway.
 
-`-moz-default-appearance`, `-moz-inert`, `-moz-min-font-size-ratio`, `-x-lang`, `-x-text-scale`, `anchor-name`, `anchor-scope`, `animation-range-end`, `animation-range-start`, `animation-timeline`, `column-count`, `column-span`, `column-width`, `columns`, `corner-block-end-shape`, `corner-block-start-shape`, `corner-bottom-left-shape`, `corner-bottom-right-shape`, `corner-bottom-shape`, `corner-end-end-shape`, `corner-end-start-shape`, `corner-inline-end-shape`, `corner-inline-start-shape`, `corner-left-shape`, `corner-right-shape`, `corner-shape`, `corner-start-end-shape`, `corner-start-start-shape`, `corner-top-left-shape`, `corner-top-right-shape`, `corner-top-shape`, `counter-increment`, `counter-reset`, `counter-set`, `dominant-baseline`, `fit-tolerance` (`flow-tolerance`), `flex-line-count`, `font-size-adjust`, `font-variant-emoji`, `forced-color-adjust`, `hyphenate-character`, `hyphenate-limit-chars`, `hyphens` (`-moz-hyphens`) [`manual`], `initial-letter`, `mask` (`-webkit-mask`), `mask-clip` (`-webkit-mask-clip`), `mask-composite` (`-webkit-mask-composite`), `mask-image` (`-webkit-mask-image`), `mask-mode`, `mask-origin` (`-webkit-mask-origin`), `mask-position` (`-webkit-mask-position`), `mask-position-x` (`-webkit-mask-position-x`), `mask-position-y` (`-webkit-mask-position-y`), `mask-repeat` (`-webkit-mask-repeat`), `mask-size` (`-webkit-mask-size`), `mask-type`, `math-depth`, `math-style`, `offset-path`, `position-anchor`, `position-area`, `position-try`, `position-try-fallbacks`, `position-try-order`, `position-visibility`, `ruby-align`, `ruby-position`, `scroll-behavior`, `text-autospace`, `text-box`, `text-box-edge`, `text-box-trim`, `text-combine-upright`, `text-decoration-inset`, `text-emphasis`, `text-emphasis-color`, `text-emphasis-position`, `text-emphasis-style`, `text-orientation` [`mixed`], `text-underline-position`, `view-transition-class`, `view-transition-name`, `writing-mode` [`horizontal-tb`], `zoom` [`1`, `100%`]
+`-moz-default-appearance`, `-moz-inert`, `-moz-min-font-size-ratio`, `-x-lang`, `-x-text-scale`, `anchor-name`, `anchor-scope`, `animation-range-end`, `animation-range-start`, `animation-timeline`, `column-count`, `column-span`, `column-width`, `columns`, `corner-block-end-shape`, `corner-block-start-shape`, `corner-bottom-left-shape`, `corner-bottom-right-shape`, `corner-bottom-shape`, `corner-end-end-shape`, `corner-end-start-shape`, `corner-inline-end-shape`, `corner-inline-start-shape`, `corner-left-shape`, `corner-right-shape`, `corner-shape`, `corner-start-end-shape`, `corner-start-start-shape`, `corner-top-left-shape`, `corner-top-right-shape`, `corner-top-shape`, `counter-increment`, `counter-reset`, `counter-set`, `dominant-baseline`, `fit-tolerance` (`flow-tolerance`), `flex-line-count`, `font-size-adjust`, `font-variant-emoji`, `forced-color-adjust`, `hyphenate-character`, `hyphenate-limit-chars`, `initial-letter`, `mask` (`-webkit-mask`), `mask-clip` (`-webkit-mask-clip`), `mask-composite` (`-webkit-mask-composite`), `mask-image` (`-webkit-mask-image`), `mask-mode`, `mask-origin` (`-webkit-mask-origin`), `mask-position` (`-webkit-mask-position`), `mask-position-x` (`-webkit-mask-position-x`), `mask-position-y` (`-webkit-mask-position-y`), `mask-repeat` (`-webkit-mask-repeat`), `mask-size` (`-webkit-mask-size`), `mask-type`, `math-depth`, `math-style`, `offset-path`, `position-anchor`, `position-area`, `position-try`, `position-try-fallbacks`, `position-try-order`, `position-visibility`, `ruby-align`, `ruby-position`, `scroll-behavior`, `text-autospace`, `text-box`, `text-box-edge`, `text-box-trim`, `text-combine-upright`, `text-decoration-inset`, `text-emphasis`, `text-emphasis-color`, `text-emphasis-position`, `text-emphasis-style`, `text-orientation` [`mixed`], `text-underline-position`, `view-transition-class`, `view-transition-name`, `writing-mode` [`horizontal-tb`], `zoom` [`1`, `100%`]
 
 ### Supported
 

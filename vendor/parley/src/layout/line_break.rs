@@ -81,6 +81,10 @@ struct LineState {
     /// These are the line's justification opportunities, before subtracting those that end up in
     /// the line's hanging whitespace.
     num_word_separators: u32,
+
+    /// Vellium: the shaped cluster of the soft hyphen that the line ends with, with the glyph and
+    /// advance of the hyphen that shows if it wraps there.
+    hyphen: Option<(u32, (u32, f32))>,
 }
 
 impl LineState {
@@ -89,6 +93,7 @@ impl LineState {
         self.x = 0.0;
         self.box_metrics.reset();
         self.num_word_separators = 0;
+        self.hyphen = None;
     }
 }
 
@@ -782,6 +787,17 @@ impl BreakerState {
         self.cluster_idx = atom.shaped_clusters_range().end;
         self.line.x = next_x;
         self.line.num_word_separators += u32::from(is_word_separator);
+        // An inline object without an opportunity before it is no more than an edge of a box.
+        let first_cluster = atom.shaped_clusters()[0];
+        if first_cluster.is_soft_hyphen() {
+            let hyphen = data.shaped_text.runs()[self.run_idx].hyphen;
+            self.line.hyphen =
+                hyphen.map(|hyphen| (atom.shaped_clusters_range().start, hyphen));
+        } else if !first_cluster.is_inline_object()
+            || first_cluster.is_soft_wrap_opportunity_before()
+        {
+            self.line.hyphen = None;
+        }
         self.line.box_metrics.add_text(
             self.item_idx,
             self.run_idx,
@@ -917,6 +933,8 @@ pub struct BreakLines<'a, B: Brush> {
     done: bool,
     /// Vellium: the shaped clusters of the tabs met on the current line, and how far they reach.
     tabs: Vec<(u32, f32)>,
+    /// Vellium: the shaped clusters of the soft hyphens met on the current line.
+    soft_hyphens: Vec<u32>,
 }
 
 impl<'a, B: Brush> BreakLines<'a, B> {
@@ -935,6 +953,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             prev_state: None,
             done: false,
             tabs: Vec::new(),
+            soft_hyphens: Vec::new(),
         };
         this.reset_line();
         this
@@ -970,6 +989,18 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                 .data
                 .shaped_text
                 .set_tab_advance(cluster, advance);
+        }
+        for cluster in self.soft_hyphens.drain(..) {
+            self.layout.data.shaped_text.set_soft_hyphen(cluster, None);
+        }
+        if reason == BreakReason::Regular
+            && let Some((cluster, hyphen)) = self.state.line.hyphen
+        {
+            self.layout
+                .data
+                .shaped_text
+                .set_soft_hyphen(cluster, Some(hyphen));
+            self.state.line.x += hyphen.1;
         }
         commit_line(
             self.layout,
@@ -1211,7 +1242,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         } else if is_soft_wrap_opportunity && text_wrap_mode == TextWrapMode::Wrap {
                             // We don't record boundaries when the advance is 0. As we do not want overflowing content to cause extra consecutive
                             // line breaks. We should accept the overflowing fragment in that scenario.
-                            if self.state.line.x != 0.0 {
+                            //
+                            // Vellium: a hyphen that does not fit leaves the line to the opportunity
+                            // before it.
+                            let hyphen_fits = self.state.line.hyphen.is_none_or(|(_, hyphen)| {
+                                self.state.line.x + hyphen.1 <= max_advance
+                                    || self.state.prev_boundary.is_none()
+                            });
+                            if self.state.line.x != 0.0 && hyphen_fits {
                                 self.state.mark_line_break_opportunity();
                                 // break_opportunity = true;
                             }
@@ -1236,6 +1274,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             self.tabs
                                 .push((atom.shaped_clusters_range().start, advance));
                             advance
+                        } else if first_cluster.is_soft_hyphen() {
+                            self.soft_hyphens.push(atom.shaped_clusters_range().start);
+                            0.
                         } else {
                             spacing.atom_advance(&atom)
                         };

@@ -362,3 +362,8 @@ are longhands of Servo builds, as in Chromium, which has no `line-clamp`. In
 `-webkit-inline-box`, and `-webkit-line-clamp` only its old syntax.
 `style_adjuster.rs` makes a `-webkit-box` that clamps lines a block container, as
 in Gecko builds. The embedding layout engine does the rest.
+
+## Hyphens in Servo builds
+
+In `properties/longhands.toml`, `hyphens` no longer needs a preference, which
+`hyphenate-character` and `hyphenate-limit-chars` have too.

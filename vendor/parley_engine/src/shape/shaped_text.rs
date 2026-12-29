@@ -365,6 +365,28 @@ impl ShapedText {
         }
     }
 
+    /// Show the soft hyphen whose shaped cluster is at `cluster_index` with the glyph and advance of
+    /// [`ShapedRun::hyphen`], or hide it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shaped cluster is not a soft hyphen.
+    pub fn set_soft_hyphen(&mut self, cluster_index: u32, shown: Option<(u32, f32)>) {
+        let cluster = &self.parts.shaped_clusters[cluster_index as usize];
+        assert!(
+            cluster.is_soft_hyphen(),
+            "shaped cluster {cluster_index} is not a soft hyphen"
+        );
+        if shown.is_some() || cluster.glyph_len() != 0 {
+            let parts = Arc::make_mut(&mut self.parts);
+            let cluster = &mut parts.shaped_clusters[cluster_index as usize];
+            let (glyph, advance) = shown.unwrap_or_default();
+            cluster.flags = cluster.flags.with_own_glyph(shown.is_some());
+            cluster.glyph_offset = glyph;
+            cluster.advance = advance;
+        }
+    }
+
     /// Escape hatch for `parley` tests that remap style indices to check whether layouts are
     /// otherwise identical. This is not for public consumption!
     #[doc(hidden)]
@@ -488,11 +510,13 @@ impl ShapedText {
 
         // Push all characters.
         let characters_start = parts.characters.len();
+        let mut has_soft_hyphen = false;
         for (((byte_offset, ch), info), style_index) in text[range.byte_range.clone()]
             .char_indices()
             .zip(&char_info[range.char_range.clone()])
             .zip(&char_style_indices[range.char_range.clone()])
         {
+            has_soft_hyphen |= ch == '\u{ad}';
             parts.characters.push(Character {
                 text_byte_start: (range.byte_range.start + byte_offset) as u32,
                 style_index: *style_index,
@@ -513,6 +537,19 @@ impl ShapedText {
         if is_item_start && range.char_range.start == segment.range.char_range.start {
             parts.characters[characters_start].grapheme_start = true;
         }
+
+        let hyphen = has_soft_hyphen.then(|| {
+            let font_ref =
+                skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
+            let charmap = font_ref.charmap();
+            let glyph = charmap.map('\u{2010}').or_else(|| charmap.map('-'))?;
+            let metrics = skrifa::metrics::GlyphMetrics::new(
+                &font_ref,
+                skrifa::prelude::Size::new(options.font_size),
+                normalized_coords,
+            );
+            Some((glyph.to_u32(), metrics.advance_width(glyph)?))
+        });
 
         let glyphs_start = parts.glyphs.len();
         if segment.bidi_level.is_ltr() {
@@ -563,6 +600,7 @@ impl ShapedText {
             script: segment.script,
             language: options.language,
             font_metrics,
+            hyphen: hyphen.flatten(),
         });
     }
 }
@@ -617,6 +655,8 @@ pub struct ShapedRun {
     pub language: Option<Language>,
     /// The font metrics of this run.
     pub font_metrics: FontMetrics,
+    /// The glyph and advance of a hyphen, for a run with soft hyphens.
+    pub hyphen: Option<(u32, f32)>,
 }
 
 /// Processes shaped glyphs from `HarfRust` and converts them into `ShapedCluster` and `Glyph`.
@@ -675,9 +715,12 @@ fn process_shaped_clusters<'a>(
             !is_inline_object || char_end - cluster.characters_start == 1,
             "an inline object must be a cluster of its own"
         );
-        let (glyph_offset, glyph_len, inline_glyph, advance) = if is_newline || is_inline_object {
-            // Elide glyphs and advances of newlines and inline objects. Note that inline objects'
-            // advances can be set later by the user.
+        let is_soft_hyphen =
+            first_character.flags.is_soft_hyphen() && char_end - cluster.characters_start == 1;
+        let elided = is_newline || is_inline_object || is_soft_hyphen;
+        let (glyph_offset, glyph_len, inline_glyph, advance) = if elided {
+            // Elide glyphs and advances of newlines, inline objects and soft hyphens. Note that the
+            // advances of the last two can be set later by the user.
             (cluster.glyphs_start as u32, 0, false, 0.)
         } else if let Some(inline_glyph) = cluster.inline_glyph.take() {
             (inline_glyph.id, 1, true, cluster.advance)
@@ -699,6 +742,7 @@ fn process_shaped_clusters<'a>(
                 .with_safe_to_concat_before(cluster.safe_to_concat_before)
                 .with_inline_glyph(inline_glyph)
                 .with_inline_object(is_inline_object)
+                .with_soft_hyphen(is_soft_hyphen)
                 .with_first_char(
                     first_character.flags.is_soft_wrap_opportunity(),
                     first_character.whitespace,

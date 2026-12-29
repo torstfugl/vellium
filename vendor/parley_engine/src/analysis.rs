@@ -277,7 +277,7 @@ struct SegmenterKey {
     word_option: LineBreakWordOption,
     strictness: LineBreakStrictness,
     /// See [`LineBreakConfig::language`]; the only languages which impact segmentation are
-    /// Chinese and Japanese. These impact it in the same way, and only under
+    /// Chinese, Japanese and Korean. These impact it in the same way, and only under
     /// [`LineBreak::Normal`] and [`LineBreak::Loose`], so we only track whether one of them
     /// applies.
     ja_zh: bool,
@@ -303,12 +303,13 @@ impl SegmenterKey {
             WordBreak::BreakAll => LineBreakWordOption::BreakAll,
             WordBreak::KeepAll => LineBreakWordOption::KeepAll,
         };
-        let ja_zh = match strictness {
-            LineBreakStrictness::Normal | LineBreakStrictness::Loose => config
-                .language
-                .is_some_and(|language| matches!(language.language(), "ja" | "zh")),
+        // Vellium: in Chromium `auto` is `normal`, but not in Japanese, and Korean is as Chinese in
+        // `loose`.
+        let ja_zh = config.language.is_some_and(|language| match strictness {
+            LineBreakStrictness::Normal => language.language() == "zh",
+            LineBreakStrictness::Loose => matches!(language.language(), "ja" | "zh" | "ko"),
             _ => false,
-        };
+        });
         Self {
             word_option,
             strictness,

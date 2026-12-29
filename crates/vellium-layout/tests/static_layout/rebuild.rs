@@ -434,7 +434,7 @@ const FLOATS: [Declaration; 45] = [
     ("text-indent", "20px"),
 ];
 /// How lines break and where they go.
-const TEXTS: [Declaration; 42] = [
+const TEXTS: [Declaration; 45] = [
     ("text-wrap", "balance"),
     ("text-wrap", "pretty"),
     ("display", "-webkit-box"),
@@ -465,6 +465,9 @@ const TEXTS: [Declaration; 42] = [
     ("word-spacing", "5px"),
     ("overflow-wrap", "anywhere"),
     ("word-break", "break-all"),
+    ("hyphens", "none"),
+    ("hyphens", "manual"),
+    ("line-break", "loose"),
     ("overflow", "hidden"),
     ("text-overflow", "ellipsis"),
     ("direction", "rtl"),
@@ -2188,6 +2191,9 @@ impl Author<'_> {
                     let space = self.random.pick(&["\t", " \t", "\t\t", "\n"]);
                     text = text.replacen(' ', space, 1 + self.random.below(4));
                 }
+                if self.texts && self.random.below(3) == 0 {
+                    text = text.replace('e', "e\u{ad}");
+                }
                 text
             }
         }
@@ -2516,6 +2522,7 @@ impl Author<'_> {
                     ("rowspan", "2"),
                     ("placeholder", "hint"),
                     ("dir", "rtl"),
+                    ("lang", "ja"),
                     ("dir", "auto"),
                     ("aria-label", "name"),
                     ("aria-labelledby", "i1"),

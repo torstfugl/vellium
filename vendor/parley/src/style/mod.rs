@@ -363,6 +363,9 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub collapsed_space: CollapsedSpace,
     /// Vellium: how far apart the tab stops are.
     pub tab_size: TabSize,
+    /// Vellium: whether lines can wrap at soft hyphens. Whoever overrides the opportunities
+    /// for line breaks has to see to it.
+    pub soft_hyphens: bool,
 }
 
 /// Vellium: how far apart the tab stops of a line are, corresponding to CSS `tab-size`.
@@ -421,6 +424,7 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             white_space_collapse: WhiteSpaceCollapse::default(),
             collapsed_space: CollapsedSpace::default(),
             tab_size: TabSize::default(),
+            soft_hyphens: true,
         }
     }
 }

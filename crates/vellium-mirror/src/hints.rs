@@ -7,12 +7,13 @@ use std::borrow::Cow;
 use markup5ever::{LocalName, ns};
 use style::context::QuirksMode;
 use style::properties::{
-    Importance, PropertyDeclarationBlock, PropertyId, SourcePropertyDeclaration,
-    parse_one_declaration_into,
+    Importance, PropertyDeclaration, PropertyDeclarationBlock, PropertyId,
+    SourcePropertyDeclaration, parse_one_declaration_into,
 };
 use style::servo_arc::Arc;
 use style::shared_lock::{Locked, SharedRwLock};
 use style::stylesheets::{CssRuleType, Origin, UrlExtraData};
+use style::values::specified::XLang;
 
 use super::Element;
 
@@ -28,6 +29,9 @@ pub(super) struct Hints {
 }
 
 const CELL_ATTRIBUTES: [&str; 2] = ["border", "cellpadding"];
+
+/// The attribute of any element that says which language its text is in.
+const LANGUAGE: &str = "lang";
 
 /// The attributes of `element` that become presentational hints.
 fn attributes(element: &Element) -> &'static [&'static str] {
@@ -106,7 +110,7 @@ fn differs(old: &Element, new: &Element, names: &[&str]) -> bool {
 /// those for its cells do.
 pub(super) fn changed(old: &Element, new: &Element) -> [bool; 2] {
     [
-        differs(old, new, attributes(new)),
+        differs(old, new, attributes(new)) || differs(old, new, &[LANGUAGE]),
         is_table(new) && differs(old, new, &CELL_ATTRIBUTES),
     ]
 }
@@ -458,10 +462,11 @@ pub(super) fn hints(
     url: &UrlExtraData,
 ) -> Option<Box<Hints>> {
     let names = attributes(element);
+    let gives_hint = |name: &str| names.contains(&name) || name == LANGUAGE;
     if !element
         .attrs
         .iter()
-        .any(|attribute| attribute.namespace == ns!() && names.contains(&&*attribute.name))
+        .any(|attribute| attribute.namespace == ns!() && gives_hint(&attribute.name))
     {
         return None;
     }
@@ -475,10 +480,16 @@ pub(super) fn hints(
         out.finish()
     };
     let hints = Hints {
-        own: collect(if element.namespace == ns!(svg) {
-            svg
-        } else {
-            html
+        own: collect(|out, element| {
+            if element.namespace == ns!(svg) {
+                svg(out, element);
+            } else if element.namespace == ns!(html) {
+                html(out, element);
+            }
+            if let Some(language) = value(element, LANGUAGE) {
+                let language = PropertyDeclaration::XLang(XLang(language.into()));
+                out.block.push(language, Importance::Normal);
+            }
         }),
         cells: is_table(element).then(|| collect(cells)).flatten(),
     };

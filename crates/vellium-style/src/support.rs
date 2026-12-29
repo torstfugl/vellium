@@ -257,12 +257,13 @@ pub const GAPS: &[Gap] = &[
             "columns",
             "column-fill",
             "column-span",
-            "hyphens",
         ],
         Values::All,
         Consumer::Layout,
     ),
     gap(&["writing-mode"], Values::All, Consumer::Layout),
+    // There are no dictionaries, so only soft hyphens show.
+    gap(&["hyphens"], Values::Keywords(&["auto"]), Consumer::Layout),
     gap(
         &["display"],
         Values::Containing(&["ruby"]),
@@ -305,7 +306,6 @@ pub const GAPS: &[Gap] = &[
 /// changes nothing: the keyword that turns an unsupported feature off, or
 /// its initial value.
 const NO_OPS: &[(&[&str], &[&str])] = &[
-    (&["hyphens"], &["none", "manual"]),
     (&["column-width", "column-count", "columns"], &["auto"]),
     (&["transform-box"], &["border-box"]),
     (&["writing-mode"], &["horizontal-tb"]),

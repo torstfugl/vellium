@@ -130,8 +130,8 @@ impl Paragraph {
         } = &self.style;
         let text = self.text.as_str();
         let styles = spans.iter().map(|span| (span.range.clone(), &*span.style));
-        let wraps = vellium_text::wraps_at_edges(text, &self.edges, styles);
-        let wrap = move |context: parley::LineBreakContext| wraps.get(context.byte);
+        let breaks = vellium_text::LineBreaks::new(text, &self.edges, styles);
+        let wraps = move |context: parley::LineBreakContext| breaks.at(context);
         let mut builder = layout.style_run_builder(fonts, text, 1.0, true);
         let default = builder.push_style(parley::TextStyle {
             // Letter spacing applies to text runs, not the boxes.
@@ -139,9 +139,7 @@ impl Paragraph {
             ..root.styled(*single_line)
         });
         builder.set_base_direction(*direction);
-        if !self.edges.is_empty() {
-            builder.set_line_break_override(Some(&wrap));
-        }
+        builder.set_line_break_override(Some(&wraps));
         let mut cursor = 0;
         for span in spans {
             if cursor < span.range.start {

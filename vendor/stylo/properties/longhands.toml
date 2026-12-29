@@ -3982,7 +3982,6 @@ initial = "computed::EmptyCells::Show"
 
 [hyphens]
 struct = "inherited_text"
-servo_pref = "layout.css.hyphens.enabled"
 spec = "https://drafts.csswg.org/css-text/#propdef-hyphens"
 animation_type = "discrete"
 affects = "layout"

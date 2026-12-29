@@ -20,6 +20,7 @@ pub(crate) mod stylo {
     pub(crate) use style::properties::style_structs::Font;
     pub(crate) use style::values::computed::AlignmentBaseline;
     pub(crate) use style::values::computed::BaselineShift;
+    pub(crate) use style::values::computed::Hyphens;
     pub(crate) use style::values::computed::LineBreak;
     pub(crate) use style::values::computed::OverflowWrap;
     pub(crate) use style::values::computed::TextTransform;
@@ -497,8 +498,8 @@ pub fn style(
     };
     let line_break = match itext_styles.line_break {
         stylo::LineBreak::Loose => parley::LineBreak::Loose,
-        stylo::LineBreak::Normal => parley::LineBreak::Normal,
-        stylo::LineBreak::Auto | stylo::LineBreak::Strict => parley::LineBreak::Strict,
+        stylo::LineBreak::Auto | stylo::LineBreak::Normal => parley::LineBreak::Normal,
+        stylo::LineBreak::Strict => parley::LineBreak::Strict,
         stylo::LineBreak::Anywhere => parley::LineBreak::Anywhere,
     };
     // `word-break: break-word` implies `overflow-wrap: anywhere`
@@ -537,6 +538,7 @@ pub fn style(
             parley::CollapsedSpace::Space
         },
         tab_size,
+        soft_hyphens: itext_styles.hyphens != stylo::Hyphens::None,
         overflow_wrap,
         word_break,
         line_break,
@@ -599,6 +601,7 @@ pub fn borrowed<'a>(
         text_wrap_mode: style.text_wrap_mode,
         white_space_collapse: style.white_space_collapse,
         tab_size: style.tab_size,
+        soft_hyphens: style.soft_hyphens,
         collapsed_space: style.collapsed_space,
         has_underline: style.has_underline,
         underline_offset: style.underline_offset,

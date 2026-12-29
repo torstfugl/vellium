@@ -222,13 +222,14 @@ function FLEX_ITEM(r) {
 const WORDS = "a of the note keeps every block in order while typing continues again".split(" ");
 /** What comes between words, for the kinds of styles that care. */
 const TABS = [" ", " ", "\t", "\t", "\t\t", "\n", " \t", "\t "];
-const BREAKING = "well-known self-made/other extra\u00adordi\u00adnary (see) \"quoted\" 3.14 50% a.b.c https://example.com/path?x=1&y=2 漢字かな、交じり。 カッー한국어 שלום עולם no\u00a0break zero\u200bwidth word\u2014dash … I’m".split(" ");
+const BREAKING = "well-known self-made/other extra\u00adordi\u00adnary (see) \"quoted\" 3.14 50% a.b.c https://example.com/path?x=1&y=2 漢字かな、交じり。 カッー한국어 no\u00a0break zero\u200bwidth word\u2014dash … I’m".split(" ");
+const HEBREW = "שלום עולם".split(" ");
 
 export function generate(seed, only) {
   const r = random(seed);
   const names = Object.keys(KINDS).filter((name) => (only ? only.includes(name) : !ONLY_WHEN_ASKED.includes(name)));
   const kinds = only ? names : names.filter((name) => name === "size" || r.chance(0.35));
-  const words = kinds.includes("breaks") ? [...WORDS, ...BREAKING, ...BREAKING] : WORDS;
+  const words = kinds.includes("breaks") ? [...WORDS, ...BREAKING, ...BREAKING, ...(kinds.includes("rtl") ? HEBREW : [])] : WORDS;
   const most = kinds.some((kind) => ["clamp", "wrap", "breaks", "lines", "tabs"].includes(kind)) ? 25 : 7;
   const text = () => {
     let out = r.pick(words);

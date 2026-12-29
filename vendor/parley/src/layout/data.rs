@@ -457,6 +457,9 @@ struct ContentWidthsMeasurer {
 
     text_wrap_mode: TextWrapMode,
 
+    /// Vellium: the advance of the hyphen that a line shows if it wraps here.
+    hyphen: f32,
+
     /// Indents for lines following a soft/hard wrap.
     soft_indent: f32,
     hard_indent: f32,
@@ -477,6 +480,7 @@ impl ContentWidthsMeasurer {
             soft_indent: indent_options.indent_following_soft_wrap_break(indent_amount),
             hard_indent: indent_options.indent_following_forced_line_break(indent_amount),
             line_has_content: false,
+            hyphen: 0.,
         }
     }
 
@@ -493,7 +497,7 @@ impl ContentWidthsMeasurer {
         }
         self.min_width = self
             .min_width
-            .max(self.running_min_width - self.running_hanging_whitespace);
+            .max(self.running_min_width - self.running_hanging_whitespace + self.hyphen);
         self.running_min_width = self.soft_indent;
     }
 
@@ -525,6 +529,8 @@ impl ContentWidthsMeasurer {
                 LayoutItemKind::TextRun => {
                     let slice = layout_data.shaped_text.run_slice(item.index as u32);
                     let run_spacing = layout_data.runs[item.index].spacing;
+                    let hyphen = layout_data.shaped_text.runs()[item.index].hyphen;
+                    let hyphen = hyphen.map_or(0., |(_, advance)| advance);
                     // Trailing whitespace can only hang if it ends up at the line's end edge after
                     // bidi reordering. We don't currently apply UAX #9 L1 (resetting trailing
                     // whitespace to paragraph level), so only logically-last items that match the
@@ -540,6 +546,7 @@ impl ContentWidthsMeasurer {
                             can_hang,
                             is_rtl,
                             layout_data.tab_stops,
+                            hyphen,
                         );
                     } else {
                         self.measure_text_run::<B, true>(
@@ -549,6 +556,7 @@ impl ContentWidthsMeasurer {
                             can_hang,
                             is_rtl,
                             layout_data.tab_stops,
+                            hyphen,
                         );
                     }
                 }
@@ -595,6 +603,7 @@ impl ContentWidthsMeasurer {
         can_hang: bool,
         is_rtl: bool,
         tab_stops: TabStops,
+        hyphen: f32,
     ) {
         let clusters = slice.shaped_clusters();
         // The cluster index at which nothing has been placed on the current line yet, if any.
@@ -617,6 +626,7 @@ impl ContentWidthsMeasurer {
                 {
                     self.soft_break(i != empty_at);
                 }
+                self.hyphen = 0.;
                 // `Whitespace::Newline` are forced breaks. Note newlines have no advance.
                 if whitespace == Whitespace::Newline {
                     // Newlines hang, so whitespace before them keeps hanging.
@@ -637,6 +647,11 @@ impl ContentWidthsMeasurer {
             }
 
             let mut advance = cluster.advance;
+            if cluster.is_soft_hyphen() {
+                // It can still show from when lines were last broken.
+                advance = 0.;
+                self.hyphen = hyphen;
+            }
             if SPACED {
                 let owns_gap = if is_rtl {
                     is_atom_start

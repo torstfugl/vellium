@@ -56,6 +56,8 @@ impl ShapedClusterFlags {
     const SAFE_TO_CONCAT_BEFORE: u32 = 1 << 16;
     /// Whether the cluster's first character is default ignorable.
     const DEFAULT_IGNORABLE: u32 = 1 << 17;
+    /// Whether the cluster is a soft hyphen.
+    const SOFT_HYPHEN: u32 = 1 << 18;
 
     #[inline(always)]
     pub(crate) const fn new(glyph_len: u8) -> Self {
@@ -92,6 +94,19 @@ impl ShapedClusterFlags {
     pub(crate) const fn with_inline_object(mut self, set: bool) -> Self {
         self.0 = self.0 & !Self::INLINE_OBJECT | if set { Self::INLINE_OBJECT } else { 0 };
         self
+    }
+
+    #[inline(always)]
+    pub(crate) const fn with_soft_hyphen(mut self, set: bool) -> Self {
+        self.0 = self.0 & !Self::SOFT_HYPHEN | if set { Self::SOFT_HYPHEN } else { 0 };
+        self
+    }
+
+    /// With one glyph in the cluster itself, or none.
+    #[inline(always)]
+    pub(crate) const fn with_own_glyph(mut self, set: bool) -> Self {
+        self.0 = self.0 & !Self::GLYPH_LEN_MASK | set as u32;
+        self.with_inline_glyph(set)
     }
 
     #[inline(always)]
@@ -160,6 +175,11 @@ impl ShapedClusterFlags {
     #[inline(always)]
     const fn is_inline_object(self) -> bool {
         self.0 & Self::INLINE_OBJECT != 0
+    }
+
+    #[inline(always)]
+    const fn is_soft_hyphen(self) -> bool {
+        self.0 & Self::SOFT_HYPHEN != 0
     }
 }
 
@@ -300,6 +320,17 @@ impl ShapedCluster {
         self.flags.is_inline_object()
     }
 
+    /// Whether this cluster is a soft hyphen, U+00AD.
+    ///
+    /// It has no glyph and no advance until [`ShapedText::set_soft_hyphen`] shows it at the end of
+    /// a line.
+    ///
+    /// [`ShapedText::set_soft_hyphen`]: crate::ShapedText::set_soft_hyphen
+    #[inline(always)]
+    pub fn is_soft_hyphen(self) -> bool {
+        self.flags.is_soft_hyphen()
+    }
+
     /// The number of characters in this cluster.
     #[inline(always)]
     pub fn char_len(self) -> u32 {
@@ -337,6 +368,8 @@ impl CharacterFlags {
     const INLINE_OBJECT: u8 = 1 << 5;
     /// Whether the character has the `Default_Ignorable_Code_Point` unicode property.
     const DEFAULT_IGNORABLE: u8 = 1 << 6;
+    /// Whether the character is U+00AD.
+    const SOFT_HYPHEN: u8 = 1 << 7;
 
     #[inline(always)]
     pub(crate) fn new(
@@ -369,8 +402,19 @@ impl CharacterFlags {
                     Self::DEFAULT_IGNORABLE
                 } else {
                     0
+                }
+                | if source_char == '\u{ad}' {
+                    Self::SOFT_HYPHEN
+                } else {
+                    0
                 },
         )
+    }
+
+    /// Whether this is a soft hyphen, U+00AD.
+    #[inline(always)]
+    pub fn is_soft_hyphen(self) -> bool {
+        self.0 & Self::SOFT_HYPHEN != 0
     }
 
     /// Whether there is a soft wrap opportunity before this character ([UAX #14][line-breaking]).

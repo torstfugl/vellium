@@ -342,6 +342,12 @@ pub(crate) fn shape_marker(
     layout
 }
 
+/// Rounds up to what Chromium keeps widths in. The other words can take all of the
+/// width that the widest word has this way.
+fn in_64ths(width: f32) -> f32 {
+    (width * 64.0 - 0.001).ceil() / 64.0
+}
+
 /// A line that ends with a marker.
 pub(crate) struct MarkedLine {
     /// Where the marker starts.
@@ -1747,11 +1753,13 @@ impl BoxTree<'_> {
                         let short = content.max - value;
                         Some(if short > 0.0 && short < 1.0 / 64.0 {
                             content.max
+                        } else if (content.min - value).abs() < 1.0 / 256.0 {
+                            in_64ths(value)
                         } else {
                             value.max(0.0)
                         })
                     }
-                    AvailableSpace::MinContent => Some(content().min),
+                    AvailableSpace::MinContent => Some(in_64ths(content().min)),
                     AvailableSpace::MaxContent => None,
                 };
                 vellium_text::break_lines(&mut layout, limit, wrap, most);

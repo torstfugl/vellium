@@ -16,3 +16,6 @@ The source is from the crates.io release at Parley commit
 - `line.rs`: `Line::justified_advance` counts what justification adds.
 - `IndentOptions::continues` is for text after other content of its paragraph,
   whose first line is not the first of the paragraph.
+- `line_break.rs`: a line that wraps at a soft hyphen shows a hyphen and has the
+  room for it, and `data.rs` counts it in the content widths. Whoever overrides
+  the opportunities reads `TextStyle::soft_hyphens`.
