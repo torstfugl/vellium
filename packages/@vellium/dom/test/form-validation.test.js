@@ -22,6 +22,11 @@ function failures(control) {
   return names.join(" ");
 }
 
+test("suggestions are not claimed, since none are shown", () => {
+  assert.equal("HTMLDataListElement" in global, false);
+  assert.equal("list" in document.createElement("input"), false);
+});
+
 test("a control tells what is wrong with it", () => {
   const cases = [
     [{ required: "" }, "valueMissing", "Please fill out this field."],

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
+import { EXCEPTIONS } from "./areas.mjs";
 import { CSS_TABLE, PAGE, checkPage } from "./generate.mjs";
 
 test("docs/support.md is what the generator writes", async () => {
@@ -42,4 +43,7 @@ test("the page shows the classes the code gives known properties", () => {
   assert.match(section("### Dropped by style"), /`mask-image` \(`-webkit-mask-image`\)/);
   assert.match(section("### Supported"), /`color`/);
   assert.match(section("### Supported with exceptions"), /\| `display` \| `table-caption`/);
+  // A name that is not defined would have no row.
+  const limits = section("### Defined with exceptions");
+  for (const name of Object.keys(EXCEPTIONS)) assert.ok(limits.includes(`| \`${name}\` |`), name);
 });

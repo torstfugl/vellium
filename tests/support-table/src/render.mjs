@@ -2,7 +2,7 @@
 // Renders docs/support.md from its three inputs. It is a pure function of
 // them, so the committed page can be checked by rendering it again.
 
-import { PAGE_ORDER, areaOf, familyOf } from "./areas.mjs";
+import { EXCEPTIONS, PAGE_ORDER, areaOf, familyOf } from "./areas.mjs";
 
 const code = (text) => `\`${text}\``;
 const byName = (a, b) => {
@@ -304,6 +304,12 @@ function webSection(chromium, vellium) {
     "with the GlobalShortcuts portal.",
     "",
   );
+
+  const limits = Object.entries(EXCEPTIONS).filter(([name]) => Object.hasOwn(vellium, name));
+  if (limits.length > 0) {
+    out.push("### Defined with exceptions", "", "| API | What differs |", "| --- | --- |",
+      ...limits.map(([name, text]) => `| \`${name}\` | ${text} |`), "");
+  }
 
   for (const name of shown) {
     const area = areas.get(name);

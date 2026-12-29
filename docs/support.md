@@ -145,7 +145,7 @@ and the full list follows it.
 | [Timing](#timing) | 71 | 37 | 34 |
 | [Network, storage](#network-storage) | 107 | 49 | 58 |
 | [Graphics, media](#graphics-media) | 325 | 12 | 313 |
-| [Forms, editing](#forms-editing) | 30 | 24 | 6 |
+| [Forms, editing](#forms-editing) | 30 | 23 | 7 |
 | [Window and navigation](#window-and-navigation) | 51 | 11 | 40 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
 | **All** | **1,015** | **288** | **727** |
@@ -156,6 +156,19 @@ On Linux, that API exposes [`tray`](native-modules.md#system-tray-on-linux) whil
 both a StatusNotifier watcher and a tray host. It exposes
 [`globalShortcut`](native-modules.md#global-shortcuts) on macOS, Windows and X11, and on Wayland desktops
 with the GlobalShortcuts portal.
+
+### Defined with exceptions
+
+| API | What differs |
+| --- | --- |
+| `ElementInternals` | The ARIA properties that take elements, such as `ariaLabelledByElements`, are not there. |
+| `HTMLDetailsElement` | Closed content is `display: none`, so it has no box at all, and `::details-content` is unknown. |
+| `HTMLFormElement` | `submit()`, `enctype` and `acceptCharset` are not there. `requestSubmit()` is. |
+| `HTMLInputElement` | `list` is not there, since a `<datalist>` shows no suggestions. `showPicker()` is not there. |
+| `HTMLProgressElement` | A bar without a value stands still. |
+| `PerformanceObserver` | The entry types are `mark`, `measure` and `longtask`, as `supportedEntryTypes` tells. |
+| `Screen` | The available size is the size of the whole screen. `isExtended` is not there. |
+| `VisualViewport` | There is no pinch zoom, so `scale` is 1. `resize` comes with the window's own, and not when a scrollbar appears. |
 
 ### DOM
 
@@ -229,9 +242,9 @@ with the GlobalShortcuts portal.
 
 ### Forms, editing
 
-**Defined (24):** `FormData`, `FormDataEvent`, `getSelection()`, `HTMLButtonElement`, `HTMLDataListElement`, `HTMLFieldSetElement`, `HTMLFormControlsCollection`, `HTMLFormElement`, `HTMLInputElement`, `HTMLLabelElement`, `HTMLLegendElement`, `HTMLMeterElement`, `HTMLOptGroupElement`, `HTMLOptionElement`, `HTMLOptionsCollection`, `HTMLOutputElement`, `HTMLProgressElement`, `HTMLSelectElement`, `HTMLTextAreaElement`, `Option`, `RadioNodeList`, `Selection`, `SubmitEvent`, `ValidityState`.
+**Defined (23):** `FormData`, `FormDataEvent`, `getSelection()`, `HTMLButtonElement`, `HTMLFieldSetElement`, `HTMLFormControlsCollection`, `HTMLFormElement`, `HTMLInputElement`, `HTMLLabelElement`, `HTMLLegendElement`, `HTMLMeterElement`, `HTMLOptGroupElement`, `HTMLOptionElement`, `HTMLOptionsCollection`, `HTMLOutputElement`, `HTMLProgressElement`, `HTMLSelectElement`, `HTMLTextAreaElement`, `Option`, `RadioNodeList`, `Selection`, `SubmitEvent`, `ValidityState`.
 
-**Not defined (6):** `CharacterBoundsUpdateEvent`, `EditContext`, `HTMLSelectedContentElement`, `TextFormat`, `TextFormatUpdateEvent`, `TextUpdateEvent`.
+**Not defined (7):** `CharacterBoundsUpdateEvent`, `EditContext`, `HTMLDataListElement`, `HTMLSelectedContentElement`, `TextFormat`, `TextFormatUpdateEvent`, `TextUpdateEvent`.
 
 ### Window and navigation
 

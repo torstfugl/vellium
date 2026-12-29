@@ -80,15 +80,6 @@ export class HTMLOutputElement extends HTMLElement {
 reflect(HTMLOutputElement.prototype, { name: "name" });
 defineElementInterface(HTMLOutputElement, "output");
 
-export class HTMLDataListElement extends HTMLElement {
-  #options?: HTMLCollection<HTMLElement>;
-  get options(): HTMLCollection<HTMLElement> {
-    return this.#options ??= new HTMLCollection(() => [...descendants(this)].filter(
-      (node): node is HTMLOptionElement => implementsNode(node, HTMLOptionElement)));
-  }
-}
-defineElementInterface(HTMLDataListElement, "datalist");
-
 function finite(value: unknown): number {
   const number = Number(value);
   if (!Number.isFinite(number)) throw new TypeError("The provided double value is non-finite.");
@@ -220,15 +211,6 @@ for (const type of [HTMLInputElement, HTMLButtonElement]) reflect(type.prototype
 const invalidState = (message: string) => new DOMException(message, "InvalidStateError");
 
 class InputMembers extends HTMLElement {
-  get list(): HTMLElement | null {
-    const input = this as unknown as HTMLInputElement;
-    if (["hidden", "password", "checkbox", "radio", "file", "submit", "image", "reset", "button"].includes(input.type)) return null;
-    const id = this.getAttribute("list");
-    if (id === null || id === "") return null;
-    const target = [...descendants(this.getRootNode())].find(node => implementsNode(node, HTMLElement) && node.id === id);
-    return implementsNode(target, HTMLDataListElement) ? target : null;
-  }
-
   get valueAsNumber(): number {
     const { type, value } = this as unknown as HTMLInputElement;
     return isNumeric(type) ? toNumber(type, value) ?? NaN : NaN;

@@ -154,3 +154,15 @@ export function familyOf(name) {
   const word = acronym ?? name.match(/^[A-Z]?[a-z0-9]+|^[A-Z]+(?=[A-Z][a-z])|^[A-Z]+/)?.[0] ?? name;
   return `${word}…`;
 }
+
+/** What a defined API leaves out. */
+export const EXCEPTIONS = {
+  ElementInternals: "The ARIA properties that take elements, such as `ariaLabelledByElements`, are not there.",
+  HTMLDetailsElement: "Closed content is `display: none`, so it has no box at all, and `::details-content` is unknown.",
+  HTMLFormElement: "`submit()`, `enctype` and `acceptCharset` are not there. `requestSubmit()` is.",
+  HTMLInputElement: "`list` is not there, since a `<datalist>` shows no suggestions. `showPicker()` is not there.",
+  HTMLProgressElement: "A bar without a value stands still.",
+  PerformanceObserver: "The entry types are `mark`, `measure` and `longtask`, as `supportedEntryTypes` tells.",
+  Screen: "The available size is the size of the whole screen. `isExtended` is not there.",
+  VisualViewport: "There is no pinch zoom, so `scale` is 1. `resize` comes with the window's own, and not when a scrollbar appears.",
+};

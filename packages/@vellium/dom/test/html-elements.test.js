@@ -18,7 +18,7 @@ test("createElement returns the HTML interface for each tag and leaves unimpleme
     title: "HTMLTitleElement", meta: "HTMLMetaElement", base: "HTMLBaseElement", hr: "HTMLHRElement", time: "HTMLTimeElement",
     data: "HTMLDataElement", optgroup: "HTMLOptGroupElement", legend: "HTMLLegendElement", menu: "HTMLMenuElement",
     slot: "HTMLSlotElement", dialog: "HTMLDialogElement", fieldset: "HTMLFieldSetElement", output: "HTMLOutputElement",
-    progress: "HTMLProgressElement", meter: "HTMLMeterElement", datalist: "HTMLDataListElement", details: "HTMLDetailsElement",
+    progress: "HTMLProgressElement", meter: "HTMLMeterElement", details: "HTMLDetailsElement",
   };
   for (const [tag, name] of Object.entries(interfaces)) {
     const element = document.createElement(tag);
