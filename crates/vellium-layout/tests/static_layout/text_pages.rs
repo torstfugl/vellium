@@ -10,7 +10,7 @@ use vellium_layout::StaticDocument;
 use vellium_types::{
     Size,
     engine::{DocumentEngine, FrameInput},
-    render::{ResourceMessage, resource_channel},
+    render::{ResourceMessage, ResourceUpdate, resource_channel},
 };
 
 use super::{
@@ -220,7 +220,14 @@ impl Way<'_> {
         let mut sent: Vec<_> = sent
             .map(|ResourceMessage { update, .. }| {
                 let mut hash = DefaultHasher::new();
-                format!("{update:?}").hash(&mut hash);
+                match update {
+                    ResourceUpdate::PutGlyph {
+                        key,
+                        bitmap,
+                        bearing,
+                    } => (key, bitmap.size, bitmap.pixels, bearing).hash(&mut hash),
+                    update => format!("{update:?}").hash(&mut hash),
+                }
                 hash.finish()
             })
             .collect();
@@ -231,14 +238,22 @@ impl Way<'_> {
 }
 
 /// Lays out one random page in each way, and again after each of its edits.
-fn run(seed: u64, pack: &vellium_assets::Pack, ways: usize, mut check: impl FnMut(Vec<String>)) {
+fn run(
+    seed: u64,
+    pack: &vellium_assets::Pack,
+    ways: &[bool],
+    mut check: impl FnMut(Vec<String>, &str),
+) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
-    let mut ways: Vec<_> = (0..ways)
-        .map(|_| {
+    let mut ways: Vec<_> = ways
+        .iter()
+        .map(|&threads| {
             let (send, updates) = resource_channel();
             let url = "https://app.test/index.html".parse().unwrap();
             Way {
-                engine: StaticDocument::from_pack(pack, url, send).unwrap(),
+                engine: StaticDocument::from_pack(pack, url, send)
+                    .unwrap()
+                    .with_text_threads(threads),
                 updates,
             }
         })
@@ -281,12 +296,28 @@ fn run(seed: u64, pack: &vellium_assets::Pack, ways: usize, mut check: impl FnMu
         }
         let mut engines: Vec<_> = ways.iter_mut().map(|way| &mut way.engine).collect();
         edits.flush(&mut engines);
-        check(ways.iter_mut().map(|way| way.describe(&frame)).collect());
+        let pages = ways.iter_mut().map(|way| way.describe(&frame)).collect();
+        check(pages, &format!("seed {seed}, step {step}"));
     }
 }
 
 fn pack() -> vellium_assets::Pack {
     Fixture::new(CSS).pack_with_assets(&[("/sans.woff2", 5, SANS)])
+}
+
+/// Shaping on several threads gives what one thread gives.
+#[test]
+fn threads_shape_text_as_one_does() {
+    let pack = pack();
+    for seed in super::incremental::seeds("0..6") {
+        run(seed, &pack, &[true, false], |pages, place| {
+            let [a, b] = &pages[..] else { unreachable!() };
+            let mut lines = a.lines().zip(b.lines());
+            let differs = lines.find(|(a, b)| a != b);
+            assert!(differs.is_none(), "{place}: {differs:#?}");
+            assert_eq!(a.len(), b.len(), "{place}");
+        });
+    }
 }
 
 /// Writes a digest of every page to the file `VELLIUM_TEXT_DIGESTS`, to
@@ -299,7 +330,7 @@ fn digests_of_text_pages() {
     let mut lines = String::new();
     for seed in super::incremental::seeds("0..200") {
         let mut hash = DefaultHasher::new();
-        run(seed, &pack, 1, |pages| pages.hash(&mut hash));
+        run(seed, &pack, &[true], |pages, _| pages.hash(&mut hash));
         writeln!(lines, "{seed} {:016x}", hash.finish()).unwrap();
     }
     std::fs::write(path, lines).unwrap();

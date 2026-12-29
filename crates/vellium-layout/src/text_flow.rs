@@ -14,6 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::Range,
     rc::Rc,
+    sync::Arc,
 };
 
 use parley::{Layout, Line, PositionedLayoutItem};
@@ -47,7 +48,7 @@ pub(crate) struct Flow {
     /// What relative inline boxes move, in the order of the text.
     pub moved: Rc<[Displaced]>,
     pub layout: Rc<Layout<TextBrush>>,
-    pub text: Rc<String>,
+    pub text: Arc<String>,
     pub sources: Rc<Sources>,
     /// Collapsible white space: the space a soft wrap leaves at the end of
     /// a line takes no width, as Chromium removes it.

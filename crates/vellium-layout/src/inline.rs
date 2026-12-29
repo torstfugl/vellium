@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
     rc::Rc,
+    sync::Arc,
 };
 
 use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout, VerticalAlign};
@@ -12,13 +13,14 @@ use taffy::{
     AvailableSpace, Baselines, BlockContext, BlockPlace, Layout, LayoutInput, LayoutOutput,
     LayoutPartialTree, OofCandidates, Rect, ResolveOrZero, RunMode, Size,
 };
-use vellium_text::{EditText, TextBrush, TextPositions};
+use vellium_text::{EditText, Fonts, TextBrush, TextPositions};
 use vellium_types::{NodeId, fragment::TextRange};
 
 use crate::{
     Css, Id, beside,
     fragments::Placed,
     relative::{Mover, Relative},
+    shaping::{self, Paragraph, RunStyles, ShapingCache, ShapingStyle, Span},
     sources::{Source, Sources},
     tree::{BoxTree, Content},
 };
@@ -209,7 +211,7 @@ struct Object {
 #[derive(Debug)]
 pub(crate) struct Inline {
     /// The text and its sources are shared with the paragraph's `Flow`.
-    pub(crate) text: Rc<String>,
+    pub(crate) text: Arc<String>,
     segments: Rc<Vec<Segment>>,
     sources: Rc<Sources>,
     objects: Vec<Object>,
@@ -253,11 +255,45 @@ struct Lookup {
     places: HashMap<Id, usize>,
 }
 
+fn unsized_object(id: Id, kind: InlineBoxKind, index: usize) -> InlineBox {
+    InlineBox {
+        id: usize::from(id) as u64,
+        kind,
+        index,
+        width: 0.0,
+        height: 0.0,
+        baseline: None,
+        vertical_align: VerticalAlign::BASELINE,
+    }
+}
+
 /// A paragraph shaped around inline boxes of these sizes.
 #[derive(Debug)]
 struct Shaped {
     boxes: Vec<InlineBox>,
     layout: Rc<TextLayout<TextBrush>>,
+}
+
+impl Shaped {
+    /// Gives the boxes their sizes. Tells whether that was all to do, as the
+    /// text around them stays as it is shaped.
+    fn fit<'a>(&mut self, boxes: impl ExactSizeIterator<Item = &'a InlineBox> + Clone) -> bool {
+        let mut places = self.boxes.iter().zip(boxes.clone());
+        if self.boxes.len() != boxes.len()
+            || !places.all(|(old, new)| (old.index, old.kind) == (new.index, new.kind))
+        {
+            return false;
+        }
+        for (place, (old, new)) in self.boxes.iter_mut().zip(boxes).enumerate() {
+            if old != new {
+                old.clone_from(new);
+                Rc::make_mut(&mut self.layout).edit_inline_box(place, |object| {
+                    object.clone_from(new);
+                });
+            }
+        }
+        true
+    }
 }
 
 #[derive(Debug)]
@@ -314,6 +350,7 @@ impl OverflowMarker {
 pub(crate) struct LineCache {
     entries: HashMap<NodeId, CachedLines>,
     shapes: ShapingCache,
+    styles: RunStyles,
     /// The ascent and descent of the inline boxes with a style.
     pub(crate) struts: HashMap<*const style::properties::ComputedValues, Strut>,
 }
@@ -331,55 +368,6 @@ fn is_hanging(char: char) -> bool {
     matches!(char, ' ' | '\t' | '\u{3000}')
 }
 
-type RunStyle = parley::TextStyle<'static, 'static, TextBrush>;
-
-#[derive(Debug, PartialEq)]
-struct ShapingStyle {
-    defaults: RunStyle,
-    spans: Vec<(Range<usize>, RunStyle)>,
-    direction: parley::BaseDirection,
-}
-
-#[derive(Debug, Default)]
-struct ShapingCache(HashMap<String, ShapedText>);
-
-#[derive(Debug)]
-struct ShapedText {
-    style: ShapingStyle,
-    layout: Rc<TextLayout<TextBrush>>,
-    used: bool,
-}
-
-impl ShapingCache {
-    fn get_or_shape(
-        &mut self,
-        text: &str,
-        style: ShapingStyle,
-        build: impl FnOnce(&ShapingStyle) -> TextLayout<TextBrush>,
-    ) -> Rc<TextLayout<TextBrush>> {
-        if let Some(shaped) = self.0.get_mut(text)
-            && shaped.style == style
-        {
-            shaped.used = true;
-            return Rc::clone(&shaped.layout);
-        }
-        let layout = Rc::new(build(&style));
-        // Keep small reused paragraphs through the next layout, bounded
-        // independently of the number of elements in the document.
-        if self.0.len() < 2048 {
-            self.0.insert(
-                text.to_owned(),
-                ShapedText {
-                    style,
-                    layout: Rc::clone(&layout),
-                    used: true,
-                },
-            );
-        }
-        layout
-    }
-}
-
 #[derive(Debug, Default)]
 struct CachedLines {
     used: bool,
@@ -388,7 +376,7 @@ struct CachedLines {
 
 #[derive(Debug)]
 struct LineVariant {
-    text: Rc<String>,
+    text: Arc<String>,
     css: Css,
     segments: Rc<Vec<Segment>>,
     single_line: bool,
@@ -413,9 +401,8 @@ impl LineCache {
             .retain(|_, lines| std::mem::take(&mut lines.used));
         self.struts
             .retain(|_, strut| std::mem::take(&mut strut.used));
-        self.shapes
-            .0
-            .retain(|_, shaped| std::mem::take(&mut shaped.used));
+        self.shapes.finish_layout();
+        self.styles.finish_layout();
     }
 
     fn layout(
@@ -424,37 +411,25 @@ impl LineCache {
         inline: &Inline,
         css: &Css,
         space: LineSpace,
-        build: impl FnOnce(&mut ShapingCache) -> TextLayout<TextBrush>,
+        build: impl FnOnce(&mut Self) -> TextLayout<TextBrush>,
     ) -> Rc<TextLayout<TextBrush>> {
-        // Atomic inline boxes carry node IDs from the current Taffy tree.
-        if space.beside_floats
-            || !inline.objects.is_empty()
-            || inline.text.is_empty()
-            || owner == NodeId::NONE
-        {
-            return Rc::new(build(&mut self.shapes));
+        if space.beside_floats || !inline.keeps_lines(owner) {
+            return Rc::new(build(self));
         }
         let lines = self.entries.entry(owner).or_default();
         lines.used = true;
-        if let Some(hit) = lines.variants.iter().position(|entry| {
-            entry.space == space
-                && entry.single_line == inline.single_line
-                && style::servo_arc::Arc::ptr_eq(&entry.css, css)
-                && entry.text == inline.text
-                && entry.segments.len() == inline.segments.len()
-                && entry.segments.iter().zip(&*inline.segments).all(|(a, b)| {
-                    a.range == b.range
-                        && a.owner == b.owner
-                        && a.align == b.align
-                        && style::servo_arc::Arc::ptr_eq(&a.css, &b.css)
-                })
-        }) {
+        if let Some(hit) = lines
+            .variants
+            .iter()
+            .position(|entry| entry.space == space && entry.is_of(inline, css))
+        {
             let entry = lines.variants.remove(hit);
             let layout = Rc::clone(&entry.layout);
             lines.variants.push(entry);
             return layout;
         }
-        let layout = Rc::new(build(&mut self.shapes));
+        let layout = Rc::new(build(self));
+        let lines = self.entries.get_mut(&owner).expect("the lines of the box");
         // Taffy measures the same context at minimum, maximum and assigned widths.
         if lines.variants.len() == 3 {
             lines.variants.remove(0);
@@ -462,7 +437,7 @@ impl LineCache {
         // Most paragraphs have one or two.
         lines.variants.reserve_exact(1);
         lines.variants.push(LineVariant {
-            text: Rc::clone(&inline.text),
+            text: Arc::clone(&inline.text),
             css: css.clone(),
             segments: Rc::clone(&inline.segments),
             single_line: inline.single_line,
@@ -470,6 +445,38 @@ impl LineCache {
             layout: Rc::clone(&layout),
         });
         layout
+    }
+
+    /// Lines of the same text and styles from another width or an earlier
+    /// layout. Others can be broken from its shaped text.
+    fn shaped(
+        &self,
+        owner: NodeId,
+        inline: &Inline,
+        css: &Css,
+    ) -> Option<&Rc<TextLayout<TextBrush>>> {
+        if !inline.keeps_lines(owner) {
+            return None;
+        }
+        let mut variants = self.entries.get(&owner)?.variants.iter();
+        let same = variants.find(|entry| entry.is_of(inline, css))?;
+        Some(&same.layout)
+    }
+}
+
+impl LineVariant {
+    /// Whether these are lines of the same text with the same styles.
+    fn is_of(&self, inline: &Inline, css: &Css) -> bool {
+        self.single_line == inline.single_line
+            && style::servo_arc::Arc::ptr_eq(&self.css, css)
+            && self.text == inline.text
+            && self.segments.len() == inline.segments.len()
+            && self.segments.iter().zip(&*inline.segments).all(|(a, b)| {
+                a.range == b.range
+                    && a.owner == b.owner
+                    && a.align == b.align
+                    && style::servo_arc::Arc::ptr_eq(&a.css, &b.css)
+            })
     }
 }
 
@@ -493,7 +500,7 @@ impl Inline {
 
     fn build(tokens: Vec<Token>, single_line: bool, is_control: bool) -> Self {
         let mut result = Self {
-            text: Rc::default(),
+            text: Arc::default(),
             segments: Rc::default(),
             sources: Rc::default(),
             objects: Vec::new(),
@@ -768,7 +775,7 @@ impl Inline {
     }
 
     fn text_mut(&mut self) -> &mut String {
-        Rc::get_mut(&mut self.text).expect("text of a paragraph being built")
+        Arc::get_mut(&mut self.text).expect("text of a paragraph being built")
     }
 
     fn sources_mut(&mut self) -> &mut Sources {
@@ -870,9 +877,9 @@ impl Inline {
     /// The layout text and its sources, with which queries map DOM text to
     /// the layout. Form control text maps to the control's value rather than
     /// to Text nodes, so it gives neither.
-    pub(crate) fn shared_sources(&self) -> Option<(Rc<String>, Rc<Sources>)> {
+    pub(crate) fn shared_sources(&self) -> Option<(Arc<String>, Rc<Sources>)> {
         (!self.is_control && !self.sources.is_empty())
-            .then(|| (Rc::clone(&self.text), Rc::clone(&self.sources)))
+            .then(|| (Arc::clone(&self.text), Rc::clone(&self.sources)))
     }
 
     /// The width of the spaces where a line wraps that Parley lets not hang, as
@@ -1012,7 +1019,7 @@ impl Inline {
     }
 
     pub(crate) fn into_text(self) -> String {
-        Rc::unwrap_or_clone(self.text)
+        Arc::unwrap_or_clone(self.text)
     }
 
     pub(crate) fn text_positions(&self) -> Option<TextPositions> {
@@ -1026,6 +1033,60 @@ impl Inline {
                 *placeholder,
             )
         })
+    }
+
+    /// Whether its lines are kept between layouts. Those with boxes on them
+    /// carry box ids of one tree.
+    fn keeps_lines(&self, owner: NodeId) -> bool {
+        self.objects.is_empty() && !self.text.is_empty() && owner != NodeId::NONE
+    }
+
+    /// What the text is shaped from around these boxes.
+    fn paragraph(
+        &self,
+        (owner, css): (NodeId, &Css),
+        boxes: Vec<InlineBox>,
+        styles: &mut RunStyles,
+        fonts: &mut Fonts,
+    ) -> Paragraph {
+        let reuse = self.shares_shaping();
+        let segments = self.segments.iter().enumerate();
+        let spans = segments.map(|(index, segment)| Span {
+            style: styles.get(&segment.css, &self.text[segment.range.clone()], fonts),
+            range: segment.range.clone(),
+            // A shaped layout uses ordinal brushes. Emission maps them back to
+            // this paragraph's node IDs.
+            brush: TextBrush(match reuse {
+                true => NodeId::from_raw(index as u32 + 1),
+                false => segment.owner,
+            }),
+            align: segment.align,
+        });
+        let spans = spans.collect();
+        let root = Span {
+            range: 0..self.text.len(),
+            // The primary font sizes the line, the one that has a space.
+            style: styles.get(css, " ", fonts),
+            brush: TextBrush(if reuse { NodeId::NONE } else { owner }),
+            align: VerticalAlign::BASELINE,
+        };
+        let edges = self.objects.iter();
+        Paragraph {
+            text: Arc::clone(&self.text),
+            style: ShapingStyle {
+                root,
+                spans,
+                direction: vellium_text::base_direction(
+                    *css.get_direction(),
+                    *css.get_unicode_bidi(),
+                ),
+                single_line: self.single_line,
+            },
+            edges: edges
+                .filter_map(|object| Some((object.index, object.edge?)))
+                .collect(),
+            boxes,
+        }
     }
 
     fn shares_shaping(&self) -> bool {
@@ -1227,6 +1288,110 @@ impl BoxTree<'_> {
         output
     }
 
+    /// The place on the line of a box that no layout sizes: the edge of an
+    /// inline box, or a box out of the flow.
+    fn flat_object(
+        &self,
+        child: Id,
+        kind: InlineBoxKind,
+        index: usize,
+        basis: Option<f32>,
+    ) -> Option<(InlineBox, Layout)> {
+        let mut object = unsized_object(child, kind, index);
+        if kind == InlineBoxKind::OutOfFlow {
+            return Some((object, Layout::new()));
+        }
+        let Content::InlineEdge(left) = self[child].content else {
+            return None;
+        };
+        let style = &self[child].style;
+        let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+        let margin = style.margin.resolve_or_zero(basis, resolve);
+        let padding = style.padding.resolve_or_zero(basis, resolve);
+        let border = style.border.resolve_or_zero(basis, resolve);
+        object.width = if left {
+            padding.left + border.left + margin.left
+        } else {
+            padding.right + border.right + margin.right
+        };
+        object.baseline = Some(0.0);
+        let layout = Layout {
+            padding,
+            border,
+            margin,
+            ..Layout::new()
+        };
+        Some((object, layout))
+    }
+
+    /// Shapes the text of new paragraphs on several threads, if there is much
+    /// of it. What depends on the width follows when their layout asks for it.
+    pub(crate) fn shape_ahead(&mut self, fresh: &[Id]) {
+        let mut bytes = 0;
+        let waits = |id: &&Id| match &self[**id].content {
+            Content::Inline(inline) if inline.unbroken.is_none() => {
+                bytes += inline.text.len();
+                !inline.text.is_empty()
+            }
+            _ => false,
+        };
+        let waiting: Vec<_> = fresh.iter().filter(waits).copied().collect();
+        if !shaping::is_worth_sharing(waiting.len(), bytes) {
+            return;
+        }
+        let mut ids = Vec::with_capacity(waiting.len());
+        let mut paragraphs = Vec::with_capacity(waiting.len());
+        let mut texts = HashSet::new();
+        for id in waiting {
+            let node = &self.boxes[id];
+            let (Content::Inline(inline), Some(css)) = (&node.content, &node.css) else {
+                continue;
+            };
+            if self.lines.shaped(node.owner, inline, css).is_some() {
+                continue;
+            }
+            let place = |object: &Object| {
+                let Object { index, kind, .. } = *object;
+                let flat = self.flat_object(object.id, kind, index, None);
+                // The size of any other box comes later.
+                flat.map_or_else(
+                    || unsized_object(object.id, kind, index),
+                    |(object, _)| object,
+                )
+            };
+            let boxes = inline.objects.iter().map(place).collect();
+            let styles = &mut self.lines.styles;
+            let paragraph = inline.paragraph((node.owner, css), boxes, styles, self.fonts);
+            // Those with the same text share the first one's layout later on.
+            if inline.shares_shaping()
+                && (!texts.insert(Arc::clone(&inline.text))
+                    || (self.lines.shapes)
+                        .get(&inline.text, &paragraph.style)
+                        .is_some())
+            {
+                continue;
+            }
+            ids.push(id);
+            paragraphs.push(paragraph);
+        }
+        let (batch, shaped) = shaping::shape_all(paragraphs, self.fonts);
+        for ((id, paragraph), layout) in ids.into_iter().zip(&batch.paragraphs).zip(shaped) {
+            let (Some(layout), Content::Inline(inline)) = (layout, &mut self.boxes[id].content)
+            else {
+                continue;
+            };
+            let layout = Rc::new(layout);
+            self.counts.paragraphs_shaped += 1;
+            if inline.shares_shaping() {
+                self.lines.shapes.insert(paragraph, &layout);
+            }
+            inline.unbroken = Some(Shaped {
+                boxes: paragraph.boxes.clone(),
+                layout,
+            });
+        }
+    }
+
     fn format_lines(
         &mut self,
         id: Id,
@@ -1260,57 +1425,14 @@ impl BoxTree<'_> {
             ..
         } in &inline.objects
         {
-            if kind == InlineBoxKind::OutOfFlow {
-                objects.push((
-                    InlineBox {
-                        id: usize::from(child) as u64,
-                        kind,
-                        index,
-                        width: 0.0,
-                        height: 0.0,
-                        baseline: None,
-                        vertical_align: parley::VerticalAlign::BASELINE,
-                    },
-                    Layout::new(),
-                    OofCandidates::NONE,
-                    0.0,
-                ));
+            if let Some((object, layout)) = self.flat_object(child, kind, index, basis) {
+                objects.push((object, layout, OofCandidates::NONE, 0.0));
                 continue;
             }
             let style = self[child].style.clone();
             let margin = style
                 .margin
                 .resolve_or_zero(basis, |calc, basis| self.calcs.resolve(calc, basis));
-            if let Content::InlineEdge(left) = self[child].content {
-                let resolve = |calc, basis| self.calcs.resolve(calc, basis);
-                let padding = style.padding.resolve_or_zero(basis, resolve);
-                let border = style.border.resolve_or_zero(basis, resolve);
-                let width = if left {
-                    padding.left + border.left + margin.left
-                } else {
-                    padding.right + border.right + margin.right
-                };
-                objects.push((
-                    InlineBox {
-                        id: usize::from(child) as u64,
-                        kind,
-                        index,
-                        width,
-                        height: 0.0,
-                        baseline: Some(0.0),
-                        vertical_align: parley::VerticalAlign::BASELINE,
-                    },
-                    Layout {
-                        padding,
-                        border,
-                        margin,
-                        ..Layout::new()
-                    },
-                    OofCandidates::NONE,
-                    0.0,
-                ));
-                continue;
-            }
             let available = Size {
                 width: available
                     .width
@@ -1449,18 +1571,15 @@ impl BoxTree<'_> {
                 correction,
             ));
         }
-        let single_line = inline.single_line;
-        let text_style = |style_owner, css: &Css| {
-            let mut style = vellium_text::style(style_owner, css);
-            if single_line {
-                style.text_wrap_mode = parley::TextWrapMode::NoWrap;
-                style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
-            }
-            style.vertical_align = VerticalAlign::BASELINE;
-            style
-        };
-        let reuse = inline.shares_shaping();
         let mut unbroken = inline.unbroken.take();
+        if unbroken.is_none()
+            && let Some(layout) = self.lines.shaped(owner, &inline, &css)
+        {
+            unbroken = Some(Shaped {
+                boxes: Vec::new(),
+                layout: Rc::clone(layout),
+            });
+        }
         let fonts = &mut self.fonts;
         let shaped = &mut self.counts.paragraphs_shaped;
         let mut alone = BlockContext::again(&BlockPlace::default());
@@ -1482,96 +1601,29 @@ impl BoxTree<'_> {
                 basis,
                 beside_floats,
             },
-            |shapes| {
-                let mut build = || {
-                    let spans = inline
-                        .segments
-                        .iter()
-                        .enumerate()
-                        .map(|(index, segment)| {
-                            let mut style = text_style(segment.owner, &segment.css);
-                            style.vertical_align = segment.align;
-                            if reuse {
-                                // A shaped layout uses ordinal brushes. Emission
-                                // maps them back to this paragraph's node IDs.
-                                style.brush = TextBrush(NodeId::from_raw(index as u32 + 1));
-                            }
-                            let text = &inline.text[segment.range.clone()];
-                            (segment.range.clone(), fonts.with_web_fonts(text, style))
-                        })
-                        .collect();
-                    let mut defaults = fonts.primary_style(text_style(owner, &css));
-                    // The default covers the line strut and characters without
-                    // a text segment, including atomic inline placeholders.
-                    // Letter spacing applies to text runs, not the boxes.
-                    defaults.letter_spacing = 0.0;
-                    if reuse {
-                        defaults.brush = TextBrush(NodeId::NONE);
-                    }
-                    let style = ShapingStyle {
-                        defaults,
-                        spans,
-                        direction: vellium_text::base_direction(
-                            *css.get_direction(),
-                            *css.get_unicode_bidi(),
-                        ),
-                    };
-                    let edges: Vec<_> = inline
-                        .objects
-                        .iter()
-                        .filter_map(|object| Some((object.index, object.edge?)))
-                        .collect();
-                    let mut shape = |style: &ShapingStyle| {
-                        *shaped += 1;
-                        let wraps =
-                            vellium_text::wraps_at_edges(&inline.text, &edges, &style.spans);
-                        let wrap = move |context: parley::LineBreakContext| {
-                            wraps.get(&context.byte).copied()
-                        };
-                        let mut builder = fonts.layout.style_run_builder(
-                            &mut fonts.context,
-                            &inline.text,
-                            1.0,
-                            true,
-                        );
-                        let default = builder.push_style(style.defaults.clone());
-                        builder.set_base_direction(style.direction);
-                        if !edges.is_empty() {
-                            builder.set_line_break_override(Some(&wrap));
-                        }
-                        let mut cursor = 0;
-                        for (range, style) in &style.spans {
-                            if cursor < range.start {
-                                builder.push_style_run(default, cursor..range.start);
-                            }
-                            cursor = range.end;
-                            let style = builder.push_style(style.clone());
-                            builder.push_style_run(style, range.clone());
-                        }
-                        if cursor < inline.text.len() {
-                            builder.push_style_run(default, cursor..inline.text.len());
-                        }
-                        for (object, _, _, _) in &objects {
-                            builder.push_inline_box(object.clone());
-                        }
-                        builder.build(inline.text.as_str())
-                    };
-                    if reuse {
-                        shapes.get_or_shape(&inline.text, style, shape)
-                    } else {
-                        Rc::new(shape(&style))
-                    }
-                };
+            |cache| {
+                let boxes = objects.iter().map(|object| &object.0);
                 // Intrinsic widths and final layout use the same shaping.
-                let same = unbroken.as_ref().is_some_and(|shaped| {
-                    shaped.boxes.len() == objects.len()
-                        && shaped.boxes.iter().zip(&objects).all(|(a, b)| *a == b.0)
-                });
-                if !same {
-                    unbroken = Some(Shaped {
-                        layout: build(),
-                        boxes: objects.iter().map(|object| object.0.clone()).collect(),
+                if !unbroken.as_mut().is_some_and(|shaped| shaped.fit(boxes)) {
+                    let boxes: Vec<_> = objects.iter().map(|object| object.0.clone()).collect();
+                    let paragraph =
+                        inline.paragraph((owner, &css), boxes.clone(), &mut cache.styles, fonts);
+                    let known = inline
+                        .shares_shaping()
+                        .then(|| cache.shapes.get(&inline.text, &paragraph.style))
+                        .flatten();
+                    let layout = known.unwrap_or_else(|| {
+                        *shaped += 1;
+                        let Fonts {
+                            layout, context, ..
+                        } = &mut **fonts;
+                        let layout = Rc::new(paragraph.shape(layout, context));
+                        if inline.shares_shaping() {
+                            cache.shapes.insert(&paragraph, &layout);
+                        }
+                        layout
                     });
+                    unbroken = Some(Shaped { boxes, layout });
                 }
                 let mut layout = unbroken
                     .as_ref()
@@ -1979,7 +2031,13 @@ impl BoxTree<'_> {
                 };
                 if !marker.is_empty() {
                     let fonts = &mut self.fonts;
-                    let style = fonts.with_web_fonts(marker, text_style(owner, &css));
+                    let mut style = vellium_text::style(owner, &css);
+                    if inline.single_line {
+                        style.text_wrap_mode = parley::TextWrapMode::NoWrap;
+                        style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
+                    }
+                    style.vertical_align = VerticalAlign::BASELINE;
+                    let style = fonts.with_web_fonts(marker, style);
                     let mut builder =
                         fonts
                             .layout

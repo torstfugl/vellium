@@ -717,6 +717,13 @@ impl<'pack> StaticDocument<'pack> {
         self.layout.start = Some(crate::scrollbars::Carried::new(bars));
     }
 
+    /// Lets other threads help to shape much new text, as by default, or not,
+    /// to compare what both give.
+    pub fn with_text_threads(mut self, threads: bool) -> Self {
+        self.layout.one_text_thread = !threads;
+        self
+    }
+
     /// Lays long block stacks out in segments, or flat to compare with.
     pub fn with_stack_segments(mut self, segments: bool) -> Self {
         self.layout.flat_stacks = !segments;

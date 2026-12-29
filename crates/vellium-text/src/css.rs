@@ -542,3 +542,53 @@ pub fn style(
         strikethrough_brush: Default::default(),
     }
 }
+
+/// The same style without copies of its names and settings.
+pub fn borrowed<'a>(
+    style: &'a parley::TextStyle<'static, 'static, TextBrush>,
+) -> parley::TextStyle<'a, 'a, TextBrush> {
+    use parley::{FontFamily, FontFamilyName, FontFeatures, FontVariations};
+    let name = |name: &'a FontFamilyName<'static>| match name {
+        FontFamilyName::Named(name) => FontFamilyName::Named(Cow::Borrowed(name)),
+        FontFamilyName::Generic(generic) => FontFamilyName::Generic(*generic),
+    };
+    parley::TextStyle {
+        font_family: match &style.font_family {
+            FontFamily::Source(source) => FontFamily::Source(Cow::Borrowed(source)),
+            FontFamily::Single(single) => FontFamily::Single(name(single)),
+            FontFamily::List(names) => FontFamily::List(names.iter().map(name).collect()),
+        },
+        font_variations: match &style.font_variations {
+            FontVariations::Source(source) => FontVariations::Source(Cow::Borrowed(source)),
+            FontVariations::List(list) => FontVariations::List(Cow::Borrowed(list)),
+        },
+        font_features: match &style.font_features {
+            FontFeatures::Source(source) => FontFeatures::Source(Cow::Borrowed(source)),
+            FontFeatures::List(list) => FontFeatures::List(Cow::Borrowed(list)),
+        },
+        font_size: style.font_size,
+        font_width: style.font_width,
+        font_style: style.font_style,
+        font_weight: style.font_weight,
+        locale: style.locale,
+        brush: style.brush,
+        line_height: style.line_height,
+        vertical_align: style.vertical_align,
+        word_spacing: style.word_spacing,
+        letter_spacing: style.letter_spacing,
+        word_break: style.word_break,
+        line_break: style.line_break,
+        overflow_wrap: style.overflow_wrap,
+        text_wrap_mode: style.text_wrap_mode,
+        white_space_collapse: style.white_space_collapse,
+        collapsed_space: style.collapsed_space,
+        has_underline: style.has_underline,
+        underline_offset: style.underline_offset,
+        underline_size: style.underline_size,
+        underline_brush: style.underline_brush,
+        has_strikethrough: style.has_strikethrough,
+        strikethrough_offset: style.strikethrough_offset,
+        strikethrough_size: style.strikethrough_size,
+        strikethrough_brush: style.strikethrough_brush,
+    }
+}

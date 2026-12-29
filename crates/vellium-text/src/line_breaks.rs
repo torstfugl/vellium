@@ -17,10 +17,10 @@ const MARK: &str = "\u{20d0}";
 ///
 /// `edges` has the offset of each edge in the text and whether it starts a
 /// box. `spans` has the styles of the text, in order.
-pub fn wraps_at_edges<B: Brush>(
+pub fn wraps_at_edges<'a, B: Brush>(
     text: &str,
     edges: &[(usize, bool)],
-    spans: &[(Range<usize>, TextStyle<'_, '_, B>)],
+    spans: impl Iterator<Item = (Range<usize>, TextStyle<'a, 'a, B>)>,
 ) -> HashMap<usize, bool> {
     let mut wraps = HashMap::new();
     if edges.is_empty() {
@@ -35,15 +35,14 @@ pub fn wraps_at_edges<B: Brush>(
         line_break: style.line_break,
         language: style.locale,
     };
-    let configs: Vec<_> = spans
-        .iter()
-        .map(|(range, style)| (range.clone(), config(style)))
-        .collect();
-    let break_spaces: Vec<_> = spans
-        .iter()
-        .filter(|(_, style)| style.white_space_collapse == WhiteSpaceCollapse::BreakSpaces)
-        .map(|(range, _)| range.clone())
-        .collect();
+    let mut configs = Vec::new();
+    let mut break_spaces = Vec::new();
+    for (range, style) in spans {
+        if style.white_space_collapse == WhiteSpaceCollapse::BreakSpaces {
+            break_spaces.push(range.clone());
+        }
+        configs.push((range, config(&style)));
+    }
     let mut analysis = Analysis::new();
     Analyzer::new().analyze(
         &plain,
@@ -126,7 +125,7 @@ mod tests {
             }
         }
         let style = TextStyle::<[u8; 4]>::default();
-        let wraps = wraps_at_edges(&plain, &edges, &[(0..plain.len(), style)]);
+        let wraps = wraps_at_edges(&plain, &edges, std::iter::once((0..plain.len(), style)));
         let mut wraps: Vec<_> = wraps.into_iter().filter(|wrap| wrap.1).collect();
         wraps.sort_unstable();
         wraps.into_iter().map(|(at, _)| at).collect()

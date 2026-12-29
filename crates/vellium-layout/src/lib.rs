@@ -22,6 +22,7 @@ mod results;
 mod script_animations;
 mod scroll;
 mod scrollbars;
+mod shaping;
 mod sources;
 mod splice;
 mod stacks;
@@ -95,6 +96,8 @@ pub struct LayoutEngine {
     measure_timings: bool,
     /// Lays long block stacks out without segments.
     flat_stacks: bool,
+    /// Shapes all text on this thread.
+    one_text_thread: bool,
     counts: LayoutCounts,
     /// The scrollbars the next update starts with, in tests.
     start: Option<scrollbars::Carried>,

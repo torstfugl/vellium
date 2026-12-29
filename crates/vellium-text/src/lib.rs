@@ -11,9 +11,11 @@ mod measure;
 mod metrics;
 mod outline;
 mod raster;
+mod shapers;
 mod web_fonts;
 pub use css::{
-    base_direction, style, text_align, text_align_last, vertical_align, white_space_collapse,
+    base_direction, borrowed, style, text_align, text_align_last, vertical_align,
+    white_space_collapse,
 };
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
 pub use edge_sides::{EdgeSides, EdgedBox, edge_sides};
@@ -23,6 +25,7 @@ pub use line_breaks::wraps_at_edges;
 pub use measure::{CanvasAlign, CanvasBaseline, CanvasRun, CanvasText, ControlMetrics};
 pub use metrics::FontMetricsSource;
 pub use raster::GlyphRasterizer;
+pub use shapers::Shapers;
 pub use web_fonts::{FaceSource, WebFont};
 
 use std::collections::HashMap;
@@ -76,6 +79,9 @@ pub struct Fonts {
     pub context: LazyFontContext,
     installed: InstalledFonts,
     pub layout: LayoutContext<TextBrush>,
+    /// Counts the changes to the fonts registered in `context`.
+    revision: u64,
+    shapers: shapers::Kept,
     set: Arc<document_fonts::FaceSet>,
     web: web_fonts::WebFaces,
     /// The ID of the font each document face registered, in `set` order.
@@ -99,6 +105,8 @@ impl Default for Fonts {
             context: installed.lazy_context(),
             installed,
             layout: LayoutContext::new(),
+            revision: 0,
+            shapers: Default::default(),
             set: Arc::default(),
             web: Default::default(),
             document_blobs: Vec::new(),
@@ -148,8 +156,14 @@ impl Fonts {
             .map(|(face, coverage)| face.register(&mut self.context, coverage))
             .collect();
         self.set = Arc::new(set);
+        self.revision += 1;
         self.metrics.set_faces(self.set.clone());
         true
+    }
+
+    /// What other threads shape text with. It has the fonts registered now.
+    pub fn shapers(&self) -> Shapers {
+        Shapers::new(&self.context, self.revision, &self.shapers)
     }
 
     /// The provider of the metrics that font-relative CSS units resolve

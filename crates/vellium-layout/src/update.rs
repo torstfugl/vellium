@@ -211,6 +211,9 @@ impl LayoutEngine {
         }
         tree.update_stacks(&fresh, &rebuilt, spliced, !self.flat_stacks);
         let boxes_done = timer();
+        if !self.one_text_thread {
+            tree.shape_ahead(&fresh);
+        }
         if full || resized || parts_moved || !answering.is_empty() {
             scrollbars::layout(
                 &mut tree,

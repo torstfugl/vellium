@@ -526,13 +526,28 @@ impl Fonts {
         }
     }
 
-    /// The line strut uses the primary font, the face that covers a space,
-    /// including web font faces.
-    pub fn primary_style(
-        &mut self,
-        style: TextStyle<'static, 'static, TextBrush>,
-    ) -> TextStyle<'static, 'static, TextBrush> {
-        self.with_web_fonts(" ", style)
+    /// Whether `with_web_fonts` can give this style other faces for another
+    /// text.
+    pub fn chooses_by_text(&self, style: &TextStyle<'_, '_, TextBrush>) -> bool {
+        let FontFamily::List(families) = &style.font_family else {
+            return false;
+        };
+        let request = FontRequest::from_text_style(style);
+        !self.set.is_empty()
+            && families.iter().any(|family| {
+                let FontFamilyName::Named(name) = family else {
+                    return false;
+                };
+                let (faces, _) = self.set.match_family(name, request);
+                let primary = faces
+                    .iter()
+                    .position(|&face| covers(self.set.coverage(face), u32::from(' ')));
+                let mut others = faces
+                    .iter()
+                    .enumerate()
+                    .filter(|&(index, _)| Some(index) != primary);
+                others.any(|(_, &face)| !is_full(self.set.coverage(face)))
+            })
     }
 
     /// Puts the web font faces that CSS font matching picks for the text
@@ -605,7 +620,12 @@ impl Fonts {
     /// arrive loaded.
     fn load(&mut self, face: Face) -> bool {
         match face {
-            Face::Rule(index) => self.web.load(index, &self.set, &mut self.context),
+            Face::Rule(index) => {
+                let loaded = self.web.registered(index);
+                let loads = self.web.load(index, &self.set, &mut self.context);
+                self.revision += u64::from(loaded != self.web.registered(index));
+                loads
+            }
             Face::Document(_) => true,
         }
     }
