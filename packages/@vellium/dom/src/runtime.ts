@@ -40,7 +40,7 @@ export { installNavigation, installFrameMessaging } from "./navigation.js";
 export { installNetworking } from "./network.js";
 
 export { CanvasRenderingContext2D, ImageData, installCanvas } from "./canvas.js";
-export { DOMMatrix } from "./canvas-matrix.js";
+export { DOMMatrix } from "./geometry.js";
 export { Path2D } from "./canvas-path.js";
 export { installFiles } from "./file-reader.js";
 export { installCrypto } from "./web-crypto.js";

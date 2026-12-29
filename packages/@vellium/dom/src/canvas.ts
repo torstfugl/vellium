@@ -3,8 +3,7 @@
 import { CanvasPath, finite, pathCommands, Path2D } from "./canvas-path.js";
 import { CanvasStream, Command } from "./canvas-stream.js";
 import type { Color, PathCommand } from "./canvas-stream.js";
-import { DOMMatrix, identity } from "./canvas-matrix.js";
-import type { Matrix } from "./canvas-matrix.js";
+import { DOMMatrix } from "./geometry.js";
 import { canvasJournal, Document, flushDocument, HTMLCanvasElement, HTMLImageElement, nodeId } from "./document.js";
 import { DOMException } from "./events.js";
 import { Opcode } from "./journal.js";
@@ -12,6 +11,8 @@ import { bitmapImage, ImageBitmap, installImageBitmap } from "./image-bitmap.js"
 import type { Journal } from "./journal.js";
 
 type Size = readonly [number, number];
+type Matrix = readonly [number, number, number, number, number, number];
+const identity: Matrix = [1, 0, 0, 1, 0, 0];
 type MatrixInit = Partial<Record<"a" | "b" | "c" | "d" | "e" | "f" | "m11" | "m12" | "m21" | "m22" | "m41" | "m42", number>>;
 type Box = [number, number, number, number];
 type ImageDataSettings = { colorSpace?: "srgb" | "display-p3"; pixelFormat?: "rgba-unorm8" | "rgba-float16" };
@@ -593,6 +594,6 @@ export function canvasToBlob(canvas: HTMLCanvasElement, callback: (blob: object 
 export function installCanvas(global: Record<PropertyKey, unknown>, document: Document, host: CanvasHost): void {
   const journal = canvasJournal(document);
   if (journal !== null) installations.set(journal, { host, global });
-  Object.assign(global, { CanvasRenderingContext2D, Path2D, ImageData, DOMMatrix });
+  Object.assign(global, { CanvasRenderingContext2D, Path2D, ImageData });
   if (typeof host.prepareImageBitmap === "function") installImageBitmap(global, document, host);
 }

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-import { Document, Element, ancestorsOfDocument, implementsNode, nodeId, rectValues } from "./document.js";
+import { Document, Element, ancestorsOfDocument, implementsNode, nodeId } from "./document.js";
+import { DOMRectReadOnly } from "./geometry.js";
+import type { Rect } from "./geometry.js";
 import { shared } from "./related-realms.js";
 import { cleanUpAfterCallback, DOMException } from "./events.js";
 
-type Rect = { x: number; y: number; width: number; height: number };
 type Size = { inlineSize: number; blockSize: number };
 type ResizeBox = "content-box" | "border-box" | "device-pixel-content-box";
 type Length = { unit: "px" | "%"; value: number };
@@ -34,19 +35,6 @@ type ReceiveIntersection = (entry: IntersectionWire) => void;
 type ObserveInDocument = (target: number, options: IntersectionOptions, receive: ReceiveIntersection) => () => void;
 
 const intersectionDocuments = shared("observers.intersectionDocuments", () => new WeakMap<Document, ObserveInDocument>());
-
-export class DOMRectReadOnly {
-  constructor(readonly x = 0, readonly y = 0, readonly width = 0, readonly height = 0) { Object.freeze(this); }
-  static fromRect(other?: Partial<Rect> | null): DOMRectReadOnly { return new DOMRectReadOnly(...rectValues(other)); }
-  get top(): number { return Math.min(this.y, this.y + this.height); }
-  get right(): number { return Math.max(this.x, this.x + this.width); }
-  get bottom(): number { return Math.max(this.y, this.y + this.height); }
-  get left(): number { return Math.min(this.x, this.x + this.width); }
-  toJSON() {
-    const { x, y, width, height, top, right, bottom, left } = this;
-    return { x, y, width, height, top, right, bottom, left };
-  }
-}
 
 const token = Symbol("observer entry");
 const rect = ({ x, y, width, height }: Rect) => new DOMRectReadOnly(x, y, width, height);
@@ -321,7 +309,7 @@ export function installObservers(global: Record<PropertyKey, unknown>, host: Hos
 
   Object.assign(global, {
     ResizeObserver, ResizeObserverEntry, ResizeObserverSize,
-    IntersectionObserver, IntersectionObserverEntry, DOMRectReadOnly,
+    IntersectionObserver, IntersectionObserverEntry,
   });
   return { deliverResize, queueIntersection };
 

@@ -10,6 +10,7 @@ import { installConsole } from "./console.js";
 import {
   CustomEvent, dispatchTrustedEvent, DOMException, ErrorEvent, Event, EventTarget, installWindowEventTarget, PromiseRejectionEvent, ProgressEvent,
 } from "./events.js";
+import { installGeometry, withoutMatrixText } from "./geometry.js";
 import { installFiles } from "./file-reader.js";
 import { reflectedEvent } from "./handlers.js";
 import { navigatorIdentity } from "./navigator-identity.js";
@@ -120,6 +121,8 @@ export function installWorkerGlobal(global: Record<PropertyKey, unknown>, host: 
   installFiles(global, host);
   installCrypto(global, host);
   installWasm(global, host);
+  installGeometry(global);
+  withoutMatrixText();
 
   function postMessage(message: unknown, transfer?: unknown): void {
     if (arguments.length === 0) {

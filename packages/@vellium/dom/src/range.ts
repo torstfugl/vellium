@@ -4,14 +4,15 @@
 
 import {
   CharacterData, childIndex, childrenOf, Comment, connectedInputTarget, defaultDocument, Document, DocumentFragment, DocumentType,
-  DOMRect, Element, expectNode, HTMLInputElement, HTMLTextAreaElement, implementsNode, nativeRead, Node, parseMarkup, shadowHostOf,
+  Element, expectNode, HTMLInputElement, HTMLTextAreaElement, implementsNode, nativeRead, Node, parseMarkup, shadowHostOf,
   shadowIncludingRoot, Text,
 } from "./document.js";
 import { DOMException } from "./events.js";
+import { DOMRect, rectList } from "./geometry.js";
+import type { Rect } from "./geometry.js";
 import { createRecords } from "./records.js";
 import { shared } from "./related-realms.js";
 
-type Rect = { x: number; y: number; width: number; height: number };
 type RangeChange = "script" | "characterData" | "childList";
 type Points = { startNode: Node; startOffset: number; endNode: Node; endOffset: number; watch?: (cause: RangeChange) => void;
   /** Set for a range that follows changes of the document. */
@@ -812,8 +813,6 @@ function boundingRect(rects: readonly Rect[]): Rect {
   return union ?? rects[0] ?? { x: 0, y: 0, width: 0, height: 0 };
 }
 
-function domRect({ x, y, width, height }: Rect): DOMRect { return new DOMRect(x, y, width, height); }
-
 const caretToken = Symbol("CaretPosition constructor");
 
 export class CaretPosition {
@@ -834,14 +833,14 @@ export class CaretPosition {
     const offset = this.#offset;
     if (textControl(node) && rendered(node) !== null) {
       try {
-        return domRect(nativeRead(node, 11, offset) as Rect);
+        return DOMRect.fromRect(nativeRead(node, 11, offset) as Rect);
       } catch {
         // A control without laid-out text has no caret geometry.
-        return domRect({ x: 0, y: 0, width: 0, height: 0 });
+        return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
       }
     }
-    if (offset > nodeLength(node)) return domRect({ x: 0, y: 0, width: 0, height: 0 });
-    return domRect(boundingRect(clientRects({ startNode: node, startOffset: offset, endNode: node, endOffset: offset })));
+    if (offset > nodeLength(node)) return DOMRect.fromRect({ x: 0, y: 0, width: 0, height: 0 });
+    return DOMRect.fromRect(boundingRect(clientRects({ startNode: node, startOffset: offset, endNode: node, endOffset: offset })));
   }
 }
 
@@ -863,11 +862,10 @@ function method(prototype: object, name: string, value: Function): void {
 export function installRangeGeometry(global: Record<PropertyKey, unknown>): void {
   global.CaretPosition = CaretPosition;
   method(Range.prototype, "getClientRects", function getClientRects(this: Range) {
-    const rects = clientRects(pointsOf(this)).map(domRect);
-    return Object.assign(rects, { item: (index: number) => rects[index] ?? null });
+    return rectList(clientRects(pointsOf(this)));
   });
   method(Range.prototype, "getBoundingClientRect", function getBoundingClientRect(this: Range) {
-    return domRect(boundingRect(clientRects(pointsOf(this))));
+    return DOMRect.fromRect(boundingRect(clientRects(pointsOf(this))));
   });
   method(Document.prototype, "caretPositionFromPoint", function caretPositionFromPoint(this: Document, x: number, y: number,
     options?: { shadowRoots?: readonly unknown[] } | null) {

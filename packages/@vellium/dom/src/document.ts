@@ -4,6 +4,8 @@ import { AttributeList } from "./attribute-list.js";
 import { createRecords } from "./records.js";
 import { shared, sharedSymbol } from "./related-realms.js";
 
+import { DOMMatrix, DOMRect, DOMRectList, installGeometry, rectList } from "./geometry.js";
+import type { Rect } from "./geometry.js";
 import { canvasContext, canvasDataURL, canvasToBlob, resizeCanvas } from "./canvas.js";
 import type { CanvasRenderingContext2D } from "./canvas.js";
 
@@ -5149,7 +5151,7 @@ export class SVGElement extends Element {
 
 export class SVGGraphicsElement extends SVGElement {
   getBBox(): DOMRect {
-    return wrapRect(nativeRead(this, 7) as Rect);
+    return DOMRect.fromRect(nativeRead(this, 7) as Rect);
   }
 }
 
@@ -6667,6 +6669,8 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     window: global, self: global, opener: null, document,
     getSelection: () => document.getSelection(),
   });
+  installGeometry(global);
+  Object.assign(global, { DOMRectList, WebKitCSSMatrix: DOMMatrix });
   for (const type of elementInterfaces) global[type.name] = type;
   function Image(width?: number, height?: number): HTMLImageElement {
     if (new.target === undefined) throw new TypeError("Image requires new");
@@ -6785,7 +6789,6 @@ type ParsedNode = (ParsedName & { kind: "element"; attrs: (ParsedName & { value:
   { kind: "doctype"; name: string; publicId: string; systemId: string };
 type ParsedHtmlDocument = { quirksMode: QuirksMode; nodes: ParsedNode[] };
 type XmlParseError = { error: string; line: number; column: number };
-type Rect = { x: number; y: number; width: number; height: number };
 type DocumentBindings = {
   /** The nodes in the form that `readFragment` reads. The context is a node or the name of an HTML element. */
   parseFragment(html: string, context: number | string, inForm?: boolean): readonly unknown[];
@@ -7167,29 +7170,6 @@ function lookupElement(scope: Node, id: number | null, detachedNodes?: Map<numbe
   return implementsNode(node, Element) ? node : null;
 }
 
-/** The constructor arguments of a DOMRectInit. */
-export function rectValues(init: Partial<Rect> | null = {}): [number, number, number, number] {
-  const { x = 0, y = 0, width = 0, height = 0 } = init ?? {};
-  return [Number(x), Number(y), Number(width), Number(height)];
-}
-
-export class DOMRect {
-  constructor(public x = 0, public y = 0, public width = 0, public height = 0) {}
-  static fromRect(other?: Partial<Rect> | null): DOMRect { return new DOMRect(...rectValues(other)); }
-  get top(): number { return Math.min(this.y, this.y + this.height); }
-  get left(): number { return Math.min(this.x, this.x + this.width); }
-  get bottom(): number { return Math.max(this.y, this.y + this.height); }
-  get right(): number { return Math.max(this.x, this.x + this.width); }
-  toJSON(): Rect & { top: number; left: number; bottom: number; right: number } {
-    const { x, y, width, height, top, left, bottom, right } = this;
-    return { x, y, width, height, top, left, bottom, right };
-  }
-}
-
-function wrapRect(rect: Rect): DOMRect {
-  return new DOMRect(rect.x, rect.y, rect.width, rect.height);
-}
-
 function method(prototype: object, name: string, value: Function): void {
   Object.defineProperty(prototype, name, { value, configurable: true, writable: true });
 }
@@ -7212,7 +7192,6 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
     tracer.attachRender(probe);
     installRenderSignal(global, probe);
   }
-  global.DOMRect = DOMRect;
   installRangeGeometry(global);
   global.getComputedStyle = function getComputedStyle(element: Element, pseudo: string | null = null): CSSStyleDeclaration {
     if (!implementsNode(element, Element)) throw new TypeError("Expected an Element");
@@ -7257,11 +7236,10 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
     return true;
   });
   method(Element.prototype, "getBoundingClientRect", function getBoundingClientRect(this: Element) {
-    return wrapRect(nativeRead(this, 1) as Rect);
+    return DOMRect.fromRect(nativeRead(this, 1) as Rect);
   });
   method(Element.prototype, "getClientRects", function getClientRects(this: Element) {
-    const rects = (nativeRead(this, 2) as Rect[]).map(wrapRect);
-    return Object.assign(rects, { item: (index: number) => rects[index] ?? null });
+    return rectList(nativeRead(this, 2) as Rect[]);
   });
   // A hit inside a shadow tree shows as the host to a tree that cannot see into it.
   const elementFromPoint = function elementFromPoint(this: Document | ShadowRoot, x: number, y: number) {
