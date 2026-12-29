@@ -28,6 +28,7 @@ use selectors::sink::Push;
 use selectors::{Element as SelectorsElement, OpaqueElement};
 use servo_arc::{Arc, ArcBorrow};
 use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::fmt;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -492,8 +493,8 @@ pub trait TElement:
     }
 
     /// Return the list of slotted nodes of this node.
-    fn slotted_nodes(&self) -> &[Self::ConcreteNode] {
-        &[]
+    fn slotted_nodes(&self) -> Cow<'_, [Self::ConcreteNode]> {
+        Cow::Borrowed(&[])
     }
 
     /// Get this element's style attribute.

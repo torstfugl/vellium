@@ -482,3 +482,22 @@ fn a_page_after_edits_of_each_kind_is_like_a_new_page() {
     let document = "@media (width > 500px) { div:hover * { width: var(--a, 2px) } }";
     assert_restyled([document, "span:empty { height: 5px }"], &edits);
 }
+
+/// What a slot takes is not in the tree of the rule that styles it.
+#[test]
+fn slotted_elements_follow_changes_around_their_slot() {
+    for (rule, node) in [
+        (":host(.a) slot::slotted(*) { width: 7px }", 101),
+        (".a ~ slot::slotted(*) { width: 7px }", 102),
+        (".a::slotted(span) { width: 7px }", 103),
+        (":host(.a) ::slotted(span) { --a: 7px }", 110),
+        ("span:has(+ .a) ~ ::slotted(*) { width: 7px }", 103),
+    ] {
+        let edits = [
+            set(node, "class", "a"),
+            Edit::Update,
+            set(node, "class", ""),
+        ];
+        assert_restyled(["", rule], &edits);
+    }
+}

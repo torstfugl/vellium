@@ -181,3 +181,9 @@ Upstream candidate. In `invalidation/element/relative_selector.rs`, a possible
 anchor of a changed `:has()` is matched against the rest of the selector, but
 without the host of the shadow tree that the rule is from. Nothing below a
 `:host` matched, so `:host .a:has(+ .b)` kept its old style.
+
+## Let the embedding list what a slot takes
+
+In `dom.rs`, `slotted_nodes` returns a `Cow`. The embedding has no slice of
+nodes to lend, only their ids. The invalidation reaches the elements in a slot
+through it when a rule with `::slotted()` can match them in another way.

@@ -79,6 +79,7 @@ use selectors::matching::{ElementSelectorFlags, MatchingContext};
 use selectors::sink::Push;
 use selectors::{Element, OpaqueElement};
 use servo_arc::{Arc, ArcBorrow};
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -1131,9 +1132,9 @@ impl<'le> TElement for GeckoElement<'le> {
 
     /// Return the list of slotted nodes of this node.
     #[inline]
-    fn slotted_nodes(&self) -> &[Self::ConcreteNode] {
+    fn slotted_nodes(&self) -> Cow<'_, [Self::ConcreteNode]> {
         if !self.is_html_slot_element() || !self.as_node().is_in_shadow_tree() {
-            return &[];
+            return Cow::Borrowed(&[]);
         }
         if cfg!(debug_assertions) {
             let slot: &structs::HTMLSlotElement = unsafe { mem::transmute(self.0) };
@@ -1152,7 +1153,10 @@ impl<'le> TElement for GeckoElement<'le> {
                     mem::transmute::<*mut RawGeckoNode, GeckoNode<'static>>(0xbadc0de as *mut _);
                 }
             }
-            mem::transmute(nodes)
+            Cow::Borrowed(mem::transmute::<
+                &[*const RawGeckoNode],
+                &[Self::ConcreteNode],
+            >(nodes))
         }
     }
 

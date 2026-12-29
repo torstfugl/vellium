@@ -912,7 +912,7 @@ where
         let mut any = false;
 
         let mut sibling_invalidations = InvalidationVector::new();
-        for node in slot.slotted_nodes() {
+        for node in slot.slotted_nodes().iter() {
             let element = match node.as_element() {
                 Some(e) => e,
                 None => continue,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Adapted from Blitz blitz-dom's stylo/dom.rs and stylo/traversal.rs. See NOTICE.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::hash::{Hash, Hasher};
 use std::ptr::NonNull;
@@ -976,6 +977,10 @@ impl<'a> TElement for NodeRef<'a> {
             &self.doc().style_lock,
         )
     }
+    fn slotted_nodes(&self) -> Cow<'_, [Self]> {
+        let nodes = self.doc().assigned_nodes(self.0.id);
+        nodes.iter().map(|&node| self.with(node)).collect()
+    }
     fn shadow_root(&self) -> Option<Self> {
         Some(self.with(self.doc().shadow_root(self.0.id)?))
     }
@@ -1705,22 +1710,6 @@ impl Document {
                             .or_insert_with(|| self.sibling_reach(&sibling_rules, parent))
                     });
                 element.mark_ancestors_and_siblings_dirty(reach);
-                // Stylo finds the elements a changed slot's ::slotted() rules
-                // match through slotted_nodes(), which this mirror leaves
-                // empty, so restyle the slot's assigned elements directly.
-                if SelectorElement::is_html_slot_element(&element) {
-                    for &slotted in self.assigned_nodes(id).iter() {
-                        if let Some(slotted) = self.node(slotted).filter(|node| node.has_data.get())
-                        {
-                            slotted
-                                .style
-                                .borrow_mut()
-                                .hint
-                                .insert(RestyleHint::RESTYLE_SELF);
-                            NodeRef(slotted).mark_ancestors_dirty();
-                        }
-                    }
-                }
             }
             // A removed rule can have matched a class that is gone as well.
             sheet_changes.process_style(root, Some(&snapshot_map));
