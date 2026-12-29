@@ -235,6 +235,7 @@ impl BoxTree<'_> {
             // A fresh layout places the children unshifted.
             tree[id].content_offset = 0.0;
         }
+        let mut contained_height = None;
         if let Some(known) = tree.size_contained(id, &input) {
             if input.run_mode == taffy::RunMode::ComputeSize
                 && known.width.is_some()
@@ -243,8 +244,20 @@ impl BoxTree<'_> {
                 return LayoutOutput::from_outer_size(known.map(Option::unwrap_or_default));
             }
             // The contents lay out inside the empty box's size and
-            // overflow it.
+            // overflow it. Percentages do not go by a height that is
+            // `auto` in spite of that.
+            let open = input.known_dimensions.height.is_none() && !tree.has_set_height(id, &input);
             input.known_dimensions = known;
+            let is_column = matches!(
+                tree[id].style.flex_direction,
+                FlexDirection::Column | FlexDirection::ColumnReverse
+            );
+            if open && display == Display::Flex && is_column {
+                // The items neither shrink nor move to fit in that height.
+                contained_height = input.known_dimensions.height.take();
+            } else if open {
+                input.known_dimensions_are_definite.height = false;
+            }
         }
         if block.is_none()
             && let Some(width) = tree.fit_content_width(id, &input)
@@ -327,6 +340,9 @@ impl BoxTree<'_> {
             },
             Content::Segment(_) => tree.compute_segment(id, input, block),
         };
+        if let Some(height) = contained_height {
+            output.size.height = height;
+        }
         if input.run_mode == taffy::RunMode::PerformLayout {
             if matches!(tree[id].content, Content::Container) {
                 tree.measure_scrolled(id, input.parent_size.width, &mut output);
@@ -362,14 +378,27 @@ impl BoxTree<'_> {
         }
         output
     }
+
+    /// Whether the style of a box gives it a height, whatever is in it.
+    fn has_set_height(&self, id: Id, input: &LayoutInput) -> bool {
+        let style = &self[id].style;
+        let resolve = |handle, basis| self.calcs.resolve(handle, basis);
+        let height: Option<f32> = style
+            .size
+            .height
+            .maybe_resolve(input.parent_size.height, resolve);
+        height.is_some() || style.aspect_ratio.is_some()
+    }
+
     /// Size containment: a box contained in an axis takes the size it would
     /// have with no contents in that axis (CSS Contain 2 § 3.2). Returns the
     /// known dimensions to lay the contents out at, or `None` when the box
     /// is not size contained.
-    fn size_contained(&self, id: Id, input: &LayoutInput) -> Option<Size<Option<f32>>> {
+    fn size_contained(&mut self, id: Id, input: &LayoutInput) -> Option<Size<Option<f32>>> {
+        // The paragraphs in a box have its style, but not its size.
         if !matches!(
             self[id].content,
-            Content::Container | Content::Inline(_) | Content::Replaced(..) | Content::Control(_)
+            Content::Container | Content::Replaced(..) | Content::Control(_)
         ) {
             return None;
         }
@@ -379,8 +408,22 @@ impl BoxTree<'_> {
         }
         let calcs = Rc::clone(&self.calcs);
         let resolve = |handle, basis| calcs.resolve(handle, basis);
-        let empty =
-            taffy::compute_leaf_layout(*input, &*self[id].style, resolve, |_, _| Size::ZERO);
+        let empty = if self[id].style.display == Display::Grid
+            && matches!(self[id].content, Content::Container)
+        {
+            // An empty grid still has its explicit tracks.
+            let input = LayoutInput {
+                run_mode: taffy::RunMode::ComputeSize,
+                axis: taffy::RequestedAxis::Both,
+                ..*input
+            };
+            let children = std::mem::take(&mut self[id].children);
+            let empty = taffy::compute_grid_layout(self, id, input);
+            self[id].children = children;
+            empty
+        } else {
+            taffy::compute_leaf_layout(*input, &*self[id].style, resolve, |_, _| Size::ZERO)
+        };
         Some(Size {
             width: input
                 .known_dimensions

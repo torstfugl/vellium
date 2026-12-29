@@ -649,9 +649,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let none = Size::default();
         let css = self.tree[element].css.clone()?;
-        if contained(&css) {
-            return None;
-        }
         let style = paint::project(&css, self.resources, self.images, none, none, none);
         if style.art.background_color.alpha != 0.0
             || css
@@ -663,7 +660,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         {
             return Some((element, style));
         }
-        if self.document.html_element(self.tree[element].owner) != Some("html") {
+        // Containment keeps the background of the body from the viewport, but
+        // not that of the root element.
+        if contained(&css) || self.document.html_element(self.tree[element].owner) != Some("html") {
             return None;
         }
         let body =

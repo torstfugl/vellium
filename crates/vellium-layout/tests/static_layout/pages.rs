@@ -219,6 +219,67 @@ fn an_inline_box_with_nothing_in_it_has_a_place() {
 }
 
 #[test]
+fn a_box_with_contained_size_lays_out_what_overflows_it() {
+    check(&[
+        (
+            r#"<div style="display: flex; contain: inline-size">in note</div>"#,
+            &[([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20])],
+        ),
+        (
+            r#"<div style="display: inline-grid; grid-template-columns: 60px minmax(40px, 1fr); gap: 5px; contain: inline-size">text</div>"#,
+            &[([0.0, 0.0, 105.0, 20.0], [105, 20, 105, 20])],
+        ),
+        (
+            r#"<div style="display: grid; grid-template-rows: 50px 30%; contain: size"><div></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 50.0], [640, 50, 640, 50]),
+                ([0.0, 0.0, 640.0, 50.0], [640, 50, 640, 50]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; flex-direction: column-reverse; contain: size"><div style="flex: 1 1 40px"></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 0.0], [640, 0, 640, 40]),
+                ([0.0, 0.0, 640.0, 40.0], [640, 40, 640, 40]),
+            ],
+        ),
+        (
+            r#"<div style="display: flex; align-items: flex-end; contain: size"><div>again</div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 0.0], [640, 0, 640, 0]),
+                ([0.0, -20.0, 36.7, 20.0], [37, 20, 37, 20]),
+            ],
+        ),
+        (
+            r#"<div style="min-height: 40px; contain: size"><div style="height: 50%">block</div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 40.0], [640, 40, 640, 40]),
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn containment_keeps_the_background_of_the_body_from_the_viewport_only() {
+    let is_painted = |css: &str| {
+        let pack = Fixture::new(css).pack();
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        engine.update_layout(&input()).unwrap();
+        let (tree, _) = engine.snapshot();
+        tree.nodes[&tree.root].style.art.background_color.alpha != 0.0
+    };
+    assert!(is_painted("body { background: red }"));
+    assert!(!is_painted("body { background: red; contain: size }"));
+    assert!(!is_painted(
+        "html { contain: size } body { background: red }"
+    ));
+    assert!(is_painted("html { contain: size; background: red }"));
+}
+
+#[test]
 fn an_inline_box_has_the_height_of_its_own_font() {
     check(&[
         (
