@@ -14,7 +14,7 @@ The suites, named by their directories under `cases/`:
 | `r3-canvas` | 16 | **R3**: Canvas 2D as Excalidraw uses it: rough.js shapes, freehand strokes, text, dashes, transforms, clips, `drawImage` and the dark-mode filter. |
 | `shadow-dom` | 4 | Shadow trees built by script: named and default slots with fallback, scoped and adopted styles, `:host` and `::slotted()`, and a context menu built like Monaco's context view. |
 | `iframes` | 4 | Default and CSS sizing, inline baseline, transparency, resize, rounded clips, stacking, and nested scrolling with viewport-fixed content. |
-| `layout` | 8 | Layout regression cases: a figure grid, boxes that only clip, transforms that make boxes scroll, table rows that move, boxes that hide their backface, double borders of every width, backgrounds of table columns, and the edges of inline boxes in text of both directions. |
+| `layout` | 9 | Layout regression cases: a figure grid, boxes that only clip, transforms that make boxes scroll, table rows that move, boxes that hide their backface, double borders of every width, backgrounds of table columns, the edges of inline boxes in text of both directions, and container queries. |
 | `motion` | 1 | A CSS animation case. |
 | `stacks` | 4 | Long stacks of blocks: margins that collapse through empty blocks, the end padding of scrollers, aligned children and the first and last margins. |
 

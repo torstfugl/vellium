@@ -20,7 +20,25 @@ import { chromium } from "playwright-core";
 
 import { chromiumRenderOptions, findChromiumPath } from "../../../scripts/chromium-path.mjs";
 
-const CSS = `body { margin: 0; overflow: hidden; font: 15px/20px "Liberation Sans" }`;
+/** What boxes with `--q: <index>` get from a container. */
+const CONTAINER_RULES = [
+  ["(width < 200px)", "width: 50px"],
+  ["(width >= 300px)", "display: flex"],
+  ["(height > 60px)", "padding: 6px"],
+  ["a (min-width: 100px)", "display: none"],
+  ["(aspect-ratio > 2)", "width: 50cqw"],
+  ["(orientation: portrait)", "height: 40px"],
+  ["not (width > 250px)", "display: grid"],
+  ["(100px <= width <= 400px)", "text-indent: 20px"],
+  ["(width > 10em) and (height > 3em)", "margin: 5px"],
+  ["(width > 300px) or (height < 50px)", "position: absolute"],
+  ["b (width > 50cqw)", "width: 30cqi; height: 20cqb"],
+  ["(inline-size > 180px)", "container-type: inline-size; width: 60%"],
+  ["(block-size <= 100px)", "display: inline-block; height: 10cqmax"],
+  ["a, (width > 150px)", "container-type: normal; padding-left: 10cqmin"],
+];
+const CSS = `body { margin: 0; overflow: hidden; font: 15px/20px "Liberation Sans" }
+${CONTAINER_RULES.map(([query, style], index) => `@container ${query} { [style*="--q: ${index};"] { ${style.replace(/;|$/g, " !important$&")} } }`).join("\n")}`;
 const VIEWPORT = { width: 640, height: 480 };
 const FIELDS = ["x", "y", "width", "height", "clientWidth", "clientHeight", "scrollWidth", "scrollHeight"];
 /** Lengths in Chromium are multiples of 1/64, so sums differ a little. */
@@ -38,7 +56,7 @@ function random(seed) {
   return { next, pick, chance: (p) => next() < p, int: (from, to) => from + Math.floor(next() * (to - from + 1)) };
 }
 
-/** Kinds of styles. Each gives the declarations one box gets of it. Vellium has no floats, so they need `--only`. */
+/** Kinds of styles. Each gives the declarations one box gets of it. Those in ON_REQUEST need `--only`. */
 const KINDS = {
   size(r) {
     const length = (max) => r.pick([`${r.int(4, max)}px`, `${r.int(4, max)}.${r.int(1, 9)}px`, `${r.pick([20, 33.3, 50, 75, 100, 120])}%`]);
@@ -133,7 +151,20 @@ const KINDS = {
   ratio: (r) => (r.chance(0.25) ? [`aspect-ratio: ${r.pick(["1", "16 / 9", "2 / 3", "3"])}`] : []),
   transform: (r) => (r.chance(0.2) ? [`transform: ${r.pick(["translate(10px, 6px)", "translateX(-50%)", "scale(0.5)", "scale(1.5)", "rotate(90deg)", "rotate(20deg)"])}`] : []),
   table: () => [],
+  container(r) {
+    const out = [];
+    if (r.chance(0.35)) out.push(`container-type: ${r.pick(["inline-size", "inline-size", "size"])}`);
+    if (r.chance(0.2)) out.push(`container-name: ${r.pick(["a", "b", "a b"])}`);
+    if (r.chance(0.45)) out.push(`--q: ${r.int(0, CONTAINER_RULES.length - 1)}`);
+    const unit = () => `${r.pick([5, 10, 33.3, 50, 100])}${r.pick(["cqw", "cqw", "cqi", "cqh", "cqb", "cqmin", "cqmax"])}`;
+    if (r.chance(0.3)) out.push(`${r.pick(["width", "width", "height", "max-width", "margin-left", "gap"])}: ${unit()}`);
+    if (r.chance(0.1)) out.push(`border-left: ${r.pick(["2cqi", "1cqw", "calc(3px + 2cqmin)"])} solid`);
+    return out;
+  },
 };
+
+/** Vellium has no floats, and few pages have containers. */
+const ON_REQUEST = ["float", "container"];
 
 function FLEX_ITEM(r) {
   const out = [];
@@ -148,10 +179,10 @@ const WORDS = "a of the note keeps every block in order while typing continues a
 
 export function generate(seed, only) {
   const r = random(seed);
-  const names = Object.keys(KINDS).filter((name) => (only ? only.includes(name) : name !== "float"));
+  const names = Object.keys(KINDS).filter((name) => (only ? only.includes(name) : !ON_REQUEST.includes(name)));
   const kinds = only ? names : names.filter((name) => name === "size" || r.chance(0.35));
   const text = () => Array.from({ length: r.int(1, 7) }, () => r.pick(WORDS)).join(" ") + r.pick(["", "", " "]);
-  const style = () => kinds.flatMap((kind) => KINDS[kind](r)).join("; ");
+  const style = () => kinds.flatMap((kind) => KINDS[kind](r)).join("; ").replace(/(--q: \d+)$/, "$1;");
   const table = (depth) => [
     "table",
     [style(), r.chance(0.3) ? "border-spacing: 0" : "", r.chance(0.2) ? "table-layout: fixed" : ""].filter(Boolean).join("; "),
@@ -171,8 +202,24 @@ export function generate(seed, only) {
   return [node(0), ...(r.chance(0.5) ? [node(0)] : [])];
 }
 
-/** What Chromium measures, for each page a list with the eight fields of each element. */
-async function measureChromium(tab, pages) {
+/** What Chromium measures, and nothing for a page that crashes it, as a few with containers do. */
+async function measureChromium(browser, pages) {
+  const tab = await browser.newPage({ viewport: VIEWPORT });
+  try {
+    await tab.setContent(`<!doctype html><style>${CSS}</style><body>`);
+    return await measurePages(tab, pages);
+  } catch (error) {
+    if (!/crashed/i.test(String(error))) throw error;
+    if (pages.length === 1) return [null];
+    const half = Math.ceil(pages.length / 2);
+    return [...(await measureChromium(browser, pages.slice(0, half))), ...(await measureChromium(browser, pages.slice(half)))];
+  } finally {
+    await tab.close();
+  }
+}
+
+/** For each page a list with the eight fields of each element. */
+async function measurePages(tab, pages) {
   const out = [];
   for (let at = 0; at < pages.length; at += 400) {
     out.push(
@@ -229,6 +276,7 @@ async function measureVellium(binary, pages) {
 
 /** The fields that differ, as `[element, field, Chromium's value, ours]`. */
 function differences(theirs, ours) {
+  if (!theirs) return [];
   if (!ours) return [[0, "panic", 0, 0]];
   const out = [];
   theirs.forEach((values, element) => {
@@ -349,11 +397,9 @@ const { values: options } = parseArgs({
 });
 const browser = await chromium.launch({ ...chromiumRenderOptions(), executablePath: findChromiumPath() });
 try {
-  const tab = await browser.newPage({ viewport: VIEWPORT });
-  await tab.setContent(`<!doctype html><style>${CSS}</style><body>`);
   const compare = async (trees) => {
     if (!trees.length) return [];
-    const [theirs, ours] = await Promise.all([measureChromium(tab, trees), measureVellium(options.test, trees)]);
+    const [theirs, ours] = await Promise.all([measureChromium(browser, trees), measureVellium(options.test, trees)]);
     return trees.map((_, i) => differences(theirs[i], ours[i]));
   };
   const [from, to] = options.seeds.split("..").map(Number);
