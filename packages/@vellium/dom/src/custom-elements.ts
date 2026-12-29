@@ -5,8 +5,8 @@ import { shared, sharedSymbol } from "./related-realms.js";
 // Autonomous custom elements (HTML "Custom elements"). Customized built-ins
 // are rejected the way Safari rejects them, so their feature checks fail.
 
-import { inTemplateContents, shadowIncludingDescendants } from "./document.js";
-import type { Document, Element, Node } from "./document.js";
+import { associationHooks, inTemplateContents, shadowIncludingDescendants } from "./document.js";
+import type { Document, Element, HTMLElement, Node } from "./document.js";
 import { DOMException } from "./events.js";
 
 const HTML_NAMESPACE = "http://www.w3.org/1999/xhtml";
@@ -187,6 +187,7 @@ function upgrade(element: Element, definition: CustomElementDefinition): void {
     definition.constructionStack.pop();
   }
   records.get(element)!.state = "custom";
+  if (definition.formAssociated) associationHooks.check(element as HTMLElement);
 }
 
 /** The definition `document` would use to create an element, if any. */
@@ -206,6 +207,11 @@ export function definitionOf(element: Element): CustomElementDefinition | null {
 
 export function isCustom(element: Element): boolean {
   return records.get(element)?.state === "custom";
+}
+
+/** Queues a form callback of the element, if its class has one. */
+export function enqueueFormCallback(element: Element, name: typeof formNames[number], args: unknown[]): void {
+  enqueueCallback(element, name, args);
 }
 
 export function markCustom(element: Element, definition: CustomElementDefinition): void {

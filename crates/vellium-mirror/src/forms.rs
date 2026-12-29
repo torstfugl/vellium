@@ -100,8 +100,9 @@ impl Element {
                 }
                 (validates, Some(!optional))
             }
-            // A custom element that takes part in forms.
-            _ if bits & (S::INVALID.bits() | S::VALIDATES.bits()) != 0 => (true, None),
+            // Chromium lets a disabled one match `:valid` as well. The DOM
+            // tells of none that is both disabled and invalid.
+            _ if self.is_form_associated() => (true, None),
             _ => return state,
         };
         if let Some(can_be_required) = requires {
@@ -161,6 +162,12 @@ impl Element {
             )
     }
 
+    /// A custom element that takes part in forms. The DOM tells whether one
+    /// is disabled, with what it inherits.
+    pub(crate) fn is_form_associated(&self) -> bool {
+        self.state & ElementState::FORM_ASSOCIATED.bits() != 0
+    }
+
     /// A snapshot without a state write uses the packed HTML defaults.
     /// Once journaled, both true and false bits supersede those defaults.
     pub(crate) fn form_state(&self) -> u32 {
@@ -172,6 +179,9 @@ impl Element {
         let name: &str = &self.name;
         if !self.can_be_disabled() {
             let controls = [S::CHECKED, S::SELECTED, S::DISABLED, S::READ_ONLY];
+            if self.is_form_associated() {
+                return state;
+            }
             return controls
                 .iter()
                 .fold(state, |state, bit| state & !bit.bits());

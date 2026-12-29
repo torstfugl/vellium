@@ -988,7 +988,15 @@ pub struct ServoElementSnapshot {
     pub other_attributes_changed: bool,
 }
 
+/// The attribute in which the embedder keeps the names in a CustomStateSet.
+pub const CUSTOM_STATES: &str = "-vellium-states";
+
 impl ServoElementSnapshot {
+    fn custom_states(&self) -> &[Atom] {
+        self.get_attr(&ns!(), &LocalName::from(CUSTOM_STATES))
+            .map_or(&[], |value| value.as_tokens())
+    }
+
     /// Create an empty element snapshot.
     pub fn new() -> Self {
         Self::default()
@@ -1096,20 +1104,25 @@ impl ElementSnapshot for ServoElementSnapshot {
     /// Returns true if the snapshot has stored state for custom states
     #[inline]
     fn has_custom_states(&self) -> bool {
-        false
+        self.changed_attrs
+            .iter()
+            .any(|name| &*name.0 == CUSTOM_STATES)
     }
 
     /// Returns true if the snapshot has a given CustomState
     #[inline]
-    fn has_custom_state(&self, _state: &AtomIdent) -> bool {
-        false
+    fn has_custom_state(&self, state: &AtomIdent) -> bool {
+        self.custom_states().iter().any(|other| *other == state.0)
     }
 
     #[inline]
-    fn each_custom_state<F>(&self, mut _callback: F)
+    fn each_custom_state<F>(&self, mut callback: F)
     where
         F: FnMut(&AtomIdent),
     {
+        for state in self.custom_states() {
+            callback(AtomIdent::cast(state));
+        }
     }
 }
 

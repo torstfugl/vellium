@@ -225,8 +225,9 @@ impl Document {
                             .or_else(|| self.atoms.get(&record.b));
                         let name =
                             atom.map_or_else(String::new, |a| String::from_utf16_lossy(&a.value));
+                        let name = name.strip_prefix("-vellium-").unwrap_or(&name);
                         let local = matches!(
-                            name.as_str(),
+                            name,
                             "aria-label"
                                 | "aria-description"
                                 | "aria-checked"
@@ -243,7 +244,8 @@ impl Document {
                                 | "title"
                                 | "placeholder"
                         );
-                        if matches!(name.as_str(), "class" | "style") || name.starts_with("data-") {
+                        if matches!(name, "class" | "style" | "states") || name.starts_with("data-")
+                        {
                             // Only styles read these.
                         } else if local {
                             ax.nodes.insert(NodeId::from_raw(record.a));

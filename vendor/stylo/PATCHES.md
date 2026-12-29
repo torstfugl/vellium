@@ -273,3 +273,11 @@ In `properties/longhands.toml`, `properties/shorthands.toml` and
 `-webkit-text-stroke` and its two longhands. In
 `values/specified/background.rs`, remove the one on `local`. The embedding
 layout engine and painter draw both by their computed values.
+
+## Tell which custom states an element had in Servo builds
+
+In `servo/selector_parser.rs`, `ServoElementSnapshot` always answered that an
+element had no custom states, so a rule with `:state()` did not follow a
+change. The embedder keeps the names in the `-vellium-states` attribute, which
+the snapshot has with the other attributes, and the three custom state
+functions read it from there.

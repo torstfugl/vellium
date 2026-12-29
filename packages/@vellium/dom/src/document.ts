@@ -48,7 +48,7 @@ import { documentSelection, editingHostFocused, holdSelectionChange, publishSele
 import {
   ceReactions, ceWrap, customElementAdopted, customElementAttributeChanged, customElementInserted, customElementRemoved, isFormAssociated,
   customElementsActive, enqueueUpgrade, htmlElementConstructor, installCustomElements, isValidCustomElementName,
-  lookupDefinition, markCustom, markFailed, reportException,
+  lookupDefinition, markCustom, markFailed, reportException, withCEReactions,
 } from "./custom-elements.js";
 import { highlightRanges } from "./highlight.js";
 import { serializeXML, serializeXMLChildren } from "./xml-serializer.js";
@@ -1801,8 +1801,18 @@ export const formHooks = {
   touched(_control: Element, _touched: boolean): void {},
   /** The engine is about to look at the page. */
   settle(_document: Document): void {},
+  /** What a form-associated custom element submits. */
+  entries(_control: Element): [string, string | DOMFile][] { return []; },
   /** Checks what a form is about to submit and tells the user what is wrong. */
   canSubmit(_form: HTMLFormElement, _submitter: HTMLElement | null): boolean { return true; },
+};
+
+/** Tells form-associated custom elements of their form and whether they are disabled, once either changed. */
+export const associationHooks = {
+  check(_element: HTMLElement): void {},
+  /** A form went out of the tree, which others may name by its id. */
+  formRemoved(_form: HTMLFormElement): void {},
+  reset(_element: HTMLElement): void {},
 };
 
 const constrainingAttributes = new Set(["required", "pattern", "min", "max", "step", "minlength", "maxlength", "type", "multiple", "disabled",
@@ -2603,8 +2613,9 @@ export class HTMLElement extends Element {
   }
 
   [attributeChanged](name: string, _oldValue?: string | null): void {
-    if (constrainingAttributes.has(name) && (constrainable.has(this.localName) || name === "disabled" && this.localName === "fieldset")) {
-      formHooks.attributeChanged(this, name);
+    if (constrainingAttributes.has(name)) {
+      if (constrainable.has(this.localName) || name === "disabled" && this.localName === "fieldset") formHooks.attributeChanged(this, name);
+      if ((name === "disabled" || name === "form" || name === "readonly") && isFormAssociated(this)) associationHooks.check(this);
     }
     if (!watchedAttributes.has(name)) return;
     if (name === "popover" || name === "popovertarget") popoverHooks.attributeChanged(this, name);
@@ -3355,6 +3366,7 @@ export function formDataEntries(form: HTMLFormElement, submitter: HTMLInputEleme
   const entries: [string, string | DOMFile][] = [];
   for (const control of formControls(form)) {
     if (disabledControl(control)) continue;
+    if (isFormAssociated(control)) entries.push(...formHooks.entries(control));
     const name = getFormName(control);
     if (implementsNode(control, HTMLInputElement) && control.type === "image") {
       if (control === submitter) entries.push([name ? name + ".x" : "x", "0"], [name ? name + ".y" : "y", "0"]);
@@ -3400,7 +3412,12 @@ export class HTMLFormElement extends HTMLElement {
 
   reset(): void {
     if (!dispatchTrustedEvent(this, new Event("reset", { bubbles: true, cancelable: true }))) return;
-    for (const control of formControls(this)) (control as { [resetControl]?(): void })[resetControl]?.();
+    withCEReactions(() => {
+      for (const control of formControls(this)) {
+        if (isFormAssociated(control)) associationHooks.reset(control);
+        else (control as { [resetControl]?(): void })[resetControl]?.();
+      }
+    });
   }
 
   get method(): string {
@@ -5015,6 +5032,13 @@ export function defineElementInterface(type: typeof HTMLElement, ...localNames: 
 }
 
 /** Marks the nodes above one that reacts, so that a change to any of them looks for it. */
+function controlMoved(node: HTMLElement, out = false): void {
+  formHooks.moved(node);
+  if (!customElementsActive.enabled) return;
+  if (isFormAssociated(node)) associationHooks.check(node);
+  else if (out && implementsNode(node, HTMLFormElement)) associationHooks.formRemoved(node);
+}
+
 export function noteControl(control: Element): void {
   nodeState(control).reacts = true;
   if (control.parentNode !== null) noteReacting(control.parentNode);
@@ -5061,9 +5085,8 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     }
     if (implementsNode(child, HTMLIFrameElement)) connectFrame(child);
     customElementInserted(child, connected);
-    if (implementsNode(child, Element)) formHooks.moved(child);
+    if (implementsNode(child, HTMLElement)) controlMoved(child);
     for (const node of shadowIncludingDescendants(child)) {
-      if (implementsNode(node, Element)) formHooks.moved(node);
       if (implementsNode(node, HTMLInputElement)) {
         if (node.type === "radio") node.syncRadioGroup();
         else if (node.type === "range") syncSlider(node, true);
@@ -5076,6 +5099,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
       }
       if (implementsNode(node, HTMLIFrameElement)) connectFrame(node);
       customElementInserted(node, connected);
+      if (implementsNode(node, HTMLElement)) controlMoved(node);
     }
   } else {
     const modals = documents.find(ownerOf(parent))?.modalDialogs;
@@ -5087,12 +5111,12 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     if (implementsNode(child, HTMLIFrameElement)) disconnectFrame(child);
     if (isSheetOwner(child)) removeSheet(child);
     customElementRemoved(child, parentConnected);
-    if (reacts && implementsNode(child, Element)) formHooks.moved(child);
+    if (reacts && implementsNode(child, HTMLElement)) controlMoved(child, true);
     if (reacts) for (const node of shadowIncludingDescendants(child)) {
-      if (implementsNode(node, Element)) formHooks.moved(node);
       if (implementsNode(node, HTMLIFrameElement)) disconnectFrame(node);
       if (isSheetOwner(node)) removeSheet(node);
       customElementRemoved(node, parentConnected);
+      if (implementsNode(node, HTMLElement)) controlMoved(node, true);
     }
     const document = ownerOf(parent);
     const state = documents.get(document)!;
@@ -5381,6 +5405,16 @@ function recordElement(document: Document, id: number, name: string, namespace: 
   const tag = journal.intern(AtomKind.Tag, name);
   const ns = namespace === null ? 0 : journal.intern(AtomKind.Namespace, namespace);
   journal.record(Opcode.CreateElement, id, tag, ns);
+}
+
+/** Sets an attribute that only the engine sees, or removes it with null. */
+export function engineAttribute(element: Element, name: string, value: string | null): void {
+  const journal = journalFor(element);
+  if (journal === null) return;
+  matchVersion++;
+  const atom = journal.intern(AtomKind.Attribute, name);
+  if (value === null) journal.record(Opcode.RemoveAttr, nodeId(element), atom, 0);
+  else journal.record(Opcode.SetAttr, nodeId(element), atom, value);
 }
 
 /**

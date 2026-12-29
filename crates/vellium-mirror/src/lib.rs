@@ -869,8 +869,18 @@ impl Document {
             .element()?
             .attrs
             .iter()
-            .find(|attr| attr.namespace == ns!() && &*attr.name == name)?;
-        Some(&attr.scalar)
+            .find(|attr| attr.namespace == ns!() && &*attr.name == name);
+        if attr.is_none() && (name == "role" || name.starts_with("aria-")) {
+            // What a custom element says of itself through ElementInternals.
+            return self
+                .node(id)?
+                .element()?
+                .attrs
+                .iter()
+                .find(|attr| attr.name.strip_prefix("-vellium-") == Some(name))
+                .map(|attr| attr.scalar.as_str());
+        }
+        Some(&attr?.scalar)
     }
 
     pub fn sheet_rules(&self, id: u32) -> Option<&[Box<[u16]>]> {

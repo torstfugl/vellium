@@ -30,7 +30,9 @@ use style::properties::{
     style_structs::{Background, Border, InheritedText, InheritedUI, Outline, Text},
 };
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
-use style::selector_parser::{AttrValue, Lang, NonTSPseudoClass, PseudoElement, SelectorImpl};
+use style::selector_parser::{
+    AttrValue, CUSTOM_STATES, Lang, NonTSPseudoClass, PseudoElement, SelectorImpl,
+};
 use style::selector_parser::{ServoElementSnapshot, SnapshotMap};
 use style::servo_arc::{Arc, ArcBorrow};
 use style::shared_lock::{Locked, SharedRwLock, StylesheetGuards};
@@ -335,6 +337,16 @@ impl<'a> Iterator for FlatChildren<'a> {
     }
 }
 
+/// The names that `:state()` matches, which the DOM keeps in an attribute that
+/// no script sees.
+fn custom_states(element: &Element) -> impl Iterator<Item = &str> {
+    element
+        .attr(&ns!(), &LocalName::from(CUSTOM_STATES))
+        .into_iter()
+        .flat_map(|attr| attr.scalar.split(' '))
+        .filter(|state| !state.is_empty())
+}
+
 fn part_names(element: &Element) -> impl Iterator<Item = style::Atom> {
     element
         .attr(&ns!(), &LocalName::from("part"))
@@ -388,7 +400,7 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
     if element.namespace == ns!(html) {
         let name: &str = &element.name;
         state.set(ElementState::UNVISITED, is_link(element));
-        if element.can_be_disabled() {
+        if element.can_be_disabled() || element.is_form_associated() {
             if inherited_disabled {
                 state.insert(ElementState::DISABLED);
             }
@@ -437,7 +449,7 @@ fn snapshot(previous: &ElementSnapshot, new: &Element) -> ServoElementSnapshot {
                 .map(|attr| {
                     let value = match &*attr.name {
                         "id" => SnapshotAttr::from_atomic(attr.scalar.clone()),
-                        "class" | "part" => {
+                        "class" | "part" | CUSTOM_STATES => {
                             SnapshotAttr::from_serialized_tokenlist(attr.scalar.clone())
                         }
                         _ => SnapshotAttr::String(attr.scalar.clone()),
@@ -490,11 +502,17 @@ fn changes_what_counts(
     };
     let state = snapshot.state.expect("captured element state") ^ element.state();
     let mut classes = classes(old).chain(new.selector_classes.iter().cloned());
+    let states = |element| custom_states(element).map(|state| GenericAtomIdent(state.into()));
+    let mut states = states(old).chain(states(element.element()));
     let mut attrs = snapshot.changed_attrs.iter();
     snapshot.id_changed && (id(old) || id(element.element()))
         || snapshot.class_changed
             && classes.any(|class| data.might_have_nth_of_class_dependency(&class))
-        || attrs.any(|name| data.might_have_nth_of_attribute_dependency(name))
+        || attrs.any(|name| {
+            data.might_have_nth_of_attribute_dependency(name)
+                || &*name.0 == CUSTOM_STATES
+                    && states.any(|state| data.has_nth_of_custom_state_dependency(&state))
+        })
         || data.has_nth_of_state_dependency(state)
 }
 
@@ -546,6 +564,19 @@ fn invalidate_relative_selectors(
                 }
             }
             for attr in &snapshot.changed_attrs {
+                if &*attr.0 == CUSTOM_STATES {
+                    for state in custom_states(old).chain(custom_states(element.element())) {
+                        let state = GenericAtomIdent(state.into());
+                        for dependency in map
+                            .custom_state_affecting_selectors
+                            .get(&state)
+                            .into_iter()
+                            .flatten()
+                        {
+                            collector.add_dependency(dependency, *element, scope);
+                        }
+                    }
+                }
                 if let Some(dependencies) = map.other_attribute_affecting_selectors.get(attr) {
                     for dependency in dependencies {
                         collector.add_dependency(dependency, *element, scope);
@@ -811,6 +842,7 @@ impl SelectorElement for NodeRef<'_> {
         match pseudo {
             NonTSPseudoClass::Lang(lang) => self.match_element_lang(None, lang),
             NonTSPseudoClass::Visited => false,
+            NonTSPseudoClass::CustomState(state) => self.has_custom_state(&state.0),
             _ => self.state().intersects(pseudo.state_flag()),
         }
     }
@@ -870,8 +902,8 @@ impl SelectorElement for NodeRef<'_> {
         self.parent_node()
             .is_some_and(|parent| parent.0.id == self.doc().root)
     }
-    fn has_custom_state(&self, _: &AtomIdent) -> bool {
-        false
+    fn has_custom_state(&self, state: &AtomIdent) -> bool {
+        custom_states(self.element()).any(|other| *state.0 == *other)
     }
     fn add_element_unique_hashes(&self, filter: &mut selectors::bloom::BloomFilter) -> bool {
         style::bloom::each_relevant_element_hash(*self, |hash| {
@@ -952,7 +984,9 @@ impl<'a> TElement for NodeRef<'a> {
         }
     }
 
-    fn each_custom_state<F: FnMut(&AtomIdent)>(&self, _: F) {}
+    fn each_custom_state<F: FnMut(&AtomIdent)>(&self, mut each: F) {
+        custom_states(self.element()).for_each(|state| each(&GenericAtomIdent(state.into())));
+    }
 
     fn each_part<F: FnMut(&AtomIdent)>(&self, mut callback: F) {
         for part in part_names(self.element()) {

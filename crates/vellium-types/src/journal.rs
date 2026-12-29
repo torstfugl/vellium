@@ -165,8 +165,8 @@ impl ElementState {
     /// can match it.
     pub const TOUCHED: Self = Self(1 << 16);
     pub const OUT_OF_RANGE: Self = Self(1 << 17);
-    /// A custom element that takes part in constraint validation.
-    pub const VALIDATES: Self = Self(1 << 18);
+    /// A custom element that takes part in forms.
+    pub const FORM_ASSOCIATED: Self = Self(1 << 18);
 
     pub const fn from_bits(bits: u32) -> Option<Self> {
         if bits >> 19 == 0 {

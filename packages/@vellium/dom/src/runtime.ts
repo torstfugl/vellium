@@ -12,6 +12,7 @@ export * from "./html-elements.js";
 import "./popover.js";
 export * from "./form-elements.js";
 export { HTMLDetailsElement } from "./details.js";
+export { CustomStateSet, ElementInternals } from "./element-internals.js";
 export {
   Event, CompositionEvent, CustomEvent, EventTarget, DOMException, ErrorEvent, PromiseRejectionEvent, FocusEvent, InputEvent, KeyboardEvent, MouseEvent, PointerEvent,
   ProgressEvent, SubmitEvent, ToggleEvent, UIEvent, WheelEvent, Window,

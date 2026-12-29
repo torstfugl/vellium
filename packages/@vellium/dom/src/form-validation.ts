@@ -8,8 +8,9 @@
 // a constraint. Those are looked at again before the engine is asked for
 // something, once for all that changed.
 
+import { isFormAssociated } from "./custom-elements.js";
 import {
-  disabledControl, Document, Element, exposeInterface, focusable, formControls, formFor, formHooks, HTMLButtonElement, HTMLElement, HTMLFormElement,
+  associationHooks, disabledControl, Document, Element, exposeInterface, focusable, formControls, formFor, formHooks, HTMLButtonElement, HTMLElement, HTMLFormElement,
   HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, implementsNode, noteControl, stateOn, textOf,
 } from "./document.js";
 import { dispatchTrustedEvent, Event } from "./events.js";
@@ -336,7 +337,10 @@ function report(controls: readonly Element[]): boolean {
 Object.assign(formHooks, {
   attributeChanged(control: Element, name: string): void {
     if (implementsNode(control, HTMLElement) && control.localName === "fieldset") {
-      for (const each of formControls(control)) changed(each);
+      for (const each of formControls(control)) {
+        changed(each);
+        if (isFormAssociated(each)) associationHooks.check(each);
+      }
       return;
     }
     if (name === "required" && implementsNode(control, HTMLInputElement) && control.type === "radio") made.requiredRadios = true;
@@ -372,7 +376,7 @@ Object.assign(formHooks, {
     for (const control of controls) formHooks.touched(control, true);
     return report(controls);
   },
-} satisfies typeof formHooks);
+} satisfies Omit<typeof formHooks, "entries">);
 
 const token = Symbol("ValidityState constructor");
 const validities = new WeakMap<object, ValidityState>();

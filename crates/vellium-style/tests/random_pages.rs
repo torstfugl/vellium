@@ -29,7 +29,7 @@ const ROOTS: u32 = 400;
 /// roots.
 const SHEETS: [u32; 3] = [900, 901, 902];
 
-const ATOMS: [(&str, u32); 25] = [
+const ATOMS: [(&str, u32); 26] = [
     ("http://www.w3.org/1999/xhtml", 4),
     ("html", 1),
     ("body", 1),
@@ -55,7 +55,11 @@ const ATOMS: [(&str, u32); 25] = [
     ("style", 2),
     ("width", 3),
     ("--a", 3),
+    (STATES, 2),
 ];
+
+/// The attribute that has the names that `:state()` matches.
+const STATES: &str = "-vellium-states";
 
 fn atom(name: &str, kind: u32) -> u32 {
     let index = ATOMS.iter().position(|&atom| atom == (name, kind));
@@ -147,6 +151,7 @@ impl Random {
                     ":nth-child(odd of :hover)",
                     ":nth-child(2 of .a, .b)",
                     ":nth-last-child(1 of .a)",
+                    ":nth-child(2 of :state(on))",
                     ":nth-last-child(1 of :empty)",
                     ":nth-child(1 of .a > .b, .a + .b)",
                     ":empty",
@@ -164,6 +169,8 @@ impl Random {
                     ":disabled",
                     ":enabled",
                     ":any-link",
+                    ":state(on)",
+                    ":state(off)",
                 ]);
             }
             3 => {
@@ -322,7 +329,7 @@ impl Random {
     }
 
     fn attr(&mut self, node: u32) -> Edit {
-        let (name, values): (_, &[_]) = match self.below(18) {
+        let (name, values): (_, &[_]) = match self.below(20) {
             0 => ("id", &["", "i", "j"]),
             1 | 2 => ("data-x", &["", "v", "V", "w v"]),
             3 => ("type", &["text", "TEXT", "checkbox"]),
@@ -335,6 +342,7 @@ impl Random {
             12 => ("disabled", &[""]),
             13 => ("href", &["/"]),
             14 => ("style", &["width: 3px", "--a: 7px", "display: none", ""]),
+            15 | 16 => (STATES, &["on", "off", "on off"]),
             _ => ("part", &["p", "q"]),
         };
         let value = (!self.one_in(4)).then(|| self.pick(values).to_owned());
@@ -1031,6 +1039,12 @@ fn a_changed_sibling_counts_for_nth_child_of() {
         assert_restyled([rule, ""], &edits);
         assert_restyled(["", rule], &edits);
     }
+    let rule = "span:nth-child(2 of :state(on)) { width: 7px }";
+    let state = [set(116, STATES, "on"), Edit::Update];
+    let edits = [&state[..], &[set(111, STATES, "off on"), Edit::Update]].concat();
+    assert_restyled([rule, ""], &edits);
+    let edits = [&edits[..], &[set(111, STATES, "off")]].concat();
+    assert_restyled([rule, ""], &edits);
 }
 
 /// Between the changed element and the one beside the anchor is one that no
