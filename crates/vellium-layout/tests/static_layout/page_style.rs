@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: MIT
+//! New styles on the body element, in place of a new layout of the page.
+//! `cargo test --release -p vellium-layout --test static_layout page_style -- --ignored --nocapture`
+//! prints what they cost.
+use std::time::{Duration, Instant};
+
+use vellium_layout::StaticDocument;
+use vellium_types::{
+    engine::{DocumentEngine, ScrollbarTheme},
+    render::resource_channel,
+};
+
+use super::{
+    BODY, Fixture, HTML,
+    accessibility::engine,
+    editor::{Edits, sentence},
+    incremental::{Random, dump},
+    query_tests::input,
+};
+
+const CSS: &str = "
+    body { margin: 0; font: 15px/1.5 sans-serif }
+    p { margin: 0 0 8px } .side { display: flex }";
+
+/// Puts blocks right in the body or in an element in it, which it returns.
+fn page(edits: &mut Edits, blocks: usize, wrapped: bool) -> u32 {
+    let parent = if wrapped {
+        let around = edits.create("div");
+        edits.insert(BODY, around, 0);
+        around
+    } else {
+        BODY
+    };
+    for index in 0..blocks {
+        let block = edits.create("p");
+        let text = edits.create_text(&sentence(index, 9));
+        edits.insert(block, text, 0);
+        edits.insert(parent, block, 0);
+    }
+    parent
+}
+
+/// Blocks right in the body keep their layout, as in any other element.
+#[test]
+fn a_new_style_for_the_body_lays_out_only_the_body() {
+    let pack = Fixture::new(CSS).pack();
+    let work = |blocks: usize, name: &str, value: &str| {
+        let mut updated = engine(&pack);
+        let mut reference = engine(&pack).with_full_layout(true);
+        let mut edits = Edits::new();
+        page(&mut edits, blocks, false);
+        let frame = input();
+        let mut work = 0;
+        for value in ["", value, ""] {
+            edits.inline_style(BODY, name, value);
+            edits.flush(&mut [&mut updated, &mut reference]);
+            updated.update_layout(&frame).unwrap();
+            reference.update_layout(&frame).unwrap();
+            let counts = updated.layout_counts();
+            work = counts.layouts_recomputed + counts.boxes_visited;
+            let shown = dump(updated.snapshot().0);
+            assert_eq!(shown, dump(reference.snapshot().0), "{name}: {value}");
+        }
+        work
+    };
+    for (name, value) in [
+        ("background-color", "red"),
+        ("user-select", "none"),
+        ("opacity", "0.5"),
+        ("padding-top", "5px"),
+    ] {
+        let few = work(20, name, value);
+        assert!(few < 40, "{name}: {few}");
+        assert!(work(400, name, value) < few + 40, "{name}");
+    }
+}
+
+/// The body gives the viewport its background and `overflow`, and can have the
+/// rules for its scrollbars. `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds.
+#[test]
+fn styles_of_the_body_reach_the_viewport() {
+    const VALUES: [(&str, &[&str]); 20] = [
+        ("background-color", &["red", "transparent"]),
+        ("background-image", &["linear-gradient(red, blue)"]),
+        ("overflow", &["hidden", "scroll", "clip"]),
+        ("overflow-x", &["auto", "scroll"]),
+        ("contain", &["paint", "layout"]),
+        ("display", &["flex", "none", "contents", "flow-root"]),
+        ("position", &["relative", "absolute"]),
+        ("float", &["left"]),
+        ("direction", &["rtl"]),
+        ("margin", &["20px", "-5px"]),
+        ("padding", &["9px"]),
+        ("width", &["300px", "1200px"]),
+        ("height", &["100%", "40px"]),
+        ("transform", &["translateY(30px)", "scale(2)"]),
+        ("scrollbar-width", &["thin", "none"]),
+        ("scrollbar-gutter", &["stable"]),
+        ("color", &["green"]),
+        ("cursor", &["pointer"]),
+        ("opacity", &["0.5"]),
+        ("user-select", &["none"]),
+    ];
+    let css = "
+        .bars::-webkit-scrollbar { width: 9px; height: 7px; background: currentcolor }
+        .out { position: absolute; bottom: 0; width: 30px; height: 30px }";
+    let pack = Fixture::new(&format!("{CSS}{css}")).pack();
+    let mut kept = 0;
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..24".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+        let mut random = Random(seed * 7919 + 1);
+        let mut frame = input();
+        if seed % 3 == 2 {
+            frame.media.scrollbars.theme = ScrollbarTheme::MacOverlay;
+        }
+        let mut updated = engine(&pack);
+        let mut reference = engine(&pack).with_full_layout(true);
+        let mut edits = Edits::new();
+        let blocks = random.pick(&[3, 16, 80]);
+        page(&mut edits, blocks, seed % 2 == 0);
+        edits.element(BODY, "div", &[("class", "out")]);
+        let mut log = String::new();
+        for _ in 0..30 {
+            for _ in 0..=random.below(2) {
+                let node = if random.below(6) == 0 { HTML } else { BODY };
+                if random.below(12) == 0 {
+                    let class = random.pick(&["bars", "side", ""]);
+                    edits.attribute(node, "class", class);
+                    log += &format!("{node} class {class}\n");
+                    continue;
+                }
+                let (name, values) = random.pick(&VALUES);
+                let value = if random.below(2) == 0 {
+                    ""
+                } else {
+                    random.pick(values)
+                };
+                edits.inline_style(node, name, value);
+                log += &format!("{node} {name}: {value}\n");
+            }
+            edits.flush(&mut [&mut updated, &mut reference]);
+            updated.update_layout(&frame).unwrap();
+            reference.update_layout(&frame).unwrap();
+            let shown = dump(updated.snapshot().0);
+            assert_eq!(shown, dump(reference.snapshot().0), "seed {seed}\n{log}");
+            let work = |of: &StaticDocument<'_>| of.layout_counts().boxes_visited;
+            kept += usize::from(work(&updated) * 2 < work(&reference));
+        }
+    }
+    assert!(kept > 40, "{kept}");
+}
+
+#[test]
+#[ignore = "prints timings"]
+fn body_style_cost() {
+    let pack = Fixture::new(CSS).pack();
+    let frame = input();
+    for blocks in [1000, 10000] {
+        for (place, wrapped, on_body) in [
+            ("body, blocks in it", false, true),
+            ("body, blocks in a div", true, true),
+            ("div with the blocks", true, false),
+        ] {
+            let (send, updates) = resource_channel();
+            let url = "https://app.test/index.html".parse().unwrap();
+            let mut engine = StaticDocument::from_pack(&pack, url, send)
+                .unwrap()
+                .with_visible_scrollbars(true);
+            let mut edits = Edits::new();
+            let around = page(&mut edits, blocks, wrapped);
+            let node = if on_body { BODY } else { around };
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&frame).unwrap();
+            println!("{blocks} blocks, {place}");
+            for (name, values) in [
+                ("color", ["red", "blue"]),
+                ("background-color", ["red", "blue"]),
+                ("cursor", ["grabbing", "auto"]),
+                ("user-select", ["none", "auto"]),
+                ("--own", ["1px", "2px"]),
+                ("opacity", ["0.9", "0.8"]),
+                ("padding-top", ["1px", "2px"]),
+                ("class", ["unknown", "other"]),
+            ] {
+                let mut samples: Vec<Duration> = (0..10)
+                    .map(|run| {
+                        if name == "class" {
+                            edits.attribute(node, name, values[run % 2]);
+                        } else {
+                            edits.inline_style(node, name, values[run % 2]);
+                        }
+                        let start = Instant::now();
+                        edits.flush(&mut [&mut engine]);
+                        engine.update_layout(&frame).unwrap();
+                        let elapsed = start.elapsed();
+                        while updates.try_recv().is_ok() {}
+                        elapsed
+                    })
+                    .collect();
+                samples.sort();
+                let counts = engine.layout_counts();
+                println!(
+                    "  {name:<17} {:>8.2} ms  laid out {:>5}  shaped {:>5}  visited {:>5}  changed {:>5}",
+                    samples[5].as_secs_f64() * 1000.0,
+                    counts.layouts_recomputed + counts.segments_recomputed,
+                    counts.paragraphs_shaped,
+                    counts.boxes_visited,
+                    counts.fragments_changed,
+                );
+                if name != "class" {
+                    edits.inline_style(node, name, "");
+                }
+            }
+        }
+    }
+}

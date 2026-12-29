@@ -60,6 +60,8 @@ mod incremental;
 mod inline_tests;
 #[path = "static_layout/offsets.rs"]
 mod offset_tests;
+#[path = "static_layout/page_style.rs"]
+mod page_style_tests;
 #[path = "static_layout/pages.rs"]
 mod pages;
 #[path = "static_layout/popover.rs"]

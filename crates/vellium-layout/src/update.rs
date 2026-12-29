@@ -89,6 +89,8 @@ impl LayoutEngine {
             (Some(old), Some(changes)) if old.viewport == viewport && !tree.calcs.is_crowded() => {
                 let mut dirty = Dirty {
                     document,
+                    cascade,
+                    bars: &bars,
                     boxes: &tree.boxes,
                     principals: &principals,
                     units: FxHashSet::default(),
@@ -96,10 +98,18 @@ impl LayoutEngine {
                     splices: FxHashMap::default(),
                     rejected: Default::default(),
                     seen: FxHashSet::default(),
+                    canvas: false,
                 };
                 let keeps = dirty.collect(changes);
                 tree.counts.splices_rejected = dirty.rejected;
-                keeps.then_some((dirty.units, dirty.parts, dirty.splices, changes))
+                let Dirty {
+                    units,
+                    parts,
+                    splices,
+                    canvas,
+                    ..
+                } = dirty;
+                keeps.then_some((units, parts, splices, canvas, changes))
             }
             _ => None,
         };
@@ -129,7 +139,10 @@ impl LayoutEngine {
         };
         let full = dirty.is_none();
         let root = match (dirty, kept_root) {
-            (Some((units, parts, splices, changes)), Some(root)) => {
+            (Some((units, parts, splices, canvas, changes)), Some(root)) => {
+                if canvas {
+                    tree.boxes.mark_stale(root);
+                }
                 update.rebuild(&mut tree, &units, splices);
                 update.restyle_parts(&mut tree, &parts);
                 update.check_tables(&mut tree);
@@ -301,6 +314,8 @@ fn mark_subtree_stale(boxes: &mut Boxes, id: Id) {
 /// Finds the boxes that a set of changes makes wrong.
 struct Dirty<'a, 'c> {
     document: &'a Document,
+    cascade: &'a Cascade<'a>,
+    bars: &'a Bars,
     boxes: &'a Boxes,
     principals: &'a Principals,
     /// Elements whose own box has to be built again.
@@ -312,11 +327,14 @@ struct Dirty<'a, 'c> {
     /// Child list changes that build a long stack again, by reason.
     rejected: [u64; SpliceFallback::ALL.len()],
     seen: FxHashSet<NodeId>,
+    /// Whether the viewport can have another background.
+    canvas: bool,
 }
 
 impl<'c> Dirty<'_, 'c> {
     /// Returns whether the update can keep the tree. The styles of the root
-    /// and body elements reach the viewport, so they start it over.
+    /// element reach the viewport, so they start it over, as do those of the
+    /// body that change how the viewport scrolls.
     fn collect(&mut self, changes: &'c LayoutChanges) -> bool {
         let root = self.document.root();
         if changes.content.contains(&root) || changes.children.contains_key(&root) {
@@ -351,10 +369,16 @@ impl<'c> Dirty<'_, 'c> {
             self.mark(node);
         }
         for &node in &changes.styles {
-            if matches!(self.document.html_element(node), Some("html" | "body"))
+            if self.document.html_element(node) == Some("html")
                 || self.document.parent(node) == Some(root)
             {
                 return false;
+            }
+            if self.document.html_element(node) == Some("body") {
+                if !self.keeps_viewport(node) {
+                    return false;
+                }
+                self.canvas = true;
             }
             if !changes.hidden.contains(&node) || !self.stays_hidden(node) {
                 self.restyled(node);
@@ -379,6 +403,20 @@ impl<'c> Dirty<'_, 'c> {
         self.rejected[SpliceFallback::ParentChanged as usize] +=
             (planned - self.splices.len()) as u64;
         true
+    }
+
+    /// Whether the viewport scrolls as it did before the body got its style.
+    fn keeps_viewport(&self, body: NodeId) -> bool {
+        let old = self.principals.get(&body).map(|&id| &self.boxes[id]);
+        let old = old.and_then(|old| old.css.as_ref());
+        let (Some(old), Some(new)) = (old, self.document.computed_style(body)) else {
+            return false;
+        };
+        let (a, b) = (old.get_box(), new.get_box());
+        a.overflow_x == b.overflow_x
+            && a.overflow_y == b.overflow_y
+            && a.contain == b.contain
+            && !self.bars.are_styled_by(self.document, self.cascade, body)
     }
 
     /// The changed child lists. An element whose new style puts its box in

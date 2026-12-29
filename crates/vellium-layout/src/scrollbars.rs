@@ -216,6 +216,22 @@ impl Bars {
     pub fn remove(&mut self, id: Id) {
         self.0.remove(&id);
     }
+
+    /// Whether the rules for the scrollbars of an element apply to one of
+    /// these, or can from now on.
+    pub fn are_styled_by(
+        &self,
+        document: &Document,
+        cascade: &Cascade<'_>,
+        element: NodeId,
+    ) -> bool {
+        self.0
+            .values()
+            .any(|bar| bar.owner == element && bar.custom)
+            || cascade
+                .scrollbar_style(document, element, &PseudoElement::WebkitScrollbar, &[])
+                .is_some()
+    }
 }
 
 #[derive(Debug)]
