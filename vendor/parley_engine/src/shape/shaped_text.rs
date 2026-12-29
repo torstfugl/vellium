@@ -100,6 +100,23 @@ impl FontMetrics {
         Some(Self::from_face_metrics(&font_ref, &metrics, font_size))
     }
 
+    /// The units per em and the metrics of a run in `font`.
+    pub(crate) fn of_run(
+        font: &FontInstance,
+        font_size: f32,
+        normalized_coords: &[harfrust::font::NormalizedCoord],
+    ) -> (f32, Self) {
+        let font_ref =
+            skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).unwrap();
+        let metrics = skrifa::metrics::Metrics::new(
+            &font_ref,
+            skrifa::prelude::Size::new(font_size),
+            normalized_coords,
+        );
+        let font_metrics = Self::from_face_metrics(&font_ref, &metrics, font_size);
+        (metrics.units_per_em as f32, font_metrics)
+    }
+
     fn from_face_metrics(
         _font: &skrifa::FontRef<'_>,
         metrics: &skrifa::metrics::Metrics,
@@ -238,6 +255,14 @@ impl ShapedText {
         parts.fonts.shrink_to_fit();
         parts.normalized_coords.shrink_to_fit();
         parts.features.shrink_to_fit();
+    }
+
+    /// A copy without unused capacity.
+    pub(crate) fn compact(&self) -> Self {
+        Self {
+            parts: Arc::new(Parts::clone(&self.parts)),
+            has_safe_to_concat_flags: self.has_safe_to_concat_flags,
+        }
     }
 
     /// Clear the result, retaining capacity that no clone shares.
@@ -392,6 +417,7 @@ impl ShapedText {
         font: &FontInstance,
         glyph_buffer: &harfrust::Buffer,
         normalized_coords: &[harfrust::font::NormalizedCoord],
+        (units_per_em, font_metrics): (f32, FontMetrics),
     ) {
         debug_assert_eq!(
             range.char_range.len(),
@@ -426,17 +452,6 @@ impl ShapedText {
                 parts.fonts.push(font.clone());
                 index
             });
-
-        let font = &parts.fonts[font_index];
-        let font_ref =
-            skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).unwrap();
-        let metrics = skrifa::metrics::Metrics::new(
-            &font_ref,
-            skrifa::prelude::Size::new(options.font_size),
-            normalized_coords,
-        );
-        let units_per_em = metrics.units_per_em as f32;
-        let font_metrics = FontMetrics::from_face_metrics(&font_ref, &metrics, options.font_size);
 
         // `HarfRust` returns glyphs in visual order, so we need to process them as such while
         // maintaining logical ordering of clusters.

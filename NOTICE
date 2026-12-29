@@ -32,7 +32,8 @@ Linebender Parley Engine 0.13.0, used under MIT, in vendor/parley_engine.
 Commit 32a137efbb228ad0b1c6a46b979dfb55d4584eae. The original MIT and
 Apache-2.0 licence texts remain with the source. See
 vendor/parley_engine/PATCHES.md for the local changes to macOS font metrics,
-line break overrides, shared text and the fonts of repeated characters.
+line break overrides, shared text, the fonts of repeated characters, kept font
+metrics and kept buffers.
 
 Taffy 0.16.0 by the Taffy developers, used under MIT, in vendor/taffy. Commit
 497de49c200daee81a18ce627bec98d5340ae57a. See vendor/taffy/PATCHES.md for the

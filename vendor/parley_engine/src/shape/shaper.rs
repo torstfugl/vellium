@@ -9,7 +9,7 @@ use linebender_resource_handle::{Blob, FontData};
 use parlance::{FontFeature, FontVariation, Language};
 
 use crate::{
-    Analysis, CharInfo, ShapedText,
+    Analysis, CharInfo, FontMetrics, ShapedText,
     itemize::{Item, Segment, TextRange},
     lru_cache::LruCache,
     shape::{CharCluster, cache},
@@ -94,6 +94,10 @@ pub struct Shaper {
     shape_data_cache: LruCache<cache::ShapeDataKey, harfrust::Font>,
     shape_instance_cache: LruCache<cache::ShapeInstanceId, harfrust::Font>,
     shape_plan_cache: LruCache<cache::ShapePlanId, harfrust::ShapePlan>,
+    /// The units per em and the metrics of runs.
+    metrics_cache: LruCache<cache::MetricsId, (f32, FontMetrics)>,
+    /// What text is shaped into before it is copied without unused capacity.
+    scratch: Option<ShapedText>,
     buffer: harfrust::Buffer,
     features: Vec<harfrust::Feature>,
     char_cluster: CharCluster,
@@ -106,6 +110,8 @@ impl Default for Shaper {
             shape_data_cache: LruCache::new(MAX_ENTRIES),
             shape_instance_cache: LruCache::new(MAX_ENTRIES),
             shape_plan_cache: LruCache::new(MAX_ENTRIES),
+            metrics_cache: LruCache::new(MAX_ENTRIES),
+            scratch: None,
             buffer: harfrust::Buffer::new(),
             features: Vec::new(),
             char_cluster: CharCluster::default(),
@@ -158,6 +164,40 @@ impl Shaper {
         text: &str,
         analysis: &Analysis,
         // TODO: rename to something like `user_data` (s.t. we don't assume it's a style per se).
+        char_style_indices: &[u16],
+        items: impl IntoIterator<Item = Item<'options>>,
+        select_font: impl FontSelector,
+        produce_safe_to_concat_flags: bool,
+        shaped_text: &mut ShapedText,
+    ) {
+        /// The most text to keep room for.
+        const MAX_SCRATCH: usize = 4096;
+
+        let small = text.len() <= MAX_SCRATCH;
+        let mut scratch = self.scratch.take().filter(|_| small).unwrap_or_default();
+        self.shape_into(
+            text,
+            analysis,
+            char_style_indices,
+            items,
+            select_font,
+            produce_safe_to_concat_flags,
+            &mut scratch,
+        );
+        if small {
+            *shaped_text = scratch.compact();
+            scratch.clear();
+            self.scratch = Some(scratch);
+        } else {
+            scratch.shrink_to_fit();
+            *shaped_text = scratch;
+        }
+    }
+
+    fn shape_into<'options>(
+        &mut self,
+        text: &str,
+        analysis: &Analysis,
         char_style_indices: &[u16],
         items: impl IntoIterator<Item = Item<'options>>,
         mut select_font: impl FontSelector,
@@ -238,7 +278,6 @@ impl Shaper {
             char_count,
             "All characters must have been processed"
         );
-        shaped_text.shrink_to_fit();
     }
 }
 
@@ -384,6 +423,14 @@ fn shape_segment(
         )
         .expect("buffer direction and script match the shape plan");
 
+        let metrics = scx.metrics_cache.entry(
+            cache::MetricsKey::new(
+                cache::ShapeDataKey::new(font.font.data.id(), font.font.index),
+                options.font_size,
+                instance.normalized_coords(),
+            ),
+            || FontMetrics::of_run(font, options.font_size, instance.normalized_coords()),
+        );
         shaped_text.push_run(
             text,
             range,
@@ -395,6 +442,7 @@ fn shape_segment(
             font,
             buffer,
             instance.normalized_coords(),
+            *metrics,
         );
     };
 

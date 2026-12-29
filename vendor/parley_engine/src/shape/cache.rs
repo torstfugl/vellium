@@ -170,3 +170,50 @@ impl<'a> From<ShapePlanKey<'a>> for ShapePlanId {
         }
     }
 }
+
+pub(crate) struct MetricsId {
+    font: ShapeDataKey,
+    /// The bits of the font size.
+    font_size: u32,
+    normalized_coords: Box<[harfrust::font::NormalizedCoord]>,
+}
+
+pub(crate) struct MetricsKey<'a> {
+    font: ShapeDataKey,
+    font_size: u32,
+    normalized_coords: &'a [harfrust::font::NormalizedCoord],
+}
+
+impl<'a> MetricsKey<'a> {
+    pub(crate) const fn new(
+        font: ShapeDataKey,
+        font_size: f32,
+        normalized_coords: &'a [harfrust::font::NormalizedCoord],
+    ) -> Self {
+        Self {
+            font,
+            font_size: font_size.to_bits(),
+            normalized_coords,
+        }
+    }
+}
+
+impl<'a> Equivalent<MetricsId> for MetricsKey<'a> {
+    #[inline(always)]
+    fn equivalent(&self, key: &MetricsId) -> bool {
+        self.font == key.font
+            && self.font_size == key.font_size
+            && *self.normalized_coords == *key.normalized_coords
+    }
+}
+
+impl<'a> From<MetricsKey<'a>> for MetricsId {
+    #[inline(always)]
+    fn from(key: MetricsKey<'a>) -> Self {
+        Self {
+            font: key.font,
+            font_size: key.font_size,
+            normalized_coords: key.normalized_coords.into(),
+        }
+    }
+}
