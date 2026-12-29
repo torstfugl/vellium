@@ -2846,6 +2846,10 @@ impl<'a> SelectorVisitor for StylistSelectorVisitor<'a> {
                 self.state_dependencies.insert(p.state_flag());
                 self.document_state_dependencies
                     .insert(p.document_state_flag());
+                // No state stands for the language, which comes from this.
+                if matches!(*p, NonTSPseudoClass::Lang(..)) {
+                    self.attribute_dependencies.insert(local_name!("lang"));
+                }
 
                 if self.in_selector_list_of.relevant_to_nth_of_dependencies() {
                     self.nth_of_state_dependencies.insert(p.state_flag());

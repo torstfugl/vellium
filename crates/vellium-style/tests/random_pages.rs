@@ -530,3 +530,22 @@ fn parts_follow_the_attributes_that_name_them() {
     let edits = [&inner[..], &export, &[set(110, "exportparts", "")]].concat();
     assert_restyled([rule, ""], &edits);
 }
+
+#[test]
+fn a_language_reaches_what_is_in_the_element() {
+    for rules in [
+        [":lang(en) { width: 7px }", ""],
+        ["div:has(span:lang(en)) { width: 7px }", ""],
+        ["", "span:lang(en) { width: 7px }"],
+        ["", "::slotted(:lang(en)) { width: 7px }"],
+    ] {
+        let edits = [set(101, "lang", "en"), Edit::Update, set(101, "lang", "de")];
+        assert_restyled(rules, &edits);
+        // A class changes in an element that inherits its language.
+        let rules = rules.map(|rule| rule.replace(":lang", ".a:lang"));
+        let class = |class| [102, 116].map(|node| set(node, "class", class));
+        let language = [set(101, "lang", "en")];
+        let edits = [&language[..], &class("a"), &[Edit::Update], &class("b")].concat();
+        assert_restyled(rules.each_ref().map(String::as_str), &edits);
+    }
+}

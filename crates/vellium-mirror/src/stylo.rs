@@ -1035,7 +1035,7 @@ impl<'a> TElement for NodeRef<'a> {
     }
     fn match_element_lang(&self, override_lang: Option<Option<AttrValue>>, lang: &Lang) -> bool {
         let language = override_lang.unwrap_or_else(|| {
-            std::iter::successors(Some(*self), TNode::parent_element)
+            std::iter::successors(Some(*self), TNode::parent_element_or_host)
                 .find_map(|node| node.lang_attr())
         });
         language.is_some_and(|value| {
@@ -1704,6 +1704,13 @@ impl Document {
             let mut snapshot_map = SnapshotMap::new();
             let mut reaches = FxHashMap::default();
             let sibling_rules = std::cell::LazyCell::new(|| self.sibling_rules(stylist));
+            // What is in an element has its language, and so can `:has()`
+            // anchors around it.
+            let sees_languages = std::cell::LazyCell::new(|| {
+                let lang = GenericAtomIdent(markup5ever::local_name!("lang"));
+                self.rules_in_effect(stylist)
+                    .any(|data| data.might_have_attribute_dependency(&lang))
+            });
             for (&id, old) in &self.snapshots {
                 let Some(node) = self.node(id) else {
                     continue;
@@ -1721,6 +1728,9 @@ impl Document {
                     match &*attr.0 {
                         "part" => element.add_hint(RestyleHint::RESTYLE_SELF),
                         "exportparts" => element.restyle_parts(),
+                        "lang" if *sees_languages => {
+                            NodeRef(root.0).add_hint(RestyleHint::restyle_subtree())
+                        }
                         _ => {}
                     }
                 }
@@ -1944,15 +1954,22 @@ impl Document {
             .collect()
     }
 
-    /// What the rules in effect see of the siblings before an element.
-    fn sibling_rules<'a>(&'a self, stylist: &'a Stylist) -> SiblingRules<'a> {
+    /// The rules of the document and of each shadow root.
+    fn rules_in_effect<'a>(
+        &'a self,
+        stylist: &'a Stylist,
+    ) -> impl Iterator<Item = &'a CascadeData> {
         let document = stylist.iter_origins().map(|(data, _)| data);
         // Shadow roots with the same sheets share their rules.
         let mut seen = FxHashSet::default();
         let shadow = self.shadow_styles.values().map(|data| &**data);
-        let shadow = shadow.filter(|&data| seen.insert(std::ptr::from_ref(data)));
+        document.chain(shadow.filter(move |&data| seen.insert(std::ptr::from_ref(data))))
+    }
+
+    /// What the rules in effect see of the siblings before an element.
+    fn sibling_rules<'a>(&'a self, stylist: &'a Stylist) -> SiblingRules<'a> {
         let mut rules = SiblingRules::default();
-        for data in document.chain(shadow) {
+        for data in self.rules_in_effect(stylist) {
             let reach = data.sibling_reach();
             rules.adjacent = rules.adjacent.max(reach.adjacent());
             if reach.counts() {
@@ -2069,9 +2086,7 @@ impl Document {
         // Without such a rule no anchor depends on the elements beside it, and
         // a long child list need not be gone through.
         let siblings_searched = std::cell::LazyCell::new(|| {
-            let document = stylist.iter_origins().map(|(data, _)| data);
-            let shadow = self.shadow_styles.values().map(|data| &**data);
-            document.chain(shadow).any(|data| {
+            self.rules_in_effect(stylist).any(|data| {
                 data.relative_invalidation_map_attributes()
                     .searches_siblings
             })

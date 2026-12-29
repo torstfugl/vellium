@@ -170,14 +170,16 @@ where
     fn get_lang(&self) -> Option<AttrValue> {
         let mut current = *self;
         loop {
-            let lang = match self.snapshot() {
+            let lang = match current.snapshot() {
                 Some(snapshot) if snapshot.has_attrs() => snapshot.lang_attr(),
                 _ => current.element.lang_attr(),
             };
             if lang.is_some() {
                 return lang;
             }
-            current = current.parent_element()?;
+            current = current
+                .parent_element()
+                .or_else(|| current.containing_shadow_host())?;
         }
     }
 }

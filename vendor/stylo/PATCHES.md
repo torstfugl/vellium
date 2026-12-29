@@ -195,3 +195,12 @@ in a slot and have one. In `invalidation/element/relative_selector.rs`, it can
 be the anchor of a `:has()` in `.a:has(+ .b) ~ .c`. In
 `invalidation/element/state_and_attributes.rs`, the embedding can ask for the
 invalidation of an element without a style.
+
+## Take the language of an element from what is around it
+
+Upstream candidate. In `invalidation/element/element_wrapper.rs`, `get_lang`
+goes up to the ancestors, but looked at the snapshot of the element itself for
+each of them. With another class, an element whose parent has the `lang` no
+longer had a language before the change. It now also goes from a shadow tree to
+its host. In `stylist.rs`, a selector with `:lang()` counts as one that depends
+on the `lang` attribute, so that the embedding knows when to restyle for it.
