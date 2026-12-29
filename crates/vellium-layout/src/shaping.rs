@@ -129,11 +129,8 @@ impl Paragraph {
             single_line,
         } = &self.style;
         let text = self.text.as_str();
-        let spans = || {
-            let spans = spans.iter();
-            spans.map(|span| (span.range.clone(), span.styled(*single_line)))
-        };
-        let wraps = vellium_text::wraps_at_edges(text, &self.edges, spans());
+        let styles = spans.iter().map(|span| (span.range.clone(), &*span.style));
+        let wraps = vellium_text::wraps_at_edges(text, &self.edges, styles);
         let wrap = move |context: parley::LineBreakContext| wraps.get(context.byte);
         let mut builder = layout.style_run_builder(fonts, text, 1.0, true);
         let default = builder.push_style(parley::TextStyle {
@@ -146,13 +143,13 @@ impl Paragraph {
             builder.set_line_break_override(Some(&wrap));
         }
         let mut cursor = 0;
-        for (range, style) in spans() {
-            if cursor < range.start {
-                builder.push_style_run(default, cursor..range.start);
+        for span in spans {
+            if cursor < span.range.start {
+                builder.push_style_run(default, cursor..span.range.start);
             }
-            cursor = range.end;
-            let style = builder.push_style(style);
-            builder.push_style_run(style, range);
+            cursor = span.range.end;
+            let style = builder.push_style(span.styled(*single_line));
+            builder.push_style_run(style, span.range.clone());
         }
         if cursor < text.len() {
             builder.push_style_run(default, cursor..text.len());

@@ -32,10 +32,10 @@ impl Wraps {
 ///
 /// `edges` has the offset of each edge in the text and whether it starts a
 /// box. `spans` has the styles of the text, in order.
-pub fn wraps_at_edges<'a, B: Brush>(
+pub fn wraps_at_edges<'a, B: Brush + 'a>(
     text: &str,
     edges: &[(usize, bool)],
-    spans: impl Iterator<Item = (Range<usize>, TextStyle<'a, 'a, B>)>,
+    spans: impl Iterator<Item = (Range<usize>, &'a TextStyle<'static, 'static, B>)>,
 ) -> Wraps {
     if edges.is_empty() {
         return Wraps::default();
@@ -47,7 +47,7 @@ pub fn wraps_at_edges<'a, B: Brush>(
 fn analyze<B: Brush>(
     text: &str,
     edges: &[(usize, bool)],
-    spans: Vec<(Range<usize>, TextStyle<'_, '_, B>)>,
+    spans: Vec<(Range<usize>, &TextStyle<'_, '_, B>)>,
 ) -> Wraps {
     let mut wraps = Vec::new();
     let mut plain = text.to_owned();
@@ -65,7 +65,7 @@ fn analyze<B: Brush>(
         if style.white_space_collapse == WhiteSpaceCollapse::BreakSpaces {
             break_spaces.push(range.clone());
         }
-        configs.push((range, config(&style)));
+        configs.push((range, config(style)));
     }
     let mut analysis = Analysis::new();
     Analyzer::new().analyze(
@@ -129,9 +129,9 @@ fn analyze<B: Brush>(
 fn wraps_beside_words<B: Brush>(
     text: &str,
     edges: &[(usize, bool)],
-    spans: &[(Range<usize>, TextStyle<'_, '_, B>)],
+    spans: &[(Range<usize>, &TextStyle<'_, '_, B>)],
 ) -> Option<Wraps> {
-    let usual = |(_, style): &(_, TextStyle<'_, '_, B>)| {
+    let usual = |(_, style): &(_, &TextStyle<'_, '_, B>)| {
         style.word_break == WordBreak::Normal
             && style.line_break != LineBreak::Anywhere
             && style.white_space_collapse != WhiteSpaceCollapse::BreakSpaces
@@ -191,7 +191,7 @@ mod tests {
             }
         }
         let style = TextStyle::<[u8; 4]>::default();
-        let wraps = wraps_at_edges(&plain, &edges, std::iter::once((0..plain.len(), style)));
+        let wraps = wraps_at_edges(&plain, &edges, std::iter::once((0..plain.len(), &style)));
         wraps
             .0
             .into_iter()
@@ -228,7 +228,7 @@ mod tests {
             let mut style = TextStyle::<[u8; 4]>::default();
             style.line_break = [LineBreak::Strict, LineBreak::Loose][random(2) as usize];
             style.word_break = [WordBreak::Normal, WordBreak::BreakAll][random(2) as usize];
-            let spans = vec![(0..text.len(), style)];
+            let spans = vec![(0..text.len(), &style)];
             if let Some(wraps) = wraps_beside_words(&text, &edges, &spans) {
                 plain += usize::from(!edges.is_empty());
                 assert_eq!(wraps, analyze(&text, &edges, spans), "{text:?} {edges:?}");

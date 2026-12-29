@@ -79,9 +79,9 @@ pub struct Fonts {
     pub context: LazyFontContext,
     installed: InstalledFonts,
     pub layout: LayoutContext<TextBrush>,
-    /// Counts the changes to the fonts registered in `context`.
+    /// Counts the changes to the fonts registered in `context`, from 1.
     revision: u64,
-    shapers: shapers::Kept,
+    shapers: Shapers,
     set: Arc<document_fonts::FaceSet>,
     web: web_fonts::WebFaces,
     /// The ID of the font each document face registered, in `set` order.
@@ -105,8 +105,8 @@ impl Default for Fonts {
             context: installed.lazy_context(),
             installed,
             layout: LayoutContext::new(),
-            revision: 0,
-            shapers: Default::default(),
+            revision: 1,
+            shapers: Shapers::default(),
             set: Arc::default(),
             web: Default::default(),
             document_blobs: Vec::new(),
@@ -162,8 +162,12 @@ impl Fonts {
     }
 
     /// What other threads shape text with. It has the fonts registered now.
-    pub fn shapers(&self) -> Shapers {
-        Shapers::new(&self.context, self.revision, &self.shapers)
+    pub fn shapers(&mut self) -> Shapers {
+        if self.shapers.revision != self.revision {
+            let old = std::mem::take(&mut self.shapers);
+            self.shapers = old.renewed(&self.context, self.revision);
+        }
+        self.shapers.clone()
     }
 
     /// The provider of the metrics that font-relative CSS units resolve

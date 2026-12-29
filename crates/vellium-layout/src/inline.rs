@@ -1577,6 +1577,7 @@ impl BoxTree<'_> {
                 layout: Arc::clone(layout),
             });
         }
+        let mut boxes_around = None;
         // Going through the text for these takes about as long as breaking lines.
         let mut content = None;
         let fonts = &mut self.fonts;
@@ -1624,12 +1625,11 @@ impl BoxTree<'_> {
                     });
                     unbroken = Some(Shaped { boxes, layout });
                 }
-                let mut layout = unbroken
-                    .as_ref()
-                    .expect("shaped text")
-                    .layout
-                    .as_ref()
-                    .clone();
+                // The lines can be broken again, so they keep the shaping. Only
+                // others that are in use need a copy.
+                let shaped = unbroken.take().expect("shaped text");
+                let mut layout = Arc::unwrap_or_clone(shaped.layout);
+                boxes_around = Some(shaped.boxes);
                 let text_align = css.get_inherited_text().text_align;
                 layout.set_alignment(
                     vellium_text::text_align(text_align),
@@ -1709,7 +1709,13 @@ impl BoxTree<'_> {
                 layout
             },
         );
-        inline.unbroken = unbroken;
+        inline.unbroken = match boxes_around {
+            Some(boxes) => Some(Shaped {
+                boxes,
+                layout: Arc::clone(&layout),
+            }),
+            None => unbroken,
+        };
         let line_count = inline.line_count(&layout);
         let last = line_count.checked_sub(1).and_then(|i| layout.get(i));
         // Without text or boxes in the flow there is no line.
