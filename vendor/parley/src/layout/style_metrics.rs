@@ -175,6 +175,24 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
     }
 }
 
+/// Vellium: the advance of a space in the first available font of the root style.
+pub(crate) fn root_space_advance<B: Brush>(
+    rcx: &ResolveContext,
+    fcx: &mut FontContext,
+    styles: &[ResolvedStyle<B>],
+) -> f32 {
+    let mut query = fcx.collection.query(&mut fcx.source_cache);
+    let Some(style) = styles.first() else {
+        return 0.;
+    };
+    first_available_font(&mut query, rcx, style)
+        .and_then(|font| {
+            let variations = rcx.variations(style.font_variations).unwrap_or(&[]);
+            FontMetrics::space_advance(&font, style.font_size, variations)
+        })
+        .unwrap_or(style.font_size / 4.)
+}
+
 /// The metrics of a shaped run using `font` at `font_size`, if any: the shaper has then already
 /// computed the metrics this style needs. Only used at the font's default variation location,
 /// which covers the common non-variable-font case without re-resolving axes.

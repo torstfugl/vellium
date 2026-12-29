@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use parley::{Alignment, Glyph, InlineBoxKind, LineMetrics, PositionedLayoutItem};
 use rustc_hash::FxHashMap;
-use style::computed_values::{direction::T as Direction, white_space_collapse::T as Collapse};
+use style::computed_values::direction::T as Direction;
 use vellium_types::{
     NodeId, Point, Rect,
     fragment::{
@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     Id, decorations, editing,
-    inline::{Inline, OverflowMarker},
+    inline::{Inline, OverflowMarker, collapses_spaces},
     inline_paint::{PaintedSlice, Slices, WithBlocks},
     paint,
     relative::Piece,
@@ -371,14 +371,7 @@ impl Emitter<'_, '_> {
                         let mut inside = text_box;
                         // Without such a space a box can reach further than its
                         // line, before a negative margin.
-                        if metrics.hanging_advance > 0.0
-                            && css.is_some_and(|css| {
-                                matches!(
-                                    css.get_inherited_text().white_space_collapse,
-                                    Collapse::Collapse | Collapse::PreserveBreaks
-                                )
-                            })
-                        {
+                        if metrics.hanging_advance > 0.0 && css.is_some_and(collapses_spaces) {
                             let left = text_box.origin.x.max(kept[0]);
                             let right = text_box.max_x().min(kept[1]);
                             inside.origin.x = left.min(kept[1]);
@@ -726,12 +719,10 @@ impl Emitter<'_, '_> {
             && !generated
             && let Some((text, sources)) = inline.shared_sources()
         {
-            let collapsible = edit_style.as_ref().is_some_and(|css| {
-                matches!(
-                    css.get_inherited_text().white_space_collapse,
-                    Collapse::Collapse | Collapse::PreserveBreaks
-                )
-            });
+            let collapsible = edit_style
+                .as_ref()
+                .map(|css| inline.collapsible(css))
+                .unwrap_or_default();
             // Keep the paragraph for text range and caret queries.
             inline.flow = Some(self.out.flows.insert(
                 inline.flow,

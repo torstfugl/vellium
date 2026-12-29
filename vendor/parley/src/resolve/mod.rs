@@ -17,7 +17,7 @@ use super::style::{
 use crate::font::FontContext;
 use crate::style::TextStyle;
 use crate::util::nearly_eq;
-use crate::{CollapsedSpace, TextWrapMode, WhiteSpaceCollapse, WordBreak};
+use crate::{CollapsedSpace, TabSize, TextWrapMode, WhiteSpaceCollapse, WordBreak};
 use crate::{LineBreak, LineHeight, OverflowWrap, VerticalAlign, layout};
 use core::borrow::Borrow;
 use core::ops::Range;
@@ -212,6 +212,7 @@ impl ResolveContext {
             text_wrap_mode: raw_style.text_wrap_mode,
             white_space_collapse: raw_style.white_space_collapse,
             collapsed_space: raw_style.collapsed_space,
+            tab_size: raw_style.tab_size.scale(scale),
         }
     }
 
@@ -454,6 +455,8 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) white_space_collapse: WhiteSpaceCollapse,
     /// The character that collapsible whitespace collapses to.
     pub(crate) collapsed_space: CollapsedSpace,
+    /// Vellium: how far apart the tab stops are.
+    pub(crate) tab_size: TabSize,
 }
 
 impl<B: Brush> ResolvedStyle<B> {
@@ -535,6 +538,7 @@ impl<B: Brush> ResolvedStyle<B> {
             overflow_wrap: self.overflow_wrap,
             text_wrap_mode: self.text_wrap_mode,
             white_space_collapse: self.white_space_collapse,
+            tab_size: self.tab_size,
             locale: self.locale,
         }
     }

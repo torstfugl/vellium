@@ -18,7 +18,7 @@ use vellium_types::NodeId;
 use crate::{
     Css, Id,
     css::Calcs,
-    inline::{Inline, Strut},
+    inline::{Inline, Strut, collapses_spaces},
     tree::{BoxTree, Content},
 };
 
@@ -454,13 +454,7 @@ impl BoxTree<'_> {
     ) -> [Rect<f32>; 2] {
         let mut reach = self.reach(id, basis);
         let mut moved = self.reach(id, basis);
-        use style::computed_values::white_space_collapse::T as Collapse;
-        let collapsible = self[id].css.as_ref().is_some_and(|css| {
-            matches!(
-                css.get_inherited_text().white_space_collapse,
-                Collapse::Collapse | Collapse::PreserveBreaks
-            )
-        });
+        let collapsible = self[id].css.as_ref().is_some_and(collapses_spaces);
         self.find_relatives(id, inline, layout, collapsible);
         self.clear_hoisted_children(id);
         let calcs = Rc::clone(&self.calcs);

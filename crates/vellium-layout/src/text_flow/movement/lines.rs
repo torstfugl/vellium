@@ -36,9 +36,9 @@ impl OnLine {
                 match stop.kind {
                     StopKind::Newline => trailing = true,
                     StopKind::Empty => continue,
-                    StopKind::Text | StopKind::Hanging
+                    StopKind::Text | StopKind::Hanging | StopKind::Removed
                         if trailing
-                            && flow.collapsible
+                            && flow.collapsible.at(stop.bytes.start)
                             && flow.text[stop.bytes.clone()]
                                 .chars()
                                 .all(|c| matches!(c, ' ' | '\t')) => {}
@@ -65,8 +65,7 @@ impl OnLine {
                             x: flow.origin.x + end,
                             y,
                         },
-                        trimmed: stop.kind == StopKind::Newline
-                            || (flow.collapsible && stop.kind == StopKind::Hanging),
+                        trimmed: matches!(stop.kind, StopKind::Newline | StopKind::Removed),
                         after_end,
                     },
                 ));

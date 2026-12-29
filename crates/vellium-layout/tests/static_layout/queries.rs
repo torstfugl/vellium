@@ -1439,7 +1439,7 @@ fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
         @supports (filter: url(#a)) { .ignored { width: 20px } }
         @supports not (filter: url(#a)) { .fallback { width: 30px } }
         @media screen {
-            @supports (display: grid) and (not (tab-size: 4)) { .nested { width: 40px } }
+            @supports (display: grid) and (not (columns: 2)) { .nested { width: 40px } }
         }
         .outer { @supports (clip-path: url(#a)) { width: 50px } }
         @SUPPORTS (tab-size: 8) { .no-op { width: 60px } }
@@ -1475,8 +1475,8 @@ fn supports_rules_and_css_supports_say_no_to_what_layout_or_paint_ignore() {
     assert!(supports("(Clip: rect(0, 0, 0, 0))"));
     assert!(supports("(float: left)"));
     assert!(!supports("(display: table-caption)"));
-    assert!(!supports("(display: grid) and (tab-size: 4)"));
-    assert!(supports("(display: grid) or (tab-size: 4)"));
+    assert!(!supports("(display: grid) and (columns: 2)"));
+    assert!(supports("(display: grid) or (columns: 2)"));
     assert!(supports("not (filter: url(#a))"));
     assert!(supports("(background-attachment: scroll)"));
     assert!(supports("(tab-size: 8)"));

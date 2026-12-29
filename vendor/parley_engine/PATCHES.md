@@ -24,3 +24,7 @@ same time wait for each other in some allocators.
 Shaping does not ask for the font of an ASCII character again while the style
 and the font stay the same. Asking reads the character map of the font for each
 character. The metrics of the last fonts and sizes are kept too.
+
+A tab takes the glyph of a space, and `ShapedText::set_tab_advance` sets how far
+it reaches. `FontMetrics::space_advance` gives the advance of a space, which tab
+stops are placed by.

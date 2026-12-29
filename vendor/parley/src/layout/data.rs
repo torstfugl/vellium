@@ -5,7 +5,7 @@ use crate::inline_box::LayoutInlineBox;
 use crate::layout::spacing::{Justification, Spacing};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
 use crate::layout::whitespace::whitespace_hangs;
-use crate::layout::{ContentWidths, LineMetrics, Style};
+use crate::layout::{ContentWidths, LineMetrics, Style, TabStops};
 use crate::resolve::ResolvedStyle;
 use crate::style::Brush;
 use crate::{IndentOptions, LineHeight, OverflowWrap, TextWrapMode, WhiteSpaceCollapse};
@@ -215,6 +215,8 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) indent_amount: f32,
     /// Options controlling text-indent behavior.
     pub(crate) indent_options: IndentOptions,
+    /// Vellium: where the tab stops are.
+    pub(crate) tab_stops: TabStops,
 
     // Output of line breaking
     /// The lines in the
@@ -265,6 +267,7 @@ impl<B: Brush> Default for LayoutData<B> {
             layout_max_advance: 0.0,
             indent_amount: 0.0,
             indent_options: IndentOptions::default(),
+            tab_stops: TabStops::default(),
         }
     }
 }
@@ -281,6 +284,7 @@ impl<B: Brush> LayoutData<B> {
         self.layout_max_advance = 0.0;
         self.indent_amount = 0.0;
         self.indent_options = IndentOptions::default();
+        self.tab_stops = TabStops::default();
         self.styles.clear();
         self.style_metrics.clear();
         self.inline_boxes.clear();
@@ -535,6 +539,7 @@ impl ContentWidthsMeasurer {
                             run_spacing,
                             can_hang,
                             is_rtl,
+                            layout_data.tab_stops,
                         );
                     } else {
                         self.measure_text_run::<B, true>(
@@ -543,6 +548,7 @@ impl ContentWidthsMeasurer {
                             run_spacing,
                             can_hang,
                             is_rtl,
+                            layout_data.tab_stops,
                         );
                     }
                 }
@@ -588,6 +594,7 @@ impl ContentWidthsMeasurer {
         spacing: Spacing,
         can_hang: bool,
         is_rtl: bool,
+        tab_stops: TabStops,
     ) {
         let clusters = slice.shaped_clusters();
         // The cluster index at which nothing has been placed on the current line yet, if any.
@@ -642,8 +649,14 @@ impl ContentWidthsMeasurer {
                     advance += gap;
                 }
             }
+            if whitespace == Whitespace::Tab {
+                advance = tab_stops.advance(style.tab_size, self.running_min_width);
+                self.running_max_width +=
+                    tab_stops.advance(style.tab_size, self.running_max_width);
+            } else {
+                self.running_max_width += advance;
+            }
             self.running_min_width += advance;
-            self.running_max_width += advance;
 
             // A cluster hangs if all of its characters hang. Its first character is checked via the
             // cached flags so the common case never touches `characters`.

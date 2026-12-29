@@ -10,6 +10,7 @@ mod line_break;
 mod run;
 mod spacing;
 pub(crate) mod style_metrics;
+mod tabs;
 mod whitespace;
 
 // TODO - Add to allowed lint set?
@@ -35,6 +36,7 @@ pub use run::Run;
 
 pub(crate) use data::{LayoutData, LayoutItem, LayoutItemKind, LineData, LineItemData};
 pub(crate) use spacing::Spacing;
+pub(crate) use tabs::TabStops;
 
 // TODO - Deprecation not yet active to ease internal code migration.
 #[deprecated(since = "TBD", note = "Access from the `editing` module instead.")]
@@ -43,7 +45,7 @@ pub use crate::editing::{Cursor, Selection};
 // TODO - Move the following to `style` module and submodules.
 
 use crate::style::Brush;
-use crate::{LineHeight, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse};
+use crate::{LineHeight, OverflowWrap, TabSize, TextWrapMode, VerticalAlign, WhiteSpaceCollapse};
 
 /// Style properties.
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +69,8 @@ pub struct Style<B: Brush> {
     pub(crate) text_wrap_mode: TextWrapMode,
     /// Per-cluster whitespace collapsing and hanging behavior.
     pub(crate) white_space_collapse: WhiteSpaceCollapse,
+    /// Vellium: how far apart the tab stops are.
+    pub(crate) tab_size: TabSize,
     /// The locale of the text, if any.
     ///
     /// This is useful for consumers exposing the text to assistive technologies,
@@ -107,6 +111,9 @@ pub struct IndentOptions {
     /// If `true`, inverts which lines are indented: continuation lines are indented
     /// instead of the first line(s). Corresponds to the CSS `hanging` keyword. Defaults to `false`.
     pub hanging: bool,
+    /// Vellium: if `true`, the text goes on after other content of its paragraph, so its first line
+    /// is not the first of the paragraph.
+    pub continues: bool,
 }
 
 /// The inherent metrics of a span.
@@ -142,7 +149,7 @@ impl IndentOptions {
     /// The indent of the first line of the [`Layout`].
     #[inline(always)]
     pub(crate) fn indent_for_first_line(self, amount: f32) -> f32 {
-        self.line_indent(amount, true)
+        self.line_indent(amount, !self.continues)
     }
 
     /// The indent of a line following a forced line break.

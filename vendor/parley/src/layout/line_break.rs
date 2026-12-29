@@ -12,9 +12,9 @@ use parlance::BidiLevel;
 
 use crate::inline_box::{LayoutInlineBox, inline_object_box_index};
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
-use crate::layout::spacing::{EffectiveSpacing, Justification, is_word_separator};
+use crate::layout::spacing::{EffectiveSpacing, Justification, is_justification_opportunity};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
-use crate::layout::whitespace::atom_hanging_advance;
+use crate::layout::whitespace::{atom_hanging_advance, whitespace_hangs};
 use crate::layout::{
     BreakReason, Layout, LayoutData, LayoutItem, LayoutItemKind, LineData, LineItemData,
     LineMetrics, Run,
@@ -915,6 +915,8 @@ pub struct BreakLines<'a, B: Brush> {
     state: BreakerState,
     prev_state: Option<BreakerState>,
     done: bool,
+    /// Vellium: the shaped clusters of the tabs met on the current line, and how far they reach.
+    tabs: Vec<(u32, f32)>,
 }
 
 impl<'a, B: Brush> BreakLines<'a, B> {
@@ -932,6 +934,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             state: BreakerState::default(),
             prev_state: None,
             done: false,
+            tabs: Vec::new(),
         };
         this.reset_line();
         this
@@ -961,6 +964,13 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         max_advance: f32,
         line_indent: f32,
     ) -> Option<YieldData> {
+        // Where a tab was on more than one line, the last one has it.
+        for (cluster, advance) in self.tabs.drain(..) {
+            self.layout
+                .data
+                .shaped_text
+                .set_tab_advance(cluster, advance);
+        }
         commit_line(
             self.layout,
             &mut self.lines,
@@ -1168,7 +1178,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let whitespace = first_cluster.whitespace();
                         let is_newline = whitespace == Whitespace::Newline;
                         // Whether this atom is a justification opportunity.
-                        let is_separator = is_word_separator(whitespace);
+                        let is_separator = is_justification_opportunity(whitespace);
                         let is_soft_wrap_opportunity =
                             first_cluster.is_soft_wrap_opportunity_before();
                         let max_height_exceeded = self.state.line.max_height_exceeded;
@@ -1217,7 +1227,18 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
                         // Breaking an atom requires reshaping, which we don't do here, so it is
                         // consumed as a whole (this includes all clusters of a ligature).
-                        let advance = spacing.atom_advance(&atom);
+                        let is_tab = whitespace == Whitespace::Tab;
+                        let advance = if is_tab {
+                            // Vellium: a tab reaches to the next stop on the line it is on.
+                            let x = line_indent + self.state.line.x;
+                            let advance =
+                                self.layout.data.tab_stops.advance(style.tab_size, x);
+                            self.tabs
+                                .push((atom.shaped_clusters_range().start, advance));
+                            advance
+                        } else {
+                            spacing.atom_advance(&atom)
+                        };
 
                         // Compute the x position of the content being currently processed
                         let next_x = self.state.line.x + advance;
@@ -1246,13 +1267,17 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             // Case: the atom fits once its hanging whitespace is excluded.
                             //
                             // We append it to the line, with the whitespace hanging past the end.
-                            let (hanging, all_hang) = atom_hanging_advance(
-                                slice,
-                                &atom,
-                                &self.layout.data.styles,
-                                spacing,
-                                item.bidi_level.is_rtl(),
-                            );
+                            let (hanging, all_hang) = if is_tab {
+                                (0., whitespace_hangs(whitespace, style))
+                            } else {
+                                atom_hanging_advance(
+                                    slice,
+                                    &atom,
+                                    &self.layout.data.styles,
+                                    spacing,
+                                    item.bidi_level.is_rtl(),
+                                )
+                            };
                             if all_hang || next_x - hanging <= max_advance {
                                 if max_height_exceeded {
                                     return self.max_height_break_data(line_height);
@@ -1374,7 +1399,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let first_cluster = atom.shaped_clusters()[0];
                         let whitespace = first_cluster.whitespace();
                         let is_newline = whitespace == Whitespace::Newline;
-                        let is_separator = is_word_separator(whitespace);
+                        let is_separator = is_justification_opportunity(whitespace);
                         let advance = spacing.atom_advance(&atom);
 
                         // Compute the x position.
@@ -1933,7 +1958,7 @@ fn hanging_whitespace<B: Brush>(
                     // Justification can't stretch within an atom, so it stops at the start of the
                     // last atom that hangs in its entirety or only partially.
                     justification_end_cluster = atom.shaped_clusters_range().start;
-                    if is_word_separator(whitespace) {
+                    if is_justification_opportunity(whitespace) {
                         hanging_opportunities += 1;
                     }
                     if !all_hang {

@@ -518,6 +518,11 @@ fn build_into_layout<B: Brush>(
         &mut layout.data.style_metrics,
     );
 
+    if text.as_bytes().contains(&b'\t') {
+        layout.data.tab_stops.space =
+            crate::layout::style_metrics::root_space_advance(&lcx.rcx, fcx, &lcx.style_table);
+    }
+
     // Move inline boxes into the layout
     layout.data.inline_boxes.clear();
     core::mem::swap(&mut layout.data.inline_boxes, &mut lcx.inline_boxes);

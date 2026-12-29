@@ -361,6 +361,33 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub white_space_collapse: WhiteSpaceCollapse,
     /// The character that collapsible whitespace collapses to.
     pub collapsed_space: CollapsedSpace,
+    /// Vellium: how far apart the tab stops are.
+    pub tab_size: TabSize,
+}
+
+/// Vellium: how far apart the tab stops of a line are, corresponding to CSS `tab-size`.
+#[derive(Copy, Clone, PartialEq, Debug)]
+pub enum TabSize {
+    /// This many times the advance of a space in the font of the root style, with the spacing that
+    /// [`Layout::set_tab_spacing`](crate::Layout::set_tab_spacing) sets.
+    Spaces(f32),
+    /// A length in layout units.
+    Length(f32),
+}
+
+impl Default for TabSize {
+    fn default() -> Self {
+        Self::Spaces(8.0)
+    }
+}
+
+impl TabSize {
+    pub(crate) fn scale(self, scale: f32) -> Self {
+        match self {
+            Self::Spaces(_) => self,
+            Self::Length(length) => Self::Length(length * scale),
+        }
+    }
 }
 
 impl<B: Brush> Default for TextStyle<'static, 'static, B> {
@@ -393,6 +420,7 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             text_wrap_mode: TextWrapMode::default(),
             white_space_collapse: WhiteSpaceCollapse::default(),
             collapsed_space: CollapsedSpace::default(),
+            tab_size: TabSize::default(),
         }
     }
 }

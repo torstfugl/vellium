@@ -184,6 +184,15 @@ pub(crate) fn collapses(units: &[u16]) -> bool {
         .all(|&unit| matches!(unit, 0x20 | 0x09 | 0x0a | 0x0d))
 }
 
+/// Whether lines remove the spaces at their ends that have this style.
+pub(crate) fn collapses_spaces(css: &Css) -> bool {
+    use style::computed_values::white_space_collapse::T as Collapse;
+    matches!(
+        css.get_inherited_text().white_space_collapse,
+        Collapse::Collapse | Collapse::PreserveBreaks
+    )
+}
+
 #[derive(Clone, Debug)]
 struct Segment {
     range: Range<usize>,
@@ -226,6 +235,9 @@ pub(crate) struct Inline {
     lookup: Option<Box<Lookup>>,
     single_line: bool,
     is_control: bool,
+    /// Whether other content of its block comes before it, so that its first
+    /// line is not the block's.
+    pub(crate) continues: bool,
     pub(crate) layout: Option<Arc<TextLayout<TextBrush>>>,
     unbroken: Option<Shaped>,
     pub(crate) overflow_marker: Option<Box<OverflowMarker>>,
@@ -387,6 +399,7 @@ struct LineVariant {
     css: Css,
     segments: Rc<Vec<Segment>>,
     single_line: bool,
+    continues: bool,
     space: LineSpace,
     layout: Arc<TextLayout<TextBrush>>,
 }
@@ -450,6 +463,7 @@ impl LineCache {
             css: css.clone(),
             segments: Rc::clone(&inline.segments),
             single_line: inline.single_line,
+            continues: inline.continues,
             space,
             layout: Arc::clone(&layout),
         });
@@ -477,6 +491,7 @@ impl LineVariant {
     /// Whether these are lines of the same text with the same styles.
     fn is_of(&self, inline: &Inline, css: &Css) -> bool {
         self.single_line == inline.single_line
+            && self.continues == inline.continues
             && style::servo_arc::Arc::ptr_eq(&self.css, css)
             && self.text == inline.text
             && self.segments.len() == inline.segments.len()
@@ -519,6 +534,7 @@ impl Inline {
             lookup: None,
             single_line,
             is_control,
+            continues: false,
             layout: None,
             unbroken: None,
             overflow_marker: None,
@@ -892,6 +908,19 @@ impl Inline {
     pub(crate) fn shared_sources(&self) -> Option<(Arc<String>, Arc<Sources>)> {
         (!self.is_control && !self.sources.is_empty())
             .then(|| (Arc::clone(&self.text), Arc::clone(&self.sources)))
+    }
+
+    /// Where the white space of the text collapses, in a paragraph with this style.
+    pub(crate) fn collapsible(&self, css: &Css) -> crate::text_flow::Collapsible {
+        let own = collapses_spaces(css);
+        let others = self
+            .segments
+            .iter()
+            .filter(|segment| collapses_spaces(&segment.css) != own);
+        crate::text_flow::Collapsible {
+            own,
+            others: others.map(|segment| segment.range.clone()).collect(),
+        }
     }
 
     /// The width of the spaces where a line wraps that Parley lets not hang, as
@@ -1650,7 +1679,18 @@ impl BoxTree<'_> {
                         basis.unwrap_or(0.0),
                     ))
                     .px();
-                layout.set_text_indent(indent, parley::IndentOptions { hanging, each_line });
+                layout.set_text_indent(
+                    indent,
+                    parley::IndentOptions {
+                        hanging,
+                        each_line,
+                        continues: inline.continues,
+                    },
+                );
+                if inline.text.contains('\t') {
+                    let [word, letter] = vellium_text::spacing(&css);
+                    layout.set_tab_spacing(word, letter);
+                }
                 if beside_floats {
                     let width = match (available.width, open) {
                         (AvailableSpace::Definite(width), false) => width,

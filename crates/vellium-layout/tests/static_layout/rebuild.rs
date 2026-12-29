@@ -429,6 +429,45 @@ const FLOATS: [Declaration; 45] = [
     ("text-align", "right"),
     ("text-indent", "20px"),
 ];
+/// How lines break and where they go.
+const TEXTS: [Declaration; 34] = [
+    ("white-space", "normal"),
+    ("white-space", "pre"),
+    ("white-space", "pre-wrap"),
+    ("white-space", "pre-wrap"),
+    ("white-space", "pre-line"),
+    ("white-space", "break-spaces"),
+    ("white-space", "nowrap"),
+    ("tab-size", "3"),
+    ("tab-size", "4"),
+    ("tab-size", "25px"),
+    ("tab-size", "0"),
+    ("text-indent", "14px hanging"),
+    ("text-indent", "14px each-line"),
+    ("text-indent", "-9px"),
+    ("text-align", "justify"),
+    ("text-align", "center"),
+    ("text-align-last", "justify"),
+    ("text-align-last", "end"),
+    ("letter-spacing", "2px"),
+    ("word-spacing", "5px"),
+    ("overflow-wrap", "anywhere"),
+    ("word-break", "break-all"),
+    ("overflow", "hidden"),
+    ("text-overflow", "ellipsis"),
+    ("direction", "rtl"),
+    ("width", "90px"),
+    ("width", "160px"),
+    ("width", "auto"),
+    ("display", "block"),
+    ("display", "inline-block"),
+    ("padding", "0 6px"),
+    ("font-size", "11px"),
+    ("position", "relative"),
+    ("--x", "purple"),
+];
+
+const TEXT_TAGS: [&str; 7] = ["div", "div", "span", "span", "span", "p", "br"];
 
 /// What boxes take without another layout, with what paints by it.
 const COLORS: [Declaration; 29] = [
@@ -2064,6 +2103,8 @@ struct Author<'a> {
     containers: bool,
     /// Whether most styles are those of floats and what is around them.
     floats: bool,
+    /// Whether most of the page is text with styles from `TEXTS`.
+    texts: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2074,6 +2115,7 @@ enum Most {
     Colors,
     Containers,
     Floats,
+    Texts,
 }
 
 impl Author<'_> {
@@ -2128,8 +2170,13 @@ impl Author<'_> {
             1 => " ".into(),
             2 => "a".into(),
             _ => {
-                let words = 1 + self.random.below(9);
-                sentence(self.random.below(100), words)
+                let words = 1 + self.random.below(if self.texts { 25 } else { 9 });
+                let mut text = sentence(self.random.below(100), words);
+                if self.texts && self.random.below(2) == 0 {
+                    let space = self.random.pick(&["\t", " \t", "\t\t", "\n"]);
+                    text = text.replacen(' ', space, 1 + self.random.below(4));
+                }
+                text
             }
         }
     }
@@ -2147,6 +2194,8 @@ impl Author<'_> {
             self.random.pick(&CONTAINERS)
         } else if self.floats && self.random.below(3) != 0 {
             self.random.pick(&FLOATS)
+        } else if self.texts && self.random.below(3) != 0 {
+            self.random.pick(&TEXTS)
         } else {
             self.random.pick(&DECLARATIONS)
         }
@@ -2182,6 +2231,8 @@ impl Author<'_> {
         }
         let tag = if self.mixed && self.random.below(3) == 0 {
             self.random.pick(&MIXED_TAGS)
+        } else if self.texts && self.random.below(2) == 0 {
+            self.random.pick(&TEXT_TAGS)
         } else {
             self.random.pick(&TAGS)
         };
@@ -2564,6 +2615,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         colors: most == Most::Colors,
         containers: most == Most::Containers,
         floats: most == Most::Floats,
+        texts: most == Most::Texts,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -2761,6 +2813,11 @@ fn mixed_edits_give_what_a_new_document_gives() {
 #[test]
 fn float_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_FLOAT_SEEDS", "0..6", Most::Floats, false);
+}
+
+#[test]
+fn text_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_TEXT_SEEDS", "0..6", Most::Texts, false);
 }
 
 /// On macOS a scrollbar can come and go without a layout.

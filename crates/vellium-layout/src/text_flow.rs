@@ -53,7 +53,27 @@ pub(crate) struct Flow {
     pub sources: Arc<Sources>,
     /// Collapsible white space: the space a soft wrap leaves at the end of
     /// a line takes no width, as Chromium removes it.
-    pub collapsible: bool,
+    pub collapsible: Collapsible,
+}
+
+/// Where the white space of a paragraph collapses.
+#[derive(Debug, Default)]
+pub(crate) struct Collapsible {
+    /// Whether it does in the paragraph's own style.
+    pub own: bool,
+    /// The text inside that differs from that, in order.
+    pub others: Box<[Range<usize>]>,
+}
+
+impl Collapsible {
+    pub fn at(&self, byte: usize) -> bool {
+        let next = self.others.partition_point(|other| other.end <= byte);
+        self.own
+            != self
+                .others
+                .get(next)
+                .is_some_and(|other| other.contains(&byte))
+    }
 }
 
 /// Text or a box on a line that a relative inline box moves.
@@ -328,6 +348,8 @@ enum StopKind {
     Text,
     /// White space hanging at the end of a soft-wrapped line.
     Hanging,
+    /// White space that is removed there.
+    Removed,
     Newline,
     /// An atomic inline, an inline box edge or generated content.
     Object,
@@ -395,7 +417,11 @@ impl Flow {
                     .is_some_and(|s| s.range.start_utf16 != s.range.end_utf16)
                 {
                     if bytes.start >= hang {
-                        StopKind::Hanging
+                        if self.collapsible.at(bytes.start) {
+                            StopKind::Removed
+                        } else {
+                            StopKind::Hanging
+                        }
                     } else {
                         StopKind::Text
                     }
@@ -404,7 +430,7 @@ impl Flow {
                 } else {
                     StopKind::Empty
                 };
-                let span = if kind == StopKind::Hanging && self.collapsible {
+                let span = if kind == StopKind::Removed {
                     // Keep the removed space next to the line's content.
                     let edge = if rtl_paragraph { x + advance } else { x };
                     edge..edge
@@ -440,8 +466,10 @@ impl Flow {
             let vertical = Vertical::new(&line);
             let mut piece: Option<(Rect, bool, StopKind, Option<FragmentId>)> = None;
             for stop in self.stops(index, &line) {
-                let selected = (matches!(stop.kind, StopKind::Text | StopKind::Hanging)
-                    || object && stop.kind == StopKind::Object)
+                let selected = (matches!(
+                    stop.kind,
+                    StopKind::Text | StopKind::Hanging | StopKind::Removed
+                ) || object && stop.kind == StopKind::Object)
                     && bytes.contains(&stop.bytes.start);
                 if !selected {
                     if let Some((rect, _, _, inside)) = piece.take() {
@@ -459,7 +487,8 @@ impl Flow {
                             && rect.origin.y == top
                             && rect.size.height == height
                             && (rect.max_x() - stop.x.start).abs() < 0.01
-                            && (self.collapsible || *kind == stop.kind) =>
+                            && (*kind == stop.kind
+                                || [*kind, stop.kind].contains(&StopKind::Removed)) =>
                     {
                         rect.size.width = stop.x.end - rect.origin.x;
                     }
@@ -942,8 +971,7 @@ impl<'a> Finder<'a, '_> {
             .iter()
             .filter_map(|stop| {
                 let atomic = match stop.kind {
-                    StopKind::Text => None,
-                    StopKind::Hanging if !flow.collapsible => None,
+                    StopKind::Text | StopKind::Hanging => None,
                     StopKind::Object => Some(self.atomic(flow, line?, stop)?),
                     _ => return None,
                 };

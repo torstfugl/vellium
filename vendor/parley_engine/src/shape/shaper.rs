@@ -404,6 +404,9 @@ fn shape_segment(
             // with `char_indices`, push each char individually via `.chars` with a cluster index
             // that matches its `infos` counterpart. This allows us to lookup `infos` via cluster
             // index in `data.rs`.
+            //
+            // A tab takes the glyph of a space, as fonts have none for it.
+            let ch = if ch == '\t' { ' ' } else { ch };
             buffer.push(ch.into(), i as u32);
         }
 

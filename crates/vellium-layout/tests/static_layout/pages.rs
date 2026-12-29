@@ -21,10 +21,15 @@ use super::{
     transform_overflow_tests::sizes,
 };
 
+const MONO: &[u8] = include_bytes!(
+    "../../../../tests/reftests/cases/r1/_assets/fonts/LiberationMono-Regular.woff2"
+);
+
 /// Reads the pages in the file `VELLIUM_PAGES`, one in each line, and writes a
 /// line to the same name with `.out` for each: the rect, client size and
-/// scroll size of all elements. A node of a page is its text, or a list of a
-/// tag, a style and what is in it.
+/// scroll size of all elements. With `VELLIUM_PAGES_TEXT` the rects of all
+/// characters follow, a list for each text. A node of a page is its text, or a
+/// list of a tag, a style and what is in it.
 #[test]
 #[ignore = "needs a file of pages, see tests/reftests/src/new-pages.mjs"]
 fn measures_pages() {
@@ -65,9 +70,10 @@ fn measure(pack: &Pack, page: &Value) -> String {
     let mut engine = StaticDocument::from_pack(pack, url, send).unwrap();
     let mut edits = Edits::new();
     let mut nodes = Vec::new();
-    build(&mut edits, BODY, page, &mut nodes);
+    let mut texts = Vec::new();
+    build(&mut edits, BODY, page, &mut nodes, &mut texts);
     edits.flush(&mut [&mut engine]);
-    let boxes: Vec<_> = nodes
+    let mut boxes: Vec<_> = nodes
         .into_iter()
         .map(|node| {
             let (rect, sizes) = measure_element(&mut engine, node);
@@ -76,7 +82,35 @@ fn measure(pack: &Pack, page: &Value) -> String {
             all
         })
         .collect();
+    if std::env::var_os("VELLIUM_PAGES_TEXT").is_some() {
+        let texts = texts.iter();
+        boxes.extend(texts.map(|(node, text)| characters(&mut engine, *node, text)));
+    }
     serde_json::to_string(&boxes).unwrap()
+}
+
+/// The client rect of each character of a text, the last if it has more than
+/// one. One that is not rendered has a width of -1.
+fn characters(engine: &mut StaticDocument<'_>, node: u32, text: &str) -> Vec<f32> {
+    let mut start_utf16 = 0;
+    let mut all = Vec::new();
+    for char in text.chars() {
+        let end_utf16 = start_utf16 + char.len_utf16() as u32;
+        let query = Query::TextRects {
+            node: NodeId::from_raw(node),
+            start_utf16,
+            end_utf16,
+        };
+        start_utf16 = end_utf16;
+        let QueryValue::Rects(rects) = engine.query(&input(), query).unwrap() else {
+            panic!("rects")
+        };
+        all.extend(rects.last().map_or([0.0, 0.0, -1.0, 0.0], |rect| {
+            let vellium_types::Rect { origin, size } = *rect;
+            [origin.x, origin.y, size.width, size.height]
+        }));
+    }
+    all
 }
 
 /// The client rect, and the client size and then the scroll size.
@@ -97,10 +131,16 @@ fn measure_element(engine: &mut StaticDocument<'_>, node: u32) -> ([f32; 4], [i3
     )
 }
 
-fn build(edits: &mut Edits, parent: u32, children: &Value, nodes: &mut Vec<u32>) {
+fn build(
+    edits: &mut Edits,
+    parent: u32,
+    children: &Value,
+    nodes: &mut Vec<u32>,
+    texts: &mut Vec<(u32, String)>,
+) {
     for child in children.as_array().unwrap() {
         if let Some(text) = child.as_str() {
-            edits.text(parent, text);
+            texts.push((edits.text(parent, text), text.to_owned()));
             continue;
         }
         let node = edits.element(
@@ -109,7 +149,7 @@ fn build(edits: &mut Edits, parent: u32, children: &Value, nodes: &mut Vec<u32>)
             &[("style", child[1].as_str().unwrap())],
         );
         nodes.push(node);
-        build(edits, node, &child[2], nodes);
+        build(edits, node, &child[2], nodes, texts);
     }
 }
 
@@ -146,6 +186,74 @@ pub(super) fn check(pages: &[Page<'_>]) {
         }
     }
     assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+/// Each line of the file has markup and what Chromium measures for it: the
+/// numbers of `measure_element` for all elements, and then those of
+/// `characters` for all texts. `new-pages.mjs --record` writes them.
+fn check_cases(cases: &str) {
+    let mut wrong = String::new();
+    for case in cases.lines() {
+        let case: Value = serde_json::from_str(case).unwrap();
+        let [about, markup] = ["about", "html"].map(|key| case[key].as_str().unwrap());
+        let mut fixture = Fixture::new(
+            "@font-face { font-family: Liberation Sans; src: url(/sans.woff2) }
+             @font-face { font-family: Liberation Mono; src: url(/mono.woff2) }
+             body { margin: 0; overflow: hidden; font: 15px/20px Liberation Sans }",
+        );
+        let (_, texts) = parse(&mut fixture, markup);
+        let elements = (BODY + 1..=fixture.next).filter(|node| !texts.contains(node));
+        let nodes: Vec<_> = elements.chain(texts.iter().copied()).collect();
+        let contents: Vec<_> = markup.split(['<', '>']).step_by(2).collect();
+        let mut contents = contents.into_iter().filter(|text| !text.is_empty());
+        let pack = fixture.pack_with_assets(&[("/sans.woff2", 5, SANS), ("/mono.woff2", 5, MONO)]);
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let expected: Vec<Vec<f32>> = serde_json::from_value(case["boxes"].clone()).unwrap();
+        assert_eq!(nodes.len(), expected.len(), "{markup}");
+        for (index, (&node, expected)) in nodes.iter().zip(expected).enumerate() {
+            let is_text = texts.contains(&node);
+            let found = if is_text {
+                characters(&mut engine, node, contents.next().unwrap())
+            } else {
+                let (rect, sizes) = measure_element(&mut engine, node);
+                let sizes = sizes.map(|size| size as f32);
+                rect.into_iter().chain(sizes).collect()
+            };
+            assert_eq!(found.len(), expected.len(), "{markup}");
+            let differs = |&at: &usize| {
+                let [a, b] = [found[at], expected[at]];
+                if !is_text {
+                    // Chromium rounds the edges of a box for the client size.
+                    return (a - b).abs() > if at < 4 { 0.2 } else { 1.0 };
+                }
+                // What has no width has no place.
+                let width = at / 4 * 4 + 2;
+                at % 4 != 3 && (found[width] > 0.0 || expected[width] > 0.0) && (a - b).abs() > 0.3
+            };
+            if let Some(at) = (0..found.len()).find(differs) {
+                let [found, expected] = [found[at], expected[at]];
+                let what = if is_text { "text" } else { "element" };
+                writeln!(
+                    wrong,
+                    "{about}: {markup}\n  {what} {index}, number {at}: {found}, not {expected}"
+                )
+                .unwrap();
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+#[test]
+fn tabs_reach_to_the_stops_of_their_line() {
+    check_cases(include_str!("tabs.jsonl"));
+}
+
+#[test]
+fn indents_go_to_the_first_line_or_the_others() {
+    check_cases(include_str!("indents.jsonl"));
 }
 
 #[test]

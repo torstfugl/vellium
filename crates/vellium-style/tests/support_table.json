@@ -438,7 +438,7 @@
     {"name":"stroke-miterlimit","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"stroke-opacity","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"stroke-width","kind":"longhand","support":"supported","cssSupports":true},
-    {"name":"tab-size","kind":"longhand","support":"ignored","by":"layout","noOps":["8"],"cssSupports":false},
+    {"name":"tab-size","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"table-layout","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"text-align","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"text-align-last","kind":"longhand","support":"supported","cssSupports":true},

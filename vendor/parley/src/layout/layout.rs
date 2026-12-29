@@ -274,6 +274,13 @@ impl<B: Brush> Layout<B> {
         self.data.indent_options = options;
     }
 
+    /// Vellium: sets the spacing that counts in the advance of the spaces that tab stops are apart.
+    /// Like the text-indent it must be set before breaking lines.
+    pub fn set_tab_spacing(&mut self, word: f32, letter: f32) {
+        self.data.tab_stops.word_spacing = word;
+        self.data.tab_stops.letter_spacing = letter;
+    }
+
     /// Set the alignment for the layout.
     ///
     /// This only takes effect the next time [`Layout::break_all_lines`] or [`Layout::break_lines`] is called.

@@ -14,7 +14,7 @@ mod raster;
 mod shapers;
 mod web_fonts;
 pub use css::{
-    base_direction, borrowed, style, text_align, text_align_last, vertical_align,
+    base_direction, borrowed, spacing, style, text_align, text_align_last, vertical_align,
     white_space_collapse,
 };
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};

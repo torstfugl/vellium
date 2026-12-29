@@ -889,7 +889,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         self.take_out_floats(parent, tokens);
         self.turn_edges(css, tokens);
-        let inline = Inline::new(std::mem::take(tokens));
+        let mut inline = Inline::new(std::mem::take(tokens));
+        inline.continues = !self.tree[parent].children.is_empty();
         // Relative inline boxes go on after the block that ends this line.
         tokens.extend(self.movers.iter().cloned().map(Token::Relative));
         if self.align != VerticalAlign::BASELINE {

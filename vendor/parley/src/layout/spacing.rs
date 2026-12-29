@@ -19,6 +19,12 @@ pub(crate) fn is_word_separator(whitespace: Whitespace) -> bool {
     whitespace.is_space_or_nbsp()
 }
 
+/// Vellium: whether justified lines get wider at this whitespace. As in Chromium they also do at a
+/// tab.
+pub(crate) fn is_justification_opportunity(whitespace: Whitespace) -> bool {
+    is_word_separator(whitespace) || whitespace == Whitespace::Tab
+}
+
 /// Additional gaps to apply around a shaped advance.
 ///
 /// This spacing is in visual order.
@@ -114,7 +120,8 @@ impl Spacing {
     /// [letter-spacing]: https://www.w3.org/TR/css-text-4/#letter-spacing-property
     #[inline(always)]
     pub(crate) fn gaps(self, whitespace: Whitespace, is_default_ignorable: bool) -> Gaps {
-        if whitespace == Whitespace::Newline {
+        // Vellium: the place of a tab's stop has the spacing in it.
+        if matches!(whitespace, Whitespace::Newline | Whitespace::Tab) {
             return Gaps::ZERO;
         }
 
@@ -195,7 +202,7 @@ impl EffectiveSpacing {
             .spacing
             .gaps(whitespace, first_cluster.is_default_ignorable());
 
-        if is_word_separator(whitespace)
+        if is_justification_opportunity(whitespace)
             && atom.shaped_clusters_range().end <= self.justification.justification_end_cluster
         {
             gaps.after += self.justification.amount_per_opportunity;

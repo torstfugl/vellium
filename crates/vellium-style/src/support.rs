@@ -264,11 +264,6 @@ pub const GAPS: &[Gap] = &[
         Values::All,
         Consumer::Layout,
     ),
-    gap(
-        &["tab-size", "-moz-tab-size"],
-        Values::All,
-        Consumer::Layout,
-    ),
     gap(&["writing-mode"], Values::All, Consumer::Layout),
     // Layout builds tables, but not their captions.
     gap(
@@ -329,7 +324,6 @@ const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["writing-mode"], &["horizontal-tb"]),
     (&["text-orientation"], &["mixed"]),
     (&["zoom"], &["1", "100%"]),
-    (&["tab-size", "-moz-tab-size"], &["8"]),
     (&["shape-outside"], &["none", "normal"]),
     (&["mask", "mask-image"], &["none"]),
 ];
@@ -362,7 +356,7 @@ fn ignored(property: &str, value: &str) -> Option<Consumer> {
         .map(|gap| gap.consumer)
 }
 
-/// Whether a supports-condition declaration such as `tab-size: 4` names a
+/// Whether a supports-condition declaration such as `filter: url(#a)` names a
 /// value layout or paint ignores. Stylo parses those, but answering yes
 /// would send an app down the path for a browser that has the feature.
 fn ignores_declaration(declaration: &str) -> bool {
@@ -746,7 +740,6 @@ p { clear: none; writing-mode: horizontal-tb; }
             [
                 ("clip-path", "url(#round)", 6, 5, Consumer::Paint),
                 ("writing-mode", "vertical-rl", 8, 13, Consumer::Style),
-                ("tab-size", "4", 12, 9, Consumer::Layout),
                 ("scroll-behavior", "smooth", 13, 9, Consumer::Style),
                 ("mask-image", "url(fade.svg)", 14, 3, Consumer::Style),
             ]
@@ -783,13 +776,6 @@ p { clear: none; writing-mode: horizontal-tb; }
 
     #[test]
     fn classifies_known_properties_as_the_warnings_judge_them() {
-        let tab_size = property("tab-size");
-        assert_eq!(tab_size.support, Support::Ignored(Consumer::Layout));
-        assert_eq!(tab_size.no_ops, ["8"]);
-        assert!(!tab_size.css_supports);
-        assert_eq!(ignored("tab-size", "4"), Some(Consumer::Layout));
-        assert_eq!(ignored("tab-size", "8"), None);
-
         for name in ["float", "clear"] {
             assert_eq!(property(name).support, Support::Supported);
             assert!(property(name).css_supports);

@@ -8,8 +8,12 @@
 //     --reduce 50        make the 50 smallest differing pages smaller
 //     --seconds 50       for at most this long
 //     --only float,flex  use only these kinds of styles
+//     --text             compare the rect of each character too
 //     --pages file       compare the pages in a file, one JSON tree in each line
 //     --out file         write the differing pages, small if --reduce is given
+//
+// `--record file` alone puts what Chromium measures into the cases that
+// `pages::cases_measure_as_in_chromium` reads, one in each line with `html`.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -43,6 +47,8 @@ const VIEWPORT = { width: 640, height: 480 };
 const FIELDS = ["x", "y", "width", "height", "clientWidth", "clientHeight", "scrollWidth", "scrollHeight"];
 /** Lengths in Chromium are multiples of 1/64, so sums differ a little. */
 const RECT_TOLERANCE = 0.2;
+/** They also round the place of each glyph in a line. */
+const TEXT_TOLERANCE = 0.5;
 
 function random(seed) {
   let state = (seed + 0x9e3779b9) | 0;
@@ -56,7 +62,10 @@ function random(seed) {
   return { next, pick, chance: (p) => next() < p, int: (from, to) => from + Math.floor(next() * (to - from + 1)) };
 }
 
-/** Kinds of styles. Each gives the declarations one box gets of it. Those in ON_REQUEST need `--only`. */
+/** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines"];
+
+/** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
   size(r) {
     const length = (max) => r.pick([`${r.int(4, max)}px`, `${r.int(4, max)}.${r.int(1, 9)}px`, `${r.pick([20, 33.3, 50, 75, 100, 120])}%`]);
@@ -161,10 +170,44 @@ const KINDS = {
     if (r.chance(0.1)) out.push(`border-left: ${r.pick(["2cqi", "1cqw", "calc(3px + 2cqmin)"])} solid`);
     return out;
   },
+  tabs(r) {
+    const out = [];
+    if (r.chance(0.7)) out.push(`white-space: ${r.pick(["pre", "pre-wrap", "pre-wrap", "break-spaces", "pre-line", "normal"])}`);
+    if (r.chance(0.5)) out.push(`tab-size: ${r.pick([0, 1, 2, 3, 4, 2.5, "10px", "33.3px", "2em"])}`);
+    return out;
+  },
+  clamp(r) {
+    if (!r.chance(0.4)) return [];
+    const out = ["display: -webkit-box", "-webkit-box-orient: vertical", `-webkit-line-clamp: ${r.int(1, 4)}`];
+    if (r.chance(0.8)) out.push("overflow: hidden");
+    return out;
+  },
+  wrap: (r) => (r.chance(0.5) ? [`text-wrap: ${r.pick(["balance", "balance", "pretty", "stable"])}`] : []),
+  caption(r) {
+    return r.chance(0.3) ? ["caption-side: bottom"] : [];
+  },
+  /** Where lines may break. */
+  breaks(r) {
+    const out = [];
+    if (r.chance(0.2)) out.push(`overflow-wrap: ${r.pick(["anywhere", "break-word"])}`);
+    if (r.chance(0.2)) out.push(`word-break: ${r.pick(["break-all", "keep-all", "break-word"])}`);
+    if (r.chance(0.15)) out.push(`line-break: ${r.pick(["anywhere", "loose", "normal", "strict"])}`);
+    if (r.chance(0.15)) out.push(`hyphens: ${r.pick(["none", "manual"])}`);
+    if (r.chance(0.15)) out.push(`white-space: ${r.pick(["nowrap", "pre-wrap", "pre", "pre-line", "break-spaces"])}`);
+    return out;
+  },
+  /** How lines are placed and spaced. */
+  lines(r) {
+    const out = [];
+    if (r.chance(0.2)) out.push(`text-indent: ${r.pick(["12px", "-9px", "10%", "15px hanging", "15px each-line", "11px hanging each-line"])}`);
+    if (r.chance(0.3)) out.push(`text-align: ${r.pick(["center", "right", "end", "justify", "justify"])}`);
+    if (r.chance(0.15)) out.push(`text-align-last: ${r.pick(["center", "right", "justify", "start"])}`);
+    if (r.chance(0.12)) out.push(`letter-spacing: ${r.pick(["1px", "2.5px", "-0.5px", "0.1em"])}`);
+    if (r.chance(0.12)) out.push(`word-spacing: ${r.pick(["3px", "7.5px", "-1px"])}`);
+    if (r.chance(0.1)) out.push(`font-family: ${r.pick(["Liberation Mono", "Liberation Serif", "DejaVu Sans"])}`);
+    return out;
+  },
 };
-
-/** Vellium has no floats, and few pages have containers. */
-const ON_REQUEST = ["container"];
 
 function FLEX_ITEM(r) {
   const out = [];
@@ -176,19 +219,31 @@ function FLEX_ITEM(r) {
 }
 
 const WORDS = "a of the note keeps every block in order while typing continues again".split(" ");
+/** What comes between words, for the kinds of styles that care. */
+const TABS = [" ", " ", "\t", "\t", "\t\t", "\n", " \t", "\t "];
+const BREAKING = "well-known self-made/other extra\u00adordi\u00adnary (see) \"quoted\" 3.14 50% a.b.c https://example.com/path?x=1&y=2 漢字かな、交じり。 カッー한국어 שלום עולם 😀👍🏽 e\u0301t\u00e9 no\u00a0break zero\u200bwidth word\u2014dash … I’m".split(" ");
 
 export function generate(seed, only) {
   const r = random(seed);
-  const names = Object.keys(KINDS).filter((name) => (only ? only.includes(name) : !ON_REQUEST.includes(name)));
+  const names = Object.keys(KINDS).filter((name) => (only ? only.includes(name) : !ONLY_WHEN_ASKED.includes(name)));
   const kinds = only ? names : names.filter((name) => name === "size" || r.chance(0.35));
-  const text = () => Array.from({ length: r.int(1, 7) }, () => r.pick(WORDS)).join(" ") + r.pick(["", "", " "]);
+  const words = kinds.includes("breaks") ? [...WORDS, ...BREAKING, ...BREAKING] : WORDS;
+  const most = kinds.some((kind) => ["clamp", "wrap", "breaks", "lines", "tabs"].includes(kind)) ? 25 : 7;
+  const text = () => {
+    let out = r.pick(words);
+    for (let count = r.int(0, most - 1); count > 0; count--) out += (kinds.includes("tabs") ? r.pick(TABS) : " ") + r.pick(words);
+    return out + r.pick(["", "", " "]);
+  };
   const style = () => kinds.flatMap((kind) => KINDS[kind](r)).join("; ").replace(/(--q: \d+)$/, "$1;");
   const table = (depth) => [
     "table",
     [style(), r.chance(0.3) ? "border-spacing: 0" : "", r.chance(0.2) ? "table-layout: fixed" : ""].filter(Boolean).join("; "),
-    [["tbody", "", Array.from({ length: r.int(1, 3) }, () => ["tr", "", Array.from({ length: r.int(1, 3) }, () => ["td", style().replace(/display: [^;]*/g, ""), content(depth + 2)])])]],
+    [...(kinds.includes("caption") ? Array.from({ length: r.pick([1, 1, 1, 2]) }, () => ["caption", style().replace(/display: [^;]*/g, ""), content(depth + 2)]) : []), ["tbody", "", Array.from({ length: r.int(1, 3) }, () => ["tr", "", Array.from({ length: r.int(1, 3) }, () => ["td", style().replace(/display: [^;]*/g, ""), content(depth + 2)])])]],
   ];
+  // Text kinds have more text and no blocks among it.
+  const inText = most === 25;
   const node = (depth) => {
+    if (inText) return [depth ? "span" : "div", style(), content(depth + 1)];
     if (kinds.includes("table") && depth < 3 && r.chance(0.25)) return table(depth);
     return [r.pick(["div", "div", "div", "div", "span", "p"]), style(), content(depth + 1)];
   };
@@ -203,31 +258,34 @@ export function generate(seed, only) {
 }
 
 /** What Chromium measures, and nothing for a page that crashes it, as a few with containers do. */
-async function measureChromium(browser, pages) {
+async function measureChromium(browser, pages, text) {
   const tab = await browser.newPage({ viewport: VIEWPORT });
   try {
     await tab.setContent(`<!doctype html><style>${CSS}</style><body>`);
-    return await measurePages(tab, pages);
+    return await measurePages(tab, pages, text);
   } catch (error) {
     if (!/crashed/i.test(String(error))) throw error;
     if (pages.length === 1) return [null];
     const half = Math.ceil(pages.length / 2);
-    return [...(await measureChromium(browser, pages.slice(0, half))), ...(await measureChromium(browser, pages.slice(half)))];
+    return [...(await measureChromium(browser, pages.slice(0, half), text)), ...(await measureChromium(browser, pages.slice(half), text))];
   } finally {
     await tab.close();
   }
 }
 
 /** For each page a list with the eight fields of each element. */
-async function measurePages(tab, pages) {
+async function measurePages(tab, pages, text) {
   const out = [];
   for (let at = 0; at < pages.length; at += 400) {
     out.push(
-      ...(await tab.evaluate((pages) => {
+      ...(await tab.evaluate(([pages, text]) => {
+        const texts = [];
         const build = (parent, children, nodes) => {
           for (const child of children) {
             if (typeof child === "string") {
-              parent.append(child);
+              const node = document.createTextNode(child);
+              parent.append(node);
+              texts.push(node);
               continue;
             }
             const element = document.createElement(child[0]);
@@ -237,19 +295,33 @@ async function measurePages(tab, pages) {
             parent.append(element);
           }
         };
+        const range = document.createRange();
+        const characters = (node) => {
+          const out = [];
+          let at = 0;
+          for (const char of node.data) {
+            range.setStart(node, at);
+            range.setEnd(node, (at += char.length));
+            const rect = [...range.getClientRects()].at(-1);
+            out.push(...(rect ? [rect.x, rect.y, rect.width, rect.height] : [0, 0, -1, 0]));
+          }
+          return out;
+        };
         return pages.map((page) => {
           document.body.replaceChildren();
+          texts.length = 0;
           document.body.offsetWidth;
           const nodes = [];
           const all = document.createDocumentFragment();
           build(all, page, nodes);
           document.body.append(all);
-          return nodes.map((e) => {
+          const boxes = nodes.map((e) => {
             const rect = e.getBoundingClientRect();
             return [rect.x, rect.y, rect.width, rect.height, e.clientWidth, e.clientHeight, e.scrollWidth, e.scrollHeight];
           });
+          return text ? [...boxes, ...texts.map(characters)] : boxes;
         });
-      }, pages.slice(at, at + 400))),
+      }, [pages.slice(at, at + 400), text])),
     );
   }
   return out;
@@ -262,7 +334,7 @@ async function measureVellium(binary, pages) {
   fs.writeFileSync(file, pages.map((page) => JSON.stringify(page)).join("\n"));
   await new Promise((resolve, reject) => {
     const child = spawn(binary, ["--ignored", "--exact", "pages::measures_pages"], {
-      env: { ...process.env, VELLIUM_PAGES: file, VELLIUM_PAGES_CSS: CSS },
+      env: { ...process.env, VELLIUM_PAGES: file, VELLIUM_PAGES_CSS: CSS, ...(options.text && { VELLIUM_PAGES_TEXT: "1" }) },
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 600_000,
     });
@@ -274,12 +346,25 @@ async function measureVellium(binary, pages) {
   return fs.readFileSync(`${file}.out`, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
 }
 
+const elementsIn = (nodes) => nodes.reduce((sum, node) => sum + (typeof node === "string" ? 0 : 1 + elementsIn(node[2])), 0);
+
 /** The fields that differ, as `[element, field, Chromium's value, ours]`. */
-function differences(theirs, ours) {
+function differences(theirs, ours, page) {
   if (!theirs) return [];
   if (!ours) return [[0, "panic", 0, 0]];
   const out = [];
+  const elements = elementsIn(page);
   theirs.forEach((values, element) => {
+    if (element >= elements) {
+      values.forEach((value, i) => {
+        const found = ours[element][i];
+        // What has no width, as the space where a line wraps, has no place.
+        const width = i - (i % 4) + 2;
+        if (i % 4 === 3 || (values[width] <= 0 && ours[element][width] <= 0)) return;
+        if (Math.abs(value - found) > TEXT_TOLERANCE) out.push([element, `character ${i >> 2} ${"xywh"[i % 4]}`, value, found]);
+      });
+      return;
+    }
     let moved = false;
     values.forEach((value, field) => {
       const found = ours[element][field];
@@ -378,6 +463,7 @@ function kindOf(found) {
   if (fields[0] === "panic") return "panic";
   if (fields.includes("width") || fields.includes("height")) return "size";
   if (fields.includes("x") || fields.includes("y")) return "place";
+  if (fields.some((field) => field.startsWith("character"))) return "text";
   return fields.some((field) => field.startsWith("client")) ? "client" : "scroll";
 }
 
@@ -391,16 +477,44 @@ const { values: options } = parseArgs({
     reduce: { type: "string", default: "0" },
     seconds: { type: "string", default: "50" },
     only: { type: "string" },
+    text: { type: "boolean", default: false },
     pages: { type: "string" },
     out: { type: "string" },
+    record: { type: "string" },
   },
 });
 const browser = await chromium.launch({ ...chromiumRenderOptions(), executablePath: findChromiumPath() });
 try {
+  if (options.record) {
+    const tab = await browser.newPage({ viewport: VIEWPORT });
+    await tab.setContent(`<!doctype html><style>${CSS}</style><body>`);
+    const cases = fs.readFileSync(options.record, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    fs.writeFileSync(options.record, (await recordCases(tab, cases)).map((line) => JSON.stringify(line)).join("\n") + "\n");
+    process.exitCode = 0;
+  } else await compareAll();
+} finally {
+  await browser.close();
+  fs.rmSync(scratch, { recursive: true });
+}
+
+async function recordCases(tab, cases) {
+  const trees = await tab.evaluate((cases) => {
+    const read = (parent) => [...parent.childNodes].map((node) => (node.nodeType === 3 ? node.data : [node.localName, node.getAttribute("style") ?? "", read(node)]));
+    return cases.map(({ html }) => {
+      const body = document.createElement("template");
+      body.innerHTML = html;
+      return read(body.content);
+    });
+  }, cases);
+  const measured = await measurePages(tab, trees, true);
+  return cases.map((one, i) => ({ ...one, boxes: measured[i].map((values) => values.map((value) => Math.round(value * 100) / 100)) }));
+}
+
+async function compareAll() {
   const compare = async (trees) => {
     if (!trees.length) return [];
-    const [theirs, ours] = await Promise.all([measureChromium(browser, trees), measureVellium(options.test, trees)]);
-    return trees.map((_, i) => differences(theirs[i], ours[i]));
+    const [theirs, ours] = await Promise.all([measureChromium(browser, trees, options.text), measureVellium(options.test, trees)]);
+    return trees.map((_, i) => differences(theirs[i], ours[i], trees[i]));
   };
   const [from, to] = options.seeds.split("..").map(Number);
   const pages = options.pages
@@ -415,7 +529,4 @@ try {
   if (options.out) {
     fs.writeFileSync(options.out, wrong.map((page) => JSON.stringify({ ...page, kind: kindOf(page.found), html: html(page.tree) })).join("\n") + "\n");
   }
-} finally {
-  await browser.close();
-  fs.rmSync(scratch, { recursive: true });
 }

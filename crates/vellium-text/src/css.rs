@@ -36,6 +36,7 @@ pub(crate) mod stylo {
     pub(crate) use style::values::computed::font::LineHeight;
     pub(crate) use style::values::computed::font::SingleFontFamily;
     pub(crate) use style::values::generics::box_::BaselineShiftKeyword;
+    pub(crate) use style::values::generics::length::LengthOrNumber;
     pub(crate) use style::values::specified::TextAlignKeyword;
     pub(crate) use style::values::specified::TextAlignLast;
 }
@@ -437,6 +438,16 @@ pub(crate) fn font_families(font: &stylo::Font) -> Vec<parley::FontFamilyName<'s
     families
 }
 
+/// The word spacing and the letter spacing.
+pub fn spacing(style: &stylo::ComputedValues) -> [f32; 2] {
+    let font_size = Length::new(style.get_font().font_size.used_size.0.px());
+    let text = style.get_inherited_text();
+    [
+        text.word_spacing.resolve(font_size).px(),
+        text.letter_spacing.0.resolve(font_size).px(),
+    ]
+}
+
 pub fn style(
     span_id: NodeId,
     style: &stylo::ComputedValues,
@@ -453,16 +464,11 @@ pub fn style(
     };
     let vertical_align = self::vertical_align(style);
 
-    let letter_spacing = itext_styles
-        .letter_spacing
-        .0
-        .resolve(Length::new(font_size))
-        .px();
-
-    let word_spacing = itext_styles
-        .word_spacing
-        .resolve(Length::new(font_size))
-        .px();
+    let [word_spacing, letter_spacing] = self::spacing(style);
+    let tab_size = match itext_styles.tab_size {
+        stylo::LengthOrNumber::Number(count) => parley::TabSize::Spaces(count.0),
+        stylo::LengthOrNumber::Length(length) => parley::TabSize::Length(length.0.px()),
+    };
 
     // Convert Bold/Italic
     let font_weight = self::font_weight(font_styles.font_weight);
@@ -520,6 +526,7 @@ pub fn style(
         } else {
             parley::CollapsedSpace::Space
         },
+        tab_size,
         overflow_wrap,
         word_break,
         line_break,
@@ -581,6 +588,7 @@ pub fn borrowed<'a>(
         overflow_wrap: style.overflow_wrap,
         text_wrap_mode: style.text_wrap_mode,
         white_space_collapse: style.white_space_collapse,
+        tab_size: style.tab_size,
         collapsed_space: style.collapsed_space,
         has_underline: style.has_underline,
         underline_offset: style.underline_offset,

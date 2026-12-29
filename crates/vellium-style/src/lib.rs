@@ -1194,6 +1194,8 @@ pub(crate) fn enable_preferences() {
     // `font-synthesis` turns them off. Small caps and positions are never
     // synthesized, so `none` holds for those too.
     stylo_static_prefs::set_pref!("layout.css.font-synthesis.enabled", true);
+    // The line breaker indents by all keywords of `text-indent`.
+    stylo_static_prefs::set_pref!("layout.css.text-indent-keywords.enabled", true);
     // The compositor stops scroll chaining at a box that contains its
     // overscroll.
     stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);

@@ -81,17 +81,7 @@ impl FontMetrics {
     ) -> Option<Self> {
         let font_ref =
             skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
-        let location = font_ref.axes().location(
-            font.synthesis
-                .variation_settings()
-                .iter()
-                .map(|(tag, value)| (skrifa::Tag::new(&tag.to_be_bytes()), *value))
-                .chain(
-                    variations
-                        .iter()
-                        .map(|v| (skrifa::Tag::new(&v.tag.to_bytes()), v.value)),
-                ),
-        );
+        let location = location(&font_ref, font, variations);
         let metrics = skrifa::metrics::Metrics::new(
             &font_ref,
             skrifa::prelude::Size::new(font_size),
@@ -115,6 +105,24 @@ impl FontMetrics {
         );
         let font_metrics = Self::from_face_metrics(&font_ref, &metrics, font_size);
         (metrics.units_per_em as f32, font_metrics)
+    }
+
+    /// The advance of a space in the font at this size.
+    pub fn space_advance(
+        font: &FontInstance,
+        font_size: f32,
+        variations: &[parlance::FontVariation],
+    ) -> Option<f32> {
+        let font_ref =
+            skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
+        let location = location(&font_ref, font, variations);
+        let size = skrifa::prelude::Size::unscaled();
+        let glyph = font_ref.charmap().map(' ')?;
+        let advance = font_ref
+            .glyph_metrics(size, &location)
+            .advance_width(glyph)?;
+        let units = font_ref.metrics(size, &location).units_per_em;
+        Some(advance * font_size / f32::from(units))
     }
 
     fn from_face_metrics(
@@ -339,6 +347,24 @@ impl ShapedText {
         }
     }
 
+    /// Set the advance of the tab whose shaped cluster is at `cluster_index`, which depends on
+    /// where it is on its line.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shaped cluster is not a tab.
+    pub fn set_tab_advance(&mut self, cluster_index: u32, advance: f32) {
+        let cluster = &self.parts.shaped_clusters[cluster_index as usize];
+        assert!(
+            cluster.whitespace() == Whitespace::Tab,
+            "shaped cluster {cluster_index} is not a tab"
+        );
+        if cluster.advance != advance {
+            let parts = Arc::make_mut(&mut self.parts);
+            parts.shaped_clusters[cluster_index as usize].advance = advance;
+        }
+    }
+
     /// Escape hatch for `parley` tests that remap style indices to check whether layouts are
     /// otherwise identical. This is not for public consumption!
     #[doc(hidden)]
@@ -539,6 +565,25 @@ impl ShapedText {
             font_metrics,
         });
     }
+}
+
+/// Where a font instance is on the axes of its font.
+fn location(
+    font_ref: &skrifa::FontRef<'_>,
+    font: &FontInstance,
+    variations: &[parlance::FontVariation],
+) -> skrifa::instance::Location {
+    font_ref.axes().location(
+        font.synthesis
+            .variation_settings()
+            .iter()
+            .map(|(tag, value)| (skrifa::Tag::new(&tag.to_be_bytes()), *value))
+            .chain(
+                variations
+                    .iter()
+                    .map(|v| (skrifa::Tag::new(&v.tag.to_bytes()), v.value)),
+            ),
+    )
 }
 
 /// One shaped run, belonging to a [`ShapedText`].
