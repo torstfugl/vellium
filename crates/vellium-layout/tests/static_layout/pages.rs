@@ -143,11 +143,15 @@ fn build(
             texts.push((edits.text(parent, text), text.to_owned()));
             continue;
         }
-        let node = edits.element(
-            parent,
-            child[0].as_str().unwrap(),
-            &[("style", child[1].as_str().unwrap())],
-        );
+        let text = |value: &'_ Value| value.as_str().unwrap().to_owned();
+        let mut attributes = vec![("style".to_owned(), text(&child[1]))];
+        let others = child[3].as_array().into_iter().flatten();
+        attributes.extend(others.map(|pair| (text(&pair[0]), text(&pair[1]))));
+        let attributes = attributes
+            .iter()
+            .map(|(name, value)| (&**name, &**value))
+            .collect::<Vec<_>>();
+        let node = edits.element(parent, child[0].as_str().unwrap(), &attributes);
         nodes.push(node);
         build(edits, node, &child[2], nodes, texts);
     }
@@ -264,6 +268,11 @@ fn a_clamp_ends_a_box_with_its_last_line() {
 #[test]
 fn balanced_and_pretty_lines_break_where_they_do_in_chromium() {
     check_cases(include_str!("wraps.jsonl"));
+}
+
+#[test]
+fn a_table_takes_its_width_from_a_keyword() {
+    check_cases(include_str!("tables.jsonl"));
 }
 
 #[test]

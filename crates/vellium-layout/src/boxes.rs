@@ -1140,6 +1140,9 @@ impl<'a, 'b> Builder<'a, 'b> {
             grid.column_sizes.truncate(used.map_or(0, |last| last + 1));
         }
         grid.columns = grid.columns.max(grid.column_sizes.len());
+        if !fixed || css.get_position().width.is_auto() {
+            grid.merge_columns();
+        }
         self.tree[table].content = Content::Table(Box::new(crate::table::Table {
             spacing,
             fixed,
@@ -1627,6 +1630,42 @@ impl TableGrid {
     /// The innermost box around the next cell or row.
     fn around(&self, table: Id) -> Id {
         self.row_box.or(self.group_box).unwrap_or(table)
+    }
+
+    /// Leaves out the columns that cells only span into and that have no size.
+    /// As in Chromium they take no room, not even that of the spacing.
+    fn merge_columns(&mut self) {
+        let mut used = vec![false; self.columns];
+        for cell in &self.cells {
+            used[cell.column] = true;
+        }
+        for (used, sizes) in used.iter_mut().zip(&self.column_sizes) {
+            *used |= !sizes.is_auto();
+        }
+        if !used.contains(&false) {
+            return;
+        }
+        // The new place of each edge between columns.
+        let mut edges = Vec::with_capacity(used.len() + 1);
+        let mut count = 0;
+        for &used in &used {
+            edges.push(count);
+            count += usize::from(used);
+        }
+        edges.push(count);
+        for cell in &mut self.cells {
+            let end = edges[cell.column + cell.columns];
+            cell.column = edges[cell.column];
+            cell.columns = end - cell.column;
+        }
+        for part in &mut self.column_parts {
+            let edge = |column: usize| edges[column.min(used.len())];
+            part.columns = edge(part.columns.start)..edge(part.columns.end);
+        }
+        let mut kept = used.iter();
+        self.column_sizes
+            .retain(|_| *kept.next().expect("a size for a column"));
+        self.columns = count;
     }
 
     fn start_row(&mut self, owner: Option<NodeId>, height: Dimension, group: Option<usize>) {

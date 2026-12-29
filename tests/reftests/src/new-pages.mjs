@@ -9,7 +9,8 @@
 //     --seconds 50       for at most this long
 //     --only float,flex  use only these kinds of styles
 //     --text             compare the rect of each character too
-//     --pages file       compare the pages in a file, one JSON tree in each line
+//     --pages file       compare the pages in a file, one JSON tree in each line:
+//                        texts, and elements as [tag, style, children, attributes]
 //     --out file         write the differing pages, small if --reduce is given
 //
 // `--record file` alone puts what Chromium measures into the cases that
@@ -235,10 +236,11 @@ export function generate(seed, only) {
     return out + r.pick(["", "", " "]);
   };
   const style = () => kinds.flatMap((kind) => KINDS[kind](r)).join("; ").replace(/(--q: \d+)$/, "$1;");
+  const spans = () => (kinds.includes("caption") ? ["rowspan", "colspan"].filter(() => r.chance(0.15)).map((name) => [name, "2"]) : []);
   const table = (depth) => [
     "table",
     [style(), r.chance(0.3) ? "border-spacing: 0" : "", r.chance(0.2) ? "table-layout: fixed" : ""].filter(Boolean).join("; "),
-    [...(kinds.includes("caption") ? Array.from({ length: r.pick([1, 1, 1, 2]) }, () => ["caption", style().replace(/display: [^;]*/g, ""), content(depth + 2)]) : []), ["tbody", "", Array.from({ length: r.int(1, 3) }, () => ["tr", "", Array.from({ length: r.int(1, 3) }, () => ["td", style().replace(/display: [^;]*/g, ""), content(depth + 2)])])]],
+    [...(kinds.includes("caption") ? Array.from({ length: r.pick([1, 1, 1, 2]) }, () => ["caption", style().replace(/display: [^;]*/g, ""), content(depth + 2)]) : []), ["tbody", "", Array.from({ length: r.int(1, 3) }, () => ["tr", "", Array.from({ length: r.int(1, 3) }, () => ["td", style().replace(/display: [^;]*/g, ""), content(depth + 2), spans()])])]],
   ];
   // Text kinds have more text and no blocks among it.
   const inText = most === 25;
@@ -290,6 +292,7 @@ async function measurePages(tab, pages, text) {
             }
             const element = document.createElement(child[0]);
             element.setAttribute("style", child[1]);
+            for (const [name, value] of child[3] ?? []) element.setAttribute(name, value);
             nodes.push(element);
             build(element, child[2], nodes);
             parent.append(element);
@@ -409,6 +412,7 @@ function* smaller(page) {
       continue;
     }
     if (node[0] === "p" || node[0] === "span") yield edit(at, (list, i) => (list[i][0] = "div"));
+    for (const k of (node[3] ?? []).keys()) yield edit(at, (list, i) => list[i][3].splice(k, 1));
     const styles = node[1].split("; ").filter(Boolean);
     for (let k = 0; k < styles.length; k++) {
       yield edit(at, (list, i) => (list[i][1] = styles.toSpliced(k, 1).join("; ")));
@@ -468,7 +472,7 @@ function kindOf(found) {
 }
 
 const html = (nodes) =>
-  nodes.map((node) => (typeof node === "string" ? node : `<${node[0]}${node[1] && ` style="${node[1]}"`}>${html(node[2])}</${node[0]}>`)).join("");
+  nodes.map((node) => (typeof node === "string" ? node : `<${node[0]}${node[1] && ` style="${node[1]}"`}${(node[3] ?? []).map(([name, value]) => ` ${name}="${value}"`).join("")}>${html(node[2])}</${node[0]}>`)).join("");
 
 const { values: options } = parseArgs({
   options: {
@@ -499,7 +503,7 @@ try {
 
 async function recordCases(tab, cases) {
   const trees = await tab.evaluate((cases) => {
-    const read = (parent) => [...parent.childNodes].map((node) => (node.nodeType === 3 ? node.data : [node.localName, node.getAttribute("style") ?? "", read(node)]));
+    const read = (parent) => [...parent.childNodes].map((node) => (node.nodeType === 3 ? node.data : [node.localName, node.getAttribute("style") ?? "", read(node), [...node.attributes].filter(({ name }) => name !== "style").map(({ name, value }) => [name, value])]));
     return cases.map(({ html }) => {
       const body = document.createElement("template");
       body.innerHTML = html;

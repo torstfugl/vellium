@@ -607,7 +607,16 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     let children = cells_in(tree, id, table);
 
     // Column widths.
-    let fixed_layout = table.fixed && css_width.is_some();
+    let keyword = Some(style.size.width).filter(|&size| {
+        [
+            Dimension::min_content(),
+            Dimension::max_content(),
+            Dimension::fit_content(),
+        ]
+        .contains(&size)
+    });
+    let fixed_layout = table.fixed
+        && (css_width.is_some() || keyword.is_some_and(|size| size != Dimension::max_content()));
     let mut columns = column_constraints(tree, table, &children, fixed_layout);
     // Shares of more than all of it are scaled down in a fixed layout. In
     // others, later columns get what the ones before them leave.
@@ -625,21 +634,26 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             left -= *percent;
         }
     }
+    // Chromium has the spacing around no columns when a keyword sets the width.
+    let inline_spacing = match keyword {
+        Some(_) if column_count == 0 => 2.0 * spacing.width,
+        _ => inline_spacing,
+    };
     let extras = inline_spacing + inset.left + inset.right;
     let min_sum: f32 = columns.iter().map(|column| column.min).sum();
     let table_min = min_sum + extras;
     // The share that columns want of the table does not widen what a flex or
     // grid box or a cell around it gets for its content.
     let intrinsic = !matches!(input.available_space.width, AvailableSpace::Definite(_));
-    let content_max = if intrinsic && in_flex_grid_or_cell(tree, id) {
+    let content_max = if keyword.is_some() || intrinsic && in_flex_grid_or_cell(tree, id) {
         columns.iter().map(|column| column.max).sum()
     } else {
         max_content(&columns)
     };
     let table_max = content_max.max(min_sum) + extras;
-    let css_width = css_width.or(match tree[id].style.size.width {
-        size if size == Dimension::min_content() => Some(table_min),
-        size if size == Dimension::max_content() => Some(table_max),
+    let css_width = css_width.or(match keyword {
+        Some(size) if size == Dimension::min_content() => Some(table_min),
+        Some(size) if size == Dimension::max_content() => Some(table_max),
         _ => None,
     });
     let width = input.known_dimensions.width.unwrap_or_else(|| {
