@@ -197,10 +197,20 @@ type Listener = {
   abort?: () => void;
   removed: boolean;
 };
-// Most DOM nodes never receive a listener. This marks their EventTarget
-// identity until the first registration needs a private map.
+// Marks the identity of an EventTarget until the first registration needs a
+// private map. Most nodes never receive a listener, so they have no entry.
 const emptyListeners = shared("events.emptyListeners", () => new Map<string, Listener[]>());
 const listeners = shared("events.listeners", () => new WeakMap<EventTarget, Map<string, Listener[]>>());
+
+/** Passed by the constructor of a node, which `ShadowTrees.isNode` knows without an entry here. */
+export const nodeTarget: unique symbol = sharedSymbol("events.nodeTarget") as typeof nodeTarget;
+
+function listenersOf(target: EventTarget): Map<string, Listener[]> {
+  const groups = listeners.get(target);
+  if (groups !== undefined) return groups;
+  if (!shadowTrees?.isNode(target)) throw new TypeError("Expected an EventTarget");
+  return emptyListeners;
+}
 
 export const messageListenersChanged: unique symbol = sharedSymbol("events.messageListenersChanged") as typeof messageListenersChanged;
 export const listenerFlagsChanged: unique symbol = sharedSymbol("events.listenerFlagsChanged") as typeof listenerFlagsChanged;
@@ -317,7 +327,7 @@ function invoke(path: readonly PathStruct[], index: number, event: Event, state:
   if (state.stopped) return;
   const target = struct.item;
   state.currentTarget = target;
-  const list = listeners.get(target)!.get(state.type);
+  const list = listenersOf(target).get(state.type);
   // Most of a path has no listener for the event.
   if (list === undefined || list.length === 0) return;
   for (const listener of list.slice()) {
@@ -358,6 +368,7 @@ function invoke(path: readonly PathStruct[], index: number, event: Event, state:
  * module installs it; without it every target is in one light tree.
  */
 export type ShadowTrees = {
+  isNode(target: EventTarget): boolean;
   /** The root of a node's tree, or null for a target that is not a node. */
   root(target: EventTarget): EventTarget | null;
   /** The host of a shadow root, or null for any other node. */
@@ -400,14 +411,9 @@ function appendToPath(path: PathStruct[], item: EventTarget, shadowAdjustedTarge
   });
 }
 
-/** Share the listener storage with a Node's named-property wrapper. */
-export function aliasEventTarget(target: EventTarget, wrapper: EventTarget): void {
-  listeners.set(wrapper, listeners.get(target)!);
-}
-
 export class EventTarget {
-  constructor() {
-    listeners.set(this, emptyListeners);
+  constructor(kind: symbol | undefined = undefined) {
+    if (kind !== nodeTarget) listeners.set(this, emptyListeners);
   }
 
   declare [messageListenersChanged]?: (active: boolean) => void;
@@ -439,7 +445,7 @@ export class EventTarget {
     }
     if (callback == null || signal?.aborted) return;
     if (typeof callback !== "function" && typeof callback !== "object") throw new TypeError("Invalid event listener");
-    let groups = listeners.get(this)!;
+    let groups = listenersOf(this);
     if (groups === emptyListeners) {
       groups = new Map();
       listeners.set(this, groups);
@@ -465,7 +471,7 @@ export class EventTarget {
     if (arguments.length < 2) throw new TypeError("removeEventListener requires a type and callback");
     const capture = typeof options === "boolean" ? options : Boolean(options?.capture);
     type = String(type);
-    const list = listeners.get(this)!.get(type);
+    const list = listenersOf(this).get(type);
     const listener = list?.find((entry) => entry.callback === callback && entry.capture === capture);
     if (listener !== undefined) remove(this, type, list!, listener);
   }

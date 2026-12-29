@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+import type { NodeTracker } from "./document.js";
+
 const HEADER_BYTES = 16;
 export const RECORD_BYTES = 16;
 const MAX_RECORD_BYTES = 65_536;
@@ -108,6 +110,8 @@ function isWireOperand(value: Operand): boolean {
 }
 
 export class Journal {
+  /** The nodes that the engine behind this journal knows. */
+  nodes: NodeTracker | undefined;
   #view = new DataView(new ArrayBuffer(256));
   #recordBytes = 0;
   #strings: string[] = [];
@@ -126,11 +130,13 @@ export class Journal {
     this.#sink = sink;
   }
 
+  expectFresh(): void {
+    if (this.#started) throw new Error("Bootstrap requires a fresh journal");
+  }
+
   // Packed atoms are already in the mirror. Seed interning without recording definitions.
   restoreAtoms(definitions: ReadonlyMap<number, JournalAtom>): void {
-    if (this.#started) {
-      throw new Error("Bootstrap requires a fresh journal");
-    }
+    this.expectFresh();
     for (const [id, { kind, text }] of definitions) {
       let atoms = this.#atoms.get(kind);
       if (atoms === undefined) {
