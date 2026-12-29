@@ -13,7 +13,7 @@ use taffy::{
     AvailableSpace, Baselines, BlockContext, BlockPlace, Layout, LayoutInput, LayoutOutput,
     LayoutPartialTree, OofCandidates, Rect, ResolveOrZero, RunMode, Size,
 };
-use vellium_text::{EditText, Fonts, TextBrush, TextPositions};
+use vellium_text::{EditText, Fonts, TextBrush, TextPositions, WrapStyle};
 use vellium_types::{NodeId, fragment::TextRange};
 
 use crate::{
@@ -456,6 +456,8 @@ struct LineSpace {
     /// Whether the text can choose its width up to that.
     open: bool,
     basis: Option<f32>,
+    /// How to choose where lines wrap, and the most lines to choose for.
+    wrap: (WrapStyle, usize),
     /// Whether floats take some of it.
     beside_floats: bool,
 }
@@ -1594,6 +1596,14 @@ impl BoxTree<'_> {
                 correction,
             ));
         }
+        let wrap = match available.width {
+            AvailableSpace::Definite(_) if !inline.single_line => vellium_text::wrap_style(&css),
+            _ => WrapStyle::Fill,
+        };
+        // The lines that a box with a clamp shows of the text.
+        let most = clamp
+            .filter(|_| wrap != WrapStyle::Fill)
+            .map_or(usize::MAX, |clamp| clamp.left().count as usize);
         let mut unbroken = inline.unbroken.take();
         if unbroken.is_none()
             && let Some(layout) = self.lines.shaped(owner, &inline, &css)
@@ -1625,6 +1635,7 @@ impl BoxTree<'_> {
                 width: available.width,
                 open,
                 basis,
+                wrap: (wrap, most),
                 beside_floats,
             },
             |cache| {
@@ -1741,7 +1752,7 @@ impl BoxTree<'_> {
                     AvailableSpace::MinContent => Some(content().min),
                     AvailableSpace::MaxContent => None,
                 };
-                layout.break_all_lines(limit);
+                vellium_text::break_lines(&mut layout, limit, wrap, most);
                 layout
             },
         );
@@ -2188,6 +2199,7 @@ mod tests {
             width,
             open: true,
             basis,
+            wrap: (WrapStyle::Fill, 0),
             beside_floats: false,
         };
         let initial = text("Row 15", &css);

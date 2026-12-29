@@ -262,6 +262,11 @@ fn a_clamp_ends_a_box_with_its_last_line() {
 }
 
 #[test]
+fn balanced_and_pretty_lines_break_where_they_do_in_chromium() {
+    check_cases(include_str!("wraps.jsonl"));
+}
+
+#[test]
 fn inline_boxes_reach_over_justified_text() {
     check_cases(include_str!("justified.jsonl"));
 }

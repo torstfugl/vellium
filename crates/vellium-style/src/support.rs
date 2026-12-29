@@ -284,11 +284,6 @@ pub const GAPS: &[Gap] = &[
         Consumer::Layout,
     ),
     gap(
-        &["text-wrap", "text-wrap-style"],
-        Values::Keywords(&["balance", "pretty", "stable"]),
-        Consumer::Layout,
-    ),
-    gap(
         &[
             "mask",
             "mask-image",

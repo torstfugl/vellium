@@ -13,6 +13,7 @@ pub(crate) mod stylo {
     pub(crate) use style::computed_values::font_variant_caps::T as FontVariantCaps;
     pub(crate) use style::computed_values::font_variant_position::T as FontVariantPosition;
     pub(crate) use style::computed_values::text_wrap_mode::T as TextWrapMode;
+    pub(crate) use style::computed_values::text_wrap_style::T as TextWrapStyle;
     pub(crate) use style::computed_values::unicode_bidi::T as UnicodeBidi;
     pub(crate) use style::computed_values::white_space_collapse::T as WhiteSpaceCollapse;
     pub(crate) use style::properties::ComputedValues;
@@ -331,6 +332,15 @@ fn text_wrap_mode(input: stylo::TextWrapMode) -> parley::TextWrapMode {
     match input {
         stylo::TextWrapMode::Wrap => parley::TextWrapMode::Wrap,
         stylo::TextWrapMode::Nowrap => parley::TextWrapMode::NoWrap,
+    }
+}
+
+pub fn wrap_style(style: &stylo::ComputedValues) -> crate::WrapStyle {
+    match style.get_inherited_text().text_wrap_style {
+        // Lines that an edit does not reach stay as they are with `auto` too.
+        stylo::TextWrapStyle::Auto | stylo::TextWrapStyle::Stable => crate::WrapStyle::Fill,
+        stylo::TextWrapStyle::Balance => crate::WrapStyle::Balance,
+        stylo::TextWrapStyle::Pretty => crate::WrapStyle::Pretty,
     }
 }
 

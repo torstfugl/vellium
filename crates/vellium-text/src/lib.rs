@@ -13,9 +13,10 @@ mod outline;
 mod raster;
 mod shapers;
 mod web_fonts;
+mod wrap_style;
 pub use css::{
     base_direction, borrowed, spacing, style, text_align, text_align_last, vertical_align,
-    white_space_collapse,
+    white_space_collapse, wrap_style,
 };
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
 pub use edge_sides::{EdgeSides, EdgedBox, edge_sides};
@@ -27,6 +28,7 @@ pub use metrics::FontMetricsSource;
 pub use raster::GlyphRasterizer;
 pub use shapers::Shapers;
 pub use web_fonts::{FaceSource, WebFont};
+pub use wrap_style::{WrapStyle, break_lines};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
