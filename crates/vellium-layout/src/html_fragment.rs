@@ -14,74 +14,42 @@ use html5ever::{
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId,
-    engine::{EngineError, MAX_PARSED_DEPTH, ParsedDocument, ParsedName, ParsedNode},
+    engine::{
+        EngineError, FragmentContext, MAX_PARSED_DEPTH, ParsedDocument, ParsedName, ParsedNode,
+    },
     fragment::MirrorRead,
 };
 
 pub(crate) fn parse(
     document: &Document,
-    context: NodeId,
+    context: FragmentContext<'_>,
     html: &[u16],
     measure_timings: bool,
 ) -> Result<Vec<ParsedNode>, EngineError> {
     let start = measure_timings.then(std::time::Instant::now);
-    let context_node = document
-        .node(context)
-        .ok_or(EngineError::MissingNode(context))?;
-    let name = context_node
-        .name
-        .ok_or(EngineError::Unsupported("non-element HTML parsing context"))?;
     let valid_input = String::from_utf16(html).ok();
-    let valid_attrs = context_node
-        .attrs
-        .iter()
-        .all(|attr| char::decode_utf16(attr.value.iter().copied()).all(|ch| ch.is_ok()));
-    let mut utf16 = if valid_input.is_some() && valid_attrs {
-        Utf16::default()
-    } else {
-        Utf16::new(html, context_node.attrs.iter().map(|attr| attr.value))
+    let sink = Sink::new();
+    let (mut utf16, name, attrs, in_form) = match context {
+        FragmentContext::Html { name, in_form } => {
+            let utf16 = if valid_input.is_some() {
+                Utf16::default()
+            } else {
+                Utf16::new(html, std::iter::empty())
+            };
+            let name = QualName::new(None, html5ever::ns!(html), name.into());
+            (utf16, name, Vec::new(), in_form)
+        }
+        FragmentContext::Node(id) => mirrored(document, id, html, valid_input.is_some())?,
     };
     let input = valid_input.unwrap_or_else(|| utf16.encode(html));
-    let attrs = context_node
-        .attrs
-        .into_iter()
-        .filter_map(|attr| {
-            let raw = String::from_utf16_lossy(document.atom(attr.name)?);
-            let (ns, qualified) = raw.split_once('\0').unwrap_or(("", &raw));
-            let (prefix, local) = if ns.is_empty() {
-                (None, qualified)
-            } else {
-                qualified
-                    .split_once(':')
-                    .map_or((None, qualified), |(p, l)| (Some(p.into()), l))
-            };
-            Some(Attribute {
-                name: QualName::new(prefix, ns.into(), local.into()),
-                value: utf16.encode(attr.value).into(),
-            })
-        })
-        .collect();
-    let atom = |id| String::from_utf16_lossy(document.atom(id).unwrap_or_default());
-    let name = QualName::new(
-        name.prefix.map(|id| atom(id).into()),
-        name.namespace.map(atom).unwrap_or_default().into(),
-        atom(name.local).into(),
-    );
-    let sink = Sink::new();
     let context_element = create_element(&sink, name, attrs);
-    let mut ancestor = Some(context);
-    let mut form = None;
-    while let Some(id) = ancestor.take() {
-        if document.html_element(id) == Some("form") {
-            form = Some(create_element(
-                &sink,
-                QualName::new(None, html5ever::ns!(html), html5ever::local_name!("form")),
-                vec![],
-            ));
-            break;
-        }
-        ancestor = document.parent(id);
-    }
+    let form = in_form.then(|| {
+        create_element(
+            &sink,
+            QualName::new(None, html5ever::ns!(html), html5ever::local_name!("form")),
+            vec![],
+        )
+    });
     let mut opts = ParseOpts::default();
     opts.tree_builder.quirks_mode = match document.quirks() {
         style::context::QuirksMode::NoQuirks => QuirksMode::NoQuirks,
@@ -107,6 +75,59 @@ pub(crate) fn parse(
         );
     }
     Ok(result)
+}
+
+/// The name and attributes of an element that the engine knows, and whether
+/// it is a form or in one.
+fn mirrored(
+    document: &Document,
+    context: NodeId,
+    html: &[u16],
+    valid_input: bool,
+) -> Result<(Utf16, QualName, Vec<Attribute>, bool), EngineError> {
+    let context_node = document
+        .node(context)
+        .ok_or(EngineError::MissingNode(context))?;
+    let name = context_node
+        .name
+        .ok_or(EngineError::Unsupported("non-element HTML parsing context"))?;
+    let valid_attrs = context_node
+        .attrs
+        .iter()
+        .all(|attr| char::decode_utf16(attr.value.iter().copied()).all(|ch| ch.is_ok()));
+    let mut utf16 = if valid_input && valid_attrs {
+        Utf16::default()
+    } else {
+        Utf16::new(html, context_node.attrs.iter().map(|attr| attr.value))
+    };
+    let attrs = context_node
+        .attrs
+        .into_iter()
+        .filter_map(|attr| {
+            let raw = String::from_utf16_lossy(document.atom(attr.name)?);
+            let (ns, qualified) = raw.split_once('\0').unwrap_or(("", &raw));
+            let (prefix, local) = if ns.is_empty() {
+                (None, qualified)
+            } else {
+                qualified
+                    .split_once(':')
+                    .map_or((None, qualified), |(p, l)| (Some(p.into()), l))
+            };
+            Some(Attribute {
+                name: QualName::new(prefix, ns.into(), local.into()),
+                value: utf16.encode(attr.value).into(),
+            })
+        })
+        .collect();
+    let atom = |id| String::from_utf16_lossy(document.atom(id).unwrap_or_default());
+    let name = QualName::new(
+        name.prefix.map(|id| atom(id).into()),
+        name.namespace.map(atom).unwrap_or_default().into(),
+        atom(name.local).into(),
+    );
+    let in_form = std::iter::successors(Some(context), |&id| document.parent(id))
+        .any(|id| document.html_element(id) == Some("form"));
+    Ok((utf16, name, attrs, in_form))
 }
 
 pub(crate) fn parse_document(

@@ -6,8 +6,9 @@ use vellium_types::{
     Point, Rect,
     engine::{
         AnimationEventType as Event, ColorScheme, CssLength, DecodedBatch, Direction,
-        DocumentEngine, EngineError, FrameInput, IntersectionOptions, LogicalSize, MeasureText,
-        ParsedNode, Pseudo, Query, QueryValue, ResizeBox, ScrollSync, ScrollbarTheme, SelectMode,
+        DocumentEngine, EngineError, FragmentContext, FrameInput, IntersectionOptions, LogicalSize,
+        MeasureText, ParsedNode, Pseudo, Query, QueryValue, ResizeBox, ScrollSync, ScrollbarTheme,
+        SelectMode,
     },
     journal::{FOCUS_PREVENT_SCROLL, Opcode, Record},
     render::{FrameTick, Viewport, resource_channel},
@@ -910,7 +911,10 @@ fn parses_detached_html_in_context_and_round_trips_utf16() {
     flush(&mut engine, &[record(Opcode::Remove, BODY, table, 0)]);
     let parse = |node, html: &str| {
         engine
-            .parse_fragment(id(node), &html.encode_utf16().collect::<Vec<_>>())
+            .parse_fragment(
+                FragmentContext::Node(id(node)),
+                &html.encode_utf16().collect::<Vec<_>>(),
+            )
             .unwrap()
     };
     let [ParsedNode::Element { name, children, .. }] = &parse(table, "<tr><td>A</td></tr>")[..]
@@ -935,7 +939,9 @@ fn parses_detached_html_in_context_and_round_trips_utf16() {
         .chain([0xd800])
         .chain("&#xF0000;</template>".encode_utf16())
         .collect();
-    let result = engine.parse_fragment(id(form_context), &html).unwrap();
+    let result = engine
+        .parse_fragment(FragmentContext::Node(id(form_context)), &html)
+        .unwrap();
     let [ParsedNode::Element { name, children, .. }] = &result[..] else {
         panic!("expected template");
     };
@@ -1427,7 +1433,7 @@ fn markdown_fragment_parse_timing() {
     for _ in 0..31 {
         let start = Instant::now();
         let parsed = engine
-            .parse_fragment(id(preview), black_box(&markup))
+            .parse_fragment(FragmentContext::Node(id(preview)), black_box(&markup))
             .unwrap();
         timings.push(start.elapsed());
         assert_eq!(black_box(parsed).len(), 2400);
@@ -4180,7 +4186,10 @@ fn parsed_html_nests_as_deep_as_in_chromium() {
             .unwrap();
     let shape = |html: String| {
         let nodes = engine
-            .parse_fragment(id(BODY), &html.encode_utf16().collect::<Vec<_>>())
+            .parse_fragment(
+                FragmentContext::Node(id(BODY)),
+                &html.encode_utf16().collect::<Vec<_>>(),
+            )
             .unwrap();
         let mut texts = Vec::new();
         let deepest = walk(&nodes, 1, &mut texts);

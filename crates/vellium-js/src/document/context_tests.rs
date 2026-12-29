@@ -7,8 +7,9 @@ use vellium_compositor::{FrameMailbox, Painter};
 use vellium_types::{
     NodeId,
     engine::{
-        DecodedBatch, DocumentEngine, EngineError, FaceId, FlushReport, FrameInput,
-        IntersectionEntry, MeasureText, ParsedNode, Query, QueryValue, ResizeDelivery, TextMetrics,
+        DecodedBatch, DocumentEngine, EngineError, FaceId, FlushReport, FragmentContext,
+        FrameInput, IntersectionEntry, MeasureText, ParsedNode, Query, QueryValue, ResizeDelivery,
+        TextMetrics,
     },
     fragment::{FragmentTree, MirrorRead},
     journal::Opcode,
@@ -77,7 +78,11 @@ impl DocumentEngine for Engine<'_> {
     fn snapshot(&self) -> (&FragmentTree, &dyn MirrorRead) {
         unreachable!()
     }
-    fn parse_fragment(&self, _: NodeId, _: &[u16]) -> Result<Vec<ParsedNode>, EngineError> {
+    fn parse_fragment(
+        &self,
+        _: FragmentContext<'_>,
+        _: &[u16],
+    ) -> Result<Vec<ParsedNode>, EngineError> {
         unreachable!()
     }
     fn measure_text(&mut self, _: MeasureText<'_>) -> Result<TextMetrics, EngineError> {

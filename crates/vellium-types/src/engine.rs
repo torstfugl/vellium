@@ -144,8 +144,11 @@ pub trait DocumentEngine {
         input: &FrameInput<'_>,
         query: Query<'_>,
     ) -> Result<QueryValue, EngineError>;
-    fn parse_fragment(&self, context: NodeId, html: &[u16])
-    -> Result<Vec<ParsedNode>, EngineError>;
+    fn parse_fragment(
+        &self,
+        context: FragmentContext<'_>,
+        html: &[u16],
+    ) -> Result<Vec<ParsedNode>, EngineError>;
 
     /// Parse a whole HTML document with scripting disabled, for `DOMParser`.
     fn parse_html_document(&self, _html: &[u16]) -> Result<ParsedDocument, EngineError> {
@@ -760,6 +763,19 @@ pub const MAX_PARSED_DEPTH: usize = 512;
 pub struct ParsedDocument {
     pub quirks_mode: crate::pack::QuirksMode,
     pub nodes: Vec<ParsedNode>,
+}
+
+/// The element that a fragment of HTML is parsed for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FragmentContext<'a> {
+    /// An HTML element, of which the parser reads nothing but this.
+    Html {
+        name: &'a str,
+        /// Whether it is a form or in one.
+        in_form: bool,
+    },
+    /// Any element that the engine knows.
+    Node(NodeId),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

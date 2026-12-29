@@ -19,9 +19,9 @@ use vellium_types::{
     NodeId, Point, Rect,
     engine::{
         AnimationEvent, ColorScheme, DecodedBatch, DocumentEngine, EngineError, FaceId,
-        FlushReport, FrameInput, IntersectionEmbedding, IntersectionEntry, IntersectionOptions,
-        MeasureText, MediaState, ParsedDocument, ParsedNode, PointerMedia, Query, QueryValue,
-        ResizeBox, ResizeDelivery, ScrollerOffset, SelectMode, TextMetrics,
+        FlushReport, FragmentContext, FrameInput, IntersectionEmbedding, IntersectionEntry,
+        IntersectionOptions, MeasureText, MediaState, ParsedDocument, ParsedNode, PointerMedia,
+        Query, QueryValue, ResizeBox, ResizeDelivery, ScrollerOffset, SelectMode, TextMetrics,
     },
     fragment::{
         DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, MirrorRead, PaintValues,
@@ -1848,7 +1848,7 @@ impl DocumentEngine for StaticDocument<'_> {
 
     fn parse_fragment(
         &self,
-        context: NodeId,
+        context: FragmentContext<'_>,
         html: &[u16],
     ) -> Result<Vec<ParsedNode>, EngineError> {
         crate::html_fragment::parse(&self.document, context, html, self.measure_timings)

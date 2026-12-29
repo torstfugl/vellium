@@ -88,9 +88,9 @@ use vellium_types::{
     NodeId, Point, Rect, ScrollOffset, Size,
     engine::{
         BoxMetrics, CssLength, DecodedBatch, DocumentEngine, EngineError, FaceId, FlushReport,
-        FrameInput, IntersectionEntry, IntersectionOptions, LogicalSize, MeasureText, MediaState,
-        ParsedName, ParsedNode, Query, QueryValue, ResizeBox, ResizeDelivery, ResizeEntry,
-        SelectMode, TextMetrics,
+        FragmentContext, FrameInput, IntersectionEntry, IntersectionOptions, LogicalSize,
+        MeasureText, MediaState, ParsedName, ParsedNode, Query, QueryValue, ResizeBox,
+        ResizeDelivery, ResizeEntry, SelectMode, TextMetrics,
     },
     fragment::{AtomId, FragmentId, FragmentTree, MirrorRead, NodeRead},
     journal::{AtomKind, Opcode, Record},
@@ -564,10 +564,17 @@ impl DocumentEngine for Engine {
     }
     fn parse_fragment(
         &self,
-        context: NodeId,
+        context: FragmentContext<'_>,
         html: &[u16],
     ) -> Result<Vec<ParsedNode>, EngineError> {
-        assert_eq!(context, BODY);
+        let in_form = false;
+        assert_eq!(
+            context,
+            FragmentContext::Html {
+                name: "body",
+                in_form
+            }
+        );
         self.trace("parse");
         Ok(vec![ParsedNode::Element {
             name: ParsedName {

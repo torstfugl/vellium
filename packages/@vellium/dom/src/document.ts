@@ -6773,8 +6773,8 @@ type ParsedHtmlDocument = { quirksMode: QuirksMode; nodes: ParsedNode[] };
 type XmlParseError = { error: string; line: number; column: number };
 type Rect = { x: number; y: number; width: number; height: number };
 type DocumentBindings = {
-  /** The nodes in the form that `readFragment` reads. */
-  parseFragment(html: string, contextId: number): readonly unknown[];
+  /** The nodes in the form that `readFragment` reads. The context is a node or the name of an HTML element. */
+  parseFragment(html: string, context: number | string, inForm?: boolean): readonly unknown[];
   parseHtml?(html: string): ParsedHtmlDocument;
   parseXml?(xml: string): ParsedNode[] | XmlParseError;
   /** Builds an engine document for a tree with no journal and returns its handle. */
@@ -6818,38 +6818,71 @@ export function parseMarkup(context: Element, html: string): Node[] {
   const bindings = documents.get(document)!.bindings ?? realm?.bindings;
   if (bindings === undefined || realm === undefined) fail("NotSupportedError", "HTML fragment parsing requires the document engine");
   const journal = journalFor(document);
+  if (context.namespaceURI === HTML_NAMESPACE) {
+    // All that parsing depends on, so the engine need not know the element yet.
+    let form: Element | null = context;
+    while (form !== null && !(form.localName === "form" && form.namespaceURI === HTML_NAMESPACE)) form = form.parentElement;
+    return readFragment(document, journal, bindings.parseFragment(html, context.localName, form !== null));
+  }
   // The engine parses against a context element it mirrors. A context in a
   // document outside the realm's journal, such as one DOMParser or
   // DOMImplementation made, lends its name and attributes to a stand-in.
   const id = nodeId(journal === realm.journal ? context : parsingContext(context, realmDocument!));
   realm.journal?.flush();
-  return readFragment(bindings.parseFragment(html, id)).map(node => materialize(document, journal, node, false));
+  return readFragment(document, journal, bindings.parseFragment(html, id));
 }
 
-/** Parsed nodes from one list: a count and then, for each node, its type and
+/** Makes the nodes of a list: a count and then, for each node, its type and
  * its text, or its name, attributes and children. */
-function readFragment(list: readonly unknown[]): ParsedNode[] {
+function readFragment(document: Document, journal: Journal | null, list: readonly unknown[]): Node[] {
   let at = 0;
   const next = <T>() => list[at++] as T;
-  const name = (): ParsedName => ({ namespace: next(), localName: next(), prefix: next() });
-  const repeat = <T>(read: () => T): T[] => {
-    const items: T[] = [];
-    for (let count = next<number>(); count > 0; count--) items.push(read());
-    return items;
-  };
-  const node = (): ParsedNode => {
+  const node = (): Node => {
     const type = next<number>();
-    if (type === TEXT) return { kind: "text", value: next() };
-    if (type === NodeType.Comment) return { kind: "comment", value: next() };
-    if (type === NodeType.DocumentType) return { kind: "doctype", name: next(), publicId: next(), systemId: next() };
-    const { namespace, localName, prefix } = name();
-    const attrs = repeat(() => {
-      const { namespace, localName, prefix } = name();
-      return { namespace, localName, prefix, value: next<string>() };
-    });
-    return { kind: "element", namespace, localName, prefix, attrs, children: repeat(node) };
+    if (type === TEXT) return new Text(next(), document);
+    if (type === NodeType.Comment) return new Comment(next(), document);
+    if (type === NodeType.DocumentType) {
+      return materialize(document, journal, { kind: "doctype", name: next(), publicId: next(), systemId: next() }, false);
+    }
+    // An HTML element has only a local name, others have a full one.
+    const namespace = type === ELEMENT ? HTML_NAMESPACE : next<string | null>();
+    const element = document[createElementInternal](next(), namespace, type === ELEMENT ? null : next());
+    for (let count = next<number>(); count > 0; count--) {
+      const name = next<string | null>();
+      if (name !== null) {
+        writeAttribute(element, { name, localName: name, prefix: null, namespaceURI: null, value: next() }, true);
+        continue;
+      }
+      const attribute = { namespace: next<string | null>(), localName: next<string>(), prefix: next<string | null>() };
+      writeParsedAttribute(element, attribute, next());
+    }
+    return fillParsed(document, journal, element, next(), node);
   };
-  return repeat(node);
+  const nodes: Node[] = [];
+  for (let count = next<number>(); count > 0; count--) nodes.push(node());
+  return nodes;
+}
+
+function writeParsedAttribute(element: Element, name: ParsedName, value: string): void {
+  const { localName, namespace, prefix } = name;
+  writeAttribute(element, { name: qualified(name), localName, namespaceURI: namespace, prefix, value }, true);
+}
+
+/** Puts parsed children, which `child` makes one by one, into their new parent. */
+function fillParsed(document: Document, journal: Journal | null, element: Element, count: number, child: () => Node): Element {
+  // The names are quicker to look at than the classes.
+  const { localName } = element;
+  const target = localName === "template" && implementsNode(element, TemplateElement) ? element.content! : element;
+  const parent = nodeState(target);
+  // Each child is new, detached and already belongs to this document.
+  for (; count > 0; count--) {
+    const item = child();
+    const childId = linkFreshChild(target, parent, item);
+    journal?.record(Opcode.Insert, parent.id, childId, 0);
+    if (parent.editable) updateEditability(item, true);
+  }
+  if (localName === "select" && implementsNode(element, HTMLSelectElement)) element.updateSelection();
+  return element;
 }
 
 function parsingContext(context: Element, realm: Document): Element {
@@ -6874,25 +6907,11 @@ function materialize(document: Document, journal: Journal | null, node: ParsedNo
     return node.kind === "text" ? new Text(node.value, document) : new Comment(node.value, document);
   }
   const element = document[createElementInternal](node.localName, node.namespace, node.prefix);
-  // The names are quicker to look at than the classes.
-  const { localName } = node;
   if (markScripts && implementsNode(element, HTMLScriptElement)) parserInsertedScripts.add(element);
-  for (const attr of node.attrs) {
-    writeAttribute(element, {
-      name: qualified(attr), localName: attr.localName, namespaceURI: attr.namespace, prefix: attr.prefix, value: attr.value,
-    }, true);
-  }
-  const target = localName === "template" && implementsNode(element, TemplateElement) ? element.content! : element;
-  const parent = nodeState(target);
-  // Each child is new, detached and already belongs to this document.
-  for (const child of node.children) {
-    const item = materialize(document, journal, child, markScripts);
-    const childId = linkFreshChild(target, parent, item);
-    journal?.record(Opcode.Insert, parent.id, childId, 0);
-    if (parent.editable) updateEditability(item, true);
-  }
-  if (localName === "select" && implementsNode(element, HTMLSelectElement)) element.updateSelection();
-  return element;
+  for (const attr of node.attrs) writeParsedAttribute(element, attr, attr.value);
+  let index = 0;
+  return fillParsed(document, journal, element, node.children.length,
+    () => materialize(document, journal, node.children[index++], markScripts));
 }
 
 /** Disassociate a retired Document while keeping its JS tree readable. */

@@ -9,8 +9,8 @@ use vellium_journal::BatchDecoder;
 use vellium_types::{
     NodeId, Point, Rect, ScrollOffset,
     engine::{
-        self, Direction, DocumentEngine, EngineError, FrameInput, MeasureText, MediaState,
-        ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode,
+        self, Direction, DocumentEngine, EngineError, FragmentContext, FrameInput, MeasureText,
+        MediaState, ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode,
     },
     journal::Opcode,
     render::{DragImageSpec, FrameId, FramePainter, FrameTick},
@@ -921,13 +921,20 @@ fn parse_fragment(
     args: v8::FunctionCallbackArguments,
     mut result: v8::ReturnValue,
 ) {
-    let (Some(html), Some(id)) = (utf16(scope, args.get(0)), unsigned(args.get(1))) else {
+    // The context is the id of a node, or the name of an HTML element.
+    let name = string(scope, args.get(1));
+    let context = match &name {
+        Some(name) => Some(FragmentContext::Html {
+            name,
+            in_form: args.get(2).is_true(),
+        }),
+        None => unsigned(args.get(1)).map(|id| FragmentContext::Node(NodeId::from_raw(id))),
+    };
+    let (Some(html), Some(context)) = (utf16(scope, args.get(0)), context) else {
         throw(scope, "invalid fragment arguments", false);
         return;
     };
-    let parsed = with_bridge(scope, |bridge| {
-        bridge.engine.parse_fragment(NodeId::from_raw(id), &html)
-    });
+    let parsed = with_bridge(scope, |bridge| bridge.engine.parse_fragment(context, &html));
     match parsed {
         Ok(nodes) => {
             let mut list = Vec::new();
@@ -940,9 +947,13 @@ fn parse_fragment(
     }
 }
 
-/// Lists what `readFragment` of vellium-dom reads: for each node its type and
+const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
+
+/// Lists what `parseMarkup` of vellium-dom reads: for each node its type and
 /// text, or its name, attributes and children with a count before each. One
-/// list is much faster to make than an object for each node.
+/// list is much faster to make than an object for each node. An HTML element
+/// has type 1 and only a local name. Others have type 2 and a full name, and
+/// so has an attribute after a null.
 fn nodes_in_order<'s>(
     scope: &mut PinScope<'s, '_>,
     nodes: Vec<ParsedNode>,
@@ -951,7 +962,13 @@ fn nodes_in_order<'s>(
     list.push(v8::Integer::new_from_unsigned(scope, nodes.len() as u32).into());
     for node in nodes {
         let kind = match node {
-            ParsedNode::Element { .. } => 1,
+            ParsedNode::Element { ref name, .. } => {
+                if name.namespace == HTML_NAMESPACE && name.prefix.is_none() {
+                    1
+                } else {
+                    2
+                }
+            }
             ParsedNode::Text(_) => 3,
             ParsedNode::Comment(_) => 8,
             ParsedNode::Doctype { .. } => 10,
@@ -963,10 +980,14 @@ fn nodes_in_order<'s>(
                 attrs,
                 children,
             } => {
-                name_in_order(scope, &name, list)?;
+                name_in_order(scope, &name, kind == 1, list)?;
                 list.push(v8::Integer::new_from_unsigned(scope, attrs.len() as u32).into());
                 for (name, value) in attrs {
-                    name_in_order(scope, &name, list)?;
+                    let plain = name.namespace.is_empty() && name.prefix.is_none();
+                    if !plain {
+                        list.push(v8::null(scope).into());
+                    }
+                    name_in_order(scope, &name, plain, list)?;
                     list.push(two_byte(scope, &value)?.into());
                 }
                 nodes_in_order(scope, children, list)?;
@@ -991,8 +1012,14 @@ fn nodes_in_order<'s>(
 fn name_in_order<'s>(
     scope: &mut PinScope<'s, '_>,
     name: &ParsedName,
+    only_local: bool,
     list: &mut Vec<Local<'s, Value>>,
 ) -> Option<()> {
+    if only_local {
+        let kind = v8::NewStringType::Internalized;
+        list.push(v8::String::new_from_utf8(scope, name.local.as_bytes(), kind)?.into());
+        return Some(());
+    }
     let namespace = Some(name.namespace.as_str()).filter(|value| !value.is_empty());
     for value in [namespace, Some(name.local.as_str()), name.prefix.as_deref()] {
         list.push(match value {
