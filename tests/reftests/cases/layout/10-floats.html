@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Floats</title>
+<style>
+  body { margin: 0; padding: 16px; background: #fff; color: transparent; font: 14px/20px "Liberation Sans"; }
+  .columns { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; }
+  section { border: 1px solid #bbb; padding: 8px; }
+  p { margin: 8px 0; }
+  .left, .right { width: 60px; height: 50px; margin: 4px; background: #8bf; }
+  .left { float: left; }
+  .right { float: right; background: #fb8; }
+  .note { background: #ded; border: 2px solid #6a6; }
+  .context { overflow: hidden; background: #eee; border: 2px solid #888; }
+  .fix::after { content: ""; display: block; clear: both; }
+  .cap::before { content: "D"; float: left; font-size: 40px; line-height: 40px; padding: 0 6px 0 0; background: #fcc; }
+  .tile { float: left; width: 30%; height: 30px; margin: 1%; background: #a8d; }
+  .tile:nth-child(3) { height: 50px; }
+  .over { margin-left: -24px; background: #f66c; }
+  mark { background: #ff8; color: transparent; }
+  table { border-collapse: collapse; }
+  td { border: 1px solid #888; padding: 2px; }
+  ul { margin: 8px 0; padding-left: 24px; }
+</style>
+</head>
+<body>
+<div class="columns">
+  <section><i class="left"></i><i class="right"></i><mark>Lines are shorter beside the floats and take the whole width again below them, as far down as the box goes.</mark></section>
+  <section class="fix"><i class="left"></i><p class="note">A block is painted under a float, and <mark>its text</mark> goes beside it.</p></section>
+  <section class="fix"><i class="left"></i><div class="context">A box with a context of its own is beside it.</div></section>
+  <section class="cap"><mark>rop caps come from generated content that floats, and here the text goes around one of them on more lines.</mark></section>
+  <section class="fix"><i class="tile"></i><i class="tile"></i><i class="tile"></i><i class="tile"></i><i class="tile"></i><i class="tile"></i></section>
+  <section class="fix"><i class="left"></i><i class="left over"></i><mark>Text with a background</mark> is above what floats, and floats are above blocks.</section>
+  <section dir="rtl"><i class="left" style="float: inline-start"></i><i class="right" style="float: inline-end"></i>Text from the right beside two floats in a small box.</section>
+  <section>Words before <i class="right"></i> and after a float that is in the middle of a line. <br clear="all"><mark>And after a cleared break.</mark></section>
+  <section><ul><li><i class="right"></i><mark>An item with a float</mark></li><li>and one beside it</li></ul><p style="clear: both">This is below.</p></section>
+  <section><table><tr><td><i class="left"></i><mark>In a cell</mark></td><td>it stays inside</td></tr></table></section>
+  <section style="display: flex; gap: 8px"><i class="left"></i><i class="right"></i><span>Items do not float.</span></section>
+  <section class="fix"><blockquote style="margin: 0 16px"><i class="left"></i><p style="margin-top: 0">A quote</p><p class="note" style="clear: left">goes on below it.</p></blockquote></section>
+</div>
+</body>
+</html>
