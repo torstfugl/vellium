@@ -338,11 +338,14 @@ fn run(pack: &vellium_assets::Pack, seed: u64) -> (usize, Option<String>) {
 #[test]
 fn style_edits_match_a_document_styled_from_nothing() {
     let pack = Fixture::new(CSS).pack();
-    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..40".into());
+    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS");
+    // The last two differed once.
+    let usual = if seeds.is_ok() { &[][..] } else { &[341, 425] };
+    let seeds = seeds.unwrap_or_else(|_| "0..40".into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let mut frames = 0;
     let mut failures = Vec::new();
-    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+    for seed in (from.parse::<u64>().unwrap()..to.parse().unwrap()).chain(usual.iter().copied()) {
         let (ran, failure) = run(&pack, seed);
         frames += ran;
         failures.extend(failure);

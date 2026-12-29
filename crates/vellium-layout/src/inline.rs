@@ -367,6 +367,8 @@ struct LineVariant {
     segments: Rc<Vec<Segment>>,
     single_line: bool,
     space: AvailableSpace,
+    /// Whether the text could choose its width in that space.
+    open: bool,
     basis: Option<f32>,
     layout: Rc<TextLayout<TextBrush>>,
 }
@@ -387,7 +389,7 @@ impl LineCache {
         owner: NodeId,
         inline: &Inline,
         css: &Css,
-        space: AvailableSpace,
+        (space, open): (AvailableSpace, bool),
         basis: Option<f32>,
         build: impl FnOnce(&mut ShapingCache) -> TextLayout<TextBrush>,
     ) -> Rc<TextLayout<TextBrush>> {
@@ -399,6 +401,7 @@ impl LineCache {
         lines.used = true;
         if let Some(hit) = lines.variants.iter().position(|entry| {
             entry.space == space
+                && entry.open == open
                 && entry.basis == basis
                 && entry.single_line == inline.single_line
                 && style::servo_arc::Arc::ptr_eq(&entry.css, css)
@@ -429,6 +432,7 @@ impl LineCache {
             segments: Rc::clone(&inline.segments),
             single_line: inline.single_line,
             space,
+            open,
             basis,
             layout: Rc::clone(&layout),
         });
@@ -1281,9 +1285,13 @@ impl BoxTree<'_> {
         let mut unbroken = inline.unbroken.take();
         let fonts = &mut self.fonts;
         let shaped = &mut self.counts.paragraphs_shaped;
-        let layout = self
-            .lines
-            .layout(owner, &inline, &css, available.width, basis, |shapes| {
+        let layout = self.lines.layout(
+            owner,
+            &inline,
+            &css,
+            (available.width, open),
+            basis,
+            |shapes| {
                 let mut build = || {
                     let spans = inline
                         .segments
@@ -1425,7 +1433,8 @@ impl BoxTree<'_> {
                 };
                 layout.break_all_lines(limit);
                 layout
-            });
+            },
+        );
         inline.unbroken = unbroken;
         let line_count = inline.line_count(&layout);
         let last = line_count.checked_sub(1).and_then(|i| layout.get(i));
@@ -1764,12 +1773,14 @@ mod tests {
         };
         let width = AvailableSpace::Definite(60.0);
         let initial = text("Row 15", &css);
-        let layout = cache.layout(owner, &initial, &css, width, None, |_| TextLayout::new());
+        let layout = cache.layout(owner, &initial, &css, (width, true), None, |_| {
+            TextLayout::new()
+        });
         cache.finish_layout();
 
         let same = text("Row 15", &css);
         assert!(Rc::ptr_eq(
-            &cache.layout(owner, &same, &css, width, None, |_| panic!(
+            &cache.layout(owner, &same, &css, (width, true), None, |_| panic!(
                 "expected reuse"
             )),
             &layout
@@ -1781,7 +1792,9 @@ mod tests {
             (text("Row 15", &css), width, Some(120.0)),
         ] {
             assert!(!Rc::ptr_eq(
-                &cache.layout(owner, &inline, &css, width, basis, |_| TextLayout::new()),
+                &cache.layout(owner, &inline, &css, (width, true), basis, |_| {
+                    TextLayout::new()
+                }),
                 &layout
             ));
         }
