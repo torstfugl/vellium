@@ -425,6 +425,19 @@ function childElements(node: Node): readonly Element[] {
   return state.childElements;
 }
 
+/** Adds a child at the end and returns its index. */
+function addLast(state: NodeState, child: Node): number {
+  const children = state.children ?? noChildren;
+  const count = children.length;
+  if (count >= 4) return state.children!.push(child) - 1;
+  // Most nodes have few children, and V8 makes room for 17 in a list that grows.
+  const added = count === 0 ? [child] : count === 1 ? [children[0], child] :
+    count === 2 ? [children[0], children[1], child] : [children[0], children[1], children[2], child];
+  if (state.childElements === children) state.childElements = added as Element[];
+  state.children = added;
+  return count;
+}
+
 /** Forgets the element children of a node that lost a child or got the given one. */
 function childListChanged(state: NodeState, added?: NodeState): void {
   if (state.childElements !== state.children || added !== undefined && added.type !== ELEMENT) state.childElements = undefined;
@@ -6190,12 +6203,9 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   const state = newChildState(parent, child);
   if (state === undefined) return false;
   const parentState = nodeState(parent);
-  const siblings = parentState.children ??= [];
-  let index = siblings.length;
-  if (before !== null) {
-    if (nodes.find(before)?.parent !== parent) return false;
-    index = childIndex(before);
-  }
+  if (before !== null && nodes.find(before)?.parent !== parent) return false;
+  const siblings = parentState.children ?? noChildren;
+  const index = before === null ? siblings.length : childIndex(before);
   const journal = journalFor(parent);
   const tracker = journal?.nodes;
   if (tracker !== undefined) {
@@ -6204,10 +6214,10 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   }
   // Inserting can run script, such as that of an inline script element.
   const previous = siblings[index - 1] ?? null;
-  if (before === null) siblings.push(child);
+  if (before === null) addLast(parentState, child);
   else {
     rangesAfterInsert(parent, index);
-    siblings.splice(index, 0, child);
+    parentState.children!.splice(index, 0, child);
     nodeState(before).place = index + 1;
   }
   matchVersion++;
@@ -6359,7 +6369,7 @@ function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
 function linkFreshChild(parent: Node, parentState: NodeState, child: Node): number {
   const state = nodeState(child);
   matchVersion++;
-  state.place = (parentState.children ??= []).push(child) - 1;
+  state.place = addLast(parentState, child);
   childListChanged(parentState, state);
   state.parent = parent;
   if (state.reacts) noteReacting(parent);
