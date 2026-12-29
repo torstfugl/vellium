@@ -89,6 +89,10 @@ type Views = {
   style?: CSSStyleDeclaration;
   dataset?: Record<string, string>;
   attributes?: NamedNodeMap;
+  /** The elements among the children, when something has asked for them. */
+  childElements?: readonly Element[];
+  /** Whether the style attribute waits for `syncStyle`. */
+  unsyncedStyle: boolean;
 };
 
 type NodeState = {
@@ -103,18 +107,14 @@ type NodeState = {
   /** Where it last was among its parent's children, which can be out of date. */
   place: number;
   children?: Node[];
-  /** The elements in `children`, when something has asked for them. */
-  childElements?: readonly Element[];
   value: string | null;
   templateContent?: true;
   /** Whether it is among the `roots` of its tracker. */
   noted: boolean;
   /** Stands for the tree of this root while the tree is dormant. */
-  dormant?: DormantTree;
+  dormant: DormantTree | undefined;
   attributes?: AttributeList<Attribute>;
   views?: Views;
-  /** Whether the style attribute waits for `syncStyle`. */
-  unsyncedStyle?: boolean;
   /** A shadow root's host. */
   host?: Element;
   /** The shadow root an element hosts. */
@@ -435,12 +435,13 @@ export function childIndex(node: Node): number {
  * itself where it has nothing else in it, so that most changes keep them. */
 function childElements(node: Node): readonly Element[] {
   const state = nodeState(node);
-  if (state.childElements === undefined) {
+  const views = viewsOf(node);
+  if (views.childElements === undefined) {
     const children = state.children ?? noChildren;
     const isElement = (child: Node): child is Element => nodeState(child).type === ELEMENT;
-    state.childElements = children.every(isElement) ? children : children.filter(isElement);
+    views.childElements = children.every(isElement) ? children : children.filter(isElement);
   }
-  return state.childElements;
+  return views.childElements;
 }
 
 /** Adds a child at the end and returns its index. */
@@ -451,14 +452,16 @@ function addLast(state: NodeState, child: Node): number {
   // Most nodes have few children, and V8 makes room for 17 in a list that grows.
   const added = count === 0 ? [child] : count === 1 ? [children[0], child] :
     count === 2 ? [children[0], children[1], child] : [children[0], children[1], children[2], child];
-  if (state.childElements === children) state.childElements = added as Element[];
+  const { views } = state;
+  if (views !== undefined && views.childElements === children) views.childElements = added as Element[];
   state.children = added;
   return count;
 }
 
 /** Forgets the element children of a node that lost a child or got the given one. */
 function childListChanged(state: NodeState, added?: NodeState): void {
-  if (state.childElements !== state.children || added !== undefined && added.type !== ELEMENT) state.childElements = undefined;
+  const { views } = state;
+  if (views !== undefined && (views.childElements !== state.children || added !== undefined && added.type !== ELEMENT)) views.childElements = undefined;
 }
 
 /** Only a document has no owner. */
@@ -536,6 +539,7 @@ function fail(name: string, message: string): never { throw new DOMException(mes
 function viewsOf(node: Node): Views {
   return nodeState(node).views ??= {
     childNodes: undefined, children: undefined, classList: undefined, style: undefined, dataset: undefined, attributes: undefined,
+    childElements: undefined, unsyncedStyle: false,
   };
 }
 
@@ -585,7 +589,7 @@ export class Node extends EventTarget {
     // V8 keeps the properties an object starts with inside it, and puts later ones in a second one.
     const state: NodeState = {
       id, type, owner, parent: null, place: 0, reacts: false, value, interfaces: nodeInterfaces, noted: false, attributes: undefined,
-      children: undefined, childElements: undefined,
+      children: undefined, views: undefined, dormant: undefined,
     };
     nodes.set(node, state);
     if (owner !== null) rememberNode(documents.get(owner)!.journal, state, node);
@@ -1293,7 +1297,7 @@ class ElementStyle implements InlineStyle {
     const element = this.#element;
     const oldValue = this.read();
     storeAttribute(element, { name: "style", localName: "style", prefix: null, namespaceURI: null, value: text }, STYLE_KEY);
-    if (oldValue === null) nodeState(element).unsyncedStyle = true;
+    if (oldValue === null) viewsOf(element).unsyncedStyle = true;
     const journal = journalFor(element);
     if (journal !== null) {
       for (const [name, declaration] of changes) {
@@ -5861,8 +5865,8 @@ const STYLE_KEY = attributeKey(null, "style");
 // before its class and Chromium serializes `class` before `style`. Such an
 // attribute is `unsyncedStyle` and stays last until this.
 function syncStyle(element: Element): void {
-  const state = nodeState(element);
-  if (state.unsyncedStyle === true) state.unsyncedStyle = false;
+  const { views } = nodeState(element);
+  if (views?.unsyncedStyle) views.unsyncedStyle = false;
 }
 
 /** The element's attributes, with the style attribute read when `key` names it. */
@@ -5876,7 +5880,7 @@ function storeAttribute(element: Element, attribute: Attribute, key: string): vo
   if (namesElement(attribute)) elementNames.add(attribute.value);
   const attributes = nodeState(element).attributes ??= new AttributeList();
   const style = key !== STYLE_KEY ? attributes.get(STYLE_KEY) : undefined;
-  const moves = style !== undefined && nodeState(element).unsyncedStyle === true && attributes.get(key) === undefined;
+  const moves = style !== undefined && nodeState(element).views?.unsyncedStyle && attributes.get(key) === undefined;
   attributes.set(key, attribute);
   if (moves) {
     attributes.delete(STYLE_KEY);
@@ -6261,7 +6265,7 @@ function insertFragment(parent: Node, fragment: Node, before: Node | null): bool
   }
   matchVersion++;
   state.children = [];
-  state.childElements = undefined;
+  childListChanged(state);
   const after = siblings.splice(index);
   for (const [offset, child] of moved.entries()) {
     const childState = nodeState(child);
