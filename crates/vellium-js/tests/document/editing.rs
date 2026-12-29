@@ -1242,6 +1242,75 @@ fn document_pointer_defaults_extend_reverse_and_honor_cancelation() {
     );
 }
 
+/// Each frame scrolls by how far the pointer is past the edge, or into the 20
+/// pixels before it. Chromium's steps are in `tests/compat/src/drag-scroll.test.mjs`.
+#[test]
+fn the_drag_of_a_selection_scrolls_in_every_frame_at_an_edge() {
+    let pack = fixture_pack();
+    let origin = Instant::now();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner
+        .eval(
+            r#"
+        document.body.innerHTML = '<div id="p" style="position:absolute;left:0;top:0;width:200px;height:100px;' +
+            'overflow:auto;font:16px/20px monospace"></div>';
+        const p = document.getElementById("p");
+        for (let i = 0; i < 40; i++) p.append("line " + i, document.createElement("br"));
+        const state = () => [p.scrollTop, getSelection().toString().split("\n").length];
+        // Nothing is drawn here that a point could be looked up in.
+        p.onpointerdown = event => p.setPointerCapture(event.pointerId);
+        // The page can put its own function here.
+        globalThis.requestAnimationFrame = () => { throw new Error("the page's"); };
+        addEventListener("mousemove", event => event.preventDefault());"#,
+        )
+        .unwrap();
+    let mut frame = 0;
+    let mut frames = |runner: &mut DocumentRunner<'_>, count| {
+        for _ in 0..count {
+            frame += 1;
+            runner.frame(tick(origin, frame, frame * 16)).unwrap();
+        }
+        runner.eval("state()").unwrap()
+    };
+    frames(&mut runner, 1);
+    let scroller = get_node(&mut runner, &pack, "p");
+    let mut request = 0;
+    let mut pointer = |runner: &mut DocumentRunner<'_>, kind, y| {
+        request += 1;
+        let pointer = Input::Pointer {
+            kind,
+            boundary_update: false,
+            scrollbar: false,
+            click_count: (kind != PointerKind::Move).then_some(1),
+            id: 1,
+            device: PointerType::Mouse,
+            primary: true,
+            css: Point { x: 30., y },
+            pressure: 0.,
+            button: if kind == PointerKind::Move { -1 } else { 0 },
+            buttons: u16::from(kind != PointerKind::Up),
+            samples: Box::new([]),
+        };
+        let task = input(scroller, origin, request, pointer);
+        runner.input(&task).unwrap();
+    };
+    pointer(&mut runner, PointerKind::Down, 30.);
+    pointer(&mut runner, PointerKind::Move, 50.);
+    assert_eq!(frames(&mut runner, 3), "[0,2]", "away from the edges");
+    pointer(&mut runner, PointerKind::Move, 95.);
+    assert_eq!(frames(&mut runner, 1), "[16,4]", "near the bottom");
+    assert_eq!(frames(&mut runner, 4), "[80,7]");
+    pointer(&mut runner, PointerKind::Move, 15.);
+    assert_eq!(frames(&mut runner, 2), "[70,4]", "near the top");
+    pointer(&mut runner, PointerKind::Move, 50.);
+    assert_eq!(frames(&mut runner, 3), "[70,6]");
+    pointer(&mut runner, PointerKind::Move, 109.);
+    assert_eq!(frames(&mut runner, 1), "[100,8]", "past the bottom");
+    pointer(&mut runner, PointerKind::Up, 109.);
+    let released = runner.eval("state()").unwrap();
+    assert_eq!(frames(&mut runner, 3), released);
+}
+
 #[test]
 fn a_prevented_press_after_a_text_drag_keeps_the_selection() {
     let pack = fixture_pack();

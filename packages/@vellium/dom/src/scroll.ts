@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { shared } from "./related-realms.js";
-import { connectedInputTarget, dispatchSelect, Document, Element, embeddingFrame, implementsNode, nativeRead, readScrollOffset, recordScroll } from "./document.js";
+import { connectedInputTarget, dispatchSelect, Document, Element, elementChain, embeddingFrame, implementsNode, nativeRead, readScrollOffset, recordScroll, textControl } from "./document.js";
 import { dispatchTrustedEvent, Event, runDispatchTask } from "./events.js";
 import type { CSSStyleDeclaration } from "./style.js";
 
@@ -21,6 +21,7 @@ type ScrollElement = Element & {
 type View = { getComputedStyle(element: Element): CSSStyleDeclaration };
 type ScrollState = {
   reveal: typeof scrollIntoView;
+  follow: typeof scrollToPointer;
   offsets: WeakMap<Owner, Offset>;
   requested: Map<Owner, Offset>;
   events: Set<Owner>;
@@ -187,6 +188,82 @@ function scrollIntoView(target: Element, arg: boolean | IntoView = true,
   }
 }
 
+/** Chromium scrolls from this close to an edge on. */
+const EDGE = 20;
+
+/** How far to scroll for a pointer beside or near one end of a scrollport. */
+function past(at: number, start: number, size: number): number {
+  const before = Math.min(0, at - EDGE - start);
+  const after = Math.max(0, at + EDGE + 1 - start - size);
+  // Near both ends of a small one, it stays.
+  return before !== 0 && after !== 0 ? 0 : before + after;
+}
+
+/**
+ * Scroll what is around an element towards a pointer at or past its edge, by
+ * one step. Returns whether the pointer is there, also when nothing is left to
+ * scroll.
+ */
+export function scrollToPointer(from: Element, x: number, y: number): boolean {
+  const document = from.ownerDocument;
+  const page = document.scrollingElement;
+  const view = document.defaultView as unknown as View | null;
+  if (view === null || !from.isConnected) return false;
+  let reached = false;
+  const step = (owner: Owner, scrolls: (axis: "x" | "y") => boolean): void => {
+    const port = nativeRead(owner, 16) as { x: number; y: number; width: number; height: number } | undefined;
+    if (port === undefined) return;
+    const dx = scrolls("x") ? past(x, port.x, port.width) : 0;
+    const dy = scrolls("y") ? past(y, port.y, port.height) : 0;
+    if (dx === 0 && dy === 0) return;
+    reached = true;
+    const current = offset(owner);
+    write(owner, { left: current.left + dx, top: current.top + dy });
+    // What is around sees the pointer move along with the content.
+    const actual = offset(owner);
+    x -= actual.left - current.left;
+    y -= actual.top - current.top;
+  };
+  const overflow = (element: Element, axis: string) => view.getComputedStyle(element).getPropertyValue(`overflow-${axis}`);
+  let fixed = false;
+  for (const element of elementChain(from)) {
+    if (element === page || fixed) break;
+    // A field scrolls whatever its overflow is.
+    step(element, axis => textControl(element) || /^(auto|scroll)$/.test(overflow(element, axis)));
+    fixed = view.getComputedStyle(element).getPropertyValue("position") === "fixed";
+  }
+  if (!fixed && page !== null) {
+    // The body's overflow is the page's unless the root element has its own.
+    const { body } = document;
+    const own = overflow(page, "x") !== "visible" || body === null;
+    step(document, axis => !/^(hidden|clip)$/.test(overflow(own ? page : body, axis)));
+  }
+  const frame = embeddingFrame(document);
+  if (frame?.isConnected) {
+    const { x: left, y: top } = placeOf(frame);
+    if (states.get(frame.ownerDocument)?.follow(frame, x + left, y + top)) reached = true;
+  }
+  return reached;
+}
+
+/** Where the content of a frame starts in the page around it. */
+function placeOf(frame: Element): { x: number; y: number } {
+  const { clientLeft, clientTop } = frame as Element & { clientLeft: number; clientTop: number };
+  const { left, top } = (frame as ScrollElement).getBoundingClientRect();
+  return { x: left + clientLeft, y: top + clientTop };
+}
+
+/** Where a document starts in the window, if it is in a frame. */
+export function placeInWindow(document: Document): { x: number; y: number } {
+  const place = { x: 0, y: 0 };
+  for (let frame = embeddingFrame(document); frame?.isConnected; frame = embeddingFrame(frame.ownerDocument)) {
+    const { x, y } = placeOf(frame);
+    place.x += x;
+    place.y += y;
+  }
+  return place;
+}
+
 /** Programmatic native scrolling shares the CSSOM offset cache and scroll-event queue. */
 export function scrollAccessibility(target: Element | Document, action: string, data: unknown): void {
   const document = documentOf(target);
@@ -229,7 +306,7 @@ export function scrollAccessibility(target: Element | Document, action: string, 
 }
 
 export function installScroll(global: Record<PropertyKey, unknown>, document: Document) {
-  const state: ScrollState = { reveal: scrollIntoView, offsets: new WeakMap(), requested: new Map(), events: new Set() };
+  const state: ScrollState = { reveal: scrollIntoView, follow: scrollToPointer, offsets: new WeakMap(), requested: new Map(), events: new Set() };
   states.set(document, state);
   const elementScroll = function(this: Element, ...args: ScrollArguments) { scrollTo(scrollOwner(this), args); };
   Object.defineProperties(Element.prototype, {

@@ -6,6 +6,8 @@ import type { DocumentPress } from "./editing/pointer.js";
 import { selectionDragAt } from "./editing/drop.js";
 import { editingHostFor, isEditable, isEditingHost } from "./editing/host.js";
 import { extendingSelection } from "./selection.js";
+import { placeInWindow, scrollToPointer } from "./scroll.js";
+import { frameJobs } from "./timing.js";
 import { closeStep } from "./editing/history.js";
 import { movementKeybinding } from "./editing/keybindings.js";
 import { endsTyping } from "./editing/movement.js";
@@ -18,7 +20,7 @@ import type { GripDrag } from "./resize.js";
 import { documentSelection, moveDocumentSelection, selectionMoves } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
-  beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains,
+  beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains, nativeRead,
   flushDocument, focusedElement, focusFromPointer, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
   textControl,
   onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, updatePointerSelection, endPointerSelection,
@@ -80,6 +82,8 @@ type Pointer = {
   scrollbar: boolean;
   capture: Element | null;
   pendingCapture: Element | null;
+  /** Where the drag of a selection began to move, whose surroundings scroll at their edges. */
+  scrolls: Element | null;
   /** The last position this pointer reported, for movementX and movementY. */
   last: { x: number; y: number } | null;
 };
@@ -101,6 +105,7 @@ class InputController {
   #lastClick: ClickPress | null = null;
   #pressed: Element | null = null;
   #altGraph = false;
+  #autoscroll: ((time: number) => void) | null = null;
 
   readonly drag: DragController;
 
@@ -129,7 +134,7 @@ class InputController {
         }
         if (pointer.auxPress !== null && contains(pointer.auxPress.target)) pointer.auxPress = null;
         if (pointer.pendingCapture !== null && contains(pointer.pendingCapture)) pointer.pendingCapture = null;
-        if (pointer.selection !== null && contains("control" in pointer.selection ? pointer.selection.control : pointer.selection.target)) pointer.selection = null;
+        if (pointer.selection !== null && contains("control" in pointer.selection ? pointer.selection.control : pointer.selection.target)) pointer.selection = pointer.scrolls = null;
       }
       changeStateChain(hover, this.chain("hover"), ElementState.Hover);
       changeStateChain(active, this.chain("active"), ElementState.Active);
@@ -238,7 +243,7 @@ class InputController {
       }), time);
     }
     this.active(pointer, null);
-    pointer.selection = null;
+    pointer.selection = pointer.scrolls = null;
     pointer.pendingCapture = null;
     this.capture(pointer, fields, time);
     pointer.down = null;
@@ -253,7 +258,7 @@ class InputController {
     if (pointer === undefined) {
       if (stale || type === "pointercancel" || type === "pointerup") return false;
       pointer = { hover: [], hoverRemoved: false, active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, grip: null, buttons: 0,
-        onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, last: null };
+        onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, scrolls: null, last: null };
       this.pointers.set(id, pointer);
     }
     if (stale && type !== "pointerup" && type !== "pointercancel") return false;
@@ -398,9 +403,10 @@ class InputController {
     if (type === "pointerup" && fields.isPrimary) popoverHooks.pointer(this.document, "pointerup", target ?? this.document);
     if (type === "pointermove" && mouse && pointer.grip !== null) dragGrip(pointer.grip, fields.x, fields.y);
     if (type === "pointermove" && mouse && pointer.slider !== null) dragSlider(pointer.slider, fields.x, time);
-    if (type === "pointermove" && mouse && !canceled && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
-      if ("control" in pointer.selection) updatePointerSelection(pointer.selection, fields.x, fields.y);
-      else updateDocumentPress(pointer.selection, pointer.capture ?? hit, fields.x, fields.y, time);
+    if (type === "pointermove" && mouse && (fields.buttons & 1) !== 0 && pointer.selection !== null) {
+      this.select(pointer.selection, pointer.capture ?? hit, fields, time);
+      pointer.scrolls ??= pointer.capture ?? hit ?? this.document.documentElement;
+      this.autoscroll(pointer);
     }
     if (released) {
       if (fields.isPrimary) this.drag.disarm();
@@ -408,7 +414,7 @@ class InputController {
       pointer.slider = null;
       pointer.grip = null;
       const selected = pointer.selection;
-      pointer.selection = null;
+      pointer.selection = pointer.scrolls = null;
       pointer.pendingCapture = null;
       this.capture(pointer, fields, time);
       if (type === "pointerup" && fields.button === 0 && fields.isPrimary && target?.isConnected && pointer.down?.isConnected && !disabled) {
@@ -455,6 +461,39 @@ class InputController {
     }
     if (pointer.hover.length === 0 && pointer.buttons === 0 && pointer.pendingCapture === null) this.pointers.delete(id);
     return canceled;
+  }
+
+  select(selection: PointerSelection | DocumentPress, hit: Element | null, { x, y }: { x: number; y: number }, time: number): void {
+    if ("control" in selection) updatePointerSelection(selection, x, y);
+    else updateDocumentPress(selection, hit, x, y, time);
+  }
+
+  /** Scrolls in every frame while a drag of a selection stays at or past an edge, and selects what comes. */
+  autoscroll(pointer: Pointer): void {
+    if (this.#autoscroll !== null) frameJobs.delete(this.#autoscroll);
+    const from = placeInWindow(this.document);
+    // The move itself selected up to the pointer.
+    let selected = true;
+    const job = (time: number) => {
+      const { selection, scrolls, last } = pointer;
+      if (selection !== null && scrolls?.isConnected && last !== null) {
+        // A frame that a page scrolled moves below the pointer.
+        const now = placeInWindow(this.document);
+        const at = { x: last.x + from.x - now.x, y: last.y + from.y - now.y };
+        if (!selected) {
+          const [id] = nativeRead(this.document, 21, at) as number[];
+          const under = id === undefined ? null : connectedInputTarget(this.document, id);
+          const hit = implementsNode(under, Element) ? under : under?.parentElement ?? this.document.documentElement;
+          this.select(selection, pointer.capture ?? hit, at, time);
+        }
+        selected = false;
+        if (scrollToPointer(scrolls, at.x, at.y)) return;
+      }
+      frameJobs.delete(job);
+      this.#autoscroll = null;
+    };
+    this.#autoscroll = job;
+    frameJobs.add(job);
   }
 
   /** A canceled pointerdown suppresses compatibility mouse events but does not gate contextmenu. */
@@ -749,6 +788,10 @@ export function installInput(document: Document, host: {
   };
   return Object.assign(dispatch, {
     checkpoint,
-    capturesPointer: (id: number) => controller.pointers.get(id)?.pendingCapture?.isConnected === true,
+    /** Whether the pointer stays with this document over others. The drag of a selection does too. */
+    capturesPointer: (id: number) => {
+      const pointer = controller.pointers.get(id);
+      return pointer !== undefined && (pointer.pendingCapture?.isConnected === true || pointer.selection !== null);
+    },
   });
 }

@@ -76,6 +76,9 @@ class TimerHeap {
 /** Work that each frame runs before its requestAnimationFrame callbacks, and after them. */
 type FrameClock = { readonly active: boolean; frame(timestamp: number): void; rendered(): void };
 
+/** What the realm's own code does in every frame while it is in here. */
+export const frameJobs = new Set<(timestamp: number) => void>();
+
 type TimingCallbacks = {
   fireTimer(): void;
   beginFrame(timestamp: number): void;
@@ -450,9 +453,10 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   return {
     fireTimer,
-    hasAnimationCallbacks() { return frames.size !== 0 || frameClock?.active === true; },
+    hasAnimationCallbacks() { return frames.size !== 0 || frameJobs.size !== 0 || frameClock?.active === true; },
     setFrameClock(clock) { frameClock = clock; },
     beginFrame(timestamp) {
+      for (const job of [...frameJobs]) job(timestamp);
       frameClock?.frame(timestamp);
       frameHandles = [...frames.keys()];
       frameIndex = 0;
