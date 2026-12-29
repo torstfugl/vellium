@@ -78,6 +78,7 @@ fn attributes(element: &Element) -> &'static [&'static str] {
         "td" | "th" => &["width", "height", "align", "valign", "bgcolor", "nowrap"],
         "col" | "colgroup" => &["width"],
         "body" => &["align", "bgcolor"],
+        "br" => &["clear"],
         _ => &["align"],
     }
 }
@@ -256,9 +257,10 @@ impl Declarations<'_> {
 fn align_replaced(out: &mut Declarations<'_>, value: &str) {
     let value = value.to_ascii_lowercase();
     let vertical = match &*value {
-        // Floats are not laid out. An image is better off in the text than as a
-        // block on a line of its own.
-        "left" | "right" => return,
+        "left" | "right" => {
+            out.add("float", &value);
+            "top"
+        }
         "absmiddle" => "middle",
         // Chromium puts the middle on the baseline, which has no keyword here.
         "middle" | "center" => "middle",
@@ -352,6 +354,12 @@ fn html(out: &mut Declarations<'_>, element: &Element) {
                 && let Some(align) = get("align")
             {
                 align_replaced(out, align);
+            }
+        }
+        "br" => {
+            if let Some(clear) = get("clear") {
+                let clear = clear.to_ascii_lowercase();
+                out.add("clear", if clear == "all" { "both" } else { &clear });
             }
         }
         "hr" => {

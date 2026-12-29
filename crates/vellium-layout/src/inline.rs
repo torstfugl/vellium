@@ -217,6 +217,9 @@ pub(crate) struct Inline {
     block_positioned: Vec<Id>,
     /// The relative inline boxes, outer ones first.
     pub(crate) relatives: Vec<Relative>,
+    /// The line breaks after which a line starts below floats, by how many
+    /// others are before them.
+    clears: Box<[(usize, crate::css::stylo::Clear)]>,
     /// There if it has relative inline boxes or out-of-flow ones.
     lookup: Option<Box<Lookup>>,
     single_line: bool,
@@ -496,6 +499,7 @@ impl Inline {
             objects: Vec::new(),
             block_positioned: Vec::new(),
             relatives: Vec::new(),
+            clears: Box::default(),
             lookup: None,
             single_line,
             is_control,
@@ -520,6 +524,7 @@ impl Inline {
         let mut ahead_of_space = 0;
         let mut at_word_start = true;
         let mut relative = None;
+        let mut clears = Vec::new();
         // Whether an inline box starts after the last text or box.
         let mut opened = false;
         let goes_on = tokens
@@ -633,6 +638,10 @@ impl Inline {
                         let lookup = result.lookup.get_or_insert_default();
                         lookup.in_relative.insert(owner, relative);
                     }
+                    let clear = css.get_box().clear;
+                    if clear != crate::css::stylo::Clear::None {
+                        clears.push((result.text.matches('\n').count(), clear));
+                    }
                     result.push(
                         "\n",
                         owner,
@@ -728,6 +737,7 @@ impl Inline {
                 }
             }
         }
+        result.clears = clears.into();
         let out_of_flow = |object: &Object| object.kind != InlineBoxKind::InFlow;
         if !result.relatives.is_empty() || result.objects.iter().any(out_of_flow) {
             let objects = result.objects.iter().enumerate();
@@ -1603,6 +1613,11 @@ impl BoxTree<'_> {
                     inline.note_spaces(&mut layout, &mut floats);
                     around.set_width(width.max(0.0));
                     float_width = open.then_some(width);
+                    let rtl = *css.get_direction() == style::computed_values::direction::T::Rtl;
+                    let clears = inline.clears.iter();
+                    let clears: Vec<_> = clears
+                        .map(|&(line, clear)| (line, crate::css::clear(clear, rtl)))
+                        .collect();
                     let text = beside::Lines {
                         indent: beside::Indent {
                             amount: indent,
@@ -1611,6 +1626,7 @@ impl BoxTree<'_> {
                         },
                         loose,
                         drops: inline.wraps(),
+                        clears: &clears,
                     };
                     (float_places, line_ends) =
                         beside::break_lines(&mut layout, text, around, &floats);

@@ -46,7 +46,7 @@ const EPSILON: f32 = 1.0 / 64.0;
 
 /// How the text of a paragraph goes on lines.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Lines {
+pub(crate) struct Lines<'a> {
     pub indent: Indent,
     /// How wide the spaces can be that a line ends with and that Parley counts
     /// in its width.
@@ -55,6 +55,8 @@ pub(crate) struct Lines {
     /// Chromium, text that does not wrap and edges of inline boxes with nothing
     /// in them do not.
     pub drops: bool,
+    /// The line breaks with `clear`, by how many others are before them.
+    pub clears: &'a [(usize, Clear)],
 }
 
 /// Breaks the lines in the space that floats leave them. Returns the corners of
@@ -62,7 +64,7 @@ pub(crate) struct Lines {
 /// each line ends.
 pub(crate) fn break_lines(
     layout: &mut TextLayout<TextBrush>,
-    text: Lines,
+    text: Lines<'_>,
     block: &mut BlockContext<'_>,
     floats: &[Float],
 ) -> (Vec<Point<f32>>, Vec<f32>) {
@@ -71,6 +73,7 @@ pub(crate) fn break_lines(
     lines.state_mut().set_layout_max_advance(f32::INFINITY);
     let mut last = None;
     let mut ends = Vec::new();
+    let mut breaks = 0;
     while !lines.is_done() {
         let start = lines.state().clone();
         let mut before = (block.mark_floats(), places.clone());
@@ -177,7 +180,17 @@ pub(crate) fn break_lines(
             block.undo_floats(&before.0);
             places.clone_from(&before.1);
         }
-        let end = lines.state().line_y() as f32;
+        let mut end = lines.state().line_y() as f32;
+        if last == Some(BreakReason::Explicit) {
+            let clear = text.clears.iter().find(|(place, _)| *place == breaks);
+            if let Some(below) = clear.and_then(|&(_, clear)| block.cleared_threshold(clear))
+                && below > end
+            {
+                end = below;
+                lines.state_mut().set_line_y(f64::from(end));
+            }
+            breaks += 1;
+        }
         ends.push(end);
         for index in waiting {
             let float = floats[index];

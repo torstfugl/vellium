@@ -18,7 +18,7 @@ test("a page the code no longer matches fails the check", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "support-table-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const stale = join(dir, "support.md");
-  writeFileSync(stale, readFileSync(PAGE, "utf8").replace("| `float` |", "| `color` |"));
+  writeFileSync(stale, readFileSync(PAGE, "utf8").replace("| `tab-size` |", "| `color` |"));
   assert.match(await checkPage(stale), /support\.md is out of date with the code\. Run npm run generate/);
   assert.match(await checkPage(join(dir, "missing.md")), /out of date/);
 });
@@ -26,10 +26,10 @@ test("a page the code no longer matches fails the check", async (t) => {
 test("the page shows the classes the code gives known properties", () => {
   const css = JSON.parse(readFileSync(CSS_TABLE, "utf8"));
   const support = (name) => css.properties.find((property) => property.name === name);
-  for (const name of ["color", "scrollbar-width", "scrollbar-color", "scrollbar-gutter"]) {
+  for (const name of ["color", "float", "clear", "scrollbar-width", "scrollbar-color", "scrollbar-gutter"]) {
     assert.equal(support(name).support, "supported", name);
   }
-  assert.deepEqual([support("float").support, support("float").by], ["ignored", "layout"]);
+  assert.deepEqual([support("tab-size").support, support("tab-size").by], ["ignored", "layout"]);
   assert.equal(support("mask-image").support, "dropped");
   assert.ok(support("display").gaps.some((gap) => gap.list.includes("table-caption") && gap.consumer === "layout"));
 
@@ -39,7 +39,7 @@ test("the page shows the classes the code gives known properties", () => {
     assert.notEqual(start, -1, heading);
     return page.slice(start, page.indexOf("\n### ", start + 1));
   };
-  assert.match(section("### Ignored by layout"), /\| `float` \|/);
+  assert.match(section("### Ignored by layout"), /\| `tab-size` \|/);
   assert.match(section("### Dropped by style"), /`mask-image` \(`-webkit-mask-image`\)/);
   assert.match(section("### Supported"), /`color`/);
   assert.match(section("### Supported with exceptions"), /\| `display` \| `table-caption`/);

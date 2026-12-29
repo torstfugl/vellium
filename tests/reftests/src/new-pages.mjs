@@ -117,8 +117,8 @@ const KINDS = {
   },
   float(r) {
     const out = [];
-    if (r.chance(0.3)) out.push(`float: ${r.pick(["left", "left", "right"])}`);
-    if (r.chance(0.1)) out.push(`clear: ${r.pick(["left", "right", "both"])}`);
+    if (r.chance(0.3)) out.push(`float: ${r.pick(["left", "left", "right", "inline-start", "inline-end"])}`);
+    if (r.chance(0.1)) out.push(`clear: ${r.pick(["left", "right", "both", "inline-start"])}`);
     if (r.chance(0.08)) out.push("display: flow-root");
     return out;
   },
@@ -164,7 +164,7 @@ const KINDS = {
 };
 
 /** Vellium has no floats, and few pages have containers. */
-const ON_REQUEST = ["float", "container"];
+const ON_REQUEST = ["container"];
 
 function FLEX_ITEM(r) {
   const out = [];

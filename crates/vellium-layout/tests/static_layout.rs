@@ -816,7 +816,7 @@ fn publishes_snapshot_and_exact_resource_keys_before_paint() {
     let panel = fixture.element(
         BODY,
         "div",
-        &[("id", "panel"), ("style", "width: 100px; float: left")],
+        &[("id", "panel"), ("style", "width: 100px; tab-size: 4")],
     );
     fixture.text(panel, " A A");
     let image = fixture.element(panel, "img", &[("src", IMAGE)]);
@@ -920,9 +920,9 @@ fn publishes_snapshot_and_exact_resource_keys_before_paint() {
     assert!(has_ink);
     assert_eq!(sender.watermark(), ResourceSeq(upload_count as u64));
     let warnings = document.css_warnings();
-    let warning = warnings.first().expect("ignored inline float");
-    assert_eq!(warning.property, "float");
-    assert_eq!(warning.value, "left");
+    let warning = warnings.first().expect("ignored inline tab size");
+    assert_eq!(warning.property, "tab-size");
+    assert_eq!(warning.value, "4");
     assert_eq!(warning.stylesheet, url);
     assert_eq!(warning.inline_owner, Some(NodeId::from_raw(panel)));
     assert_eq!((warning.line, warning.column), (1, 15));

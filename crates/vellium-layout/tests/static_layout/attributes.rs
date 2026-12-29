@@ -103,9 +103,8 @@ fn attributes_map_to_the_properties_that_chromium_maps_them_to() {
                 ("margin-bottom", "4px"),
                 ("border-top-width", "2px"),
                 ("border-top-style", "solid"),
-                // Chromium has `left` and `top`, for a float.
-                ("float", "none"),
-                ("vertical-align", "baseline"),
+                ("float", "left"),
+                ("vertical-align", "top"),
                 ("aspect-ratio", "auto"),
             ],
         ),
