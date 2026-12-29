@@ -174,3 +174,10 @@ In `servo/restyle_damage.rs`, `compute_style_difference` compares the structs of
 inherited properties first. When they differ, all children are cascaded, and the
 damage is `RELAYOUT` without a comparison of the other structs. The embedding
 does not use the kind of damage. It compares the styles itself.
+
+## Match around a `:has()` with the shadow host of its rule
+
+Upstream candidate. In `invalidation/element/relative_selector.rs`, a possible
+anchor of a changed `:has()` is matched against the rest of the selector, but
+without the host of the shadow tree that the rule is from. Nothing below a
+`:host` matched, so `:host .a:has(+ .b)` kept its old style.

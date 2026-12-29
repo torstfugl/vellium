@@ -1048,7 +1048,7 @@ where
             return;
         }
         let mut selector_caches = SelectorCaches::default();
-        let matching_context = MatchingContext::<'_, E::Impl>::new_for_visited(
+        let mut matching_context = MatchingContext::<'_, E::Impl>::new_for_visited(
             MatchingMode::Normal,
             None,
             &mut selector_caches,
@@ -1057,6 +1057,8 @@ where
             NeedsSelectorFlags::No,
             MatchingForInvalidation::Yes,
         );
+        // The part of the selector around the `:has()` can have a `:host`.
+        matching_context.current_host = host;
         let mut data = match element.mutate_data() {
             Some(data) => data,
             None => return,

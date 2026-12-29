@@ -2344,6 +2344,58 @@ fn children_of_links_with_an_equal_style_are_matched_apart() {
     }
 }
 
+/// A `:has()` in the rules of a shadow tree can stand below a `:host`.
+#[test]
+fn a_class_reaches_a_has_selector_below_a_host() {
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    for selector in [
+        ":host span:has(+ .x)",
+        ":host(:first-child) > span:has(~ .x)",
+        ":host(div) :has(.x)",
+        ":host > span:has(+ .x) > b",
+    ] {
+        let (mut document, mut decoder, mut cascade) = load(&pack);
+        let setup = [
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::CreateElement, 100, 6, 1),
+            record(Opcode::AttachShadow, 200, 100, 0),
+            record(Opcode::AdoptSheet, 200, 900, 0),
+            record(Opcode::CreateElement, 201, 7, 1),
+            record(Opcode::CreateElement, 202, 8, 1),
+            record(Opcode::CreateElement, 203, 7, 1),
+            record(Opcode::Insert, 201, 202, 0),
+            record(Opcode::Insert, 200, 201, 0),
+            record(Opcode::Insert, 200, 203, 0),
+            record(Opcode::Insert, BODY, 100, CARD),
+        ];
+        let rule = format!("{selector} {{ width: 12px }}");
+        document
+            .apply_journal(&mut decoder, &batch_bytes(&setup, &[&rule]))
+            .unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        let (styled, changed) = match selector {
+            ":host(div) :has(.x)" => (201, 202),
+            ":host > span:has(+ .x) > b" => (202, 203),
+            _ => (201, 203),
+        };
+        let mut set = |class: &str| {
+            let edit = [record(Opcode::SetAttr, changed, CLASS, 0)];
+            document
+                .apply_journal(&mut decoder, &batch_bytes(&edit, &[class]))
+                .unwrap();
+            cascade.update(&mut document, media.clone()).unwrap();
+            let css = document.computed_style(id(styled)).unwrap();
+            css.computed_value_to_string(style::properties::PropertyDeclarationId::Longhand(
+                style::properties::LonghandId::Width,
+            ))
+        };
+        assert_eq!(set("x"), "12px", "{selector}");
+        assert_eq!(set(""), "auto", "{selector}");
+    }
+}
+
 /// A part of a selector for one element. `inside` is how deep it is in others.
 fn random_compound(random: &mut dyn FnMut(u32) -> u32, inside: u32) -> String {
     const PLAIN: [&str; 9] = ["*", "*", "div", "span", ".a", ".a", ".b", ".c", ".d"];
