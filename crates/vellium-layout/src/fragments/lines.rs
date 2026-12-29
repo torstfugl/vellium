@@ -55,6 +55,7 @@ impl Emitter<'_, '_> {
             || origin.x != old.origin.x
             || moved && inline.edit.is_some();
         let deep = around.deep || old.touched;
+        let recolored = old.recolored;
         data.emission = Emission {
             fragment: None,
             context: Some(context),
@@ -70,7 +71,8 @@ impl Emitter<'_, '_> {
         let Content::Inline(mut inline) = content else {
             unreachable!("a paragraph")
         };
-        if stale {
+        if stale || recolored && !self.recolor_line(node, &inline, around) {
+            let old = recolored.then(|| self.inline_paints(&inline));
             for placed in std::mem::take(&mut inline.placed) {
                 if let Some(fragment) = self.fragments.nodes.get(&placed.id) {
                     self.out.ids.retire(fragment);
@@ -78,6 +80,9 @@ impl Emitter<'_, '_> {
             }
             inline.tops = Box::default();
             self.emit_lines(node, &mut inline, origin, around);
+            if let Some(old) = old {
+                self.note_inline_paints(&inline, old);
+            }
         } else {
             if moved {
                 for placed in &inline.placed {

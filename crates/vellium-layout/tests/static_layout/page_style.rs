@@ -101,7 +101,8 @@ fn inherited_colors_lay_out_nothing() {
         let counts = updated.layout_counts();
         assert_eq!(counts.layouts_recomputed, 0, "{name}");
         assert_eq!(counts.paragraphs_shaped, 0, "{name}");
-        let changed = if paints { 301 } else { 0 };
+        // The lines around the text stay as they are.
+        let changed = if paints { 201 } else { 0 };
         assert_eq!(counts.fragments_changed, changed, "{name}");
     }
 }

@@ -33,6 +33,7 @@ mod caret;
 mod highlight;
 pub(crate) mod ink;
 mod lines;
+mod recolor;
 mod text_line;
 pub(crate) use lines::Placed;
 
@@ -246,6 +247,7 @@ pub(crate) struct Emitter<'a, 'b> {
     out: &'a mut Output,
     empty_paint: Arc<PaintValues>,
     paints: Paints,
+    recolored: recolor::Recolored,
     /// Inline SVGs by their markup. A page repeats its icons.
     drawings: FxHashMap<String, Arc<SvgGeometry>>,
 }
@@ -271,6 +273,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             out,
             empty_paint: Arc::default(),
             paints: Paints::default(),
+            recolored: Default::default(),
             drawings: FxHashMap::default(),
         }
     }
@@ -372,7 +375,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let stale = emission.stale
             || old.is_none_or(|old| old.flex_or_grid_item != context.flex_or_grid_item)
             // Their art is drawn at an absolute position.
-            || moved && matches!(node.content, Content::Control(_));
+            || moved && matches!(node.content, Content::Control(_))
+            || emission.recolored
+                && (moved
+                    || reached
+                    || deep
+                    || !same_context
+                    || !matches!(node.content, Content::Container));
+        let recolored = emission.recolored && !stale;
         if let Some(fragment) = emission.fragment
             && !(stale || emission.touched || moved || deep)
             && same_context
@@ -397,6 +407,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         );
         if stale || moved || !same_context || sticky || reached {
             self.emit_box(id, fragment, origin, context, stale);
+        } else if recolored {
+            self.recolor_box(id, fragment, origin, context);
         }
         let below = partial.then_some(old.below);
         self.emit_children(id, fragment, origin, context.scroll_owner, deep, below);

@@ -153,6 +153,8 @@ pub(crate) struct Emission {
     pub stale: bool,
     /// Only what the box scrolls changed.
     pub reached: bool,
+    /// Only the colors and cursors in it changed.
+    pub recolored: bool,
     /// This box or one below it needs a visit.
     pub touched: bool,
     /// The children that do.
@@ -294,6 +296,11 @@ impl Boxes {
 
     pub fn mark_stale(&mut self, id: Id) {
         self[id].emission.stale = true;
+        self.touch(id);
+    }
+
+    pub fn mark_recolored(&mut self, id: Id) {
+        self[id].emission.recolored = true;
         self.touch(id);
     }
 }

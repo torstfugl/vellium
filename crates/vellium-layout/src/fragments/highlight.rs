@@ -234,6 +234,12 @@ fn selection_layer<'a>(
     }
 }
 
+impl Painted {
+    pub fn holds(&self, paragraph: FlowId) -> bool {
+        self.paragraphs.contains_key(&paragraph)
+    }
+}
+
 impl Emitter<'_, '_> {
     /// The text an IME is composing in the document.
     fn composed_spans(&self) -> Vec<SelectionSpan<'_>> {

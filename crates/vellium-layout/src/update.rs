@@ -878,7 +878,7 @@ impl Update<'_> {
     fn recolor_box(&self, tree: &mut BoxTree<'_>, id: Id, css: Css, repainted: &BTreeSet<NodeId>) {
         let generated = self.principals.get(&tree[id].owner) != Some(&id);
         if repainted.contains(&tree[id].owner) {
-            tree.boxes.mark_stale(id);
+            tree.boxes.mark_recolored(id);
         }
         let children = std::mem::take(&mut tree[id].children);
         for &child in &children {
@@ -924,7 +924,7 @@ impl Update<'_> {
         }
         tree[id].children = children;
         if paints {
-            tree.boxes.mark_stale(id);
+            tree.boxes.mark_recolored(id);
         }
     }
 
