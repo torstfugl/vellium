@@ -239,10 +239,18 @@ fn switched_variables_match_a_full_layout() {
         theme_css()
     );
     let pack = Fixture::new(&css).pack();
-    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..24".into());
+    let others = std::env::var("VELLIUM_LAYOUT_SEEDS").ok();
+    // These need new scrollbars for a color of the root element or the body.
+    let more: &[u64] = if others.is_some() {
+        &[]
+    } else {
+        &[101, 180, 329]
+    };
+    let seeds = others.unwrap_or_else(|| "0..24".into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let mut kept = 0;
-    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+    let seeds = from.parse::<u64>().unwrap()..to.parse().unwrap();
+    for seed in seeds.chain(more.iter().copied()) {
         let mut random = Random(seed * 7919 + 1);
         let frame = input();
         let mut updated = engine(&pack);
