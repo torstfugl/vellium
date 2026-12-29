@@ -1088,6 +1088,8 @@ struct RecalcStyle<'a>(
     bool,
     /// The elements with a new style that changes nothing about their boxes.
     &'a std::sync::Mutex<Vec<NodeId>>,
+    /// The values with variables that were parsed so far.
+    &'a AtomicUsize,
 );
 
 /// An element that a traversal gave another style.
@@ -1365,6 +1367,8 @@ impl<'doc> DomTraversal<NodeRef<'doc>> for RecalcStyle<'_> {
                 Some(RestyleKind::MatchAndCascade)
             );
             recalc_style_at(self, context, element, &mut data, note_child);
+            let parsed = context.thread_local.rule_cache.substitutions.parsed();
+            self.8.store(parsed, Ordering::Relaxed);
             // The changes noted below say what to lay out. Stylo would visit an
             // element with damage in every later traversal.
             data.damage = style::selector_parser::RestyleDamage::empty();
@@ -1610,6 +1614,7 @@ impl Document {
         let changed = std::sync::Mutex::new(Vec::new());
         let overlays = AtomicBool::new(false);
         let unseen = std::sync::Mutex::new(Vec::new());
+        let parsed = AtomicUsize::new(0);
         let tree = TraversalTree::new(self);
         if let Some(root) = tree.document().first_element_child() {
             let _layout = LayoutThread::enter();
@@ -1725,6 +1730,7 @@ impl Document {
                         self.document_selection
                             .is_some_and(|selection| selection.anchor != selection.focus),
                         &unseen,
+                        &parsed,
                     ),
                     token,
                     None,
@@ -1754,6 +1760,7 @@ impl Document {
         }
         self.snapshots.clear();
         self.restyled_elements = visited.load(Ordering::Relaxed);
+        self.parsed_values = parsed.load(Ordering::Relaxed);
         // Marks on elements the traversal did not reach stay, without a list.
         self.dirty_children.get_mut().clear();
         for Restyled {

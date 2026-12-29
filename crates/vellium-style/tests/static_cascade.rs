@@ -1889,6 +1889,67 @@ fn child_list_edits_reach_selectors_that_a_class_change_brought_in_reach() {
     }
 }
 
+/// Elements that take their variables from the same parent share what the values
+/// in a rule come to, also where each has a style attribute of its own.
+#[test]
+fn values_with_variables_are_parsed_once_for_a_parent() {
+    let rgb = |r, g, b| style::color::AbsoluteColor::srgb_legacy(r, g, b, 1.0);
+    let pack = fixture();
+    let media = screen(800.0, 600.0, 1.0);
+    let (mut document, mut decoder, mut cascade) = load(&pack);
+    let rules = [
+        "span { background-color: var(--ink, lime); margin: var(--size, 2px) }",
+        ".red { --ink: red; color: teal }",
+        ".blue { --ink: blue; cursor: pointer }",
+        ".own { --ink: olive }",
+    ];
+    let mut strings: Vec<String> = rules.map(str::to_owned).into();
+    let mut setup = vec![
+        record(Opcode::CreateSheet, 900, u32::MAX, 0),
+        record(Opcode::AdoptSheet, 1, 900, 0),
+        record(Opcode::CreateElement, 100, 6, 1),
+        record(Opcode::Insert, BODY, 100, CARD),
+    ];
+    for index in 0..rules.len() as u32 {
+        setup.push(record(Opcode::SheetInsert, 900, index, index));
+    }
+    for node in 101..201 {
+        setup.push(record(Opcode::CreateElement, node, 7, 1));
+        setup.push(record(Opcode::Insert, 100, node, 0));
+        let style = strings.len() as u32;
+        setup.push(record(Opcode::SetStyle, node, 13, style));
+        strings.push(format!("{node}px"));
+    }
+    // One has a variable of its own.
+    let own = strings.len() as u32;
+    setup.push(record(Opcode::SetAttr, 150, CLASS, own));
+    strings.push("own".into());
+    let strings: Vec<&str> = strings.iter().map(String::as_str).collect();
+    let setup = batch_bytes(&setup, &strings);
+    document.apply_journal(&mut decoder, &setup).unwrap();
+    cascade.update(&mut document, media.clone()).unwrap();
+    let color = |document: &Document, node| {
+        let css = document.computed_style(id(node)).unwrap();
+        css.resolve_color(&css.get_background().background_color)
+    };
+    for (class, expected) in [
+        ("red", rgb(255, 0, 0)),
+        ("blue", rgb(0, 0, 255)),
+        ("", rgb(0, 255, 0)),
+    ] {
+        let edit = batch_bytes(&[record(Opcode::SetAttr, 100, CLASS, 0)], &[class]);
+        document.apply_journal(&mut decoder, &edit).unwrap();
+        cascade.update(&mut document, media.clone()).unwrap();
+        assert!(document.restyled_elements() > 100);
+        assert_eq!(color(&document, 101), expected);
+        assert_eq!(color(&document, 200), expected);
+        assert_eq!(color(&document, 150), rgb(128, 128, 0));
+        // A color and a margin, once for the parent and once for the other.
+        let parsed = document.parsed_values();
+        assert!((1..20).contains(&parsed), "{class}: {parsed} values");
+    }
+}
+
 /// Children get a new style from a changed parent only where a value they
 /// inherit changed.
 #[test]

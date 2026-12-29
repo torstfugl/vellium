@@ -240,7 +240,7 @@ fn differs(edited: &[String], built: &[String]) -> Option<String> {
 }
 
 /// Runs a seed, and gives the edits up to the first frame that differs.
-fn run(pack: &vellium_assets::Pack, seed: u64) -> (usize, Option<String>) {
+fn run(pack: &vellium_assets::Pack, classes: &[&str], seed: u64) -> (usize, Option<String>) {
     let mut random = Random(seed);
     let mut elements = vec![
         Element {
@@ -264,10 +264,10 @@ fn run(pack: &vellium_assets::Pack, seed: u64) -> (usize, Option<String>) {
         let at = random.below(elements.len());
         let element = &mut elements[at];
         if random.below(4) == 0 {
-            element.class = random.pick(&CLASSES).to_owned();
+            element.class = random.pick(classes).to_owned();
             if random.below(2) == 0 {
                 element.class += " ";
-                element.class += random.pick(&CLASSES);
+                element.class += random.pick(classes);
             }
             return (at, None);
         }
@@ -335,18 +335,17 @@ fn run(pack: &vellium_assets::Pack, seed: u64) -> (usize, Option<String>) {
     (6, None)
 }
 
-#[test]
-fn style_edits_match_a_document_styled_from_nothing() {
-    let pack = Fixture::new(CSS).pack();
-    let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS");
-    // The last two differed once.
-    let usual = if seeds.is_ok() { &[][..] } else { &[341, 425] };
-    let seeds = seeds.unwrap_or_else(|_| "0..40".into());
+/// Runs a range of seeds, and those in `more` unless the environment has others.
+fn compare(css: &str, classes: &[&str], seeds: &str, more: &[u64]) {
+    let pack = Fixture::new(css).pack();
+    let others = std::env::var("VELLIUM_LAYOUT_SEEDS").ok();
+    let more = if others.is_some() { &[] } else { more };
+    let seeds = others.unwrap_or_else(|| seeds.into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     let mut frames = 0;
     let mut failures = Vec::new();
-    for seed in (from.parse::<u64>().unwrap()..to.parse().unwrap()).chain(usual.iter().copied()) {
-        let (ran, failure) = run(&pack, seed);
+    for seed in (from.parse::<u64>().unwrap()..to.parse().unwrap()).chain(more.iter().copied()) {
+        let (ran, failure) = run(&pack, classes, seed);
         frames += ran;
         failures.extend(failure);
     }
@@ -355,5 +354,33 @@ fn style_edits_match_a_document_styled_from_nothing() {
         count == 0,
         "{count} in {frames} frames\n{}",
         failures.join("\n\n")
+    );
+}
+
+#[test]
+fn style_edits_match_a_document_styled_from_nothing() {
+    // The last two differed once.
+    compare(CSS, &CLASSES, "0..40", &[341, 425]);
+}
+
+/// Rules with variables, for elements that share a parent or have variables of
+/// their own. A debug build compares each kept value with a new one.
+#[test]
+fn style_edits_match_with_variables_in_rules() {
+    let css = format!(
+        "{CSS}
+        .u {{ width: var(--w, 9px); color: var(--c, teal); opacity: var(--own) }}
+        .u {{ margin-inline: var(--w, 3px) 2px; border-inline-start: var(--own) solid var(--c, red) }}
+        .v {{ background: linear-gradient(var(--c, blue), color-mix(in oklch, var(--c, red) 12%, white)) }}
+        .v {{ font-size: calc(var(--away, 1) * 11px); height: calc(var(--w, 1em) + 1lh); --c: olive }}
+        .w {{ width: attr(class, var(--w)); min-width: var(--none, var(--w)); display: var(--none) }}
+        .w {{ padding-left: var(--away); --w: var(--own) }}
+        .u::before, .v::before {{ content: 'v'; width: var(--w, 3em); color: var(--c) }}"
+    );
+    compare(
+        &css,
+        &["a", "c", "p", "u", "u", "v", "v", "w"],
+        "0..40",
+        &[],
     );
 }

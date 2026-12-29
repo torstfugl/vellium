@@ -320,3 +320,60 @@ fn body_style_cost() {
         }
     }
 }
+
+/// Hidden blocks that each have their own height, as in an editor that shows a
+/// part of a long document, with rules that use variables.
+#[test]
+#[ignore = "prints timings"]
+fn hidden_blocks_style_cost() {
+    use std::fmt::Write;
+    let mut css = String::from(CSS);
+    css += ":root {";
+    for index in 0..450 {
+        write!(css, "--v{index}: {index}px;").unwrap();
+    }
+    css += "--ink: oklch(0.4 0.1 200) }";
+    let frame = input();
+    for (name, rule) in [
+        ("plain", ""),
+        ("a color", "background-color: var(--ink);"),
+        (
+            "a gradient",
+            "background-image: repeating-linear-gradient(to bottom, transparent 0,
+            transparent 8px, color-mix(in oklch, var(--ink) 12%, transparent) 8px,
+            color-mix(in oklch, var(--ink) 12%, transparent) 18px, transparent 18px,
+            transparent 26px);",
+        ),
+    ] {
+        let rules =
+            format!("{css} p {{ margin: 0 0 8px; contain: layout style; {rule} display: none }}");
+        let pack = Fixture::new(&rules).pack();
+        let mut engine = engine(&pack);
+        let mut edits = Edits::new();
+        let around = edits.create("div");
+        edits.insert(BODY, around, 0);
+        for index in 0..10_000 {
+            let block = edits.create("p");
+            edits.inline_style(block, "height", &format!("{}.{index}px", index % 90));
+            edits.insert(around, block, 0);
+        }
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&frame).unwrap();
+        for (property, values) in [("cursor", ["grabbing", "auto"]), ("--own", ["1px", "2px"])] {
+            let mut samples: Vec<Duration> = (0..11)
+                .map(|run| {
+                    edits.inline_style(around, property, values[run % 2]);
+                    let start = Instant::now();
+                    edits.flush(&mut [&mut engine]);
+                    engine.update_layout(&frame).unwrap();
+                    start.elapsed()
+                })
+                .collect();
+            samples.sort();
+            println!(
+                "{name:<12} {property:<8} {:>8.2} ms",
+                samples[5].as_secs_f64() * 1000.0
+            );
+        }
+    }
+}

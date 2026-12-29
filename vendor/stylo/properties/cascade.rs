@@ -26,7 +26,7 @@ use crate::properties::{
 use crate::properties::{CustomDeclaration, CustomDeclarationValue, UnparsedValue};
 use crate::properties_and_values::rule::Descriptors as PropertyDescriptors;
 use crate::properties_and_values::value::ComputedValue as ComputedRegisteredValue;
-use crate::rule_cache::{RuleCache, RuleCacheConditions};
+use crate::rule_cache::{RuleCache, RuleCacheConditions, SubstitutionCache};
 use crate::rule_tree::{CascadeLevel, CascadeOrigin, RuleCascadeFlags, StrongRuleNode};
 use crate::selector_map::PrecomputedHashMap;
 use crate::selector_parser::PseudoElement;
@@ -338,7 +338,12 @@ where
 
     let using_cached_reset_properties;
     let ignore_colors = context.builder.device.forced_colors().is_active();
-    let mut cascade = Cascade::new(first_line_reparenting, stylist, ignore_colors);
+    let mut cascade = Cascade::new(
+        first_line_reparenting,
+        stylist,
+        ignore_colors,
+        rule_cache.map(|cache| &cache.substitutions),
+    );
     let mut declarations = Default::default();
     let mut shorthand_cache = ShorthandsWithPropertyReferencesCache::default();
     let mut attribute_tracker = AttributeTracker::new(element_context);
@@ -802,6 +807,8 @@ pub(crate) struct Cascade<'a> {
     references_from_non_custom_properties: NonCustomReferenceMap<Vec<Arc<UnparsedValue>>>,
     /// Set of prioritary properties that have already been applied.
     ensured_prioritary: PrioritaryPropertyIdSet,
+    /// What values with variables came to for other elements.
+    substitutions: Option<&'a SubstitutionCache>,
 }
 
 impl<'a> Cascade<'a> {
@@ -809,11 +816,13 @@ impl<'a> Cascade<'a> {
         first_line_reparenting: FirstLineReparenting<'a>,
         stylist: &'a Stylist,
         ignore_colors: bool,
+        substitutions: Option<&'a SubstitutionCache>,
     ) -> Self {
         Self {
             first_line_reparenting,
             stylist,
             ignore_colors,
+            substitutions,
             seen: Default::default(),
             author_or_user_specified: Default::default(),
             reverted: Default::default(),
@@ -831,6 +840,7 @@ impl<'a> Cascade<'a> {
             first_line_reparenting: FirstLineReparenting::No,
             stylist,
             ignore_colors: false,
+            substitutions: None,
             seen: Default::default(),
             author_or_user_specified: Default::default(),
             reverted: Default::default(),
@@ -875,14 +885,57 @@ impl<'a> Cascade<'a> {
             context.builder.stylist.is_some(),
             "Need a Stylist to substitute variables!"
         );
-        declaration.value.substitute_variables(
+        let cache = self.substitutions.filter(|_| {
+            // An element with custom properties of its own has a map that no
+            // other shares, and one with attr() has attributes of its own.
+            let own = &context.builder.substitution_functions().custom_properties;
+            let initial = self.stylist.get_custom_property_initial_values();
+            !declaration.value.has_attr()
+                && !context.is_root_element()
+                && !context
+                    .builder
+                    .invalid_non_custom_properties
+                    .contains(declaration.id)
+                && own
+                    .inherited
+                    .ptr_eq(&context.inherited_custom_properties().inherited)
+                && own.non_inherited.ptr_eq(&initial.non_inherited)
+        });
+        let inherited = &context.inherited_custom_properties().inherited;
+        let writing_mode = context.builder.writing_mode;
+        macro_rules! substitute {
+            ($shorthand_cache:expr) => {
+                declaration.value.substitute_variables(
+                    declaration.id,
+                    context.builder.substitution_functions(),
+                    context.builder.stylist.unwrap(),
+                    context,
+                    $shorthand_cache,
+                    attribute_tracker,
+                )
+            };
+        }
+        if let Some(known) = cache.and_then(|cache| {
+            cache.find(&declaration.value, declaration.id, inherited, writing_mode)
+        }) {
+            debug_assert_eq!(known, *substitute!(&mut Default::default()));
+            return Cow::Owned(known);
+        }
+        if let Some(cache) = self.substitutions {
+            cache.count_parsed();
+        }
+        let substituted = substitute!(shorthand_cache);
+        let Some(cache) = cache else {
+            return substituted;
+        };
+        cache.insert(
+            &declaration.value,
             declaration.id,
-            context.builder.substitution_functions(),
-            context.builder.stylist.unwrap(),
-            context,
-            shorthand_cache,
-            attribute_tracker,
-        )
+            inherited,
+            writing_mode,
+            substituted.as_ref().clone(),
+        );
+        substituted
     }
 
     fn apply_one_prioritary_property(

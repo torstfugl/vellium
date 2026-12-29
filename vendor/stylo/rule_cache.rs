@@ -8,8 +8,11 @@
 use crate::FxHashMap;
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::CascadeInputs;
+use crate::custom_properties_map::CustomPropertiesMap;
 use crate::logical_geometry::WritingMode;
-use crate::properties::{ComputedValues, StyleBuilder};
+use crate::properties::{
+    ComputedValues, LonghandId, PropertyDeclaration, StyleBuilder, UnparsedValue,
+};
 use crate::rule_tree::{RuleCascadeFlags, StrongRuleNode};
 use crate::selector_parser::PseudoElement;
 use crate::shared_lock::StylesheetGuards;
@@ -17,6 +20,7 @@ use crate::values::computed::{Context, NonNegativeLength};
 use crate::values::specified::color::ColorSchemeFlags;
 use servo_arc::Arc;
 use smallvec::SmallVec;
+use std::cell::{Cell, RefCell};
 
 /// The conditions for caching and matching a style in the rule cache.
 #[derive(Clone, Debug, Default)]
@@ -120,8 +124,86 @@ impl CachedConditions {
     }
 }
 
+/// The declarations that values with `var()` or `env()` came to in this
+/// traversal. Elements that take their custom properties from the same parent
+/// get the same declaration, and parsing it can cost more than the rest of
+/// their cascade.
+#[derive(Default)]
+pub struct SubstitutionCache {
+    known: RefCell<SubstitutionMap>,
+    /// How many values were substituted and parsed.
+    parsed: Cell<usize>,
+}
+
+type SubstitutionMap = FxHashMap<(usize, LonghandId), SmallVec<[Substituted; 1]>>;
+
+struct Substituted {
+    /// Kept alive, so that no other value gets its address.
+    _value: Arc<UnparsedValue>,
+    /// Kept alive, so that nothing changes it in place.
+    inherited: CustomPropertiesMap,
+    writing_mode: WritingMode,
+    declaration: PropertyDeclaration,
+}
+
+impl SubstitutionCache {
+    /// How many parents the value of one declaration is kept for.
+    const PARENTS: usize = 4;
+
+    /// How many values were substituted and parsed.
+    pub fn parsed(&self) -> usize {
+        self.parsed.get()
+    }
+
+    /// Counts a value that is substituted and parsed.
+    pub fn count_parsed(&self) {
+        self.parsed.set(self.parsed.get() + 1);
+    }
+
+    /// Returns the declaration for `value` with the custom properties and the
+    /// writing mode of an element.
+    pub fn find(
+        &self,
+        value: &Arc<UnparsedValue>,
+        longhand: LonghandId,
+        inherited: &CustomPropertiesMap,
+        writing_mode: WritingMode,
+    ) -> Option<PropertyDeclaration> {
+        let cache = self.known.borrow();
+        let known = cache.get(&(value.heap_ptr().addr(), longhand))?;
+        let found = known.iter().find(|known| {
+            known.inherited.ptr_eq(inherited) && known.writing_mode == writing_mode
+        })?;
+        Some(found.declaration.clone())
+    }
+
+    /// Keeps a declaration in place of the oldest one for the same value.
+    pub fn insert(
+        &self,
+        value: &Arc<UnparsedValue>,
+        longhand: LonghandId,
+        inherited: &CustomPropertiesMap,
+        writing_mode: WritingMode,
+        declaration: PropertyDeclaration,
+    ) {
+        let mut cache = self.known.borrow_mut();
+        let known = cache.entry((value.heap_ptr().addr(), longhand)).or_default();
+        if known.len() == Self::PARENTS {
+            known.remove(0);
+        }
+        known.push(Substituted {
+            _value: value.clone(),
+            inherited: inherited.clone(),
+            writing_mode,
+            declaration,
+        });
+    }
+}
+
 /// A TLS cache from rules matched to computed values.
 pub struct RuleCache {
+    /// What the values with variables came to.
+    pub substitutions: SubstitutionCache,
     // FIXME(emilio): Consider using LRUCache or something like that?
     map: FxHashMap<StrongRuleNode, SmallVec<[(CachedConditions, Arc<ComputedValues>); 1]>>,
 }
@@ -136,6 +218,7 @@ impl RuleCache {
     /// Creates an empty `RuleCache`.
     pub fn new() -> Self {
         Self {
+            substitutions: SubstitutionCache::default(),
             map: FxHashMap::default(),
         }
     }

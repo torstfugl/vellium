@@ -64,6 +64,8 @@ pub struct Document {
     /// Whether there ever was a shadow root.
     has_shadow_roots: bool,
     restyled_elements: usize,
+    /// The values with `var()` that the last restyle had to parse.
+    parsed_values: usize,
     /// Elements the last restyle looked at to find those it had to visit.
     examined_elements: Cell<usize>,
     /// For elements first marked dirty in this restyle: their dirty children,
@@ -564,6 +566,7 @@ impl Document {
             selector_pending: BTreeSet::new(),
             has_shadow_roots: false,
             restyled_elements: 0,
+            parsed_values: 0,
             examined_elements: Cell::default(),
             dirty_children: RefCell::default(),
             narrowed: RefCell::default(),
@@ -841,6 +844,12 @@ impl Document {
 
     pub fn restyled_elements(&self) -> usize {
         self.restyled_elements
+    }
+
+    /// How many values with `var()` or `env()` the last restyle parsed after it
+    /// had put the values of the variables in.
+    pub fn parsed_values(&self) -> usize {
+        self.parsed_values
     }
 
     /// How many children and preceding siblings the last restyle looked at to

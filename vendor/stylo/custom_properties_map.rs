@@ -182,6 +182,11 @@ impl CustomPropertiesMap {
         self.0.is_empty()
     }
 
+    /// Whether both are the same map, not only maps with the same properties.
+    pub fn ptr_eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
     /// Returns the amount of different properties in the map.
     pub fn len(&self) -> usize {
         self.0.len()

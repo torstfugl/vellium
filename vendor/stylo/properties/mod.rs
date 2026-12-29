@@ -32,7 +32,9 @@ use crate::logical_geometry::WritingMode;
 use crate::parser::ParserContext;
 use crate::stylesheets::{CssRuleType, CssRuleTypes, Origin};
 use crate::stylist::Stylist;
-use crate::substitution::{self, SubstitutionFunctionKind, SubstitutionResult};
+use crate::substitution::{
+    self, ReferenceFlags, SubstitutionFunctionKind, SubstitutionResult,
+};
 use crate::typed_om::{ToTyped, TypedValue};
 use crate::values::{computed, serialize_atom_name};
 use arrayvec::{ArrayVec, Drain as ArrayVecDrain};
@@ -1620,6 +1622,12 @@ pub type ShorthandsWithPropertyReferencesCache =
     FxHashMap<(ShorthandId, LonghandId), PropertyDeclaration>;
 
 impl UnparsedValue {
+    /// Whether the value itself reads an attribute of the element.
+    fn has_attr(&self) -> bool {
+        let flags = self.variable_value.references.flags;
+        flags.contains(ReferenceFlags::ATTR)
+    }
+
     fn substitute_variables<'cache>(
         &self,
         longhand_id: LonghandId,
