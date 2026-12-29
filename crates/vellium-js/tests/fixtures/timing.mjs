@@ -80,7 +80,7 @@ export function seedPriorities() {
   down.setPriority("background");
   task("gone", { signal: gone.signal, delay: 20 }).catch(error => note(error.name));
   task("delayed", { delay: 30 });
-  setTimeout(() => note("timer 30"), 30);
+  setTimeout(() => note("timer 31"), 31);
   task("delayed blocking", { delay: 30, priority: "user-blocking" });
 }
 

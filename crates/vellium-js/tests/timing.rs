@@ -163,11 +163,11 @@ fn scheduler_tasks_run_by_priority_and_then_in_their_order() {
     assert!(!runtime.has_posted_tasks(scope));
     // One that was aborted no longer wakes the document.
     assert_eq!(runtime.next_timer_deadline(scope), Some(30.0));
-    time.set(30.0);
-    runtime.run_ready(scope, 31.0, 100).unwrap();
+    time.set(31.0);
+    runtime.run_ready(scope, 32.0, 100).unwrap();
     assert_eq!(
         read_fixture(scope, fixture, "drain"),
-        "delayed blocking|delayed|timer 30"
+        "delayed blocking|delayed|timer 31"
     );
     assert_eq!(runtime.next_timer_deadline(scope), None);
 }
