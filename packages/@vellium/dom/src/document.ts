@@ -7041,10 +7041,6 @@ function highlightsChanged(document: Document): string | undefined {
   return ranges === highlights ? undefined : ranges;
 }
 
-export function notifyWindowResize(global: EventTarget): void {
-  dispatchTrustedEvent(global, new Event("resize"));
-}
-
 function readFromEngine<T>(node: Node, read: (bindings: DocumentBindings, id: number) => T): T {
   const document = ownerOf(node);
   const bindings = documents.get(document)!.bindings ?? documents.find(realmDocument!)?.bindings;

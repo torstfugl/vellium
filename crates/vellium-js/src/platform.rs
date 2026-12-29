@@ -9,7 +9,7 @@ use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnVal
 use vellium_types::{
     host::{
         ClipboardItem, FileHandle, HostError, HostRequest, HostValue, UpdateInfo, UpdateProgress,
-        UpdaterEvent, UpdaterRequest, UpdaterValue,
+        UpdaterEvent, UpdaterRequest, UpdaterValue, WindowPlacement,
     },
     native::WindowOp,
 };
@@ -27,6 +27,8 @@ pub(crate) fn install(
     sender: Option<Sender<HostRequest>>,
     updater: bool,
 ) -> Option<()> {
+    let placement = Function::new(scope, window_placement)?;
+    set(scope, host, "windowPlacement", placement.into())?;
     if let Some(sender) = sender {
         scope.set_context_slot(sender);
         for (name, callback) in [
@@ -53,6 +55,23 @@ pub(crate) fn install(
         }
     }
     Some(())
+}
+
+/// The left, top, width and height of the window and of its screen, or nothing
+/// in a document without a window.
+fn window_placement(
+    scope: &mut PinScope<'_, '_>,
+    _: v8::FunctionCallbackArguments,
+    mut result: v8::ReturnValue,
+) {
+    if let Some(&WindowPlacement { window, screen }) = scope.get_slot() {
+        let sides = [window, screen].concat();
+        let sides: Vec<Local<Value>> = sides
+            .into_iter()
+            .map(|side| v8::Number::new(scope, side).into())
+            .collect();
+        result.set(v8::Array::new_with_elements(scope, &sides).into());
+    }
 }
 
 fn send(scope: &mut PinScope<'_, '_>, request: Option<HostRequest>) {

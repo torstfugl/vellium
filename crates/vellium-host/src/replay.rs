@@ -620,6 +620,7 @@ mod tests {
             InitialViewport {
                 tick: tick(0, 0),
                 media: document::desktop_media(None),
+                placement: None,
             },
             true,
             DocumentControl {

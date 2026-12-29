@@ -287,6 +287,7 @@ pub(crate) fn runner<'pack>(
     let InitialViewport {
         tick: initial_tick,
         media,
+        placement,
     } = initial.into();
     let packed = pack
         .document_bytes()
@@ -334,6 +335,7 @@ pub(crate) fn runner<'pack>(
         ScriptSources::from_pack(Arc::clone(pack), |path| dom_module(path).map(str::to_owned))
             .with_blob_registry(registry.clone())
             .with_host_requests(host_requests)
+            .with_placement(placement)
             .with_shutdown(shutdown);
     if let Some(inspector) = inspector {
         sources = sources.with_inspector(inspector.target, inspector.wait);

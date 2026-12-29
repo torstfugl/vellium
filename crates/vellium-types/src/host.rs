@@ -431,6 +431,16 @@ pub struct UpdateInfo {
     pub size: u64,
 }
 
+/// Where a window is on the desktop, for `screen`, `outerWidth` and
+/// `screenX`. In CSS pixels without the page's zoom, as in Chromium.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowPlacement {
+    /// The window with its frame: left, top, width and height.
+    pub window: [f64; 4],
+    /// The monitor that the window is on, in the same way.
+    pub screen: [f64; 4],
+}
+
 /// Streaming progress emitted while downloading an update artifact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpdateProgress {

@@ -227,6 +227,16 @@ impl WindowState {
         }
         self.window_state
             .observe(&self.window, Instant::now(), true);
+        self.report_placement();
+    }
+
+    /// Tells the page where the window is, for `screen` and `outerWidth`.
+    fn report_placement(&mut self) {
+        let placement = crate::window_state::placement(&self.window);
+        if let Some(placed) = placement.filter(|_| placement != self.threads.placement) {
+            self.threads.placement = placement;
+            let _ = self.threads.tasks.send(DocumentTask::Placement(placed));
+        }
     }
 
     /// Applies a document fullscreen request on the event-loop thread, then
@@ -842,7 +852,10 @@ impl WindowState {
                 // Some platforms report minimize or restore through a resize.
                 self.report_window_state();
             }
-            WindowEvent::Moved(_) => self.window_state.observe(window, Instant::now(), true),
+            WindowEvent::Moved(_) => {
+                self.window_state.observe(window, Instant::now(), true);
+                self.report_placement();
+            }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 self.resize(window.inner_size(), scale_factor)
             }

@@ -409,6 +409,28 @@ fn monitor_hint(window: &Window) -> Option<MonitorHint> {
     })
 }
 
+/// Where the window and its monitor are, for the page. Wayland does not tell
+/// where a window is, and then it counts as at the origin, as in Chromium.
+pub(crate) fn placement(window: &Window) -> Option<vellium_types::host::WindowPlacement> {
+    let position = window.outer_position().ok();
+    let monitor = window_monitor(window, position)?;
+    let place = |x: i32, y: i32, size: winit::dpi::PhysicalSize<u32>, scale: f64| {
+        let sides = [x.into(), y.into(), size.width.into(), size.height.into()];
+        sides.map(|side: f64| (side / scale).round())
+    };
+    let corner = position.unwrap_or_default();
+    let origin = monitor.position();
+    Some(vellium_types::host::WindowPlacement {
+        window: place(
+            corner.x,
+            corner.y,
+            window.outer_size(),
+            window.scale_factor(),
+        ),
+        screen: place(origin.x, origin.y, monitor.size(), monitor.scale_factor()),
+    })
+}
+
 /// `current_monitor` can be empty before the compositor reports the output
 /// (Wayland), so fall back to the monitor under the window's outer position.
 fn window_monitor(

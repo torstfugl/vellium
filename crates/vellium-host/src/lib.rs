@@ -209,7 +209,11 @@ pub fn render_headless(request: ScreenshotRequest) -> Result<Png, HostError> {
                             inspector: None,
                             forced_layout: false,
                         },
-                        InitialViewport { tick, media },
+                        InitialViewport {
+                            tick,
+                            media,
+                            placement: None,
+                        },
                         false,
                         document::DocumentControl {
                             shutdown: document_shutdown.clone(),

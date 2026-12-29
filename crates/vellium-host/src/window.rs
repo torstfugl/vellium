@@ -1816,6 +1816,8 @@ struct ControlStores {
 
 struct Threads {
     media: vellium_types::engine::MediaState,
+    /// What the document was last told.
+    placement: Option<vellium_types::host::WindowPlacement>,
     commands: mpsc::Sender<Command>,
     hits: Arc<HitSnapshots>,
     tasks: mpsc::Sender<DocumentTask>,
@@ -1941,6 +1943,10 @@ impl Threads {
         tasks
             .send(DocumentTask::Media(media))
             .map_err(|error| failure("ThreadError", error))?;
+        let placement = crate::window_state::placement(&window);
+        if let Some(placement) = placement {
+            let _ = tasks.send(DocumentTask::Placement(placement));
+        }
         let signal = commands.clone();
         let (wake, demand) = FrameWake::pair(move || {
             let _ = signal.send(Command::Demand);
@@ -2039,6 +2045,7 @@ impl Threads {
         match render {
             Ok(render) => Ok(Self {
                 media,
+                placement,
                 commands,
                 hits,
                 tasks,

@@ -69,6 +69,16 @@ impl<'engine> DocumentIsolate<'engine> {
         }
     }
 
+    /// Keeps where the window is for its documents, and returns where it was.
+    pub(super) fn place_window(
+        &mut self,
+        placement: vellium_types::host::WindowPlacement,
+    ) -> Option<vellium_types::host::WindowPlacement> {
+        let previous = self.v8.get_slot().copied();
+        self.v8.set_slot(placement);
+        previous
+    }
+
     pub(super) fn inspect(&mut self, target: crate::inspector::InspectorTarget) {
         self.inspector = Some(crate::inspector::InspectorSession::install(
             &mut self.v8,
@@ -570,6 +580,7 @@ impl<'engine> RealmInit<'_, 'engine> {
         let fullscreen_change = function(scope, api, "dispatchFullscreenChange")?;
         let focused_document = function(scope, api, "focusedFrameDocument")?;
         let window_state = function(scope, api, "dispatchWindowState")?;
+        let screen_change = function(scope, api, "dispatchScreenChange")?;
         let updater_event = function(scope, api, "dispatchUpdaterEvent")?;
         clone_value::prepare(scope).ok_or_else(|| setup("failed to stash clone prototypes"))?;
         let install_fonts = function(scope, api, "installFonts")?;
@@ -632,6 +643,7 @@ impl<'engine> RealmInit<'_, 'engine> {
             fullscreen_change: Global::new(scope, fullscreen_change),
             focused_document: Global::new(scope, focused_document),
             window_state: Global::new(scope, window_state),
+            screen_change: Global::new(scope, screen_change),
             updater_event: Global::new(scope, updater_event),
             drain_indexed_db: Global::new(scope, drain_indexed_db),
             flush_local_storage: Global::new(scope, flush_local_storage),

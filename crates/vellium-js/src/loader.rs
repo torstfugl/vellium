@@ -84,6 +84,8 @@ pub struct ScriptSources {
     pub(crate) journal_tap: Option<Arc<dyn vellium_journal::JournalTap>>,
     /// Warn when a layout read forces the engine to lay out. A developer hook.
     pub(crate) forced_layout: bool,
+    /// Where the window is, if there is one.
+    pub(crate) placement: Option<vellium_types::host::WindowPlacement>,
 }
 
 impl ScriptSources {
@@ -127,6 +129,7 @@ impl ScriptSources {
             error_observers: Default::default(),
             journal_tap: None,
             forced_layout: false,
+            placement: None,
         }
     }
 
@@ -218,6 +221,14 @@ impl ScriptSources {
     /// Attach the canvas services supplied by the document host.
     pub fn with_canvas_backend(mut self, backend: impl crate::CanvasBackend + 'static) -> Self {
         self.canvas = Some(Box::new(backend));
+        self
+    }
+
+    pub fn with_placement(
+        mut self,
+        placement: Option<vellium_types::host::WindowPlacement>,
+    ) -> Self {
+        self.placement = placement;
         self
     }
 
@@ -337,6 +348,7 @@ impl From<SharedSources> for ScriptSources {
             error_observers: shared.error_observers,
             journal_tap: None,
             forced_layout: false,
+            placement: None,
         }
     }
 }

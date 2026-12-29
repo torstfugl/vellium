@@ -121,7 +121,7 @@ then judged by the property tables above.
 
 ## Web APIs
 
-vellium-dom defines 270 of the 1,015 interfaces, functions and
+vellium-dom defines 275 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -141,14 +141,14 @@ and the full list follows it.
 | [DOM](#dom) | 100 | 72 | 28 |
 | [Events](#events) | 38 | 26 | 12 |
 | [CSSOM](#cssom) | 79 | 28 | 51 |
-| [Geometry](#geometry) | 22 | 17 | 5 |
+| [Geometry](#geometry) | 22 | 22 | 0 |
 | [Timing](#timing) | 71 | 36 | 35 |
 | [Network, storage](#network-storage) | 107 | 47 | 60 |
 | [Graphics, media](#graphics-media) | 325 | 12 | 313 |
 | [Forms, editing](#forms-editing) | 30 | 16 | 14 |
 | [Window and navigation](#window-and-navigation) | 51 | 11 | 40 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
-| **All** | **1,015** | **270** | **745** |
+| **All** | **1,015** | **275** | **740** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -189,9 +189,7 @@ with the GlobalShortcuts portal.
 
 ### Geometry
 
-**Defined (17):** `CaretPosition`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMQuad`, `DOMRect`, `DOMRectList`, `DOMRectReadOnly`, `IntersectionObserver`, `IntersectionObserverEntry`, `ResizeObserver`, `ResizeObserverEntry`, `ResizeObserverSize`, `scroll()`, `scrollBy()`, `scrollTo()`.
-
-**Not defined (5):** `Screen`, `screen`, `ScreenOrientation`, `VisualViewport`, `visualViewport`.
+**Defined (22):** `CaretPosition`, `DOMMatrix`, `DOMMatrixReadOnly`, `DOMPoint`, `DOMPointReadOnly`, `DOMQuad`, `DOMRect`, `DOMRectList`, `DOMRectReadOnly`, `IntersectionObserver`, `IntersectionObserverEntry`, `ResizeObserver`, `ResizeObserverEntry`, `ResizeObserverSize`, `Screen`, `screen`, `ScreenOrientation`, `scroll()`, `scrollBy()`, `scrollTo()`, `VisualViewport`, `visualViewport`.
 
 ### Timing
 

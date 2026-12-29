@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 export {
-  bootstrapDocument, createDocument, dispatchCanvasLost, dispatchImageResult, dispatchWindowState, finishDocumentStartup, flushDocument, focusedFrameDocument, hasPendingRecords, installCSSOM, installDocumentBindings, installFrames, frameWriter, retireFrameDocument, installDOM, notifyWindowResize, releaseNodesWhenIdle, runFocusFixup, Node, Element, CharacterData, Text, Comment,
+  bootstrapDocument, createDocument, dispatchCanvasLost, dispatchImageResult, dispatchWindowState, finishDocumentStartup, flushDocument, focusedFrameDocument, hasPendingRecords, installCSSOM, installDocumentBindings, installFrames, frameWriter, retireFrameDocument, installDOM, releaseNodesWhenIdle, runFocusFixup, Node, Element, CharacterData, Text, Comment,
   Document, XMLDocument, DOMParser, DocumentFragment, DocumentType, HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLBRElement,
   HTMLSelectElement, HTMLOptionElement, HTMLButtonElement, HTMLDialogElement, HTMLFormElement, HTMLLabelElement, HTMLIFrameElement, HTMLAnchorElement, HTMLCanvasElement, HTMLImageElement, HTMLUnknownElement, HTMLScriptElement, HTMLStyleElement, HTMLLinkElement, SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement,
   HTMLTemplateElement, HTMLSlotElement, ShadowRoot,
@@ -47,6 +47,7 @@ export { installCrypto } from "./web-crypto.js";
 export { installFonts } from "./fonts.js";
 export { installIndexedDB } from "./indexed-db.js";
 export { installPlatform } from "./platform.js";
+export { dispatchScreenChange, notifyWindowResize } from "./screen.js";
 export { dispatchUpdaterEvent } from "./updater.js";
 export type {
   UpdateCheckOptions,

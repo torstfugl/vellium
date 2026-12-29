@@ -41,7 +41,7 @@ use vellium_types::{
         DocumentEngine, FaceId, IntersectionEntry, MediaState, Query, QueryValue, ResizeDelivery,
         SelectMode,
     },
-    host::{HostError, HostValue, InputTask, WindowVisibilityUpdate},
+    host::{HostError, HostValue, InputTask, WindowPlacement, WindowVisibilityUpdate},
     pack::{DOCUMENT_HEADER_SIZE, DocumentHeader, ScriptKind},
     render::{FrameDemand, FrameFocus, FrameId, FramePainter, FrameRequest, FrameTick, Viewport},
 };
@@ -71,6 +71,8 @@ const TASK_BUDGET: Duration = Duration::from_millis(4);
 pub struct InitialViewport {
     pub tick: FrameTick,
     pub media: MediaState,
+    /// Without one, the page has a screen as large as the window.
+    pub placement: Option<WindowPlacement>,
 }
 
 impl InitialViewport {
@@ -85,11 +87,20 @@ impl InitialViewport {
     pub fn receive_with_title(tasks: &Receiver<DocumentTask>) -> Option<(Self, Option<String>)> {
         let mut media = MediaState::default();
         let mut title = None;
+        let mut placement = None;
         loop {
             match tasks.recv().ok()? {
                 DocumentTask::Media(next) => media = next,
                 DocumentTask::WindowTitle(next) => title = Some(next),
-                DocumentTask::Frame(tick) => return Some((Self { tick, media }, title)),
+                DocumentTask::Placement(next) => placement = Some(next),
+                DocumentTask::Frame(tick) => {
+                    let initial = Self {
+                        tick,
+                        media,
+                        placement,
+                    };
+                    return Some((initial, title));
+                }
                 _ => return None,
             }
         }
@@ -101,6 +112,7 @@ impl From<FrameTick> for InitialViewport {
         Self {
             tick,
             media: MediaState::default(),
+            placement: None,
         }
     }
 }
@@ -149,6 +161,8 @@ pub enum DocumentTask {
     Window(vellium_types::host::WindowDelivery),
     Frame(FrameTick),
     Media(MediaState),
+    /// The window moved or changed its size or its monitor.
+    Placement(WindowPlacement),
     ScrollSync {
         frame: FrameId,
         tick: u64,
@@ -334,6 +348,7 @@ struct Realm {
     fullscreen_change: Global<Function>,
     focused_document: Global<Function>,
     window_state: Global<Function>,
+    screen_change: Global<Function>,
     updater_event: Global<Function>,
     drain_indexed_db: Global<Function>,
     flush_local_storage: Global<Function>,
@@ -485,7 +500,11 @@ impl<'engine> DocumentRunner<'engine> {
         let window_viewport = InitialViewport {
             tick: options.initial_tick,
             media: initial_media,
+            placement: sources.placement,
         };
+        if let Some(placement) = sources.placement {
+            isolate.place_window(placement);
+        }
         let mut realm = isolate.bootstrap(RealmInit {
             options,
             packed,
@@ -743,6 +762,7 @@ impl<'engine> DocumentRunner<'engine> {
                 }
                 match message {
                     DocumentTask::Frame(_) | DocumentTask::Media(_) => {}
+                    DocumentTask::Placement(placement) => self.window_placed(placement)?,
                     DocumentTask::ScrollSync {
                         frame,
                         tick,
@@ -1148,6 +1168,28 @@ impl<'engine> DocumentRunner<'engine> {
             realm.request_frame_if_needed(scope);
             Ok(())
         })
+    }
+
+    /// Apply where the window is now, which `screen` and `outerWidth` read.
+    pub fn window_placed(&mut self, placement: WindowPlacement) -> Result<(), DocumentError> {
+        let previous = self.isolate.place_window(placement);
+        if previous.map(|previous| previous.screen) == Some(placement.screen) {
+            return Ok(());
+        }
+        for realm in std::iter::once(&mut self.realm).chain(&mut self.children) {
+            self.isolate.enter(realm, |scope, realm| {
+                if !realm.is_active(scope) {
+                    return Ok(());
+                }
+                let dispatch = Local::new(scope, &realm.screen_change);
+                let document = Local::new(scope, &realm.document);
+                call(scope, dispatch, &[document.into()]).map_err(js_error)?;
+                realm.tasks.checkpoint_after_startup(scope);
+                realm.request_frame_if_needed(scope);
+                Ok(())
+            })?;
+        }
+        self.shutdown.check()
     }
 
     /// Apply a fullscreen change the host made without a document request.

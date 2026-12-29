@@ -17,6 +17,7 @@ import { installFullscreen } from "./fullscreen.js";
 import { registerWindowRequests } from "./native.js";
 import { registerUpdater } from "./updater.js";
 import { DragEvent } from "./drag.js";
+import { installScreen } from "./screen.js";
 import { navigatorIdentity } from "./navigator-identity.js";
 import type { HostArch, HostOS } from "./navigator-identity.js";
 import { shared } from "./related-realms.js";
@@ -37,6 +38,7 @@ type Host = {
   fileSave?(request: number, url: string, suggestedName: string): void;
   openExternal?(request: number, url: string): void;
   fullscreen?(request: number, enter: boolean): void;
+  windowPlacement?(): number[] | undefined;
   windowOp?(request: number, op: string, value?: unknown): void;
   updaterCheck?(request: number, timeoutMs: number | null, headers: [string, string][]): void;
   updaterDownload?(request: number, handle: number): void;
@@ -94,6 +96,7 @@ export class Navigator {
 }
 
 export function installPlatform(global: Record<PropertyKey, unknown>, document: Document, host: Host) {
+  installScreen(global, document, host);
   const Blob = global.Blob as new (parts: BodyInit[], options: { type: string }) => NetworkBlob;
   const File = global.File as new (parts: BodyInit[], name: string, options: { type: string; lastModified?: number }) => DOMFile;
   const TextDecoder = (global.TextDecoder ?? (globalThis as Record<PropertyKey, unknown>).TextDecoder) as TextDecoderCtor | undefined;
