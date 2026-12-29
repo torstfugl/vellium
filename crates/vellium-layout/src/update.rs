@@ -905,12 +905,23 @@ impl Update<'_> {
     ) {
         let node = &mut tree[id];
         node.css = Some(css.clone());
-        let mut paints = repainted.contains(&node.owner);
+        let around = node.owner;
+        // An inline element around the text can have borders on the line.
+        let is_repainted = |inner: NodeId| {
+            std::iter::successors(Some(inner).filter(|&node| node != around), |&node| {
+                self.document
+                    .flat_parent(node)
+                    .or_else(|| self.document.shadow_host(node))
+                    .filter(|_| node != around)
+            })
+            .any(|node| repainted.contains(&node))
+        };
+        let mut paints = repainted.contains(&around);
         let Content::Inline(inline) = &mut node.content else {
             unreachable!("a paragraph")
         };
         inline.restyle(|owner| {
-            paints |= repainted.contains(&owner);
+            paints = paints || is_repainted(owner);
             if generated {
                 Some(css.clone())
             } else {
@@ -919,7 +930,7 @@ impl Update<'_> {
         });
         let children = std::mem::take(&mut node.children);
         for &child in &children {
-            paints |= repainted.contains(&tree[child].owner);
+            paints = paints || is_repainted(tree[child].owner);
             self.recolor_inner(tree, child, repainted);
         }
         tree[id].children = children;

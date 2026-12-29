@@ -154,6 +154,32 @@ fn highlighted_text_takes_new_colors() {
     step(&mut edits, "both");
 }
 
+/// The text and the box in it keep their own colors, so only the inline element
+/// around them is painted in another way.
+#[test]
+fn inline_boxes_take_new_colors_around_others_that_have_their_own() {
+    let css = ".line { border-bottom: 2px solid } .own { color: green }";
+    let pack = Fixture::new(&format!("{CSS}{css}")).pack();
+    for inner in ["b", "button"] {
+        let mut updated = engine(&pack);
+        let mut reference = engine(&pack).with_full_layout(true);
+        let mut edits = Edits::new();
+        let block = edits.element(BODY, "p", &[]);
+        let line = edits.element(block, "span", &[("class", "line")]);
+        let own = edits.element(line, inner, &[("class", "own")]);
+        edits.text(own, "word");
+        let frame = input();
+        for color in ["", "red", "blue", ""] {
+            edits.inline_style(line, "color", color);
+            edits.flush(&mut [&mut updated, &mut reference]);
+            updated.update_layout(&frame).unwrap();
+            reference.update_layout(&frame).unwrap();
+            let shown = dump(updated.snapshot().0);
+            assert_eq!(shown, dump(reference.snapshot().0), "{inner}: {color}");
+        }
+    }
+}
+
 /// The body gives the viewport its background and `overflow`, and can have the
 /// rules for its scrollbars. `VELLIUM_LAYOUT_SEEDS=100..200` runs other seeds.
 #[test]
