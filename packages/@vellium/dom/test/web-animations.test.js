@@ -215,3 +215,14 @@ test("commitStyles writes the engine's values inline, also after the end", () =>
   assert.equal(box.style.opacity, "0.5");
   assert.deepEqual(commands.slice(-2).map(({ op, timing }) => [op, timing?.fill, timing?.hold]), [["show", "both", 10], ["hide", undefined, undefined]]);
 });
+
+test("an event of an element behind a modal dialog goes to that element", () => {
+  const { document, box, commands } = setup();
+  const target = (box.animate([], 1), commands.at(-1).target);
+  const dialog = box.parentNode.appendChild(document.createElement("dialog"));
+  dialog.showModal();
+  const seen = [];
+  document.addEventListener("transitionend", event => seen.push(event.target));
+  dispatchAnimationEvent(document, { target, pseudo: null, type: "transitionend", name: "opacity", elapsedTime: 1 });
+  assert.deepEqual(seen, [box]);
+});

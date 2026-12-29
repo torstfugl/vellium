@@ -7565,11 +7565,17 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
 }
 
 /** Resolve the full wire ID against the live DOM rather than a recycled slot. */
-export function connectedInputTarget(document: Document, id: number): Node | null {
+export function connectedNode(document: Document, id: number): Node | null {
   const journal = journalFor(document);
   if (journal === null) return null;
   const node = nodeById(journal, id);
-  if (!node?.isConnected || ownerOf(node) !== document) return null;
+  return node?.isConnected && ownerOf(node) === document ? node : null;
+}
+
+/** The node that input for a node goes to, which is an open modal dialog for all that is outside of it. */
+export function connectedInputTarget(document: Document, id: number): Node | null {
+  const node = connectedNode(document, id);
+  if (node === null) return null;
   const modal = documents.find(document)?.modalDialogs?.at(-1);
   return modal && !flatTreeContains(modal, node) ? modal : node;
 }

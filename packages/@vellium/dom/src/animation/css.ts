@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-import { connectedInputTarget, Element, nativeRead } from "../document.js";
+import { connectedNode, Element, nativeRead } from "../document.js";
 import type { Document } from "../document.js";
 import { Animation } from "./animation.js";
 import { KeyframeEffect } from "./effect.js";
@@ -84,7 +84,7 @@ function wrap(target: Element, running: Running): Animation {
 export function runningCssAnimations(document: Document): Animation[] {
   const items = JSON.parse(nativeRead(document, ANIMATIONS) as string) as Running[];
   return items.flatMap(item => {
-    const target = connectedInputTarget(document, item.target);
+    const target = connectedNode(document, item.target);
     return target instanceof Element ? [wrap(target, item)] : [];
   });
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { cssAnimationEvent } from "./animation/css.js";
-import { connectedInputTarget, Document, Element, implementsNode } from "./document.js";
+import { connectedNode, Document, Element, implementsNode } from "./document.js";
 import { dispatchTrustedEvent, Event, EventTarget } from "./events.js";
 
 type Result = { media: string; matches: boolean };
@@ -98,7 +98,7 @@ export class AnimationEvent extends Event {
 export function dispatchAnimationEvent(document: Document, task: {
   target: number; pseudo: string | null; type: string; name: string; elapsedTime: number;
 }): void {
-  const target = connectedInputTarget(document, task.target);
+  const target = connectedNode(document, task.target);
   if (!implementsNode(target, Element)) return;
   cssAnimationEvent(target, task.type, task.name, task.pseudo);
   const init = { bubbles: true, elapsedTime: task.elapsedTime, pseudoElement: task.pseudo ?? "" };
