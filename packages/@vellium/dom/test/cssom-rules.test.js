@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CSSFontFaceRule, CSSRule, CSSStyleRule, createSheet } from "../dist/stylesheet.js";
+import { CSSConditionRule, CSSContainerRule, CSSFontFaceRule, CSSRule, CSSStyleRule, createSheet } from "../dist/stylesheet.js";
 
 function sheetOf(...rules) {
   const owner = { hasAttribute: () => false };
@@ -46,4 +46,24 @@ test("font face rules expose their descriptors", () => {
   rule.style.color = "red";
   rule.style.setProperty("font-display", "swap");
   assert.equal(rule.cssText, '@font-face { font-family: "Own Face"; src: url("data:font/woff2;base64,AA=="); unicode-range: U+0-FF; font-display: swap; }');
+});
+
+test("container rules expose their name and query, and all of several conditions", () => {
+  const conditions = ["(width <= 520px)", "side (min-width: 10px) and (orientation: landscape)", "not (height > 1em)", "side not (width > 1px)",
+    "style(--x: y)", "side style(--x: \",\")", "side", "nothing (width > 1px)", "a, b (width > min(1px, 2px))"];
+  const sheet = sheetOf(...conditions.map(condition => `@container ${condition} { p { color: red; } }`));
+  const rules = [...sheet.cssRules];
+  for (const [index, rule] of rules.entries()) {
+    assert.ok(rule instanceof CSSContainerRule && rule instanceof CSSConditionRule);
+    assert.equal(rule.type, 0);
+    assert.equal(rule.conditionText, conditions[index]);
+    assert.equal(rule.cssRules[0].selectorText, "p");
+    assert.equal(rule.cssRules[0].parentRule, rule);
+  }
+  assert.deepEqual(rules.map(rule => [rule.containerName, rule.containerQuery]), [
+    ["", "(width <= 520px)"], ["side", "(min-width: 10px) and (orientation: landscape)"], ["", "not (height > 1em)"],
+    ["side", "not (width > 1px)"], ["", "style(--x: y)"], ["side", "style(--x: \",\")"], ["side", ""], ["nothing", "(width > 1px)"], ["", ""],
+  ]);
+  assert.deepEqual(rules.at(-1).conditions, [{ name: "a", query: "" }, { name: "b", query: "(width > min(1px, 2px))" }]);
+  assert.equal(rules[0].conditions, rules[0].conditions);
 });

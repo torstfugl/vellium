@@ -598,3 +598,102 @@ fn rules_with_rules_in_them_can_be_read_and_edited() {
         assert_eq!(seen.to_string(), expected);
     }
 }
+
+/// The expected values are Chromium's.
+#[test]
+fn container_rules_can_be_read_and_edited_and_follow_a_resize_in_the_same_task() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    let seen = runner
+        .eval(
+            r##"
+        (() => {
+            const seen = [], text = rule => rule.cssText.replace(/\s+/g, " ");
+            document.body.style.color = "black";
+            document.body.innerHTML = `<div id="c" style="width: 600px"><p id="t">text</p></div><div id="h" style="width: 400px"><b id="s">slotted</b></div>`;
+            const style = document.createElement("style");
+            style.textContent = `#c { container: side / inline-size } @container side (width <= 520px) { p { color: red } p { width: 50cqw } }
+                @container (min-width: 700px) and (not (height > 1em)), other { p { color: blue } }
+                @container (width = 300px) { b { color: lime } } @container (width = 400px) { b { color: red } }`;
+            document.head.append(style);
+            const { sheet } = style, [, side, several] = sheet.cssRules, color = e => getComputedStyle(e).color;
+            seen.push([side.constructor.name, side.type, side.conditionText, side.containerName, side.containerQuery, side.cssRules.length, side instanceof CSSConditionRule]);
+            seen.push([several.containerName, several.containerQuery, several.conditions, text(several)]);
+            seen.push([color(t), t.offsetWidth]);
+            c.style.width = "500px";
+            seen.push([color(t), t.offsetWidth]);
+            side.cssRules[0].style.color = "green";
+            side.insertRule("p { height: 10cqi }", 2);
+            seen.push([color(t), t.offsetHeight, text(side)]);
+            side.deleteRule(0);
+            seen.push([color(t), side.cssRules.length]);
+            sheet.insertRule("@container (width > 100px) { p { color: teal } }", sheet.cssRules.length);
+            seen.push([color(t), sheet.cssRules.length]);
+            sheet.deleteRule(sheet.cssRules.length - 1);
+            seen.push([color(t), getComputedStyle(c).containerType, getComputedStyle(c).containerName, getComputedStyle(c).container]);
+            c.style.container = "none / size";
+            seen.push([c.style.cssText, getComputedStyle(c).containerName, getComputedStyle(c).containerType]);
+            c.style.container = "";
+            seen.push(["container-type: inline-size", "container-type: size", "container-type: both", "container: a b / size", "width: 1cqmin"].map(value => CSS.supports(value)));
+            const root = h.attachShadow({ mode: "open" });
+            root.innerHTML = `<style>div { container-type: inline-size; width: 300px } :host { container-type: inline-size }
+                @container (width = 400px) { div { color: blue } } @container (width = 300px) { ::slotted(b) { opacity: 0.5 } }</style><div><slot></slot></div>`;
+            seen.push([color(s), getComputedStyle(s).opacity, color(root.querySelector("div"))]);
+            root.querySelector("div").style.width = "310px";
+            seen.push([color(s), getComputedStyle(s).opacity]);
+            return seen;
+        })()"##,
+        )
+        .unwrap();
+    let seen: Vec<serde_json::Value> = serde_json::from_str(&seen).unwrap();
+    let expected = [
+        r##"["CSSContainerRule",0,"side (width <= 520px)","side","(width <= 520px)",2,true]"##,
+        r##"["","",[{"name":"","query":"(min-width: 700px) and (not (height > 1em))"},{"name":"other","query":""}],"@container (min-width: 700px) and (not (height > 1em)), other { p { color: blue; } }"]"##,
+        r##"["rgb(0, 0, 0)",600]"##,
+        r##"["rgb(255, 0, 0)",250]"##,
+        r##"["rgb(0, 128, 0)",50,"@container side (width <= 520px) { p { color: green; } p { width: 50cqw; } p { height: 10cqi; } }"]"##,
+        r##"["rgb(0, 0, 0)",2]"##,
+        r##"["rgb(0, 128, 128)",6]"##,
+        r##"["rgb(0, 0, 0)","inline-size","side","side / inline-size"]"##,
+        r##"["width: 500px; container: none / size;","none","size"]"##,
+        r##"[true,true,false,true,true]"##,
+        r##"["rgb(0, 255, 0)","0.5","rgb(0, 0, 255)"]"##,
+        r##"["rgb(0, 0, 255)","1"]"##,
+    ];
+    assert_eq!(seen.len(), expected.len());
+    for (seen, expected) in seen.iter().zip(expected) {
+        let expected: serde_json::Value = serde_json::from_str(expected).unwrap();
+        assert_eq!(*seen, expected);
+    }
+}
+
+/// The observer sees the size that the query led to, and no size before it.
+#[test]
+fn a_resize_observer_in_a_container_hears_of_the_settled_size() {
+    let origin = Instant::now();
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, origin);
+    runner
+        .eval(
+            r#"
+        document.head.innerHTML = `<style>body { margin: 0 } #c { container-type: inline-size; width: 600px }
+            #cols { display: flex; flex-wrap: wrap } .col { width: 50% }
+            @container (width <= 520px) { .col { width: 100% } }</style>`;
+        document.body.innerHTML = `<div id="c"><div id="cols"><div class="col" id="a">one</div>
+            <div class="col">two</div></div></div>`;
+        globalThis.seen = [];
+        new ResizeObserver(entries => seen.push(entries.map(e => [e.target.id, e.contentRect.width]))).observe(a);
+        "#,
+        )
+        .unwrap();
+    for (sequence, width) in [(1, 600), (2, 560), (3, 500)] {
+        runner
+            .eval(&format!("c.style.width = '{width}px'"))
+            .unwrap();
+        runner.frame(tick(origin, sequence, 16 * sequence)).unwrap();
+    }
+    assert_eq!(
+        runner.eval("seen").unwrap(),
+        r#"[[["a",300]],[["a",280]],[["a",500]]]"#
+    );
+}

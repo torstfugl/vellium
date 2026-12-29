@@ -52,7 +52,7 @@ import { createRenderProbe, installRenderSignal } from "./render-hook.js";
 import type { CustomElementDefinition } from "./custom-elements.js";
 
 import {
-  createSheet, CSSConditionRule, CSSFontFaceRule, CSSGroupingRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSRule, CSSRuleList,
+  createSheet, CSSConditionRule, CSSContainerRule, CSSFontFaceRule, CSSGroupingRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSRule, CSSRuleList,
   CSSStyleRule, CSSStyleSheet, CSSSupportsRule, detachSheet, installConstructedSheets, isConstructed, MediaList, styleSheetList,
   StyleSheetList,
 } from "./stylesheet.js";
@@ -6420,7 +6420,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     Window: windowType, Node, Element, CharacterData, Text, Comment, DocumentFragment,
     Document, XMLDocument, DOMParser, XMLSerializer, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
     PointerEvent, WheelEvent, InputEvent, SubmitEvent, ToggleEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent,
-    CSSStyleSheet, CSSRule, CSSGroupingRule, CSSConditionRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSSupportsRule, MediaList,
+    CSSStyleSheet, CSSRule, CSSGroupingRule, CSSConditionRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSSupportsRule, MediaList,
     CSSFontFaceRule, CSSStyleRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
     SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,

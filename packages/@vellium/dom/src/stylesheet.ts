@@ -197,6 +197,37 @@ export class CSSConditionRule extends CSSGroupingRule {
 
 export class CSSSupportsRule extends CSSConditionRule {}
 
+type ContainerCondition = { readonly name: string; readonly query: string };
+
+/** The names and queries of a container rule that the engine serialized. */
+function containerConditions(text: string): ContainerCondition[] {
+  const conditions: string[] = [];
+  let depth = 0, start = 0;
+  for (const { 0: token, index } of text.matchAll(/\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|[()[\]{},]/g)) {
+    if (token === "(" || token === "[" || token === "{") depth++;
+    else if (token === ")" || token === "]" || token === "}") depth--;
+    if (token !== "," || depth !== 0) continue;
+    conditions.push(text.slice(start, index));
+    start = index + 1;
+  }
+  conditions.push(text.slice(start));
+  return conditions.map(condition => {
+    // A name is the first word, unless that is `not` or a function such as `style(`.
+    const name = /^(?!not[\s(])(?:\\[^]|[^\s()\\])+(?=\s|$)/i.exec(condition.trim())?.[0] ?? "";
+    return Object.freeze({ name, query: condition.trim().slice(name.length).trim() });
+  });
+}
+
+export class CSSContainerRule extends CSSConditionRule {
+  #conditions: readonly ContainerCondition[] | undefined;
+  get conditions(): readonly ContainerCondition[] {
+    return this.#conditions ??= Object.freeze(containerConditions(prelude(this)));
+  }
+  /** Chromium gives neither of these for a rule with several conditions. */
+  get containerName(): string { return this.conditions.length === 1 ? this.conditions[0].name : ""; }
+  get containerQuery(): string { return this.conditions.length === 1 ? this.conditions[0].query : ""; }
+}
+
 /** The queries in a media query list that the engine serialized. */
 function mediaQueries(text: string): string[] {
   return text === "" ? [] : text.split(/,(?![^(]*\))/).map(query => query.trim());
@@ -256,6 +287,7 @@ function createRule(owner: CSSStyleSheet | CSSGroupingRule, text: string): CSSRu
 
 const atRules = new Map<string, typeof CSSRule>([
   ["font-face", CSSFontFaceRule], ["layer", CSSLayerBlockRule], ["media", CSSMediaRule], ["supports", CSSSupportsRule],
+  ["container", CSSContainerRule],
 ]);
 
 /** The source of the stylesheet that a rule is in. */

@@ -35,7 +35,7 @@ const properties = new Set(`
   border-start-end-radius border-start-start-radius border-style border-top border-top-color
   border-top-left-radius border-top-right-radius border-top-style border-top-width border-width bottom
   box-decoration-break box-shadow box-sizing caption-side caret-color clear clip clip-path color
-  color-scheme column-gap contain content cursor cx cy d direction display empty-cells fill fill-opacity
+  color-scheme column-gap contain container container-name container-type content cursor cx cy d direction display empty-cells fill fill-opacity
   fill-rule filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap float font
   font-family font-feature-settings font-kerning font-language-override font-optical-sizing font-size
   font-stretch font-style font-synthesis font-synthesis-position font-synthesis-small-caps
