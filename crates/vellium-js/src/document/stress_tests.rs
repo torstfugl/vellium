@@ -324,9 +324,11 @@ fn native_visibility_reaches_the_runner_without_changing_page_visibility() {
     tx.send(DocumentTask::WindowVisibility(update)).unwrap();
     drop(tx);
     runner
-        .run_queue(&crate::document::Inbox::new(rx), &mut Default::default(), &mut |_| {
-            panic!("unexpected frame")
-        })
+        .run_queue(
+            &crate::document::Inbox::new(rx),
+            &mut Default::default(),
+            &mut |_| panic!("unexpected frame"),
+        )
         .unwrap();
     assert_eq!(runner.memory_visibility, update);
     assert!(mailbox.take_latest().is_none());
