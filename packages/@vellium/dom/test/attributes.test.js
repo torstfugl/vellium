@@ -111,3 +111,24 @@ test("replacing an attribute by an Attr with another prefix keeps the engine's a
   assert.equal(element.attributes.length, 1);
   assert.equal(element.attributes[0].name, "b:href");
 });
+
+test("dataset names and values follow the data attributes", () => {
+  const document = installDOM({});
+  const element = document.createElement("p");
+  element.setAttribute("data-one-two", "1");
+  element.setAttribute("data-x-", "2");
+  element.setAttribute("data-1-a", "3");
+  element.setAttributeNS(null, "data-Big", "4");
+  element.setAttributeNS("urn:a", "a:data-other", "5");
+  element.setAttribute("data-a--b", "6");
+  const { dataset } = element;
+  assert.deepEqual(Object.entries(dataset), [["oneTwo", "1"], ["x-", "2"], ["1A", "3"], ["a-B", "6"]]);
+  assert.deepEqual(["one-two", "Big", "big", "other", "toString"].map(key => key in dataset), [false, false, false, false, true]);
+  assert.equal(dataset["one-two"], undefined);
+  assert.equal(typeof dataset.toString, "function");
+  dataset.toString = "7";
+  assert.equal(dataset.toString, "7");
+  assert.equal(element.getAttribute("data-to-string"), "7");
+  delete dataset.toString;
+  assert.equal(typeof dataset.toString, "function");
+});

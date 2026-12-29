@@ -1383,9 +1383,9 @@ export class Element extends ParentNode {
   get outerHTML(): string { return documents.get(this.ownerDocument)!.html ? serializeHTML(this) : serializeXML(this); }
 
   get id(): string { return this.getAttributeNS(null, "id") ?? ""; }
-  set id(value: string) { this.setAttributeNS(null, "id", value); }
+  set id(value: string) { reflectAttribute(this, "id", String(value)); }
   get className(): string { return this.getAttributeNS(null, "class") ?? ""; }
-  set className(value: string) { this.setAttributeNS(null, "class", value); }
+  set className(value: string) { reflectAttribute(this, "class", String(value)); }
 
   get classList(): DOMTokenList {
     let list = classLists.get(this);
@@ -1403,8 +1403,13 @@ export class Element extends ParentNode {
     let data = datasets.get(this);
     if (data === undefined) {
       data = dataset({
-        entries: () => [...this.attributes].filter(({ name, namespaceURI }) =>
-          namespaceURI === null && name.startsWith("data-") && !/[A-Z]/.test(name)).map(({ name, value }) => [name, value]),
+        names: () => [...this.attributes].filter(({ name, namespaceURI }) =>
+          namespaceURI === null && name.startsWith("data-") && !/[A-Z]/.test(name)).map(({ name }) => name),
+        read: name => {
+          // Chromium goes through the whole list, which reads the style attribute too.
+          unsyncedStyles.delete(this);
+          return this.getAttributeNS(null, name);
+        },
         write: (name, value) => this.setAttribute(name, value),
         remove: (name) => this.removeAttribute(name),
       });

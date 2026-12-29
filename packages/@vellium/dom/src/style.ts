@@ -121,14 +121,16 @@ function* declarations(text: string): IterableIterator<string> {
   if (quote === "" && depth === 0) yield text.slice(start);
 }
 
+const engineSpecified = new Set(["scrollbar-width", "scrollbar-gutter", "scrollbar-color"]);
+
 function specified(owner: InlineStyle, name: string, value: string): string | null {
-  return owner.specified && ["scrollbar-width", "scrollbar-gutter", "scrollbar-color"].includes(name)
-    ? owner.specified(name, value) : value;
+  return owner.specified && engineSpecified.has(name) ? owner.specified(name, value) : value;
 }
 
 function parse(owner: InlineStyle, text: string | null = owner.read()): Map<string, Declaration> {
   const result = new Map<string, Declaration>();
-  for (const declaration of declarations((text ?? "").replace(/\/\*[\s\S]*?\*\//g, ""))) {
+  if (!text) return result;
+  for (const declaration of declarations(text.replace(/\/\*[\s\S]*?\*\//g, ""))) {
     const colon = declaration.indexOf(":");
     if (colon < 0) continue;
     const name = canonical(declaration.slice(0, colon).trim());
@@ -160,8 +162,17 @@ function survives(name: string, value: string): boolean {
 }
 
 function serialize(values: ReadonlyMap<string, Declaration>): string {
-  return [...values].map(([name, { value, important }]) =>
-    `${name}: ${value}${important ? " !important" : ""};`).join(" ");
+  let text = "";
+  for (const [name, { value, important }] of values) {
+    text += `${text === "" ? "" : " "}${name}: ${value}${important ? " !important" : ""};`;
+  }
+  return text;
+}
+
+/** Whether a value is one declaration without a priority. */
+function single(value: string): boolean {
+  // Nothing in most values can end a declaration or open a function or string.
+  return /^[\w\s.,%#+-]+$/.test(value) || !/!\s*important\s*$/i.test(value) && [...declarations(value)].length === 1;
 }
 
 const owners = new WeakMap<CSSStyleDeclaration, InlineStyle>();
@@ -249,8 +260,7 @@ export class CSSStyleDeclaration {
       this.removeProperty(name);
       return;
     }
-    if (priority !== "" && priority !== "important" || /!\s*important\s*$/i.test(value) ||
-        [...declarations(value)].length !== 1 || /^(?:NaN|Infinity)(?:px)?$/.test(value)) return;
+    if (priority !== "" && priority !== "important" || !single(value) || /^(?:NaN|Infinity)(?:px)?$/.test(value)) return;
     const values = editable(owner);
     const parsed = specified(owner, name, value);
     if (parsed === null) return;

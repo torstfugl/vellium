@@ -137,38 +137,48 @@ export class DOMTokenList implements Iterable<string> {
 }
 
 type DataAttributes = {
-  entries(): Iterable<readonly [string, string]>;
+  names(): Iterable<string>;
+  read(name: string): string | null;
   write(name: string, value: string): void;
   remove(name: string): void;
 };
 
+const dataAttributeNames = new Map<string, string>();
+
+function dataAttribute(key: string): string {
+  let name = dataAttributeNames.get(key);
+  if (name === undefined) {
+    name = "data-" + key.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase());
+    if (dataAttributeNames.size < 1024) dataAttributeNames.set(key, name);
+  }
+  return name;
+}
+
 export function dataset(attributes: DataAttributes): Record<string, string> {
-  const names = () => new Map(Array.from(attributes.entries(), ([name, value]) =>
-    [name.slice(5).replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()), value]));
-  const attributeName = (key: string) => "data-" + key.replace(/[A-Z]/g, (letter) => "-" + letter.toLowerCase());
+  const names = () => Array.from(attributes.names(), name =>
+    name.slice(5).replace(/-([a-z])/g, (_, letter: string) => letter.toUpperCase()));
+  // No attribute gives a key with a hyphen before a small letter.
+  const read = (key: PropertyKey) => typeof key !== "string" || /-[a-z]/.test(key) ? null : attributes.read(dataAttribute(key));
   return new Proxy({}, {
     get(target, key, receiver) {
-      const values = names();
-      return typeof key === "string" && values.has(key) ? values.get(key) : Reflect.get(target, key, receiver);
+      return read(key) ?? Reflect.get(target, key, receiver);
     },
     has(target, key) {
-      return typeof key === "string" && names().has(key) || Reflect.has(target, key);
+      return read(key) !== null || Reflect.has(target, key);
     },
-    ownKeys() { return [...names().keys()]; },
+    ownKeys: names,
     getOwnPropertyDescriptor(_target, key) {
-      const values = names();
-      if (typeof key === "string" && values.has(key)) {
-        return { configurable: true, enumerable: true, writable: true, value: values.get(key) };
-      }
+      const value = read(key);
+      if (value !== null) return { configurable: true, enumerable: true, writable: true, value };
     },
     set(_target, key, value) {
       if (typeof key !== "string") return false;
       if (/-[a-z]/.test(key)) throw new DOMException("Invalid data attribute key", "SyntaxError");
-      attributes.write(attributeName(key), String(value));
+      attributes.write(dataAttribute(key), String(value));
       return true;
     },
     deleteProperty(_target, key) {
-      if (typeof key === "string") attributes.remove(attributeName(key));
+      if (typeof key === "string") attributes.remove(dataAttribute(key));
       return true;
     },
   });
