@@ -18,6 +18,7 @@ pub struct AppOrigins {
 pub mod bootstrap;
 mod canvas;
 mod clone_value;
+mod compression;
 mod context_slots;
 mod crash;
 mod crypto;

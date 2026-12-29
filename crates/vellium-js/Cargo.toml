@@ -15,6 +15,8 @@ workspace = true
 vellium-native = { version = "=0.6.1", path = "../vellium-native", default-features = false, features = ["crash-reports", "io-runtime"] }
 base64 = "0.22"
 encoding_rs = "0.8"
+# Its other backend takes a copy from before the start of the data.
+flate2 = { version = "1.1", features = ["zlib-rs"] }
 futures-util = { version = "0.3", features = ["sink"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 ring = "0.17"

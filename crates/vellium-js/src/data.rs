@@ -177,7 +177,7 @@ pub(crate) fn install(
     ] {
         set(scope, host, name, callback?.into())?;
     }
-    Some(())
+    crate::compression::install(scope, host)
 }
 
 fn blob_register(

@@ -6650,6 +6650,7 @@ dependencies = [
  "base64 0.22.1",
  "data-url",
  "encoding_rs",
+ "flate2",
  "futures-util",
  "image",
  "percent-encoding",

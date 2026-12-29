@@ -4,9 +4,11 @@ import { reflectedEvent } from "./handlers.js";
 import { dispatchTrustedEvent, DOMException, EventTarget, ProgressEvent } from "./events.js";
 import { blobBytes } from "./fetch.js";
 import type { NetworkBlob } from "./fetch.js";
+import { installCompression } from "./streams/compression.js";
+import type { CodecHost } from "./streams/compression.js";
 import { installStreams } from "./streams/index.js";
 
-type Host = {
+type Host = CodecHost & {
   postTask(callback: () => void): void;
   blobRegister(data: Uint8Array, mime: string): string | undefined;
   blobRevoke(url: string): void;
@@ -184,4 +186,5 @@ export function installFiles(global: Record<PropertyKey, unknown>, host: Host): 
 
   Object.assign(global, { FileReader, TextEncoder, TextDecoder, atob, btoa });
   installStreams(global, TextDecoder, TextEncoder);
+  installCompression(global, host);
 }
