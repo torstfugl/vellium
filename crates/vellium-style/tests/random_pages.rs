@@ -501,3 +501,18 @@ fn slotted_elements_follow_changes_around_their_slot() {
         assert_restyled(["", rule], &edits);
     }
 }
+
+/// An element that no slot takes has no style, but the rules for the elements
+/// beside it can name it.
+#[test]
+fn an_element_without_a_slot_restyles_those_after_it() {
+    let hide = [set(111, "slot", "none"), Edit::Update];
+    for rule in [
+        ".a + span { width: 7px }",
+        "div:not(.a) ~ * { width: 7px }",
+        "div:has(+ .b) + span { width: 7px }",
+    ] {
+        assert_restyled([rule, ""], &[&hide[..], &[set(111, "class", "a")]].concat());
+        assert_restyled([rule, ""], &[&hide[..], &[set(116, "class", "b")]].concat());
+    }
+}

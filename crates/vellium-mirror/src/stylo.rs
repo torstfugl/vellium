@@ -20,7 +20,7 @@ use style::context::{
     QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters, SharedStyleContext,
     StyleContext,
 };
-use style::data::{ElementDataMut, ElementDataRef, ElementStyles, RestyleKind};
+use style::data::{ElementData, ElementDataMut, ElementDataRef, ElementStyles, RestyleKind};
 use style::dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot};
 use style::global_style_data::GLOBAL_STYLE_DATA;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -475,6 +475,19 @@ fn invalidate_relative_selectors(
             }
         },
     );
+}
+
+/// The traversal does not get to a child of a host that no slot takes. The
+/// siblings after it can be in a slot, and match by what changed.
+fn invalidate_siblings_in_slots(element: NodeRef<'_>, context: &SharedStyleContext<'_>) {
+    let host = SelectorElement::parent_element(&element);
+    if host.is_some_and(|host| host.0.shadow_root.is_some())
+        && context.snapshot_map.get(&element).is_some()
+    {
+        let mut data = ElementData::default();
+        let mut caches = selectors::matching::SelectorCaches::default();
+        data.invalidate_style_if_needed(element, context, None, &mut caches);
+    }
 }
 
 fn inline_style(
@@ -1732,6 +1745,13 @@ impl Document {
                 snapshot_map: &snapshot_map,
                 registered_speculative_painters: &NoPaintWorklets,
             };
+            for id in self.snapshots.keys() {
+                if let Some(element) = self.node(*id).map(NodeRef)
+                    && !element.0.has_data.get()
+                {
+                    invalidate_siblings_in_slots(element, &context);
+                }
+            }
             let token = RecalcStyle::pre_traverse(root, &context);
             if token.should_traverse() {
                 style::driver::traverse_dom(

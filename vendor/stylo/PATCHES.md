@@ -187,3 +187,11 @@ without the host of the shadow tree that the rule is from. Nothing below a
 In `dom.rs`, `slotted_nodes` returns a `Cow`. The embedding has no slice of
 nodes to lend, only their ids. The invalidation reaches the elements in a slot
 through it when a rule with `::slotted()` can match them in another way.
+
+## Look past a child of a host that no slot takes
+
+Upstream candidate. Such a child has no style, but the siblings after it can be
+in a slot and have one. In `invalidation/element/relative_selector.rs`, it can
+be the anchor of a `:has()` in `.a:has(+ .b) ~ .c`. In
+`invalidation/element/state_and_attributes.rs`, the embedding can ask for the
+invalidation of an element without a style.

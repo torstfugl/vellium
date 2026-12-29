@@ -34,7 +34,6 @@ use selectors::matching::{
 };
 use selectors::parser::SelectorKey;
 use smallvec::{SmallVec, smallvec};
-use std::ops::DerefMut;
 
 /// Kind of DOM mutation this relative selector invalidation is being carried out in.
 #[derive(Clone, Copy)]
@@ -1059,14 +1058,24 @@ where
         );
         // The part of the selector around the `:has()` can have a `:host`.
         matching_context.current_host = host;
-        let mut data = match element.mutate_data() {
+        // A child of a shadow host that no slot takes has no style, but the
+        // siblings after it can have one.
+        let mut no_style = ElementData::default();
+        let mut data = element.mutate_data();
+        let data = match data.as_deref_mut() {
             Some(data) => data,
+            None if element
+                .parent_element()
+                .is_some_and(|parent| parent.shadow_root().is_some()) =>
+            {
+                &mut no_style
+            },
             None => return,
         };
         let mut processor = RelativeSelectorOuterInvalidationProcessor {
             element,
             host,
-            data: data.deref_mut(),
+            data,
             dependency: outer_dependency,
             matching_context,
             traversal_map: &self.sibling_traversal_map,
