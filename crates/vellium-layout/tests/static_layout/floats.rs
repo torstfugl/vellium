@@ -860,6 +860,22 @@ fn a_word_takes_the_float_in_it_along() {
                 ([0.0, 5.0, 20.0, 10.0], [20, 10, 20, 10]),
             ],
         ),
+        (
+            r#"<div style="width: 100px"><span style="margin-right: -8px"><i style="float: right; width: 20px; height: 10px"></i></span></div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 20.0], [100, 20, 100, 20]),
+                ([0.0, 1.0, 0.0, 17.0], [0, 0, 0, 0]),
+                ([80.0, 0.0, 20.0, 10.0], [20, 10, 20, 10]),
+            ],
+        ),
+        (
+            r#"<div style="width: 100px">note <span style="margin-right: -30px">of <i style="float: right; width: 20px; height: 10px"></i></span>every typing</div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 40.0], [100, 40, 100, 40]),
+                ([33.38, 1.0, 16.69, 17.0], [0, 0, 0, 0]),
+                ([80.0, 0.0, 20.0, 10.0], [20, 10, 20, 10]),
+            ],
+        ),
     ]);
 }
 

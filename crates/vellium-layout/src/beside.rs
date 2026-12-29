@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 //! Breaks the lines of a paragraph beside floats, and places the floats in it.
-use parley::{BreakReason, Layout as TextLayout, YieldData};
+use parley::{BreakLines, BreakReason, Layout as TextLayout, YieldData};
 use taffy::{BlockContext, Clear, FloatDirection, Point, Size};
 use vellium_text::TextBrush;
 
@@ -57,6 +57,22 @@ pub(crate) struct Lines<'a> {
     pub drops: bool,
     /// The line breaks with `clear`, by how many others are before them.
     pub clears: &'a [(usize, Clear)],
+}
+
+/// The first float after the line that ended last. How far along the line one is
+/// does not tell, since a negative margin can end the line before what is on it.
+fn next_float(lines: &mut BreakLines<'_, TextBrush>, floats: &[Float]) -> Option<usize> {
+    if lines.is_done() {
+        return None;
+    }
+    let state = lines.state().clone();
+    lines.state_mut().set_line_max_advance(f32::INFINITY);
+    let next = match lines.break_next() {
+        Some(YieldData::InlineBoxBreak(met)) => Some(met.inline_box_id),
+        _ => None,
+    };
+    lines.revert_to(state);
+    floats.iter().position(|float| Some(float.id) == next)
 }
 
 /// Breaks the lines in the space that floats leave them. Returns the corners of
@@ -141,8 +157,12 @@ pub(crate) fn break_lines(
             // The line can end before the word around a float, which then goes
             // to the next line with the word. It still ends there without it.
             let mut stays = true;
-            for (index, at) in on_line {
-                if at > metrics.advance + EPSILON {
+            let past = on_line
+                .iter()
+                .any(|&(_, at)| at > metrics.advance + EPSILON);
+            let next = past.then(|| next_float(&mut lines, floats)).flatten();
+            for (index, _) in on_line {
+                if next.is_some_and(|next| index >= next) {
                     stays &= places[index].is_none();
                     waiting.retain(|&waiting| waiting != index);
                     skipped.push(index);
