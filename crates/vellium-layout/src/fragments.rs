@@ -30,6 +30,7 @@ use crate::{
 
 mod boxes;
 mod caret;
+mod glyphs;
 mod highlight;
 pub(crate) mod ink;
 mod lines;
@@ -47,8 +48,29 @@ const CARET: u8 = u8::MAX;
 /// element's fragments keep theirs across updates.
 #[derive(Debug, Default)]
 pub(crate) struct FragmentIds {
-    retired: FxHashMap<IdKey, VecDeque<FragmentId>>,
+    retired: FxHashMap<IdKey, Retired>,
     last: u64,
+}
+
+/// Ids in the order they came. Most elements have one of each kind.
+#[derive(Debug, Default)]
+struct Retired {
+    first: Option<FragmentId>,
+    rest: VecDeque<FragmentId>,
+}
+
+impl Retired {
+    fn push(&mut self, id: FragmentId) {
+        if self.first.is_none() {
+            self.first = Some(id);
+        } else {
+            self.rest.push_back(id);
+        }
+    }
+
+    fn pop(&mut self) -> Option<FragmentId> {
+        std::mem::replace(&mut self.first, self.rest.pop_front())
+    }
 }
 
 impl FragmentIds {
@@ -57,7 +79,7 @@ impl FragmentIds {
     }
 
     fn retire_as(&mut self, key: IdKey, id: FragmentId) {
-        self.retired.entry(key).or_default().push_back(id);
+        self.retired.entry(key).or_default().push(id);
     }
 
     fn next(&mut self, owner: NodeId, kind: FragmentKind) -> FragmentId {
@@ -65,7 +87,7 @@ impl FragmentIds {
     }
 
     fn next_as(&mut self, key: IdKey) -> FragmentId {
-        if let Some(id) = self.retired.get_mut(&key).and_then(VecDeque::pop_front) {
+        if let Some(id) = self.retired.get_mut(&key).and_then(Retired::pop) {
             return id;
         }
         self.last = self
@@ -76,7 +98,9 @@ impl FragmentIds {
     }
 
     fn unclaimed(&mut self) -> Vec<FragmentId> {
-        self.retired.drain().flat_map(|(_, ids)| ids).collect()
+        let ids = self.retired.drain().map(|(_, ids)| ids);
+        ids.flat_map(|ids| ids.first.into_iter().chain(ids.rest))
+            .collect()
     }
 }
 
@@ -253,6 +277,7 @@ pub(crate) struct Emitter<'a, 'b> {
     empty_paint: Arc<PaintValues>,
     paints: Paints,
     recolored: recolor::Recolored,
+    glyphs: glyphs::Listed,
     /// Inline SVGs by their markup. A page repeats its icons.
     drawings: FxHashMap<String, Arc<SvgGeometry>>,
 }
@@ -279,8 +304,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
             empty_paint: Arc::default(),
             paints: Paints::default(),
             recolored: Default::default(),
+            glyphs: Default::default(),
             drawings: FxHashMap::default(),
         }
+    }
+
+    /// Lists the glyphs of the text to emit on several threads, if there is much.
+    pub fn list_ahead(&mut self, root: Id) {
+        self.glyphs = glyphs::list_ahead(self.tree, root);
     }
 
     /// Brings the fragments up to date with the boxes below `root`. `stable`

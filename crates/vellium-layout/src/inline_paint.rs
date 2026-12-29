@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::collections::HashMap;
-
+use rustc_hash::FxHashMap;
 use style::values::computed::CSSPixelLength;
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
@@ -19,7 +18,7 @@ pub(crate) struct Slices<'a> {
 
 /// Whether the inline boxes of a paragraph have blocks right in them. Each
 /// line asks, and looking takes longer with everything that is in the box.
-pub(crate) type WithBlocks = HashMap<NodeId, bool>;
+pub(crate) type WithBlocks = FxHashMap<NodeId, bool>;
 
 struct Slice {
     owner: NodeId,

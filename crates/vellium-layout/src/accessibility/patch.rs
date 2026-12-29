@@ -40,8 +40,8 @@ pub(crate) struct PlacedRun {
 
 /// The runs a paragraph gave, and what it gave them from.
 struct Paragraph {
-    layout: Rc<Layout<TextBrush>>,
-    sources: Rc<Sources>,
+    layout: Arc<Layout<TextBrush>>,
+    sources: Arc<Sources>,
     moved: Rc<[Displaced]>,
     runs: Vec<PlacedRun>,
 }
@@ -371,8 +371,8 @@ impl Projection {
             self.paragraphs.insert(
                 id,
                 Paragraph {
-                    layout: Rc::clone(&flow.layout),
-                    sources: Rc::clone(&flow.sources),
+                    layout: Arc::clone(&flow.layout),
+                    sources: Arc::clone(&flow.sources),
                     moved: Rc::clone(&flow.moved),
                     runs,
                 },
@@ -684,8 +684,8 @@ impl Projection {
             let old = self.paragraphs.get(&id);
             let new = flows.shown(id, geometry.tree);
             if let (Some(old), Some(new)) = (old, new)
-                && Rc::ptr_eq(&old.layout, &new.layout)
-                && Rc::ptr_eq(&old.sources, &new.sources)
+                && Arc::ptr_eq(&old.layout, &new.layout)
+                && Arc::ptr_eq(&old.sources, &new.sources)
                 && old
                     .moved
                     .iter()

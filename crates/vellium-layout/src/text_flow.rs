@@ -11,13 +11,14 @@ pub(crate) mod selectability;
 pub(crate) mod selection;
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet},
     ops::Range,
     rc::Rc,
     sync::Arc,
 };
 
 use parley::{Layout, Line, PositionedLayoutItem};
+use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_mirror::Document;
 use vellium_text::TextBrush;
 use vellium_types::{
@@ -47,9 +48,9 @@ pub(crate) struct Flow {
     pub lines: Box<[FragmentId]>,
     /// What relative inline boxes move, in the order of the text.
     pub moved: Rc<[Displaced]>,
-    pub layout: Rc<Layout<TextBrush>>,
+    pub layout: Arc<Layout<TextBrush>>,
     pub text: Arc<String>,
-    pub sources: Rc<Sources>,
+    pub sources: Arc<Sources>,
     /// Collapsible white space: the space a soft wrap leaves at the end of
     /// a line takes no width, as Chromium removes it.
     pub collapsible: bool,
@@ -80,8 +81,8 @@ pub(crate) struct Flows {
     flows: BTreeMap<FlowId, Flow>,
     last: FlowId,
     /// Each run of one node's sources in a flow.
-    texts: HashMap<NodeId, Vec<(FlowId, Range<u32>)>>,
-    lines: HashMap<FragmentId, FlowId>,
+    texts: FxHashMap<NodeId, Vec<(FlowId, Range<u32>)>>,
+    lines: FxHashMap<FragmentId, FlowId>,
     movement: Option<movement::Navigation>,
     changes: FlowChanges,
     /// The paragraphs that came, went or moved, while something follows them.
@@ -91,8 +92,8 @@ pub(crate) struct Flows {
 /// What happened to paragraphs since the last `take_changes`.
 #[derive(Debug, Default)]
 pub(crate) struct FlowChanges {
-    pub emitted: HashSet<FlowId>,
-    pub moved: HashSet<FlowId>,
+    pub emitted: FxHashSet<FlowId>,
+    pub moved: FxHashSet<FlowId>,
     pub removed: BTreeSet<FlowId>,
 }
 

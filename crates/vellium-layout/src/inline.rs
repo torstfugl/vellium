@@ -213,7 +213,7 @@ pub(crate) struct Inline {
     /// The text and its sources are shared with the paragraph's `Flow`.
     pub(crate) text: Arc<String>,
     segments: Rc<Vec<Segment>>,
-    sources: Rc<Sources>,
+    pub(crate) sources: Arc<Sources>,
     objects: Vec<Object>,
     /// The positioned boxes among `objects` that were block-level.
     block_positioned: Vec<Id>,
@@ -226,7 +226,7 @@ pub(crate) struct Inline {
     lookup: Option<Box<Lookup>>,
     single_line: bool,
     is_control: bool,
-    pub(crate) layout: Option<Rc<TextLayout<TextBrush>>>,
+    pub(crate) layout: Option<Arc<TextLayout<TextBrush>>>,
     unbroken: Option<Shaped>,
     pub(crate) overflow_marker: Option<Box<OverflowMarker>>,
     /// How far the paragraph reaches without the boxes on its lines.
@@ -271,7 +271,7 @@ fn unsized_object(id: Id, kind: InlineBoxKind, index: usize) -> InlineBox {
 #[derive(Debug)]
 struct Shaped {
     boxes: Vec<InlineBox>,
-    layout: Rc<TextLayout<TextBrush>>,
+    layout: Arc<TextLayout<TextBrush>>,
 }
 
 impl Shaped {
@@ -287,7 +287,7 @@ impl Shaped {
         for (place, (old, new)) in self.boxes.iter_mut().zip(boxes).enumerate() {
             if old != new {
                 old.clone_from(new);
-                Rc::make_mut(&mut self.layout).edit_inline_box(place, |object| {
+                Arc::make_mut(&mut self.layout).edit_inline_box(place, |object| {
                     object.clone_from(new);
                 });
             }
@@ -355,6 +355,10 @@ pub(crate) struct LineCache {
     pub(crate) struts: HashMap<*const style::properties::ComputedValues, Strut>,
 }
 
+/// The most computed styles to keep something for from layout to layout. Past
+/// that only those of the last layout stay.
+pub(crate) const KEPT_STYLES: usize = 256;
+
 /// The style keeps its address while this is there.
 #[derive(Debug)]
 pub(crate) struct Strut {
@@ -381,7 +385,7 @@ struct LineVariant {
     segments: Rc<Vec<Segment>>,
     single_line: bool,
     space: LineSpace,
-    layout: Rc<TextLayout<TextBrush>>,
+    layout: Arc<TextLayout<TextBrush>>,
 }
 
 /// The room there is for lines.
@@ -399,8 +403,10 @@ impl LineCache {
     pub fn finish_layout(&mut self) {
         self.entries
             .retain(|_, lines| std::mem::take(&mut lines.used));
-        self.struts
-            .retain(|_, strut| std::mem::take(&mut strut.used));
+        if self.struts.len() > KEPT_STYLES {
+            self.struts
+                .retain(|_, strut| std::mem::take(&mut strut.used));
+        }
         self.shapes.finish_layout();
         self.styles.finish_layout();
     }
@@ -412,9 +418,9 @@ impl LineCache {
         css: &Css,
         space: LineSpace,
         build: impl FnOnce(&mut Self) -> TextLayout<TextBrush>,
-    ) -> Rc<TextLayout<TextBrush>> {
+    ) -> Arc<TextLayout<TextBrush>> {
         if space.beside_floats || !inline.keeps_lines(owner) {
-            return Rc::new(build(self));
+            return Arc::new(build(self));
         }
         let lines = self.entries.entry(owner).or_default();
         lines.used = true;
@@ -424,11 +430,11 @@ impl LineCache {
             .position(|entry| entry.space == space && entry.is_of(inline, css))
         {
             let entry = lines.variants.remove(hit);
-            let layout = Rc::clone(&entry.layout);
+            let layout = Arc::clone(&entry.layout);
             lines.variants.push(entry);
             return layout;
         }
-        let layout = Rc::new(build(self));
+        let layout = Arc::new(build(self));
         let lines = self.entries.get_mut(&owner).expect("the lines of the box");
         // Taffy measures the same context at minimum, maximum and assigned widths.
         if lines.variants.len() == 3 {
@@ -442,7 +448,7 @@ impl LineCache {
             segments: Rc::clone(&inline.segments),
             single_line: inline.single_line,
             space,
-            layout: Rc::clone(&layout),
+            layout: Arc::clone(&layout),
         });
         layout
     }
@@ -454,7 +460,7 @@ impl LineCache {
         owner: NodeId,
         inline: &Inline,
         css: &Css,
-    ) -> Option<&Rc<TextLayout<TextBrush>>> {
+    ) -> Option<&Arc<TextLayout<TextBrush>>> {
         if !inline.keeps_lines(owner) {
             return None;
         }
@@ -502,7 +508,7 @@ impl Inline {
         let mut result = Self {
             text: Arc::default(),
             segments: Rc::default(),
-            sources: Rc::default(),
+            sources: Arc::default(),
             objects: Vec::new(),
             block_positioned: Vec::new(),
             relatives: Vec::new(),
@@ -779,7 +785,7 @@ impl Inline {
     }
 
     fn sources_mut(&mut self) -> &mut Sources {
-        Rc::get_mut(&mut self.sources).expect("sources of a paragraph being built")
+        Arc::get_mut(&mut self.sources).expect("sources of a paragraph being built")
     }
 
     fn segments_mut(&mut self) -> &mut Vec<Segment> {
@@ -877,9 +883,9 @@ impl Inline {
     /// The layout text and its sources, with which queries map DOM text to
     /// the layout. Form control text maps to the control's value rather than
     /// to Text nodes, so it gives neither.
-    pub(crate) fn shared_sources(&self) -> Option<(Arc<String>, Rc<Sources>)> {
+    pub(crate) fn shared_sources(&self) -> Option<(Arc<String>, Arc<Sources>)> {
         (!self.is_control && !self.sources.is_empty())
-            .then(|| (Arc::clone(&self.text), Rc::clone(&self.sources)))
+            .then(|| (Arc::clone(&self.text), Arc::clone(&self.sources)))
     }
 
     /// The width of the spaces where a line wraps that Parley lets not hang, as
@@ -963,7 +969,7 @@ impl Inline {
             let last = before.chars().next_back().map_or(0, char::len_utf8);
             let start = before.len() - last;
             let mut nodes = Vec::new();
-            self.push_ranges(start..object.index, &mut nodes);
+            self.sources.push_ranges(start..object.index, &mut nodes);
             let owner = |byte| {
                 let segment = self.segments.iter().find(|s| s.range.contains(&byte));
                 segment.map(|segment| segment.owner)
@@ -1193,21 +1199,6 @@ impl Inline {
         moved.sort_unstable_by_key(|(range, _)| range.start);
         moved
     }
-
-    /// Adds the DOM text behind `bytes`.
-    pub(crate) fn push_ranges(&self, bytes: Range<usize>, ranges: &mut Vec<TextRange>) {
-        let before = ranges.len();
-        self.sources.between(bytes, |Source { range, .. }| {
-            if let Some(last) = ranges[before..].last_mut()
-                && last.node == range.node
-                && last.end_utf16 >= range.start_utf16
-            {
-                last.end_utf16 = last.end_utf16.max(range.end_utf16);
-            } else {
-                ranges.push(range);
-            }
-        });
-    }
 }
 
 /// How far the boxes of a paragraph reach.
@@ -1336,7 +1327,7 @@ impl BoxTree<'_> {
             _ => false,
         };
         let waiting: Vec<_> = fresh.iter().filter(waits).copied().collect();
-        if !shaping::is_worth_sharing(waiting.len(), bytes) {
+        if shaping::helpers(waiting.len(), bytes) == 0 {
             return;
         }
         let mut ids = Vec::with_capacity(waiting.len());
@@ -1374,13 +1365,13 @@ impl BoxTree<'_> {
             ids.push(id);
             paragraphs.push(paragraph);
         }
-        let (batch, shaped) = shaping::shape_all(paragraphs, self.fonts);
-        for ((id, paragraph), layout) in ids.into_iter().zip(&batch.paragraphs).zip(shaped) {
+        let (paragraphs, shaped) = shaping::shape_all(paragraphs, self.fonts);
+        for ((id, paragraph), layout) in ids.into_iter().zip(&*paragraphs).zip(shaped) {
             let (Some(layout), Content::Inline(inline)) = (layout, &mut self.boxes[id].content)
             else {
                 continue;
             };
-            let layout = Rc::new(layout);
+            let layout = Arc::new(layout);
             self.counts.paragraphs_shaped += 1;
             if inline.shares_shaping() {
                 self.lines.shapes.insert(paragraph, &layout);
@@ -1577,9 +1568,11 @@ impl BoxTree<'_> {
         {
             unbroken = Some(Shaped {
                 boxes: Vec::new(),
-                layout: Rc::clone(layout),
+                layout: Arc::clone(layout),
             });
         }
+        // Going through the text for these takes about as long as breaking lines.
+        let mut content = None;
         let fonts = &mut self.fonts;
         let shaped = &mut self.counts.paragraphs_shaped;
         let mut alone = BlockContext::again(&BlockPlace::default());
@@ -1617,7 +1610,7 @@ impl BoxTree<'_> {
                         let Fonts {
                             layout, context, ..
                         } = &mut **fonts;
-                        let layout = Rc::new(paragraph.shape(layout, context));
+                        let layout = Arc::new(paragraph.shape(layout, context));
                         if inline.shares_shaping() {
                             cache.shapes.insert(&paragraph, &layout);
                         }
@@ -1688,24 +1681,22 @@ impl BoxTree<'_> {
                         beside::break_lines(&mut layout, text, around, &floats);
                     return layout;
                 }
+                let mut content = || *content.insert(layout.calculate_content_widths());
                 let limit = match available.width {
                     AvailableSpace::Definite(value) => {
-                        let value = match open {
-                            true => value.max(layout.calculate_content_widths().min),
-                            false => value,
-                        };
+                        let content = content();
+                        let value = if open { value.max(content.min) } else { value };
                         // A box made to fit this content gets its width back
                         // through sums that each round. Chromium keeps
                         // widths in 64ths of a pixel, where they are equal.
-                        let content = layout.calculate_content_widths().max;
-                        let short = content - value;
+                        let short = content.max - value;
                         Some(if short > 0.0 && short < 1.0 / 64.0 {
-                            content
+                            content.max
                         } else {
                             value.max(0.0)
                         })
                     }
-                    AvailableSpace::MinContent => Some(layout.calculate_content_widths().min),
+                    AvailableSpace::MinContent => Some(content().min),
                     AvailableSpace::MaxContent => None,
                 };
                 layout.break_all_lines(limit);
@@ -1761,6 +1752,13 @@ impl BoxTree<'_> {
                         top: metrics.block_min_coord,
                         bottom: metrics.block_max_coord,
                     });
+                }
+                // Without boxes there is only text to look at, which reaches no
+                // further than what it takes of the line.
+                if inline.objects.is_empty()
+                    && metrics.content_block_max_coord <= metrics.block_max_coord
+                {
+                    continue;
                 }
                 for positioned in line.items() {
                     let item = match positioned {
@@ -1981,7 +1979,10 @@ impl BoxTree<'_> {
             measured_width = width;
         } else if open
             && let AvailableSpace::Definite(available) = available.width
-            && layout.calculate_content_widths().max > available
+            && content
+                .unwrap_or_else(|| layout.calculate_content_widths())
+                .max
+                > available
         {
             // Text that wraps takes all the width it could have, however
             // short its lines are.
@@ -2054,7 +2055,7 @@ impl BoxTree<'_> {
             }
             // The final lines can be broken again, so they also keep the shaping.
             if let Some(shaped) = &mut inline.unbroken {
-                shaped.layout = Rc::clone(&layout);
+                shaped.layout = Arc::clone(&layout);
             }
             inline.layout = Some(layout);
         }
@@ -2151,7 +2152,7 @@ mod tests {
         cache.finish_layout();
 
         let same = text("Row 15", &css);
-        assert!(Rc::ptr_eq(
+        assert!(Arc::ptr_eq(
             &cache.layout(owner, &same, &css, space(width, None), |_| panic!(
                 "expected reuse"
             )),
@@ -2163,7 +2164,7 @@ mod tests {
             (text("Row 15", &css), AvailableSpace::Definite(50.0), None),
             (text("Row 15", &css), width, Some(120.0)),
         ] {
-            assert!(!Rc::ptr_eq(
+            assert!(!Arc::ptr_eq(
                 &cache.layout(owner, &inline, &css, space(width, basis), |_| {
                     TextLayout::new()
                 }),

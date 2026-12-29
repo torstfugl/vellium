@@ -17,6 +17,7 @@ pub(crate) struct Shaper {
 }
 
 /// Lends contexts with the fonts of one document.
+#[derive(Clone)]
 pub struct Shapers {
     fonts: FontContext,
     revision: u64,

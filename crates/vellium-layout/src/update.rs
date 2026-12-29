@@ -243,7 +243,7 @@ impl LayoutEngine {
         }
         let stable = !full && !changed && changes.is_some_and(|c| c.moved.is_empty());
         let seen = fragments.nodes.seen();
-        Emitter::new(
+        let mut emitter = Emitter::new(
             &mut tree,
             document,
             cascade,
@@ -251,8 +251,11 @@ impl LayoutEngine {
             &principals,
             fragments,
             &mut self.out,
-        )
-        .emit(root, stable);
+        );
+        if !self.one_text_thread {
+            emitter.list_ahead(root);
+        }
+        emitter.emit(root, stable);
         let emitted = taffy_done.map(|done| done.elapsed());
         tree.counts.fragments_changed = fragments
             .nodes

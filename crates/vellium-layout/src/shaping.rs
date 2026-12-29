@@ -1,17 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Shapes paragraphs. Many new ones are shaped on several threads before their
 //! layout asks for them.
-use std::{
-    collections::HashMap,
-    ops::Range,
-    rc::Rc,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicUsize, Ordering},
-        mpsc,
-    },
-    time::Instant,
-};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use parley::{
     BaseDirection, FontContext, InlineBox, Layout as TextLayout, LayoutContext, VerticalAlign,
@@ -21,7 +11,11 @@ use style::properties::ComputedValues;
 use vellium_text::{Fonts, TextBrush};
 use vellium_types::NodeId;
 
-use crate::Css;
+use crate::{
+    Css,
+    inline::KEPT_STYLES,
+    sharing::{self, Share},
+};
 
 type RunStyle = parley::TextStyle<'static, 'static, TextBrush>;
 
@@ -64,7 +58,9 @@ impl RunStyles {
     }
 
     pub fn finish_layout(&mut self) {
-        self.0.retain(|_, made| std::mem::take(&mut made.used));
+        if self.0.len() > KEPT_STYLES {
+            self.0.retain(|_, made| std::mem::take(&mut made.used));
+        }
     }
 }
 
@@ -176,7 +172,7 @@ pub(crate) struct ShapingCache(HashMap<Arc<String>, ShapedText>);
 #[derive(Debug)]
 struct ShapedText {
     style: ShapingStyle,
-    layout: Rc<TextLayout<TextBrush>>,
+    layout: Arc<TextLayout<TextBrush>>,
     used: bool,
 }
 
@@ -185,22 +181,22 @@ impl ShapingCache {
         &mut self,
         text: &String,
         style: &ShapingStyle,
-    ) -> Option<Rc<TextLayout<TextBrush>>> {
+    ) -> Option<Arc<TextLayout<TextBrush>>> {
         let shaped = self.0.get_mut(text)?;
         if shaped.style != *style {
             return None;
         }
         shaped.used = true;
-        Some(Rc::clone(&shaped.layout))
+        Some(Arc::clone(&shaped.layout))
     }
 
-    pub fn insert(&mut self, paragraph: &Paragraph, layout: &Rc<TextLayout<TextBrush>>) {
+    pub fn insert(&mut self, paragraph: &Paragraph, layout: &Arc<TextLayout<TextBrush>>) {
         // Keep small reused paragraphs through the next layout, bounded
         // independently of the number of elements in the document.
         if self.0.len() < 2048 {
             let shaped = ShapedText {
                 style: paragraph.style.clone(),
-                layout: Rc::clone(layout),
+                layout: Arc::clone(layout),
                 used: true,
             };
             self.0.insert(Arc::clone(&paragraph.text), shaped);
@@ -215,93 +211,37 @@ impl ShapingCache {
 /// The least bytes of text that are worth waking a thread for.
 const SHARE: usize = 1500;
 
-/// How many threads can help the document's one.
-fn most_helpers() -> usize {
-    static MOST: OnceLock<usize> = OnceLock::new();
-    *MOST.get_or_init(|| {
-        let processors = std::thread::available_parallelism().map_or(1, usize::from);
-        rayon::current_num_threads().min(processors - 1)
-    })
+/// How many threads are worth waking for paragraphs with this much text.
+pub(crate) fn helpers(paragraphs: usize, bytes: usize) -> usize {
+    sharing::helpers(paragraphs, bytes, SHARE)
 }
 
-/// Whether paragraphs with this much text are shaped sooner by several threads.
-pub(crate) fn is_worth_sharing(paragraphs: usize, bytes: usize) -> bool {
-    paragraphs > 1 && bytes >= 2 * SHARE && most_helpers() > 0
-}
-
-/// The paragraphs that several threads shape, each the next that no other took.
-#[derive(Debug)]
-pub(crate) struct Batch {
-    pub paragraphs: Vec<Paragraph>,
-    next: AtomicUsize,
-}
-
-impl Batch {
-    fn shape(
-        &self,
-        layout: &mut LayoutContext<TextBrush>,
-        fonts: &mut FontContext,
-        mut done: impl FnMut(usize, TextLayout<TextBrush>),
-    ) {
-        loop {
-            let index = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(paragraph) = self.paragraphs.get(index) else {
-                return;
-            };
-            done(index, paragraph.shape(layout, fonts));
-        }
-    }
-}
-
-/// Shapes paragraphs on this thread and on idle ones of the worker pool. This
-/// one never waits for a worker to start. The paragraphs of one that takes too
-/// long are missing in the result.
+/// Shapes paragraphs on several threads. Those of a thread that takes too long
+/// are missing.
 pub(crate) fn shape_all(
     paragraphs: Vec<Paragraph>,
     fonts: &mut Fonts,
-) -> (Arc<Batch>, Vec<Option<TextLayout<TextBrush>>>) {
-    let start = Instant::now();
-    let bytes: usize = paragraphs.iter().map(|one| one.text.len()).sum();
-    let helpers = (bytes / SHARE)
-        .min(paragraphs.len())
-        .saturating_sub(1)
-        .min(most_helpers());
-    let mut shaped: Vec<_> = paragraphs.iter().map(|_| None).collect();
-    let mut missing = shaped.len();
-    let batch = Arc::new(Batch {
-        paragraphs,
-        next: AtomicUsize::new(0),
-    });
-    let (send, receive) = mpsc::channel();
-    for _ in 0..helpers {
-        let (batch, send, shapers) = (Arc::clone(&batch), send.clone(), fonts.shapers());
-        rayon::spawn(move || {
-            if batch.next.load(Ordering::Relaxed) < batch.paragraphs.len() {
+) -> (Arc<Vec<Paragraph>>, Vec<Option<TextLayout<TextBrush>>>) {
+    let bytes = paragraphs.iter().map(|one| one.text.len()).sum();
+    let helpers = helpers(paragraphs.len(), bytes);
+    let paragraphs = Arc::new(paragraphs);
+    let shapers = (helpers > 0).then(|| fonts.shapers());
+    let help = |share: Share<_>| -> Box<dyn FnOnce() + Send> {
+        let shapers = shapers.clone();
+        let paragraphs = Arc::clone(&paragraphs);
+        Box::new(move || {
+            if let Some(shapers) = shapers.filter(|_| !share.is_empty()) {
                 shapers.with(|layout, fonts| {
-                    batch.shape(layout, fonts, |index, layout| {
-                        let _ = send.send((index, layout));
-                    });
+                    share.work(|index| paragraphs[index].shape(layout, fonts));
                 });
             }
-        });
-    }
-    drop(send);
+        })
+    };
     let Fonts {
         layout, context, ..
     } = fonts;
-    batch.shape(layout, context, |index, layout| {
-        shaped[index] = Some(layout);
-        missing -= 1;
+    let shaped = sharing::share(paragraphs.len(), helpers, help, |index| {
+        paragraphs[index].shape(layout, context)
     });
-    // At most one paragraph of each worker is not done. A worker that the
-    // system stopped must not stop this thread as well.
-    let deadline = Instant::now() + start.elapsed();
-    while missing > 0
-        && let left = deadline.saturating_duration_since(Instant::now())
-        && let Ok((index, layout)) = receive.recv_timeout(left)
-    {
-        shaped[index] = Some(layout);
-        missing -= 1;
-    }
-    (batch, shaped)
+    (paragraphs, shaped)
 }

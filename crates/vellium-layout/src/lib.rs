@@ -23,6 +23,7 @@ mod script_animations;
 mod scroll;
 mod scrollbars;
 mod shaping;
+mod sharing;
 mod sources;
 mod splice;
 mod stacks;

@@ -149,6 +149,21 @@ impl Sources {
         }
     }
 
+    /// Adds the DOM text behind `bytes`.
+    pub fn push_ranges(&self, bytes: Range<usize>, ranges: &mut Vec<TextRange>) {
+        let before = ranges.len();
+        self.between(bytes, |Source { range, .. }| {
+            if let Some(last) = ranges[before..].last_mut()
+                && last.node == range.node
+                && last.end_utf16 >= range.start_utf16
+            {
+                last.end_utf16 = last.end_utf16.max(range.end_utf16);
+            } else {
+                ranges.push(range);
+            }
+        });
+    }
+
     /// The source of the character that starts at `byte`.
     pub fn at_byte(&self, byte: usize) -> Option<(usize, Source)> {
         let index = self.at_or_after(byte);

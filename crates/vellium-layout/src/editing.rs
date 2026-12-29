@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use parley::Layout;
 use vellium_text::{LineCaret, LineMove, TextBrush, TextPositions, ValueCaret, fit_caret};
@@ -19,7 +19,7 @@ pub(crate) struct Field {
     pub fragment: FragmentId,
     pub origin: Point,
     pub positions: TextPositions,
-    pub layout: Rc<Layout<TextBrush>>,
+    pub layout: Arc<Layout<TextBrush>>,
     pub font: Option<LineCaret>,
 }
 

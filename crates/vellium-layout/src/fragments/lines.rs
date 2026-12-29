@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: MIT
-use std::{
-    collections::{BTreeMap, HashMap},
-    rc::Rc,
-    sync::Arc,
-};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-use parley::{InlineBoxKind, PositionedLayoutItem};
+use parley::{Glyph, InlineBoxKind, PositionedLayoutItem};
+use rustc_hash::FxHashMap;
 use style::computed_values::{direction::T as Direction, white_space_collapse::T as Collapse};
 use vellium_types::{
     NodeId, Point, Rect,
@@ -15,10 +12,14 @@ use vellium_types::{
     },
 };
 
-use super::{Around, Emitter, caret, highlight, simple_fragment};
+use super::{
+    Around, Emitter, caret,
+    glyphs::{Lister, RunGlyphs, Shown},
+    highlight, simple_fragment,
+};
 use crate::{
     Id, decorations, editing,
-    inline::Inline,
+    inline::{Inline, OverflowMarker},
     inline_paint::{PaintedSlice, Slices, WithBlocks},
     paint,
     relative::Piece,
@@ -119,7 +120,7 @@ impl Emitter<'_, '_> {
         let parent = around.fragment.expect("a box around the paragraph");
         let containing_rect = around.content;
         let owner = self.tree[node].owner;
-        let Some(layout) = inline.layout.as_ref().map(Rc::clone) else {
+        let Some(layout) = inline.layout.as_ref().map(Arc::clone) else {
             return;
         };
         // Everything is laid out from the paragraph's top, and `put` adds
@@ -184,8 +185,13 @@ impl Emitter<'_, '_> {
             (line.min(line_count.saturating_sub(1)), index, place)
         });
         let mut next_piece = 0;
-        let mut with_blocks = WithBlocks::new();
+        let mut with_blocks = WithBlocks::default();
         let mut strips = Vec::new();
+        let listed = self.glyphs.remove(&node);
+        // They are for these lines if nothing in them is painted in its own way.
+        let listed = listed.filter(|_| highlight.is_none() && inline.overflow_marker.is_none());
+        let mut listed = listed.map(Vec::into_iter);
+        let mut lister = Lister::default();
         for (line_index, line) in layout.lines().take(line_count).enumerate() {
             let metrics = line.metrics();
             let line_box = Rect::new(
@@ -196,7 +202,6 @@ impl Emitter<'_, '_> {
             );
             let line_id = self.out.ids.next(owner, FragmentKind::Line);
             let mut parts = Parts::new(line_id);
-            let mut glyph_cursor = HashMap::new();
             let mut slices = Slices::new(&mut with_blocks);
             let parent_kind = self.fragments.nodes[&parent].kind;
             let marker = inline
@@ -276,60 +281,36 @@ impl Emitter<'_, '_> {
                     }
                     PositionedLayoutItem::GlyphRun(item) => {
                         let run = item.run();
-                        let index = run.index();
-                        let cursor = glyph_cursor.entry(index).or_insert(0);
-                        // Most characters have one glyph.
-                        let expected = run.text_range().len();
-                        let mut glyph_sources = Vec::with_capacity(expected);
-                        for cluster in run.visual_clusters() {
-                            let source = cluster.text_range();
-                            glyph_sources.extend(cluster.glyphs().map(|_| source.clone()));
-                        }
-                        let mut ranges = Vec::<TextRange>::with_capacity(expected);
-                        let mut glyphs = Vec::with_capacity(expected);
-                        let mut selected_glyphs = Vec::new();
-                        let first_byte = glyph_sources.get(*cursor).map(|range| range.start);
-                        let mut previous = None;
-                        let mut cluster = 0;
-                        let mut shaped_count = 0;
-                        for (offset, glyph) in item.positioned_glyphs().enumerate() {
-                            shaped_count += 1;
-                            if let Some(bytes) = glyph_sources.get(*cursor + offset)
-                                && previous.as_ref() != Some(bytes)
-                            {
-                                previous = Some(bytes.clone());
-                                cluster = ranges.len() as u32;
-                                inline.push_ranges(bytes.clone(), &mut ranges);
-                            }
-                            if marker.is_some_and(|marker| {
-                                !marker.leaves_room([glyph.x, glyph.advance], layout.is_rtl())
-                            }) {
-                                continue;
-                            }
-                            if (cluster as usize) >= ranges.len() {
-                                continue;
-                            }
-                            let selected = highlight.is_some()
-                                && glyph_sources.get(*cursor + offset).is_some_and(|bytes| {
+                        let known = listed.as_mut().and_then(Iterator::next);
+                        let RunGlyphs {
+                            mut glyphs,
+                            selected: mut selected_glyphs,
+                            ranges,
+                            first_byte,
+                        } = known.unwrap_or_else(|| {
+                            let show = |glyph: &Glyph, bytes: Option<&Range<usize>>| {
+                                let fits = |marker: &OverflowMarker| {
+                                    marker.leaves_room([glyph.x, glyph.advance], layout.is_rtl())
+                                };
+                                let is_selected = |bytes: &Range<usize>| {
                                     text_positions
                                         .as_ref()
                                         .is_some_and(|p| p.selected_at_byte(bytes.start))
-                                });
-                            let target = if selected {
-                                &mut selected_glyphs
-                            } else {
-                                &mut glyphs
+                                };
+                                if !marker.is_none_or(|marker| fits(marker)) {
+                                    Shown::Not
+                                } else if highlight.is_some() && bytes.is_some_and(is_selected) {
+                                    Shown::Selected
+                                } else {
+                                    Shown::Plain
+                                }
                             };
-                            target.push(PositionedGlyph {
-                                glyph_id: glyph.id,
-                                position: Point {
-                                    x: origin.x + glyph.x,
-                                    y: origin.y + glyph.y,
-                                },
-                                cluster,
-                            });
+                            lister.list(line_index, &item, &inline.sources, show)
+                        });
+                        for glyph in glyphs.iter_mut().chain(&mut selected_glyphs) {
+                            glyph.position.x = origin.x + glyph.position.x;
+                            glyph.position.y = origin.y + glyph.position.y;
                         }
-                        *cursor += shaped_count;
                         if ranges.is_empty() {
                             continue;
                         }
@@ -452,8 +433,8 @@ impl Emitter<'_, '_> {
                             baseline,
                             bidi_level: u8::from(run.is_rtl()),
                             outlines: outlines(&glyphs),
-                            glyphs: glyphs.into_boxed_slice(),
-                            source_ranges: ranges.into_boxed_slice(),
+                            glyphs,
+                            source_ranges: ranges,
                             decoration_spans,
                         };
                         let selection_run =
@@ -466,7 +447,7 @@ impl Emitter<'_, '_> {
                                         colors.inactive_ink;
                                     let run = PositionedRun {
                                         outlines: outlines(&selected_glyphs),
-                                        glyphs: selected_glyphs.into_boxed_slice(),
+                                        glyphs: selected_glyphs,
                                         source_ranges: positioned.source_ranges.clone(),
                                         decoration_spans: Box::default(),
                                         ..positioned
@@ -628,7 +609,7 @@ impl Emitter<'_, '_> {
                 };
                 slices.place(relative.mover.owner, &relative.mover.css, &piece);
             }
-            let mut boxes = HashMap::new();
+            let mut boxes = FxHashMap::default();
             let baseline = origin.y + metrics.baseline;
             let blank = inline.text.is_empty();
             slices.set_heights(|css, own| {
