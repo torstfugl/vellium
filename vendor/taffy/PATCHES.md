@@ -40,4 +40,6 @@ with `Vellium:` marks it. The tests are in
   the floats before it in what its parent is sized by.
 - `traits.rs`: the tree can say that a block only groups some of the children of
   the block around it (`is_group`). Margins and floats at its start then go where
-  they would without the group.
+  they would without the group. An empty block with `clear` asks how far
+  down the floats reach in the block around the group, and the group is laid out
+  again only if that answer changes.

@@ -198,6 +198,45 @@ impl FloatsAround {
     }
 }
 
+/// The place of a block that only groups others in the block that these are in
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Group {
+    /// How far down it is
+    top: f32,
+    /// How far down the left and right floats before it reach there
+    ends: [f32; 2],
+}
+
+/// The question of an empty block with `clear` in a group. See [`FloatContext::reaches_past`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PastMargin {
+    /// The sides
+    clear: Clear,
+    /// The margin
+    margin: f32,
+    /// The end of the floats in the group
+    end: f32,
+    /// The answer
+    reaches: bool,
+}
+
+impl PastMargin {
+    /// The answer for a group there
+    fn answer(&self, group: &Group) -> bool {
+        lowest_of(self.clear, group.ends).max(self.end + group.top) > self.margin
+    }
+}
+
+/// The end of the lowest float on the sides of `clear`
+fn lowest_of(clear: Clear, [left, right]: [f32; 2]) -> f32 {
+    match clear {
+        Clear::Left => left,
+        Clear::Right => right,
+        Clear::Both => left.max(right),
+        Clear::None => NONE,
+    }
+}
+
 /// What a block wanted to know about the floats around it
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Asked {
@@ -235,6 +274,8 @@ pub struct FloatRecord {
     from: f32,
     /// What it asked about them
     asked: Asked,
+    /// What empty blocks in it asked, if it is a group
+    past: Vec<PastMargin>,
     /// The floats in it
     placed: Vec<Placed>,
     /// The end of the lowest left and right float in it
@@ -252,7 +293,10 @@ impl FloatRecord {
         match (this, before) {
             (None, None) => true,
             (Some(this), Some(before)) => {
-                this.asked.is_within(&before.asked) && this.from >= before.from && this.places_like(before)
+                this.asked.is_within(&before.asked)
+                    && (this.past.is_empty() || this.past == before.past)
+                    && this.from >= before.from
+                    && this.places_like(before)
             }
             _ => false,
         }
@@ -287,8 +331,9 @@ impl FloatRecord {
     }
 
     /// Whether the block, with these floats around it now, is as it was
-    pub(super) fn holds_for(&self, around: &Option<Rc<FloatsAround>>, above: f32) -> bool {
-        if above > self.asked.top {
+    pub(super) fn holds_for(&self, around: &Option<Rc<FloatsAround>>, above: f32, group: &Option<Group>) -> bool {
+        let answers_alike = |past: &PastMargin| group.as_ref().is_some_and(|group| past.answer(group) == past.reaches);
+        if above > self.asked.top || !self.past.iter().all(answers_alike) {
             return false;
         }
         let (old, new) = match (&self.around, around) {
@@ -343,6 +388,10 @@ pub(super) struct FloatContext {
     above: f32,
     /// What was asked about them
     asked: Asked,
+    /// The place of the block, if it is a group
+    group: Option<Group>,
+    /// What empty blocks in a group asked
+    past: Vec<PastMargin>,
     /// Those in it
     placed: Vec<Placed>,
     /// The end of the lowest left and right one in it
@@ -367,13 +416,15 @@ fn snap(value: f32) -> f32 {
 
 impl FloatContext {
     /// The floats of a block with these around it
-    pub fn new(around: Option<Rc<FloatsAround>>, from: f32, above: f32) -> Self {
+    pub fn new(around: Option<Rc<FloatsAround>>, from: f32, above: f32, group: Option<Group>) -> Self {
         let near = around.as_ref().map_or_else(Vec::new, |around| around.floats.clone());
         Self {
             around,
             from,
             above,
             asked: Asked::NOTHING,
+            group,
+            past: Vec::new(),
             placed: Vec::new(),
             cleared: [NONE; 2],
             ceiling: NONE,
@@ -390,6 +441,33 @@ impl FloatContext {
     /// The floats around the block, and how far down those reach that these leave out
     pub fn around(&self) -> (&Option<Rc<FloatsAround>>, f32, f32) {
         (&self.around, self.from, self.above)
+    }
+
+    /// The place of the block, if it is a group
+    pub fn group(&self) -> Option<Group> {
+        self.group
+    }
+
+    /// The place of a group in this block
+    pub fn group_at(&self, y: f32) -> Group {
+        let (top, before) = self.group.map_or((0.0, [NONE; 2]), |group| (group.top, group.ends));
+        let own = match self.group {
+            Some(_) => self.cleared,
+            None => [Clear::Left, Clear::Right].map(|side| self.end_of(side)),
+        };
+        Group { top: snap(top + y), ends: [0, 1].map(|side: usize| before[side].max(snap(own[side] + top))) }
+    }
+
+    /// Whether the floats on the sides of `clear` reach further down than a margin at the top of
+    /// the block, or of the one around it if it is a group
+    pub fn reaches_past(&mut self, clear: Clear, margin: f32) -> bool {
+        let Some(group) = &self.group else {
+            return self.end_of(clear) > margin;
+        };
+        let mut past = PastMargin { clear, margin, end: lowest_of(clear, self.cleared), reaches: false };
+        past.reaches = past.answer(group);
+        self.past.push(past);
+        past.reaches
     }
 
     /// How far up the block looked, if floats it does not know of may reach there
@@ -516,13 +594,7 @@ impl FloatContext {
     /// The end of the lowest float on a side, whether it is empty or not
     fn end_of(&self, clear: Clear) -> f32 {
         let around = self.around.as_ref().map_or([NONE; 2], |around| around.cleared);
-        let [left, right] = [0, 1].map(|side: usize| around[side].max(self.cleared[side]));
-        match clear {
-            Clear::Left => left,
-            Clear::Right => right,
-            Clear::Both => left.max(right),
-            Clear::None => NONE,
-        }
+        lowest_of(clear, [0, 1].map(|side: usize| around[side].max(self.cleared[side])))
     }
 
     /// Get the bottom of lowest relevant float for the specific clear property
@@ -617,6 +689,13 @@ impl FloatContext {
         let Asked { top, bottom, ends } = floats.asked;
         self.asked.add(at.y + top, at.y + bottom);
         self.asked.ends |= ends;
+        if self.group.is_some() {
+            let own = self.cleared;
+            self.past.extend(floats.past.iter().map(|past| {
+                let end = lowest_of(past.clear, own).max(past.end + at.y);
+                PastMargin { end, ..*past }
+            }));
+        }
         // Content after the block hardly ever goes above its end.
         self.pass(at.y + height);
         if floats.ceiling == NONE {
@@ -633,13 +712,14 @@ impl FloatContext {
 
     /// What to keep of the floats when the layout of the block is done
     pub fn record(&mut self, adjoining: [bool; 2]) -> Option<Rc<FloatRecord>> {
-        if self.around.is_none() && self.ceiling == NONE && self.asked.top >= 0.0 {
+        if self.around.is_none() && self.ceiling == NONE && self.asked.top >= 0.0 && self.past.is_empty() {
             return None;
         }
         Some(Rc::new(FloatRecord {
             around: self.around.clone(),
             from: self.from,
             asked: self.asked,
+            past: core::mem::take(&mut self.past),
             placed: core::mem::take(&mut self.placed),
             cleared: self.cleared,
             ceiling: self.ceiling,

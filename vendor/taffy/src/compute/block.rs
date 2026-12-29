@@ -21,7 +21,7 @@ use crate::{
 };
 
 use super::float::{
-    BfcSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, FloatsAround,
+    BfcSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, FloatsAround, Group,
     LineSlot, Strut,
 };
 use crate::{Clear, Float, FloatDirection};
@@ -67,6 +67,8 @@ pub struct BlockPlace {
     from: f32,
     /// How far down floats reach that are not among them
     above: Option<f32>,
+    /// The place in the block around it, if it only groups others
+    group: Option<Group>,
 }
 
 /// Vellium: the block around one that is being laid out, and the place of that one in it
@@ -148,10 +150,11 @@ impl<'bfc> BlockContext<'bfc> {
         above: f32,
         adjoining_floats: [bool; 2],
         strut: Strut,
+        group: Option<Group>,
     ) -> Self {
         BlockContext {
             outer,
-            floats: FloatContext::new(around, from, above),
+            floats: FloatContext::new(around, from, above, group),
             record: None,
             width: 0.0,
             content_box_insets: FloatInsets::ZERO,
@@ -164,25 +167,27 @@ impl<'bfc> BlockContext<'bfc> {
 
     /// The context of a block that is laid out by itself, where it was before
     pub fn again(place: &BlockPlace) -> Self {
-        let BlockPlace { around, from, above } = place;
+        let BlockPlace { around, from, above, group } = place;
         let (adjoining, strut) = around.as_ref().map_or(([false; 2], Strut::NONE), |around| around.top());
-        Self::with_floats(None, around.clone(), *from, above.unwrap_or(f32::NEG_INFINITY), adjoining, strut)
+        Self::with_floats(None, around.clone(), *from, above.unwrap_or(f32::NEG_INFINITY), adjoining, strut, *group)
     }
 
     /// The place of the block, for [`Self::again`]
     pub fn place(&self) -> BlockPlace {
         let (around, from, above) = self.floats.around();
-        BlockPlace { around: around.clone(), from, above: (above != f32::NEG_INFINITY).then_some(above) }
+        let above = (above != f32::NEG_INFINITY).then_some(above);
+        BlockPlace { around: around.clone(), from, above, group: self.floats.group() }
     }
 
     /// The context of a child at a place in this block, below or in the margins of `strut`
-    fn sub_context(&self, at: Point<f32>, strut: Strut, has_floats: bool) -> BlockContext<'_> {
+    fn sub_context(&self, at: Point<f32>, strut: Strut, has_floats: bool, is_group: bool) -> BlockContext<'_> {
         // Floats adjoining the parent's current strut also adjoin this block's top strut
         // (if this block's top margin collapses with its first child's, which is checked separately)
         let adjoining = self.adjoining_floats;
         let (around, above) = self.floats.around_block(at, 0.0, adjoining, strut, has_floats);
         let outer = Outer { floats: &self.floats, at, adjoining, strut, has_floats };
-        BlockContext::with_floats(Some(outer), around, 0.0, above, adjoining, strut)
+        let group = is_group.then(|| self.floats.group_at(at.y));
+        BlockContext::with_floats(Some(outer), around, 0.0, above, adjoining, strut, group)
     }
 
     /// Whether the layout of the block that made this record is right here as well. If so, it
@@ -192,12 +197,13 @@ impl<'bfc> BlockContext<'bfc> {
             None => self.floats.around().0.is_none() && self.floats.around().2 <= 0.0,
             Some(floats) => {
                 let (around, from, above) = self.floats.around();
+                let group = self.floats.group();
                 match &self.outer {
-                    _ if floats.starts_at(from) => floats.holds_for(around, above),
+                    _ if floats.starts_at(from) => floats.holds_for(around, above, &group),
                     Some(outer) => {
                         let from = floats.start();
                         let (around, above) = outer.around(from);
-                        floats.holds_for(&around, above)
+                        floats.holds_for(&around, above, &group)
                     }
                     None => false,
                 }
@@ -212,7 +218,7 @@ impl<'bfc> BlockContext<'bfc> {
     /// Begins the layout of the block again
     pub fn restart(&mut self) {
         let (around, from, above) = self.floats.around();
-        self.floats = FloatContext::new(around.clone(), from, above);
+        self.floats = FloatContext::new(around.clone(), from, above, self.floats.group());
         self.record = None;
         self.top_adjoining_floats = None;
         if let Some(outer) = &self.outer {
@@ -232,7 +238,7 @@ impl<'bfc> BlockContext<'bfc> {
             return false;
         };
         let (around, above) = outer.around(from);
-        self.floats = FloatContext::new(around, from, above);
+        self.floats = FloatContext::new(around, from, above, self.floats.group());
         self.restart();
         true
     }
@@ -321,6 +327,11 @@ impl<'bfc> BlockContext<'bfc> {
     /// Get the bottom of lowest relevant float for the specific clear property
     pub fn cleared_threshold(&mut self, clear: Clear) -> Option<f32> {
         self.floats.cleared_threshold(clear)
+    }
+
+    /// See [`FloatContext::reaches_past`]
+    fn reaches_past(&mut self, clear: Clear, margin: f32) -> bool {
+        self.floats.reaches_past(clear, margin)
     }
 
     /// Whether a float that is adjoining the current margin-collapse strut has been placed
@@ -1705,7 +1716,8 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
             // Vellium: the margins of a child can collapse with those of its own children, and its
             // width can come from them. So its place is only known when it is laid out, and it is
             // laid out again there if floats are near.
-            let above_group = if !tree.is_group(item.node_id) {
+            let is_group = tree.is_group(item.node_id);
+            let above_group = if !is_group {
                 None
             } else if margins_escape {
                 block_ctx.strut.above_group.map(|above| above.collapse_with_set(active_collapsible_margin_set))
@@ -1745,7 +1757,7 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 location,
             ) = loop {
                 let mut item_layout = if item.is_in_same_bfc {
-                    let mut child_block_ctx = block_ctx.sub_context(place, strut, has_floats_inside);
+                    let mut child_block_ctx = block_ctx.sub_context(place, strut, has_floats_inside, is_group);
                     let output = tree.compute_block_child_layout(item.node_id, inputs, Some(&mut child_block_ctx));
                     {
                         child_floats = child_block_ctx.finish();
@@ -1795,30 +1807,30 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                 // placed at `max(float bottom, hypothetical position)`.
                 let mut has_clearance = false;
                 if item.is_in_same_bfc {
-                    if let Some(threshold) = clear_threshold {
+                    if item.clear != Clear::None {
                         // The hypothetical position always includes the item's collapsed top margin set, even
                         // when those margins collapse with the container's own top margin (and are thus applied
                         // outside the container): in that case they still move the container (and hence the item)
                         // relative to the floats.
-                        let hypothetical_y =
-                            committed_y_offset + strut_above.collapse_with_set(top_margin_set).resolve() - outside;
+                        let margin = strut_above.collapse_with_set(top_margin_set).resolve() - outside;
+                        let hypothetical_y = committed_y_offset + margin;
                         // Clearance is forced (regardless of the hypothetical position) if a relevant float is
                         // adjoining the margin-collapse strut that the item's top margin would collapse into:
                         // if the margins were allowed to collapse they would pull the float down with the item,
                         // so clearance is inserted to separate the two, placing the item just below the float.
-                        // Like Chromium, an empty item that no height keeps from the floats counts
+                        let is_forced = forced_clearance && clear_threshold.is_some();
+                        // Vellium: like in Chromium, an empty item that no height keeps from the floats counts
                         // as one with clearance, also when it is below them.
                         let is_empty =
-                            item_layout.margins_can_collapse_through && threshold > hypothetical_y - committed_y_offset;
-                        if forced_clearance || hypothetical_y < threshold || is_empty {
+                            item_layout.margins_can_collapse_through && block_ctx.reaches_past(item.clear, margin);
+                        if is_forced || hypothetical_y < clear_pos || is_empty {
                             has_clearance = true;
                             // Clearance stops the item's top margin collapsing with preceding margins. If those
                             // preceding margins collapse with the container's own top margin they are applied
                             // outside the container (moving it down), so the item's cleared position within the
                             // container must be reduced by that amount to keep its absolute position correct.
                             let escaped_margin = if margins_escape { strut_above.resolve() - outside } else { 0.0 };
-                            let y =
-                                if is_empty && !forced_clearance { threshold.max(hypothetical_y) } else { threshold };
+                            let y = if is_forced { clear_pos } else { clear_pos.max(hypothetical_y) };
                             y_margin_offset = y - committed_y_offset - escaped_margin;
                         }
                     }

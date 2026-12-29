@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! What an edit costs in long pages with floats.
 use vellium_layout::{LayoutCounts, StaticDocument};
-use vellium_types::{engine::DocumentEngine, fragment::FragmentKind, render::resource_channel};
+use vellium_types::{
+    NodeId,
+    engine::{DocumentEngine, Query, QueryValue},
+    fragment::FragmentKind,
+    render::resource_channel,
+};
 
 use super::{
     BODY, Fixture,
@@ -120,5 +125,45 @@ fn flex_and_grid_items_are_atomic_while_floats_are_among_them() {
         assert_eq!(flags(&mut edits), [(true, false); 2], "{display}");
         edits.remove(one, float);
         assert_eq!(flags(&mut edits), [(false, false); 2], "{display}");
+    }
+}
+
+/// Like in Chromium, an empty paragraph with `clear` keeps its margin if a float
+/// ends further down in the block around both than that margin is high. Neither
+/// has to be near the other in a long page.
+#[test]
+fn an_empty_block_clears_a_float_far_above_it() {
+    let css = "body { margin: 0 } #all { width: 300px } #all div { height: 20px }
+        p { clear: left; margin: 16px 0 } i { float: left; width: 10px }";
+    for blocks in (0..400).step_by(7) {
+        let pack = Fixture::new(css).pack();
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let all = edits.element(BODY, "div", &[("id", "all")]);
+        let first = edits.element(all, "div", &[]);
+        for _ in 0..blocks {
+            edits.element(all, "div", &[]);
+        }
+        edits.element(all, "p", &[]);
+        let mut height = |edits: &mut Edits| {
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&input()).unwrap();
+            let bounds = Query::BoundingRect(NodeId::from_raw(all));
+            let QueryValue::Rect(rect) = engine.query(&input(), bounds).unwrap() else {
+                panic!("expected bounds");
+            };
+            rect.size.height - 20.0 * (blocks + 1) as f32
+        };
+        assert_eq!(height(&mut edits), 0.0, "{blocks}");
+        let float = edits.create("i");
+        edits.insert(all, float, first);
+        for (end, more) in [("10px", 0.0), ("17px", 16.0), ("16px", 0.0), ("19px", 16.0)] {
+            edits.inline_style(float, "height", end);
+            assert_eq!(height(&mut edits), more, "{blocks} {end}");
+        }
+        edits.remove(all, float);
+        assert_eq!(height(&mut edits), 0.0, "{blocks}");
     }
 }
