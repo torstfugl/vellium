@@ -950,18 +950,23 @@ fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
                         .any(|mover| mover.takes_percent_of_height())
             }
         },
-        floats: style.float.is_floated() || inner.floats && shares_floats(node),
+        floats: style.float.is_floated() || inner.floats && shares_floats(tree, node),
         solid: solid(tree, id),
     }
 }
 
 /// Whether floats in a box reach out of it.
-fn shares_floats(node: &crate::tree::BoxNode) -> bool {
+fn shares_floats(tree: &BoxTree<'_>, node: &crate::tree::BoxNode) -> bool {
+    // The viewport can take over how the body scrolls.
+    let is_body = || {
+        let root = node.parent.and_then(|parent| tree[parent].parent);
+        root.is_some_and(|root| tree[root].kind == FragmentKind::Viewport)
+    };
     matches!(node.content, Content::Inline(_))
         || matches!(node.content, Content::Container)
             && node.style.display == taffy::Display::Block
             && !node.style.position.is_out_of_flow()
-            && !scrolls(&node.style)
+            && (!scrolls(&node.style) || is_body())
             && !node
                 .style
                 .contain

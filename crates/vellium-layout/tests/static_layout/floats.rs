@@ -748,3 +748,117 @@ fn negative_margins_pull_floats_out() {
         ),
     ]);
 }
+
+#[test]
+fn margins_and_clear_decide_where_floats_are() {
+    check(&[
+        (
+            r#"<div><div><i style="float: right; width: 20px; height: 10px"></i></div></div><div style="padding: 10px"><div><i style="float: right; width: 20px; height: 10px"></i></div><div><div style="margin: 20px 10px; clear: right">b</div></div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 0.0], [640, 0, 640, 10]),
+                ([0.0, 0.0, 640.0, 0.0], [640, 0, 640, 10]),
+                ([620.0, 0.0, 20.0, 10.0], [20, 10, 20, 10]),
+                ([0.0, 0.0, 640.0, 80.0], [640, 80, 640, 80]),
+                ([10.0, 10.0, 620.0, 0.0], [620, 0, 620, 10]),
+                ([610.0, 10.0, 20.0, 10.0], [20, 10, 20, 10]),
+                ([10.0, 30.0, 620.0, 20.0], [620, 20, 620, 20]),
+                ([20.0, 30.0, 600.0, 20.0], [600, 20, 600, 20]),
+            ],
+        ),
+        (
+            r#"<div style="margin: -10px 0 0"><div style="float: left"></div></div><div style="clear: both">a</div>"#,
+            &[
+                ([0.0, -10.0, 640.0, 0.0], [640, 0, 640, 0]),
+                ([0.0, -10.0, 0.0, 0.0], [0, 0, 0, 0]),
+                ([0.0, -10.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+        (
+            r#"<div><i style="float: right; width: 20px; height: 20px"></i><div style="width: 100%; display: flow-root; margin: 30px 0">a</div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 40.0], [640, 40, 640, 40]),
+                ([620.0, 0.0, 20.0, 20.0], [20, 20, 20, 20]),
+                ([0.0, 20.0, 640.0, 20.0], [640, 20, 640, 20]),
+            ],
+        ),
+        (
+            r#"<div><i style="float: right; width: 20px; height: 20px"></i><div style="display: flow-root; margin: 10px 0">a</div></div>"#,
+            &[
+                ([0.0, 10.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([620.0, 10.0, 20.0, 20.0], [20, 20, 20, 20]),
+                ([0.0, 10.0, 620.0, 20.0], [620, 20, 620, 20]),
+            ],
+        ),
+        (
+            r#"<div style="width: 200px">is<div style="float: right; margin: 10px; width: 170px"></div><div style="margin: 10px 20px; display: grid"></div></div>"#,
+            &[
+                ([0.0, 0.0, 200.0, 40.0], [200, 40, 200, 40]),
+                ([20.0, 30.0, 170.0, 0.0], [170, 0, 170, 0]),
+                ([20.0, 40.0, 160.0, 0.0], [160, 0, 160, 0]),
+            ],
+        ),
+        (
+            r#"<div style="width: 400px">every while in every every ever editor<div style="float: right; margin: 14px 8px; width: 50px; height: 48px"></div><div>again</div><div><div style="margin: 18px 16px; display: grid"><div style="height: 72px"></div></div></div></div>"#,
+            &[
+                ([0.0, 0.0, 400.0, 130.0], [400, 130, 400, 130]),
+                ([342.0, 14.0, 50.0, 48.0], [50, 48, 50, 48]),
+                ([0.0, 20.0, 400.0, 20.0], [400, 20, 400, 20]),
+                ([0.0, 58.0, 400.0, 72.0], [400, 72, 400, 72]),
+                ([16.0, 58.0, 318.0, 72.0], [318, 72, 318, 72]),
+                ([16.0, 58.0, 318.0, 72.0], [318, 72, 318, 72]),
+            ],
+        ),
+        (
+            r#"<div><div style="width: 100px"><i style="float: right; width: 50px; height: 20px"></i></div><div style="width: max-content; display: flow-root">block</div></div>"#,
+            &[
+                ([0.0, 0.0, 640.0, 20.0], [640, 20, 640, 20]),
+                ([0.0, 0.0, 100.0, 0.0], [100, 0, 100, 20]),
+                ([50.0, 0.0, 50.0, 20.0], [50, 20, 50, 20]),
+                ([0.0, 0.0, 35.03, 20.0], [35, 20, 35, 20]),
+            ],
+        ),
+    ]);
+}
+
+#[test]
+fn a_word_takes_the_float_in_it_along() {
+    check(&[
+        (
+            r#"<div style="width: 128px">order note everythe every typing typing<i style="float: right; width: 38px; height: 10px"></i>a</div>"#,
+            &[
+                ([0.0, 0.0, 128.0, 80.0], [128, 80, 128, 80]),
+                ([90.0, 60.0, 38.0, 10.0], [38, 10, 38, 10]),
+            ],
+        ),
+        (
+            r#"<div style="width: 90px">contin in<i style="float: left; width: 35px; height: 5px"></i>block and</div>"#,
+            &[
+                ([0.0, 0.0, 90.0, 60.0], [90, 60, 90, 60]),
+                ([0.0, 20.0, 35.0, 5.0], [35, 5, 35, 5]),
+            ],
+        ),
+        (
+            r#"<div style="width: 200px">block continues typing keeps <span>every note</span> <i style="float: right; width: 128px; height: 10px"></i>xx</div>"#,
+            &[
+                ([0.0, 0.0, 200.0, 60.0], [200, 60, 200, 60]),
+                ([0.0, 21.0, 70.05, 17.0], [0, 0, 0, 0]),
+                ([72.0, 20.0, 128.0, 10.0], [128, 10, 128, 10]),
+            ],
+        ),
+        (
+            r#"<div style="width: 200px; white-space: nowrap"><i style="float: left; width: 50px; height: 10px"></i>every note keeps typing in order</div>"#,
+            &[
+                ([0.0, 0.0, 200.0, 20.0], [200, 20, 263, 20]),
+                ([0.0, 0.0, 50.0, 10.0], [50, 10, 50, 10]),
+            ],
+        ),
+        (
+            r#"<div style="width: 100px"><div style="display: inline-block"><i style="float: left; width: 20px; height: 10px"></i></div>a</div>"#,
+            &[
+                ([0.0, 0.0, 100.0, 20.0], [100, 20, 100, 20]),
+                ([0.0, 5.0, 20.0, 10.0], [20, 10, 20, 10]),
+                ([0.0, 5.0, 20.0, 10.0], [20, 10, 20, 10]),
+            ],
+        ),
+    ]);
+}

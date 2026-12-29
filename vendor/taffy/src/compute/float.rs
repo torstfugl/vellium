@@ -54,6 +54,12 @@ const NONE: f32 = f32::NEG_INFINITY;
 pub struct BfcSlot {
     /// Where the next slot to try starts, if there are floats at or below this one
     pub next: Option<f32>,
+    /// Whether a float takes some of the containing block's width there. If not, a box that is too
+    /// wide sticks out.
+    pub beside: bool,
+    /// Whether the floats on the two sides, or one and a margin, leave no space between them, not
+    /// even an empty one
+    pub crossed: bool,
     /// The x position of the start of the slot (border box edge)
     pub x: f32,
     /// The y position of the start of the slot
@@ -282,7 +288,7 @@ impl FloatRecord {
         let adjoining = |around: Option<&FloatsAround>| around.map_or([false; 2], |around| around.adjoining);
         let ends_of = |around: Option<&FloatsAround>| {
             let ends = around.map_or([NONE; 3], |around| [around.cleared[0], around.cleared[1], around.ceiling]);
-            (ends.map(|end| end.max(top)), around.map(|around| around.strut))
+            (ends.map(|end| end.max(top)), around.map_or(CollapsibleMarginSet::ZERO, |around| around.strut))
         };
         near(old).eq(near(new)) && adjoining(old) == adjoining(new) && (!ends || ends_of(old) == ends_of(new))
     }
@@ -413,8 +419,11 @@ impl FloatContext {
         from: f32,
         adjoining: [bool; 2],
         strut: CollapsibleMarginSet,
+        has_floats: bool,
     ) -> (Option<Rc<FloatsAround>>, f32) {
-        if self.is_empty() {
+        // Without floats around it, the margins count for those in the block.
+        let needs_strut = has_floats && strut != CollapsibleMarginSet::ZERO;
+        if self.is_empty() && !needs_strut {
             return (None, NONE);
         }
         let y = at.y + from;
@@ -443,7 +452,8 @@ impl FloatContext {
         let cleared = [Clear::Left, Clear::Right].map(|side| end(self.end_of(side)));
         let ceiling = end(self.lowest_top());
         let above = snap(self.lowest() - at.y).min(from);
-        if floats.is_empty() && cleared == [NONE; 2] && ceiling == NONE && adjoining == [false; 2] {
+        let ends = [cleared[0], cleared[1], ceiling];
+        if floats.is_empty() && ends == [NONE; 3] && adjoining == [false; 2] && !needs_strut {
             return (None, above);
         }
         (Some(Rc::new(FloatsAround { floats, cleared, ceiling, adjoining, strut })), above)
@@ -503,6 +513,11 @@ impl FloatContext {
         }
         self.asked.ends = true;
         Some(self.end_of(clear)).filter(|&end| end != NONE)
+    }
+
+    /// Notes that the ends of the floats and the margins above the block count
+    pub fn ask_ends(&mut self) {
+        self.asked.ends = true;
     }
 
     /// The end of the lowest float in the block
@@ -687,14 +702,25 @@ impl FloatContext {
             .filter(|float| float.top > y && float.top >= y + min_height && beside.is_narrowed_by(float))
             .map(|float| float.top - y)
             .fold(f32::INFINITY, f32::min);
-        let has_float = [beside.left.is_some(), beside.right.is_some()];
+        let edges = [containing_block_insets.left, width - containing_block_insets.right];
+        let has_float =
+            [beside.left.is_some_and(|left| left > edges[0]), beside.right.is_some_and(|right| right < edges[1])];
         let insets = FloatInsets::new(beside.left.unwrap_or(0.0), width - beside.right.unwrap_or(width));
 
         let margin_insets = containing_block_insets + margins;
         let next = self.next_end(y);
         if next.is_none() {
             let border_width = width - margin_insets.left - margin_insets.right;
-            return BfcSlot { next, x: margin_insets.left, y, border_width, stretch_width: border_width, height };
+            return BfcSlot {
+                next,
+                beside: false,
+                crossed: false,
+                x: margin_insets.left,
+                y,
+                border_width,
+                stretch_width: border_width,
+                height,
+            };
         }
         let lead = match direction {
             Direction::Ltr => FloatDirection::Left,
@@ -703,6 +729,9 @@ impl FloatContext {
         let trail = lead.opposite();
         let mut fit_insets = FloatInsets::ZERO;
         let mut stretch_insets = FloatInsets::ZERO;
+        // With a float on either side, no negative margin goes past the edges of the block.
+        let is_beside = has_float != [false; 2];
+        let margin_insets = if is_beside { margin_insets.max(containing_block_insets) } else { margin_insets };
         fit_insets[lead] =
             if has_float[lead as usize] { insets[lead].max(margin_insets[lead]) } else { margin_insets[lead] };
         stretch_insets[lead] = fit_insets[lead];
@@ -715,11 +744,16 @@ impl FloatContext {
         };
         stretch_insets[trail] =
             if has_float[trail as usize] { insets[trail].max(margin_insets[trail]) } else { margin_insets[trail] };
+        let border_width = width - fit_insets.left - fit_insets.right;
+        let without_margins =
+            width - insets.left.max(containing_block_insets.left) - insets.right.max(containing_block_insets.right);
         BfcSlot {
             next,
+            beside: is_beside,
+            crossed: has_float == [true; 2] && beside.left > beside.right || border_width < without_margins.min(0.0),
             x: fit_insets.left,
             y,
-            border_width: width - fit_insets.left - fit_insets.right,
+            border_width,
             stretch_width: width - stretch_insets.left - stretch_insets.right,
             height,
         }

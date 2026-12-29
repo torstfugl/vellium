@@ -895,6 +895,18 @@ impl Inline {
             .sum()
     }
 
+    /// Whether the lines have text that wraps, or boxes.
+    fn wraps(&self) -> bool {
+        use style::computed_values::text_wrap_mode::T as Wrap;
+        let is_box =
+            |object: &Object| object.kind == InlineBoxKind::InFlow && object.edge.is_none();
+        self.objects.iter().any(is_box)
+            || self
+                .segments
+                .iter()
+                .any(|segment| segment.css.get_inherited_text().text_wrap_mode == Wrap::Wrap)
+    }
+
     /// The widest spaces in the text that would not hang at the end of a line,
     /// see `unhung_spaces`.
     fn loose_spaces(&self, layout: &mut TextLayout<TextBrush>) -> f32 {
@@ -920,6 +932,34 @@ impl Inline {
             }
         }
         widest
+    }
+
+    /// Notes the widths of the spaces right before floats. As in Chromium, a
+    /// space in a Text node of its own, right after another one, keeps its room.
+    fn note_spaces(&self, layout: &mut TextLayout<TextBrush>, floats: &mut [beside::Float]) {
+        let mut broken = false;
+        let is_float = |object: &&Object| object.kind == InlineBoxKind::CustomOutOfFlow;
+        for (float, object) in floats.iter_mut().zip(self.objects.iter().filter(is_float)) {
+            let Some(before) = self.text[..object.index].strip_suffix(' ') else {
+                continue;
+            };
+            let last = before.chars().next_back().map_or(0, char::len_utf8);
+            let start = before.len() - last;
+            let mut nodes = Vec::new();
+            self.push_ranges(start..object.index, &mut nodes);
+            let owner = |byte| {
+                let segment = self.segments.iter().find(|s| s.range.contains(&byte));
+                segment.map(|segment| segment.owner)
+            };
+            if nodes.len() == 2 && owner(start) == owner(before.len()) {
+                continue;
+            }
+            if !std::mem::replace(&mut broken, true) {
+                layout.break_all_lines(None);
+            }
+            let space = parley::Cluster::from_byte_index(layout, before.len());
+            float.space = space.map_or(0.0, |space| space.advance());
+        }
     }
 
     /// The width of a line without the spaces that hang where it wraps.
@@ -1321,6 +1361,7 @@ impl BoxTree<'_> {
                     id: usize::from(child) as u64,
                     size: computed.size + edges,
                     side: style.float.float_direction().expect("a float"),
+                    space: 0.0,
                     clear: style.clear,
                 });
                 objects.push((
@@ -1559,15 +1600,20 @@ impl BoxTree<'_> {
                         }
                     };
                     let loose = inline.loose_spaces(&mut layout);
+                    inline.note_spaces(&mut layout, &mut floats);
                     around.set_width(width.max(0.0));
                     float_width = open.then_some(width);
-                    let indent = beside::Indent {
-                        amount: indent,
-                        hanging,
-                        each_line,
+                    let text = beside::Lines {
+                        indent: beside::Indent {
+                            amount: indent,
+                            hanging,
+                            each_line,
+                        },
+                        loose,
+                        drops: inline.wraps(),
                     };
                     (float_places, line_ends) =
-                        beside::break_lines(&mut layout, indent, loose, around, &floats);
+                        beside::break_lines(&mut layout, text, around, &floats);
                     return layout;
                 }
                 let limit = match available.width {

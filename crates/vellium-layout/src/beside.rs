@@ -11,6 +11,9 @@ pub(crate) struct Float {
     /// The size of its margin box.
     pub size: Size<f32>,
     pub side: FloatDirection,
+    /// The width of a space before it, which goes if nothing comes after the
+    /// float on the line.
+    pub space: f32,
     pub clear: Clear,
 }
 
@@ -41,14 +44,25 @@ impl Indent {
 /// As in Chromium, what is less than a 64th of a pixel too wide fits.
 const EPSILON: f32 = 1.0 / 64.0;
 
+/// How the text of a paragraph goes on lines.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Lines {
+    pub indent: Indent,
+    /// How wide the spaces can be that a line ends with and that Parley counts
+    /// in its width.
+    pub loose: f32,
+    /// Whether a line with no room beside the floats goes below them. In
+    /// Chromium, text that does not wrap and edges of inline boxes with nothing
+    /// in them do not.
+    pub drops: bool,
+}
+
 /// Breaks the lines in the space that floats leave them. Returns the corners of
 /// the margin boxes of `floats`, which are in the order of the text, and where
-/// each line ends. `loose` is how wide the spaces can be that a line ends with
-/// and that Parley counts in its width.
+/// each line ends.
 pub(crate) fn break_lines(
     layout: &mut TextLayout<TextBrush>,
-    indent: Indent,
-    loose: f32,
+    text: Lines,
     block: &mut BlockContext<'_>,
     floats: &[Float],
 ) -> (Vec<Point<f32>>, Vec<f32>) {
@@ -62,7 +76,7 @@ pub(crate) fn break_lines(
         let mut before = (block.mark_floats(), places.clone());
         let mut top = start.line_y() as f32;
         let mut height = 0.0;
-        let line_indent = indent.after(last);
+        let line_indent = text.indent.after(last);
         // Floats that go below this line, and those in a word that the line has
         // no room for.
         let mut waiting = Vec::new();
@@ -101,7 +115,8 @@ pub(crate) fn break_lines(
                 }
                 let float = floats[index];
                 let leads = met.advance == 0.0;
-                let fits = line_indent + met.advance + float.size.width <= slot.width + EPSILON
+                let fits = line_indent + met.advance - float.space + float.size.width
+                    <= slot.width + EPSILON
                     && block.lets_float_start_at(top, float.clear);
                 if !waiting.is_empty() || !leads && !fits {
                     waiting.push(index);
@@ -133,9 +148,10 @@ pub(crate) fn break_lines(
             let retry = if !stays {
                 ends_at = Some(line_indent + width.max(0.0) + EPSILON);
                 Some((top, height))
-            } else if width > 0.0
+            } else if text.drops
+                && width > 0.0
                 && above.beside
-                && line_indent + width > slot.width + loose + EPSILON
+                && line_indent + width > slot.width + text.loose + EPSILON
                 && let Some(next) = above.next
             {
                 Some((next, 0.0))

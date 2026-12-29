@@ -382,6 +382,7 @@ impl BoxTree<'_> {
                     // block around it, so an inline-block keeps the
                     // baseline of a line box before the table.
                     if child.style.position.is_out_of_flow()
+                        || child.style.float.is_floated()
                         || child.style.overflow.y != taffy::Overflow::Visible
                         || matches!(child.content, Content::Table(_))
                     {

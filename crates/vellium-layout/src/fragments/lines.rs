@@ -263,7 +263,10 @@ impl Emitter<'_, '_> {
                             let x = [origin.x + item.x, item.width];
                             slices.edge(self.document, data.owner, owner, x, margin, left);
                         } else {
-                            if let Some(ancestor) = self.around_on_line(child) {
+                            // A float is in no inline box.
+                            if item.kind != InlineBoxKind::CustomOutOfFlow
+                                && let Some(ancestor) = self.around_on_line(child)
+                            {
                                 let x = origin.x + item.x;
                                 slices.inside(self.document, ancestor, owner, x, item.width);
                             }
