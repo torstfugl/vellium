@@ -808,26 +808,39 @@ impl<'a> Finder<'a, '_> {
                 ..rect
             }
         };
-        let chosen = if matches!(
-            fragment.style.stacking.display,
-            DisplayKind::Flex
-                | DisplayKind::InlineFlex
-                | DisplayKind::Grid
-                | DisplayKind::InlineGrid
-                | DisplayKind::Table
-        ) {
+        let mut in_flow = candidates
+            .iter()
+            .copied()
+            .filter(|candidate| {
+                let floating =
+                    matches!(candidate.0, Candidate::Box(child) if child.style.stacking.floating);
+                !floating && bounds(candidate).size.height > 0.0
+            })
+            .peekable();
+        let chosen = if in_flow.peek().is_none()
+            || matches!(
+                fragment.style.stacking.display,
+                DisplayKind::Flex
+                    | DisplayKind::InlineFlex
+                    | DisplayKind::Grid
+                    | DisplayKind::InlineGrid
+                    | DisplayKind::Table
+            ) {
             candidates
                 .iter()
                 .copied()
                 .min_by(|a, b| distance(bounds(a), point).total_cmp(&distance(bounds(b), point)))
                 .unwrap_or(last)
         } else {
-            // Block flow takes the first child that ends below the point.
-            candidates
-                .iter()
-                .copied()
-                .find(|candidate| point.y < bounds(candidate).max_y())
-                .unwrap_or(last)
+            // Block flow takes the first child that ends below the point, and
+            // passes over floats and empty boxes.
+            let mut lowest = last;
+            in_flow
+                .find(|candidate| {
+                    lowest = *candidate;
+                    point.y < bounds(candidate).max_y()
+                })
+                .unwrap_or(lowest)
         };
         match chosen.0 {
             Candidate::Flow(flow) => self.in_flow(flow),

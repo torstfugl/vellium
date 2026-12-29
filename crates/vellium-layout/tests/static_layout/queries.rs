@@ -2308,6 +2308,44 @@ fn text_rects_and_carets_follow_transforms_and_scroll_offsets() {
 }
 
 #[test]
+fn a_caret_beside_a_float_goes_to_the_text_there() {
+    let mut f = Fixture::new(&format!(
+        "{TEXT_CSS}
+        div {{ width: 300px; display: flow-root }}
+        p {{ margin: 20px 0 0 }}
+        i {{ float: left; width: 80px; height: 80px }}
+        b {{ float: right; width: 50px; height: 20px }}"
+    ));
+    let text = |f: &mut Fixture, parent, name, text| {
+        let element = f.element(parent, name, &[]);
+        f.text(element, text);
+        element + 1
+    };
+    let page = f.element(BODY, "div", &[]);
+    let float = text(&mut f, page, "i", "ab");
+    let one = text(&mut f, page, "p", "cd");
+    let two = text(&mut f, page, "p", "ef");
+    let floats = f.element(BODY, "div", &[]);
+    let left = text(&mut f, floats, "i", "gh");
+    let right = text(&mut f, floats, "b", "ij");
+    let pack = f.pack();
+    let (engine, _updates) = text_engine(&pack);
+    let mut engine = engine.with_editing_platform(vellium_layout::EditingPlatform::Unix);
+    let frame = input();
+    let mut at = |hit, x, y| caret_at(&mut engine, &frame, hit, x, y);
+
+    assert_eq!(at(float - 1, 60.0, 5.0), Some((float, 2)));
+    // Outside the float it is passed over for the paragraphs.
+    assert_eq!(at(page, 250.0, 10.0), Some((one, 0)));
+    assert_eq!(at(page, 350.0, 30.0), Some((one, 2)));
+    assert_eq!(at(page, 250.0, 50.0), Some((two, 0)));
+    assert_eq!(at(page, 350.0, 70.0), Some((two, 2)));
+    // With nothing but floats the nearest one has the caret.
+    assert_eq!(at(floats, 100.0, 90.0), Some((left, 2)));
+    assert_eq!(at(floats, 240.0, 90.0), Some((right, 0)));
+}
+
+#[test]
 fn caret_positions_round_to_glyph_edges_and_clamp_to_line_boundaries() {
     let mut f = Fixture::new(&format!(
         "{TEXT_CSS}
