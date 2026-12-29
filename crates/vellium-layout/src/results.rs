@@ -8,6 +8,8 @@ use taffy::{
     BlockContext, BlockPlace, FloatRecord, LayoutInput, LayoutOutput, RequestedAxis, RunMode,
 };
 
+use crate::clamp::{Lines, Used};
+
 /// Flex boxes in one another ask the inner ones in ever more ways. One that
 /// forgets an answer measures all that is in it again, and so does each box
 /// around it. Most boxes keep one or two.
@@ -31,6 +33,8 @@ pub(crate) struct Answer {
     pub output: LayoutOutput,
     /// What it had from the floats around it, and the floats in it.
     pub floats: Option<Rc<FloatRecord>>,
+    /// What it did with the lines in the question.
+    pub used: Option<Used>,
 }
 
 #[derive(Clone, Debug)]
@@ -39,12 +43,14 @@ pub(crate) struct Question {
     /// Whether the box shares its parent's block formatting context, so that
     /// its margins can collapse with those around it. This has the floats there.
     pub in_block: Option<BlockPlace>,
+    /// How many lines it can have, in a box with `-webkit-line-clamp`.
+    pub lines: Option<Lines>,
 }
 
 impl Question {
     /// Whether a full layout for the other question gives the same.
     pub fn is_like(&self, other: &Self) -> bool {
-        same_layout(&self.input, &other.input)
+        same_layout(&self.input, &other.input) && self.lines == other.lines
     }
 }
 
@@ -54,8 +60,9 @@ impl Results {
     pub fn get(
         &self,
         input: &LayoutInput,
+        lines: Option<Lines>,
         mut block: Option<&mut BlockContext<'_>>,
-    ) -> Option<LayoutOutput> {
+    ) -> Option<&Answer> {
         let mut fits = |answer: &Answer| match &mut block {
             Some(block) => block.reuse(&answer.floats),
             None => answer.floats.is_none(),
@@ -63,20 +70,19 @@ impl Results {
         match input.run_mode {
             RunMode::PerformLayout => self
                 .full
-                .as_ref()
-                .filter(|full| same_layout(&full.question.input, input) && fits(full))
-                .map(|full| full.output.clone()),
-            RunMode::ComputeSize => self
-                .sizes
-                .iter()
-                .find(|answer| {
-                    let known = &answer.question.input;
-                    same_constraints(known, input)
-                        && (known.axis == RequestedAxis::Both || known.axis == input.axis)
-                        && known.parent_size == input.parent_size
-                        && fits(answer)
+                .as_deref()
+                .filter(|full| {
+                    full.question.lines == lines && same_layout(&full.question.input, input)
                 })
-                .map(|answer| answer.output.clone()),
+                .filter(|full| fits(full)),
+            RunMode::ComputeSize => self.sizes.iter().find(|answer| {
+                let known = &answer.question.input;
+                answer.question.lines == lines
+                    && same_constraints(known, input)
+                    && (known.axis == RequestedAxis::Both || known.axis == input.axis)
+                    && known.parent_size == input.parent_size
+                    && fits(answer)
+            }),
             RunMode::PerformHiddenLayout => None,
         }
     }

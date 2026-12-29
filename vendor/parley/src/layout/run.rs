@@ -155,7 +155,10 @@ impl<'a, B: Brush> Run<'a, B> {
 
     /// Returns `true` if the run has right-to-left directionality.
     pub fn is_rtl(&self) -> bool {
-        self.shaped.bidi_level.is_rtl()
+        // Vellium: white space at the end of a line can have another direction than its run.
+        self.line_data
+            .map_or(self.shaped.bidi_level, |item| item.bidi_level)
+            .is_rtl()
     }
 
     /// Returns the cluster range for the run.

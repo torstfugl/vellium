@@ -430,7 +430,13 @@ const FLOATS: [Declaration; 45] = [
     ("text-indent", "20px"),
 ];
 /// How lines break and where they go.
-const TEXTS: [Declaration; 34] = [
+const TEXTS: [Declaration; 40] = [
+    ("display", "-webkit-box"),
+    ("display", "-webkit-box"),
+    ("-webkit-box-orient", "vertical"),
+    ("-webkit-box-orient", "vertical"),
+    ("-webkit-line-clamp", "2"),
+    ("-webkit-line-clamp", "3"),
     ("white-space", "normal"),
     ("white-space", "pre"),
     ("white-space", "pre-wrap"),

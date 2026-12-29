@@ -52,6 +52,7 @@
     {"name":"-webkit-border-radius","kind":"alias","of":"border-radius","support":"supported","cssSupports":true},
     {"name":"-webkit-border-top-left-radius","kind":"alias","of":"border-top-left-radius","support":"supported","cssSupports":true},
     {"name":"-webkit-border-top-right-radius","kind":"alias","of":"border-top-right-radius","support":"supported","cssSupports":true},
+    {"name":"-webkit-box-orient","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"-webkit-box-shadow","kind":"alias","of":"box-shadow","support":"supported","cssSupports":true},
     {"name":"-webkit-box-sizing","kind":"alias","of":"box-sizing","support":"supported","cssSupports":true},
     {"name":"-webkit-clip-path","kind":"alias","of":"clip-path","support":"exceptions","gaps":[{"consumer":"paint","values":"containing","list":["url("]}],"cssSupports":true},
@@ -65,6 +66,7 @@
     {"name":"-webkit-flex-wrap","kind":"alias","of":"flex-wrap","support":"supported","cssSupports":true},
     {"name":"-webkit-font-feature-settings","kind":"alias","of":"font-feature-settings","support":"supported","cssSupports":true},
     {"name":"-webkit-justify-content","kind":"alias","of":"justify-content","support":"supported","cssSupports":true},
+    {"name":"-webkit-line-clamp","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"-webkit-mask","kind":"alias","of":"mask","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"-webkit-mask-clip","kind":"alias","of":"mask-clip","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"-webkit-mask-composite","kind":"alias","of":"mask-composite","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
@@ -326,7 +328,6 @@
     {"name":"left","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"letter-spacing","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"line-break","kind":"longhand","support":"supported","cssSupports":true},
-    {"name":"line-clamp","kind":"longhand","support":"dropped","noOps":["none","auto","normal"],"cssSupports":false},
     {"name":"line-height","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"list-style","kind":"shorthand","support":"supported","cssSupports":true},
     {"name":"list-style-image","kind":"longhand","support":"supported","cssSupports":true},
@@ -523,5 +524,5 @@
     {"name":"@view-transition","kept":false,"example":"@view-transition { navigation: auto }"},
     {"name":"@custom-media","kept":false,"example":"@custom-media --narrow (max-width: 30em);"}
   ],
-  "unknownGapProperties": ["-moz-tab-size","-webkit-line-clamp","column-fill","shape-image-threshold","shape-margin","shape-outside","transform-box"]
+  "unknownGapProperties": ["column-fill","shape-image-threshold","shape-margin","shape-outside","transform-box"]
 }

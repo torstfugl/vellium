@@ -353,3 +353,12 @@ shadow tree. The embedding writes the list markers.
 In `servo/selector_parser.rs`, a selector list with an unknown `::-webkit-`
 name keeps its other selectors, as in Gecko and Chromium. `@supports` does not
 know the name. `::-webkit-scrollbar-track-piece` is one of the scrollbar parts.
+
+## Clamp lines in Servo builds
+
+In `properties/longhands.toml`, `-webkit-line-clamp` and `-webkit-box-orient`
+are longhands of Servo builds, as in Chromium, which has no `line-clamp`. In
+`values/specified/box.rs`, `display` takes `-webkit-box` and
+`-webkit-inline-box`, and `-webkit-line-clamp` only its old syntax.
+`style_adjuster.rs` makes a `-webkit-box` that clamps lines a block container, as
+in Gecko builds. The embedding layout engine does the rest.

@@ -19,7 +19,7 @@ use super::{
 };
 use crate::{
     Id, decorations, editing,
-    inline::{Inline, OverflowMarker, collapses_spaces},
+    inline::{Inline, MarkedLine, collapses_spaces},
     inline_paint::{PaintedSlice, Slices, WithBlocks},
     paint,
     relative::Piece,
@@ -219,7 +219,7 @@ impl Emitter<'_, '_> {
         let mut strips = Vec::new();
         let listed = self.glyphs.remove(&node);
         // They are for these lines if nothing in them is painted in its own way.
-        let listed = listed.filter(|_| highlight.is_none() && inline.overflow_marker.is_none());
+        let listed = listed.filter(|_| highlight.is_none() && !inline.has_marker());
         let mut listed = listed.map(Vec::into_iter);
         let mut lister = Lister::default();
         for (line_index, line) in layout.lines().take(line_count).enumerate() {
@@ -234,16 +234,18 @@ impl Emitter<'_, '_> {
             let mut parts = Parts::new(line_id);
             let mut slices = Slices::new(&mut with_blocks);
             let parent_kind = self.fragments.nodes[&parent].kind;
-            let marker = inline
-                .overflow_marker
-                .as_ref()
-                .filter(|marker| inline.line_width(&line, layout.is_rtl()) > marker.width);
-            let aligned_start = origin.x + metrics.inline_min_coord + metrics.offset;
-            let marker_x = marker.map(|marker| {
-                let start = metrics.inline_min_coord + metrics.offset;
-                origin.x + marker.place(&line, start, layout.is_rtl())
+            let line_width = Inline::line_width(&line);
+            let last_shown = inline.last_shown.as_deref();
+            let last_shown = last_shown.filter(|(last, _)| *last == line_index);
+            let marker = last_shown.map(|(_, marker)| marker).or_else(|| {
+                let marker = inline.overflow_marker.as_deref();
+                marker.filter(|marker| line_width > marker.width)
             });
-            let mut decoration_extent = [aligned_start, aligned_start + metrics.advance];
+            let aligned_start = origin.x + metrics.inline_min_coord + metrics.offset;
+            inline.placed_by_width |= marker.is_some();
+            let marked = marker.map(|marker| marker.on(&line, line_width, layout.is_rtl()));
+            let marker_x = marked.as_ref().map(|marked| origin.x + marked.x);
+            let mut decoration_extent = [aligned_start, aligned_start + line.justified_advance()];
             if layout.is_rtl() {
                 decoration_extent[0] += metrics.hanging_advance;
                 if let (Some(marker), Some(x)) = (marker, marker_x) {
@@ -256,7 +258,7 @@ impl Emitter<'_, '_> {
                 }
             }
             // The space where the text wraps is not in an inline box.
-            let mut kept = [aligned_start, aligned_start + metrics.advance];
+            let mut kept = [aligned_start, aligned_start + line.justified_advance()];
             if layout.is_rtl() {
                 kept[0] += metrics.hanging_advance;
             } else {
@@ -319,15 +321,14 @@ impl Emitter<'_, '_> {
                             first_byte,
                         } = known.unwrap_or_else(|| {
                             let show = |glyph: &Glyph, bytes: Option<&Range<usize>>| {
-                                let fits = |marker: &OverflowMarker| {
-                                    marker.leaves_room([glyph.x, glyph.advance], layout.is_rtl())
-                                };
+                                let fits =
+                                    |marked: &MarkedLine| marked.shows([glyph.x, glyph.advance]);
                                 let is_selected = |bytes: &Range<usize>| {
                                     text_positions
                                         .as_ref()
                                         .is_some_and(|p| p.selected_at_byte(bytes.start))
                                 };
-                                if !marker.is_none_or(|marker| fits(marker)) {
+                                if !marked.as_ref().is_none_or(fits) {
                                     Shown::Not
                                 } else if highlight.is_some() && bytes.is_some_and(is_selected) {
                                     Shown::Selected
@@ -924,7 +925,7 @@ pub(super) fn only_widened(inline: &Inline, out: &Output) -> bool {
         return false;
     };
     inline.edit.is_none()
-        && inline.overflow_marker.is_none()
+        && !inline.has_marker()
         && !inline.placed_by_width
         // Their offsets can be parts of the size of the block.
         && inline.relatives.is_empty()
@@ -940,6 +941,8 @@ pub(super) fn only_widened(inline: &Inline, out: &Output) -> bool {
             old.text_range() == new.text_range()
                 && old.break_reason() == new.break_reason()
                 && *old.metrics() == metrics
+                // `text-align-last` can justify the last line alone.
+                && old.justified_advance() == new.justified_advance()
         })
 }
 

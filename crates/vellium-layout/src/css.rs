@@ -22,7 +22,7 @@ pub(crate) mod stylo {
     pub(crate) use style::values::specified::align::{AlignFlags, ContentDistribution};
     pub(crate) use style::values::specified::border::BorderStyle;
     pub(crate) use style::values::specified::box_::{
-        Clear, Display, DisplayInside, DisplayOutside, Float, Overflow,
+        BoxOrient, Clear, Display, DisplayInside, DisplayOutside, Float, Overflow,
     };
     pub(crate) use style::values::specified::position::GridTemplateAreas;
     pub(crate) use style::values::specified::position::NamedArea;
@@ -675,13 +675,19 @@ impl Calcs {
         let direction_value = *css.get_direction();
         let rtl = direction_value == stylo::Direction::Rtl;
         let display_value = match display.inside() {
-            stylo::DisplayInside::Flex => taffy::Display::Flex,
+            stylo::DisplayInside::Flex | stylo::DisplayInside::WebkitBox => taffy::Display::Flex,
             stylo::DisplayInside::Grid | stylo::DisplayInside::Table => taffy::Display::Grid,
             stylo::DisplayInside::FlowRoot => taffy::Display::FlowRoot,
             stylo::DisplayInside::None => taffy::Display::None,
             // As in Chromium, a size container has a formatting context of its own.
             _ if is_size_container(css) => taffy::Display::FlowRoot,
             _ => taffy::Display::Block,
+        };
+        let legacy_box = display.inside() == stylo::DisplayInside::WebkitBox;
+        let flex_direction = match css.get_box()._webkit_box_orient {
+            _ if !legacy_box => flex_direction(pos.flex_direction),
+            stylo::BoxOrient::Horizontal => taffy::FlexDirection::Row,
+            stylo::BoxOrient::Vertical => taffy::FlexDirection::Column,
         };
         let border_size = |width: &stylo::BorderSideWidth, edge: stylo::BorderStyle| {
             LengthPercentage::length(if edge.none_or_hidden() {
@@ -773,8 +779,12 @@ impl Calcs {
             justify_items: default_item_alignment((pos.justify_items.computed.0).0, rtl),
             justify_self: item_alignment(pos.justify_self.0, rtl),
             text_align: text_align(*css.get_text_align()),
-            flex_direction: flex_direction(pos.flex_direction),
-            flex_wrap: flex_wrap(pos.flex_wrap),
+            flex_direction: flex_direction,
+            flex_wrap: if legacy_box {
+                taffy::FlexWrap::NoWrap
+            } else {
+                flex_wrap(pos.flex_wrap)
+            },
             flex_grow: pos.flex_grow.0,
             flex_shrink: pos.flex_shrink.0,
             flex_basis: match &pos.flex_basis {

@@ -13,6 +13,7 @@ use taffy::{
 use vellium_types::fragment::FragmentKind;
 
 use crate::{
+    clamp::{Clamp, Used},
     results::{Answer, Question},
     tree::{BoxTree, Content},
 };
@@ -170,24 +171,38 @@ impl BoxTree<'_> {
     fn compute(
         &mut self,
         id: Id,
+        input: LayoutInput,
+        block: Option<&mut BlockContext<'_>>,
+    ) -> LayoutOutput {
+        self.answer(id, input, block).0
+    }
+
+    /// The layout of a box, and what it did with the lines it could have.
+    fn answer(
+        &mut self,
+        id: Id,
         mut input: LayoutInput,
         mut block: Option<&mut BlockContext<'_>>,
-    ) -> LayoutOutput {
+    ) -> (LayoutOutput, Option<Used>) {
         if fits_content_height(&self[id].style) {
             input.known_dimensions_are_definite.height = false;
         }
+        let lines = self.lines_for(id, &input);
         let question = Question {
             input,
             in_block: block.as_ref().map(|block| block.place()),
+            lines,
         };
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         if full && self.placing {
             self[id].asked = Some(question.clone());
         }
         self.counts.taffy_calls += 1;
-        if let Some(output) = self[id].cache.get(&input, block.as_deref_mut()) {
+        if let Some(answer) = self[id].cache.get(&input, lines, block.as_deref_mut()) {
+            let (output, used) = (answer.output.clone(), answer.used);
             self.counts.taffy_cache_hits += 1;
-            return output;
+            self.pass_lines(id, &input, used);
+            return (output, used);
         }
         if full {
             if self.is_segment(id) {
@@ -203,42 +218,70 @@ impl BoxTree<'_> {
             }
         }
         let outer = std::mem::replace(&mut self.placing, full);
-        let mut output = self.compute_uncached(id, input, block.as_deref_mut());
-        let mut floats = None;
-        if let Some(block) = block {
-            while block.missed_floats() && block.restart_with_missed() {
-                output = self.compute_uncached(id, input, Some(block));
+        let around = self.clamp;
+        let output = loop {
+            self.clamp = lines.map(Clamp::new);
+            let output = match self[id].clamps {
+                Some(count) => self.compute_clamped(id, input, block.as_deref_mut(), count),
+                None => self.compute_uncached(id, input, block.as_deref_mut()),
+            };
+            let again = block
+                .as_mut()
+                .is_some_and(|block| block.missed_floats() && block.restart_with_missed());
+            if !again {
+                break output;
             }
-            floats = block.finish();
+        };
+        if full && lines.is_some() {
+            self.note_end(id);
         }
+        let floats = block.and_then(|block| block.finish());
+        let used = self.clamp.map(|clamp| clamp.used());
+        self.clamp = around;
         self.placing = outer;
         self[id].cache.store(Answer {
             question,
             output: output.clone(),
             floats,
+            used,
         });
-        output
+        self.pass_lines(id, &input, used);
+        (output, used)
     }
 
     /// Lays a box out as its parent did before.
     pub fn ask(&mut self, id: Id, question: &Question) -> LayoutOutput {
         let mut block = question.in_block.as_ref().map(BlockContext::again);
-        self.compute(id, question.input, block.as_mut())
+        self.ask_in_flow(id, question, block.as_mut()).0
+    }
+
+    fn ask_in_flow(
+        &mut self,
+        id: Id,
+        question: &Question,
+        block: Option<&mut BlockContext<'_>>,
+    ) -> (LayoutOutput, Option<Used>) {
+        self.clamp = question.lines.map(Clamp::new);
+        let answer = self.answer(id, question.input, block);
+        self.clamp = None;
+        answer
     }
 
     /// Whether a box answers a question as it did before. What comes after it
     /// can be beside the floats in it.
     pub fn answers_alike(&mut self, id: Id, before: &Answer) -> bool {
-        let Some(place) = &before.question.in_block else {
-            return self.ask(id, &before.question) == before.output;
-        };
-        let mut block = BlockContext::again(place);
-        self.compute(id, before.question.input, Some(&mut block)) == before.output
-            && !block.missed_floats()
-            && FloatRecord::is_like(&block.finish(), &before.floats)
+        let mut block = before.question.in_block.as_ref().map(BlockContext::again);
+        let (output, used) = self.ask_in_flow(id, &before.question, block.as_mut());
+        // The mark on the last line that a box shows is up to that box.
+        output == before.output
+            && used == before.used
+            && !used.is_some_and(|used| used.ends)
+            && block.is_none_or(|mut block| {
+                !block.missed_floats() && FloatRecord::is_like(&block.finish(), &before.floats)
+            })
     }
 
-    fn compute_uncached(
+    pub(crate) fn compute_uncached(
         &mut self,
         id: Id,
         mut input: LayoutInput,
@@ -376,7 +419,10 @@ impl BoxTree<'_> {
                 && !tree[id].style.contain.suppresses_baseline()
             {
                 let children = tree.layout_children(id);
-                output.baselines.last = children.iter().rev().find_map(|&child| {
+                let end = tree.clamp.and_then(|clamp| clamp.end);
+                let mut children = children.iter().rev().peekable();
+                while end.is_some() && children.next_if(|&&child| Some(child) != end).is_some() {}
+                output.baselines.last = children.find_map(|&child| {
                     let child = &tree[child];
                     // Like Chromium, a table gives no baseline to the
                     // block around it, so an inline-block keeps the
@@ -646,17 +692,20 @@ impl BoxTree<'_> {
 
 impl CacheTree for BoxTree<'_> {
     fn cache_get(&self, id: Id, input: &LayoutInput) -> Option<LayoutOutput> {
-        self[id].cache.get(input, None)
+        let answer = self[id].cache.get(input, None, None)?;
+        Some(answer.output.clone())
     }
     fn cache_store(&mut self, id: Id, input: &LayoutInput, output: LayoutOutput) {
         let question = Question {
             input: *input,
             in_block: None,
+            lines: None,
         };
         self[id].cache.store(Answer {
             question,
             output,
             floats: None,
+            used: None,
         });
     }
     fn cache_clear(&mut self, id: Id) {
@@ -707,6 +756,9 @@ impl LayoutBlockContainer for BoxTree<'_> {
     }
     fn get_block_child_style(&self, id: Id) -> &CssStyle {
         &self[id].style
+    }
+    fn last_block_child_with_height(&self, _: Id) -> Option<Id> {
+        self.clamp?.end
     }
     fn compute_block_child_layout(
         &mut self,

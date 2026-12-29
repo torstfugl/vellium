@@ -43,3 +43,5 @@ with `Vellium:` marks it. The tests are in
   they would without the group. An empty block with `clear` asks how far
   down the floats reach in the block around the group, and the group is laid out
   again only if that answer changes.
+- `block.rs`, `traits.rs`: `last_block_child_with_height` can end the content of
+  a block before its last child, as `-webkit-line-clamp` does.

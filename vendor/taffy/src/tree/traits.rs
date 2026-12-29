@@ -374,6 +374,12 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
     /// Interpreted in the container's axes (see [`LayoutPartialTree::get_core_container_style`]).
     fn get_block_child_style(&self, child_node_id: NodeId) -> Self::BlockItemStyle<'_>;
 
+    /// Vellium: the child that the content of a block ends with, where those after it add no height
+    #[inline(always)]
+    fn last_block_child_with_height(&self, _node_id: NodeId) -> Option<NodeId> {
+        None
+    }
+
     /// Compute the specified node's size or full layout given the specified constraints
     #[cfg(feature = "block_layout")]
     fn compute_block_child_layout(

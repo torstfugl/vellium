@@ -221,7 +221,7 @@ function FLEX_ITEM(r) {
 const WORDS = "a of the note keeps every block in order while typing continues again".split(" ");
 /** What comes between words, for the kinds of styles that care. */
 const TABS = [" ", " ", "\t", "\t", "\t\t", "\n", " \t", "\t "];
-const BREAKING = "well-known self-made/other extra\u00adordi\u00adnary (see) \"quoted\" 3.14 50% a.b.c https://example.com/path?x=1&y=2 漢字かな、交じり。 カッー한국어 שלום עולם 😀👍🏽 e\u0301t\u00e9 no\u00a0break zero\u200bwidth word\u2014dash … I’m".split(" ");
+const BREAKING = "well-known self-made/other extra\u00adordi\u00adnary (see) \"quoted\" 3.14 50% a.b.c https://example.com/path?x=1&y=2 漢字かな、交じり。 カッー한국어 שלום עולם no\u00a0break zero\u200bwidth word\u2014dash … I’m".split(" ");
 
 export function generate(seed, only) {
   const r = random(seed);

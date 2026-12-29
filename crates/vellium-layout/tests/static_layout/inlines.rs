@@ -177,7 +177,9 @@ pub(super) fn build(fixture: &mut Fixture, mut markup: &str) -> (HashMap<String,
     let mut open = vec![BODY];
     while !markup.is_empty() {
         let parent = *open.last().unwrap();
-        if let Some(rest) = markup.strip_prefix("</") {
+        if let Some(rest) = markup.strip_prefix("</br>") {
+            markup = rest;
+        } else if let Some(rest) = markup.strip_prefix("</") {
             open.pop();
             markup = rest.split_once('>').unwrap().1;
         } else if let Some(rest) = markup.strip_prefix('<') {
@@ -193,7 +195,9 @@ pub(super) fn build(fixture: &mut Fixture, mut markup: &str) -> (HashMap<String,
             if let Some((_, id)) = attributes.iter().find(|(name, _)| *name == "id") {
                 ids.insert((*id).to_owned(), element);
             }
-            open.push(element);
+            if name != "br" {
+                open.push(element);
+            }
             markup = rest;
         } else {
             let end = markup.find('<').unwrap_or(markup.len());

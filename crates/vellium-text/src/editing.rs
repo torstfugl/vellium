@@ -241,7 +241,7 @@ impl TextPositions {
         let bytes = line.text_range();
         let line_end = {
             let metrics = line.metrics();
-            let shown = metrics.offset + metrics.advance - metrics.hanging_advance;
+            let shown = metrics.offset + line.justified_advance() - metrics.hanging_advance;
             metrics
                 .inline_max_coord
                 .max(metrics.inline_min_coord + shown)

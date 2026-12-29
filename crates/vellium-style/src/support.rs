@@ -258,8 +258,6 @@ pub const GAPS: &[Gap] = &[
             "column-fill",
             "column-span",
             "hyphens",
-            "-webkit-line-clamp",
-            "line-clamp",
         ],
         Values::All,
         Consumer::Layout,

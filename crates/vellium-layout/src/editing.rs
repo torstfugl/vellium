@@ -132,9 +132,9 @@ pub(crate) fn overflow(
             } else {
                 metrics.hanging_advance
             };
-            (x + hanging, x + metrics.advance)
+            (x + hanging, x + line.justified_advance())
         } else {
-            (x, x + metrics.advance - metrics.hanging_advance)
+            (x, x + line.justified_advance() - metrics.hanging_advance)
         };
         start = start.min(line_start);
         // A multiline caret must not create horizontal scrolling for a line

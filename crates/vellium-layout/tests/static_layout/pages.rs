@@ -257,6 +257,16 @@ fn indents_go_to_the_first_line_or_the_others() {
 }
 
 #[test]
+fn a_clamp_ends_a_box_with_its_last_line() {
+    check_cases(include_str!("clamps.jsonl"));
+}
+
+#[test]
+fn inline_boxes_reach_over_justified_text() {
+    check_cases(include_str!("justified.jsonl"));
+}
+
+#[test]
 fn a_line_follows_the_alignment_of_a_box_on_it() {
     let pack = Fixture::new("body { margin: 0; font: 15px/20px sans-serif }").pack();
     let (send, _updates) = resource_channel();

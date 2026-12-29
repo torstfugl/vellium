@@ -213,6 +213,7 @@ impl BoxTree<'_> {
         };
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         let top = stack.top.clone();
+        let clamp = self.clamp;
         let mut output = taffy::compute_block_layout(self, id, input, block.as_deref_mut());
         if !full || block.as_ref().is_some_and(|block| block.missed_floats()) {
             return output;
@@ -239,6 +240,7 @@ impl BoxTree<'_> {
             if let Some(block) = &mut block {
                 block.restart();
             }
+            self.clamp = clamp;
             return taffy::compute_block_layout(self, id, input, block);
         }
         if !scrolls(&self[id].style) {

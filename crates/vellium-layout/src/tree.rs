@@ -19,7 +19,9 @@ use vellium_types::{
 };
 
 use crate::{
-    Css, Id, LayoutCounts, controls, css,
+    Css, Id, LayoutCounts,
+    clamp::{Clamp, lines_shown},
+    controls, css,
     css::Calcs,
     css::stylo::Overflow,
     inline::{Inline, LineCache},
@@ -46,6 +48,9 @@ pub(crate) struct BoxTree<'a> {
     /// in them yet.
     pub bordered: Vec<Id>,
     pub transformed: Transformed,
+    /// The lines used in the box being laid out, if it is in one with
+    /// `-webkit-line-clamp`.
+    pub clamp: Option<Clamp>,
     pub counts: LayoutCounts,
     styles: Styles,
 }
@@ -132,6 +137,11 @@ pub(crate) struct BoxNode {
     pub cell: Option<Box<table::CellSizes>>,
     /// Whether the marker of a list item around it went to a line in here.
     pub hangs_marker: bool,
+    /// How many lines it shows, with `-webkit-line-clamp`.
+    pub clamps: Option<u32>,
+    /// The child with the last line shown, if there is more after that line or
+    /// it is in a box where there is.
+    pub last_shown: Option<Id>,
     /// The text of a list item's marker.
     pub label: Option<vellium_mirror::MarkerText>,
     /// The update that built this box or last kept it in a rebuilt parent.
@@ -435,6 +445,7 @@ impl<'a> BoxTree<'a> {
             speculative: Vec::new(),
             bordered: Vec::new(),
             transformed: Transformed::default(),
+            clamp: None,
             counts: LayoutCounts::default(),
             styles: Styles::default(),
         }
@@ -481,6 +492,9 @@ impl<'a> BoxTree<'a> {
                 if let Some(table) = self.table_of_cell(node) {
                     self[table].cache.full = None;
                     id = table;
+                } else if let Some(around) = self.clamped_around(id) {
+                    self[around].cache.full = None;
+                    id = around;
                 }
                 pending.push((self.boxes.depth(id), usize::from(id)));
             }
@@ -579,6 +593,10 @@ impl<'a> BoxTree<'a> {
             *shared = Rc::new(style);
         }
         let style = Rc::clone(shared);
+        let clamps = css
+            .as_ref()
+            .filter(|_| matches!(content, Content::Container))
+            .and_then(lines_shown);
         let epoch = self.boxes.epoch;
         self.boxes.insert(BoxNode {
             owner,
@@ -618,6 +636,8 @@ impl<'a> BoxTree<'a> {
             restyled: false,
             cell: None,
             hangs_marker: false,
+            clamps,
+            last_shown: None,
             label: None,
             epoch,
             built: epoch,

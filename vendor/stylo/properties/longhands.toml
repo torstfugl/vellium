@@ -95,14 +95,24 @@ spec = "Nonstandard (Internal-only)"
 affects = "layout"
 
 [line-clamp]
+engine = "gecko"
 type = "LineClamp"
 initial = "computed::LineClamp::none()"
 struct = "box"
 boxed = true
-servo_pref = "layout.css.line-clamp.enabled"
 gecko_pref = "layout.css.line-clamp.enabled"
 gecko_ffi_name = "mWebkitLineClamp"
 spec = "https://drafts.csswg.org/css-overflow-4/#propdef-line-clamp"
+affects = "layout"
+
+[-webkit-line-clamp]
+engine = "servo"
+type = "LineClamp"
+initial = "computed::LineClamp::none()"
+struct = "box"
+boxed = true
+servo_restyle_damage = "rebuild_box"
+spec = "https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp"
 affects = "layout"
 
 [-x-lang]
@@ -4268,6 +4278,16 @@ gecko_ffi_name = "mBoxDirection"
 aliases = ["-webkit-box-direction"]
 type = "BoxDirection"
 initial = "computed::BoxDirection::Normal"
+
+[-webkit-box-orient]
+struct = "box"
+engine = "servo"
+spec = "https://drafts.csswg.org/css-overflow-4/#webkit-line-clamp"
+animation_type = "discrete"
+affects = "layout"
+servo_restyle_damage = "rebuild_box"
+type = "BoxOrient"
+initial = "computed::BoxOrient::Horizontal"
 
 [-moz-box-orient]
 struct = "xul"

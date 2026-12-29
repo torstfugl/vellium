@@ -157,7 +157,7 @@ pub(super) fn list_ahead(tree: &BoxTree<'_>, out: &Output, root: Id) -> Listed {
         if node.emission.stale
             && let Content::Inline(inline) = &node.content
             && inline.edit.is_none()
-            && inline.overflow_marker.is_none()
+            && !inline.has_marker()
             && (node.emission.outdated || !only_widened(inline, out))
         {
             ids.push(id);

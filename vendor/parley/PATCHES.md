@@ -10,3 +10,9 @@ The source is from the crates.io release at Parley commit
   broken, and `data.rs` adds it up for the content widths.
 - `spacing.rs`: a tab gets no letter spacing, as that is in the distance of the
   stops, and justified lines get wider at tabs too.
+- `line_break.rs`: white space at the end of a line gets the direction of the
+  paragraph (UAX #9, L1), so it goes to the end of the line also after text in
+  the other direction.
+- `line.rs`: `Line::justified_advance` counts what justification adds.
+- `IndentOptions::continues` is for text after other content of its paragraph,
+  whose first line is not the first of the paragraph.

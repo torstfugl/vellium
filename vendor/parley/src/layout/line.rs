@@ -28,6 +28,12 @@ impl<'a, B: Brush> Line<'a, B> {
         &self.data.metrics
     }
 
+    /// Vellium: the advance of the line's content with what justification adds to it.
+    pub fn justified_advance(&self) -> f32 {
+        let added = self.data.justification.amount_per_opportunity;
+        self.data.metrics.advance + added * self.data.num_justification_opportunities as f32
+    }
+
     pub fn break_reason(&self) -> BreakReason {
         self.data.break_reason
     }

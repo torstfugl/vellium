@@ -241,6 +241,11 @@ pub(crate) struct Inline {
     pub(crate) layout: Option<Arc<TextLayout<TextBrush>>>,
     unbroken: Option<Shaped>,
     pub(crate) overflow_marker: Option<Box<OverflowMarker>>,
+    /// The last line that `-webkit-line-clamp` shows of text that goes on, and
+    /// its ellipsis.
+    pub(crate) last_shown: Option<Box<(usize, OverflowMarker)>>,
+    /// The height of all its lines, if `-webkit-line-clamp` does not show all.
+    pub(crate) full_height: Option<f32>,
     /// How far the paragraph reaches without the boxes on its lines.
     pub(crate) plain_reach: Rect<f32>,
     /// The width that percentages in it resolve against.
@@ -317,26 +322,72 @@ pub(crate) struct OverflowMarker {
     pub layout: TextLayout<TextBrush>,
 }
 
-impl OverflowMarker {
-    /// Whether a glyph or box, from where it starts and how wide it is, fits
-    /// on the line beside the marker.
-    pub fn leaves_room(&self, [x, width]: [f32; 2], rtl: bool) -> bool {
-        if rtl {
-            x >= self.layout.width()
-        } else {
-            x + width <= self.width - self.layout.width()
-        }
-    }
+/// The text that a line ends with where it cannot show all.
+pub(crate) fn shape_marker(
+    fonts: &mut vellium_text::Fonts,
+    owner: NodeId,
+    css: &Css,
+    marker: &str,
+) -> TextLayout<TextBrush> {
+    let mut style = vellium_text::style(owner, css);
+    style.vertical_align = VerticalAlign::BASELINE;
+    let style = fonts.with_web_fonts(marker, style);
+    let mut builder = fonts
+        .layout
+        .style_run_builder(&mut fonts.context, marker, 1.0, true);
+    let style = builder.push_style(style);
+    builder.push_style_run(style, ..);
+    let mut layout = builder.build(marker);
+    layout.break_all_lines(None);
+    layout
+}
 
-    /// Where the marker goes: right after the last of the line that fits.
-    pub fn place(&self, line: &parley::Line<'_, TextBrush>, start: f32, rtl: bool) -> f32 {
-        let mut edge = if rtl { self.width } else { start.max(0.0) };
+/// A line that ends with a marker.
+pub(crate) struct MarkedLine {
+    /// Where the marker starts.
+    pub x: f32,
+    /// The part of the line that has room beside it.
+    room: [f32; 2],
+}
+
+impl MarkedLine {
+    /// Whether a glyph or box, from where it starts and how wide it is, shows
+    /// beside the marker.
+    pub fn shows(&self, [x, width]: [f32; 2]) -> bool {
+        x >= self.room[0] && x + width <= self.room[1]
+    }
+}
+
+impl OverflowMarker {
+    /// Puts the marker on a line right after the last that has room. `width` is
+    /// that of the line without the spaces where it wraps.
+    ///
+    /// As in Chromium, a line that is not at the start of its box has as much
+    /// room as one that is, so that the marker can stick out.
+    pub fn on(&self, line: &parley::Line<'_, TextBrush>, width: f32, rtl: bool) -> MarkedLine {
+        let metrics = line.metrics();
+        let start = metrics.inline_min_coord + metrics.offset;
+        let own = self.layout.width();
+        // Where the line starts and ends, as far as it is in the box.
+        let edge = if rtl {
+            (start + metrics.hanging_advance + width).min(self.width)
+        } else {
+            start.max(0.0)
+        };
+        let room = if rtl {
+            [edge - self.width + own, f32::INFINITY]
+        } else {
+            [f32::NEG_INFINITY, edge + self.width - own]
+        };
+        let mut marked = MarkedLine { x: edge, room };
+        // The spaces at the end are not in the line.
+        let limit = if rtl { edge - width } else { edge + width };
         let mut add = |place: [f32; 2]| {
-            if self.leaves_room(place, rtl) {
-                edge = if rtl {
-                    edge.min(place[0])
+            if marked.shows(place) {
+                marked.x = if rtl {
+                    marked.x.min(place[0]).max(limit)
                 } else {
-                    edge.max(place[0] + place[1])
+                    marked.x.max(place[0] + place[1]).min(limit)
                 };
             }
         };
@@ -354,10 +405,9 @@ impl OverflowMarker {
             }
         }
         if rtl {
-            edge - self.layout.width()
-        } else {
-            edge
+            marked.x -= own;
         }
+        marked
     }
 }
 
@@ -380,11 +430,6 @@ pub(crate) struct Strut {
     pub _css: Css,
     pub extent: [f32; 2],
     pub used: bool,
-}
-
-/// Whether a space hangs at the end of a line that wraps.
-fn is_hanging(char: char) -> bool {
-    matches!(char, ' ' | '\t' | '\u{3000}')
 }
 
 #[derive(Debug, Default)]
@@ -538,6 +583,8 @@ impl Inline {
             layout: None,
             unbroken: None,
             overflow_marker: None,
+            last_shown: None,
+            full_height: None,
             plain_reach: Rect::ZERO,
             basis: None,
             edit: None,
@@ -923,34 +970,9 @@ impl Inline {
         }
     }
 
-    /// The width of the spaces where a line wraps that Parley lets not hang, as
-    /// they follow text against the direction of the paragraph.
-    fn unhung_spaces(&self, line: &parley::Line<'_, TextBrush>, rtl: bool) -> f32 {
-        let end = line.text_range().end;
-        if matches!(
-            line.break_reason(),
-            parley::BreakReason::None | parley::BreakReason::Explicit
-        ) || !self.text[..end].ends_with(is_hanging)
-        {
-            return 0.0;
-        }
-        let last = line.runs().find(|run| run.text_range().end == end);
-        let Some(run) = last.filter(|run| run.is_rtl() != rtl) else {
-            return 0.0;
-        };
-        let segment = self.segments.iter().find(|s| s.range.contains(&(end - 1)));
-        if segment.is_some_and(|segment| {
-            segment.css.get_inherited_text().white_space_collapse
-                == style::computed_values::white_space_collapse::T::BreakSpaces
-        }) {
-            return 0.0;
-        }
-        (0..run.len())
-            .rev()
-            .filter_map(|index| run.get(index))
-            .take_while(|cluster| self.text[cluster.text_range()].chars().all(is_hanging))
-            .map(|space| space.advance())
-            .sum()
+    /// Whether a line can end with an ellipsis.
+    pub(crate) fn has_marker(&self) -> bool {
+        self.overflow_marker.is_some() || self.last_shown.is_some()
     }
 
     /// Whether the lines have text that wraps, or boxes.
@@ -963,33 +985,6 @@ impl Inline {
                 .segments
                 .iter()
                 .any(|segment| segment.css.get_inherited_text().text_wrap_mode == Wrap::Wrap)
-    }
-
-    /// The widest spaces in the text that would not hang at the end of a line,
-    /// see `unhung_spaces`.
-    fn loose_spaces(&self, layout: &mut TextLayout<TextBrush>) -> f32 {
-        let rtl = layout.is_rtl();
-        if !rtl && self.text.chars().all(|char| char < '\u{590}') {
-            return 0.0;
-        }
-        layout.break_all_lines(None);
-        let mut widest = 0.0_f32;
-        for run in layout
-            .lines()
-            .flat_map(|line| line.runs().collect::<Vec<_>>())
-        {
-            let mut spaces = 0.0;
-            for cluster in (0..run.len()).filter_map(|index| run.get(index)) {
-                let hangs = self.text[cluster.text_range()].chars().all(is_hanging);
-                spaces = if hangs && run.is_rtl() != rtl {
-                    spaces + cluster.advance()
-                } else {
-                    0.0
-                };
-                widest = widest.max(spaces);
-            }
-        }
-        widest
     }
 
     /// Notes the widths of the spaces right before floats. As in Chromium, a
@@ -1021,9 +1016,9 @@ impl Inline {
     }
 
     /// The width of a line without the spaces that hang where it wraps.
-    pub(crate) fn line_width(&self, line: &parley::Line<'_, TextBrush>, rtl: bool) -> f32 {
+    pub(crate) fn line_width(line: &parley::Line<'_, TextBrush>) -> f32 {
         let metrics = line.metrics();
-        metrics.advance - metrics.hanging_advance - self.unhung_spaces(line, rtl)
+        line.justified_advance() - metrics.hanging_advance
     }
 
     /// The width of the widest line, as Parley adds it up.
@@ -1031,7 +1026,7 @@ impl Inline {
         let lines = layout.lines().map(|line| {
             let metrics = line.metrics();
             let end = metrics.inline_min_coord + metrics.advance + metrics.indent.max(0.0);
-            end - metrics.hanging_advance - self.unhung_spaces(&line, layout.is_rtl())
+            end - metrics.hanging_advance
         });
         lines.fold(0.0, f32::max)
     }
@@ -1443,6 +1438,8 @@ impl BoxTree<'_> {
         let mut floats = Vec::new();
         // What the floats are as wide as with the least and the most room.
         let mut float_widths = Vec::new();
+        // The lines in the boxes on a line do not count.
+        let mut clamp = self.clamp.take();
         for &Object {
             index,
             id: child,
@@ -1704,7 +1701,6 @@ impl BoxTree<'_> {
                             }
                         }
                     };
-                    let loose = inline.loose_spaces(&mut layout);
                     inline.note_spaces(&mut layout, &mut floats);
                     around.set_width(width.max(0.0));
                     float_width = open.then_some(width);
@@ -1718,8 +1714,8 @@ impl BoxTree<'_> {
                             amount: indent,
                             hanging,
                             each_line,
+                            continues: inline.continues,
                         },
-                        loose,
                         drops: inline.wraps(),
                         clears: &clears,
                     };
@@ -1757,9 +1753,14 @@ impl BoxTree<'_> {
             None => unbroken,
         };
         let line_count = inline.line_count(&layout);
-        let last = line_count.checked_sub(1).and_then(|i| layout.get(i));
         // Without text or boxes in the flow there is no line.
         let blank = inline.text.is_empty();
+        let shown = clamp
+            .as_mut()
+            .and_then(|clamp| clamp.use_lines(if blank { 0 } else { line_count }));
+        self.clamp = clamp;
+        let last = shown.unwrap_or(line_count).checked_sub(1);
+        let last = last.and_then(|i| layout.get(i));
         let baselines = Baselines {
             first: layout
                 .get(0)
@@ -1794,8 +1795,8 @@ impl BoxTree<'_> {
                 .collect();
             for (line_index, line) in layout.lines().enumerate() {
                 let metrics = line.metrics();
-                let end = metrics.inline_min_coord + metrics.offset + metrics.advance;
-                let start = end - inline.line_width(&line, layout.is_rtl());
+                let end = metrics.inline_min_coord + metrics.offset + line.justified_advance();
+                let start = end - Inline::line_width(&line);
                 if layout.is_rtl() && start < 0.0 {
                     // Text from the right sticks out on the left.
                     boxes_reach.add(Rect {
@@ -1901,12 +1902,13 @@ impl BoxTree<'_> {
                             let next = layout
                                 .get(line_index + 1)
                                 .filter(|_| inline.starts_next_line(&line, child));
-                            let metrics = next.as_ref().unwrap_or(&line).metrics();
+                            let own = next.as_ref().unwrap_or(&line);
+                            let metrics = own.metrics();
                             let start = metrics.inline_min_coord + metrics.offset;
                             if next.is_some() {
                                 x = start
                                     + if layout.is_rtl() {
-                                        metrics.advance
+                                        own.justified_advance()
                                     } else {
                                         0.0
                                     };
@@ -1915,7 +1917,8 @@ impl BoxTree<'_> {
                                 && line.break_reason() == parley::BreakReason::Regular
                             {
                                 // The space where the line wraps is not on it.
-                                x = x.min(start + metrics.advance - metrics.hanging_advance);
+                                x = x
+                                    .min(start + own.justified_advance() - metrics.hanging_advance);
                             }
                         }
                         if let Some(relative) = relative {
@@ -2023,6 +2026,14 @@ impl BoxTree<'_> {
             } else {
                 inline.plain_reach = Rect::ZERO;
             }
+            let all = line_count.checked_sub(1).and_then(|i| layout.get(i));
+            let height = all.map_or(0.0, |line| line.metrics().block_max_coord);
+            inline.full_height = shown.map(|_| height);
+            if shown.is_some() {
+                // What is not shown can be scrolled to.
+                inline.plain_reach.bottom = inline.plain_reach.bottom.max(height);
+                boxes_reach.rect = boxes_reach.rect.union(inline.plain_reach);
+            }
             inline.basis = basis;
             reach = Some(boxes_reach.rect);
         }
@@ -2053,10 +2064,9 @@ impl BoxTree<'_> {
             width: measured_width,
             height: if beside_floats {
                 // Lines start on whole pixels, but floats can end between them.
-                line_count
-                    .checked_sub(1)
-                    .map_or(0.0, |last| line_ends[last])
-            } else if line_count == layout.len() {
+                let shown = shown.unwrap_or(line_count);
+                shown.checked_sub(1).map_or(0.0, |last| line_ends[last])
+            } else if shown.is_none() && line_count == layout.len() {
                 layout.height()
             } else {
                 last.map_or(0.0, |line| line.metrics().block_max_coord)
@@ -2065,11 +2075,10 @@ impl BoxTree<'_> {
         if input.run_mode == RunMode::PerformLayout {
             use style::values::specified::{box_::Overflow, text::TextOverflowSide};
             inline.overflow_marker = None;
+            inline.last_shown = None;
             if *css.get_overflow_x() != Overflow::Visible
                 && let Some(width) = width
-                && layout
-                    .lines()
-                    .any(|line| inline.line_width(&line, layout.is_rtl()) > width)
+                && layout.lines().any(|line| Inline::line_width(&line) > width)
             {
                 let overflow = css.get_text_overflow();
                 let end = if !overflow.sides_are_logical && layout.is_rtl() {
@@ -2083,25 +2092,9 @@ impl BoxTree<'_> {
                     TextOverflowSide::String(value) => value.as_str(),
                 };
                 if !marker.is_empty() {
-                    let fonts = &mut self.fonts;
-                    let mut style = vellium_text::style(owner, &css);
-                    if inline.single_line {
-                        style.text_wrap_mode = parley::TextWrapMode::NoWrap;
-                        style.white_space_collapse = parley::WhiteSpaceCollapse::Preserve;
-                    }
-                    style.vertical_align = VerticalAlign::BASELINE;
-                    let style = fonts.with_web_fonts(marker, style);
-                    let mut builder =
-                        fonts
-                            .layout
-                            .style_run_builder(&mut fonts.context, marker, 1.0, true);
-                    let style = builder.push_style(style);
-                    builder.push_style_run(style, ..);
-                    let mut marker = builder.build(marker);
-                    marker.break_all_lines(None);
                     inline.overflow_marker = Some(Box::new(OverflowMarker {
                         width,
-                        layout: marker,
+                        layout: shape_marker(self.fonts, owner, &css, marker),
                     }));
                 }
             }

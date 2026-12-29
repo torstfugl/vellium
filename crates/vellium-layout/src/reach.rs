@@ -323,11 +323,16 @@ impl BoxTree<'_> {
         let Size { width, height } = node.layout.size;
         let margin = node.layout.margin;
         let at = self.flow_origin(id, around);
-        let bottom = if node.style.float.is_floated() {
+        let mut bottom = if node.style.float.is_floated() {
             at.y + height + margin.bottom.max(-height)
         } else {
             end.pass(node, at.y)
         };
+        if let Content::Inline(inline) = &node.content
+            && let Some(height) = inline.full_height
+        {
+            bottom = bottom.max(at.y + height);
+        }
         if let Content::Segment(segment) = &node.content {
             return moved(segment.margins, at);
         }

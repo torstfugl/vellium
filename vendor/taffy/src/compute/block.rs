@@ -767,6 +767,21 @@ fn compute_inner(
         block_ctx,
     );
 
+    // Vellium: with `-webkit-line-clamp` the content can end before its last child.
+    let cut_height = tree.last_block_child_with_height(node_id).and_then(|last| {
+        let item = items.iter().find(|item| item.node_id == last)?;
+        let layout = item.final_layout.as_ref()?;
+        let inner_width = container_outer_width - resolved_content_box_inset.horizontal_axis_sum();
+        let percentage_height =
+            container_percentage_resolution_height.maybe_sub(resolved_content_box_inset.vertical_axis_sum());
+        let parent_size = Size { width: Some(inner_width.max(0.0)), height: percentage_height };
+        let offset = resolve_relative_offset(item, parent_size, direction, tree).y;
+        Some(layout.location.y - offset + layout.size.height + resolved_content_box_inset.bottom)
+    });
+    if let Some(height) = cut_height {
+        intrinsic_outer_height = height;
+    }
+
     // Root BFCs contain floats: the content height extends to the bottom margin edge of any
     // floated descendant, and the container's bottom padding and border sit below that
     if block_ctx.is_bfc_root() || establishes_new_bfc {
@@ -790,7 +805,8 @@ fn compute_inner(
     let height_cut_by_max_height =
         known_dimensions.height.is_none() && matches!(max_size.height, Some(h) if h < intrinsic_outer_height);
     let own_bottom_margin_collapses_with_children =
-        own_margins_collapse_with_children.end && !height_constrained_by_min_height && !height_cut_by_max_height;
+        own_margins_collapse_with_children.end && !height_constrained_by_min_height && !height_cut_by_max_height
+            && cut_height.is_none();
 
     // Apply `align-content` to in-flow non-floated items if requested. The per-item layouts were
     // held back in `item.final_layout` so that this step can shift `location.y` before tree commit.

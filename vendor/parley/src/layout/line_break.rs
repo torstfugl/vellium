@@ -1540,7 +1540,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                 self.lines.line_items.push(LineItemData {
                     kind: LayoutItemKind::TextRun,
                     index,
-                    bidi_level: BidiLevel::new(0),
+                    bidi_level: run.bidi_level,
                     shaped_cluster_range: cluster..cluster,
                     text_range: text..text,
                 });
@@ -1791,6 +1791,9 @@ fn commit_line<B: Brush>(
             }
         }
     }
+    if needs_reorder {
+        reset_trailing_whitespace(layout, &mut lines.line_items, start_item_idx);
+    }
     // let end_run_idx = lines.line_items.last().map(|item| item.index).unwrap_or(0);
     let end_item_idx = lines.line_items.len();
 
@@ -1978,6 +1981,53 @@ fn hanging_whitespace<B: Brush>(
         justification_end_cluster,
         hanging_opportunities,
     )
+}
+
+/// Vellium: gives the white space at the end of a line the direction of the paragraph (UAX #9, L1),
+/// splitting it from the text before it. `line_items` has the items of the line from `start`, in
+/// logical order.
+fn reset_trailing_whitespace<B: Brush>(
+    layout: &Layout<B>,
+    line_items: &mut Vec<LineItemData>,
+    start: usize,
+) {
+    let base_level = layout.data.base_level;
+    let shaped_text = &layout.data.shaped_text;
+    for index in (start..line_items.len()).rev() {
+        let item = &mut line_items[index];
+        if item.kind != LayoutItemKind::TextRun {
+            continue;
+        }
+        let range = item.shaped_cluster_range.clone();
+        let clusters = &shaped_text.shaped_clusters()[range.start as usize..range.end as usize];
+        let is_space = |whitespace| {
+            matches!(
+                whitespace,
+                Whitespace::Space | Whitespace::Tab | Whitespace::IdeographicSpace
+            ) || whitespace == Whitespace::Newline
+        };
+        let spaces = clusters.iter().rev().take_while(|cluster| {
+            cluster.char_len() == 1 && is_space(cluster.whitespace())
+        });
+        let count = spaces.count();
+        if count == clusters.len() {
+            item.bidi_level = base_level;
+            continue;
+        }
+        if count > 0 && item.bidi_level != base_level {
+            let split = range.end - count as u32;
+            let slice = shaped_text.run_slice(item.index as u32);
+            let first = shaped_text.shaped_clusters()[split as usize].chars_range().start;
+            let mut rest = item.clone();
+            rest.bidi_level = base_level;
+            rest.shaped_cluster_range.start = split;
+            rest.text_range.start = slice.text_byte_at(first);
+            item.shaped_cluster_range.end = split;
+            item.text_range.end = rest.text_range.start;
+            line_items.insert(index + 1, rest);
+        }
+        return;
+    }
 }
 
 /// Reorder items within line according to the bidi levels of the items

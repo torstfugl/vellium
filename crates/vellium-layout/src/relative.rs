@@ -292,7 +292,7 @@ impl BoxTree<'_> {
                     next = inline.relatives[relative].around;
                 }
             }
-            let mut kept = [start, start + metrics.advance];
+            let mut kept = [start, start + line.justified_advance()];
             if layout.is_rtl() {
                 kept[0] += metrics.hanging_advance;
             } else {
@@ -301,7 +301,7 @@ impl BoxTree<'_> {
             let visible = if collapsible {
                 kept
             } else {
-                [start, start + metrics.advance]
+                [start, start + line.justified_advance()]
             };
             for item in line.items() {
                 let mut inside = None;

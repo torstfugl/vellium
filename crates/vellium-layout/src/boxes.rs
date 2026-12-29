@@ -291,7 +291,9 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.make_table(id, owner, children);
         } else {
             let mut tokens = Vec::new();
-            let flex_or_grid = matches!(inner, Display::Flex | Display::Grid);
+            // Lines among the items of a `-webkit-box` have a box together.
+            let flex_or_grid = matches!(inner, Display::Flex | Display::Grid)
+                && css.get_display().inside() != DisplayInside::WebkitBox;
             if !flex_or_grid && !self.markers.is_empty() {
                 tokens.extend(self.markers.drain(..).map(Token::plain_box));
             }

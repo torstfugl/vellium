@@ -23,13 +23,15 @@ pub(crate) struct Indent {
     pub amount: f32,
     pub hanging: bool,
     pub each_line: bool,
+    /// Whether the first line is not the one of its block.
+    pub continues: bool,
 }
 
 impl Indent {
     /// The indent of the line after one that ended like this.
     fn after(&self, last: Option<BreakReason>) -> f32 {
         let first = match last {
-            None => true,
+            None => !self.continues,
             Some(BreakReason::Explicit) => self.each_line,
             Some(_) => false,
         };
@@ -48,9 +50,6 @@ const EPSILON: f32 = 1.0 / 64.0;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Lines<'a> {
     pub indent: Indent,
-    /// How wide the spaces can be that a line ends with and that Parley counts
-    /// in its width.
-    pub loose: f32,
     /// Whether a line with no room beside the floats goes below them. In
     /// Chromium, text that does not wrap and edges of inline boxes with nothing
     /// in them do not.
@@ -174,7 +173,7 @@ pub(crate) fn break_lines(
             } else if text.drops
                 && width > 0.0
                 && above.beside
-                && line_indent + width > slot.width + text.loose + EPSILON
+                && line_indent + width > slot.width + EPSILON
                 && let Some(next) = above.next
             {
                 Some((next, 0.0))

@@ -6,6 +6,7 @@ mod anchor;
 mod beside;
 mod boxes;
 mod canvas;
+mod clamp;
 mod controls;
 mod counts;
 mod engine;
