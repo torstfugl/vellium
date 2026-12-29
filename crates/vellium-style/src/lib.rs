@@ -1007,6 +1007,7 @@ fn rules_text(rules: &[Box<[u16]>]) -> String {
 /// `CSS.supports` reports it unsupported.
 pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.has-selector.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.nth-child-of.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.appearance.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.text-overflow.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.scrollbar-styling.enabled", true);

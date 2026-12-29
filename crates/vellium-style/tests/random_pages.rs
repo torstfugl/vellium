@@ -550,6 +550,24 @@ fn a_language_reaches_what_is_in_the_element() {
     }
 }
 
+#[test]
+fn a_changed_sibling_counts_for_nth_child_of() {
+    for rule in [
+        "span:nth-child(2 of .a) { width: 7px }",
+        "div:nth-last-child(2 of .a, #i) { width: 7px }",
+        ":nth-child(2 of :empty) { width: 7px }",
+        ":nth-child(1 of .a + span) { width: 7px }",
+        "div:has(:nth-child(2 of .a)) { width: 7px }",
+    ] {
+        let edits = [set(116, "class", "a"), Edit::Update, set(111, "class", "a")];
+        let more = [Edit::Update, set(116, "id", "i"), set(111, "class", "")];
+        let fill = [Edit::Update, Edit::Insert(111, 122, None)];
+        let edits = [&edits[..], &more, &fill].concat();
+        assert_restyled([rule, ""], &edits);
+        assert_restyled(["", rule], &edits);
+    }
+}
+
 /// Between the changed element and the one beside the anchor is one that no
 /// anchor is beside.
 #[test]

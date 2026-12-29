@@ -2812,7 +2812,7 @@ impl<'a> SelectorVisitor for StylistSelectorVisitor<'a> {
         name: &LocalName,
         lower_name: &LocalName,
     ) -> bool {
-        if self.in_selector_list_of.relevant_to_nth_of_dependencies() {
+        if self.in_selector_list_of.in_nth_of() {
             self.nth_of_attribute_dependencies.insert(name.clone());
             if name != lower_name {
                 self.nth_of_attribute_dependencies
@@ -2838,7 +2838,7 @@ impl<'a> SelectorVisitor for StylistSelectorVisitor<'a> {
                 // other psuedo class like :emtpy or :dir() which can be packed
                 // into the ElementState bitflags. For CustomState, however,
                 // the state name should be checked for presence in the selector.
-                if self.in_selector_list_of.relevant_to_nth_of_dependencies() {
+                if self.in_selector_list_of.in_nth_of() {
                     self.nth_of_custom_state_dependencies.insert(name.0.clone());
                 }
             },
@@ -2851,7 +2851,7 @@ impl<'a> SelectorVisitor for StylistSelectorVisitor<'a> {
                     self.attribute_dependencies.insert(local_name!("lang"));
                 }
 
-                if self.in_selector_list_of.relevant_to_nth_of_dependencies() {
+                if self.in_selector_list_of.in_nth_of() {
                     self.nth_of_state_dependencies.insert(p.state_flag());
                 }
 
@@ -2863,12 +2863,12 @@ impl<'a> SelectorVisitor for StylistSelectorVisitor<'a> {
             },
             Component::ID(ref id) => {
                 self.mapped_ids.insert(id.0.clone());
-                if self.in_selector_list_of.relevant_to_nth_of_dependencies() {
+                if self.in_selector_list_of.in_nth_of() {
                     self.nth_of_mapped_ids.insert(id.0.clone());
                 }
             },
             Component::Class(ref class)
-                if self.in_selector_list_of.relevant_to_nth_of_dependencies() =>
+                if self.in_selector_list_of.in_nth_of() =>
             {
                 self.nth_of_class_dependencies.insert(class.0.clone());
             },

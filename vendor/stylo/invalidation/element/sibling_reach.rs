@@ -38,6 +38,9 @@ pub struct SiblingReach {
     edges: Vec<Placed>,
     /// Some selector does that, and does not say below what.
     edges_anywhere: bool,
+    /// Some `:nth-child(... of ...)` counts elements by others, or is in a
+    /// `:has()`.
+    counts_by_others: bool,
 }
 
 /// What a selector in another one has.
@@ -52,6 +55,11 @@ struct Inner {
     /// It has a `:host`, `::slotted()` or `::part()`, which take the match to
     /// another tree.
     other_tree: bool,
+    /// It has an `:nth-child(... of ...)`.
+    counts_some: bool,
+    /// It has one with a selector that looks at more than one element, or one
+    /// in a `:has()`, which is for an element further away.
+    counts_by_others: bool,
 }
 
 impl Placed {
@@ -110,6 +118,18 @@ fn is_fleeting(component: &Component<SelectorImpl>) -> bool {
     }
 }
 
+/// Whether a component looks at another element than the one that it is for.
+fn sees_others(component: &Component<SelectorImpl>) -> bool {
+    match component {
+        Component::Combinator(_) | Component::Has(_) => true,
+        Component::Is(list) | Component::Where(list) | Component::Negation(list) => list
+            .slice()
+            .iter()
+            .any(|selector| selector.iter_raw_match_order().any(sees_others)),
+        _ => false,
+    }
+}
+
 impl Inner {
     fn note<'a>(&mut self, selectors: impl IntoIterator<Item = &'a Selector<SelectorImpl>>) {
         for selector in selectors {
@@ -131,6 +151,11 @@ impl Inner {
             Component::Nth(..) => self.counts = true,
             Component::NthOf(data) => {
                 self.counts = true;
+                self.counts_some = true;
+                self.counts_by_others |= data
+                    .selectors()
+                    .iter()
+                    .any(|selector| selector.iter_raw_match_order().any(sees_others));
                 self.note(data.selectors());
             },
             Component::Is(list) | Component::Where(list) | Component::Negation(list) => {
@@ -139,6 +164,7 @@ impl Inner {
             Component::Has(list) => {
                 let mut inner = Self::default();
                 inner.note(list.iter().map(|relative| &relative.selector));
+                self.counts_by_others |= inner.counts_some;
                 if inner.adjacent != 0 || inner.counts {
                     self.counts = true;
                     self.crosses = true;
@@ -196,6 +222,7 @@ impl SiblingReach {
             other_tree |= inner.other_tree;
             self.counts_anywhere |= inner.counts && inner.crosses;
             edges |= inner.edges != 0;
+            self.counts_by_others |= inner.counts_by_others;
         }
         self.edges_anywhere |= scoped || edges && other_tree;
         if edges && !self.edges_anywhere {
@@ -257,6 +284,12 @@ impl SiblingReach {
     /// Whether some selector counts siblings, and does not say below what.
     pub fn counts_anywhere(&self) -> bool {
         self.counts_anywhere
+    }
+
+    /// Whether some `:nth-child(... of ...)` counts elements by what is around,
+    /// beside or in them, or decides for an anchor of a `:has()`.
+    pub fn counts_by_others(&self) -> bool {
+        self.counts_by_others
     }
 
     /// Whether a selector can look at all siblings before a child of `parent`.

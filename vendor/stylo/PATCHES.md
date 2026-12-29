@@ -211,3 +211,11 @@ Upstream candidate. In `invalidation/element/relative_selector.rs`, the search
 for the anchors of `:has(~ .a .b)` goes through the siblings before each
 ancestor. It ended at the first one that is no anchor's sibling, and now goes on
 with the next ancestor.
+
+## Say what `:nth-child(... of ...)` counts elements by
+
+In `invalidation/element/sibling_reach.rs`, `counts_by_others` tells whether
+such a selector counts elements by what is around, beside or in them, or is in
+a `:has()`. In `stylist.rs`, what is named after an `of` inside of a `:has()`
+is noted too. The embedding restyles the siblings of a changed element that an
+`:nth-child()` counts, or the page where it can be for others.

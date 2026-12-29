@@ -230,6 +230,25 @@ impl NodeRef<'_> {
         }
     }
 
+    /// Restyles the siblings that an `:nth-child(... of ...)` can match in
+    /// another way once it counts this element or no longer does.
+    fn restyle_counted(self) {
+        let Some(parent) = self.parent_node() else {
+            return;
+        };
+        let flags = parent.flags();
+        if !flags.contains(ElementSelectorFlags::HAS_SLOW_SELECTOR_NTH_OF) {
+            return;
+        }
+        let first = match flags.contains(ElementSelectorFlags::HAS_SLOW_SELECTOR) {
+            true => parent.first_element_child(),
+            false => Some(self),
+        };
+        for sibling in std::iter::successors(first, SelectorElement::next_sibling_element) {
+            sibling.add_hint(RestyleHint::restyle_subtree());
+        }
+    }
+
     fn flags(self) -> ElementSelectorFlags {
         ElementSelectorFlags::from_bits_retain(self.0.selector_flags.get())
     }
@@ -421,6 +440,30 @@ fn snapshot(previous: &ElementSnapshot, new: &Element) -> ServoElementSnapshot {
         }
     }
     result
+}
+
+/// Whether a selector after the `of` in an `:nth-child()` names something that
+/// changed about an element.
+fn changes_what_counts(
+    data: &CascadeData,
+    element: NodeRef<'_>,
+    old: &ElementSnapshot,
+    snapshot: &ServoElementSnapshot,
+) -> bool {
+    let old = &old.element;
+    let new = element.0;
+    let id = |element: &Element| {
+        let id = element.attr(&ns!(), &markup5ever::local_name!("id"));
+        id.is_some_and(|id| data.might_have_nth_of_id_dependency(&id.scalar.as_str().into()))
+    };
+    let state = snapshot.state.expect("captured element state") ^ element.state();
+    let mut classes = classes(old).chain(new.selector_classes.iter().cloned());
+    let mut attrs = snapshot.changed_attrs.iter();
+    snapshot.id_changed && (id(old) || id(element.element()))
+        || snapshot.class_changed
+            && classes.any(|class| data.might_have_nth_of_class_dependency(&class))
+        || attrs.any(|name| data.might_have_nth_of_attribute_dependency(name))
+        || data.has_nth_of_state_dependency(state)
 }
 
 fn invalidate_relative_selectors(
@@ -1711,6 +1754,10 @@ impl Document {
                 self.rules_in_effect(stylist)
                     .any(|data| data.might_have_attribute_dependency(&lang))
             });
+            let counts_by_others = std::cell::LazyCell::new(|| {
+                self.rules_in_effect(stylist)
+                    .any(|data| data.sibling_reach().counts_by_others())
+            });
             for (&id, old) in &self.snapshots {
                 let Some(node) = self.node(id) else {
                     continue;
@@ -1732,6 +1779,21 @@ impl Document {
                             NodeRef(root.0).add_hint(RestyleHint::restyle_subtree())
                         }
                         _ => {}
+                    }
+                }
+                let is_counted = element.parent_node().is_some_and(|parent| {
+                    let of = ElementSelectorFlags::HAS_SLOW_SELECTOR_NTH_OF;
+                    parent.flags().contains(of)
+                });
+                if (is_counted || *counts_by_others)
+                    && self
+                        .rules_in_effect(stylist)
+                        .any(|data| changes_what_counts(data, element, old, &snapshot))
+                {
+                    if *counts_by_others {
+                        NodeRef(root.0).add_hint(RestyleHint::restyle_subtree());
+                    } else {
+                        element.restyle_counted();
                     }
                 }
                 snapshot_map.insert(TNode::opaque(&element), snapshot);
@@ -2198,6 +2260,7 @@ impl Document {
             let empty_changed = edit.was_empty != SelectorElement::is_empty(&parent);
             if empty_changed && flags(parent).contains(ElementSelectorFlags::HAS_EMPTY_SELECTOR) {
                 hint(parent, subtree);
+                parent.restyle_counted();
                 mark_following(parent);
             }
             if !edit.membership_changed && !empty_changed {
