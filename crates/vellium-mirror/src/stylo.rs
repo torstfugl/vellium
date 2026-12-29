@@ -199,9 +199,24 @@ impl NodeRef<'_> {
             for sibling in after.take(reach) {
                 sibling.mark_ancestors_dirty();
             }
+        } else if self.host_around().is_some() {
+            self.note_host();
         } else if let Some(parent) = TNode::traversal_parent(&self) {
             self.doc().dirty_children.borrow_mut().remove(&parent.0.id);
         }
+    }
+
+    /// The parent, if it is a shadow host.
+    fn host_around(self) -> Option<Self> {
+        self.parent_node()
+            .filter(|parent| parent.0.shadow_root.is_some())
+    }
+
+    /// Notes that the siblings after a child of a host can be dirty, without what
+    /// is around their slots.
+    fn note_host(self) {
+        let host = self.host_around().map(|host| host.0.id);
+        self.doc().dirty_hosts.borrow_mut().extend(host);
     }
 
     fn add_hint(self, hint: RestyleHint) {
@@ -539,16 +554,17 @@ fn invalidate_relative_selectors(
     );
 }
 
-/// The traversal does not get to a child of a host that no slot takes. The
-/// siblings after it can be in a slot, and match by what changed.
-fn invalidate_siblings_in_slots(element: NodeRef<'_>, context: &SharedStyleContext<'_>) {
-    let host = SelectorElement::parent_element(&element);
-    if host.is_some_and(|host| host.0.shadow_root.is_some())
-        && context.snapshot_map.get(&element).is_some()
-    {
-        let mut data = ElementData::default();
-        let mut caches = selectors::matching::SelectorCaches::default();
-        data.invalidate_style_if_needed(element, context, None, &mut caches);
+/// The children of a host can be in several slots, or in none. The traversal
+/// would come to those after a changed one before it, or never to that one, so
+/// this tells beforehand what the change means for them.
+fn invalidate_child_of_host(element: NodeRef<'_>, context: &SharedStyleContext<'_>) {
+    let mut no_style = ElementData::default();
+    let mut data = element.mutate_data();
+    let data = data.as_deref_mut().unwrap_or(&mut no_style);
+    let mut caches = selectors::matching::SelectorCaches::default();
+    let result = data.invalidate_style_if_needed(element, context, None, &mut caches);
+    if result.has_invalidated_siblings() {
+        element.note_host();
     }
 }
 
@@ -1812,15 +1828,16 @@ impl Document {
                     };
                     node.style.borrow_mut().hint.insert(hint);
                 }
+                if element.host_around().is_some() {
+                    element.mark_ancestors_dirty();
+                    continue;
+                }
                 // The traversal finds the siblings the change reaches.
-                let reach = element
-                    .parent_node()
-                    .filter(|parent| TNode::traversal_parent(&element) == parent.as_element())
-                    .and_then(|parent| {
-                        *reaches
-                            .entry(parent.0.id)
-                            .or_insert_with(|| self.sibling_reach(&sibling_rules, parent))
-                    });
+                let reach = element.parent_node().and_then(|parent| {
+                    *reaches
+                        .entry(parent.0.id)
+                        .or_insert_with(|| self.sibling_reach(&sibling_rules, parent))
+                });
                 element.mark_ancestors_and_siblings_dirty(reach);
             }
             // A removed rule can have matched a class that is gone as well.
@@ -1846,9 +1863,21 @@ impl Document {
             };
             for id in self.snapshots.keys() {
                 if let Some(element) = self.node(*id).map(NodeRef)
-                    && !element.0.has_data.get()
+                    && element.host_around().is_some()
+                    && snapshot_map.get(&element).is_some()
                 {
-                    invalidate_siblings_in_slots(element, &context);
+                    invalidate_child_of_host(element, &context);
+                }
+            }
+            for host in self.dirty_hosts.take() {
+                let children = self.node(host).map(NodeRef).into_iter();
+                for child in children.flat_map(|host| host.dom_children()) {
+                    if child.is_element()
+                        && (child.0.dirty_descendants.get()
+                            || !child.0.style.borrow().hint.is_empty())
+                    {
+                        child.mark_ancestors_dirty();
+                    }
                 }
             }
             let token = RecalcStyle::pre_traverse(root, &context);

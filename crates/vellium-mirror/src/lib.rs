@@ -71,6 +71,9 @@ pub struct Document {
     /// For elements first marked dirty in this restyle: their dirty children,
     /// while all are known.
     dirty_children: RefCell<HashMap<NodeId, Vec<NodeId>>>,
+    /// Shadow hosts with children that this restyle can have marked dirty
+    /// without what is around their slots.
+    dirty_hosts: RefCell<BTreeSet<NodeId>>,
     /// The element whose children the traversal is about to go through, with
     /// those it has to visit.
     narrowed: RefCell<Option<(NodeId, Vec<NodeId>)>>,
@@ -569,6 +572,7 @@ impl Document {
             parsed_values: 0,
             examined_elements: Cell::default(),
             dirty_children: RefCell::default(),
+            dirty_hosts: RefCell::default(),
             narrowed: RefCell::default(),
             batch_rendered: false,
             accessibility: None,

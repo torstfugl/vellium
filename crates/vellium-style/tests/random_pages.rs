@@ -959,6 +959,30 @@ fn an_element_without_a_slot_restyles_those_after_it() {
 }
 
 #[test]
+fn a_change_reaches_what_is_in_siblings_in_another_slot() {
+    let setup = [
+        Edit::Insert(116, 126, None),
+        Edit::Insert(102, 123, None),
+        set(123, "name", "deep"),
+        set(111, "slot", "deep"),
+        Edit::Update,
+    ];
+    for rule in [
+        ".a + span > * { width: 7px }",
+        "div:not(.a) ~ span * { width: 7px }",
+        "div:has(.a) ~ span > span { width: 7px }",
+    ] {
+        let hidden = [set(111, "slot", "none"), Edit::Update];
+        for setup in [setup.to_vec(), [&setup[..], &hidden].concat()] {
+            assert_restyled(
+                [rule, ""],
+                &[&setup[..], &[set(111, "class", "a")]].concat(),
+            );
+        }
+    }
+}
+
+#[test]
 fn parts_follow_the_attributes_that_name_them() {
     let rule = "div::part(p) { width: 7px }";
     let part = [set(102, "part", "p"), Edit::Update];
