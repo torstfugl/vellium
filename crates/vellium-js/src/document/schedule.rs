@@ -123,12 +123,14 @@ impl Schedule {
 
     /// The timers due by this time go before an input that came at `came`. If
     /// nothing held it up, only those that were due when it came count. The
-    /// clock of a headless run may have jumped since.
-    pub fn timers_before_input(&self, came: Instant, now: Instant) -> Instant {
+    /// clock of a headless run goes ahead of the `real` time when the host asks
+    /// for a frame, which can be while the input before it waits. That holds
+    /// nothing up.
+    pub fn timers_before_input(&self, came: Instant, now: Instant, real: Instant) -> Instant {
         if self.done_at.is_some_and(|done| done <= came) {
             now.min(came)
         } else {
-            now
+            now.min(came.max(real))
         }
     }
 
@@ -278,11 +280,18 @@ mod tests {
         let (mut schedule, start) = (Schedule::new(), Instant::now());
         let at = |time| start + ms(time);
         schedule.caught_up(at(10));
-        assert_eq!(schedule.timers_before_input(at(20), at(30)), at(20));
+        let due = |schedule: &Schedule, came, now, real| {
+            schedule.timers_before_input(at(came), at(now), at(real))
+        };
+        assert_eq!(due(&schedule, 20, 30, 30), at(20));
         // It came while the document was at work.
-        assert_eq!(schedule.timers_before_input(at(5), at(30)), at(30));
+        assert_eq!(due(&schedule, 5, 30, 30), at(30));
+        // The clock went ahead for a frame that was asked for after it.
+        assert_eq!(due(&schedule, 5, 30, 7), at(7));
+        // It had been ahead before.
+        assert_eq!(due(&schedule, 9, 30, 7), at(9));
         schedule.ran_task();
-        assert_eq!(schedule.timers_before_input(at(20), at(30)), at(30));
+        assert_eq!(due(&schedule, 20, 30, 30), at(30));
     }
 
     #[test]

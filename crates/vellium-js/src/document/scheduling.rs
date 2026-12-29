@@ -251,7 +251,7 @@ impl<'engine> DocumentRunner<'engine> {
     pub(super) fn before_input(&self, came: Instant) {
         let due = self
             .schedule
-            .timers_before_input(came, (self.realm.clock)());
+            .timers_before_input(came, (self.realm.clock)(), Instant::now());
         let now = millis(due, self.realm.origin);
         self.realm.tasks.order.borrow_mut().see_due_timers(now);
     }
