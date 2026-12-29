@@ -24,6 +24,14 @@ use rustc_hash::{FxHashMap, FxHashSet};
 /// The elements that have a box of their own, with that box.
 pub(crate) type Principals = FxHashMap<NodeId, Id>;
 
+/// The size of the box that stands for the viewport.
+pub(crate) fn viewport_size(Size { width, height }: Size) -> taffy::Size<Dimension> {
+    taffy::Size {
+        width: Dimension::length(width),
+        height: Dimension::length(height),
+    }
+}
+
 pub(crate) struct Builder<'a, 'b> {
     pub tree: &'a mut BoxTree<'b>,
     pub document: &'a Document,
@@ -68,10 +76,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     pub fn build(&mut self, viewport: Size) -> Id {
         let style = Style {
             display: Display::FlowRoot,
-            size: taffy::Size {
-                width: Dimension::length(viewport.width),
-                height: Dimension::length(viewport.height),
-            },
+            size: viewport_size(viewport),
             ..Default::default()
         };
         let document = self.document;

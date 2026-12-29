@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use vellium_layout::StaticDocument;
 use vellium_types::{
+    Size,
     engine::{DocumentEngine, ScrollbarTheme},
     render::resource_channel,
 };
@@ -73,6 +74,31 @@ fn a_new_style_for_the_body_lays_out_only_the_body() {
         assert!(few < 40, "{name}: {few}");
         assert!(work(400, name, value) < few + 40, "{name}");
     }
+}
+
+/// A window of another size lays its text out in new lines, and makes neither
+/// boxes nor glyphs again.
+#[test]
+fn a_new_window_size_shapes_no_text() {
+    let pack = Fixture::new(&format!("{CSS} code {{ padding: 0 2px }}")).pack();
+    let mut updated = engine(&pack);
+    let mut reference = engine(&pack).with_full_layout(true);
+    let mut edits = Edits::new();
+    let around = page(&mut edits, 50, true);
+    let block = edits.element(around, "p", &[]);
+    let code = edits.element(block, "code", &[]);
+    edits.text(code, &sentence(1, 30));
+    edits.flush(&mut [&mut updated, &mut reference]);
+    let mut frame = input();
+    for width in [640.0, 120.0, 121.0, 640.0] {
+        frame.tick.viewport.css.width = width;
+        updated.update_layout(&frame).unwrap();
+        reference.update_layout(&frame).unwrap();
+        let shown = dump(updated.snapshot().0);
+        assert_eq!(shown, dump(reference.snapshot().0), "{width}");
+    }
+    assert_eq!(updated.layout_counts().paragraphs_shaped, 0);
+    assert!(reference.layout_counts().paragraphs_shaped > 0);
 }
 
 /// What no size or place depends on reaches the elements inside without a
@@ -208,7 +234,9 @@ fn styles_of_the_body_reach_the_viewport() {
     ];
     let css = "
         .bars::-webkit-scrollbar { width: 9px; height: 7px; background: currentcolor }
-        .out { position: absolute; bottom: 0; width: 30px; height: 30px }";
+        .out { position: absolute; bottom: 0; width: 30px; height: 30px }
+        @media (width < 500px) { html { font-size: 20px } }
+        @media (height < 100px) { .out { height: 50vh } }";
     let pack = Fixture::new(&format!("{CSS}{css}")).pack();
     let mut kept = 0;
     let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| "0..24".into());
@@ -227,6 +255,14 @@ fn styles_of_the_body_reach_the_viewport() {
         edits.element(BODY, "div", &[("class", "out")]);
         let mut log = String::new();
         for _ in 0..30 {
+            if random.below(4) == 0 {
+                let css = Size {
+                    width: random.pick(&[640.0, 400.0, 555.5]),
+                    height: random.pick(&[480.0, 90.0, 2000.0]),
+                };
+                log += &format!("viewport {css:?}\n");
+                frame.tick.viewport.css = css;
+            }
             for _ in 0..=random.below(2) {
                 let node = if random.below(6) == 0 { HTML } else { BODY };
                 if random.below(12) == 0 {

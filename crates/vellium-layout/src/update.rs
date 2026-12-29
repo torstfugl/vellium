@@ -24,7 +24,7 @@ use vellium_types::{
 
 use crate::{
     Css, Id, LayoutEngine,
-    boxes::{Builder, Principals},
+    boxes::{Builder, Principals, viewport_size},
     css::{Calcs, containing_block_claims, is_size_container},
     fragments::Emitter,
     reach::Transformed,
@@ -97,7 +97,7 @@ impl LayoutEngine {
             kept_root = Some(old.root);
         }
         let dirty = match (&retained, changes) {
-            (Some(old), Some(changes)) if old.viewport == viewport && !tree.calcs.is_crowded() => {
+            (Some(_), Some(changes)) if !tree.calcs.is_crowded() => {
                 let mut dirty = Dirty {
                     document,
                     cascade,
@@ -155,10 +155,17 @@ impl LayoutEngine {
             carried,
         };
         let full = dirty.is_none();
+        let resized = retained
+            .as_ref()
+            .is_some_and(|old| !full && old.viewport != viewport);
         let root = match (dirty, kept_root) {
             (Some((units, parts, splices, canvas, recolored, repainted, changes)), Some(root)) => {
-                if canvas {
+                if canvas || resized {
                     tree.boxes.mark_stale(root);
+                }
+                if resized {
+                    Rc::make_mut(&mut tree[root].style).size = viewport_size(viewport);
+                    tree.boxes.invalidate(root);
                 }
                 update.rebuild(&mut tree, &units, splices);
                 update.restyle_parts(&mut tree, &parts);
@@ -204,7 +211,7 @@ impl LayoutEngine {
         }
         tree.update_stacks(&fresh, &rebuilt, spliced, !self.flat_stacks);
         let boxes_done = timer();
-        if full || parts_moved || !answering.is_empty() {
+        if full || resized || parts_moved || !answering.is_empty() {
             scrollbars::layout(
                 &mut tree,
                 &mut bars,

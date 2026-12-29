@@ -1253,8 +1253,12 @@ impl DocumentEngine for StaticDocument<'_> {
             anonymous: &self.layout.out.anonymous,
             edits: &Edits::new(&changes),
         });
-        let keep = self.layout_input == Some(layout_input) && !self.full_layout;
         self.layout.fonts.outline_scale = viewport.scale as f32;
+        // A window of another size keeps its boxes and lays them out again.
+        let keep = !self.full_layout
+            && self
+                .layout_input
+                .is_some_and(|(old, media)| old.scale == viewport.scale && media == input.media);
         self.layout.update(
             &self.document,
             &self.cascade,

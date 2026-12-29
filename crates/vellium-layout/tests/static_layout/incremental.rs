@@ -43,6 +43,9 @@ const CSS: &str = "
     .hint::placeholder, .hint ::placeholder { color: green; font-size: 11px }
     .slim::-webkit-scrollbar, .slim ::-webkit-scrollbar { width: 5px; height: 4px }
     .slim::-webkit-scrollbar-thumb { background: red }
+    @media (width < 560px) { .wide { padding: 9px } }
+    @media (height < 400px) { .active { display: none } }
+    .calc.calc, .half { margin-left: 2vw } .tall { max-height: 50vh }
 ";
 
 const CLASSES: [&str; 44] = [
@@ -589,13 +592,13 @@ fn run(seed: u64) {
         for _ in 0..=random.below(3) {
             run.step(&mut random);
         }
-        if random.below(25) == 0 {
-            let width = 500.0 + random.below(200) as f32;
-            run.log.push(format!("viewport {width}"));
-            run.frame.tick.viewport.css = Size {
-                width,
-                height: 480.0,
+        if random.below(25) < 4 {
+            let css = Size {
+                width: 500.0 + random.below(200) as f32,
+                height: random.pick(&[480.0, 480.0, 300.0, 911.0]),
             };
+            run.log.push(format!("viewport {css:?}"));
+            run.frame.tick.viewport.css = css;
         }
         run.update();
         if let Err(difference) = run.compare(&mut random) {
@@ -622,7 +625,7 @@ impl Model {
     }
 }
 
-fn seeds(usual: &str) -> std::ops::Range<u64> {
+pub(super) fn seeds(usual: &str) -> std::ops::Range<u64> {
     let seeds = std::env::var("VELLIUM_LAYOUT_SEEDS").unwrap_or_else(|_| usual.into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
     from.parse().unwrap()..to.parse().unwrap()
