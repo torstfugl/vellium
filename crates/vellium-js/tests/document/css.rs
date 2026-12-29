@@ -6,6 +6,7 @@ use vellium_js::document::{AnimationEvent, AnimationEventType};
 use vellium_types::render::FrameDemand;
 
 use super::*;
+use crate::editing_tests::{fixture_pack, real_runner};
 
 struct Fixture {
     runner: DocumentRunner<'static>,
@@ -525,4 +526,75 @@ fn initial_hover_media_matches_before_startup_and_on_the_first_frame() {
     );
     runner.frame(initial.tick).unwrap();
     assert_eq!(runner.query_rect("#app").unwrap().unwrap().size.width, 77.0);
+}
+
+/// The expected values are Chromium's.
+#[test]
+fn rules_with_rules_in_them_can_be_read_and_edited() {
+    let pack = fixture_pack();
+    let (mut runner, _resources) = real_runner(&pack, None, Instant::now());
+    let seen = runner
+        .eval(
+            r##"
+        (() => {
+            const text = rule => rule.cssText.replace(/\s+/g, " ");
+            const attempt = f => { try { return f(); } catch (e) { return e.name; } };
+            const p = document.createElement("p");
+            p.className = "x";
+            document.body.append(p);
+            const style = document.createElement("style");
+            style.textContent = `@layer a.b { .x { color: red } @media (width > 10px) { [title="};"] { top: 0 } .y { left: 0 } } }
+                @layer { .z { top: 0 } } @layer one, two; @media screen and (min-width: 10px), print { .m { left: 0 } }
+                @supports (display: grid) { .s { left: 0 } }`;
+            document.head.append(style);
+            const { sheet } = style, [layer, unnamed, names, media, supports] = sheet.cssRules;
+            const inner = layer.cssRules[1], color = () => getComputedStyle(p).color;
+            const seen = [];
+            seen.push(Array.from(sheet.cssRules, rule => [rule.constructor.name, rule.type, rule.cssRules?.length ?? -1]));
+            seen.push([layer.name, unnamed.name, names.nameList, media.conditionText, supports.conditionText.replace(/\s/g, "")]);
+            seen.push([layer.cssRules === layer.cssRules, inner.parentRule === layer, inner.parentStyleSheet === sheet, layer.parentRule]);
+            seen.push([Array.from(inner.cssRules, rule => rule.selectorText), color()]);
+            layer.cssRules[0].style.color = "green";
+            seen.push([text(layer.cssRules[0]), color()]);
+            inner.cssRules[1].selectorText = ".x";
+            inner.cssRules[1].style.color = "blue";
+            seen.push([text(layer), color()]);
+            seen.push([layer.insertRule(".x { color: lime !important }"), layer.cssRules[2] === inner, color()]);
+            const first = layer.cssRules[0];
+            layer.deleteRule(0);
+            seen.push([first.parentRule, first.parentStyleSheet, layer.cssRules.length, color()]);
+            seen.push([() => layer.insertRule("a {}", 9), () => layer.insertRule("a"), () => layer.insertRule("@import 'a.css'"),
+                () => layer.insertRule("@namespace 'a'"), () => layer.insertRule("a {} b {}"), () => layer.deleteRule(2),
+                () => new CSSLayerBlockRule(), () => media.media.deleteMedium("tv")].map(attempt));
+            const list = media.media;
+            seen.push([String(list), list.length, list[0], list.item(5), [...list].length]);
+            list.appendMedium("(max-width: 5px)");
+            list.appendMedium("print");
+            list.deleteMedium("screen and (min-width: 10px)");
+            seen.push([list.mediaText, media.cssRules[0].parentRule === media, text(media)]);
+            media.media = "all";
+            seen.push([text(media), media.media === list]);
+            return seen;
+        })()"##,
+        )
+        .unwrap();
+    let seen: Vec<serde_json::Value> = serde_json::from_str(&seen).unwrap();
+    let expected = [
+        r##"[["CSSLayerBlockRule",0,2],["CSSLayerBlockRule",0,1],["CSSLayerStatementRule",0,-1],["CSSMediaRule",4,1],["CSSSupportsRule",12,1]]"##,
+        r##"["a.b","",["one","two"],"screen and (min-width: 10px), print","(display:grid)"]"##,
+        r##"[true,true,true,null]"##,
+        r##"[["[title=\"};\"]",".y"],"rgb(255, 0, 0)"]"##,
+        r##"[".x { color: green; }","rgb(0, 128, 0)"]"##,
+        r##"["@layer a.b { .x { color: green; } @media (width > 10px) { [title=\"};\"] { top: 0px; } .x { left: 0px; color: blue; } } }","rgb(0, 0, 255)"]"##,
+        r##"[0,true,"rgb(0, 255, 0)"]"##,
+        r##"[null,null,2,"rgb(0, 0, 255)"]"##,
+        r##"["IndexSizeError","SyntaxError","HierarchyRequestError","HierarchyRequestError","SyntaxError","IndexSizeError","TypeError","NotFoundError"]"##,
+        r##"["screen and (min-width: 10px), print",2,"screen and (min-width: 10px)",null,2]"##,
+        r##"["print, (max-width: 5px)",true,"@media print, (max-width: 5px) { .m { left: 0px; } }"]"##,
+        r##"["@media all { .m { left: 0px; } }",true]"##,
+    ];
+    assert_eq!(seen.len(), expected.len());
+    for (seen, expected) in seen.iter().zip(expected) {
+        assert_eq!(seen.to_string(), expected);
+    }
 }

@@ -8,6 +8,8 @@ import { CSSStyleDeclaration } from "./style.js";
 const internal = Symbol("CSSOM constructor");
 const sheets = new WeakMap<CSSStyleSheet, SheetState>();
 const ruleOwners = new WeakMap<CSSRule, CSSStyleSheet | null>();
+/** The rule around a rule, and null once it was taken out of it. */
+const ruleParents = new WeakMap<CSSRule, CSSGroupingRule | null>();
 
 export type SheetSource = {
   read(): readonly string[];
@@ -69,16 +71,17 @@ export class CSSRule {
   #text: string;
   static { setText = (rule, text) => { rule.#text = text; }; }
 
-  constructor(token?: symbol, sheet?: CSSStyleSheet, text = "") {
-    if (token !== internal || sheet === undefined) throw new TypeError("Illegal CSSRule constructor");
+  constructor(token?: symbol, owner?: CSSStyleSheet | CSSGroupingRule, text = "") {
+    if (token !== internal || owner === undefined) throw new TypeError("Illegal CSSRule constructor");
     this.#text = text;
-    ruleOwners.set(this, sheet);
+    if (owner instanceof CSSRule) ruleParents.set(this, owner);
+    else ruleOwners.set(this, owner);
   }
 
   get cssText(): string { return this.#text; }
   set cssText(_value: string) {}
-  get parentStyleSheet(): CSSStyleSheet | null { return ruleOwners.get(this)!; }
-  get parentRule(): null { return null; }
+  get parentStyleSheet(): CSSStyleSheet | null { return this.parentRule?.parentStyleSheet ?? ruleOwners.get(this) ?? null; }
+  get parentRule(): CSSRule | null { return ruleParents.get(this) ?? null; }
   get type(): number {
     // Stylo supplies serialized, validated text. Only identify the at-rule
     // name here to expose the CSSOM's legacy numeric constants.
@@ -122,19 +125,168 @@ export class CSSFontFaceRule extends CSSRule {
   set style(value: string) { this.style.cssText = String(value); }
 }
 
-function createRule(sheet: CSSStyleSheet, text: string): CSSRule {
-  const Rule = !text.startsWith("@") ? CSSStyleRule : text.startsWith("@font-face") ? CSSFontFaceRule : CSSRule;
-  return new Rule(internal, sheet, text);
+/** The rules in the block of a rule that the engine serialized. */
+function nestedRules(text: string): string[] {
+  const body = text.slice(blockStart(text) + 1, text.lastIndexOf("}"));
+  const found: string[] = [];
+  let depth = 0, start = 0;
+  for (const { 0: token, index } of body.matchAll(/\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|[{}()[\];]/g)) {
+    if (token === "{" || token === "(" || token === "[") depth++;
+    else if (token === "}" || token === ")" || token === "]") depth--;
+    if (depth !== 0 || token !== "}" && token !== ";") continue;
+    found.push(body.slice(start, index + 1).trim());
+    start = index + 1;
+  }
+  return found;
+}
+
+/** A rule with other rules in its block. An edit gives the rules around it new text as well. */
+export class CSSGroupingRule extends CSSRule {
+  #rules: CSSRule[] | undefined;
+  #list: CSSRuleList | undefined;
+
+  #children(): CSSRule[] { return this.#rules ??= nestedRules(this.cssText).map(text => createRule(this, text)); }
+
+  get cssRules(): CSSRuleList { return this.#list ??= new CSSRuleList(internal, () => this.#children()); }
+
+  insertRule(rule: string, index = 0): number {
+    if (arguments.length === 0) throw new TypeError("insertRule requires a rule");
+    const text = String(rule);
+    const offset = index >>> 0;
+    const children = this.#children();
+    if (offset > children.length) throw new DOMException("Rule index is out of bounds", "IndexSizeError");
+    if (/^\s*@(import|namespace)\b/i.test(text)) {
+      throw new DOMException("This rule cannot be in another", "HierarchyRequestError");
+    }
+    const serialized = editableSource(this).parse(text);
+    if (serialized === null) throw new DOMException("Expected one CSS rule", "SyntaxError");
+    children.splice(offset, 0, createRule(this, serialized));
+    rebuildGroup(this);
+    return offset;
+  }
+
+  deleteRule(index: number): void {
+    if (arguments.length === 0) throw new TypeError("deleteRule requires an index");
+    const offset = index >>> 0;
+    const children = this.#children();
+    if (offset >= children.length) throw new DOMException("Rule index is out of bounds", "IndexSizeError");
+    editableSource(this);
+    const [removed] = children.splice(offset, 1);
+    ruleParents.set(removed, null);
+    rebuildGroup(this);
+  }
+}
+
+/** What stands between the name of an at-rule and its block or end. */
+function prelude(rule: CSSRule): string {
+  return rule.cssText.slice(0, blockStart(rule.cssText)).replace(/^@[\w-]+/, "").replace(/;\s*$/, "").trim();
+}
+
+export class CSSLayerBlockRule extends CSSGroupingRule {
+  get name(): string { return prelude(this); }
+}
+
+export class CSSLayerStatementRule extends CSSRule {
+  #names: readonly string[] | undefined;
+  get nameList(): readonly string[] { return this.#names ??= Object.freeze(prelude(this).split(/\s*,\s*/)); }
+}
+
+export class CSSConditionRule extends CSSGroupingRule {
+  get conditionText(): string { return prelude(this); }
+}
+
+export class CSSSupportsRule extends CSSConditionRule {}
+
+/** The queries in a media query list that the engine serialized. */
+function mediaQueries(text: string): string[] {
+  return text === "" ? [] : text.split(/,(?![^(]*\))/).map(query => query.trim());
+}
+
+/** The one media query in a text, as the engine serializes it. */
+function mediaQuery(rule: CSSMediaRule, medium: string): string | null {
+  const text = editableSource(rule).parse(`@media ${String(medium)} {}`);
+  const queries = text === null ? [] : mediaQueries(text.slice(0, blockStart(text)).replace(/^@media/, "").trim());
+  return queries.length === 1 ? queries[0] : null;
+}
+
+const mediaRules = new WeakMap<MediaList, CSSMediaRule>();
+
+export class MediaList implements Iterable<string> {
+  readonly [index: number]: string;
+  constructor(token?: symbol, rule?: CSSMediaRule) {
+    if (token !== internal || rule === undefined) throw new TypeError("Illegal MediaList constructor");
+    const list = indexed(this, () => mediaQueries(prelude(rule)));
+    mediaRules.set(list, rule);
+    return list;
+  }
+  get mediaText(): string { return prelude(mediaRules.get(this)!); }
+  set mediaText(value: string) {
+    const rule = mediaRules.get(this)!;
+    replaceRule(rule, `@media ${value === null ? "" : String(value)} ${rule.cssText.slice(blockStart(rule.cssText))}`);
+  }
+  get length(): number { return mediaQueries(this.mediaText).length; }
+  item(index: number): string | null { return this[index >>> 0] ?? null; }
+  appendMedium(medium: string): void {
+    const query = mediaQuery(mediaRules.get(this)!, medium);
+    const queries = mediaQueries(this.mediaText);
+    if (query !== null && !queries.includes(query)) this.mediaText = [...queries, query].join(", ");
+  }
+  deleteMedium(medium: string): void {
+    const query = mediaQuery(mediaRules.get(this)!, medium);
+    const queries = mediaQueries(this.mediaText);
+    if (query === null || !queries.includes(query)) throw new DOMException("There is no such media query", "NotFoundError");
+    this.mediaText = queries.filter(other => other !== query).join(", ");
+  }
+  toString(): string { return this.mediaText; }
+  *[Symbol.iterator](): IterableIterator<string> { for (let index = 0; index < this.length; index++) yield this[index]; }
+}
+
+export class CSSMediaRule extends CSSConditionRule {
+  #media: MediaList | undefined;
+  get media(): MediaList { return this.#media ??= new MediaList(internal, this); }
+  set media(value: string) { this.media.mediaText = String(value); }
+}
+
+function createRule(owner: CSSStyleSheet | CSSGroupingRule, text: string): CSSRule {
+  const name = /^@([\w-]+)/.exec(text)?.[1];
+  const Rule = name === undefined ? CSSStyleRule : name === "layer" && isLayerStatement(text) ? CSSLayerStatementRule :
+    atRules.get(name) ?? CSSRule;
+  return new Rule(internal, owner, text);
+}
+
+const atRules = new Map<string, typeof CSSRule>([
+  ["font-face", CSSFontFaceRule], ["layer", CSSLayerBlockRule], ["media", CSSMediaRule], ["supports", CSSSupportsRule],
+]);
+
+/** The source of the stylesheet that a rule is in. */
+function editableSource(rule: CSSRule): SheetSource {
+  const state = rule.parentStyleSheet === null ? undefined : sheets.get(rule.parentStyleSheet)!;
+  if (!state?.source) throw new DOMException("The rule has no stylesheet", "NotAllowedError");
+  if (state.constructed?.replacing) throw new DOMException("The stylesheet is being replaced", "NotAllowedError");
+  return state.source;
+}
+
+/** Writes a group again from the rules in it. */
+function rebuildGroup(group: CSSGroupingRule): void {
+  const children = Array.from(group.cssRules, rule => rule.cssText);
+  replaceRule(group, `${group.cssText.slice(0, blockStart(group.cssText))}{ ${children.join(" ")} }`);
 }
 
 /** Gives a rule new text in its place, unless the text is not one valid rule of its kind. */
-function replaceRule(rule: CSSStyleRule | CSSFontFaceRule, text: string): void {
+function replaceRule(rule: CSSStyleRule | CSSFontFaceRule | CSSGroupingRule, text: string): void {
   const sheet = rule.parentStyleSheet;
   const source = sheet === null ? null : sheets.get(sheet)!.source;
-  const index = sheet === null ? -1 : rules(sheet).indexOf(rule);
   const serialized = source?.parse(text) ?? null;
-  if (source === null || index === -1 || serialized === null ||
+  if (sheet === null || source === null || serialized === null ||
       serialized.startsWith("@") !== rule.cssText.startsWith("@")) return;
+  const group = ruleParents.get(rule);
+  if (group) {
+    setText(rule, serialized);
+    rebuildGroup(group);
+    return;
+  }
+  const index = rules(sheet).indexOf(rule);
+  if (index === -1) return;
   source.remove(index);
   source.insert(index, serialized);
   setText(rule, serialized);
@@ -180,10 +332,15 @@ function rules(sheet: CSSStyleSheet): CSSRule[] {
   return state.rules ??= (state.source?.read() ?? []).map(text => createRule(sheet, text));
 }
 
+/** Whether an @layer rule only names layers. */
+function isLayerStatement(text: string): boolean {
+  return /^@layer\b[^{}]*;\s*$/.test(text);
+}
+
 function ruleOrder(rule: CSSRule): number {
   if (rule.type === CSSRule.IMPORT_RULE) return 1;
   if (rule.type === CSSRule.NAMESPACE_RULE) return 2;
-  return /^@layer\b[^{}]*;\s*$/.test(rule.cssText) ? 0 : 3;
+  return isLayerStatement(rule.cssText) ? 0 : 3;
 }
 
 export class CSSStyleSheet {
