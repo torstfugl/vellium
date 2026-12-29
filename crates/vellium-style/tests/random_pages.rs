@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
-//! Pages with shadow trees, slots, parts and rules that script edits.
+//! Random pages with shadow trees, slots, parts and rules that script edits.
 //! After each restyle a page looks as one does that was made in its last state.
+//! `VELLIUM_STYLE_SEEDS=100..200` runs other seeds than the usual few.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 
@@ -20,6 +21,7 @@ const BODY: u32 = 3;
 /// A `<style>` of the document and the Text in it.
 const STYLE: u32 = 4;
 const CSS: u32 = 5;
+const ELEMENTS: u32 = 100;
 const TEXTS: u32 = 300;
 /// The shadow root of an element has its id and this.
 const ROOTS: u32 = 400;
@@ -97,6 +99,423 @@ enum Edit {
     Resize(f32),
     /// The page restyles.
     Update,
+}
+
+struct Random(u32);
+
+impl Random {
+    fn below(&mut self, end: u32) -> u32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        self.0 % end
+    }
+
+    fn one_in(&mut self, count: u32) -> bool {
+        self.below(count) == 0
+    }
+
+    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+        from[self.below(from.len() as u32) as usize]
+    }
+
+    /// A part of a selector for one element. `inside` is how deep it is in
+    /// others, and `shadow` whether it is in the sheet of a shadow tree.
+    fn compound(&mut self, inside: u32, shadow: bool) -> String {
+        let mut compound = self
+            .pick(&[
+                "*", "*", "*", "div", "div", "span", ".a", ".a", ".a", ".b", ".b", ".c",
+            ])
+            .to_owned();
+        if self.one_in(16) {
+            compound = self
+                .pick(&["input", "a", "slot", "fieldset", "#i"])
+                .to_owned();
+        }
+        match self.below(18) {
+            0 | 1 => {
+                compound += self.pick(&[
+                    ":first-child",
+                    ":last-child",
+                    ":only-child",
+                    ":nth-child(2)",
+                    ":nth-child(2n+1)",
+                    ":nth-last-child(2)",
+                    ":first-of-type",
+                    ":nth-of-type(2)",
+                    ":nth-child(2 of .a)",
+                    ":nth-child(odd of :hover)",
+                    ":nth-child(2 of .a, .b)",
+                    ":nth-last-child(1 of .a)",
+                    ":nth-last-child(1 of :empty)",
+                    ":nth-child(1 of .a > .b, .a + .b)",
+                    ":empty",
+                    ":empty",
+                ]);
+            }
+            2 => {
+                compound += self.pick(&[
+                    ":hover",
+                    ":hover",
+                    ":focus",
+                    ":focus-within",
+                    ":placeholder-shown",
+                    ":checked",
+                    ":disabled",
+                    ":enabled",
+                    ":any-link",
+                ]);
+            }
+            3 => {
+                compound += self.pick(&[
+                    "[data-x]",
+                    "[data-x=v]",
+                    "[data-x=v i]",
+                    "[data-x=V s]",
+                    "[data-x~=w]",
+                    "[type=TEXT]",
+                    "[type=text s]",
+                    "[dir=rtl]",
+                    "[dir=RTL]",
+                    "[lang|=en]",
+                    ":lang(en)",
+                    ":lang(de)",
+                ]);
+            }
+            4..=6 if inside < 2 => {
+                compound += self.pick(&[":not(", ":is(", ":where("]);
+                compound += &self.selector(inside + 1, 2, shadow);
+                if self.one_in(3) {
+                    compound += ", ";
+                    compound += &self.selector(inside + 1, 1, shadow);
+                }
+                compound.push(')');
+            }
+            7 | 8 if inside == 0 => {
+                compound += ":has(";
+                compound += self.pick(&["", "> ", "+ ", "~ "]);
+                compound += &self.selector(2, 2, shadow);
+                compound.push(')');
+            }
+            _ => {}
+        }
+        compound
+    }
+
+    fn selector(&mut self, inside: u32, most: u32, shadow: bool) -> String {
+        let mut selector = self.compound(inside, shadow);
+        for _ in 0..self.below(most + 1).min(self.below(most + 1)) {
+            selector += self.pick(&[" + ", " + ", " ~ ", " > ", " "]);
+            selector += &self.compound(inside, shadow);
+        }
+        selector
+    }
+
+    /// What a rule is for, also outside the tree of its sheet.
+    fn target(&mut self, shadow: bool) -> String {
+        let mut target = match self.below(8) {
+            0 if shadow => ":host".to_owned(),
+            1 if shadow => format!(":host({})", self.compound(1, true)),
+            2 | 3 if shadow => {
+                let host = match self.below(3) {
+                    0 => ":host".to_owned(),
+                    _ => format!(":host({})", self.compound(1, true)),
+                };
+                let combinator = self.pick(&[" ", " > "]);
+                format!("{host}{combinator}{}", self.selector(0, 2, true))
+            }
+            4 | 5 if shadow => {
+                let mut slot = self
+                    .pick(&["", "slot", ".a", "* > slot", ".a ~ slot", ".a slot"])
+                    .to_owned();
+                if self.one_in(3) {
+                    let host = self.pick(&[":host(.a) ", ":host(:hover) ", ":host(.a) > "]);
+                    slot = format!("{host}{}", if slot.is_empty() { "slot" } else { &slot });
+                }
+                format!("{slot}::slotted({})", self.compound(1, true))
+            }
+            0 => {
+                let host = self.selector(0, 1, false);
+                let part = self.pick(&["p", "p", "p", "q", "p q", "r"]);
+                let state = self.pick(&["", "", "", ":hover", ":focus"]);
+                format!("{host}::part({part}){state}")
+            }
+            _ => self.selector(0, 3, shadow),
+        };
+        if self.one_in(8) {
+            target += self.pick(&["::before", "::after"]);
+        }
+        target
+    }
+
+    fn declarations(&mut self) -> String {
+        let number = 1 + self.below(90);
+        let length = self.pick(&LENGTHS).0;
+        let mut text = match self.below(20) {
+            0 => format!("--a: {number}px"),
+            1 => "--a: var(--b)".into(),
+            2 => "--b: var(--a, 5px)".into(),
+            3 => format!("--b: {number}px"),
+            4 => format!("--r: {number}px"),
+            5 => "--r: var(--a, 2px)".into(),
+            6 => format!("{length}: var(--a, {number}px)"),
+            7 => format!("{length}: calc(var(--r, 1px) + {number}px)"),
+            8 => {
+                let display = self.pick(&["none", "none", "none", "contents", "inline"]);
+                format!("display: {display}")
+            }
+            9 => format!("font-size: {number}px"),
+            10 => format!("{length}: 2em"),
+            11 => self
+                .pick(&["direction: rtl", "color: red", "visibility: hidden"])
+                .into(),
+            12 => {
+                let keyword = self.pick(&["inherit", "unset", "revert", "revert-layer"]);
+                format!("{length}: {keyword}")
+            }
+            13 => format!("margin-inline-start: {number}px"),
+            _ => format!("{length}: {number}px"),
+        };
+        if self.one_in(8) {
+            text += " !important";
+        }
+        if self.one_in(4) {
+            text += "; content: 'x'";
+        }
+        text
+    }
+
+    fn rule(&mut self, shadow: bool) -> String {
+        let target = self.target(shadow);
+        let declarations = self.declarations();
+        let rule = match self.below(10) {
+            0 => {
+                let nested = match self.below(3) {
+                    0 => format!("&{}", self.pick(&[":hover", ".b", ":first-child"])),
+                    1 => format!("{} &", self.compound(1, shadow)),
+                    _ => format!("& > {}", self.compound(1, shadow)),
+                };
+                format!("{target} {{ {nested} {{ {declarations} }} }}")
+            }
+            1 => {
+                let other = self.target(shadow);
+                format!("{target}, {other} {{ {declarations} }}")
+            }
+            _ => format!("{target} {{ {declarations} }}"),
+        };
+        match self.below(24) {
+            0 => format!("@media (width < 500px) {{ {rule} }}"),
+            1 => format!("@media (width >= 500px) {{ {rule} }}"),
+            2 => format!("@layer x {{ {rule} }}"),
+            3 => format!("@layer y {{ {rule} }}"),
+            4 => "@layer y, x;".into(),
+            5 => format!("@supports (width: 1px) {{ {rule} }}"),
+            6 => format!("@supports not (width: 1px) {{ {rule} }}"),
+            7 => {
+                let inherits = self.pick(&["true", "false"]);
+                format!(
+                    "@property --r {{ syntax: '<length>'; inherits: {inherits}; initial-value: 4px }}"
+                )
+            }
+            _ => rule,
+        }
+    }
+
+    fn attr(&mut self, node: u32) -> Edit {
+        let (name, values): (_, &[_]) = match self.below(18) {
+            0 => ("id", &["", "i", "j"]),
+            1 | 2 => ("data-x", &["", "v", "V", "w v"]),
+            3 => ("type", &["text", "TEXT", "checkbox"]),
+            4 => ("dir", &["ltr", "rtl"]),
+            5 => ("lang", &["en", "en-US", "de"]),
+            6 | 7 => ("part", &["p", "q", "p q"]),
+            8 => ("exportparts", &["p", "p: r", "q: p, p"]),
+            9 | 10 => ("slot", &["", "s"]),
+            11 => ("name", &["", "s"]),
+            12 => ("disabled", &[""]),
+            13 => ("href", &["/"]),
+            14 => ("style", &["width: 3px", "--a: 7px", "display: none", ""]),
+            _ => ("part", &["p", "q"]),
+        };
+        let value = (!self.one_in(4)).then(|| self.pick(values).to_owned());
+        Edit::Attr(node, name, value)
+    }
+
+    fn class(&mut self, node: u32) -> Edit {
+        let class = self.pick(&["", "a", "b", "c", "a b", "a c", "b c"]);
+        Edit::Attr(node, "class", Some(class.to_owned()))
+    }
+}
+
+/// What a random page has.
+struct Cast {
+    elements: Vec<u32>,
+    texts: Vec<u32>,
+    hosts: Vec<u32>,
+    /// Whether the rules change too. That restyles more than other edits do,
+    /// which hides what they miss.
+    edits_rules: bool,
+}
+
+impl Cast {
+    fn new(random: &mut Random) -> Self {
+        let elements: Vec<u32> = (ELEMENTS..ELEMENTS + 10 + random.below(20)).collect();
+        // The others cannot have a shadow root.
+        let boxes = elements.iter().copied();
+        let boxes: Vec<u32> = boxes
+            .filter(|&node| matches!(tag(node), "div" | "span"))
+            .collect();
+        let hosts = match random.below(3) {
+            0 => vec![],
+            count => (0..count + 1).map(|_| random.pick(&boxes)).collect(),
+        };
+        Self {
+            elements,
+            texts: (TEXTS..TEXTS + 4).collect(),
+            hosts,
+            edits_rules: random.one_in(2),
+        }
+    }
+
+    /// The first nodes hold most of the others.
+    fn parent(&self, random: &mut Random) -> u32 {
+        if !self.hosts.is_empty() && random.one_in(3) {
+            return ROOTS + random.pick(&self.hosts);
+        }
+        match random.below(7) {
+            0 => BODY,
+            1 => random.pick(&self.elements),
+            _ => random.pick(&self.elements[..6]),
+        }
+    }
+
+    fn sheet(&self, random: &mut Random) -> u32 {
+        match self.hosts.is_empty() {
+            true => SHEETS[0],
+            false => random.pick(&SHEETS),
+        }
+    }
+
+    fn adoption(&self, random: &mut Random) -> Edit {
+        let scope = match self.hosts.is_empty() || random.one_in(4) {
+            true => DOCUMENT,
+            false => ROOTS + random.pick(&self.hosts),
+        };
+        let count = 1 + random.below(2);
+        let mut sheets: Vec<u32> = (0..count).map(|_| random.pick(&SHEETS)).collect();
+        sheets.dedup();
+        Edit::Adopt(scope, sheets)
+    }
+
+    fn setup(&self, random: &mut Random) -> Vec<Edit> {
+        let mut edits = vec![Edit::Adopt(DOCUMENT, vec![SHEETS[0]])];
+        for (sheet, few) in SHEETS.into_iter().zip([1, 1, 0]) {
+            if sheet == SHEETS[0] || !self.hosts.is_empty() {
+                for _ in 0..few + random.below(5) {
+                    let rule = random.rule(sheet != SHEETS[0]);
+                    edits.push(Edit::AddRule(sheet, usize::MAX, rule));
+                }
+            }
+        }
+        for &node in &self.elements {
+            edits.push(random.class(node));
+            if random.one_in(3) {
+                edits.push(random.attr(node));
+            }
+            let parent = match node {
+                ELEMENTS => BODY,
+                _ => random.pick(&self.elements[..(node - ELEMENTS).min(6) as usize]),
+            };
+            edits.push(Edit::Insert(parent, node, None));
+        }
+        for &host in &self.hosts {
+            let count = 1 + random.below(2) as usize;
+            let sheets = SHEETS[1..][..count].to_vec();
+            edits.push(Edit::AttachShadow(host));
+            edits.push(Edit::Adopt(ROOTS + host, sheets));
+            for _ in 0..2 + random.below(4) {
+                let node = random.pick(&self.elements[1..]);
+                edits.push(Edit::Insert(ROOTS + host, node, None));
+            }
+            let slots = self.elements.iter().copied();
+            let slots: Vec<u32> = slots.filter(|&node| tag(node) == "slot").collect();
+            let parent = match random.one_in(3) {
+                true => random.pick(&self.elements[1..]),
+                false => ROOTS + host,
+            };
+            edits.push(Edit::Insert(parent, random.pick(&slots), None));
+            for _ in 0..1 + random.below(3) {
+                let node = random.pick(&self.elements[1..]);
+                edits.push(Edit::Insert(host, node, None));
+            }
+        }
+        for &text in &self.texts {
+            edits.push(Edit::Insert(self.parent(random), text, None));
+        }
+        edits.push(Edit::Update);
+        edits
+    }
+
+    fn step(&self, random: &mut Random) -> Vec<Edit> {
+        let mut edits = Vec::new();
+        for _ in 0..=random.below(4) {
+            let node = random.pick(&self.elements);
+            edits.push(match random.below(26) {
+                0..=4 => random.class(node),
+                5 | 6 => random.attr(node),
+                7..=9 => {
+                    let state = random.pick(&[
+                        ElementState::HOVER,
+                        ElementState::HOVER,
+                        ElementState::FOCUS,
+                        ElementState::FOCUS_WITHIN,
+                        ElementState::PLACEHOLDER_SHOWN,
+                        ElementState::CHECKED,
+                        ElementState::DISABLED,
+                    ]);
+                    Edit::State(node, state.bits(), !random.one_in(3))
+                }
+                10 => {
+                    let (name, value) = random.pick(&[
+                        ("width", "3px"),
+                        ("width", ""),
+                        ("--a", "8px"),
+                        ("--a", ""),
+                    ]);
+                    Edit::Inline(node, name, value.to_owned(), random.one_in(2))
+                }
+                11 => {
+                    let text = random.pick(&["", "", "x"]);
+                    Edit::Text(random.pick(&self.texts), text.to_owned())
+                }
+                12 | 13 => Edit::Remove(node),
+                14 => {
+                    let text = random.pick(&self.texts);
+                    Edit::Insert(self.parent(random), text, None)
+                }
+                15 | 16 if self.edits_rules => {
+                    let sheet = self.sheet(random);
+                    let index = random.below(5) as usize;
+                    Edit::AddRule(sheet, index, random.rule(sheet != SHEETS[0]))
+                }
+                17 if self.edits_rules => {
+                    Edit::DeleteRule(self.sheet(random), random.below(5) as usize)
+                }
+                18 if self.edits_rules && random.one_in(2) => self.adoption(random),
+                18 if self.edits_rules => Edit::Resize(random.pick(&[400.0, 800.0])),
+                19 if self.edits_rules && random.one_in(4) => Edit::Text(CSS, random.rule(false)),
+                20.. => random.class(node),
+                _ => {
+                    let before = random.one_in(2).then(|| random.pick(&self.elements));
+                    Edit::Insert(self.parent(random), node, before)
+                }
+            });
+        }
+        if !random.one_in(4) {
+            edits.push(Edit::Update);
+        }
+        edits
+    }
 }
 
 /// The page as script has it, which turns edits into a journal.
@@ -423,6 +842,28 @@ fn difference(pack: &Pack, edits: &[Edit]) -> Option<String> {
     None
 }
 
+/// Leaves out edits as long as there still is a difference.
+fn shrink(pack: &Pack, mut edits: Vec<Edit>) -> Vec<Edit> {
+    let mut size = edits.len() / 2;
+    while size > 0 {
+        let mut start = 0;
+        let before = edits.len();
+        while start < edits.len() {
+            let mut fewer = edits.clone();
+            fewer.drain(start..(start + size).min(edits.len()));
+            if difference(pack, &fewer).is_some() {
+                edits = fewer;
+            } else {
+                start += size;
+            }
+        }
+        if size > 1 || edits.len() == before {
+            size /= 2;
+        }
+    }
+    edits
+}
+
 /// Checks an edit of a page with a host, whose shadow tree has a span, a slot
 /// and another host with a slot. The first rule is for the document and the
 /// other for both shadow trees.
@@ -583,4 +1024,31 @@ fn a_has_selector_sees_changes_deep_in_a_sibling() {
         set(126, "class", "a"),
     ];
     assert_restyled([".b:has(~ span .a) { width: 7px }", ""], &edits);
+}
+
+#[test]
+fn random_edits_of_a_page_match_a_new_page() {
+    let seeds = std::env::var("VELLIUM_STYLE_SEEDS").unwrap_or_else(|_| "0..150".into());
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    let (from, to): (u32, u32) = (from.parse().unwrap(), to.parse().unwrap());
+    let pack = empty_pack();
+    let mut failed = Vec::new();
+    for seed in from..to {
+        let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9) | 1);
+        let cast = Cast::new(&mut random);
+        let mut edits = cast.setup(&mut random);
+        for _ in 0..10 {
+            edits.extend(cast.step(&mut random));
+        }
+        if difference(&pack, &edits).is_some() {
+            failed.push(seed);
+            if failed.len() <= 3 {
+                let edits = shrink(&pack, edits);
+                let lines: Vec<_> = edits.iter().map(|edit| format!("  {edit:?}\n")).collect();
+                let difference = difference(&pack, &edits).unwrap();
+                eprintln!("seed {seed}\n{}{difference}\n", lines.concat());
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{} failed: {failed:?}", failed.len());
 }
