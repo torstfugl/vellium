@@ -375,8 +375,6 @@ impl Document {
             change.hidden = hidden.collect();
         }
         self.snapshot_changes(&slots);
-        let moved = relocated.clone();
-        self.relocated.extend(relocated);
         let holders = self.holders.get_mut();
         for (slot, entry) in slots.entries {
             if !holders.is_empty() {
@@ -453,14 +451,15 @@ impl Document {
             self.sheets.remove(&id.raw());
         }
         // Moving an ancestor moves the sheets below it too.
-        self.style_sources.sheets |= !moved.is_empty()
+        self.style_sources.sheets |= !relocated.is_empty()
             && self.sheet_owners.iter().any(|&owner| {
                 std::iter::successors(Some(owner), |&id| {
                     let node = self.node(id)?;
                     node.parent.or_else(|| shadow_host(node))
                 })
-                .any(|id| moved.contains(&id))
+                .any(|id| relocated.contains(&id))
             });
+        self.relocated.extend(relocated);
         Ok(FlushReport { applied, released })
     }
 
