@@ -3577,6 +3577,53 @@ fn edits_among_everything_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_JOINED_SEEDS", "0..6", Most::Joined, false);
 }
 
+/// Runs edits that a random page was reduced to.
+fn check_edits(ops: &[Op]) {
+    let pack = Fixture::new("").pack();
+    if let Some((failure, _)) = outcome(&pack, ops, 0, &mut Paths::default()) {
+        panic!("{}", report(ops, &failure));
+    }
+}
+
+/// An element with a text in it, put into another.
+fn block(name: u32, tag: &'static str, parent: u32, text: &str) -> [Op; 4] {
+    [
+        Op::Element(name, tag),
+        Op::Text(name + 1, text.into()),
+        Op::Insert(name, name + 1, 0),
+        Op::Insert(parent, name, 0),
+    ]
+}
+
+/// The text of a clamped box goes by the size that a float in it gets.
+#[test]
+fn clamped_text_makes_room_for_a_float_that_grows() {
+    let mut ops = vec![
+        Op::Element(100, "caption"),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Element(102, "div"),
+        Op::Style(102, "display", "-webkit-box"),
+        Op::Style(102, "-webkit-box-orient", "vertical"),
+        Op::Style(102, "-webkit-line-clamp", "3"),
+    ];
+    ops.extend(block(
+        104,
+        "span",
+        102,
+        "every continues in every every in continues",
+    ));
+    ops.extend(block(106, "div", 102, ""));
+    ops.push(Op::Style(106, "float", "right"));
+    ops.extend(block(108, "div", 102, "layout block a layout layout"));
+    ops.extend([
+        Op::Insert(100, 102, 0),
+        Op::Frame(true, true),
+        Op::SetText(107, "a".into()),
+        Op::Frame(true, false),
+    ]);
+    check_edits(&ops);
+}
+
 /// On macOS a scrollbar can come and go without a layout.
 #[test]
 fn edits_with_overlay_scrollbars_give_what_a_new_document_gives() {

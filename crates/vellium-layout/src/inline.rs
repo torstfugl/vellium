@@ -1696,7 +1696,15 @@ impl BoxTree<'_> {
             }
         }
         if let Some(block) = block {
-            block.note_extent(0.0, output.size.height);
+            let mut bottom = output.size.height;
+            // Floats are also beside the lines that a clamp does not count.
+            if input.run_mode == RunMode::PerformLayout
+                && let Content::Inline(inline) = &self[id].content
+                && let Some(height) = inline.full_height
+            {
+                bottom = bottom.max(height);
+            }
+            block.note_extent(0.0, bottom);
         }
         output
     }
