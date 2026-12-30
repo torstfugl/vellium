@@ -29,6 +29,13 @@ pub enum FloatShape {
         /// How far around the lines it goes
         margin: f32,
     },
+    /// Rows of a pixel each
+    Rows {
+        /// The top left corner
+        origin: Point<f32>,
+        /// The left and right end of what is in each row
+        rows: Vec<Option<[f32; 2]>>,
+    },
 }
 
 /// The left and right end of some part of a shape
@@ -76,6 +83,7 @@ impl FloatShape {
         match self {
             Self::Ellipse { center, radii } => [center.y - radii.height, center.y + radii.height],
             Self::Rounded { rect, .. } => [rect.top, rect.bottom],
+            Self::Rows { origin, rows } => [origin.y, origin.y + rows.len() as f32],
             Self::Polygon { points, margin } => {
                 let ys = points.iter().map(|point| point.y);
                 let ends = ys.fold([f32::INFINITY, f32::NEG_INFINITY], |[top, bottom], y| [top.min(y), bottom.max(y)]);
@@ -115,6 +123,16 @@ impl FloatShape {
                     corner.width - half_width(corner, from_center)
                 };
                 Some([rect.left + inset(radii[0], radii[3]), rect.right - inset(radii[1], radii[2])])
+            }
+            Self::Rows { origin, rows } => {
+                let row = |y: f32| ((y - origin.y).max(0.0) as usize).min(rows.len());
+                let mut all = None;
+                let (first, last) = (row(top), row(bottom));
+                for &part in &rows[first..last.max(first + 1).min(rows.len())] {
+                    unite(&mut all, part);
+                }
+                // As in Chromium, empty rows between others are at the start.
+                Some(all.unwrap_or([0.0; 2]).map(|x| x + origin.x))
             }
             Self::Polygon { points, margin } => {
                 let mut all = None;

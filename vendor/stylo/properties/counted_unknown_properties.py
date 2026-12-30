@@ -93,7 +93,6 @@ COUNTED_UNKNOWN_PROPERTIES = [
     "-webkit-column-rule",
     "-webkit-column-span",
     "-webkit-column-gap",
-    "-webkit-shape-outside",
     "-webkit-column-rule-width",
     "-webkit-column-count",
     "-webkit-opacity",
@@ -102,5 +101,4 @@ COUNTED_UNKNOWN_PROPERTIES = [
     "-webkit-column-rule-style",
     "-webkit-columns",
     "-webkit-column-rule-color",
-    "-webkit-shape-margin",
 ]

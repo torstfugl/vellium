@@ -402,5 +402,8 @@ Chromium 159, `anchor-valid` and `anchor-visible`, and still takes `anchors-visi
 ## Shapes of floats in Servo builds
 
 In `properties/longhands.toml`, `shape-outside` and `shape-margin` are longhands of
-Servo builds as well. In `values/specified/basic_shape.rs`, `shape-outside` takes no
-images there, since the embedding layout engine makes no shape of them.
+Servo builds as well, and have their `-webkit-` names, which
+`properties/counted_unknown_properties.py` listed as unknown. In
+`values/specified/basic_shape.rs`, `shape-outside` takes `path()` and `shape()`, as in
+Chromium. It takes no images in Servo builds, since the embedding layout engine makes no
+shape of them.

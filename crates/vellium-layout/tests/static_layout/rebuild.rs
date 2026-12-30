@@ -484,7 +484,7 @@ const ANCHORS: [Declaration; 73] = [
 ];
 
 /// Floats, and what decides where they go and what is beside them.
-const FLOATS: [Declaration; 55] = [
+const FLOATS: [Declaration; 56] = [
     ("float", "left"),
     ("float", "left"),
     ("float", "left"),
@@ -534,6 +534,7 @@ const FLOATS: [Declaration; 55] = [
     ("shape-outside", "ellipse(30% 40px at 10px 20px)"),
     ("shape-outside", "inset(10% 20px round 12px)"),
     ("shape-outside", "polygon(0 0, 100% 30px, 20px 100%)"),
+    ("shape-outside", "path('M0 0L40 20L10 60Z')"),
     ("shape-outside", "border-box"),
     ("shape-outside", "none"),
     ("shape-margin", "9px"),

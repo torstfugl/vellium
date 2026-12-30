@@ -80,6 +80,8 @@
     {"name":"-webkit-order","kind":"alias","of":"order","support":"supported","cssSupports":true},
     {"name":"-webkit-perspective","kind":"shorthand","support":"supported","cssSupports":true},
     {"name":"-webkit-perspective-origin","kind":"alias","of":"perspective-origin","support":"supported","cssSupports":true},
+    {"name":"-webkit-shape-margin","kind":"alias","of":"shape-margin","support":"supported","cssSupports":true},
+    {"name":"-webkit-shape-outside","kind":"alias","of":"shape-outside","support":"exceptions","gaps":[{"consumer":"layout","values":"containing","list":["url(","gradient(","image-set("]}],"cssSupports":true},
     {"name":"-webkit-text-fill-color","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"-webkit-text-security","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"-webkit-text-stroke","kind":"shorthand","support":"supported","cssSupports":true},

@@ -216,6 +216,7 @@ const KINDS = {
       () => `inset(${length(40)} ${length(40)}${round()})`,
       () => `xywh(${length(20)} ${length(20)} ${length(90)} ${length(90)}${round()})`,
       () => `polygon(${r.pick(["", "evenodd, "])}${Array.from({ length: r.int(1, 6) }, () => `${length(110)} ${length(110)}`).join(", ")})`,
+      () => `path("M${r.int(0, 60)} ${r.int(0, 60)}Q${r.int(0, 110)} ${r.int(0, 110)} ${r.int(0, 110)} ${r.int(0, 110)}L${r.int(0, 110)} ${r.int(0, 110)}Z")`,
     ];
     const out = [];
     if (r.chance(0.35)) {

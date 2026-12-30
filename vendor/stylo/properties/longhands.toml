@@ -1953,6 +1953,7 @@ affects = "layout"
 
 [shape-margin]
 type = "NonNegativeLengthPercentage"
+extra_prefixes = ["webkit"]
 initial = "computed::NonNegativeLengthPercentage::zero()"
 struct = "box"
 spec = "https://drafts.csswg.org/css-shapes/#shape-margin-property"
@@ -1960,6 +1961,7 @@ affects = "layout"
 
 [shape-outside]
 type = "basic_shape::ShapeOutside"
+extra_prefixes = ["webkit"]
 initial = "generics::basic_shape::ShapeOutside::None"
 struct = "box"
 spec = "https://drafts.csswg.org/css-shapes/#shape-outside-property"
