@@ -424,6 +424,19 @@ pub fn vertical_align(style: &stylo::ComputedValues) -> parley::VerticalAlign {
     parley::VerticalAlign::new(alignment, shift)
 }
 
+/// The part of a line with a normal height that `vertical-align` raises by.
+/// Only the font knows how high that line is.
+pub fn raised_by_normal_line(style: &stylo::ComputedValues) -> Option<f32> {
+    let stylo::BaselineShift::Length(length) = style.get_box().get_baseline_shift() else {
+        return None;
+    };
+    let is_normal = matches!(style.get_font().line_height, stylo::LineHeight::Normal);
+    length
+        .to_percentage()
+        .filter(|_| is_normal)
+        .map(|part| part.0)
+}
+
 /// The `font-family` list as Parley families, ending with the default font
 /// when the list names no generic family.
 pub(crate) fn font_families(font: &stylo::Font) -> Vec<parley::FontFamilyName<'static>> {

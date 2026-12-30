@@ -12,7 +12,7 @@ use alloc::vec::Vec;
 use smallvec::SmallVec;
 
 use super::data::AlignedSubtreeOffset;
-use super::line_break::{Extents, SubtreeExtents};
+use super::line_break::SubtreeExtents;
 use crate::{AlignmentBaseline, BaselineShift, VerticalAlign};
 
 /// Tells the ids of groups from the indices of styles.

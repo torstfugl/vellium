@@ -163,32 +163,6 @@ pub(crate) struct Grouped {
     pub around: AlignedIn,
 }
 
-/// How a box with this style aligns. Shifts add up, as those of a link in a
-/// `<sup>` do.
-pub(crate) fn aligned(css: &Css, around: &AlignedIn) -> VerticalAlign {
-    use parley::BaselineShift;
-    let own = vellium_text::vertical_align(css);
-    let font_size = around.css.get_font().font_size.used_size.0.px();
-    // Chromium's lengths are in 64ths of a pixel.
-    let share = |parts: f32| (font_size / parts * 64.0).trunc() / 64.0 + 1.0;
-    let shift = match own.shift {
-        BaselineShift::Sub => -share(5.0),
-        BaselineShift::Super => share(3.0),
-        BaselineShift::Length(shift) => shift,
-        line_edge => {
-            return VerticalAlign {
-                shift: line_edge,
-                ..around.outer
-            };
-        }
-    };
-    VerticalAlign {
-        alignment: own.alignment,
-        shift: BaselineShift::Length(shift + shift_of(around.outer)),
-        group: around.outer.group,
-    }
-}
-
 /// Whether a line places something by its own height or by that of its content.
 pub(crate) fn goes_by_height(align: VerticalAlign) -> bool {
     align.is_line_relative() || align.alignment != parley::AlignmentBaseline::Baseline
@@ -1726,13 +1700,43 @@ impl BoxTree<'_> {
         output
     }
 
+    /// How a box with this style aligns. Shifts add up, as those of a link in a
+    /// `<sup>` do.
+    pub fn aligned(&mut self, css: &Css, around: &AlignedIn) -> VerticalAlign {
+        use parley::BaselineShift;
+        let own = vellium_text::vertical_align(css);
+        let font_size = around.css.get_font().font_size.used_size.0.px();
+        // Chromium's lengths are in 64ths of a pixel.
+        let in_64ths = |value: f32| (value * 64.0).trunc() / 64.0;
+        let share = |parts: f32| in_64ths(font_size / parts) + 1.0;
+        let shift = match own.shift {
+            BaselineShift::Sub => -share(5.0),
+            BaselineShift::Super => share(3.0),
+            BaselineShift::Length(shift) => match vellium_text::raised_by_normal_line(css) {
+                Some(part) => in_64ths(self.strut(css).line.iter().sum::<f32>() * part),
+                None => shift,
+            },
+            line_edge => {
+                return VerticalAlign {
+                    shift: line_edge,
+                    ..around.outer
+                };
+            }
+        };
+        VerticalAlign {
+            alignment: own.alignment,
+            shift: BaselineShift::Length(shift + shift_of(around.outer)),
+            group: around.outer.group,
+        }
+    }
+
     /// What a line needs to place an inline box by its content.
     fn aligned_group(&mut self, id: u32, css: &Css, around: &AlignedIn) -> parley::AlignedGroup {
         let own = self.strut(css);
         let (line, text) = (own.line, own.extent);
         parley::AlignedGroup {
             id,
-            align: aligned(css, around),
+            align: self.aligned(css, around),
             line,
             text,
             lifted: shift_of(around.outer),
@@ -2131,7 +2135,7 @@ impl BoxTree<'_> {
             let css = self[child].css.clone().expect("atomic inline style");
             let around = object.around.as_ref();
             let vertical_align = around.map_or(VerticalAlign::BASELINE, |around| {
-                let align = aligned(&css, around);
+                let align = self.aligned(&css, around);
                 if align.is_line_relative() {
                     if around.outer == VerticalAlign::BASELINE {
                         return align;

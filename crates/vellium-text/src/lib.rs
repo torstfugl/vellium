@@ -15,8 +15,8 @@ mod shapers;
 mod web_fonts;
 mod wrap_style;
 pub use css::{
-    base_direction, borrowed, spacing, style, text_align, text_align_last, text_justify,
-    vertical_align, white_space_collapse, wrap_style,
+    base_direction, borrowed, raised_by_normal_line, spacing, style, text_align, text_align_last,
+    text_justify, vertical_align, white_space_collapse, wrap_style,
 };
 pub use document_fonts::{DocumentFont, FaceAttributes, FontRequest, decode_font, matching_faces};
 pub use edge_sides::{EdgeSides, EdgedBox, edge_sides};

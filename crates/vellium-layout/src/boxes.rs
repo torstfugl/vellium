@@ -15,7 +15,7 @@ use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
     Css, Id,
-    inline::{AlignedIn, Grouped, Inline, Mark, Token, aligned, goes_by_height},
+    inline::{AlignedIn, Grouped, Inline, Mark, Token, goes_by_height},
     relative::Mover,
     tree::{BoxTree, Content, Replacement},
 };
@@ -551,7 +551,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                 css: css.clone(),
                 outer: around,
             };
-            self.align = aligned(&style, &aligned_in);
+            self.align = self.tree.aligned(&style, &aligned_in);
             let has_own_height = !crate::paint::shares_lines(css, &style);
             // Its lines are as high as it needs, also where only others have text.
             if has_own_height && (goes_by_height(self.align) || self.has_elements(owner)) {
