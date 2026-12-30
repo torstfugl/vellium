@@ -463,14 +463,31 @@ export class VelliumDriver extends AppDriver {
   }
 
   async move(x, y) {
-    await this.request("input.pointer", {
-      kind: "move",
+    await this._pointer("move", x, y);
+  }
+
+  async down(x, y) {
+    await this.move(x, y);
+    this._held = 1;
+    await this._pointer("down", x, y, { clickCount: 1 });
+  }
+
+  async up(x, y) {
+    await this.move(x, y);
+    this._held = 0;
+    await this._pointer("up", x, y, { clickCount: 1 });
+  }
+
+  _pointer(kind, x, y, extra = {}) {
+    return this.request("input.pointer", {
+      kind,
       x,
       y,
       button: 0,
-      buttons: 0,
+      buttons: this._held ?? 0,
       modifiers: 0,
       pointerId: 1,
+      ...extra,
     });
   }
 
@@ -587,13 +604,13 @@ export class VelliumDriver extends AppDriver {
 
   async compose(text, caret = text.length) {
     // The IME is on once a frame has placed the caret, as it is in a window.
-    await this.waitForIdle(1);
+    await this.nextFrames();
     const cursor = Buffer.byteLength(text.slice(0, caret));
     await this.request("input.ime", { kind: "preedit", text, cursor: [cursor, cursor] });
   }
 
   async commit(text) {
-    await this.waitForIdle(1);
+    await this.nextFrames();
     await this.request("input.ime", { kind: "commit", text });
   }
 
@@ -622,6 +639,10 @@ export class VelliumDriver extends AppDriver {
    */
   async nextPresented() {
     return this.request("frame.nextPresented", {});
+  }
+
+  async nextFrames(count = 1) {
+    for (let i = 0; i < count; i++) await this.nextPresented();
   }
 
   async queryText(selector) {

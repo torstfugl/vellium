@@ -97,3 +97,29 @@ test("elements have handlers for the events the window system and forms send", (
   }
   assert.deepEqual(seen, ["scroll", "contextmenu", "auxclick", "close", "invalid", "scrollend"]);
 });
+
+test("documents, fragments and elements have the members of ParentNode themselves", () => {
+  const { global, document } = page();
+  const members = ["children", "childElementCount", "firstElementChild", "lastElementChild", "append", "prepend", "replaceChildren"];
+  for (const type of [global.Document, global.DocumentFragment, global.Element]) {
+    for (const name of members) assert(Object.hasOwn(type.prototype, name), `${type.name} ${name}`);
+  }
+  const div = document.createElement("div");
+  const child = div.appendChild(document.createElement("p"));
+  assert.equal(Object.getOwnPropertyDescriptor(global.Element.prototype, "firstElementChild").get.call(div), child);
+});
+
+test("script says whether the focus it moves shows a ring", () => {
+  const { global, document } = page();
+  const state = [];
+  const [one, two] = [document.createElement("button"), document.createElement("input")];
+  document.body.append(one, two);
+  for (const element of [one, two]) element.onfocus = () => state.push(element.localName);
+  let read = 0;
+  one.focus({ get focusVisible() { read++; return false; } });
+  assert.equal(read, 1);
+  assert.equal(document.activeElement, one);
+  two.focus({ focusVisible: false });
+  assert.equal(document.activeElement, two);
+  assert.deepEqual(state, ["button", "input"]);
+});

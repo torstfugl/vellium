@@ -400,6 +400,8 @@ type DocumentState = {
   platform?: PlatformActions;
   navigateLink?: (url: string, target: string, rel: string) => void;
   active: HTMLElement | null;
+  /** Where Tab goes on from while nothing has the focus: what had it last or was pressed since. */
+  tabStart: Node | null;
   focusChain: Element[];
   focusRevision: number;
   focusVisible: boolean;
@@ -987,6 +989,7 @@ export function flatTreeContains(ancestor: Node, node: Node): boolean {
   return false;
 }
 
+/** A mixin of Document, DocumentFragment and Element, whose prototypes get its members by `mixParentNode`. */
 abstract class ParentNode extends Node {
   get children(): HTMLCollection<Element> {
     return viewsOf(this).children ??= new HTMLCollection(() => childElements(this));
@@ -1007,6 +1010,12 @@ abstract class ParentNode extends Node {
     const blurred = blurRemoved(childrenOf(this));
     mutate(this, added, null, childrenOf(this).slice(), blurred);
   }
+}
+
+/** Libraries look for the members on the interfaces that have them, and patch them there. */
+function mixParentNode(): void {
+  const { constructor: _, ...members } = Object.getOwnPropertyDescriptors(ParentNode.prototype);
+  for (const { prototype } of [Document, DocumentFragment, Element]) Object.defineProperties(prototype, members);
 }
 
 const collections = new WeakMap<Node, Map<string, HTMLCollection<Element>>>();
@@ -2237,6 +2246,9 @@ function focusWindow(document: Document): void {
   moveFrameFocus(path, old, revision, true);
 }
 
+/** What script asked of the focus ring of the element it is focusing. */
+const askedFocusVisible = new WeakMap<Element, boolean>();
+
 function setLocalFocus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number,
                        silentBlur = false, silentFocus = false, anyElement = false): void {
   const state = documents.get(document)!;
@@ -2260,8 +2272,8 @@ function setLocalFocus(document: Document, next: HTMLElement | null, preventScro
     if (revision !== state.focusRevision) return;
   }
   if (next !== null && allowed(next)) {
-    state.active = next;
-    state.focusVisible = state.keyboardModality || textControl(next) || isEditingHost(next);
+    state.active = state.tabStart = next;
+    state.focusVisible = askedFocusVisible.get(next) ?? (state.keyboardModality || textControl(next) || isEditingHost(next));
     stateOn(next, ElementState.Focus | (state.focusVisible ? ElementState.FocusVisible : 0), true);
     for (const host of focusHosts(next)) stateOn(host, ElementState.Focus, true);
     journalFor(next)?.record(Opcode.Focus, nodeId(next), preventScroll ? FocusFlags.PreventScroll : 0, 0);
@@ -2308,6 +2320,9 @@ function blurRemoved(nodes: Iterable<Node>): boolean {
     const state = documents.get(document);
     const active = state?.active ?? null;
     if (active === null || childDocument(active) || !shadowIncludingContains(node, active)) continue;
+    let before = node.previousSibling;
+    while (before?.lastChild) before = before.lastChild;
+    state!.tabStart = before ?? node.parentNode;
     setLocalFocus(document, null, true, undefined, state!.windowFocused === false);
     return true;
   }
@@ -2376,7 +2391,6 @@ export function focusSelectedHost(document: Document, host: HTMLElement): void {
 /** A press focuses what is already under the pointer, so nothing scrolls. */
 export function focusFromPointer(document: Document, target: Element | null, time: number, preventScroll = true, at?: { x: number; y: number }): void {
   const path = elementChain(target);
-  if (path.some(disabledControl)) return;
   let next: HTMLElement | null = null;
   for (const node of path) {
     if (!implementsNode(node, HTMLElement)) continue;
@@ -2401,6 +2415,7 @@ export function focusFromPointer(document: Document, target: Element | null, tim
   const state = documents.get(document)!;
   if (next !== null && next !== state.active) state.keyboardModality = false;
   focus(document, next, preventScroll, time);
+  if (state.active === null) state.tabStart = target;
 }
 
 type TextUnit = { start: number; end: number };
@@ -2561,7 +2576,8 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   const root = ancestorsOfDocument(document)[0];
   const order = navigationOrder(root, known);
   const owner = documents.get(document)!.frameOwner;
-  const previous = documents.get(document)!.active ?? owner ?? null;
+  const { active, tabStart } = documents.get(document)!;
+  const previous: Node | null = active ?? owner ?? (tabStart?.isConnected ? tabStart : null);
   const radioGroups = new Map<string, Map<HTMLFormElement | Document, HTMLInputElement>>();
   for (const node of order) {
     if (!implementsNode(node, HTMLInputElement) || node.type !== "radio" || node.name === "") continue;
@@ -2576,7 +2592,7 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   const stops = order.filter(node => !implementsNode(node, HTMLInputElement) || node.type !== "radio" ||
     node.name === "" || radioGroups.get(node.name)!.get(node.form ?? node.ownerDocument) === node);
   const step = backwards ? -1 : 1;
-  const index = previous === null ? -1 : stops.indexOf(previous);
+  const index = previous === null ? -1 : stops.indexOf(previous as HTMLElement);
   let next: HTMLElement | null;
   if (index < 0 && previous !== null) {
     const traversal = flatTreeOrder(root);
@@ -2723,7 +2739,7 @@ export class HTMLElement extends Element {
 
   set draggable(value: boolean) { this.setAttribute("draggable", String(Boolean(value))); }
 
-  focus(options?: { preventScroll?: boolean }): void {
+  focus(options?: { preventScroll?: boolean; focusVisible?: boolean }): void {
     let target: HTMLElement | null = this;
     if (delegatesFocus(this)) {
       const active = documents.get(this.ownerDocument)!.active;
@@ -2731,7 +2747,13 @@ export class HTMLElement extends Element {
       target = focusDelegate(this);
       if (target === null) return;
     }
-    focus(this.ownerDocument, target, Boolean(options?.preventScroll));
+    const visible = options?.focusVisible;
+    if (visible !== undefined) askedFocusVisible.set(target, Boolean(visible));
+    try {
+      focus(this.ownerDocument, target, Boolean(options?.preventScroll));
+    } finally {
+      askedFocusVisible.delete(target);
+    }
   }
 
   blur(): void {
@@ -5718,7 +5740,7 @@ export class Document extends ParentNode {
     }
     documents.set(this, {
       journal, quirks, allocator: slots, html, contentType: contentType ?? (html ? "text/html" : "application/xml"),
-      view: null, active: null, focusChain: [], focusRevision: 0, focusVisible: false,
+      view: null, active: null, tabStart: null, focusChain: [], focusRevision: 0, focusVisible: false,
       keyboardModality: true, url: "about:blank", ready: "complete", sheetOwners: new Map(),
     });
   }
@@ -6314,6 +6336,7 @@ installShadowTrees({
 
 ceReactions(Node.prototype, ["nodeValue", "textContent", "appendChild", "insertBefore", "removeChild", "replaceChild", "normalize", "cloneNode"]);
 ceReactions(ParentNode.prototype, ["append", "prepend", "replaceChildren"]);
+mixParentNode();
 ceReactions(CharacterData.prototype, ["before", "after", "replaceWith", "remove"]);
 ceReactions(DocumentType.prototype, ["remove"]);
 ceReactions(Element.prototype, ["before", "after", "replaceWith", "remove", "innerHTML", "insertAdjacentElement", "insertAdjacentText",
@@ -7721,6 +7744,7 @@ export function installDocumentBindings(global: Record<PropertyKey, unknown>, do
     const matches = ids.map(id => lookupElement(this, id)).filter((node): node is Element => node !== null);
     return new NodeList(() => matches);
   });
+  mixParentNode();
   method(Element.prototype, "matches", function matches(this: Element, selector: string) {
     return select(this, selector, "match");
   });

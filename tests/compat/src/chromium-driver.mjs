@@ -198,6 +198,16 @@ export class ChromiumDriver extends AppDriver {
     await this._page.mouse.move(x, y);
   }
 
+  async down(x, y) {
+    await this._page.mouse.move(x, y);
+    await this._page.mouse.down();
+  }
+
+  async up(x, y) {
+    await this._page.mouse.move(x, y);
+    await this._page.mouse.up();
+  }
+
   async drag(from, to, steps = 5) {
     await this._page.mouse.move(from.x, from.y);
     await this._page.mouse.down();
@@ -255,6 +265,12 @@ export class ChromiumDriver extends AppDriver {
         await new Promise((r) => requestAnimationFrame(r));
       }
     }, frames);
+  }
+
+  async nextFrames(count = 1) {
+    await this._page.evaluate(async (n) => {
+      for (let i = 0; i < n; i++) await new Promise((done) => requestAnimationFrame(done));
+    }, count);
   }
 
   async queryText(selector) {

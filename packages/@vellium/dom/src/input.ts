@@ -20,7 +20,7 @@ import type { GripDrag } from "./resize.js";
 import { documentSelection, moveDocumentSelection, selectionMoves } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
-  beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains, nativeRead,
+  beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains, hasLayout, nativeRead,
   flushDocument, focusedElement, focusFromPointer, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
   textControl,
   onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, updatePointerSelection, endPointerSelection,
@@ -388,14 +388,15 @@ class InputController {
         this.pressAside(target, fields, time);
       }
       canceled ||= !allowed;
-    } else if (target !== null && gripped) {
-      // A disabled field gets no mouse events and can still be resized.
-      pointer.grip = pressGrip(target, fields.x, fields.y);
+    } else if (target !== null && pressed && mouse && !touch && !pointer.scrollbar) {
+      // A disabled field gets no mouse events and can still be resized. The press moves the focus all the same.
+      if (gripped) pointer.grip = pressGrip(target, fields.x, fields.y);
+      if (pointer.grip === null) focusFromPointer(this.document, target, time);
     }
     // Windows opens the context menu on release. macOS also recognizes a
     // Control-primary press and keeps its original button and modifier fields.
     if (pressed && this.os !== "windows" && (controlClick || fields.button === CONTEXT_MENU_BUTTON)) {
-      canceled = this.contextMenu(target, disabled, fields, init, time) || canceled;
+      canceled = this.contextMenu(target, captured, disabled, fields, init, time) || canceled;
     }
     if (target !== null && type === "pointerup" && !disabled && mouse) {
       canceled = !dispatchTrustedEvent(target, new MouseEvent("mouseup", { ...init, ...pointerEvents, detail, button: fields.button }), time) || canceled;
@@ -451,7 +452,7 @@ class InputController {
       }
       if (type === "pointerup" && aux?.button === fields.button || type === "pointercancel") pointer.auxPress = null;
       if (type === "pointerup" && this.os === "windows" && fields.button === CONTEXT_MENU_BUTTON) {
-        canceled = this.contextMenu(target, disabled, fields, init, time) || canceled;
+        canceled = this.contextMenu(target, captured, disabled, fields, init, time) || canceled;
       }
       pointer.down = null;
       pointer.scrollbar = false;
@@ -480,12 +481,7 @@ class InputController {
         // A frame that a page scrolled moves below the pointer.
         const now = placeInWindow(this.document);
         const at = { x: last.x + from.x - now.x, y: last.y + from.y - now.y };
-        if (!selected) {
-          const [id] = nativeRead(this.document, 21, at) as number[];
-          const under = id === undefined ? null : connectedInputTarget(this.document, id);
-          const hit = implementsNode(under, Element) ? under : under?.parentElement ?? this.document.documentElement;
-          this.select(selection, pointer.capture ?? hit, at, time);
-        }
+        if (!selected) this.select(selection, pointer.capture ?? this.under(at), at, time);
         selected = false;
         if (scrollToPointer(scrolls, at.x, at.y)) return;
       }
@@ -496,8 +492,24 @@ class InputController {
     frameJobs.add(job);
   }
 
-  /** A canceled pointerdown suppresses compatibility mouse events but does not gate contextmenu. */
-  contextMenu(target: Element | null, disabled: boolean, fields: PointerFields, init: ReturnType<typeof mouseInit>, time: number): boolean {
+  /** The element at a point as the page is now, which only the engine knows. */
+  under({ x, y }: { x: number; y: number }): Element | null {
+    if (!hasLayout(this.document)) return null;
+    const hits = nativeRead(this.document, 21, { x, y }) as number[];
+    const node = hits.length === 0 ? null : connectedInputTarget(this.document, hits[0]);
+    return implementsNode(node, Element) ? node : node?.parentElement ?? this.document.documentElement;
+  }
+
+  /**
+   * A canceled pointerdown suppresses compatibility mouse events but does not gate contextmenu. The event goes to what is
+   * there after those, as a press can close a menu that lets nothing through.
+   */
+  contextMenu(target: Element | null, captured: Element | null, disabled: boolean, fields: PointerFields, init: ReturnType<typeof mouseInit>, time: number): boolean {
+    const under = captured === null ? this.under(fields) : null;
+    if (under !== null && under !== target) {
+      target = under;
+      disabled = elementChain(target).some(disabledControl);
+    }
     if (!target?.isConnected || disabled || !fields.isPrimary || fields.pointerType === "touch") {
       return false;
     }

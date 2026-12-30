@@ -14,6 +14,8 @@ import { VelliumDriver } from "./vellium-driver.mjs";
 // The selector that is clicked, and what its click does.
 const cases = [
   ["#a", "b.focus()"], ["#a", "a.remove(); b.focus()"], ["#a", "a.blur(); b.focus()"], ["#t", "b.focus()"], ["#t", "i.focus()"], ["#b", ""],
+  ["#a", "b.focus({ focusVisible: false })"], ["#a", "b.focus({ focusVisible: true })"], ["#a", "i.focus({ focusVisible: false })"],
+  ["#t", "b.focus({ focusVisible: true })"], ["#b", "b.focus({ focusVisible: true })"],
 ];
 
 test("a press hides the focus ring only where it moves the focus", {

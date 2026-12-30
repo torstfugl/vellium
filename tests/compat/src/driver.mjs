@@ -30,6 +30,16 @@ export class AppDriver {
     throw new Error("AppDriver.move not implemented");
   }
 
+  /** Presses the primary button at a point. Moves drag until `up`. @param {number} _x @param {number} _y */
+  async down(_x, _y) {
+    throw new Error("AppDriver.down not implemented");
+  }
+
+  /** Releases the primary button at a point. @param {number} _x @param {number} _y */
+  async up(_x, _y) {
+    throw new Error("AppDriver.up not implemented");
+  }
+
   /**
    * @param {{ x: number, y: number }} _from
    * @param {{ x: number, y: number }} _to
@@ -83,6 +93,11 @@ export class AppDriver {
   /** @param {number} [_frames] */
   async waitForIdle(_frames = 2) {
     throw new Error("AppDriver.waitForIdle not implemented");
+  }
+
+  /** Lets frames pass, also on a page with an animation that never ends. @param {number} [_count] */
+  async nextFrames(_count = 1) {
+    throw new Error("AppDriver.nextFrames not implemented");
   }
 
   /** @param {string} _selector @returns {Promise<string | null>} */

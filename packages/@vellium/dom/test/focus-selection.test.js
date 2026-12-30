@@ -2,7 +2,9 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { installDOM, NodeFilter, runFocusFixup, Selection } from "@vellium/dom";
+import { bootstrapDocument, installDOM, installInput, NodeFilter, runFocusFixup, Selection } from "@vellium/dom";
+import { Journal } from "@vellium/dom/journal";
+import { nodeId } from "../dist/document.js";
 
 test("focus handlers can redirect a pending focus change", () => {
   const document = installDOM({});
@@ -225,4 +227,54 @@ test("nested modal dialogs confine focus and restore it on close", () => {
   assert.equal(document.activeElement, outside);
   first.show();
   assert.throws(() => first.showModal(), { name: "InvalidStateError" });
+});
+
+test("Tab goes on from what was pressed or had the focus last, and a press on a disabled control takes the focus away", () => {
+  const document = bootstrapDocument(new Journal(), 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const add = (name, parent = body) => parent.appendChild(document.createElement(name));
+  const [one, text, two] = [add("button"), add("p"), add("button")];
+  const row = add("div");
+  row.tabIndex = -1;
+  const off = add("button", row);
+  off.disabled = true;
+  const three = add("button");
+  const dispatch = installInput(document, { inputResult() {} });
+  const modifiers = { ctrlKey: false, altKey: false, shiftKey: false, metaKey: false };
+  const press = target => {
+    for (const [type, buttons] of [["pointerdown", 1], ["pointerup", 0]]) {
+      dispatch({ id: 1, type, target: nodeId(target), related: 0, time: 1, cancelable: true, fields: {
+        pointerType: "mouse", pointerId: 1, button: 0, buttons, isPrimary: true, boundaryUpdate: false, x: 5, y: 5, pressure: 0, samples: [],
+        clickCount: 1, ...modifiers } });
+    }
+  };
+  const tab = shiftKey => dispatch({ id: 1, type: "keydown", target: 0, related: 0, time: 1, cancelable: true, fields: {
+    key: "Tab", code: "Tab", repeat: false, location: 0, isComposing: false, ...modifiers, shiftKey } });
+
+  press(text);
+  assert.equal(document.activeElement, body);
+  tab(false);
+  assert.equal(document.activeElement, two);
+  press(text);
+  tab(true);
+  assert.equal(document.activeElement, one);
+
+  two.focus();
+  two.blur();
+  tab(false);
+  assert.equal(document.activeElement, three);
+
+  // Without what had the focus, Tab goes on from its place.
+  two.focus();
+  two.remove();
+  assert.equal(document.activeElement, body);
+  tab(false);
+  assert.equal(document.activeElement, three);
+
+  press(off);
+  assert.equal(document.activeElement, row, "the box around a disabled control can take the focus");
+  row.removeAttribute("tabindex");
+  one.focus();
+  press(off);
+  assert.equal(document.activeElement, body);
 });
