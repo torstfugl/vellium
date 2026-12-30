@@ -1745,6 +1745,10 @@ impl<B: Brush> Drop for BreakLines<'_, B> {
         self.layout.data.height = height as f32;
         self.layout.data.layout_max_advance = self.state.layout_max_advance;
 
+        // Vellium: layouts are kept, and most have fewer lines than a list grows to.
+        self.lines.lines.shrink_to_fit();
+        self.lines.line_items.shrink_to_fit();
+
         // Save the computed lines to the layout
         self.lines.swap(&mut self.layout.data);
 

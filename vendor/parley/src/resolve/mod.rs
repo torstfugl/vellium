@@ -574,15 +574,17 @@ pub(crate) struct ResolvedDecoration<B: Brush> {
 
 impl<B: Brush> ResolvedDecoration<B> {
     /// Convert into a layout Decoration (filtering out disabled decorations)
-    pub(crate) fn as_layout_decoration(&self, default_brush: &B) -> Option<layout::Decoration<B>> {
-        if self.enabled {
-            Some(layout::Decoration {
+    pub(crate) fn as_layout_decoration(
+        &self,
+        default_brush: &B,
+    ) -> Option<alloc::boxed::Box<layout::Decoration<B>>> {
+        // Vellium: boxed, as most styles have none.
+        self.enabled.then(|| {
+            alloc::boxed::Box::new(layout::Decoration {
                 brush: self.brush.clone().unwrap_or_else(|| default_brush.clone()),
                 offset: self.offset,
                 size: self.size,
             })
-        } else {
-            None
-        }
+        })
     }
 }

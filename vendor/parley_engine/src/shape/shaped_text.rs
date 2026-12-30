@@ -552,15 +552,16 @@ impl ShapedText {
                     info.is_soft_wrap_opportunity(),
                     info.is_default_ignorable(),
                 )
-                .with_inline_object(info.is_inline_object()),
-                grapheme_start: info.is_grapheme_start(),
+                .with_inline_object(info.is_inline_object())
+                .with_grapheme_start(info.is_grapheme_start()),
             });
         }
         // TODO: we force a grapheme break at the start of an item, as itemization could have split
         // a grapheme into two. Ideally, grapheme segmentation would be reset at item boundaries
         // instead, at which point this will always be true.
         if is_item_start && range.char_range.start == segment.range.char_range.start {
-            parts.characters[characters_start].grapheme_start = true;
+            let first = &mut parts.characters[characters_start];
+            first.flags = first.flags.with_grapheme_start(true);
         }
 
         let hyphen = (!soft_hyphens.is_empty()).then(|| {
@@ -616,8 +617,8 @@ impl ShapedText {
         }
         if !soft_hyphens.is_empty() {
             for cluster in &mut parts.shaped_clusters[shaped_clusters_start..] {
-                let (start, end) = cluster.chars_range;
-                if end - start == 1 && soft_hyphens.binary_search(&start).is_ok() {
+                let start = cluster.chars_start;
+                if cluster.chars_len == 1 && soft_hyphens.binary_search(&start).is_ok() {
                     // It has no glyph and no advance until it is shown.
                     cluster.flags = cluster.flags.with_soft_hyphen().with_own_glyph(false);
                     cluster.glyph_offset = 0;
@@ -629,7 +630,7 @@ impl ShapedText {
         if !expandable.is_empty() {
             let mut expandable = expandable.into_iter().peekable();
             for cluster in &mut parts.shaped_clusters[shaped_clusters_start..] {
-                let end = cluster.chars_range.1;
+                let end = cluster.chars_range().end;
                 let mut beside = false;
                 while expandable.next_if(|&at| at < end).is_some() {
                     beside = true;
@@ -785,11 +786,14 @@ fn process_shaped_clusters<'a>(
             )
         };
 
+        // Vellium: what goes past the longest one is in others without glyphs.
+        let chars_len = (char_end - cluster.characters_start).min(usize::from(u16::MAX));
         shaped_clusters.push(ShapedCluster {
-            chars_range: (cluster.characters_start as u32, char_end as u32),
+            chars_start: cluster.characters_start as u32,
+            chars_len: chars_len as u16,
             style_index: first_character.style_index,
             flags: ShapedClusterFlags::new(glyph_len)
-                .with_grapheme_start(first_character.grapheme_start)
+                .with_grapheme_start(first_character.is_grapheme_start())
                 .with_safe_to_break_before(cluster.safe_to_break_before)
                 .with_safe_to_concat_before(cluster.safe_to_concat_before)
                 .with_inline_glyph(inline_glyph)
@@ -802,6 +806,21 @@ fn process_shaped_clusters<'a>(
             glyph_offset,
             advance,
         });
+        let mut start = cluster.characters_start + chars_len;
+        while start < char_end {
+            let chars_len = (char_end - start).min(usize::from(u16::MAX));
+            let first_character = &characters[start];
+            shaped_clusters.push(ShapedCluster {
+                chars_start: start as u32,
+                chars_len: chars_len as u16,
+                style_index: first_character.style_index,
+                flags: ShapedClusterFlags::new(0)
+                    .with_grapheme_start(first_character.is_grapheme_start()),
+                glyph_offset: cluster.glyphs_start as u32,
+                advance: 0.,
+            });
+            start += chars_len;
+        }
     }
 
     let mut cluster = Cluster {
@@ -1052,7 +1071,7 @@ mod tests {
         let shaped = shape_with_font("\u{0600}\u{0623}\u{064F}", NOTO_KUFI_ARABIC);
 
         let grapheme_starts: Vec<bool> =
-            shaped.characters.iter().map(|c| c.grapheme_start).collect();
+            shaped.characters.iter().map(|c| c.is_grapheme_start()).collect();
         assert_eq!(grapheme_starts, [true, false, false]);
 
         let clusters: Vec<(u32, u32, bool)> = shaped
@@ -1106,7 +1125,7 @@ mod tests {
         let shaped = shape_with_font("ffi", ROBOTO);
 
         let grapheme_starts: Vec<bool> =
-            shaped.characters.iter().map(|c| c.grapheme_start).collect();
+            shaped.characters.iter().map(|c| c.is_grapheme_start()).collect();
         assert_eq!(grapheme_starts, [true, true, true]);
 
         let clusters: Vec<(u32, u32, bool)> = shaped
@@ -1195,7 +1214,7 @@ mod tests {
         );
 
         let grapheme_starts: Vec<bool> =
-            shaped.characters.iter().map(|c| c.grapheme_start).collect();
+            shaped.characters.iter().map(|c| c.is_grapheme_start()).collect();
         assert_eq!(grapheme_starts, [true, true]);
 
         assert_eq!(shaped.runs().len(), 2);

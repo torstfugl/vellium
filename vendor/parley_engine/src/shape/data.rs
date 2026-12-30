@@ -20,11 +20,15 @@ pub struct Character {
     pub whitespace: Whitespace,
     /// Properties of this character.
     pub flags: CharacterFlags,
-    /// Whether this character begins a grapheme cluster.
-    pub grapheme_start: bool,
 }
 
 impl Character {
+    /// Whether this character begins a grapheme cluster.
+    #[inline(always)]
+    pub fn is_grapheme_start(self) -> bool {
+        self.flags.0 & CharacterFlags::GRAPHEME_START != 0
+    }
+
     /// The byte range of this character in the source text.
     #[inline(always)]
     pub fn text_byte_range(&self) -> Range<usize> {
@@ -209,9 +213,10 @@ pub struct ShapedCluster {
     /// The characters of this cluster, as a range into
     /// [`ShapedText::characters`](crate::ShapedText::characters).
     //
-    // TODO: this currently stores the full range, but perhaps we could store only the start index.
-    // See <https://github.com/linebender/parley/pull/715#discussion_r3693794119>.
-    pub(crate) chars_range: (u32, u32),
+    // Vellium: the start and the length, which has 32 bits upstream. `process_shaped_clusters`
+    // splits longer ones.
+    pub(crate) chars_start: u32,
+    pub(crate) chars_len: u16,
 
     /// Style index for this cluster.
     pub style_index: u16,
@@ -235,7 +240,7 @@ impl ShapedCluster {
     /// value sense).
     #[inline(always)]
     pub fn chars_range(&self) -> Range<u32> {
-        self.chars_range.0..self.chars_range.1
+        self.chars_start..self.chars_start + u32::from(self.chars_len)
     }
 
     /// The number of glyphs of this cluster.
@@ -349,7 +354,7 @@ impl ShapedCluster {
     /// The number of characters in this cluster.
     #[inline(always)]
     pub fn char_len(self) -> u32 {
-        self.chars_range.1 - self.chars_range.0
+        u32::from(self.chars_len)
     }
 
     /// The number of graphemes this cluster overlaps.
@@ -358,7 +363,7 @@ impl ShapedCluster {
         let end = self.chars_range().end as usize;
         let mut graphemes = 1;
         for character in &characters[start..end] {
-            graphemes += u32::from(character.grapheme_start);
+            graphemes += u32::from(character.is_grapheme_start());
         }
         graphemes
     }
@@ -383,6 +388,9 @@ impl CharacterFlags {
     const INLINE_OBJECT: u8 = 1 << 5;
     /// Whether the character has the `Default_Ignorable_Code_Point` unicode property.
     const DEFAULT_IGNORABLE: u8 = 1 << 6;
+    /// Vellium: whether the character begins a grapheme cluster. Upstream has a field for it, which
+    /// makes a [`Character`] half as large again.
+    const GRAPHEME_START: u8 = 1 << 7;
 
     #[inline(always)]
     pub(crate) fn new(
@@ -450,6 +458,13 @@ impl CharacterFlags {
     #[inline(always)]
     pub fn is_default_ignorable(self) -> bool {
         self.0 & Self::DEFAULT_IGNORABLE != 0
+    }
+
+    /// Returns these flags, marking whether the character begins a grapheme cluster.
+    #[inline(always)]
+    #[must_use]
+    pub(crate) const fn with_grapheme_start(self, set: bool) -> Self {
+        Self(self.0 & !Self::GRAPHEME_START | if set { Self::GRAPHEME_START } else { 0 })
     }
 
     /// Returns these flags, marking whether the character stands in for an inline object.
@@ -525,9 +540,9 @@ mod tests {
                 text_byte_start: 3,
                 style_index: 7,
                 whitespace: Whitespace::from_char(ch),
-                flags: CharacterFlags::new(ch, false, false, false),
-                grapheme_start: true,
+                flags: CharacterFlags::new(ch, false, false, false).with_grapheme_start(true),
             };
+            assert!(character.is_grapheme_start(), "{ch:?}");
             assert_eq!(character.text_byte_range(), 3..3 + len, "{ch:?}");
         }
     }

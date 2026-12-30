@@ -199,7 +199,12 @@ pub(crate) fn shape_text<'a, B: Brush>(
         .filter(|(_, b)| !b.is_inline_object())
         .map(|(box_idx, b)| (box_idx, &b.inline_box))
         .peekable();
-    for shaped_run_idx in 0..layout.data.shaped_text.runs().len() {
+    // Vellium: layouts are kept, so their lists have the size they need.
+    let run_count = layout.data.shaped_text.runs().len();
+    layout.data.runs.reserve_exact(run_count);
+    let boxes = inline_boxes.iter().filter(|b| !b.is_inline_object());
+    layout.data.items.reserve_exact(run_count + boxes.count());
+    for shaped_run_idx in 0..run_count {
         let shaped_run = &layout.data.shaped_text.runs()[shaped_run_idx];
         let run_text_byte_start = shaped_run.range.byte_range.start;
         let run_style_index = char_style_indices[shaped_run.range.char_range.start];

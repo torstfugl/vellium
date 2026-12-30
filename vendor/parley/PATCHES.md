@@ -30,3 +30,5 @@ The source is from the crates.io release at Parley commit
   1/64, as in Chromium.
 - `TextStyle::caps` says which small capitals to make for a font without them, and
   `SpanMetrics::font_size` the size of the text around those.
+- Layouts are kept, so their lists have no more room than they need, the decorations of
+  a `Style` are boxed, and a run takes its synthesis from its font.

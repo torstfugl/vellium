@@ -511,3 +511,29 @@ fn emoji_come_from_the_font_for_them() {
     let letters = font_of(&mut fonts, "abc", GenericFamily::SansSerif);
     assert_ne!(letters, emoji);
 }
+
+/// A character can have any number of marks, and all of them stay in the text.
+#[cfg(test)]
+#[test]
+fn a_very_long_cluster_covers_its_text() {
+    let mut fonts = Fonts::default();
+    let text = format!("x a{} b", "\u{301}".repeat(70_000));
+    let mut builder = fonts
+        .layout
+        .style_run_builder(&mut fonts.context, &text, 1.0, true);
+    let style = builder.push_style(parley::TextStyle::default());
+    builder.push_style_run(style, ..);
+    let mut layout = builder.build(&text);
+    layout.break_all_lines(None);
+    let mut end = 0;
+    for line in layout.lines() {
+        for run in line.runs() {
+            for cluster in run.clusters() {
+                let range = cluster.text_range();
+                assert_eq!(range.start, end);
+                end = range.end;
+            }
+        }
+    }
+    assert_eq!(end, text.len());
+}

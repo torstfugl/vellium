@@ -56,9 +56,9 @@ pub struct Style<B: Brush> {
     /// Brush for drawing glyphs.
     pub brush: B,
     /// Underline decoration.
-    pub underline: Option<Decoration<B>>,
+    pub underline: Option<alloc::boxed::Box<Decoration<B>>>,
     /// Strikethrough decoration.
-    pub strikethrough: Option<Decoration<B>>,
+    pub strikethrough: Option<alloc::boxed::Box<Decoration<B>>>,
     /// Partially resolved line height, either in in layout units or dependent on metrics
     pub(crate) line_height: LineHeight,
     /// Vertical alignment of this style's span within the line

@@ -106,7 +106,8 @@ impl<'a, B: Brush> Run<'a, B> {
 
     /// Returns the synthesis suggestions for the font associated with the run.
     pub fn synthesis(&self) -> Synthesis {
-        self.data.synthesis
+        // Vellium: the run's font has it.
+        self.layout.data.shaped_text.fonts()[self.shaped.font_index].synthesis
     }
 
     /// Returns the normalized variation coordinates for the font associated
@@ -451,7 +452,7 @@ fn count_graphemes(slice: ShapedSlice<'_>) -> usize {
     slice
         .characters()
         .iter()
-        .filter(|character| character.grapheme_start)
+        .filter(|character| character.is_grapheme_start())
         .count()
         + usize::from(slice.grapheme_continues_before())
 }
