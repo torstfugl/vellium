@@ -224,9 +224,9 @@ impl LayoutEngine {
             let least = self.text_part.unwrap_or(foresight::LEAST);
             tree.foresight = Foresight::new(&tree, root, least);
         }
-        tree.anchors.reordered |=
-            changes.is_some_and(|c| !(c.children.is_empty() && c.moved.is_empty()));
-        tree.anchors.prepare(&mut tree.boxes, document, &principals);
+        let anchor_changes = changes.filter(|_| !full);
+        tree.anchors
+            .prepare(&mut tree.boxes, document, anchor_changes, &principals);
         if full || resized || parts_moved || !answering.is_empty() || tree.anchors.have_moved() {
             scrollbars::layout(
                 &mut tree,

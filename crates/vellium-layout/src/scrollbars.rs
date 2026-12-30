@@ -640,7 +640,7 @@ pub(crate) fn layout(
     carried: &Carried,
     keep: bool,
 ) {
-    let layout_root = |tree: &mut BoxTree<'_>| {
+    let lay_out = |tree: &mut BoxTree<'_>| {
         taffy::compute_root_layout(
             tree,
             root,
@@ -650,7 +650,10 @@ pub(crate) fn layout(
             },
         );
         tree.settle();
-        tree.settle_anchors();
+    };
+    let layout_root = |tree: &mut BoxTree<'_>| {
+        lay_out(tree);
+        tree.settle_anchors(lay_out);
         tree.follow_transforms(root);
     };
     let Some(theme) = theme else {

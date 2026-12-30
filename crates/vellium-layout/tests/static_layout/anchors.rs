@@ -87,6 +87,16 @@ fn a_box_follows_its_anchor_where_that_scrolls() {
 }
 
 #[test]
+fn a_fixed_box_follows_a_new_page_that_scrolls() {
+    let css = format!("{CSS} html {{ overflow-y: scroll }} body {{ height: 2000px }}");
+    let pack = Fixture::new(&css).pack();
+    let mut page = Page::new(&pack, "position: fixed; position-area: right");
+    page.edits
+        .record(Opcode::ScrollTo, 1, 0, 40.0_f32.to_bits());
+    assert_eq!(page.place(), [50.0, 25.0]);
+}
+
+#[test]
 fn a_box_keeps_a_fallback_for_as_long_as_that_fits() {
     let pack = Fixture::new(CSS).pack();
     let style = "position-area: top; position-try-fallbacks: flip-block; height: 50px";

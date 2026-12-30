@@ -147,6 +147,14 @@ impl Document {
         (!path.is_empty()).then_some(path)
     }
 
+    /// The place of each ancestor of a node in its tree, from the root down.
+    /// Comparing those of two nodes in one tree gives their order.
+    pub fn tree_path(&self, id: NodeId) -> Vec<u32> {
+        let root = std::iter::successors(Some(id), |&id| self.parent(id)).last();
+        root.and_then(|root| self.path(root, id))
+            .unwrap_or_default()
+    }
+
     /// The place of a child in its parent's list. Edits elsewhere in the list
     /// shift it a little, so the search starts where the child was last.
     fn place(&self, parent: &Node, child: &Node) -> u32 {

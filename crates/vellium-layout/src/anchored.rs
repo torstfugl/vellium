@@ -32,10 +32,11 @@ use style::{
     },
 };
 use taffy::{
-    AlignItems, AnchoredPlace, BoxSizing, Dimension, Direction, LengthPercentageAuto, MaybeResolve,
-    OofCandidate, OofPositioningArea, Overflow, Point, Rect, Size, prelude::TaffyAuto,
+    AlignItems, AnchoredPlace, AxisStaticPosition, BoxSizing, Dimension, Direction,
+    LengthPercentageAuto, MaybeResolve, OofCandidate, OofPositioningArea, Overflow, Point, Rect,
+    Size, prelude::TaffyAuto,
 };
-use vellium_mirror::Document;
+use vellium_mirror::{Document, LayoutChanges};
 use vellium_types::{
     NodeId,
     fragment::{Edges, FragmentKind},
@@ -94,7 +95,31 @@ pub(crate) struct Anchored {
     /// The insets that it has, where they are not `auto`.
     pub insets: Rect<Option<f32>>,
     /// The boxes that move its anchors.
-    watched: Vec<Id>,
+    watched: Vec<Watched>,
+    /// The names that it asked for, each with the elements it was for.
+    asked: Vec<(Atom, Reach)>,
+    /// What its place came from.
+    basis: Option<Basis>,
+}
+
+/// A box that moves an anchor.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Watched {
+    id: Id,
+    /// Whether its size does so too.
+    sized: bool,
+}
+
+/// What the place of a box comes from, but for the anchors.
+#[derive(Clone, Debug, PartialEq)]
+struct Basis {
+    at: Point<AxisStaticPosition>,
+    own: Placing,
+    areas: [(OofPositioningArea, Rect<f32>); 2],
+    direction: Direction,
+    overflow: Point<Overflow>,
+    gutter: Edges<f32>,
+    place: AnchoredPlace,
 }
 
 /// An anchor that a box asks for: one with a name, or the one without.
@@ -232,22 +257,25 @@ pub(crate) struct PlacingInline {
     pub anchors: Vec<(NodeId, Rect<f32>)>,
 }
 
-/// An element with an anchor name, and for whom that is.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Bearer {
-    named: Named,
-    /// The element around it that limits the name with `anchor-scope`.
-    limit: Option<NodeId>,
-    /// The shadow tree that the name is for, or the document.
-    tree: Option<NodeId>,
-}
+/// For whom an anchor name is: the element that limits it with `anchor-scope`,
+/// and the shadow tree, or the document.
+type Reach = (Option<NodeId>, Option<NodeId>);
 
 /// The elements with one anchor name.
 #[derive(Debug, Default)]
 struct Bearers {
-    all: FxHashSet<Named>,
-    /// The same in the order of the document.
-    sorted: Vec<Bearer>,
+    all: FxHashMap<Named, Reach>,
+    groups: FxHashMap<Reach, Group>,
+    /// What changed since the last layout.
+    added: FxHashSet<Named>,
+    gone: FxHashSet<Named>,
+}
+
+/// Those that the same boxes can find.
+#[derive(Debug, Default)]
+struct Group {
+    /// In the order of the document.
+    sorted: Vec<Named>,
     /// The boxes that asked for the name.
     askers: FxHashSet<Id>,
 }
@@ -268,18 +296,23 @@ pub(crate) struct Anchors {
     users: FxHashSet<Id>,
     names: FxHashMap<Atom, Bearers>,
     /// The boxes that depend on where a box is.
-    watchers: FxHashMap<Id, Vec<Id>>,
+    watchers: FxHashMap<Id, FxHashSet<Id>>,
+    /// Those that depend on its size.
+    sized: FxHashMap<Id, FxHashSet<Id>>,
     /// The watched boxes that moved since the last layout.
     moved: Vec<Id>,
-    /// The names and the boxes that are new since the last one.
+    /// The names with other elements than at the last one, and the new boxes.
     new_names: FxHashSet<Atom>,
     new_users: Vec<Id>,
     /// The elements that limit names.
     /// Each with how many boxes it has.
     scopes: FxHashMap<NodeId, (Css, usize)>,
-    rescoped: bool,
-    /// Whether elements were put somewhere else in the document.
-    pub reordered: bool,
+    /// Those that had a box less since the last layout, as they were before, and
+    /// those that are new.
+    old_scopes: FxHashMap<NodeId, Css>,
+    new_scopes: Vec<NodeId>,
+    /// The boxes that have an anchor without a name.
+    implicit: FxHashSet<Id>,
     /// How far the content of scrolled boxes and sticky boxes are from where the
     /// layout has them.
     shifts: FxHashMap<Shifted, vellium_types::Point>,
@@ -397,6 +430,8 @@ impl Anchored {
                 bottom: None,
             },
             watched: Vec::new(),
+            asked: Vec::new(),
+            basis: None,
         }
     }
 
@@ -444,21 +479,20 @@ impl Anchors {
     pub fn note(&mut self, id: Id, node: &BoxNode) {
         for (css, named) in Self::named(id, node) {
             for name in css.get_box().anchor_name.value.0.iter() {
-                self.names
-                    .entry(name.0.clone())
-                    .or_default()
-                    .all
-                    .insert(named);
+                let bearers = self.names.entry(name.0.clone()).or_default();
+                // One that was built again in its place is the same.
+                if !bearers.gone.remove(&named) && !bearers.all.contains_key(&named) {
+                    bearers.added.insert(named);
+                }
                 self.new_names.insert(name.0.clone());
             }
             if limits_names(css) {
-                let (kept, count) = self
-                    .scopes
-                    .entry(named.owner)
-                    .or_insert_with(|| (css.clone(), 0));
+                let (kept, count) = self.scopes.entry(named.owner).or_insert_with(|| {
+                    self.new_scopes.push(named.owner);
+                    (css.clone(), 0)
+                });
                 *kept = css.clone();
                 *count += 1;
-                self.rescoped = true;
             }
         }
         if node.anchored.is_some() {
@@ -476,8 +510,9 @@ impl Anchors {
         for (css, named) in Self::named(id, node) {
             for name in css.get_box().anchor_name.value.0.iter() {
                 if let Some(bearers) = self.names.get_mut(&name.0)
-                    && bearers.all.remove(&named)
+                    && !bearers.added.remove(&named)
                 {
+                    bearers.gone.insert(named);
                     self.new_names.insert(name.0.clone());
                 }
             }
@@ -488,7 +523,9 @@ impl Anchors {
                 if *count == 0 {
                     self.scopes.remove(&named.owner);
                 }
-                self.rescoped = true;
+                self.old_scopes
+                    .entry(named.owner)
+                    .or_insert_with(|| css.clone());
             }
         }
         if let Some(anchored) = &node.anchored {
@@ -497,31 +534,73 @@ impl Anchors {
                 self.remembered.insert(key, (css.clone(), kept));
             }
             self.users.remove(&id);
+            self.implicit.remove(&id);
             self.unwatch(id, &anchored.watched);
-            for (wanted, _) in &anchored.found {
-                let name = wanted.name.as_ref();
-                if let Some(bearers) = name.and_then(|name| self.names.get_mut(name)) {
-                    bearers.askers.remove(&id);
-                }
-            }
+            self.unask(id, &anchored.asked);
         }
         self.note_moved(id);
     }
 
-    fn unwatch(&mut self, user: Id, watched: &[Id]) {
-        for id in watched {
-            if let Some(users) = self.watchers.get_mut(id) {
-                users.retain(|&id| id != user);
+    fn watch(&mut self, user: Id, watched: &[Watched]) {
+        for &Watched { id, sized } in watched {
+            self.watchers.entry(id).or_default().insert(user);
+            if sized {
+                self.sized.entry(id).or_default().insert(user);
+            }
+        }
+    }
+
+    fn unwatch(&mut self, user: Id, watched: &[Watched]) {
+        let remove = |all: &mut FxHashMap<Id, FxHashSet<Id>>, id| {
+            if let Some(users) = all.get_mut(&id) {
+                users.remove(&user);
                 if users.is_empty() {
-                    self.watchers.remove(id);
+                    all.remove(&id);
+                }
+            }
+        };
+        for &Watched { id, sized } in watched {
+            remove(&mut self.watchers, id);
+            if sized {
+                remove(&mut self.sized, id);
+            }
+        }
+    }
+
+    fn ask(&mut self, user: Id, asked: &[(Atom, Reach)]) {
+        for (name, reach) in asked {
+            let bearers = self.names.entry(name.clone()).or_default();
+            bearers
+                .groups
+                .entry(*reach)
+                .or_default()
+                .askers
+                .insert(user);
+        }
+    }
+
+    fn unask(&mut self, user: Id, asked: &[(Atom, Reach)]) {
+        for (name, reach) in asked {
+            let bearers = self.names.get_mut(name);
+            if let Some(group) = bearers.and_then(|bearers| bearers.groups.get_mut(reach)) {
+                group.askers.remove(&user);
+                if group.askers.is_empty() && group.sorted.is_empty() {
+                    self.new_names.insert(name.clone());
                 }
             }
         }
     }
 
-    /// Notes that a box has another place or size, or other lines in it.
+    /// Notes that a box is somewhere else, or has other lines in it.
     pub fn note_moved(&mut self, id: Id) {
         if !self.watchers.is_empty() && self.watchers.contains_key(&id) {
+            self.moved.push(id);
+        }
+    }
+
+    /// Notes that a box has another size.
+    pub fn note_resized(&mut self, id: Id) {
+        if !self.sized.is_empty() && self.sized.contains_key(&id) {
             self.moved.push(id);
         }
     }
@@ -556,22 +635,48 @@ impl Anchors {
         self.have_moved()
     }
 
+    /// Whether a name can be for other elements than before, by what limits it or
+    /// by its place.
+    fn is_other_scoped(&mut self, document: &Document, changes: Option<&LayoutChanges>) -> bool {
+        let old = std::mem::take(&mut self.old_scopes);
+        let new = std::mem::take(&mut self.new_scopes);
+        let Some(changes) = changes else {
+            return true;
+        };
+        let mut children = changes.children.values();
+        let is_moved = !changes.moved.is_empty()
+            || children.any(|list| !list.inserted.is_disjoint(&list.removed));
+        let is_other = old.iter().any(|(owner, old)| match self.scopes.get(owner) {
+            Some((new, _)) => new.get_box().anchor_scope != old.get_box().anchor_scope,
+            None => document.is_connected(*owner),
+        });
+        // All that is in a new element is new, if nothing moved.
+        let is_new = |owner: NodeId| {
+            std::iter::successors(Some(owner), |&node| document.composed_parent(node)).any(|node| {
+                let parent = document.composed_parent(node);
+                let list = parent.and_then(|parent| changes.children.get(&parent));
+                list.is_some_and(|list| list.inserted.contains(&node))
+            })
+        };
+        let mut new = new.iter().filter(|owner| !old.contains_key(owner));
+        is_moved || is_other || new.any(|&owner| !is_new(owner))
+    }
+
     /// Puts the anchors in order for the boxes that ask for them, as far as
     /// either are new.
-    pub fn prepare(&mut self, boxes: &mut Boxes, document: &Document, principals: &Principals) {
-        let reordered = std::mem::take(&mut self.reordered);
-        if self.users.is_empty() {
+    pub fn prepare(
+        &mut self,
+        boxes: &mut Boxes,
+        document: &Document,
+        changes: Option<&LayoutChanges>,
+        principals: &Principals,
+    ) {
+        if self.users.is_empty() && self.names.is_empty() {
             return;
         }
+        let all_again = self.is_other_scoped(document, changes);
         let scopes = &self.scopes;
         let around = |node| std::iter::successors(Some(node), |&node| document.flat_parent(node));
-        let all_again = std::mem::take(&mut self.rescoped) || reordered && !scopes.is_empty();
-        let new_users = std::mem::take(&mut self.new_users);
-        let again = if all_again {
-            self.users.iter().copied().collect()
-        } else {
-            new_users
-        };
         self.top_layer.retain(|&owner, place| {
             let now = document.top_layer_order(owner);
             *place = now.unwrap_or(*place);
@@ -583,24 +688,21 @@ impl Anchors {
                 layers.insert(owner, place);
             }
         };
+        let new_users = std::mem::take(&mut self.new_users);
+        let again = if all_again {
+            self.users.iter().copied().collect()
+        } else {
+            new_users
+        };
         for user in again {
             let Some(node) = boxes.get(user) else {
                 continue;
             };
             let owner = node.owner;
             let is_generated = is_generated(node);
-            let implicit = if is_generated {
-                Some(owner)
-            } else {
-                document.implicit_anchor(owner)
-            };
-            let implicit = implicit.and_then(|owner| {
-                Some(Named {
-                    id: *principals.get(&owner)?,
-                    owner,
-                    is_generated: false,
-                })
-            });
+            if is_generated || document.implicit_anchor(owner).is_some() {
+                self.implicit.insert(user);
+            }
             if !is_generated {
                 note_layer(owner);
             }
@@ -637,7 +739,6 @@ impl Anchors {
                 anchored.tree = css.as_ref().and_then(|css| {
                     document.tree_of(owner, css.get_position().position_anchor.scope)
                 });
-                anchored.implicit = implicit;
                 anchored.scopes = if scopes.is_empty() {
                     Vec::new()
                 } else {
@@ -648,85 +749,130 @@ impl Anchors {
             }
             self.moved.push(user);
         }
-        let names = std::mem::take(&mut self.new_names);
-        let mut order = Order {
-            document,
-            places: FxHashMap::default(),
-        };
-        let mut sort = |name: &Atom, bearers: &mut Bearers| {
-            let mut sorted: Vec<_> = bearers.all.iter().copied().collect();
-            if sorted.len() > 1 {
-                sorted.sort_by_cached_key(|named| (order.path(named.owner), named.is_generated));
-            }
-            let sorted = sorted.into_iter().map(|named| {
-                let mut limits = around(named.owner).filter(|_| !scopes.is_empty());
-                let is_limit = |node: &NodeId| {
-                    scopes
-                        .get(node)
-                        .is_some_and(|(css, _)| limits_name(css, name))
-                };
-                around(named.owner).for_each(&mut note_layer);
-                let css = document.computed_style(named.owner);
-                Bearer {
-                    named,
-                    limit: limits.find(is_limit),
-                    tree: css.and_then(|css| {
-                        document.tree_of(named.owner, css.get_box().anchor_name.scope)
-                    }),
-                }
+        for &user in &self.implicit {
+            let Some(node) = boxes.get(user) else {
+                continue;
+            };
+            let owner = if is_generated(node) {
+                Some(node.owner)
+            } else {
+                document.implicit_anchor(node.owner)
+            };
+            let now = owner.and_then(|owner| {
+                Some(Named {
+                    id: *principals.get(&owner)?,
+                    owner,
+                    is_generated: false,
+                })
             });
-            let sorted: Vec<_> = sorted.collect();
-            if sorted != bearers.sorted {
-                bearers.sorted = sorted;
-                self.moved.extend(&bearers.askers);
-            }
-        };
-        if all_again || reordered {
-            for (name, bearers) in &mut self.names {
-                if all_again || bearers.all.len() > 1 || names.contains(name) {
-                    sort(name, bearers);
-                }
-            }
-        } else {
-            for name in &names {
-                if let Some(bearers) = self.names.get_mut(name) {
-                    sort(name, bearers);
-                }
+            if let Some(anchored) = &mut boxes[user].anchored
+                && anchored.implicit != now
+            {
+                anchored.implicit = now;
+                self.moved.push(user);
             }
         }
+        let mut reach = |name: &Atom, named: Named| -> Reach {
+            let mut limits = around(named.owner).filter(|_| !scopes.is_empty());
+            let is_limit = |node: &NodeId| {
+                let scope = scopes.get(node);
+                scope.is_some_and(|(css, _)| limits_name(css, name))
+            };
+            around(named.owner).for_each(&mut note_layer);
+            let css = document.computed_style(named.owner);
+            let level = css.map(|css| css.get_box().anchor_name.scope);
+            (
+                limits.find(is_limit),
+                level.and_then(|level| document.tree_of(named.owner, level)),
+            )
+        };
+        let names = std::mem::take(&mut self.new_names);
+        let names = if all_again {
+            self.names.keys().cloned().collect()
+        } else {
+            names
+        };
         for name in names {
-            let is_unused = |bearers: &Bearers| bearers.all.is_empty() && bearers.askers.is_empty();
-            if self.names.get(&name).is_some_and(is_unused) {
+            let Some(bearers) = self.names.get_mut(&name) else {
+                continue;
+            };
+            bearers.update(
+                all_again,
+                document,
+                |named| reach(&name, named),
+                &mut self.moved,
+            );
+            if bearers.groups.is_empty() {
                 self.names.remove(&name);
             }
         }
     }
 }
 
-/// The place of elements in the document.
-struct Order<'a> {
-    document: &'a Document,
-    places: FxHashMap<NodeId, FxHashMap<NodeId, usize>>,
-}
-
-impl Order<'_> {
-    fn path(&mut self, node: NodeId) -> Vec<usize> {
-        let mut path = Vec::new();
-        let mut node = node;
-        while let Some(parent) = self.document.flat_parent(node) {
-            let places = self.places.entry(parent).or_insert_with(|| {
-                let children = self.document.flat_children(parent);
-                children
-                    .iter()
-                    .enumerate()
-                    .map(|(place, &child)| (child, place))
-                    .collect()
-            });
-            path.push(places.get(&node).copied().unwrap_or(0));
-            node = parent;
+impl Bearers {
+    /// Takes over the elements that are new or gone, or puts all of them in their
+    /// groups again. `moved` gets the boxes that can find another one.
+    fn update(
+        &mut self,
+        all_again: bool,
+        document: &Document,
+        mut reach: impl FnMut(Named) -> Reach,
+        moved: &mut Vec<Id>,
+    ) {
+        /// More than that are faster to sort than to put in one by one.
+        const FEW: usize = 8;
+        let order = |named: &Named| (document.tree_path(named.owner), named.is_generated);
+        let is_all = all_again || self.added.len() + self.gone.len() > FEW;
+        if is_all {
+            for named in self.gone.drain() {
+                self.all.remove(&named);
+            }
+            for named in self.added.drain() {
+                self.all.insert(named, (None, None));
+            }
+            let mut sorted: FxHashMap<Reach, Vec<Named>> = FxHashMap::default();
+            for (&named, own) in &mut self.all {
+                *own = reach(named);
+                sorted.entry(*own).or_default().push(named);
+            }
+            for list in sorted.values_mut().filter(|list| list.len() > 1) {
+                list.sort_by_cached_key(order);
+            }
+            for (reach, group) in &mut self.groups {
+                let new = sorted.remove(reach).unwrap_or_default();
+                if group.sorted != new {
+                    group.sorted = new;
+                    moved.extend(&group.askers);
+                }
+            }
+            for (reach, list) in sorted {
+                self.groups.entry(reach).or_default().sorted = list;
+            }
+        } else {
+            let gone = std::mem::take(&mut self.gone);
+            for named in gone {
+                if let Some(reach) = self.all.remove(&named)
+                    && let Some(group) = self.groups.get_mut(&reach)
+                {
+                    group.sorted.retain(|&other| other != named);
+                    moved.extend(&group.askers);
+                }
+            }
+            let added = std::mem::take(&mut self.added);
+            for named in added {
+                let reach = reach(named);
+                self.all.insert(named, reach);
+                let group = self.groups.entry(reach).or_default();
+                let own = (!group.sorted.is_empty()).then(|| order(&named));
+                let at = own.map_or(0, |own| {
+                    group.sorted.partition_point(|other| order(other) <= own)
+                });
+                group.sorted.insert(at, named);
+                moved.extend(&group.askers);
+            }
         }
-        path.reverse();
-        path
+        self.groups
+            .retain(|_, group| !(group.askers.is_empty() && group.sorted.is_empty()));
     }
 }
 
@@ -1120,7 +1266,7 @@ impl BoxTree<'_> {
         user: Id,
         container: Id,
         is_before: IsBefore<'_>,
-        passed: &mut Vec<Id>,
+        passed: &mut Vec<Watched>,
     ) -> Option<Found> {
         let node = self.boxes.get(named.id)?;
         let mut css = node.css.as_ref();
@@ -1179,8 +1325,12 @@ impl BoxTree<'_> {
             if id == user {
                 return None;
             }
-            passed.push(id);
             let node = &self[id];
+            // The size of the anchor counts, and that of what clips or transforms it.
+            passed.push(Watched {
+                id,
+                sized: id == named.id || clips(node) || is_transformed(node),
+            });
             shows &= !node
                 .anchored
                 .as_ref()
@@ -1230,8 +1380,21 @@ impl BoxTree<'_> {
         }
         // The container places the box again if it changes itself, but not if
         // it scrolls.
-        passed.push(container);
+        passed.push(Watched {
+            id: container,
+            sized: false,
+        });
         Some(Found { rect, shows })
+    }
+
+    /// Which of the elements with a name a box can find.
+    fn reach_of(&self, anchored: &Anchored, name: &Atom) -> Reach {
+        let limits = |scope: &NodeId| {
+            let found = self.anchors.scopes.get(scope);
+            found.is_some_and(|(css, _)| limits_name(css, name))
+        };
+        let limit = anchored.scopes.iter().copied().find(limits);
+        (limit, anchored.tree)
     }
 
     /// The anchor with a name, or the default one without, that a box can use.
@@ -1242,7 +1405,7 @@ impl BoxTree<'_> {
         anchored: &Anchored,
         container: Id,
         is_before: IsBefore<'_>,
-        passed: &mut Vec<Id>,
+        passed: &mut Vec<Watched>,
     ) -> Option<Found> {
         let mut find = |named: Named| {
             // The box around it that the container placed can go on after it.
@@ -1263,31 +1426,23 @@ impl BoxTree<'_> {
         let Some(name) = &wanted.name else {
             return find(anchored.implicit?);
         };
-        let sorted = &self.anchors.names.get(name)?.sorted;
-        let limits = |scope: &NodeId| {
-            let found = self.anchors.scopes.get(scope);
-            found.is_some_and(|(css, _)| limits_name(css, name))
-        };
-        let scope = anchored.scopes.iter().copied().find(limits);
+        let bearers = self.anchors.names.get(name)?;
+        let group = bearers.groups.get(&self.reach_of(anchored, name))?;
         // An inline element can be in more than one box.
-        let mut parts = sorted.chunk_by(|a, b| a.named.is_same(b.named)).rev();
+        let mut parts = group.sorted.chunk_by(|a, b| a.is_same(*b)).rev();
         parts.find_map(|parts| {
-            let mut found = parts
-                .iter()
-                .filter(|one| one.limit == scope && one.tree == anchored.tree);
-            let first = found.find_map(|one| find(one.named))?;
+            let mut found = parts.iter().filter_map(|&named| find(named));
+            let first = found.next()?;
             // Parts without any area only count if there is nothing else.
             let is_empty = |rect: Rect<f32>| rect.left >= rect.right || rect.top >= rect.bottom;
-            let all = found
-                .filter_map(|one| find(one.named))
-                .fold(first, |all, part| Found {
-                    rect: match (is_empty(all.rect), is_empty(part.rect)) {
-                        (_, true) => all.rect,
-                        (true, false) => part.rect,
-                        (false, false) => all.rect.union(part.rect),
-                    },
-                    shows: all.shows || part.shows,
-                });
+            let all = found.fold(first, |all, part| Found {
+                rect: match (is_empty(all.rect), is_empty(part.rect)) {
+                    (_, true) => all.rect,
+                    (true, false) => part.rect,
+                    (false, false) => all.rect.union(part.rect),
+                },
+                shows: all.shows || part.shows,
+            });
             Some(all)
         })
     }
@@ -1597,9 +1752,31 @@ impl BoxTree<'_> {
                 edges_of(area),
             )
         });
-        let old = std::mem::take(&mut anchored.watched);
-        self.anchors.unwatch(user, &old);
         let own = Placing::of(&self[user].style);
+        let gutter = self[user].gutter;
+        let basis = |place| Basis {
+            at: candidate.static_position,
+            own: own.clone(),
+            areas,
+            direction,
+            overflow,
+            gutter,
+            place,
+        };
+        // Often only another box of the container changed.
+        if let Some(old) = &anchored.basis
+            && self[user].cache.full.is_some()
+            && *old == basis(old.place)
+            && !self.finds_others_with(user, &anchored, container, &|_| true)
+        {
+            let place = old.place;
+            self[user].anchored = Some(anchored);
+            self.return_to_place(user);
+            self.anchors.placed.push(user);
+            return Some(place);
+        }
+        self.anchors.unwatch(user, &anchored.watched);
+        self.anchors.unask(user, &anchored.asked);
         let mut passed = Vec::new();
         let mut found: Vec<(Wanted, Option<Rect<f32>>)> = Vec::new();
         let first = &anchored.options[0].1;
@@ -1625,19 +1802,14 @@ impl BoxTree<'_> {
                 )
             })
             .collect();
-        passed.sort_unstable_by_key(|&id| usize::from(id));
-        passed.dedup();
-        for &id in &passed {
-            self.anchors.watchers.entry(id).or_default().push(user);
-        }
-        for name in found.iter().filter_map(|(wanted, _)| wanted.name.as_ref()) {
-            self.anchors
-                .names
-                .entry(name.clone())
-                .or_default()
-                .askers
-                .insert(user);
-        }
+        passed.sort_unstable_by_key(|one| (usize::from(one.id), !one.sized));
+        passed.dedup_by_key(|one| one.id);
+        self.anchors.watch(user, &passed);
+        let names = found.iter().filter_map(|(wanted, _)| wanted.name.as_ref());
+        anchored.asked = names
+            .map(|name| (name.clone(), self.reach_of(&anchored, name)))
+            .collect();
+        self.anchors.ask(user, &anchored.asked);
         anchored.watched = passed;
         anchored.found = found;
         let css = anchored.options[0].0.get_position();
@@ -1673,6 +1845,7 @@ impl BoxTree<'_> {
         anchored.sticks_out = sticks_out;
         anchored.area = Some(place.area.size);
         anchored.insets = insets;
+        anchored.basis = Some(basis(*place));
         Some(*place)
     }
 
@@ -1780,8 +1953,9 @@ impl BoxTree<'_> {
     }
 
     /// Lays the boxes out again whose anchors moved, as long as those move
-    /// others in turn.
-    pub fn settle_anchors(&mut self) {
+    /// others in turn. `lay_out` lays out the root, which boxes further down can
+    /// need as well.
+    pub fn settle_anchors(&mut self, lay_out: impl Fn(&mut Self)) {
         // Anchored boxes that are anchors settle one after the other.
         for _ in 0..16 {
             let mut users = Vec::new();
@@ -1824,7 +1998,7 @@ impl BoxTree<'_> {
             for (_, id) in again {
                 self.absorb(Id::from(id));
             }
-            self.settle();
+            lay_out(self);
         }
         self.anchors.moved.clear();
     }
@@ -1879,10 +2053,19 @@ impl BoxTree<'_> {
             return false;
         };
         let own = order.get(&user);
-        let is_before = |id: Id| order.get(&id) < own;
+        self.finds_others_with(user, anchored, container, &|id| order.get(&id) < own)
+    }
+
+    fn finds_others_with(
+        &self,
+        user: Id,
+        anchored: &Anchored,
+        container: Id,
+        is_before: IsBefore<'_>,
+    ) -> bool {
         anchored.found.iter().any(|(wanted, rect)| {
             let passed = &mut Vec::new();
-            let anchor = self.find_anchor(wanted, user, anchored, container, &is_before, passed);
+            let anchor = self.find_anchor(wanted, user, anchored, container, is_before, passed);
             anchor.map(|anchor| anchor.rect) != *rect
         })
     }
