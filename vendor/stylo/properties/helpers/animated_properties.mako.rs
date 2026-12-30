@@ -35,6 +35,7 @@ use crate::values::animated::{Animate, Procedure, ToAnimatedValue, ToAnimatedZer
 use crate::values::animated::effects::AnimatedFilter;
 #[cfg(feature = "gecko")] use crate::values::computed::TransitionProperty;
 use crate::values::computed::{ClipRect, Context};
+#[cfg(feature = "servo")] use crate::values::computed::TopLayer;
 use crate::values::computed::ToComputedValue;
 use crate::values::distance::{ComputeSquaredDistance, SquaredDistance};
 use crate::values::generics::effects::Filter;
@@ -682,6 +683,37 @@ impl ComputeSquaredDistance for Display {
 }
 
 impl ToAnimatedZero for Display {
+    #[inline]
+    fn to_animated_zero(&self) -> Result<Self, ()> {
+        Err(())
+    }
+}
+
+/// <https://drafts.csswg.org/css-position-4/#overlay>: an element that enters or leaves the top
+/// layer is in it for as long as the change takes.
+#[cfg(feature = "servo")]
+impl Animate for TopLayer {
+    #[inline]
+    fn animate(&self, other: &Self, procedure: Procedure) -> Result<Self, ()> {
+        match procedure {
+            Procedure::Interpolate { progress } if self != other && progress > 0. && progress < 1. => {
+                Ok(TopLayer::Auto)
+            },
+            _ => animate_discrete(self, other, procedure),
+        }
+    }
+}
+
+#[cfg(feature = "servo")]
+impl ComputeSquaredDistance for TopLayer {
+    #[inline]
+    fn compute_squared_distance(&self, other: &Self) -> Result<SquaredDistance, ()> {
+        Ok(SquaredDistance::from_sqrt(if *self == *other { 0. } else { 1. }))
+    }
+}
+
+#[cfg(feature = "servo")]
+impl ToAnimatedZero for TopLayer {
     #[inline]
     fn to_animated_zero(&self) -> Result<Self, ()> {
         Err(())

@@ -207,15 +207,10 @@ impl IntermediateComputedKeyframe {
             KeyframesStepValue::Declarations { ref block } => block,
         };
 
-        // Filter out !important, non-animatable properties, and the
-        // 'display' property (which is only animatable from SMIL).
+        // Filter out !important and non-animatable properties.
         let guard = block.read_with(&guard);
         for declaration in guard.normal_declaration_iter() {
             if let PropertyDeclarationId::Longhand(id) = declaration.id() {
-                if id == LonghandId::Display {
-                    continue;
-                }
-
                 if !id.is_animatable() {
                     continue;
                 }
@@ -601,6 +596,10 @@ pub struct Animation {
     /// by the script thread.
     pub is_new: bool,
 
+    /// Whether this animation is over and had its last event. One that holds
+    /// its last value is `Paused`.
+    pub ended: bool,
+
     /// The script effect this animation plays, or `None` for a CSS animation.
     pub script: Option<ScriptKey>,
 
@@ -618,6 +617,7 @@ impl Animation {
             AnimationState::Paused(0.)
         };
         self.script_timing = Some(timing);
+        self.ended = false;
     }
 
     /// Whether a keyframe of this animation sets the property.
@@ -814,11 +814,34 @@ impl Animation {
         let old_direction = self.current_direction;
         let old_state = self.state.clone();
         let old_iteration_state = self.iteration_state.clone();
+        let fills = self.ended
+            && matches!(
+                other.fill_mode,
+                AnimationFillMode::Forwards | AnimationFillMode::Both
+            )
+            && (other.delay, other.duration) == (old_delay, old_duration)
+            && matches!(
+                (&other.iteration_state, &old_iteration_state),
+                (KeyframesIterationState::Finite(_, new), KeyframesIterationState::Finite(_, old))
+                    if new == old
+            );
 
+        // It is the same animation, whose start may have been told already.
+        let is_new = self.is_new;
         *self = other.clone();
+        self.is_new = is_new;
         if script_timing.is_some() {
             self.state = old_state;
             self.script_timing = script_timing;
+            return;
+        }
+        if fills {
+            // It stays over, with the value that it ends with in the new style.
+            self.state = Running;
+            self.iterate_by(f64::MAX);
+            self.started_at = old_started_at;
+            self.state = Paused(self.current_iteration_end_progress());
+            self.ended = true;
             return;
         }
         self.current_direction = old_direction;
@@ -1197,11 +1220,17 @@ impl Transition {
         //      time of the style change event, times the reversing shortening
         //      factor of the old transition
         //    2.  1 minus the reversing shortening factor of the old transition."
-        let transition_progress = ((now - replaced_transition.start_time)
-            / (replaced_transition.property_animation.duration))
-            .min(1.0)
-            .max(0.0);
-        let timing_function_output = replaced_animation.timing_function_output(transition_progress);
+        let timing_function_output = match &replaced_transition.script_timing {
+            // The timing that script gave carries the easing.
+            Some(timing) => timing.progress(now).unwrap_or(1.0),
+            None => {
+                let transition_progress = ((now - replaced_transition.start_time)
+                    / (replaced_transition.property_animation.duration))
+                    .min(1.0)
+                    .max(0.0);
+                replaced_animation.timing_function_output(transition_progress)
+            },
+        };
         let old_reversing_shortening_factor = replaced_transition.reversing_shortening_factor;
         self.reversing_shortening_factor = ((timing_function_output
             * old_reversing_shortening_factor)
@@ -1292,6 +1321,10 @@ pub struct ElementAnimationSet {
     /// Whether or not this ElementAnimationSet has had animations or transitions
     /// which have been added, removed, or had their state changed.
     pub dirty: bool,
+
+    /// Whether a `display: none` of the element comes from its animations and transitions,
+    /// which go on then.
+    pub hides_element: bool,
 }
 
 impl ElementAnimationSet {
@@ -1403,6 +1436,7 @@ impl ElementAnimationSet {
         for animation in self.animations.iter_mut() {
             if animation.is_cancelled_in_new_style(new_style) {
                 animation.state = AnimationState::Canceled;
+                self.dirty = true;
             }
         }
 
@@ -1454,6 +1488,7 @@ impl ElementAnimationSet {
                 current_direction: AnimationDirection::Normal,
                 number_of_animating_properties,
                 is_new: false,
+                ended: false,
                 script: Some(effect.key),
                 script_timing: None,
             };
@@ -1487,13 +1522,13 @@ impl ElementAnimationSet {
             None => return,
         };
 
-        // If the style of this element is display:none, then cancel all active transitions.
-        if after_change_style.get_box().get_display().is_none() {
-            self.cancel_active_transitions();
-            return;
-        }
-
+        // An element that is not rendered has no transitions, unless `display` itself
+        // transitions and so keeps it rendered.
+        let hidden = after_change_style.get_box().get_display().is_none();
         if !might_need_transitions_update {
+            if hidden {
+                self.cancel_active_transitions();
+            }
             return;
         }
 
@@ -1533,6 +1568,30 @@ impl ElementAnimationSet {
             transition.state = AnimationState::Canceled;
             self.dirty = true;
         }
+
+        if !hidden {
+            return;
+        }
+        let now = context.current_time_for_animations;
+        let runs = |transition: &Transition| {
+            !matches!(
+                transition.state,
+                AnimationState::Finished | AnimationState::Canceled
+            ) && !transition.has_ended(now)
+        };
+        let display = PropertyDeclarationId::Longhand(LonghandId::Display);
+        if self.transitions.iter().any(|transition| {
+            transition.property_animation.property_id() == display && runs(transition)
+        }) {
+            return;
+        }
+        // Those that ended at the same time as the one of `display` are completed.
+        for transition in &mut self.transitions {
+            if runs(transition) {
+                transition.state = AnimationState::Canceled;
+                self.dirty = true;
+            }
+        }
     }
 
     fn start_transition_if_applicable(
@@ -1548,12 +1607,21 @@ impl ElementAnimationSet {
             style.transition_behavior_mod(index) == TransitionBehavior::AllowDiscrete;
 
         // FIXME(emilio): Handle the case where old_style and new_style's writing mode differ.
-        let Some(from) = AnimationValue::from_computed_values(*property_declaration_id, old_style)
-        else {
-            return;
+        let value_in = |style: &ComputedValues| {
+            let mut value = AnimationValue::from_computed_values(*property_declaration_id, style)?;
+            // A style does not hold a custom property that has its registered initial value.
+            if let AnimationValue::Custom(custom) = &mut value
+                && custom.value.is_none()
+            {
+                let stylist = context.stylist;
+                custom.value = stylist
+                    .get_custom_property_initial_values()
+                    .get(stylist.get_custom_property_registration(&custom.name), &custom.name)
+                    .cloned();
+            }
+            Some(value)
         };
-        let Some(to) = AnimationValue::from_computed_values(*property_declaration_id, new_style)
-        else {
+        let Some((from, to)) = value_in(old_style).zip(value_in(new_style)) else {
             return;
         };
 
@@ -1561,8 +1629,13 @@ impl ElementAnimationSet {
         let duration = style.transition_duration_mod(index).seconds() as f64;
         let delay = style.transition_delay_mod(index).seconds() as f64;
         let now = context.current_time_for_animations;
+        // The values of a custom property say whether it can go from one to the other.
+        let discrete = match property_declaration_id {
+            PropertyDeclarationId::Custom(_) => false,
+            id => id.is_discrete_animatable(),
+        };
         let transitionable = property_declaration_id.is_animatable()
-            && (allow_discrete || !property_declaration_id.is_discrete_animatable())
+            && (allow_discrete || !discrete)
             && (allow_discrete || from.interpolable_with(&to));
 
         let mut existing_transition = self.transitions.iter_mut().find(|transition| {
@@ -2060,6 +2133,9 @@ pub fn maybe_start_animations<E>(
 ) where
     E: TElement,
 {
+    if new_style.get_display().is_none() {
+        return;
+    }
     let style = new_style.get_ui();
     for (i, name) in style.animation_name_iter().enumerate() {
         let name = match name.as_atom() {
@@ -2134,6 +2210,7 @@ pub fn maybe_start_animations<E>(
             current_direction: initial_direction,
             number_of_animating_properties,
             is_new: true,
+            ended: false,
             script: None,
             script_timing: None,
         };

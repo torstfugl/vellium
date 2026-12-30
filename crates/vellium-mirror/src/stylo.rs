@@ -418,6 +418,14 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
         {
             state.insert(ElementState::INDETERMINATE);
         }
+        // The style of a dialog in the top layer, which one that closes keeps
+        // until it has left.
+        state.set(
+            ElementState::TOPMOST_MODAL,
+            name == "dialog"
+                && element.top_layer.is_some()
+                && bits & JournalState::POPOVER_OPEN.bits() == 0,
+        );
         let writable = if matches!(name, "textarea" | "input") {
             let date_input = name == "input"
                 && element
@@ -1069,6 +1077,14 @@ impl<'a> TElement for NodeRef<'a> {
             .owners
             .borrow()
             .contains_key(&TNode::opaque(self).0)
+    }
+    fn was_taken_out(&self) -> bool {
+        let doc = self.doc();
+        doc.is_taken_out(self.0.id, &doc.taken_out)
+            || doc
+                .containers
+                .taken_out()
+                .is_some_and(|nodes| doc.is_taken_out(self.0.id, nodes))
     }
     fn set_may_have_animations(&self) {
         self.doc()
@@ -1887,10 +1903,59 @@ impl Document {
     }
 
     fn update_styles(&mut self, stylist: &mut Stylist, url: &UrlExtraData, reset: bool) {
+        self.traverse_styles(stylist, url, reset);
+        if self.leave_top_layer() {
+            self.traverse_styles(stylist, url, false);
+        }
+    }
+
+    /// Takes the closed elements whose computed `overlay` is `none` out of the
+    /// top layer. Returns whether some have to be styled again without it, which
+    /// has to be done at once, before a batch moves them.
+    fn leave_top_layer(&mut self) -> bool {
+        let leaving = std::mem::take(&mut self.leaving_top_layer);
+        let mut styled = false;
+        for id in leaving {
+            let Some(node) = self.node(id) else {
+                continue;
+            };
+            if !node
+                .element()
+                .is_some_and(|element| element.leaves_top_layer)
+            {
+                continue;
+            }
+            if node.has_data.get() {
+                let stays = node.style.borrow().styles.get_primary().is_some_and(|css| {
+                    !css.get_display().is_none()
+                        && css.get_box().overlay == style::values::computed::TopLayer::Auto
+                });
+                if stays {
+                    self.leaving_top_layer.push(id);
+                    continue;
+                }
+                let hint = RestyleHint::RESTYLE_SELF;
+                node.style.borrow_mut().hint.insert(hint);
+                let _tree = TraversalTree::new(self);
+                NodeRef(node).mark_ancestors_dirty();
+                styled = true;
+            }
+            if let Some(super::Slot::Live(node)) = self.slots.get_mut(&id.slot())
+                && let NodeKind::Element(element) = &mut node.dom.kind
+            {
+                element.top_layer = None;
+                element.leaves_top_layer = false;
+            }
+        }
+        styled
+    }
+
+    fn traverse_styles(&mut self, stylist: &mut Stylist, url: &UrlExtraData, reset: bool) {
         let measure = std::env::var_os("VELLIUM_ENGINE_TIMINGS").is_some_and(|v| v == "1");
         let timer = || measure.then(std::time::Instant::now);
         let start = timer();
         self.queried.get_mut().clear();
+        self.cancel_taken_out();
         let animation_targets = self.advance_animations(false);
         self.note_earlier_events();
         let lock = self.style_lock.clone();
@@ -2118,6 +2183,11 @@ impl Document {
             }
         }
         self.snapshots.clear();
+        let taken_out = std::mem::take(&mut self.taken_out);
+        if !taken_out.is_empty() && self.has_containers() {
+            self.follow_containers(true);
+            self.containers.note_taken_out(taken_out);
+        }
         self.restyled_elements = visited.load(Ordering::Relaxed);
         self.parsed_values = parsed.load(Ordering::Relaxed);
         // Marks on elements the traversal did not reach stay, without a list.

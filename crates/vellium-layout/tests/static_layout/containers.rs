@@ -586,6 +586,30 @@ fn only_the_last_style_of_an_update_starts_transitions() {
             assert_eq!(page.events(), []);
         },
     );
+    // Or one that was moved, which starts from its starting style.
+    let start = "@starting-style { .s { color: rgb(0, 0, 200) } }";
+    for (class, color, half) in [
+        ("", "rgb(200, 0, 0)", "rgb(200, 0, 0)"),
+        ("s", "rgb(0, 0, 200)", "rgb(100, 0, 100)"),
+    ] {
+        with_page(
+            &format!("{TRANSITION} {start}"),
+            &format!(r#"<div id="c"><p id="t" class="{class}">text</p></div>"#),
+            |mut page| {
+                page.layout();
+                page.frame.tick.vsync += Duration::from_millis(1100);
+                page.layout();
+                page.events();
+                let [c, t] = ["c", "t"].map(|id| page.page.ids[id]);
+                page.edits.remove(c, t);
+                page.edits.insert(c, t, 0);
+                page.set("c", "width", "500px");
+                assert_eq!(page.style("t", "color"), color);
+                page.frame.tick.vsync += Duration::from_millis(500);
+                assert_eq!(page.style("t", "color"), half);
+            },
+        );
+    }
 }
 
 #[test]

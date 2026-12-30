@@ -662,6 +662,7 @@ where
     pub fn resolve_starting_style(
         &mut self,
         primary_style: &Arc<ComputedValues>,
+        pseudo: Option<(PseudoElement, &PrimaryStyle)>,
     ) -> Option<ResolvedStyle> {
         if !RuleTree::has_starting_style(primary_style.rules()) {
             return None;
@@ -672,13 +673,47 @@ where
             flags: primary_style.flags.for_cascade_inputs(),
             included_cascade_flags: RuleCascadeFlags::STARTING_STYLE,
         };
-        Some(self.cascade_style_and_visited_with_default_parents(inputs))
+        Some(self.cascade_with_default_parents(inputs, pseudo))
+    }
+
+    /// Cascades an element, or one of its pseudo-elements given with the style of the element.
+    fn cascade_with_default_parents(
+        &mut self,
+        inputs: CascadeInputs,
+        pseudo: Option<(PseudoElement, &PrimaryStyle)>,
+    ) -> ResolvedStyle {
+        match pseudo {
+            Some((pseudo, primary)) => self
+                .cascade_style_and_visited_for_pseudo_with_default_parents(inputs, &pseudo, primary),
+            None => self.cascade_style_and_visited_with_default_parents(inputs),
+        }
+    }
+
+    /// The style of an element or pseudo-element as it is without its animations.
+    pub fn style_without_animations(
+        &mut self,
+        style: &Arc<ComputedValues>,
+        pseudo: Option<(PseudoElement, &PrimaryStyle)>,
+    ) -> Arc<ComputedValues> {
+        let stylist = self.context.shared.stylist;
+        let rules = stylist.rule_tree().remove_animation_rules(style.rules());
+        if rules == *style.rules() {
+            return style.clone();
+        }
+        let inputs = CascadeInputs {
+            rules: Some(rules),
+            visited_rules: style.visited_rules().cloned(),
+            flags: style.flags.for_cascade_inputs(),
+            included_cascade_flags: RuleCascadeFlags::empty(),
+        };
+        self.cascade_with_default_parents(inputs, pseudo).0
     }
 
     /// If there is no transition rule in the ComputedValues, it returns None.
     pub fn after_change_style(
         &mut self,
         primary_style: &Arc<ComputedValues>,
+        pseudo: Option<(PseudoElement, &PrimaryStyle)>,
     ) -> Option<Arc<ComputedValues>> {
         let rule_node = primary_style.rules();
         let without_transition_rules = self
@@ -701,7 +736,6 @@ where
             included_cascade_flags: RuleCascadeFlags::empty(),
         };
 
-        let style = self.cascade_style_and_visited_with_default_parents(inputs);
-        Some(style.0)
+        Some(self.cascade_with_default_parents(inputs, pseudo).0)
     }
 }

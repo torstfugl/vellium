@@ -32,6 +32,10 @@ is not, and how it was checked.
   `input` of type button, image, reset or submit that does not submit a form,
   and the `popoverTargetElement` and `popoverTargetAction` properties. A
   control in a disabled fieldset does not invoke.
+- **Fading in and out.** `@starting-style` gives what a popover or dialog
+  transitions from when it opens. With `transition-behavior: allow-discrete`,
+  transitions of `display` and `overlay` keep it rendered and in the top layer
+  until they end. A closed modal dialog keeps its place in the meantime.
 - **Focus.** `autofocus` inside a popover takes focus when it opens. Hiding a
   popover returns focus to where it was when focus was inside.
 - **The top layer.** Showing popovers and modal dialogs share one top layer,
@@ -65,21 +69,19 @@ These are not implemented, and each has an entry in
   dialog (hit testing and focus). A modal dialog is in the top layer and
   centered, but the page behind it stays interactive, and `elementsFromPoint`
   still lists what is behind it.
-- **The `overlay` CSS property.**
+- **Inertness on the way out.** In Chromium nothing in an element that fades
+  out can be clicked or focused. Here it can until it is gone.
 - **CSS anchor positioning** (`anchor-name`, `position-anchor`, `anchor()`).
 - **Touch input** for light dismiss and invokers; the test control has no touch
   pointer.
 - **`HTMLFieldSetElement`**, so `fieldset.disabled = true` is a plain property.
   A fieldset disabled by its attribute stops its invokers.
-- **A plain `<dialog>`'s default style** (it is a block in flow, not an absolutely
-  positioned, bordered box); only a modal dialog or popover dialog is a fixed
-  box.
 
 ## Web platform tests
 
 The native lane runs 79 pages from `html/semantics/popovers/` at the pinned
-revision, the ones Chromium itself passes. 519 of their 608 subtests pass, and 33
-of the 79 pages pass completely. The remaining subtests are listed with the
+revision, the ones Chromium itself passes. 3,749 of their 3,842 subtests pass, and
+37 of the 79 pages pass completely. The remaining subtests are listed with the
 reason, either one of the missing features above or an open failure with its
 symptom. Run them with:
 

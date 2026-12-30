@@ -14,6 +14,8 @@ const internal = Symbol("internal CSS animation");
 
 /** A CSS transition or animation as the engine reports it. Times are in milliseconds on the timeline. */
 type Running = CssIdentity & {
+  /** Whether script gave it another timing. */
+  steered: boolean;
   target: number; start: number | null; hold: number | null;
   timing: Omit<EffectTiming, "iterations"> & { iterations: number | null };
   keyframes: (Record<string, unknown> & { offset?: number; easing?: string })[];
@@ -46,14 +48,24 @@ const wrappers = new WeakMap<Element, Map<string, Wrapper>>();
 
 function keyOf({ kind, name, pseudo }: CssIdentity): string { return `${kind} ${pseudo ?? ""} ${name}`; }
 
+/** Whether what the engine runs under a name is still the one that script knows. */
+function continues({ renderer, start }: Wrapper, running: Running): boolean {
+  if (renderer.steered) return running.steered || renderer.finished;
+  return start === null || running.start === null || start === running.start;
+}
+
 function wrap(target: Element, running: Running): Animation {
   let known = wrappers.get(target);
   if (known === undefined) wrappers.set(target, known = new Map());
   const key = keyOf(running);
   const { kind, name, pseudo, start, hold, timing, keyframes } = running;
   let wrapper = known.get(key);
-  // A transition that was reversed or restarted is a new one, under the same name.
-  if (wrapper !== undefined && kind === "transition" && !wrapper.renderer.steered && wrapper.start !== start) wrapper = undefined;
+  // One that was reversed or started again is a new one, under the same name.
+  if (wrapper !== undefined && (wrapper.renderer.steered ? !continues(wrapper, running) : kind === "transition" && wrapper.start !== start)) {
+    wrapper.renderer.quiet = true;
+    wrapper.animation.cancel();
+    wrapper = undefined;
+  }
   if (wrapper === undefined) {
     const frames = keyframes.map(({ offset, easing, ...values }) => ({
       offset, easing, ...Object.fromEntries(Object.entries(values).map(([name, value]) => [attributeName(name), value])),
@@ -80,10 +92,13 @@ function wrap(target: Element, running: Running): Animation {
   return animation;
 }
 
+function listed(document: Document): Running[] {
+  return JSON.parse(nativeRead(document, ANIMATIONS) as string) as Running[];
+}
+
 /** The document's running CSS transitions, then its CSS animations. */
 export function runningCssAnimations(document: Document): Animation[] {
-  const items = JSON.parse(nativeRead(document, ANIMATIONS) as string) as Running[];
-  return items.flatMap(item => {
+  return listed(document).flatMap(item => {
     const target = connectedNode(document, item.target);
     return target instanceof Element ? [wrap(target, item)] : [];
   });
@@ -97,6 +112,9 @@ export function cssAnimationEvent(target: Element, type: string, name: string, p
   const key = keyOf({ kind: kind as CssIdentity["kind"], name, pseudo: pseudo?.replace(/^::/, "") ?? null });
   const wrapper = known?.get(key);
   if (wrapper === undefined) return;
+  // The event can be about one that ended before script asked for the one it knows.
+  if (what === "cancel" && listed(target.ownerDocument).some(running =>
+    connectedNode(target.ownerDocument, running.target) === target && keyOf(running) === key && continues(wrapper, running))) return;
   wrapper.renderer.quiet = true;
   if (what === "cancel") wrapper.animation.cancel();
   // A filling animation stays the same one after its end.

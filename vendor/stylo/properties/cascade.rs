@@ -1141,6 +1141,18 @@ impl<'a> Cascade<'a> {
             return;
         }
 
+        // Only the user agent says what is in the top layer. A page can parse
+        // `overlay` and transition it.
+        #[cfg(feature = "servo")]
+        if longhand_id == LonghandId::Overlay
+            && !matches!(
+                priority.cascade_level().origin(),
+                CascadeOrigin::UA | CascadeOrigin::Transitions
+            )
+        {
+            return;
+        }
+
         if self.reverted.longhands_set.contains(longhand_id)
             && let Some(&(reverted_priority, revert_kind)) =
                 self.reverted.longhands.get(&longhand_id)

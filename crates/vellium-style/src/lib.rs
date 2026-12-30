@@ -1043,6 +1043,8 @@ pub(crate) fn enable_preferences() {
     // The compositor stops scroll chaining at a box that contains its
     // overscroll.
     stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.display-animations.enabled", true);
 }
 
 fn author_context<'a>(

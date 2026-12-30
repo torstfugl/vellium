@@ -26,6 +26,8 @@ mod accessibility;
 mod accessibility_cost;
 #[path = "static_layout/accessibility_structure.rs"]
 mod accessibility_structure;
+#[path = "static_layout/at_rules.rs"]
+mod at_rule_tests;
 #[path = "static_layout/attributes.rs"]
 mod attribute_tests;
 #[path = "static_layout/canvas.rs"]

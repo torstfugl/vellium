@@ -19,6 +19,7 @@ use vellium_types::{
 };
 
 use crate::{Document, script_motion::Scripts};
+use rustc_hash::FxHashSet;
 use style_traits::ToCss;
 
 #[derive(Default)]
@@ -61,7 +62,7 @@ impl Document {
     /// The child indices from the root to a node, which sort in tree order.
     pub fn tree_position(&self, mut id: NodeId) -> Vec<usize> {
         let mut path = Vec::new();
-        while let Some(parent) = self.parent(id) {
+        while let Some(parent) = self.composed_parent(id) {
             let index = self
                 .children(parent)
                 .unwrap_or_default()
@@ -120,6 +121,37 @@ impl Document {
         self.motion.sets.sets.read().get(&key).map(read)
     }
 
+    /// Whether the element or one around it is among those that were taken out
+    /// of their parent.
+    pub(crate) fn is_taken_out(&self, id: NodeId, taken_out: &FxHashSet<NodeId>) -> bool {
+        !taken_out.is_empty()
+            && std::iter::successors(Some(id), |&id| self.composed_parent(id))
+                .any(|id| taken_out.contains(&id))
+    }
+
+    /// Ends the CSS animations and transitions of elements that were taken out
+    /// of their parent, as also happens when they go back in at once.
+    pub(crate) fn cancel_taken_out(&mut self) {
+        if self.taken_out.is_empty() {
+            return;
+        }
+        let owners = self.motion.owners.borrow();
+        for (key, set) in self.motion.sets.sets.write().iter_mut() {
+            let owner = owners.get(&key.node.0);
+            if !owner.is_some_and(|&owner| self.is_taken_out(owner, &self.taken_out)) {
+                continue;
+            }
+            for transition in &mut set.transitions {
+                transition.state = AnimationState::Canceled;
+            }
+            for animation in &mut set.animations {
+                if animation.script.is_none() {
+                    animation.state = AnimationState::Canceled;
+                }
+            }
+        }
+    }
+
     /// Advance lifetimes before sampling so Stylo sees the right iteration.
     /// Retire completed effects after recascade so transitions can still use
     /// their finish value when comparing the before- and after-change styles.
@@ -141,23 +173,22 @@ impl Document {
             let Some(&id) = owners.get(&key.node.0) else {
                 return false;
             };
-            let attached = std::iter::successors(Some(id), |node| self.parent(*node))
-                .any(|node| node == self.root);
-            if !attached
+            let gone = !self.is_connected(id)
                 || finish
                     && (self
                         .computed_style(id)
-                        .is_none_or(|css| css.get_display().is_none())
-                        || std::iter::successors(self.parent(id), |node| self.parent(*node)).any(
-                            |node| {
-                                self.computed_style(node)
-                                    .is_some_and(|css| css.get_display().is_none())
-                            },
-                        )
+                        .is_none_or(|css| css.get_display().is_none() && !set.hides_element)
+                        || std::iter::successors(self.flat_parent(id), |node| {
+                            self.flat_parent(*node)
+                        })
+                        .any(|node| {
+                            self.computed_style(node)
+                                .is_some_and(|css| css.get_display().is_none())
+                        })
                         || key
                             .pseudo_element
-                            .is_some_and(|pseudo| self.pseudo_style(id, pseudo).is_none()))
-            {
+                            .is_some_and(|pseudo| self.pseudo_style(id, pseudo).is_none()));
+            if gone && !finish {
                 set.cancel_all_animations();
             }
             if set.needs_animation_ticks() {
@@ -181,6 +212,16 @@ impl Document {
             };
             for transition in &mut set.transitions {
                 transition_events(transition, now, finish, &mut emit);
+            }
+            // The transition of `display` that ended took the element away, and
+            // the others that ended with it did so too.
+            if gone && finish {
+                set.transitions
+                    .retain(|effect| effect.state != AnimationState::Canceled);
+                set.cancel_all_animations();
+                for transition in &mut set.transitions {
+                    transition_events(transition, now, finish, &mut emit);
+                }
             }
             for animation in &mut set.animations {
                 if let Some(timing) = animation
@@ -277,7 +318,10 @@ fn animation_events(effect: &mut Animation, now: f64, finish: bool, emit: &mut E
     let origin = effect.started_at - current * effect.duration;
     let active_time = (now - origin).max(0.0).min(count * effect.duration);
     if effect.state == AnimationState::Canceled {
-        emit(now, AnimationCancel, effect.name.to_string(), active_time);
+        // One that was over has had its last event.
+        if !effect.ended {
+            emit(now, AnimationCancel, effect.name.to_string(), active_time);
+        }
         return;
     }
     if effect.state == AnimationState::Pending && now >= effect.started_at {
@@ -335,6 +379,7 @@ fn animation_events(effect: &mut Animation, now: f64, finish: bool, emit: &mut E
             effect.fill_mode,
             AnimationFillMode::Forwards | AnimationFillMode::Both
         );
+        effect.ended = true;
         effect.state = if forwards {
             AnimationState::Paused(effect.current_iteration_end_progress())
         } else {

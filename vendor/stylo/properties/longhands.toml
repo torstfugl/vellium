@@ -3712,12 +3712,10 @@ gecko_ffi_name = "mTopLayer"
 type = "TopLayer"
 initial = "computed::TopLayer::None"
 
-[-servo-top-layer]
+[overlay]
 struct = "box"
 engine = "servo"
-spec = "Internal (not web-exposed)"
-animation_type = "none"
-enabled_in = "ua"
+spec = "https://drafts.csswg.org/css-position-4/#overlay"
 affects = "layout"
 type = "TopLayer"
 initial = "computed::TopLayer::None"

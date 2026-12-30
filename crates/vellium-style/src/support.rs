@@ -933,5 +933,6 @@ p { clear: none; writing-mode: horizontal-tb; }
         // The cascade parses author sheets without loading imports.
         assert!(!kept("@import"));
         assert!(kept("@container"));
+        assert!(kept("@starting-style"));
     }
 }

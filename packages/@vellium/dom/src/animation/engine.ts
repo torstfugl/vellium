@@ -65,6 +65,8 @@ export class CssRenderer implements Renderer {
   /** Set while the animation is only being brought up to date with the engine. */
   quiet = true;
   steered = false;
+  /** Set once script finished the animation and left the rest to the engine. */
+  finished = false;
   readonly #target: Element;
   readonly #identity: CssIdentity;
 
@@ -90,6 +92,7 @@ export class CssRenderer implements Renderer {
     // The engine ends the animation itself, with its events and its fill.
     this.#send(finished ? "finish" : "cancel");
     this.quiet = true;
+    this.finished = finished;
   }
   #send(op: string, timing?: object): void {
     nativeRead(this.#target, ANIMATE, JSON.stringify({ op, ...this.#identity, timing }));

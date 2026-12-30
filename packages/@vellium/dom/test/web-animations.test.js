@@ -202,7 +202,12 @@ test("getAnimations() reports the engine's transitions, which script can finish"
   const [next] = box.getAnimations();
   assert.notEqual(next, transition);
   const { finished } = next;
-  dispatchAnimationEvent(document, { target: id, pseudo: null, type: "transitioncancel", name: "background-color", elapsedTime: 0.1 });
+  const cancel = () => dispatchAnimationEvent(document, { target: id, pseudo: null, type: "transitioncancel", name: "background-color", elapsedTime: 0.1 });
+  cancel();
+  assert.deepEqual([next.playState, box.getAnimations()[0]], ["running", next], "the event is about an earlier transition");
+  engine.running = [];
+  assert.deepEqual(box.getAnimations(), [], "the engine has ended it before the event fires");
+  cancel();
   await assert.rejects(finished, { name: "AbortError" });
   assert.equal(next.playState, "idle");
 });

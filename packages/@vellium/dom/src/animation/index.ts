@@ -19,8 +19,10 @@ function targetOf(animation: Animation): KeyframeEffect | null {
 }
 
 function animationsIn(document: Document): Animation[] {
-  const css = runningCssAnimations(document), known = new Set(css);
-  const scripted = [...clock.all()].filter(animation => !known.has(animation) && targetOf(animation)!.target!.isConnected);
+  const css = runningCssAnimations(document);
+  // The engine lists each transition and animation from CSS that still counts.
+  const fromCss = (animation: Animation) => animation instanceof CSSTransition || animation instanceof CSSAnimation;
+  const scripted = [...clock.all()].filter(animation => !fromCss(animation) && targetOf(animation)!.target!.isConnected);
   return [...css, ...scripted.sort((a, b) => orderOf(a) - orderOf(b))];
 }
 

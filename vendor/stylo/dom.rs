@@ -736,6 +736,13 @@ pub trait TElement:
     /// of animations or not to bail out animation stuff early.
     fn may_have_animations(&self) -> bool;
 
+    /// Whether the element was taken out of the tree since it was last styled. The embedding
+    /// can keep the style of one that is back at once, but no transition starts from it.
+    #[cfg(feature = "servo")]
+    fn was_taken_out(&self) -> bool {
+        false
+    }
+
     /// Called when an animation or transition set is stored for this element or one of its
     /// pseudo-elements. Embedder should set `may_have_animations` flag on the element to true.
     /// Gecko manages animation state itself, so only Servo embedders implement it.

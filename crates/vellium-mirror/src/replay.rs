@@ -115,6 +115,8 @@ struct Changes<'a> {
     listeners: u8,
     focused: Option<NodeId>,
     top_layer_clock: u32,
+    leaving_top_layer: Vec<NodeId>,
+    taken_out: Vec<NodeId>,
     selection: Option<DocumentSelection>,
     scroll_commands: Vec<ScrollCommand>,
     image_sources: Vec<ImageSource>,
@@ -172,6 +174,8 @@ impl Document {
             listeners: self.window_listeners,
             focused: self.focused,
             top_layer_clock: self.top_layer_clock,
+            leaving_top_layer: Vec::new(),
+            taken_out: Vec::new(),
             selection: self.document_selection,
             scroll_commands: Vec::new(),
             image_sources: Vec::new(),
@@ -294,6 +298,8 @@ impl Document {
             listeners,
             focused,
             top_layer_clock,
+            leaving_top_layer,
+            taken_out,
             selection,
             scroll_commands,
             image_sources,
@@ -318,6 +324,8 @@ impl Document {
             || selection != self.document_selection
             || focused != self.focused
             || !image_sources.is_empty()
+            // An animation starts again even if the element is back in its place.
+            || !taken_out.is_empty()
             || self.renders(&slots);
         self.style_sources.sheets |= !sheets.is_empty();
         self.track_sheets(&slots);
@@ -332,6 +340,8 @@ impl Document {
         }
         self.focused = focused;
         self.top_layer_clock = top_layer_clock;
+        self.leaving_top_layer.extend(leaving_top_layer);
+        self.taken_out.extend(taken_out);
         self.document_selection = selection;
         self.scroll_commands.extend(scroll_commands);
         self.image_sources.extend(image_sources);
@@ -674,6 +684,7 @@ impl Changes<'_> {
                         state: 0,
                         state_mask: 0,
                         top_layer: None,
+                        leaves_top_layer: false,
                         value: None,
                         text_edit: None,
                         image_generation: 0,
@@ -765,9 +776,12 @@ impl Changes<'_> {
                 // The top layer is ordered by when each element joined it.
                 if is_open && !was_open {
                     element.top_layer = Some(clock);
+                    element.leaves_top_layer = false;
                     self.top_layer_clock += 1;
-                } else if !is_open {
-                    element.top_layer = None;
+                } else if was_open && !is_open {
+                    // Its style can keep it there until a transition ends.
+                    element.leaves_top_layer = true;
+                    self.leaving_top_layer.push(id);
                 }
                 self.mark_dirty(id)
             }
@@ -1313,6 +1327,13 @@ impl Changes<'_> {
             return Err(ReplayError::InvalidRemove);
         }
         let (prev, next) = (child_node.prev, child_node.next);
+        let styled = self
+            .document
+            .node(child)
+            .is_some_and(|node| node.has_data.get());
+        if styled {
+            self.taken_out.push(child);
+        }
         let index = self
             .child_index(&self.node(parent)?.children, child)
             .ok_or(ReplayError::InvalidRemove)?;

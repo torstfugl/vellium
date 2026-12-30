@@ -68,6 +68,9 @@ pub(crate) struct Update {
     restarted: RefCell<FxHashSet<NodeId>>,
     /// How many animation events there were before.
     events: usize,
+    /// The elements that were taken out of their parent before the update. Their
+    /// animations and transitions start anew in each traversal.
+    taken_out: FxHashSet<NodeId>,
     /// The sizes that each container had so far.
     sizes: FxHashMap<NodeId, Vec<ContainerSize>>,
     /// Whether one came back to such a size.
@@ -215,6 +218,16 @@ impl Containers {
         Some(update.before.borrow().get(&id)?.styles.clone())
     }
 
+    pub fn note_taken_out(&mut self, nodes: FxHashSet<NodeId>) {
+        if let Some(update) = &mut self.update {
+            update.taken_out.extend(nodes);
+        }
+    }
+
+    pub fn taken_out(&self) -> Option<&FxHashSet<NodeId>> {
+        Some(&self.update.as_ref()?.taken_out)
+    }
+
     /// Ends the styling of an element.
     pub fn end_again(&self) {
         if let Some(update) = &self.update {
@@ -238,6 +251,7 @@ fn copy(set: &ElementAnimationSet) -> ElementAnimationSet {
         animations: set.animations.clone(),
         transitions: set.transitions.clone(),
         dirty: set.dirty,
+        hides_element: set.hides_element,
     }
 }
 

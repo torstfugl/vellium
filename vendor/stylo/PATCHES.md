@@ -281,3 +281,36 @@ element had no custom states, so a rule with `:state()` did not follow a
 change. The embedder keeps the names in the `-vellium-states` attribute, which
 the snapshot has with the other attributes, and the three custom state
 functions read it from there.
+
+## Transition from `@starting-style` and discrete values in Servo builds
+
+In `matching.rs`, an element or a `::before` or `::after` that starts to be
+rendered takes its style with the `@starting-style` rules as the one before the
+change, as Gecko does for elements. `style_resolver.rs` cascades the styles
+before and after a change of a pseudo-element from its own element and not from
+the parent of that. In `servo/animation.rs`, `display: none` cancels the
+transitions of an element only when `display` does not transition itself, those
+that end at the same time as that of `display` are completed, and the current
+value of a transition that script holds counts when it is reversed. Keyframes
+can animate `display`. `ElementAnimationSet::hides_element` says that
+animations and not the rules hide an element, which `style_without_animations`
+in `style_resolver.rs` finds, so that the embedding keeps them. Keyframes that
+say nothing about a property take it from the style without the CSS animations.
+`Animation::ended` marks an animation that is over, which stays so when the
+style changes. One whose name goes gives the element its other style at once.
+`TElement::was_taken_out` in `dom.rs` lets the embedding say that an element
+was moved, so that its old style starts no transition.
+
+## Transition registered custom properties in Servo builds
+
+In `servo/animation.rs`, a custom property transitions without
+`allow-discrete` when its values can be interpolated. A style does not hold a
+registered property with its initial value, so that value is looked up.
+
+## Add `overlay` to Servo builds
+
+In `properties/longhands.toml`, `overlay` takes the place of the internal
+`-servo-top-layer`. In `properties/cascade.rs`, only declarations of the user
+agent and transitions apply. In `properties/helpers/animated_properties.mako.rs`,
+an element that enters or leaves the top layer is in it until the end of the
+transition.

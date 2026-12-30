@@ -2255,6 +2255,7 @@ pub use crate::values::generics::box_::PositionProperty;
     PartialEq,
     Serialize,
     SpecifiedValueInfo,
+    ToAnimatedValue,
     ToComputedValue,
     ToCss,
     ToResolvedValue,

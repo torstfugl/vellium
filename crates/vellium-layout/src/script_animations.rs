@@ -263,6 +263,10 @@ pub(crate) fn running(document: &Document, cascade: &Cascade<'_>) -> String {
             }
         };
         let transition = matches!(effect, CssEffect::Transition(_));
+        let steered = match effect {
+            CssEffect::Transition(transition) => transition.script_timing.is_some(),
+            CssEffect::Animation(animation) => animation.script_timing.is_some(),
+        };
         let pseudo = pseudo.and_then(|pseudo| match pseudo {
             PseudoElement::Before => Some("before"),
             PseudoElement::After => Some("after"),
@@ -274,6 +278,7 @@ pub(crate) fn running(document: &Document, cascade: &Cascade<'_>) -> String {
             json!({
                 "kind": if transition { "transition" } else { "animation" },
                 "name": name,
+                "steered": steered,
                 "pseudo": pseudo,
                 "target": target.raw(),
                 "start": start.ok(),

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use arena::Arena;
 use markup5ever::{LocalName, Namespace, ns};
+use rustc_hash::FxHashSet;
 use style::context::QuirksMode;
 use style::data::ElementDataWrapper;
 use style::properties::{ComputedValues, PropertyDeclarationBlock};
@@ -47,6 +48,11 @@ pub struct Document {
     focused: Option<NodeId>,
     /// The next top-layer position to hand out.
     top_layer_clock: u32,
+    /// The elements that leave the top layer when their style lets them.
+    leaving_top_layer: Vec<NodeId>,
+    /// Styled elements that a batch took out of their parent. Those that are
+    /// back somewhere start their animations and transitions anew.
+    taken_out: FxHashSet<NodeId>,
     document_selection: Option<DocumentSelection>,
     /// The ranges of the CSS Custom Highlight API, the topmost last.
     pub highlights: Vec<HighlightRange>,
@@ -380,6 +386,9 @@ struct Element {
     /// Where the element sits in the top layer: the popover-open states
     /// numbered in the order they were turned on.
     top_layer: Option<u32>,
+    /// The popover or dialog is closed, and stays in the top layer for as long
+    /// as its computed `overlay` is `auto`.
+    leaves_top_layer: bool,
     value: Option<Box<[u16]>>,
     text_edit: Option<Box<TextEdit>>,
     image_generation: u32,
@@ -591,6 +600,8 @@ impl Document {
             window_listeners: 0,
             focused: None,
             top_layer_clock: 0,
+            leaving_top_layer: Vec::new(),
+            taken_out: FxHashSet::default(),
             document_selection: None,
             highlights: Vec::new(),
             scroll_commands: Vec::new(),
