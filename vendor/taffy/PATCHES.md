@@ -56,3 +56,5 @@ with `Vellium:` marks it. The tests are in
   `oof.rs`, `style/flex.rs`, `style/grid.rs`, `style/mod.rs`: a table is never
   smaller than its content, whatever its size, its maximum size or the box around
   it say.
+- `block.rs`: a block with a known size that is only measured still says which
+  margin goes out of it at the top, if there can be one.

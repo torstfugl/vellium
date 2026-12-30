@@ -2,9 +2,9 @@
 use crate::geometry::{FloatInsets, Line, Point, Rect, Size};
 use crate::style::{
     AlignContent, AlignContentKeyword, AlignItems, AlignItemsKeyword, AlignSelf, AlignmentSafety, AvailableSpace,
-    CoreStyle, LengthPercentageAuto, Overflow, Position,
+    CoreStyle, LengthPercentage, LengthPercentageAuto, Overflow, Position,
 };
-use crate::style_helpers::TaffyMaxContent;
+use crate::style_helpers::{TaffyMaxContent, TaffyZero};
 use crate::tree::{
     AxisStaticPosition, LayoutPartialTree, LayoutPartialTreeExt, NodeId, OofCandidate, OofCandidates,
     OofPositioningArea,
@@ -538,11 +538,20 @@ pub fn compute_block_layout(
     let styled_based_known_dimensions =
         known_dimensions.or(min_max_definite_size).or(clamped_style_size).maybe_max(padding_border_size);
 
+    // Vellium: a margin in it can go out of it at the top, whatever its size is.
+    let lets_out_margin = run_mode == RunMode::ComputeSize
+        && inputs.axis != RequestedAxis::Horizontal
+        && inputs.vertical_margins_are_collapsible.start
+        && !establishes_new_bfc
+        && padding.top == 0.0
+        && border.top == 0.0
+        && starts_with_margin(tree, node_id);
+
     // Short-circuit layout if the container's size is fully determined by the container's size and the run mode
     // is ComputeSize (and thus the container's size is all that we're interested in)
     if run_mode == RunMode::ComputeSize {
         if let (Size { width: Some(width), height: Some(height) }, false) =
-            (styled_based_known_dimensions, lets_out_floats)
+            (styled_based_known_dimensions, lets_out_floats || lets_out_margin)
         {
             return LayoutOutput::from_outer_size(Size { width, height });
         }
@@ -582,6 +591,31 @@ pub fn compute_block_layout(
     }
 
     output
+}
+
+/// Vellium: whether the first thing in a block can be a margin.
+fn starts_with_margin(tree: &impl LayoutBlockContainer, node: NodeId) -> bool {
+    for child in tree.child_ids(node) {
+        let style = tree.get_block_child_style(child);
+        if style.position().is_out_of_flow()
+            || style.float().is_floated()
+            || style.box_generation_mode() == BoxGenerationMode::None
+        {
+            continue;
+        }
+        let zero = LengthPercentageAuto::ZERO;
+        let nothing = LengthPercentage::ZERO;
+        if style.margin().top != zero || style.margin().bottom != zero || starts_with_margin(tree, child) {
+            return true;
+        }
+        let may_be_empty = tree.child_count(child) == 0
+            && style.size().height.is_auto()
+            && [style.padding(), style.border()].iter().all(|side| side.top == nothing && side.bottom == nothing);
+        if !may_be_empty {
+            return false;
+        }
+    }
+    false
 }
 
 /// Computes the layout of [`LayoutBlockContainer`] according to the block layout algorithm
@@ -709,8 +743,11 @@ fn compute_inner(
 
     // Short-circuit if computing size and both dimensions known
     let lets_out_floats = !block_ctx.is_bfc_root() && !establishes_new_bfc && tree.lets_out_floats(node_id);
+    let lets_out_margin = run_mode == RunMode::ComputeSize
+        && own_margins_collapse_with_children.start
+        && starts_with_margin(tree, node_id);
     if let (RunMode::ComputeSize, Some(container_outer_height), false) =
-        (run_mode, known_dimensions.height, lets_out_floats)
+        (run_mode, known_dimensions.height, lets_out_floats || lets_out_margin)
     {
         return LayoutOutput::from_outer_size(Size { width: container_outer_width, height: container_outer_height });
     }
