@@ -40,7 +40,7 @@ The source is from the crates.io release at Parley commit
   text after it.
 - `line_break.rs`, `style_metrics.rs`: lines, and what is raised or lowered on
   them, can be between two pixels. Only the ascent, the descent and the space
-  above and below the text are whole ones.
+  above and below the text are whole ones. Lines start at 64ths of a pixel.
 - `line_break.rs`: a line can wrap after a box without a width.
 - `layout/aligned.rs` is new. A line places an inline box in the middle or at an
   edge of the text around it, or at an edge of the line, by all that is in it on

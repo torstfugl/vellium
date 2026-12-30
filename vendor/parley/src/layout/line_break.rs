@@ -1757,7 +1757,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             );
         }
 
-        // Lines can start between two pixels, as in Chromium.
+        // Vellium: lines can start between two pixels, at a 64th of one as in Chromium.
+        let in_64ths = |value: f32| (value * 64. + 0.001).floor() / 64.;
+        let height = in_64ths(line_box_extents.over + line_box_extents.under);
+        line_box_extents.over = in_64ths(line_box_extents.over);
+        line_box_extents.under = height - line_box_extents.over;
+        if !invisible {
+            line.metrics.line_height = height;
+        }
         let top = self.state.line_y as f32;
         line.metrics.baseline = top + line_box_extents.over;
         line.metrics.block_min_coord = top;
