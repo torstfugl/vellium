@@ -21,7 +21,9 @@ use super::{
 fn work(kind: &str, blocks: usize) -> [LayoutCounts; 4] {
     let css = "body { margin: 0; font: 15px/20px sans-serif } #all { width: 400px }
         p { margin: 10px 0 } i { float: left; width: 50px; height: 34px } .cleared p { clear: left }
-        .end { float: right; height: 25px } .shapes i, .tall i { shape-outside: ellipse(); shape-margin: 4px }";
+        .end { float: right; height: 25px } .shapes i, .tall i { shape-outside: ellipse(); shape-margin: 4px }
+        .balanced p { text-wrap: balance }
+        .clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 7 }";
     let pack = Fixture::new(css).pack();
     let (send, _updates) = resource_channel();
     let url = "https://app.test/index.html".parse().unwrap();
@@ -40,7 +42,7 @@ fn work(kind: &str, blocks: usize) -> [LayoutCounts; 4] {
     }
     let mut texts = Vec::new();
     for block in 0..blocks {
-        if matches!(kind, "between" | "cleared" | "shapes") {
+        if matches!(kind, "between" | "cleared" | "shapes" | "balanced") {
             edits.element(all, "i", &[]);
         }
         let paragraph = edits.element(all, "p", &[]);
@@ -71,6 +73,7 @@ fn work(kind: &str, blocks: usize) -> [LayoutCounts; 4] {
 fn an_edit_among_floats_costs_the_same_in_a_long_page() {
     for kind in [
         "first", "wrapped", "between", "cleared", "inside", "sidebar", "shapes", "tall",
+        "balanced", "clamped",
     ] {
         let [short, long] = [1000, 10_000].map(|blocks| work(kind, blocks));
         // A new line puts all below it beside another part of a tall shape.

@@ -221,12 +221,17 @@ impl BoxTree<'_> {
     ) -> LayoutOutput {
         let mut lines = Lines {
             count,
-            followed: false,
+            followed: self[id].clamp_followed,
         };
         self.clamp = Some(Clamp::new(lines));
         let mut output = self.compute_uncached(id, input, block.as_deref_mut());
-        if self.clamp.is_some_and(|clamp| clamp.used.overrun) {
-            lines.followed = true;
+        let is_wrong = |Clamp { used, .. }| match lines.followed {
+            true => used.ends && !used.more,
+            false => used.overrun,
+        };
+        if self.clamp.is_some_and(is_wrong) {
+            lines.followed = !lines.followed;
+            self[id].clamp_followed = lines.followed;
             self.clamp = Some(Clamp::new(lines));
             if let Some(block) = &mut block {
                 block.restart();

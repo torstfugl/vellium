@@ -170,6 +170,9 @@ pub(crate) struct RareParts {
     pub cell: Option<Box<table::CellSizes>>,
     /// How many lines it shows, with `-webkit-line-clamp`.
     pub clamps: Option<u32>,
+    /// Whether something came after the last of those lines before, so that the
+    /// next layout asks for the same and finds the answers that are kept.
+    pub clamp_followed: bool,
     /// The child with the last line shown, if there is more after that line or
     /// it is in a box where there is.
     pub last_shown: Option<Id>,
@@ -202,6 +205,7 @@ impl RareParts {
         details: DetailedLayoutInfo::None,
         cell: None,
         clamps: None,
+        clamp_followed: false,
         last_shown: None,
         label: None,
         limits: None,
