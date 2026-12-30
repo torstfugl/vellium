@@ -3848,6 +3848,29 @@ fn an_ellipsis_leaves_a_box_that_goes_away() {
     check_edits(&ops);
 }
 
+/// A container that is hidden has no size, also for its own pseudo-elements.
+#[test]
+fn a_hidden_container_has_no_size_for_its_pseudo_elements() {
+    let query = "@container (width < 200px) { p::before { content: 'gen'; display: block } }";
+    check_edits(&[
+        Op::Element(100, "style"),
+        Op::Text(101, query.into()),
+        Op::Insert(100, 101, 0),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Element(102, "p"),
+        Op::Style(102, "container-type", "size"),
+        Op::Style(102, "width", "100px"),
+        Op::Insert(super::BODY, 102, 0),
+        Op::Frame(true, true),
+        Op::Style(102, "display", "none"),
+        Op::Frame(true, true),
+        Op::Style(102, "display", ""),
+        Op::Frame(true, true),
+        Op::Style(102, "display", "contents"),
+        Op::Frame(true, true),
+    ]);
+}
+
 /// What a clamped box shows does not go by whether it was laid out or first measured
 /// for its `aspect-ratio`.
 #[test]

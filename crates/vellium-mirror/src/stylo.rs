@@ -1283,7 +1283,12 @@ impl<'a> TElement for NodeRef<'a> {
     fn namespace(&self) -> &Namespace {
         &self.element().namespace
     }
-    fn query_container_size(&self, _: &style::values::specified::Display) -> ContainerSize {
+    fn query_container_size(&self, display: &style::values::specified::Display) -> ContainerSize {
+        // One that was just hidden still has the size it had. Its own
+        // pseudo-elements ask for that.
+        if display.is_none() || display.is_contents() {
+            return ContainerSize::default();
+        }
         let sizes = self.doc().containers.sizes.borrow();
         sizes.get(&self.0.id).copied().unwrap_or_default()
     }
