@@ -313,7 +313,6 @@ impl<B: Brush> LayoutData<B> {
             &layout_box.inline_box,
             layout_box.parent_style_index,
             &self.style_metrics,
-            self.quantize,
         )
         .baseline_offset;
         if let Some(cluster) = layout_box.inline_object_cluster {

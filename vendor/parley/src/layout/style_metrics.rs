@@ -82,9 +82,6 @@ pub(crate) struct StyleMetrics {
     ///
     /// [independent aligned subtree]: Self::aligned_subtree_root
     pub(crate) baseline_offset: f32,
-    /// [`Self::baseline_offset`] before quantization. Children accumulate their shifts from this
-    /// so that rounding never compounds along the ancestor chain.
-    pub(crate) exact_baseline_offset: f32,
     /// Style index of the root of the [independent aligned subtree] this box belongs to: the
     /// nearest ancestor (or self) with `vertical-align: top | bottom`, or `0` (the root span box)
     /// if there is none.
@@ -136,7 +133,6 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
             // The root span box (the strut).
             metrics.parent = 0;
             metrics.baseline_offset = 0.;
-            metrics.exact_baseline_offset = 0.;
             metrics.aligned_subtree_root = 0;
         } else {
             let parent_index = usize::from(style.parent);
@@ -155,18 +151,10 @@ pub(crate) fn resolve_style_metrics<B: Brush>(
             let align = style.vertical_align;
             if align.is_line_relative() {
                 metrics.baseline_offset = 0.;
-                metrics.exact_baseline_offset = 0.;
                 metrics.aligned_subtree_root = index as u16;
             } else {
                 let shift = shift_from_parent(align, metrics.over, metrics.under, parent);
-                metrics.exact_baseline_offset = parent.exact_baseline_offset + shift;
-                // Rounded once from the accumulated offset (not per level) so the total error
-                // stays within half a pixel.
-                metrics.baseline_offset = if quantize {
-                    metrics.exact_baseline_offset.round()
-                } else {
-                    metrics.exact_baseline_offset
-                };
+                metrics.baseline_offset = parent.baseline_offset + shift;
                 metrics.aligned_subtree_root = parent.aligned_subtree_root;
             }
         }
@@ -292,7 +280,6 @@ impl StyleMetrics {
             over: box_metrics.over,
             under: box_metrics.under,
             baseline_offset: 0.,
-            exact_baseline_offset: 0.,
             aligned_subtree_root: 0,
             parent: 0,
             font_size: 0.,
@@ -351,7 +338,6 @@ pub(crate) fn inline_box_placement(
     inline_box: &InlineBox,
     parent_style: u16,
     style_metrics: &[StyleMetrics],
-    quantize: bool,
 ) -> InlineBoxPlacement {
     let ascent = inline_box.baseline.unwrap_or(inline_box.height);
     let descent = inline_box.height - ascent;
@@ -360,14 +346,9 @@ pub(crate) fn inline_box_placement(
         .copied()
         .unwrap_or_default();
     let shift = shift_from_parent(inline_box.vertical_align, ascent, descent, &parent);
-    let baseline_offset = parent.exact_baseline_offset + shift;
     InlineBoxPlacement {
         aligned_subtree_root: parent.aligned_subtree_root,
-        baseline_offset: if quantize {
-            baseline_offset.round()
-        } else {
-            baseline_offset
-        },
+        baseline_offset: parent.baseline_offset + shift,
         ascent,
         descent,
     }

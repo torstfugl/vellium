@@ -38,3 +38,7 @@ The source is from the crates.io release at Parley commit
 - `analysis.rs`, `line_break.rs`, `data.rs`: `word-break`, `line-break` and
   `overflow-wrap` of the text before a break decide about it, not those of the
   text after it.
+- `line_break.rs`, `style_metrics.rs`: lines, and what is raised or lowered on
+  them, can be between two pixels. Only the ascent, the descent and the space
+  above and below the text are whole ones.
+- `line_break.rs`: a line can wrap after a box without a width.

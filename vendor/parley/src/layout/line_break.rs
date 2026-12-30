@@ -93,6 +93,8 @@ struct LineState {
 
     /// Vellium: whether the line can wrap before the boxes right before the next text.
     opened: bool,
+    /// Vellium: whether the last atom is an inline box.
+    after_box: bool,
 }
 
 impl LineState {
@@ -103,6 +105,7 @@ impl LineState {
         self.num_word_separators = 0;
         self.hyphen = None;
         self.opened = false;
+        self.after_box = false;
     }
 }
 
@@ -502,17 +505,12 @@ impl LineBoxMetrics {
     ) {
         let inline_box = &layout_box.inline_box;
         if inline_box.vertical_align.is_line_relative() {
-            self.add_line_relative_inline_box(
-                inline_box.vertical_align,
-                inline_box.height,
-                data.quantize,
-            );
+            self.add_line_relative_inline_box(inline_box.vertical_align, inline_box.height);
         } else {
             let placement = inline_box_placement(
                 inline_box,
                 layout_box.parent_style_index,
                 &data.style_metrics,
-                data.quantize,
             );
             self.add_inline_box(
                 placement.aligned_subtree_root,
@@ -553,8 +551,7 @@ impl LineBoxMetrics {
 
     /// Add an inline box with `vertical-align: top | bottom`, which only constrains the line
     /// box's height.
-    fn add_line_relative_inline_box(&mut self, align: VerticalAlign, height: f32, quantize: bool) {
-        let height = if quantize { height.round() } else { height };
+    fn add_line_relative_inline_box(&mut self, align: VerticalAlign, height: f32) {
         if height > 0. {
             self.has_content = true;
         }
@@ -842,7 +839,7 @@ impl BreakerState {
         let metrics = &mut self.line.box_metrics;
         let has_content = metrics.has_content;
         if strut.vertical_align.is_line_relative() {
-            metrics.add_line_relative_inline_box(strut.vertical_align, strut.height, false);
+            metrics.add_line_relative_inline_box(strut.vertical_align, strut.height);
         } else {
             let ascent = strut.baseline.unwrap_or(strut.height);
             let descent = strut.height - ascent;
@@ -1295,6 +1292,10 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         self.state.line.text_wrap_mode = style.text_wrap_mode;
                         let overflow_wrap = self.state.line.overflow_wrap;
                         self.state.line.overflow_wrap = style.overflow_wrap;
+                        let after_box = std::mem::replace(
+                            &mut self.state.line.after_box,
+                            first_cluster.is_inline_object(),
+                        );
 
                         // Take mandatory line breaks before checking for line wrapping.
                         if is_newline {
@@ -1328,7 +1329,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             //
                             // Vellium: a box before it can have taken the opportunity.
                             let opened = std::mem::take(&mut self.state.line.opened);
-                            if self.state.line.x != 0.0 && hyphen_fits && !opened {
+                            // One after a box without a width is one too.
+                            let has_before = self.state.line.x != 0.0 || after_box;
+                            if has_before && hyphen_fits && !opened {
                                 self.state.mark_line_break_opportunity();
                                 // break_opportunity = true;
                             }
@@ -1623,8 +1626,6 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             line.text_range = self.layout.data.text_len..self.layout.data.text_len;
         }
 
-        // Whether metrics should be quantized to pixel boundaries
-        let quantize = self.layout.data.quantize;
 
         if line.item_range.is_empty() && line_idx > 0 {
             // If we have no items on this line, it must be the last (empty)
@@ -1718,7 +1719,6 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                 BaselineShift::Bottom => extents.under - line_box_extents.under,
                 _ => line_box_extents.over - extents.over,
             };
-            let offset = if quantize { offset.round() } else { offset };
             offsets.push(AlignedSubtreeOffset {
                 root: subtree.root,
                 baseline_offset: offset,
@@ -1742,24 +1742,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             );
         }
 
-        let top = if quantize {
-            self.state.line_y.round() as f32
-        } else {
-            self.state.line_y as f32
-        };
+        // Lines can start between two pixels, as in Chromium.
+        let top = self.state.line_y as f32;
         line.metrics.baseline = top + line_box_extents.over;
         line.metrics.block_min_coord = top;
-        line.metrics.block_max_coord = if quantize {
-            // TODO: perhaps this should be something like the following, to ensure quantized line
-            // boxes tile exactly without gaps or overlap. However, that would cause some
-            // line height asserts to fail in the tests.
-            // ```
-            // (self.state.line_y as f32 + self.state.line.box_metrics.line_height()).round()
-            // ```
-            (line.metrics.baseline + line_box_extents.under).round()
-        } else {
-            line.metrics.baseline + line_box_extents.under
-        };
+        line.metrics.block_max_coord = line.metrics.baseline + line_box_extents.under;
         line.metrics.content_block_min_coord = line.metrics.baseline - content_box_extents.over;
         line.metrics.content_block_max_coord = line.metrics.baseline + content_box_extents.under;
 
