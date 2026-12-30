@@ -298,7 +298,7 @@ mod tests {
                         self.flush(&[(Opcode::RemoveAttr, id, name.into(), 0.into())]);
                     }
                 }
-                5 if is_element && node.shadow_root.is_none() => {
+                5 if is_element && node.links.shadow_root.is_none() => {
                     self.slots += 1;
                     let root = NodeId::from_raw(self.slots);
                     self.nodes.push(root);

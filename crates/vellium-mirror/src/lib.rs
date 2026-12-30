@@ -305,14 +305,65 @@ enum Slot<T> {
 struct Node {
     dom: DomNode,
     style: ElementDataWrapper,
-    selector_id: Option<style::Atom>,
-    selector_classes: Vec<style::Atom>,
-    inline_style: Option<Arc<Locked<PropertyDeclarationBlock>>>,
-    hints: Option<Box<hints::Hints>>,
+    selectors: Rare<SelectorData>,
     has_data: Cell<bool>,
     dirty_descendants: Cell<bool>,
     handled_snapshot: Cell<bool>,
     selector_flags: Cell<usize>,
+}
+
+/// What the attributes of an element give its style. Texts and many elements
+/// have none of it.
+#[derive(Debug)]
+struct SelectorData {
+    id: Option<style::Atom>,
+    classes: Vec<style::Atom>,
+    inline_style: Option<Arc<Locked<PropertyDeclarationBlock>>>,
+    hints: Option<Box<hints::Hints>>,
+}
+
+impl Empty for SelectorData {
+    const EMPTY: &Self = &Self {
+        id: None,
+        classes: Vec::new(),
+        inline_style: None,
+        hints: None,
+    };
+    fn is_empty(&self) -> bool {
+        self.id.is_none()
+            && self.classes.is_empty()
+            && self.inline_style.is_none()
+            && self.hints.is_none()
+    }
+}
+
+/// Parts that few nodes have, which take no room in one until it gets some.
+/// Writing any of them makes room for all.
+#[derive(Clone, Debug)]
+struct Rare<T>(Option<Box<T>>);
+
+trait Empty: Sized + 'static {
+    const EMPTY: &Self;
+    fn is_empty(&self) -> bool;
+}
+
+impl<T> Default for Rare<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T: Empty> From<T> for Rare<T> {
+    fn from(parts: T) -> Self {
+        Self((!parts.is_empty()).then(|| Box::new(parts)))
+    }
+}
+
+impl<T: Empty> std::ops::Deref for Rare<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        self.0.as_deref().unwrap_or(T::EMPTY)
+    }
 }
 
 impl std::ops::Deref for Node {
@@ -333,6 +384,15 @@ struct DomNode {
     /// Where the node was in its parent's `children` when it was last put
     /// there or looked up. Edits to the list may have moved it since.
     place: Cell<u32>,
+    links: Rare<Links>,
+    listeners: u8,
+    dirty: u8,
+    descendants: u8,
+}
+
+/// The links that few nodes have.
+#[derive(Clone, Debug, PartialEq)]
+struct Links {
     template_content: Option<NodeId>,
     /// The shadow root this element hosts.
     shadow_root: Option<NodeId>,
@@ -342,9 +402,24 @@ struct DomNode {
     /// A slot's assigned nodes, or a document's or shadow root's adopted
     /// stylesheets, in order.
     list: Vec<NodeId>,
-    listeners: u8,
-    dirty: u8,
-    descendants: u8,
+}
+
+impl Empty for Links {
+    const EMPTY: &Self = &Self {
+        template_content: None,
+        shadow_root: None,
+        assigned_slot: None,
+        list: Vec::new(),
+    };
+    fn is_empty(&self) -> bool {
+        self == Self::EMPTY
+    }
+}
+
+impl std::ops::DerefMut for Rare<Links> {
+    fn deref_mut(&mut self) -> &mut Links {
+        self.0.get_or_insert_with(|| Box::new(Links::EMPTY.clone()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -439,10 +514,7 @@ impl DomNode {
             next: None,
             children: Vec::new(),
             place: Cell::default(),
-            template_content: None,
-            shadow_root: None,
-            assigned_slot: None,
-            list: Vec::new(),
+            links: Rare::default(),
             listeners: 0,
             dirty: ALL_DIRTY,
             descendants: 0,
@@ -479,10 +551,7 @@ impl DomNode {
             next,
             children,
             place: _,
-            template_content,
-            shadow_root,
-            assigned_slot,
-            list,
+            links,
             listeners,
             dirty: _,
             descendants: _,
@@ -493,10 +562,7 @@ impl DomNode {
             && *prev == other.prev
             && *next == other.next
             && *children == other.children
-            && *template_content == other.template_content
-            && *shadow_root == other.shadow_root
-            && *assigned_slot == other.assigned_slot
-            && *list == other.list
+            && **links == *other.links
             && *listeners == other.listeners
     }
 }
@@ -505,11 +571,7 @@ impl DomNode {
     /// Whether the change from `old` can alter the boxes built for this
     /// node other than through its computed style.
     fn affects_boxes(&self, old: &Self) -> bool {
-        if self.parent != old.parent
-            || self.shadow_root != old.shadow_root
-            || self.assigned_slot != old.assigned_slot
-            || self.list != old.list
-        {
+        if self.parent != old.parent || *self.links != *old.links {
             return true;
         }
         let (NodeKind::Element(new), NodeKind::Element(old)) = (&self.kind, &old.kind) else {
@@ -535,10 +597,7 @@ impl Node {
         Box::new(Self {
             dom,
             style: Default::default(),
-            inline_style: None,
-            hints: None,
-            selector_id: None,
-            selector_classes: Vec::new(),
+            selectors: Rare::default(),
             has_data: Cell::default(),
             dirty_descendants: Cell::default(),
             handled_snapshot: Cell::default(),
@@ -698,12 +757,13 @@ impl Document {
     }
 
     pub fn template_content(&self, id: NodeId) -> Option<NodeId> {
-        self.node(id)?.template_content
+        self.node(id)?.links.template_content
     }
 
     /// The shadow root an element hosts.
     pub fn shadow_root(&self, id: NodeId) -> Option<NodeId> {
         self.node(id)?
+            .links
             .shadow_root
             .filter(|&root| self.contains(root))
     }
@@ -748,7 +808,7 @@ impl Document {
             return None;
         }
         let node = self.node(id)?;
-        let slot = node.assigned_slot?;
+        let slot = node.links.assigned_slot?;
         let host = self.shadow_host(self.containing_shadow_root(slot)?)?;
         (node.parent == Some(host)).then_some(slot)
     }
@@ -765,10 +825,10 @@ impl Document {
             return Cow::Borrowed(&[]);
         };
         let belongs = |&id: &NodeId| self.parent(id) == Some(host);
-        if node.list.iter().all(belongs) {
-            Cow::Borrowed(&node.list)
+        if node.links.list.iter().all(belongs) {
+            Cow::Borrowed(&node.links.list)
         } else {
-            Cow::Owned(node.list.iter().copied().filter(belongs).collect())
+            Cow::Owned(node.links.list.iter().copied().filter(belongs).collect())
         }
     }
 
@@ -815,7 +875,7 @@ impl Document {
     pub fn adopted_sheets(&self, scope: NodeId) -> &[NodeId] {
         match self.node(scope) {
             Some(node) if matches!(node.kind, NodeKind::Document | NodeKind::ShadowRoot { .. }) => {
-                &node.list
+                &node.links.list
             }
             _ => &[],
         }

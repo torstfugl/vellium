@@ -434,8 +434,8 @@ impl Document {
                         if dom.affects_boxes(&node.dom) {
                             self.layout_changes.content.insert(node.id);
                         }
-                        if (dom.parent, dom.assigned_slot)
-                            != (node.dom.parent, node.dom.assigned_slot)
+                        if (dom.parent, dom.links.assigned_slot)
+                            != (node.dom.parent, node.dom.links.assigned_slot)
                             && dom.element().is_some()
                         {
                             self.layout_changes.moved.insert(node.id);
@@ -545,8 +545,9 @@ impl Document {
                 }
             }
             if let (Some(prior), Some(staged)) = (prior, staged) {
-                sources.sheets |= prior.shadow_root != staged.shadow_root
-                    || matches!(staged.kind, NodeKind::Document) && prior.list != staged.list;
+                sources.sheets |= prior.links.shadow_root != staged.links.shadow_root
+                    || matches!(staged.kind, NodeKind::Document)
+                        && prior.links.list != staged.links.list;
                 sources.attributes |= prior.element().map(|element| &element.attrs)
                     != staged.element().map(|element| &element.attrs);
             } else {
@@ -719,10 +720,10 @@ impl Changes<'_> {
                             let is_template = node.element().is_some_and(|element| {
                                 element.namespace == ns!(html) && &*element.name == "template"
                             });
-                            if !is_template || node.template_content.is_some() {
+                            if !is_template || node.links.template_content.is_some() {
                                 return Err(invalid);
                             }
-                            node.template_content = Some(id);
+                            node.links.template_content = Some(id);
                             Some(owner)
                         };
                         NodeKind::Fragment { template }
@@ -939,13 +940,13 @@ impl Changes<'_> {
             Opcode::AttachShadow if c == 0 => {
                 let host = NodeId::from_raw(b);
                 let node = self.node(host)?;
-                if node.element().is_none() || node.shadow_root.is_some() {
+                if node.element().is_none() || node.links.shadow_root.is_some() {
                     return Err(invalid);
                 }
                 self.create(id, NodeKind::ShadowRoot { host })?;
                 let children = self.node(host)?.children.clone();
                 self.relocated.extend(children);
-                self.node_mut(host)?.shadow_root = Some(id);
+                self.node_mut(host)?.links.shadow_root = Some(id);
                 // The host now renders its shadow tree in place of its children.
                 self.relocated.insert(host);
                 self.mark_dirty(host)
@@ -958,11 +959,11 @@ impl Changes<'_> {
                     // Without assigned nodes the slot renders its children.
                     let children = self.node(id)?.children.clone();
                     self.relocated.extend(children);
-                    for slotted in std::mem::take(&mut self.node_mut(id)?.list) {
+                    for slotted in std::mem::take(&mut self.node_mut(id)?.links.list) {
                         self.relocated.insert(slotted);
                         let node = self.node_mut(slotted)?;
-                        if node.assigned_slot == Some(id) {
-                            node.assigned_slot = None;
+                        if node.links.assigned_slot == Some(id) {
+                            node.links.assigned_slot = None;
                         }
                     }
                 } else {
@@ -971,15 +972,15 @@ impl Changes<'_> {
                     if !matches!(node.kind, NodeKind::Element(_) | NodeKind::Text(_)) {
                         return Err(invalid);
                     }
-                    let previous = node.assigned_slot;
+                    let previous = node.links.assigned_slot;
                     if let Some(previous) = previous.filter(|&slot| slot != id)
                         && let Ok(previous) = self.node_mut(previous)
                     {
-                        previous.list.retain(|&node| node != slotted);
+                        previous.links.list.retain(|&node| node != slotted);
                     }
                     if previous != Some(id) {
-                        self.node_mut(slotted)?.assigned_slot = Some(id);
-                        self.node_mut(id)?.list.push(slotted);
+                        self.node_mut(slotted)?.links.assigned_slot = Some(id);
+                        self.node_mut(id)?.links.list.push(slotted);
                     }
                     self.relocated.insert(slotted);
                     self.mark_dirty(slotted)?;
@@ -1004,13 +1005,13 @@ impl Changes<'_> {
                     return Err(invalid);
                 }
                 if b == 0 {
-                    self.node_mut(id)?.list.clear();
+                    self.node_mut(id)?.links.list.clear();
                 } else {
                     let sheet = NodeId::from_raw(b);
                     if !matches!(self.node(sheet)?.kind, NodeKind::Sheet { .. }) {
                         return Err(invalid);
                     }
-                    self.node_mut(id)?.list.push(sheet);
+                    self.node_mut(id)?.links.list.push(sheet);
                 }
                 Ok(())
             }
@@ -1079,6 +1080,10 @@ impl Changes<'_> {
             if let Some(index) = old {
                 element.attrs[index] = attr;
             } else {
+                // Most elements have one or two.
+                if element.attrs.len() < 4 {
+                    element.attrs.reserve_exact(1);
+                }
                 element.attrs.push(attr);
             }
         } else if let Some(index) = old {
@@ -1376,8 +1381,8 @@ impl Changes<'_> {
         // A detached parent can be finalized before its children. Break the
         // mirror's links without acknowledging ids JS did not release.
         let children = node.children.clone();
-        let shadow_root = node.shadow_root;
-        let template_content = node.template_content;
+        let shadow_root = node.links.shadow_root;
+        let template_content = node.links.template_content;
         let template = match node.kind {
             NodeKind::Fragment { template } => template,
             _ => None,
@@ -1386,31 +1391,31 @@ impl Changes<'_> {
             NodeKind::ShadowRoot { host } => Some(host),
             _ => None,
         };
-        let (slot, list) = (node.assigned_slot, node.list.clone());
+        let (slot, list) = (node.links.assigned_slot, node.links.list.clone());
         if let Some(content) = template_content {
             self.node_mut(content)?.kind = NodeKind::Fragment { template: None };
         }
         if let Some(template) = template {
-            self.node_mut(template)?.template_content = None;
+            self.node_mut(template)?.links.template_content = None;
         }
         // A host and its shadow root are released in either order. The links
         // that remain refer to the released id, which no lookup matches.
         if let Some(host) = host
             && let Ok(host) = self.node_mut(host)
-            && host.shadow_root == Some(id)
+            && host.links.shadow_root == Some(id)
         {
-            host.shadow_root = None;
+            host.links.shadow_root = None;
         }
         if let Some(slot) = slot
             && let Ok(slot) = self.node_mut(slot)
         {
-            slot.list.retain(|&node| node != id);
+            slot.links.list.retain(|&node| node != id);
         }
         for slotted in list {
             if let Ok(node) = self.node_mut(slotted)
-                && node.assigned_slot == Some(id)
+                && node.links.assigned_slot == Some(id)
             {
-                node.assigned_slot = None;
+                node.links.assigned_slot = None;
             }
         }
         for child in children {

@@ -50,7 +50,7 @@ use vellium_types::journal::ElementState as JournalState;
 
 use super::containers::{ANIMATED, ContainerSize, QUERIES, UNITS, is_container};
 use super::holders::Key;
-use super::{Document, Element, ElementSnapshot, Node, NodeKind, StructuralEdit};
+use super::{Document, Element, ElementSnapshot, Node, NodeKind, SelectorData, StructuralEdit};
 
 /// Stylo's sharing cache requires pointer-sized element handles.
 #[derive(Clone, Copy, Debug)]
@@ -165,7 +165,7 @@ impl<'a> NodeRef<'a> {
         }
         let table = std::iter::successors(self.parent_node(), |node| node.parent_node())
             .find(|&node| is_html(node, &[local_name!("table")]))?;
-        table.0.hints.as_ref()?.cells.as_ref()
+        table.0.selectors.hints.as_ref()?.cells.as_ref()
     }
 }
 
@@ -214,7 +214,7 @@ impl NodeRef<'_> {
     /// The parent, if it is a shadow host.
     fn host_around(self) -> Option<Self> {
         self.parent_node()
-            .filter(|parent| parent.0.shadow_root.is_some())
+            .filter(|parent| parent.0.links.shadow_root.is_some())
     }
 
     /// Notes that the siblings after a child of a host can be dirty, without what
@@ -536,7 +536,7 @@ fn changes_what_counts(
         id.is_some_and(|id| data.might_have_nth_of_id_dependency(&id.scalar.as_str().into()))
     };
     let state = snapshot.state.expect("captured element state") ^ element.state();
-    let mut classes = classes(old).chain(new.selector_classes.iter().cloned());
+    let mut classes = classes(old).chain(new.selectors.classes.iter().cloned());
     let states = |element| custom_states(element).map(|state| GenericAtomIdent(state.into()));
     let mut states = states(old).chain(states(element.element()));
     let mut attrs = snapshot.changed_attrs.iter();
@@ -590,7 +590,7 @@ fn invalidate_relative_selectors(
                 }
             }
             if snapshot.class_changed {
-                for class in old_classes.iter().chain(&element.0.selector_classes) {
+                for class in old_classes.iter().chain(&element.0.selectors.classes) {
                     if let Some(dependencies) = map.class_to_selector.get(class, quirks) {
                         for dependency in dependencies {
                             collector.add_dependency(dependency, *element, scope);
@@ -950,7 +950,8 @@ impl SelectorElement for NodeRef<'_> {
 
     fn has_class(&self, class: &AtomIdent, case_sensitivity: CaseSensitivity) -> bool {
         self.0
-            .selector_classes
+            .selectors
+            .classes
             .iter()
             .any(|own| case_sensitivity.eq_atom(own, class))
     }
@@ -1030,7 +1031,7 @@ impl<'a> TElement for NodeRef<'a> {
         self.has_namespace(&ns!(svg))
     }
     fn style_attribute(&self) -> Option<ArcBorrow<'_, Locked<PropertyDeclarationBlock>>> {
-        self.0.inline_style.as_ref().map(Arc::borrow_arc)
+        self.0.selectors.inline_style.as_ref().map(Arc::borrow_arc)
     }
     fn state(&self) -> ElementState {
         element_state(self.element(), self.doc().inherited_disabled(self.0.id))
@@ -1042,11 +1043,11 @@ impl<'a> TElement for NodeRef<'a> {
         self.has_attr("exportparts")
     }
     fn id(&self) -> Option<&style::Atom> {
-        self.0.selector_id.as_ref()
+        self.0.selectors.id.as_ref()
     }
 
     fn each_class<F: FnMut(&AtomIdent)>(&self, mut callback: F) {
-        for class in &self.0.selector_classes {
+        for class in &self.0.selectors.classes {
             callback(AtomIdent::cast(class));
         }
     }
@@ -1253,7 +1254,12 @@ impl<'a> TElement for NodeRef<'a> {
         V: Push<ApplicableDeclarationBlock<'h>>,
         Self: 'h,
     {
-        let own = self.0.hints.as_ref().and_then(|hints| hints.own.as_ref());
+        let own = self
+            .0
+            .selectors
+            .hints
+            .as_ref()
+            .and_then(|hints| hints.own.as_ref());
         for block in self.table_cell_hints().into_iter().chain(own) {
             hints.push(ApplicableDeclarationBlock::from_declarations(
                 StyleSourceBorrow::from_declarations(Arc::borrow_arc(block)),
@@ -1265,7 +1271,7 @@ impl<'a> TElement for NodeRef<'a> {
 
     /// The cells of a table share the block that it has for them.
     fn has_unique_presentational_hints(&self) -> bool {
-        self.0.hints.is_some()
+        self.0.selectors.hints.is_some()
     }
 
     fn local_name(&self) -> &LocalName {
@@ -1964,12 +1970,12 @@ impl QueryFilter {
             return false;
         };
         needs.iter().any(|need| match need {
-            Need::Id(id) => node.selector_id.as_ref() == Some(id),
+            Need::Id(id) => node.selectors.id.as_ref() == Some(id),
             Need::Attribute(name, lower) => element
                 .attrs
                 .iter()
                 .any(|attr| attr.name == *name || attr.name == *lower),
-            Need::Class(class) => node.selector_classes.contains(class),
+            Need::Class(class) => node.selectors.classes.contains(class),
             Need::Name(name, lower) => element.name == *name || element.name == *lower,
         })
     }
@@ -2513,7 +2519,7 @@ impl Document {
             pending.extend(
                 node.children
                     .iter()
-                    .chain(&node.shadow_root)
+                    .chain(&node.links.shadow_root)
                     .chain(self.assigned_nodes(node.id).iter())
                     .filter_map(|&id| self.node(id)),
             );
@@ -2529,7 +2535,7 @@ impl Document {
         };
         // A slot or a host that is not its own parent renders it.
         let rendered = element.0.parent != Some(parent.id)
-            || parent.shadow_root.is_none() && self.assigned_nodes(parent.id).is_empty();
+            || parent.links.shadow_root.is_none() && self.assigned_nodes(parent.id).is_empty();
         let hidden = || !parent.has_data.get() || parent.style.borrow().styles.is_display_none();
         rendered && (parent.element().is_none() || !hidden())
     }
@@ -2890,10 +2896,17 @@ impl Document {
                 && node.id == id
                 && let Some(element) = node.dom.element()
             {
-                node.selector_id = element
-                    .attr(&ns!(), &markup5ever::local_name!("id"))
-                    .map(|attr| style::Atom::from(attr.scalar.as_str()));
-                node.selector_classes = classes(element).collect();
+                let (id, classes) = names(element);
+                let old = node.selectors.0.take();
+                let (inline_style, hints) =
+                    old.map_or((None, None), |old| (old.inline_style, old.hints));
+                node.selectors = SelectorData {
+                    id,
+                    classes,
+                    inline_style,
+                    hints,
+                }
+                .into();
             }
         }
     }
@@ -3303,13 +3316,22 @@ fn refresh_selector_data(
     quirks: QuirksMode,
 ) {
     if let Some(element) = node.dom.element() {
-        node.selector_id = element
-            .attr(&ns!(), &markup5ever::local_name!("id"))
-            .map(|attr| style::Atom::from(attr.scalar.as_str()));
-        node.selector_classes = classes(element).collect();
-        node.inline_style = inline_style(element, lock, url, quirks);
-        node.hints = super::hints::hints(element, lock, url);
+        let (id, classes) = names(element);
+        node.selectors = SelectorData {
+            id,
+            classes,
+            inline_style: inline_style(element, lock, url, quirks),
+            hints: super::hints::hints(element, lock, url),
+        }
+        .into();
     }
+}
+
+/// The `id` and the classes of an element.
+fn names(element: &Element) -> (Option<style::Atom>, Vec<style::Atom>) {
+    let id = element.attr(&ns!(), &markup5ever::local_name!("id"));
+    let id = id.map(|attr| style::Atom::from(attr.scalar.as_str()));
+    (id, classes(element).collect())
 }
 
 /// Adds to a set, in one go if it is empty, which is faster for long lists.
