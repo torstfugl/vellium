@@ -71,8 +71,11 @@ pub(crate) enum Token {
     Bidi(&'static str),
     /// The start of the inline box of an element.
     Open(NodeId),
-    /// The end of an inline box.
-    Close,
+    /// The end of an inline box. `wraps` says that text can wrap around it and
+    /// not in it.
+    Close {
+        wraps: bool,
+    },
     /// The start of an inline box that has no text of its own, but takes the
     /// height of a line.
     Strut(Id),
@@ -272,6 +275,8 @@ pub(crate) struct Inline {
     /// Whether other content of its block comes before it, so that its first
     /// line is not the block's.
     pub(crate) continues: bool,
+    /// Where text can wrap though it cannot in the inline box that ends there.
+    wraps_after: Vec<usize>,
     /// The inline boxes in it that its lines place by their content.
     pub(crate) groups: Vec<Grouped>,
     pub(crate) layout: Option<Arc<TextLayout<TextBrush>>>,
@@ -764,6 +769,7 @@ impl Inline {
             single_line,
             is_control,
             continues: false,
+            wraps_after: Vec::new(),
             groups: Vec::new(),
             layout: None,
             unbroken: None,
@@ -803,7 +809,10 @@ impl Inline {
         for (place, token) in tokens.into_iter().enumerate() {
             match token {
                 Token::Open(_) => opened += 1,
-                Token::Close => {
+                Token::Close { wraps } => {
+                    if wraps && !result.text.is_empty() && !result.text.ends_with([' ', '\t']) {
+                        result.wraps_after.push(result.text.len());
+                    }
                     opened = opened.saturating_sub(1);
                     if opened == 0 {
                         waiting.clear();
@@ -1405,7 +1414,7 @@ impl Inline {
             }),
             align: segment.align,
         });
-        let spans = spans.collect();
+        let mut spans: Vec<_> = spans.collect();
         let root = Span {
             range: 0..self.text.len(),
             // The primary font sizes the line, the one that has a space.
@@ -1413,6 +1422,7 @@ impl Inline {
             brush: TextBrush(if reuse { NodeId::NONE } else { owner }),
             align: VerticalAlign::BASELINE,
         };
+        self.set_wraps_around(&mut spans, &root, css);
         let edges = self.objects.iter();
         Paragraph {
             text: Arc::clone(&self.text),
@@ -1462,8 +1472,64 @@ impl Inline {
         })
     }
 
+    /// The element around a box says whether the text wraps after it, and at the
+    /// end of an inline box it is the element around that one.
+    fn set_wraps_around(&self, spans: &mut Vec<Span>, root: &Span, css: &Css) {
+        use parley::TextWrapMode::{NoWrap, Wrap};
+        let wraps = |css: &Css| {
+            css.get_inherited_text().text_wrap_mode
+                == style::computed_values::text_wrap_mode::T::Wrap
+        };
+        let other = |style: &Arc<parley::TextStyle<'static, 'static, TextBrush>>| {
+            let mut style = (**style).clone();
+            style.text_wrap_mode = match style.text_wrap_mode {
+                Wrap => NoWrap,
+                NoWrap => Wrap,
+            };
+            Arc::new(style)
+        };
+        let count = spans.len();
+        let mut root_style = None;
+        for object in &self.objects {
+            let Some(around) = &object.around else {
+                continue;
+            };
+            let end = object.index + '\u{fffc}'.len_utf8();
+            let wraps_after = wraps(&around.css) || self.wraps_after.binary_search(&end).is_ok();
+            if wraps_after != wraps(css) {
+                spans.push(Span {
+                    range: object.index..end,
+                    style: Arc::clone(root_style.get_or_insert_with(|| other(&root.style))),
+                    ..root.clone()
+                });
+            }
+        }
+        for &end in &self.wraps_after {
+            let last = self.text[..end]
+                .chars()
+                .next_back()
+                .map_or(0, char::len_utf8);
+            let index = spans[..count].partition_point(|span| span.range.end < end);
+            if let Some(span) = spans[..count].get_mut(index)
+                && span.range.end == end
+                && span.style.text_wrap_mode == NoWrap
+            {
+                let mut after = span.clone();
+                after.range.start = end - last;
+                after.style = other(&span.style);
+                span.range.end = after.range.start;
+                spans.push(after);
+            }
+        }
+        if spans.len() > count {
+            spans.retain(|span| !span.range.is_empty());
+            spans.sort_by_key(|span| span.range.start);
+        }
+    }
+
     fn shares_shaping(&self) -> bool {
         !self.is_control
+            && self.wraps_after.is_empty()
             && self.objects.is_empty()
             && !self.text.is_empty()
             && self.text.len() <= 256

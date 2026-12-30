@@ -634,7 +634,11 @@ impl<'a, 'b> Builder<'a, 'b> {
                 let id = self.inline_mark(owner, &style, mark);
                 tokens.insert(start, Token::Strut(id));
             }
-            tokens.push(Token::Close);
+            use style::computed_values::text_wrap_mode::T as TextWrapMode;
+            let wraps = |css: &Css| css.get_inherited_text().text_wrap_mode == TextWrapMode::Wrap;
+            tokens.push(Token::Close {
+                wraps: wraps(css) && !wraps(&style),
+            });
             if let Some((_, exit)) = controls {
                 tokens.push(Token::Bidi(exit));
             }
