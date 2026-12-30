@@ -5,8 +5,8 @@
 
 import { createRecorder, waitForFonts } from "./library-helpers.mjs";
 
-/** Runs in the page. */
-function readPage() {
+/** Runs in the page. Leaves out what is in `skip`, a selector. */
+function readPage(skip) {
   const round = (value) => Math.round(value * 100) / 100 + 0;
   const attributes = (el) =>
     [...el.attributes]
@@ -21,7 +21,7 @@ function readPage() {
   };
   const lines = [];
   const visit = (el, depth) => {
-    if (["SCRIPT", "STYLE", "LINK"].includes(el.tagName)) return;
+    if (el.matches(skip)) return;
     const { x, y, width, height } = el.getBoundingClientRect();
     let line = `${" ".repeat(depth)}${el.localName} ${attributes(el)} [${round(x)} ${round(y)} ${round(x + width)} ${round(y + height)}]`;
     const text = [...el.childNodes].filter((node) => node.nodeType === 3).map((node) => node.data).join("|");
@@ -60,13 +60,21 @@ function readPage() {
 /** How far an edge may be from where Chromium has it, in pixels: glyphs and layout units round apart below one. */
 const EDGE_TOLERANCE = 0.75;
 
-const BOX = /\[(-?[\d.]+) (-?[\d.]+) (-?[\d.]+) (-?[\d.]+)\]/;
+const BOX = /\[-?[\d.]+ -?[\d.]+ -?[\d.]+ -?[\d.]+\]/;
+
+/** The numbers that a library measured and wrote into an attribute. */
+const MEASURED = /(?<==")-?\d+\.\d+(?=")/g;
+const MEASURED_TOLERANCE = 0.02;
 
 function sameLine(actual, expected) {
   if (actual === expected) return true;
-  const [ours, theirs] = [actual?.match(BOX), expected?.match(BOX)];
-  if (!ours || !theirs || actual.replace(BOX, "") !== expected.replace(BOX, "")) return false;
-  return [1, 2, 3, 4].every((edge) => Math.abs(ours[edge] - theirs[edge]) <= EDGE_TOLERANCE);
+  if (actual === undefined || expected === undefined) return false;
+  const near = (pattern, tolerance) => {
+    const [ours, theirs] = [actual, expected].map((line) => line.match(pattern)?.join(" ").match(/-?\d+(\.\d+)?/g) ?? []);
+    return ours.length === theirs.length && ours.every((value, at) => Math.abs(value - theirs[at]) <= tolerance);
+  };
+  const rest = (line) => line.replace(BOX, "[]").replaceAll(MEASURED, "");
+  return rest(actual) === rest(expected) && near(BOX, EDGE_TOLERANCE) && near(MEASURED, MEASURED_TOLERANCE);
 }
 
 /** What differs between two recorded pages, as lines to read. */
@@ -88,11 +96,13 @@ export function comparePages(actual, expected) {
   if (differences.length) throw new Error(`${differences.length} differences, first of them:\n${differences.slice(0, 8).join("\n")}`);
 }
 
-export const pageState = (driver) => driver.eval(`(${readPage})()`);
+const SKIP = "script, style, link";
+
+export const pageState = (driver, skip = SKIP) => driver.eval(`(${readPage})(${JSON.stringify(skip)})`);
 
 /** Waits until the page looks the same for a while and nothing in it animates. */
 export async function settlePage(driver, { quietMs = 120, timeoutMs = 10_000 } = {}) {
-  const read = `JSON.stringify([(${readPage})(), document.getAnimations().filter((animation) =>
+  const read = `JSON.stringify([(${readPage})("${SKIP}"), document.getAnimations().filter((animation) =>
     animation.playState === "running" && animation.effect.getComputedTiming().endTime !== Infinity).length])`;
   const deadline = Date.now() + timeoutMs;
   let last = null;
@@ -183,13 +193,14 @@ export function actions(driver) {
 
 /**
  * What a library app registers beside its name for a list of steps
- * `[name, step, options]`. Each
- * step gets the actions and the driver. The page comes to rest and is
- * recorded after it. `shot` in the options takes a screenshot too.
+ * `[name, step, options]`. Each step gets the actions and the driver. The page
+ * comes to rest and is recorded after it. `shot` in the options takes a
+ * screenshot too. `skip` is a selector for what a library makes only for some
+ * browsers.
  */
-export function pageSteps(steps) {
+export function pageSteps(steps, { skip } = {}) {
   const script = async (driver, { screenshotDir = null } = {}) => {
-    const { record, snap, checkpoints, screenshots } = createRecorder(driver, { screenshotDir, snapshot: pageState });
+    const { record, snap, checkpoints, screenshots } = createRecorder(driver, { screenshotDir, snapshot: (page) => pageState(page, skip && `${SKIP}, ${skip}`) });
     const act = actions(driver);
     await driver.waitForSelector("#root > *");
     await waitForFonts(driver);
@@ -198,7 +209,7 @@ export function pageSteps(steps) {
         await step(act, driver);
         await settlePage(driver);
       } catch (error) {
-        throw Object.assign(new Error(`${name}: ${error.message}`, { cause: error }), { checkpoints, screenshots });
+        throw new Error(`${name}: ${error.message}`, { cause: error });
       }
       await record(name);
       if (shot) await snap(name);

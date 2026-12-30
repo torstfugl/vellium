@@ -196,7 +196,8 @@ async function compareApp({
     };
   }
 
-  // 4. Verify exact DOM state equality at every checkpoint.
+  // 4. Verify exact DOM state equality at every checkpoint, or what the app calls equal.
+  const compareState = entry?.compareState ?? assert.deepEqual;
   const checkpointResults = [];
   let checkpointsPassed = 0;
   assert.equal(
@@ -211,7 +212,7 @@ async function compareApp({
     let reason = null;
     try {
       assert.equal(act.name, exp.name);
-      assert.deepEqual(act.state, exp.state);
+      compareState(act.state, exp.state);
       exact = true;
       checkpointsPassed++;
     } catch (err) {

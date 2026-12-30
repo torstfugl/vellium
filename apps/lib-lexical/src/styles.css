@@ -1,0 +1,35 @@
+/* SPDX-License-Identifier: MIT */
+/* The fonts come from the repository, so text has the same width everywhere. */
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2");
+  font-weight: 700;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 14px/20px Sans;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+.tools { display: flex; gap: 6px; padding: 8px 12px; }
+.frame { position: relative; margin: 0 12px; }
+.editor { width: 420px; min-height: 300px; padding: 8px 12px; border: 1px solid #cbd5e1; background: #fff; outline: none; }
+.editor p, .editor h2, .editor ul { margin: 0 0 10px; }
+.editor h2 { font-size: 20px; line-height: 26px; }
+.bold { font-weight: 700; }
+.italic { font-style: italic; }
+.underline { text-decoration: underline; }

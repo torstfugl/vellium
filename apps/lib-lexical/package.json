@@ -1,0 +1,27 @@
+{
+  "name": "@vellium/app-lib-lexical",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@lexical/list": "0.54.0",
+    "@lexical/react": "0.54.0",
+    "@lexical/rich-text": "0.54.0",
+    "@lexical/selection": "0.54.0",
+    "lexical": "0.54.0",
+    "react": "19.0.0",
+    "react-dom": "19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.0.0",
+    "@types/react-dom": "19.0.0",
+    "@vitejs/plugin-react-swc": "4.2.2",
+    "vite": "6.4.6"
+  }
+}

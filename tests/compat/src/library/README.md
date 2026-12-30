@@ -23,3 +23,10 @@ The script returns `{ checkpoints, screenshots }` like the scripts in
 `../scripts/`. `compat.test.mjs` runs every registered app in Chromium on
 `npm test`, and `compare-apps.mjs --apps library` runs them in both engines
 and writes `tests/results/library-apps/`.
+
+Apps of component libraries, whose markup the library makes, describe their
+script as a list of steps with `pageSteps` of `../scripts/page-state.mjs`. It
+records the whole page after each step: every element with its attributes and
+box, the focus, the selection, values and scroll positions. Its `compareState`
+lets edges differ by less than a pixel, because fonts and layout units round
+apart there.

@@ -1,0 +1,18 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vellium CodeMirror</title>
+</head>
+<body>
+  <div id="root"></div>
+  <script>
+    // CodeMirror names its elements at random. Here they get the same names each time.
+    let seed = 1;
+    Math.random = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+  </script>
+  <script type="module" src="/src/main.tsx"></script>
+</body>
+</html>

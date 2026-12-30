@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: MIT */
+/* The fonts come from the repository, so text has the same width everywhere. */
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2");
+  font-weight: 700;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 14px/20px Sans;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+@font-face {
+  font-family: Mono;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationMono-Regular.woff2");
+}
+.editor { margin: 12px; border: 1px solid #cbd5e1; background: #fff; }
+.cm-editor { height: 480px; }
+.cm-editor .cm-scroller, .cm-editor .cm-completionLabel, .cm-tooltip.cm-tooltip-autocomplete > ul { font-family: Mono; }
+/* The mark that folds a line is in no font of the repository. */
+.cm-editor .cm-foldGutter span { display: block; width: 12px; height: 12px; margin: 3px 0; background: #94a3b8; font-size: 0; }

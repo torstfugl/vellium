@@ -1,0 +1,39 @@
+/* SPDX-License-Identifier: MIT */
+/* The fonts come from the repository, so text has the same width everywhere. */
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2");
+  font-weight: 700;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 14px/20px Sans;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+main { position: relative; display: flex; gap: 20px; padding: 16px; }
+.list { width: 200px; height: 300px; overflow: auto; border: 1px solid #cbd5e1; background: #fff; }
+.task { height: 40px; padding: 10px; border-bottom: 1px solid #e2e8f0; background: #fff; user-select: none; touch-action: none; }
+[data-dragging="true"] { opacity: 0.5; position: relative; z-index: 1; }
+.grid { display: grid; grid-template-columns: repeat(3, 80px); gap: 10px; align-content: start; }
+.tile { display: grid; place-items: center; height: 80px; border-radius: 8px; background: #2563eb; color: #fff; user-select: none; touch-action: none; }
+.overlay { box-shadow: 0 8px 16px rgb(15 23 42 / 0.3); }
+.zones { position: absolute; left: 16px; top: 340px; display: flex; gap: 12px; }
+.zone { width: 200px; height: 100px; padding: 8px; border: 2px dashed #94a3b8; border-radius: 8px; }
+.zone[data-over="true"] { border-color: #16a34a; background: #dcfce7; }
+.card { width: 120px; margin-top: 8px; padding: 6px; border: 1px solid #94a3b8; background: #fff; }
+.card button { touch-action: none; }

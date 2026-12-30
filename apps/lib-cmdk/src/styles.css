@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: MIT */
+/* The fonts come from the repository, so text has the same width everywhere. */
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2");
+  font-weight: 700;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 14px/20px Sans;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+main { padding: 12px; }
+p { margin: 0 0 10px; }
+.command, .dialog { width: 320px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; overflow: hidden; }
+[cmdk-input] { width: 100%; height: 40px; padding: 0 12px; border: 0; border-bottom: 1px solid #e2e8f0; outline: none; background: none; }
+.list { height: min(280px, var(--cmdk-list-height)); overflow: auto; transition: height 100ms ease; overscroll-behavior: contain; }
+[cmdk-group-heading] { padding: 6px 12px; font-size: 12px; line-height: 16px; color: #64748b; }
+[cmdk-item] { padding: 6px 12px; user-select: none; }
+[cmdk-item][data-selected="true"] { background: #dbeafe; }
+[cmdk-item][data-disabled="true"] { color: #94a3b8; }
+.empty { padding: 20px; text-align: center; }
+.overlay { position: fixed; inset: 0; background: rgb(15 23 42 / 0.4); }
+.dialog { position: fixed; left: 50%; top: 80px; transform: translateX(-50%); }
+.title { margin: 0; padding: 10px 12px 0; font-size: 14px; }

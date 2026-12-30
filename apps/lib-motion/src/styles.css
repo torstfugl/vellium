@@ -1,0 +1,47 @@
+/* SPDX-License-Identifier: MIT */
+/* The fonts come from the repository, so text has the same width everywhere. */
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2");
+  font-weight: 700;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 14px/20px Sans;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+main { position: relative; height: 600px; }
+main > * { position: absolute; margin: 0; }
+.tabs { left: 16px; top: 12px; display: flex; gap: 8px; }
+.tabs button { position: relative; padding: 6px 12px 10px; border: 0; background: none; }
+.line { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: #2563eb; }
+main > p { left: 16px; top: 60px; }
+.box { left: 16px; top: 100px; padding: 10px; background: #dbeafe; overflow: hidden; }
+.box small { display: block; overflow: hidden; }
+.order { left: 16px; top: 220px; width: 160px; padding: 0; list-style: none; }
+.entry { height: 36px; margin-bottom: 6px; padding: 8px 12px; border-radius: 6px; background: #1e293b; color: #fff; user-select: none; }
+.reader { left: 300px; top: 12px; width: 240px; }
+.progress { height: 8px; transform-origin: 0 50%; }
+.pages { position: relative; height: 180px; overflow: auto; border: 1px solid #cbd5e1; }
+.page { height: 200px; padding: 12px; background: #fff; border-bottom: 4px solid #0f172a; }
+.bounds { left: 300px; top: 260px; width: 240px; height: 140px; border: 1px solid #94a3b8; }
+.puck { width: 50px; height: 50px; border-radius: 25px; background: #f97316; }
+.show { left: 300px; top: 420px; padding: 4px 12px; }
+.dots { left: 380px; top: 424px; display: flex; gap: 16px; }
+.dot { width: 20px; height: 20px; background: #16a34a; }
+.path { left: 300px; top: 460px; }

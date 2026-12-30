@@ -1,0 +1,41 @@
+/* SPDX-License-Identifier: MIT */
+/* The fonts come from the repository, so text has the same width everywhere. */
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Regular.woff2");
+  font-weight: 400;
+}
+@font-face {
+  font-family: Sans;
+  src: url("../../../tests/reftests/cases/r1/_assets/fonts/LiberationSans-Bold.woff2");
+  font-weight: 700;
+}
+* {
+  box-sizing: border-box;
+}
+html,
+body {
+  margin: 0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 14px/20px Sans;
+}
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+main { padding: 12px; }
+.tools { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.tools input { width: 180px; height: 28px; padding: 0 8px; border: 1px solid #94a3b8; border-radius: 4px; }
+button { border: 1px solid #94a3b8; border-radius: 4px; background: #fff; padding: 3px 8px; }
+.scroller { width: 560px; height: 460px; overflow: auto; border: 1px solid #cbd5e1; background: #fff; }
+table { table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+th, td { padding: 4px 8px; border-bottom: 1px solid #e2e8f0; text-align: left; vertical-align: top; }
+td:empty { padding: 0; }
+thead { position: sticky; top: 0; z-index: 2; background: #e2e8f0; }
+th { position: relative; }
+.pinned { position: sticky; z-index: 1; background: #f1f5f9; }
+.resizer { position: absolute; top: 0; right: 0; width: 6px; height: 100%; background: #94a3b8; cursor: col-resize; }
+tr[aria-selected="true"] td { background: #dbeafe; }
+input[type="checkbox"] { margin: 3px 0 0; }

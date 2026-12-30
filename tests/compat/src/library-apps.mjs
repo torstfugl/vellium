@@ -6,14 +6,15 @@
 // default export is
 //
 //   { name, dir, libraries, script, width?, height?, timeoutMs?,
-//     screenshotsReportOnly? }
+//     compareState?, screenshotsReportOnly? }
 //
 // `name` matches the module's file name, `dir` is the app's directory under
 // apps/, `libraries` names the npm packages the app proves, and `script` is
-// the interaction script both drivers run. `screenshotsReportOnly`, a
-// sentence naming the open issue, keeps the app's screenshots in the report
-// without letting them fail the run; its DOM checkpoints still must match
-// exactly.
+// the interaction script both drivers run. `compareState(actual, expected)`
+// throws where the states of a checkpoint differ, in place of deep equality.
+// `screenshotsReportOnly`, a sentence naming the open issue, keeps the app's
+// screenshots in the report without letting them fail the run; its DOM
+// checkpoints still must match.
 //
 // Listing the directory, rather than a hand-kept map, lets apps be added
 // without editing shared lines.
@@ -46,6 +47,9 @@ export function validateLibraryApp(app, file, root = repoRoot) {
     throw new Error(`${where}: libraries must be a non-empty list of package names`);
   }
   if (typeof app.script !== "function") throw new Error(`${where}: script must be a function`);
+  if (app.compareState !== undefined && typeof app.compareState !== "function") {
+    throw new Error(`${where}: compareState must be a function`);
+  }
   if (
     app.screenshotsReportOnly !== undefined &&
     !(typeof app.screenshotsReportOnly === "string" && app.screenshotsReportOnly.trim().length > 0)
