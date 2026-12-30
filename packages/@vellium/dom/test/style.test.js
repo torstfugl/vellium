@@ -6,7 +6,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { createDocument, installDOM } from "../dist/document.js";
 import { Journal, RECORD_BYTES } from "../dist/journal.js";
-import { CSSStyleDeclaration } from "../dist/style.js";
+import { computedStyle, CSSStyleDeclaration } from "../dist/style.js";
 
 function inline(text = "") {
   return new CSSStyleDeclaration({ read: () => text, commit: next => { text = next; } });
@@ -105,4 +105,16 @@ test("inline style text without functions reads as the same text with a comment 
     });
     assert.deepEqual(plain, general, text);
   }
+});
+
+test("a computed style names the writing mode, which an inline style does not take", () => {
+  const document = installDOM({});
+  const style = computedStyle(name => name === "color" ? "red" : "");
+  assert.deepEqual([style.writingMode, style.getPropertyValue("text-orientation"), style.zoom, style.color], ["horizontal-tb", "mixed", "1", "red"]);
+  assert("writingMode" in style);
+  assert([...style].includes("color"));
+  const inline = document.createElement("p").style;
+  assert.equal(inline.writingMode, undefined);
+  inline.cssText = "color: red; width: 1px";
+  assert.deepEqual([...inline], ["color", "width"]);
 });

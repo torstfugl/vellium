@@ -85,6 +85,9 @@ const properties = new Set(`
   -webkit-transition-timing-function -webkit-user-select
 `.trim().split(/\s+/));
 
+/** Properties the engine does not have, with the value it lays every page out by. Libraries read them unasked. */
+const fixedValues: Readonly<Record<string, string>> = { "text-orientation": "mixed", "writing-mode": "horizontal-tb", zoom: "1" };
+
 function canonical(name: string): string {
   return name.startsWith("--") ? name : name.toLowerCase();
 }
@@ -100,7 +103,8 @@ function namedProperty(name: string): string {
   return css;
 }
 
-function supported(name: string, { descriptors }: InlineStyle): boolean {
+function supported(name: string, { descriptors, computed }: InlineStyle): boolean {
+  if (computed !== undefined && Object.hasOwn(fixedValues, name)) return true;
   return descriptors?.has(name) ?? (properties.has(name) || /^--[\w-]+$/.test(name) || /^--[\w\p{L}-]+$/u.test(name));
 }
 
@@ -260,8 +264,11 @@ export class CSSStyleDeclaration {
   getPropertyValue(name: string): string {
     const owner = owners.get(this)!;
     name = canonical(String(name));
-    if (owner.computed !== undefined) return owner.computed(name);
+    if (owner.computed !== undefined) return owner.computed(name) || (fixedValues[name] ?? "");
     return parse(owner).get(name)?.value ?? "";
+  }
+  *[Symbol.iterator](): IterableIterator<string> {
+    for (let index = 0; index < this.length; index++) yield this.item(index);
   }
   getPropertyPriority(name: string): string { return parse(owners.get(this)!).get(canonical(String(name)))?.important ? "important" : ""; }
 
