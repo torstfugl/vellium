@@ -105,6 +105,9 @@ pub(crate) struct BoxNode {
     pub containing: Option<Id>,
     /// Whether one of the children has any.
     pub moves_children: bool,
+    /// Whether floats among the children come before a line that has them after
+    /// some of it in the document.
+    pub floats_pass_line: bool,
     pub layout: Layout,
     /// How far the margin boxes in a scroll container reach, with its padding.
     pub flow: taffy::Rect<f32>,
@@ -733,6 +736,7 @@ impl<'a> BoxTree<'a> {
             escapes: Escapes::default(),
             containing: None,
             moves_children: false,
+            floats_pass_line: false,
             layout: Layout::new(),
             flow: taffy::Rect::ZERO,
             cache: Results::default(),

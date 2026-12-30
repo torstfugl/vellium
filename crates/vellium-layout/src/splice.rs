@@ -123,6 +123,10 @@ pub(crate) fn plan(
     {
         return Err(SpliceFallback::ParentKind);
     }
+    // A box between such floats would leave the line on the wrong side of it.
+    if node.floats_pass_line {
+        return Err(SpliceFallback::Neighbor);
+    }
     let numbered = match &node.stack {
         Some(stack) => stack.numbered,
         None => node

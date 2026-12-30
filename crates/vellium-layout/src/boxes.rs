@@ -1142,7 +1142,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             return;
         }
         self.stand_all_on_line(tokens);
-        self.take_out_floats(parent, tokens);
+        let took_floats = self.take_out_floats(parent, tokens);
         self.turn_edges(css, tokens);
         let mut inline = Inline::new(std::mem::take(tokens));
         let node = &self.tree[parent];
@@ -1174,10 +1174,12 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.tree[id].children = children;
         self.tree[parent].children.push(id);
         self.tree.note_text(id);
+        self.tree[parent].floats_pass_line |= took_floats;
     }
 
-    /// Floats with no line to be on are blocks like others.
-    fn take_out_floats(&mut self, parent: Id, tokens: &mut Vec<Token>) {
+    /// Floats with no line to be on are blocks like others. Tells whether there
+    /// were any.
+    fn take_out_floats(&mut self, parent: Id, tokens: &mut Vec<Token>) -> bool {
         if tokens.iter().any(Token::makes_line) {
             for token in tokens {
                 // The line moves it with its inline box.
@@ -1185,10 +1187,10 @@ impl<'a, 'b> Builder<'a, 'b> {
                     self.tree.move_with(*id, &[]);
                 }
             }
-            return;
+            return false;
         }
         if !tokens.iter().any(|token| matches!(token, Token::Float(_))) {
-            return;
+            return false;
         }
         let mut movers = Vec::new();
         let mut floats = Vec::new();
@@ -1212,6 +1214,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.tree[parent].children.push(id);
             self.float_in(id, parent, self.lets_float(parent));
         }
+        true
     }
 
     /// The anonymous table around a run of table parts with no table.

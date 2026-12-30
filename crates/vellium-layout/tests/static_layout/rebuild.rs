@@ -3804,6 +3804,27 @@ fn text_from_the_right_is_read_in_the_order_of_the_line() {
     ]);
 }
 
+/// An empty inline box makes a line after the floats beside it, though it comes first.
+/// A block between the floats goes after that line.
+#[test]
+fn a_block_between_floats_goes_after_the_line_there() {
+    check_edits(&[
+        Op::Rule(0, 0, "", "i".into(), vec![("float", "left")]),
+        Op::Element(100, "div"),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Element(101, "span"),
+        Op::Insert(100, 101, 0),
+        Op::Element(102, "i"),
+        Op::Insert(100, 102, 0),
+        Op::Element(103, "i"),
+        Op::Insert(100, 103, 0),
+        Op::Frame(true, true),
+        Op::Element(104, "p"),
+        Op::Insert(100, 104, 103),
+        Op::Frame(true, true),
+    ]);
+}
+
 /// A float that ends in the box after its parent is still beside that box after an
 /// edit made it as much taller as only the end of its parent shows.
 #[test]
