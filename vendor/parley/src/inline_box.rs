@@ -34,6 +34,17 @@ pub struct InlineBox {
     pub baseline: Option<f32>,
     /// Vertical alignment of the box within its line, relative to the enclosing style span.
     pub vertical_align: VerticalAlign,
+    /// Vellium: whether an out-of-flow box goes to the next line with the text after it.
+    pub opens: Opens,
+}
+
+/// Vellium: when an out-of-flow box goes to the next line, if the text wraps right after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opens {
+    Never,
+    /// If the spaces before it have room on the line.
+    WithRoom,
+    Always,
 }
 
 /// An [`InlineBox`] together with the style index of the span that contains it.
@@ -102,6 +113,9 @@ pub enum InlineBoxKind {
     ///
     /// [atomic inline]: https://www.w3.org/TR/css-display-3/#atomic-inline
     InFlow,
+    /// Vellium: one with a height makes its line as high as a box without any width does, which is
+    /// what an inline box with nothing in it needs.
+    ///
     /// `OutOfFlow` boxes are assigned a position as if they were a zero-sized inline box, but
     /// do not take up space in the layout.
     ///

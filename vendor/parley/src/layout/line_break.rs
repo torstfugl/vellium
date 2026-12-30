@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use core_maths::CoreFloat;
 use parlance::BidiLevel;
 
-use crate::inline_box::{LayoutInlineBox, inline_object_box_index};
+use crate::inline_box::{LayoutInlineBox, Opens, inline_object_box_index};
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
 use crate::layout::spacing::{
     EffectiveSpacing, Justification, is_justification_opportunity, is_word_separator,
@@ -23,7 +23,7 @@ use crate::layout::{
 };
 use crate::style::{Brush, TextJustify};
 use crate::{
-    BaselineShift, InlineBoxKind, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
+    BaselineShift, InlineBox, InlineBoxKind, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
 };
 
 use core::ops::Range;
@@ -87,6 +87,9 @@ struct LineState {
     /// Vellium: the shaped cluster of the soft hyphen that the line ends with, with the glyph and
     /// advance of the hyphen that shows if it wraps there.
     hyphen: Option<(u32, (u32, f32))>,
+
+    /// Vellium: whether the line can wrap before the boxes right before the next text.
+    opened: bool,
 }
 
 impl LineState {
@@ -96,6 +99,7 @@ impl LineState {
         self.box_metrics.reset();
         self.num_word_separators = 0;
         self.hyphen = None;
+        self.opened = false;
     }
 }
 
@@ -828,6 +832,23 @@ impl BreakerState {
         self.update_max_height_exceeded();
     }
 
+    /// Vellium: add an out-of-flow box with a height to the line.
+    fn append_strut_to_line(&mut self, strut: &InlineBox) {
+        self.item_idx += 1;
+        self.line.items.end += 1;
+        let metrics = &mut self.line.box_metrics;
+        let has_content = metrics.has_content;
+        if strut.vertical_align.is_line_relative() {
+            metrics.add_line_relative_inline_box(strut.vertical_align, strut.height, false);
+        } else {
+            let ascent = strut.baseline.unwrap_or(strut.height);
+            let descent = strut.height - ascent;
+            metrics.add_inline_box(0, 0., ascent, descent, &mut self.subtrees);
+        }
+        metrics.has_content = has_content;
+        self.update_max_height_exceeded();
+    }
+
     /// Store the current iteration state so that we can revert to it if we later want to take
     /// the line breaking opportunity at this point.
     fn mark_line_break_opportunity(&mut self) {
@@ -1134,6 +1155,20 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         }
     }
 
+    /// Vellium: whether the text can wrap right after the out-of-flow box it is at.
+    fn wraps_after_box(&self) -> bool {
+        let items = &self.layout.data.items[self.state.item_idx..];
+        let next = items.iter().find(|item| matches!(item.kind, LayoutItemKind::TextRun));
+        next.is_some_and(|item| {
+            let slice = Run::new(self.layout, 0, 0, item.index, None).full_slice();
+            let atom = slice.atoms_from(self.state.cluster_idx).next();
+            atom.is_some_and(|atom| {
+                let first = atom.shaped_clusters()[0];
+                first.is_soft_wrap_opportunity_before() && first.whitespace() != Whitespace::Newline
+            }) && self.state.line.text_wrap_mode == TextWrapMode::Wrap
+        })
+    }
+
     /// Vellium: `SPECIAL` is whether to look for tabs, soft hyphens and ideographs.
     fn break_next_of<const SPECIAL: bool>(&mut self) -> Option<YieldData> {
         assert!(
@@ -1177,6 +1212,20 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             inline_box_index: item.index,
                             advance: self.state.line.x,
                         }));
+                    }
+                    if inline_box.height != 0. {
+                        let opens = match inline_box.opens {
+                            Opens::Never => false,
+                            Opens::WithRoom => self.state.line.x <= max_advance,
+                            Opens::Always => true,
+                        };
+                        let opens = opens && self.wraps_after_box();
+                        if opens && self.state.line.x != 0. && !self.state.line.opened {
+                            self.state.mark_line_break_opportunity();
+                            self.state.line.opened = true;
+                        }
+                        self.state.append_strut_to_line(inline_box);
+                        continue;
                     }
                     self.state.append_inline_box_to_line(
                         self.state.line.x,
@@ -1271,7 +1320,10 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 self.state.line.x + hyphen.1 <= room
                                     || self.state.prev_boundary.is_none()
                             });
-                            if self.state.line.x != 0.0 && hyphen_fits {
+                            //
+                            // Vellium: a box before it can have taken the opportunity.
+                            let opened = std::mem::take(&mut self.state.line.opened);
+                            if self.state.line.x != 0.0 && hyphen_fits && !opened {
                                 self.state.mark_line_break_opportunity();
                                 // break_opportunity = true;
                             }

@@ -259,8 +259,9 @@ pub(crate) enum Content {
     /// else in the table.
     Column(Box<table::PartContent>),
     InlineEdge(bool),
-    /// The place on the line of an inline box with nothing in it.
-    InlineMark,
+    /// The place on the line of an inline box with nothing in it, or where one
+    /// starts that has no text of its own.
+    InlineMark(crate::inline::Mark),
     Inline(Box<Inline>),
     Replaced(Box<(IntrinsicSize, Replacement)>),
     Control(Box<controls::Control>),

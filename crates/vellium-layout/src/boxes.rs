@@ -15,7 +15,7 @@ use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
     Css, Id,
-    inline::{AlignedIn, Inline, Token, aligned},
+    inline::{AlignedIn, Inline, Mark, Token, aligned},
     relative::Mover,
     tree::{BoxTree, Content, Replacement},
 };
@@ -509,12 +509,17 @@ impl<'a, 'b> Builder<'a, 'b> {
                 tokens.push(Token::Relative(mover.clone()));
                 self.movers.push(mover);
             }
-            tokens.push(Token::Open);
+            let open = tokens.len();
+            tokens.push(Token::Open(owner));
             let around = self.align;
             self.align = aligned(&style, AlignedIn::new(css, around));
             if self.align != around {
                 tokens.push(Token::Align(self.align));
             }
+            // Text in it makes its lines high enough.
+            let strut = (!crate::paint::shares_lines(css, &style) && !self.has_text(owner))
+                .then_some(self.align);
+            let start = tokens.len();
             let before = (tokens.len(), self.tree[parent].children.len());
             let controls = bidi_controls(&style);
             if let Some((enter, _)) = controls {
@@ -551,8 +556,20 @@ impl<'a, 'b> Builder<'a, 'b> {
                 let opened = inside
                     .iter()
                     .any(|token| matches!(token, Token::Positioned { .. } | Token::Float(_)));
-                self.inline_mark(owner, &style, opened, tokens);
+                let mark = Mark { empty: true, strut };
+                let id = self.inline_mark(owner, &style, mark);
+                tokens.push(Token::Mark { id, opened });
+            } else if strut.is_some()
+                && matches!(tokens.get(open), Some(Token::Open(node)) if *node == owner)
+            {
+                let mark = Mark {
+                    empty: false,
+                    strut,
+                };
+                let id = self.inline_mark(owner, &style, mark);
+                tokens.insert(start, Token::Strut(id));
             }
+            tokens.push(Token::Close);
             if let Some((_, exit)) = controls {
                 tokens.push(Token::Bidi(exit));
             }
@@ -763,16 +780,24 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// Keeps the place of an inline box with nothing in it, such as an empty
     /// `<span>` that a page measures or observes.
-    fn inline_mark(&mut self, owner: NodeId, css: &Css, opened: bool, tokens: &mut Vec<Token>) {
+    fn inline_mark(&mut self, owner: NodeId, css: &Css, content: Mark) -> Id {
         let mark = self.tree.add(
             owner,
             FragmentKind::Box,
             Some(css.clone()),
             Style::default(),
-            Content::InlineMark,
+            Content::InlineMark(content),
         );
         self.tree[mark].claims = taffy::ContainingBlockClaims::NONE;
-        tokens.push(Token::Mark { id: mark, opened });
+        mark
+    }
+
+    /// Whether an element has text right in it.
+    fn has_text(&self, owner: NodeId) -> bool {
+        let children = self.document.flat_children(owner);
+        children
+            .iter()
+            .any(|&child| self.document.text(child).is_some() && !self.is_space(child))
     }
 
     fn append_pseudo(

@@ -340,7 +340,7 @@ impl BoxTree<'_> {
             Content::Part(_) | Content::Column(_) => {
                 unreachable!("a table lays out its rows and columns")
             }
-            Content::InlineEdge(_) | Content::InlineMark => {
+            Content::InlineEdge(_) | Content::InlineMark(_) => {
                 unreachable!("inline edges are measured by Parley")
             }
             Content::Replaced(replaced) => {

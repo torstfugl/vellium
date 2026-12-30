@@ -314,6 +314,11 @@ fn an_item_larger_than_its_place_reaches_out_at_the_end() {
 }
 
 #[test]
+fn inline_boxes_without_text_make_their_line_higher() {
+    check_cases(include_str!("struts.jsonl"));
+}
+
+#[test]
 fn kerning_and_first_letters_are_as_in_chromium() {
     check_cases(include_str!("characters.jsonl"));
 }

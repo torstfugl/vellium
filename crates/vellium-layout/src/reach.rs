@@ -96,7 +96,7 @@ pub(crate) struct Reach {
 fn is_transformed(node: &BoxNode) -> bool {
     !matches!(
         node.content,
-        Content::Inline(_) | Content::InlineEdge(_) | Content::InlineMark | Content::Segment(_)
+        Content::Inline(_) | Content::InlineEdge(_) | Content::InlineMark(_) | Content::Segment(_)
     ) && !node.anonymous
         && !node.is_generated_inline()
         && node
@@ -510,7 +510,7 @@ impl BoxTree<'_> {
             | Content::Control(_)
             | Content::Column(_)
             | Content::InlineEdge(_)
-            | Content::InlineMark => return None,
+            | Content::InlineMark(_) => return None,
         }
         let mut reach = known.unwrap_or_else(|| {
             let mut changing = Vec::new();
@@ -545,8 +545,10 @@ impl BoxTree<'_> {
             x: origin.x + node.layout.location.x,
             y: origin.y + node.layout.location.y,
         };
-        if matches!(node.content, Content::InlineEdge(_) | Content::InlineMark)
-            || node.marker_outside
+        if matches!(
+            node.content,
+            Content::InlineEdge(_) | Content::InlineMark(_)
+        ) || node.marker_outside
         {
             return;
         }

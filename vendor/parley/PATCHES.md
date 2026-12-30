@@ -32,3 +32,6 @@ The source is from the crates.io release at Parley commit
   `SpanMetrics::font_size` the size of the text around those.
 - Layouts are kept, so their lists have no more room than they need, the decorations of
   a `Style` are boxed, and a run takes its synthesis from its font.
+- `inline_box.rs`, `line_break.rs`: an out-of-flow box with a height makes its
+  line as high as a box without any width does. With `InlineBox::opens` it goes
+  to the next line where the text wraps between it and the text after it.

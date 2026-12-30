@@ -146,6 +146,16 @@ impl<'a> Slices<'a> {
         }
     }
 
+    /// Notes where the baselines of inline boxes without text on them are.
+    pub fn set_baselines(&mut self, baselines: &[(NodeId, f32)]) {
+        for &(owner, baseline) in baselines {
+            let slice = self.list.iter_mut().find(|slice| slice.owner == owner);
+            if let Some(slice) = slice {
+                slice.baseline = Some(baseline);
+            }
+        }
+    }
+
     /// Gives the inline boxes with no text of their own a height.
     /// `height` gets the baseline of text in them, if that is theirs too.
     pub fn set_heights(&mut self, mut height: impl FnMut(&Css, Option<f32>) -> [f32; 2]) {

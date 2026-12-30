@@ -1092,7 +1092,11 @@ impl Update<'_> {
             FragmentKind::Before => self.document.pseudo_style(owner, PseudoElement::Before),
             FragmentKind::After => self.document.pseudo_style(owner, PseudoElement::After),
             FragmentKind::Marker => self.document.computed_style(owner),
-            _ if matches!(node.content, Content::InlineEdge(_) | Content::InlineMark) => {
+            _ if matches!(
+                node.content,
+                Content::InlineEdge(_) | Content::InlineMark(_)
+            ) =>
+            {
                 self.document.computed_style(owner)
             }
             _ => None,

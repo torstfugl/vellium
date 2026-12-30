@@ -277,7 +277,10 @@ impl Emitter<'_, '_> {
             }
             for child in std::mem::take(&mut carried) {
                 let start = kept[usize::from(layout.is_rtl())];
-                if matches!(self.tree[child].content, Content::InlineMark) {
+                if let Content::InlineMark(mark) = self.tree[child].content {
+                    if !mark.empty {
+                        continue;
+                    }
                     let inside = self.tree[child].owner;
                     slices.inside(self.document, inside, owner, start, 0.0);
                     continue;
@@ -289,6 +292,8 @@ impl Emitter<'_, '_> {
             }
             // The spaces where the line wraps can be far from the text before them.
             let mut hanging = Vec::new();
+            // Of inline boxes without text of their own.
+            let mut strut_baselines = Vec::new();
             // What the last text on the line is in, unless a box comes after it.
             let mut last_text = None;
             let mut items = listed.is_none().then(|| line.items());
@@ -318,13 +323,19 @@ impl Emitter<'_, '_> {
                             continue;
                         }
                         let data = &self.tree[child];
-                        if matches!(data.content, Content::InlineMark) {
+                        if let Content::InlineMark(mark) = data.content {
+                            let marked = data.owner;
+                            let own = self.tree.strut_baseline(child, metrics);
+                            strut_baselines.extend(own.map(|own| (marked, origin.y + own)));
+                            if !mark.empty {
+                                continue;
+                            }
                             // At the end of a line from the right it is on the left.
                             let ends =
                                 layout.is_rtl() && inline.place_of(child) == line.text_range().end;
                             let x = if ends { kept[0] } else { origin.x + item.x };
                             let x = x.max(kept[0]).min(kept[1]);
-                            slices.inside(self.document, data.owner, owner, x, 0.0);
+                            slices.inside(self.document, marked, owner, x, 0.0);
                         } else if let Content::InlineEdge(left) = data.content {
                             let margin = data.layout.margin;
                             let margin = if left { margin.left } else { margin.right };
@@ -563,7 +574,7 @@ impl Emitter<'_, '_> {
                         && item.kind != InlineBoxKind::InFlow
                     {
                         let child = Id::from(item.id as usize);
-                        if matches!(self.tree[child].content, Content::InlineMark) {
+                        if matches!(self.tree[child].content, Content::InlineMark(_)) {
                             continue;
                         }
                         self.visit_in_relative(child, inline, &mut parts, on_line);
@@ -662,11 +673,12 @@ impl Emitter<'_, '_> {
             let mut boxes = FxHashMap::default();
             let baseline = origin.y + metrics.baseline;
             let blank = inline.text.is_empty();
+            slices.set_baselines(&strut_baselines);
             slices.set_heights(|css, own| {
                 if blank {
                     return [origin.y + metrics.block_min_coord; 2];
                 }
-                let [ascent, descent] = self.tree.strut(css);
+                let [ascent, descent] = self.tree.strut(css).extent;
                 let baseline = own.unwrap_or(baseline);
                 [baseline - ascent, baseline + descent]
             });

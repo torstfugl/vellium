@@ -394,7 +394,7 @@ impl BoxTree<'_> {
                 } else {
                     let [ascent, descent] = match found.own {
                         Some(own) => own,
-                        None => self.strut(&relative.mover.css),
+                        None => self.strut(&relative.mover.css).extent,
                     };
                     let baseline = found.baseline.unwrap_or(metrics.baseline);
                     [baseline - ascent, baseline + descent]
@@ -411,36 +411,44 @@ impl BoxTree<'_> {
         }
     }
 
-    /// The ascent and descent of an inline box with this style.
-    pub fn strut(&mut self, css: &Css) -> [f32; 2] {
+    /// The height of an inline box with this style.
+    pub fn strut(&mut self, css: &Css) -> &crate::inline::Strut {
         const TEXT: &str = " ";
-        if let Some(strut) = self.lines.struts.get_mut(&(&raw const **css)) {
-            strut.used = true;
-            return strut.extent;
-        }
         let fonts = &mut self.fonts;
-        let style = fonts.with_web_fonts(TEXT, vellium_text::style(NodeId::NONE, css));
-        let mut builder = fonts
-            .layout
-            .style_run_builder(&mut fonts.context, TEXT, 1.0, true);
-        let style = builder.push_style(style);
-        builder.push_style_run(style, ..);
-        let mut layout = builder.build(TEXT);
-        layout.break_all_lines(None);
-        let run = layout.lines().next().and_then(|line| {
-            line.items().find_map(|item| match item {
-                PositionedLayoutItem::GlyphRun(run) => Some(run.span_metrics()),
-                PositionedLayoutItem::InlineBox(_) => None,
-            })
+        let strut = self.lines.struts.entry(&raw const **css);
+        let strut = strut.or_insert_with(|| {
+            let mut style = vellium_text::style(NodeId::NONE, css);
+            style.vertical_align = parley::VerticalAlign::BASELINE;
+            let style = fonts.with_web_fonts(TEXT, style);
+            let mut builder = fonts
+                .layout
+                .style_run_builder(&mut fonts.context, TEXT, 1.0, true);
+            let style = builder.push_style(style);
+            builder.push_style_run(style, ..);
+            let mut layout = builder.build(TEXT);
+            layout.break_all_lines(None);
+            let line = layout.lines().next();
+            let run = line.as_ref().and_then(|line| {
+                line.items().find_map(|item| match item {
+                    PositionedLayoutItem::GlyphRun(run) => Some(run.span_metrics()),
+                    PositionedLayoutItem::InlineBox(_) => None,
+                })
+            });
+            let extent = run.map_or([0.0; 2], |span| [span.ascent, span.descent]);
+            let line = line.map_or([0.0; 2], |line| {
+                let metrics = line.metrics();
+                let over = metrics.baseline - metrics.block_min_coord;
+                [over, metrics.line_height - over]
+            });
+            Strut {
+                _css: css.clone(),
+                extent,
+                line,
+                used: true,
+            }
         });
-        let extent = run.map_or([0.0; 2], |span| [span.ascent, span.descent]);
-        let strut = Strut {
-            _css: css.clone(),
-            extent,
-            used: true,
-        };
-        self.lines.struts.insert(&raw const **css, strut);
-        extent
+        strut.used = true;
+        strut
     }
 
     /// Lays out the absolute boxes that the relative inline boxes of a

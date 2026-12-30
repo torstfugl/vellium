@@ -69,8 +69,13 @@ pub(crate) enum Token {
     /// A float at its place among inline content.
     Float(Id),
     Bidi(&'static str),
-    /// The start of an inline box.
-    Open,
+    /// The start of the inline box of an element.
+    Open(NodeId),
+    /// The end of an inline box.
+    Close,
+    /// The start of an inline box that has no text of its own, but takes the
+    /// height of a line.
+    Strut(Id),
     /// How the inline boxes around what follows align it.
     Align(VerticalAlign),
     /// What follows is in a relative inline box, up to `EndRelative`.
@@ -123,6 +128,16 @@ impl Token {
     pub(crate) fn takes_no_place(&self) -> bool {
         !self.is_content() && !matches!(self, Self::Break { .. } | Self::Mark { .. })
     }
+}
+
+/// What an inline box without text of its own needs on its line.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Mark {
+    /// Whether nothing else is in the box.
+    pub empty: bool,
+    /// How the box aligns, if its line has to be as high as the text it could
+    /// have.
+    pub strut: Option<VerticalAlign>,
 }
 
 /// What the alignment of a box on a line depends on besides its own style,
@@ -214,6 +229,9 @@ struct Object {
     /// Whether an inline box starts between the text or box before it and
     /// this one, if it is out of flow.
     opened: bool,
+    /// For the place of an empty inline box and for a strut, whether it goes to
+    /// the next line where the text wraps.
+    opens: Option<parley::Opens>,
     /// For the edge of an inline box, whether the box starts there.
     edge: Option<bool>,
 }
@@ -286,6 +304,7 @@ fn unsized_object(id: Id, kind: InlineBoxKind, index: usize) -> InlineBox {
         width: 0.0,
         height: 0.0,
         baseline: None,
+        opens: parley::Opens::Never,
         vertical_align: VerticalAlign::BASELINE,
     }
 }
@@ -549,6 +568,8 @@ pub(crate) const KEPT_STYLES: usize = 256;
 pub(crate) struct Strut {
     pub _css: Css,
     pub extent: [f32; 2],
+    /// How far a line with it reaches over and under the baseline.
+    pub line: [f32; 2],
     pub used: bool,
 }
 
@@ -736,15 +757,32 @@ impl Inline {
         let mut at_word_start = true;
         let mut relative = None;
         let mut clears = Vec::new();
-        // Whether an inline box starts after the last text or box.
-        let mut opened = false;
+        // How many inline boxes started after the last text or box and did not
+        // end yet.
+        let mut opened = 0_usize;
+        // The empty inline boxes in those, which go to the next line with them.
+        let mut waiting: Vec<usize> = Vec::new();
         let goes_on = tokens
             .iter()
             .any(|token| matches!(token, Token::Edge { .. } | Token::Bidi(_)))
             .then(|| Self::goes_on(&tokens));
         for (place, token) in tokens.into_iter().enumerate() {
             match token {
-                Token::Open => opened = true,
+                Token::Open(_) => opened += 1,
+                Token::Close => {
+                    opened = opened.saturating_sub(1);
+                    if opened == 0 {
+                        waiting.clear();
+                    }
+                }
+                Token::Strut(id) => {
+                    result.push_object(id, InlineBoxKind::OutOfFlow, relative);
+                    let object = result.objects.last_mut().expect("the new object");
+                    object.opens = Some(parley::Opens::Always);
+                    if space.is_some() {
+                        ahead_of_space += 1;
+                    }
+                }
                 Token::Align(align) => {
                     result.align = align;
                     result.starts_segment = true;
@@ -788,7 +826,10 @@ impl Inline {
                             false => 0,
                         };
                         if count > 2 {
-                            opened = false;
+                            if opened > 0 {
+                                opened = 0;
+                                result.open_with_room(&mut waiting);
+                            }
                             spaced = false;
                             if let Some((owner, css, source)) = space.take() {
                                 result.push_space(ahead_of_space, owner, &css, source);
@@ -829,12 +870,16 @@ impl Inline {
                             if !spaced && space.is_none() {
                                 space = Some((style_owner, css.clone(), source));
                                 ahead_of_space = 0;
-                                opened = false;
+                                opened = 0;
+                                waiting.clear();
                             }
                             at_word_start = true;
                             continue;
                         }
-                        opened = false;
+                        if opened > 0 {
+                            opened = 0;
+                            result.open_with_room(&mut waiting);
+                        }
                         spaced = ch == '\n' && collapse != Collapse::PreserveSpaces;
                         if spaced {
                             space = None;
@@ -868,7 +913,8 @@ impl Inline {
                 Token::Break { owner, css } => {
                     space = None;
                     spaced = true;
-                    opened = false;
+                    opened = 0;
+                    waiting.clear();
                     if let Some(relative) = relative {
                         let lookup = result.lookup.get_or_insert_default();
                         lookup.in_relative.insert(owner, relative);
@@ -901,7 +947,7 @@ impl Inline {
                 }
                 Token::Positioned { id, block } => {
                     result.push_object(id, InlineBoxKind::OutOfFlow, relative);
-                    result.objects.last_mut().expect("the new object").opened = opened;
+                    result.objects.last_mut().expect("the new object").opened = opened > 0;
                     if block {
                         result.block_positioned.push(id);
                         ahead_of_space = 0;
@@ -915,9 +961,15 @@ impl Inline {
                         ahead_of_space += 1;
                     }
                 }
-                Token::Mark { id, opened } => {
+                Token::Mark { id, opened: along } => {
                     result.push_object(id, InlineBoxKind::OutOfFlow, relative);
-                    result.objects.last_mut().expect("the new object").opened = opened;
+                    let object = result.objects.last_mut().expect("the new object");
+                    if along {
+                        object.opened = true;
+                    } else {
+                        object.opens = Some(parley::Opens::Never);
+                        waiting.push(result.objects.len() - 1);
+                    }
                     if space.is_some() {
                         ahead_of_space += 1;
                     }
@@ -935,7 +987,10 @@ impl Inline {
                     if space.is_none() {
                         ahead_of_space = 0;
                     }
-                    opened = start;
+                    if !start {
+                        opened = 0;
+                        waiting.clear();
+                    }
                     result.text_mut().extend(mark);
                     result.push_object(id, InlineBoxKind::InFlow, relative);
                     result.objects.last_mut().expect("the new object").edge = Some(start);
@@ -947,7 +1002,8 @@ impl Inline {
                     replaced,
                     around,
                 } => {
-                    opened = false;
+                    opened = 0;
+                    result.open_with_room(&mut waiting);
                     spaced = false;
                     if let Some((owner, css, source)) = space.take() {
                         result.push_space(ahead_of_space, owner, &css, source);
@@ -1016,6 +1072,14 @@ impl Inline {
         Rc::get_mut(&mut self.segments).expect("segments of a paragraph being built")
     }
 
+    /// Has the empty inline boxes at these places go to the next line where the
+    /// text wraps, if the space before them has room.
+    fn open_with_room(&mut self, waiting: &mut Vec<usize>) {
+        for place in waiting.drain(..) {
+            self.objects[place].opens = Some(parley::Opens::WithRoom);
+        }
+    }
+
     fn push_object(&mut self, id: Id, kind: InlineBoxKind, relative: Option<usize>) {
         self.objects.push(Object {
             index: self.text.len(),
@@ -1024,6 +1088,7 @@ impl Inline {
             around: AlignedIn::default(),
             relative,
             opened: false,
+            opens: None,
             edge: None,
         });
     }
@@ -1390,12 +1455,23 @@ impl Inline {
         let Some(place) = self.place(id) else {
             return false;
         };
-        let Object { index, opened, .. } = self.objects[place];
+        let Object {
+            index,
+            opened,
+            opens,
+            ..
+        } = self.objects[place];
         let metrics = line.metrics();
         let room = metrics.inline_max_coord - metrics.inline_min_coord;
+        let has_room = metrics.advance <= room + 0.01;
         line.break_reason() == parley::BreakReason::Regular
             && index == line.text_range().end
-            && (opened || self.text[..index].ends_with(' ') && metrics.advance > room + 0.01)
+            && match opens {
+                Some(parley::Opens::Never) => false,
+                Some(parley::Opens::WithRoom) => has_room,
+                Some(parley::Opens::Always) => true,
+                None => opened || self.text[..index].ends_with(' ') && !has_room,
+            }
     }
 
     /// Where a box is in the text of a paragraph with relative inline boxes.
@@ -1517,6 +1593,55 @@ impl BoxTree<'_> {
             block.note_extent(0.0, output.size.height);
         }
         output
+    }
+
+    /// Where the baseline of an inline box without text of its own is on a line.
+    pub fn strut_baseline(&mut self, id: Id, line: &parley::LineMetrics) -> Option<f32> {
+        use parley::{AlignmentBaseline, BaselineShift};
+        let Content::InlineMark(Mark { strut, .. }) = self[id].content else {
+            return None;
+        };
+        let align = strut?;
+        let css = self[id].css.clone()?;
+        let [over, under] = self.strut(&css).line;
+        match (align.alignment, align.shift) {
+            (_, BaselineShift::Top) => Some(line.block_min_coord + over),
+            (_, BaselineShift::Bottom) => Some(line.block_min_coord + line.line_height - under),
+            (AlignmentBaseline::Baseline, BaselineShift::Length(shift)) => {
+                Some(line.baseline - shift)
+            }
+            _ => None,
+        }
+    }
+
+    /// What makes a line as high as an inline box without text of its own.
+    fn strut_object(
+        &mut self,
+        id: Id,
+        index: usize,
+        opens: Option<parley::Opens>,
+    ) -> Option<InlineBox> {
+        use parley::{AlignmentBaseline, BaselineShift};
+        let Content::InlineMark(Mark {
+            strut: Some(align), ..
+        }) = self[id].content
+        else {
+            return None;
+        };
+        let css = self[id].css.clone()?;
+        let [over, under] = self.strut(&css).line;
+        let mut object = unsized_object(id, InlineBoxKind::OutOfFlow, index);
+        object.height = over + under;
+        // One with a box out of the flow in it goes along with that.
+        object.opens = opens.unwrap_or(parley::Opens::Always);
+        match (align.alignment, align.shift) {
+            (_, BaselineShift::Top | BaselineShift::Bottom) => object.vertical_align = align,
+            (AlignmentBaseline::Baseline, BaselineShift::Length(shift)) => {
+                object.baseline = Some(over + shift);
+            }
+            _ => return None,
+        }
+        Some(object)
     }
 
     /// The place on the line of a box that no layout sizes: the edge of an
@@ -1739,9 +1864,14 @@ impl BoxTree<'_> {
             id: child,
             kind,
             around,
+            opens,
             ..
         } in &inline.objects
         {
+            if let Some(object) = self.strut_object(child, index, opens) {
+                objects.push((object, Layout::new(), OofCandidates::NONE, 0.0));
+                continue;
+            }
             if let Some((object, layout)) = self.flat_object(child, kind, index, basis) {
                 objects.push((object, layout, OofCandidates::NONE, 0.0));
                 continue;
@@ -1836,6 +1966,7 @@ impl BoxTree<'_> {
                         height: 0.0,
                         baseline: None,
                         vertical_align: parley::VerticalAlign::BASELINE,
+                        opens: parley::Opens::Never,
                     },
                     Layout {
                         size: computed.size,
@@ -1885,6 +2016,7 @@ impl BoxTree<'_> {
                     height,
                     baseline,
                     vertical_align,
+                    opens: parley::Opens::Never,
                 },
                 Layout {
                     size: computed.size,
@@ -2179,7 +2311,20 @@ impl BoxTree<'_> {
                     if item.kind == InlineBoxKind::OutOfFlow {
                         use taffy::{AxisStaticEdge, AxisStaticPosition, OofCandidate};
                         let child = Id::from(item.id as usize);
-                        if matches!(self[child].content, Content::InlineMark) {
+                        if let Content::InlineMark(mark) = self[child].content {
+                            // Chromium scrolls to a box with something in it.
+                            if !mark.empty
+                                && let Some(baseline) = self.strut_baseline(child, line.metrics())
+                                && let Some(css) = self[child].css.clone()
+                            {
+                                let [ascent, descent] = self.strut(&css).extent;
+                                boxes_reach.add(Rect {
+                                    left: item.x,
+                                    right: item.x,
+                                    top: baseline - ascent,
+                                    bottom: baseline + descent,
+                                });
+                            }
                             continue;
                         }
                         let position = self[child].style.position;
@@ -2275,7 +2420,7 @@ impl BoxTree<'_> {
                         self[child].layout = layout;
                         if edges != [0.0; 2] {
                             let css = self[child].css.clone().expect("an inline box's style");
-                            let [ascent, descent] = self.strut(&css);
+                            let [ascent, descent] = self.strut(&css).extent;
                             let offset = source
                                 .relative
                                 .map(|relative| inline.relatives[relative].offset)
