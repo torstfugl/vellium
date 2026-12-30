@@ -86,7 +86,9 @@ fn marker_offset<'a>(bytes: impl object::read::ReadRef<'a>) -> Result<Marker, Cl
     ) {
         return Err(incompatible("expected an executable image"));
     }
-    let mut offset = None;
+    // What follows a record tells it from the comparison constant of the reader,
+    // which any other text can follow. Older runtimes have nothing there.
+    let mut found = [const { Vec::new() }; 2];
     for section in image.sections() {
         if !matches!(
             section.kind(),
@@ -99,23 +101,27 @@ fn marker_offset<'a>(bytes: impl object::read::ReadRef<'a>) -> Result<Marker, Cl
         };
         let data = section.data().map_err(incompatible)?;
         for pos in memchr::memmem::find_iter(data, &RUNTIME_HOOK_TEMPLATE[..31]) {
-            if data.get(pos..pos + 32) != Some(&RUNTIME_HOOK_TEMPLATE) {
-                // The reader can also contain the 31-byte comparison constant.
-                if matches!(data.get(pos + 31), Some(b'0' | b'1')) {
-                    return Err(incompatible("already personalized"));
-                }
+            let Some(&policy @ (b'T' | b'0' | b'1')) = data.get(pos + 31) else {
                 continue;
-            }
-            let marker = Marker {
-                offset: start as usize + pos,
-                lazy: data.get(pos + 32..pos + 40) == Some(vellium_types::pack::v2::CAPABILITY),
             };
-            if offset.replace(marker).is_some() {
-                return Err(incompatible("duplicate developer hook marker"));
-            }
+            let lazy = data.get(pos + 32..pos + 40) == Some(vellium_types::pack::v2::CAPABILITY);
+            found[usize::from(lazy)].push((policy, start as usize + pos));
         }
     }
-    offset.ok_or_else(|| incompatible("missing developer hook marker"))
+    let [older, lazy] = found;
+    let (records, lazy) = if lazy.is_empty() {
+        (older, false)
+    } else {
+        (lazy, true)
+    };
+    if records.iter().any(|&(policy, _)| policy != b'T') {
+        return Err(incompatible("already personalized"));
+    }
+    match *records {
+        [(_, offset)] => Ok(Marker { offset, lazy }),
+        [] => Err(incompatible("missing developer hook marker")),
+        _ => Err(incompatible("duplicate developer hook marker")),
+    }
 }
 
 #[cfg(test)]
@@ -237,6 +243,24 @@ mod tests {
             memchr::memmem::find_iter(&binary, &RuntimeHooks::Disabled.record()).count(),
             2
         );
+    }
+
+    #[test]
+    fn text_after_the_comparison_constant_is_no_policy() {
+        let mut record = RUNTIME_HOOK_TEMPLATE.to_vec();
+        record.extend_from_slice(vellium_types::pack::v2::CAPABILITY);
+        for text in ["Tried", "0 bytes", "1 byte", "\0"] {
+            let constant = [&RUNTIME_HOOK_TEMPLATE[..31], text.as_bytes()].concat();
+            for parts in [[&record[..], &constant], [&constant, &record]] {
+                let mut binary = macho(object::macho::CPU_TYPE_ARM64, &parts.concat());
+                assert!(supports_lazy_pack(binary.as_slice()));
+                seal(&mut binary, true).unwrap();
+                let sealed = [&RuntimeHooks::Enabled.record()[..], &record[32..]].concat();
+                assert_eq!(memchr::memmem::find_iter(&binary, &sealed).count(), 1);
+                assert_eq!(memchr::memmem::find_iter(&binary, &constant).count(), 1);
+                assert!(seal(&mut binary, true).is_err(), "it has its policy");
+            }
+        }
     }
 
     #[test]
