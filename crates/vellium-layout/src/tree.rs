@@ -628,7 +628,14 @@ impl<'a> BoxTree<'a> {
     /// as far as one of them answers its parent differently than before.
     pub fn absorb(&mut self, rebuilt: Id) {
         let mut placed_by = Vec::from_iter(self[rebuilt].containing);
+        // A box that forgot an answer forgot it for all that is in it.
+        let mut forgetful = None;
         let mut next = Some(rebuilt);
+        while let Some(id) = next {
+            forgetful = Some(id).filter(|&id| self[id].cache.forgot).or(forgetful);
+            next = self.boxes.layout_parent(id);
+        }
+        next = Some(rebuilt);
         while let Some(id) = next {
             let parent = self.boxes.layout_parent(id);
             let node = &mut self[id];
@@ -641,10 +648,11 @@ impl<'a> BoxTree<'a> {
             let mut same = !std::mem::take(&mut node.restyled)
                 && node.limits.is_none()
                 && !node.escapes.percent
-                && !old.forgot
+                && forgetful.is_none()
                 && node.anchored.is_none()
                 && old.full.is_some()
                 && parent.is_none_or(|id| !self[id].content.holds_cells());
+            forgetful = forgetful.filter(|&last| last != id);
             for answer in old.sizes.iter().chain(old.full.as_deref()) {
                 if !same {
                     break;

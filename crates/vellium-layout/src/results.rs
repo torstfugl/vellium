@@ -19,9 +19,12 @@ const SIZES: usize = 64;
 pub(crate) struct Results {
     /// The last full layout.
     pub full: Option<Box<Answer>>,
+    /// Whether a box around measured itself with it, as one with a table does. That
+    /// one can remember what came of it for longer.
+    pub measured: bool,
     /// The sizes asked for, oldest first.
     pub sizes: Vec<Answer>,
-    /// Whether an older size made room for a newer one. The parent can still
+    /// Whether an older answer made room for a newer one. A box around can still
     /// go by it, so equal answers do not show that nothing changed.
     pub forgot: bool,
     /// The least and the greatest width of the content of a box that has a limit
@@ -100,12 +103,33 @@ impl Results {
         }
     }
 
-    pub fn store(&mut self, answer: Answer) {
+    /// Keeps an answer. `measures` is for one that a box around only measures
+    /// itself with.
+    pub fn store(&mut self, answer: Answer, measures: bool) {
         match answer.question.input.run_mode {
-            RunMode::PerformLayout => self.full = Some(Box::new(answer)),
+            RunMode::PerformLayout => {
+                self.forgot |= self.loses_full(&answer.question);
+                self.measured = measures;
+                self.full = Some(Box::new(answer));
+            }
             RunMode::ComputeSize => self.store_size(answer),
             RunMode::PerformHiddenLayout => {}
         }
+    }
+
+    /// Whether a box around can still go by the last full layout, which is for
+    /// another question and kept nowhere else.
+    fn loses_full(&self, question: &Question) -> bool {
+        self.full
+            .as_ref()
+            .filter(|_| self.measured)
+            .is_some_and(|full| {
+                let is_kept = |size: &Answer| {
+                    size.question.input.run_mode == RunMode::PerformLayout
+                        && size.question.is_like(&full.question)
+                };
+                !full.question.is_like(question) && !self.sizes.iter().any(is_kept)
+            })
     }
 
     fn store_size(&mut self, answer: Answer) {

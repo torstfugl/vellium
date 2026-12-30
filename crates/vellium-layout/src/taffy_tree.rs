@@ -222,6 +222,7 @@ impl BoxTree<'_> {
                 .get(&input, lines, subgrid.as_ref(), block.as_deref_mut())
         {
             let (output, used) = (answer.output.clone(), answer.used);
+            self[id].cache.measured |= full && !self.placing;
             self.counts.taffy_cache_hits += 1;
             self.pass_lines(id, &input, used);
             return (output, used);
@@ -261,12 +262,14 @@ impl BoxTree<'_> {
         let used = self.clamp.map(|clamp| clamp.used());
         self.clamp = around;
         self.placing = outer;
-        self[id].cache.store(Answer {
+        let answer = Answer {
             question,
             output: output.clone(),
             floats,
             used,
-        });
+        };
+        let measures = !self.placing;
+        self[id].cache.store(answer, measures);
         self.pass_lines(id, &input, used);
         (output, used)
     }
@@ -745,12 +748,14 @@ impl CacheTree for BoxTree<'_> {
             lines: None,
             subgrid: self[id].subgrid.clone(),
         };
-        self[id].cache.store(Answer {
+        let answer = Answer {
             question: Rc::new(question),
             output,
             floats: None,
             used: None,
-        });
+        };
+        let measures = !self.placing;
+        self[id].cache.store(answer, measures);
     }
     fn cache_clear(&mut self, id: Id) {
         self[id].cache.clear();

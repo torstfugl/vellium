@@ -3858,6 +3858,42 @@ fn a_float_that_grows_past_its_parent_is_beside_the_next_box() {
     ]);
 }
 
+/// A box is measured anew for a width that it had before an edit, also if the edit
+/// changed nothing at the width it had then.
+#[test]
+fn an_earlier_width_does_not_bring_back_an_earlier_height() {
+    let mut ops = Vec::new();
+    // A table lays cells on the baseline out to measure them.
+    for (name, parent, tag) in [
+        (100, super::BODY, "table"),
+        (101, 100, "tr"),
+        (102, 101, "td"),
+        (103, 102, "table"),
+        (104, 103, "tr"),
+        (105, 104, "div"),
+        (106, 105, "div"),
+    ] {
+        ops.extend([Op::Element(name, tag), Op::Insert(parent, name, 0)]);
+    }
+    // The table is as wide as this wants to be.
+    let long = "keeps every block in order while typing continues again";
+    ops.extend(block(107, "div", 106, long));
+    ops.extend(block(109, "div", 106, "keeps every block in order"));
+    let wide = Op::Resize(260.0, 480.0);
+    ops.extend([
+        wide.clone(),
+        Op::Frame(false, false),
+        Op::Resize(190.0, 480.0),
+        Op::Frame(false, false),
+        // It still has two lines here, and no longer one there.
+        Op::SetText(110, "keeps every block in order while".into()),
+        Op::Frame(false, false),
+        wide,
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
 /// A transition to `none` ends with that, not with a transform, filter or shadow
 /// that does nothing. Those would still hold the fixed boxes in the element.
 #[test]
