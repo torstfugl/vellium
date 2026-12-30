@@ -135,19 +135,22 @@ impl Token {
 pub(crate) struct Mark {
     /// Whether nothing else is in the box.
     pub empty: bool,
-    /// How the box aligns, if its line has to be as high as the text it could
-    /// have.
-    pub strut: Option<VerticalAlign>,
+    pub align: VerticalAlign,
+    /// Whether its line has to be as high as the text it could have.
+    pub is_strut: bool,
 }
 
 /// What the alignment of a box on a line depends on besides its own style,
 /// which can change without another layout of the text.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct AlignedIn {
     /// The font size of the element around it.
     pub font_size: f32,
     /// How the inline boxes around it align.
     pub outer: VerticalAlign,
+    /// The style of the one among them that is in the middle or at an edge of
+    /// the text around it.
+    pub by: Option<Css>,
 }
 
 impl Default for AlignedIn {
@@ -155,6 +158,7 @@ impl Default for AlignedIn {
         Self {
             font_size: 0.0,
             outer: VerticalAlign::BASELINE,
+            by: None,
         }
     }
 }
@@ -164,15 +168,18 @@ impl AlignedIn {
         Self {
             font_size: css.get_font().font_size.used_size.0.px(),
             outer,
+            by: None,
         }
     }
 }
 
 /// How a box with this style aligns. Shifts add up, as those of a link in a
 /// `<sup>` do.
-pub(crate) fn aligned(css: &Css, around: AlignedIn) -> VerticalAlign {
+pub(crate) fn aligned(css: &Css, around: &AlignedIn) -> VerticalAlign {
     use parley::{AlignmentBaseline, BaselineShift};
-    let AlignedIn { font_size, outer } = around;
+    let &AlignedIn {
+        font_size, outer, ..
+    } = around;
     let own = vellium_text::vertical_align(css);
     // Chromium's lengths are in 64ths of a pixel.
     let share = |parts: f32| (font_size / parts * 64.0).trunc() / 64.0 + 1.0;
@@ -570,6 +577,7 @@ pub(crate) struct Strut {
     pub extent: [f32; 2],
     /// How far a line with it reaches over and under the baseline.
     pub line: [f32; 2],
+    pub x_height: f32,
     pub used: bool,
 }
 
@@ -1595,22 +1603,40 @@ impl BoxTree<'_> {
         output
     }
 
-    /// Where the baseline of an inline box without text of its own is on a line.
-    pub fn strut_baseline(&mut self, id: Id, line: &parley::LineMetrics) -> Option<f32> {
+    /// How far above the baseline of a paragraph with the style `root` that of an
+    /// inline box without text of its own is, if it is not at an edge of the line.
+    fn raised(&mut self, css: &Css, align: VerticalAlign, root: &Css) -> Option<f32> {
         use parley::{AlignmentBaseline, BaselineShift};
-        let Content::InlineMark(Mark { strut, .. }) = self[id].content else {
+        let BaselineShift::Length(shift) = align.shift else {
             return None;
         };
-        let align = strut?;
-        let css = self[id].css.clone()?;
+        let [over, under] = self.strut(css).line;
+        let root = self.strut(root);
+        let [ascent, descent] = root.extent;
+        Some(match align.alignment {
+            AlignmentBaseline::Middle => shift + (root.x_height - over + under) / 2.0,
+            AlignmentBaseline::TextTop => shift + ascent - over,
+            AlignmentBaseline::TextBottom => shift + under - descent,
+            _ => shift,
+        })
+    }
+
+    /// Where the baseline of an inline box without text of its own is on a line
+    /// of a paragraph with the style `root`.
+    pub fn marked_baseline(&mut self, id: Id, line: &parley::LineMetrics, root: &Css) -> f32 {
+        use parley::BaselineShift;
+        let node = &self[id];
+        let (Content::InlineMark(mark), Some(css)) = (&node.content, &node.css) else {
+            return line.baseline;
+        };
+        let (align, css) = (mark.align, css.clone());
+        if let Some(raised) = self.raised(&css, align, root) {
+            return line.baseline - raised;
+        }
         let [over, under] = self.strut(&css).line;
-        match (align.alignment, align.shift) {
-            (_, BaselineShift::Top) => Some(line.block_min_coord + over),
-            (_, BaselineShift::Bottom) => Some(line.block_min_coord + line.line_height - under),
-            (AlignmentBaseline::Baseline, BaselineShift::Length(shift)) => {
-                Some(line.baseline - shift)
-            }
-            _ => None,
+        match align.shift {
+            BaselineShift::Bottom => line.block_min_coord + line.line_height - under,
+            _ => line.block_min_coord + over,
         }
     }
 
@@ -1620,26 +1646,26 @@ impl BoxTree<'_> {
         id: Id,
         index: usize,
         opens: Option<parley::Opens>,
+        root: &Css,
     ) -> Option<InlineBox> {
-        use parley::{AlignmentBaseline, BaselineShift};
+        let node = &self[id];
         let Content::InlineMark(Mark {
-            strut: Some(align), ..
-        }) = self[id].content
+            align,
+            is_strut: true,
+            ..
+        }) = node.content
         else {
             return None;
         };
-        let css = self[id].css.clone()?;
+        let css = node.css.clone()?;
         let [over, under] = self.strut(&css).line;
         let mut object = unsized_object(id, InlineBoxKind::OutOfFlow, index);
         object.height = over + under;
         // One with a box out of the flow in it goes along with that.
         object.opens = opens.unwrap_or(parley::Opens::Always);
-        match (align.alignment, align.shift) {
-            (_, BaselineShift::Top | BaselineShift::Bottom) => object.vertical_align = align,
-            (AlignmentBaseline::Baseline, BaselineShift::Length(shift)) => {
-                object.baseline = Some(over + shift);
-            }
-            _ => return None,
+        match self.raised(&css, align, root) {
+            Some(raised) => object.baseline = Some(over + raised),
+            None => object.vertical_align = align,
         }
         Some(object)
     }
@@ -1859,16 +1885,18 @@ impl BoxTree<'_> {
         let mut float_widths = Vec::new();
         // The lines in the boxes on a line do not count.
         let mut clamp = self.clamp.take();
-        for &Object {
-            index,
-            id: child,
-            kind,
-            around,
-            opens,
-            ..
-        } in &inline.objects
-        {
-            if let Some(object) = self.strut_object(child, index, opens) {
+        // Those of the boxes on its lines are other ones.
+        let root = css.clone();
+        for object in &inline.objects {
+            let &Object {
+                index,
+                id: child,
+                kind,
+                opens,
+                ..
+            } = object;
+            let around = &object.around;
+            if let Some(object) = self.strut_object(child, index, opens, &css) {
                 objects.push((object, Layout::new(), OofCandidates::NONE, 0.0));
                 continue;
             }
@@ -1986,9 +2014,17 @@ impl BoxTree<'_> {
                 .filter(|_| visible_overflow)
                 .map(|baseline| baseline + margin.top);
             let height = (computed.size.height + margin.top + margin.bottom).max(0.0);
+            let css = self[child].css.clone().expect("atomic inline style");
+            let mut around = around.clone();
+            if let Some(by) = around.by.take() {
+                let raised = self.raised(&by, around.outer, &root);
+                around.outer = raised.map_or(VerticalAlign::BASELINE, |raised| {
+                    let shift = parley::BaselineShift::Length(raised);
+                    VerticalAlign::new(parley::AlignmentBaseline::Baseline, shift)
+                });
+            }
+            let mut vertical_align = aligned(&css, &around);
             let resolve = |calc, basis| self.calcs.resolve(calc, basis);
-            let css = self[child].css.as_ref().expect("atomic inline style");
-            let mut vertical_align = aligned(css, around);
             // Parley rounds alignment offsets along with the line metrics,
             // where Chromium keeps fractional ones. Raising a box on the
             // baseline is the same as lowering its baseline inside it, which
@@ -2314,10 +2350,11 @@ impl BoxTree<'_> {
                         if let Content::InlineMark(mark) = self[child].content {
                             // Chromium scrolls to a box with something in it.
                             if !mark.empty
-                                && let Some(baseline) = self.strut_baseline(child, line.metrics())
-                                && let Some(css) = self[child].css.clone()
+                                && line.metrics().line_height > 0.0
+                                && let Some(own) = self[child].css.clone()
                             {
-                                let [ascent, descent] = self.strut(&css).extent;
+                                let baseline = self.marked_baseline(child, line.metrics(), &css);
+                                let [ascent, descent] = self.strut(&own).extent;
                                 boxes_reach.add(Rect {
                                     left: item.x,
                                     right: item.x,

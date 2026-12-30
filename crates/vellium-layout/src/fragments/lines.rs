@@ -277,7 +277,7 @@ impl Emitter<'_, '_> {
             }
             for child in std::mem::take(&mut carried) {
                 let start = kept[usize::from(layout.is_rtl())];
-                if let Content::InlineMark(mark) = self.tree[child].content {
+                if let Content::InlineMark(mark) = &self.tree[child].content {
                     if !mark.empty {
                         continue;
                     }
@@ -323,11 +323,14 @@ impl Emitter<'_, '_> {
                             continue;
                         }
                         let data = &self.tree[child];
-                        if let Content::InlineMark(mark) = data.content {
-                            let marked = data.owner;
-                            let own = self.tree.strut_baseline(child, metrics);
-                            strut_baselines.extend(own.map(|own| (marked, origin.y + own)));
-                            if !mark.empty {
+                        if let Content::InlineMark(mark) = &data.content {
+                            let (marked, is_empty) = (data.owner, mark.empty);
+                            let root = self.tree[node].css.clone();
+                            let baseline = root.map_or(metrics.baseline, |root| {
+                                self.tree.marked_baseline(child, metrics, &root)
+                            });
+                            strut_baselines.push((marked, origin.y + baseline));
+                            if !is_empty {
                                 continue;
                             }
                             // At the end of a line from the right it is on the left.

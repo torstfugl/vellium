@@ -435,6 +435,7 @@ impl BoxTree<'_> {
                 })
             });
             let extent = run.map_or([0.0; 2], |span| [span.ascent, span.descent]);
+            let x_height = run.map_or(0.0, |span| span.x_height);
             let line = line.map_or([0.0; 2], |line| {
                 let metrics = line.metrics();
                 let over = metrics.baseline - metrics.block_min_coord;
@@ -444,6 +445,7 @@ impl BoxTree<'_> {
                 _css: css.clone(),
                 extent,
                 line,
+                x_height,
                 used: true,
             }
         });

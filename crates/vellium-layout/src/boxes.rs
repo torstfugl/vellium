@@ -47,6 +47,8 @@ pub(crate) struct Builder<'a, 'b> {
     movers: Vec<Mover>,
     /// How the inline boxes around it align text in its block.
     align: VerticalAlign,
+    /// The style that puts them in the middle or at an edge of the text around.
+    aligned_by: Option<Css>,
 }
 
 impl<'a, 'b> Builder<'a, 'b> {
@@ -69,6 +71,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             markers: Vec::new(),
             movers: Vec::new(),
             align: VerticalAlign::BASELINE,
+            aligned_by: None,
         }
     }
 
@@ -512,13 +515,21 @@ impl<'a, 'b> Builder<'a, 'b> {
             let open = tokens.len();
             tokens.push(Token::Open(owner));
             let around = self.align;
-            self.align = aligned(&style, AlignedIn::new(css, around));
+            self.align = aligned(&style, &AlignedIn::new(css, around));
+            let aligned_around = self.aligned_by.clone();
+            let own = vellium_text::vertical_align(&style).alignment;
+            if own != parley::AlignmentBaseline::Baseline {
+                self.aligned_by = Some(style.clone());
+            }
             if self.align != around {
                 tokens.push(Token::Align(self.align));
             }
             // Text in it makes its lines high enough.
-            let strut = (!crate::paint::shares_lines(css, &style) && !self.has_text(owner))
-                .then_some(self.align);
+            let mark = Mark {
+                empty: false,
+                align: self.align,
+                is_strut: !crate::paint::shares_lines(css, &style) && !self.has_text(owner),
+            };
             let start = tokens.len();
             let before = (tokens.len(), self.tree[parent].children.len());
             let controls = bidi_controls(&style);
@@ -539,6 +550,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             if let Some(edge_style) = &edge_style {
                 self.inline_edge(owner, &style, edge_style, false, tokens);
             }
+            self.aligned_by = aligned_around;
             if self.align != around {
                 self.align = around;
                 tokens.push(Token::Align(around));
@@ -556,16 +568,15 @@ impl<'a, 'b> Builder<'a, 'b> {
                 let opened = inside
                     .iter()
                     .any(|token| matches!(token, Token::Positioned { .. } | Token::Float(_)));
-                let mark = Mark { empty: true, strut };
+                let mark = Mark {
+                    empty: true,
+                    ..mark
+                };
                 let id = self.inline_mark(owner, &style, mark);
                 tokens.push(Token::Mark { id, opened });
-            } else if strut.is_some()
+            } else if mark.is_strut
                 && matches!(tokens.get(open), Some(Token::Open(node)) if *node == owner)
             {
-                let mark = Mark {
-                    empty: false,
-                    strut,
-                };
                 let id = self.inline_mark(owner, &style, mark);
                 tokens.insert(start, Token::Strut(id));
             }
@@ -858,15 +869,14 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// A box on a line, in inline boxes of which the innermost has the style
     /// `around`.
     fn atomic(&self, id: Id, around: &Css, replaced: Option<NodeId>) -> Token {
-        // The middle or an edge of text is not that of a box.
-        let outer = match self.align.alignment {
-            parley::AlignmentBaseline::Baseline => self.align,
-            _ => VerticalAlign::BASELINE,
-        };
+        let is_shifted = self.align.alignment == parley::AlignmentBaseline::Baseline;
         Token::Box {
             id,
             replaced,
-            around: AlignedIn::new(around, outer),
+            around: AlignedIn {
+                by: self.aligned_by.clone().filter(|_| !is_shifted),
+                ..AlignedIn::new(around, self.align)
+            },
         }
     }
 
