@@ -38,7 +38,9 @@ pub(crate) mod flexbox;
 pub(crate) mod grid;
 
 pub use leaf::compute_leaf_layout;
-pub use oof::{OofLayoutResult, compute_oof_layout, compute_oof_layout_for_area, resolve_static_offset};
+pub use oof::{
+    AnchoredPlace, OofLayoutResult, compute_oof_layout, compute_oof_layout_for_area, resolve_static_offset, try_oof_place,
+};
 
 #[cfg(feature = "block_layout")]
 pub use self::block::{BlockContext, BlockFormattingContext, compute_block_align_content_offset, compute_block_layout};
@@ -125,6 +127,7 @@ pub fn compute_root_layout(
             // The initial containing block is not a scroll container
             Point { x: Overflow::Visible, y: Overflow::Visible },
             #[cfg(feature = "grid")]
+            None,
             None,
             |tree, inputs| root_is_cached = tree.cache_get(root, inputs).is_some(),
         );

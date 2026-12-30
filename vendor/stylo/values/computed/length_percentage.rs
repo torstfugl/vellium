@@ -596,6 +596,18 @@ pub struct CalcLengthPercentageResolution {
     pub percentage_used: bool,
 }
 
+/// What an `anchor()` or `anchor-size()` function asks for. An empty name is that of the default anchor.
+#[cfg(feature = "servo")]
+pub enum AnchorQuery<'a> {
+    /// The place of a side.
+    Side(&'a crate::values::DashedIdent, AnchorSide),
+    /// A size.
+    Size(
+        &'a crate::values::DashedIdent,
+        crate::values::generics::length::AnchorSizeKeyword,
+    ),
+}
+
 /// What anchor positioning functions are allowed to resolve in calc percentage
 /// values.
 #[repr(C)]
@@ -661,6 +673,40 @@ impl CalcLengthPercentage {
                 "resolve_map should turn percentages to lengths, and parsing should ensure that we don't end up with a number"
             );
         }
+    }
+
+    /// Replaces the anchor functions with what `answer` gives for them. Fails if one has no answer
+    /// and no fallback.
+    #[cfg(feature = "servo")]
+    pub fn resolve_anchors(
+        &self,
+        answer: &mut dyn FnMut(AnchorQuery) -> Option<Length>,
+    ) -> Result<LengthPercentage, ()> {
+        fn resolve(
+            node: &CalcNode,
+            answer: &mut dyn FnMut(AnchorQuery) -> Option<Length>,
+        ) -> Result<Option<CalcNode>, ()> {
+            let (length, fallback) = match node {
+                CalcNode::Anchor(f) => (
+                    answer(AnchorQuery::Side(&f.target_element.value, (&f.side).into())),
+                    f.fallback.as_ref(),
+                ),
+                CalcNode::AnchorSize(f) => (
+                    answer(AnchorQuery::Size(&f.target_element.value, f.size)),
+                    f.fallback.as_ref(),
+                ),
+                _ => return Ok(None),
+            };
+            if let Some(length) = length {
+                return Ok(Some(CalcNode::Leaf(ComputedLeaf::Length(length))));
+            }
+            let mut node = fallback.ok_or(())?.node.clone();
+            node.map_node(|node| resolve(node, answer))?;
+            Ok(Some(node))
+        }
+        let mut node = self.node.clone();
+        node.map_node(|node| resolve(node, answer))?;
+        Ok(LengthPercentage::new_calc(node, self.clamping_mode))
     }
 
     /// Return a clone of this node with all anchor functions computed and replaced with

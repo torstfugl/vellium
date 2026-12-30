@@ -685,6 +685,16 @@ impl<'a> Cascade<'a> {
         document.queried_style(node, pseudo, &self.stylist)
     }
 
+    /// The styles that `position-try-fallbacks` gives a box in place of its own.
+    pub fn position_fallbacks(
+        &self,
+        document: &Document,
+        node: NodeId,
+        style: &ComputedValues,
+    ) -> Vec<Arc<ComputedValues>> {
+        document.position_fallbacks(node, style, &self.stylist)
+    }
+
     /// The style of canvas text with a `font` and a letter spacing from
     /// [`Self::canvas_letter_spacing`], where an empty one is none.
     pub fn canvas_font(
@@ -1203,6 +1213,8 @@ pub(crate) fn enable_preferences() {
     // The document restyles what is in a container once layout knows its size.
     stylo_static_prefs::set_pref!("layout.css.container-queries.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
+    // Layout finds the anchors of out-of-flow boxes and tries their fallbacks.
+    stylo_static_prefs::set_pref!("layout.css.anchor-positioning.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.style-queries.enabled", true);
     // Paint and the GPU renderer filter what lies behind the box.
     stylo_static_prefs::set_pref!("layout.css.backdrop-filter.enabled", true);

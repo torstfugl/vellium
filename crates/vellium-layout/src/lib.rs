@@ -3,6 +3,7 @@
 
 mod accessibility;
 mod anchor;
+mod anchored;
 mod beside;
 mod boxes;
 mod canvas;
@@ -105,6 +106,8 @@ pub struct LayoutEngine {
     one_text_thread: bool,
     /// How much text goes to another thread at once instead of the usual, in tests.
     text_part: Option<usize>,
+    /// Whether boxes do not keep the fallbacks that they had.
+    forgets_fallbacks: bool,
     counts: LayoutCounts,
     /// The scrollbars the next update starts with, in tests.
     start: Option<scrollbars::Carried>,

@@ -358,7 +358,10 @@ fn justify_content_in(
     align
 }
 
-fn item_alignment(input: stylo::AlignFlags, is_horiz_rtl: bool) -> Option<taffy::AlignItems> {
+pub(crate) fn item_alignment(
+    input: stylo::AlignFlags,
+    is_horiz_rtl: bool,
+) -> Option<taffy::AlignItems> {
     let mut align = match input.value() {
         stylo::AlignFlags::AUTO => return None,
         stylo::AlignFlags::NORMAL => return Some(taffy::AlignItems::NORMAL),
@@ -373,7 +376,8 @@ fn item_alignment(input: stylo::AlignFlags, is_horiz_rtl: bool) -> Option<taffy:
         stylo::AlignFlags::LEFT => taffy::AlignItems::START,
         stylo::AlignFlags::RIGHT if is_horiz_rtl => taffy::AlignItems::START,
         stylo::AlignFlags::RIGHT => taffy::AlignItems::END,
-        stylo::AlignFlags::CENTER => taffy::AlignItems::CENTER,
+        // Without an anchor it is centered in its container.
+        stylo::AlignFlags::CENTER | stylo::AlignFlags::ANCHOR_CENTER => taffy::AlignItems::CENTER,
         stylo::AlignFlags::BASELINE => taffy::AlignItems::BASELINE,
         // Taffy does not support last-baseline alignment, so map it to its
         // fallback alignment of `self-end` (https://www.w3.org/TR/css-align-3/#baseline-values)
@@ -624,9 +628,27 @@ impl Calcs {
         }
     }
 
+    /// A `calc()` with anchor functions as it is without any anchor, which is so
+    /// for all boxes in the flow. An anchored box gets its lengths later.
+    fn unanchored(&mut self, value: &stylo::LengthPercentage) -> Option<LengthPercentage> {
+        let stylo::UnpackedLengthPercentage::Calc(calc) = value.unpack() else {
+            return None;
+        };
+        let value = calc.resolve_anchors(&mut |_| None).ok()?;
+        Some(self.length(&value))
+    }
+
     fn fallback(&mut self, value: &stylo::Size) -> LengthPercentageAuto {
         match value {
             stylo::Size::LengthPercentage(value) => self.length(&value.0).into(),
+            stylo::Size::AnchorSizeFunction(function) => {
+                let fallback = function.fallback.as_ref();
+                fallback.map_or(LengthPercentageAuto::AUTO, |value| self.fallback(value))
+            }
+            stylo::Size::AnchorContainingCalcFunction(value) => {
+                let length = self.unanchored(&value.0);
+                length.map_or(LengthPercentageAuto::AUTO, Into::into)
+            }
             _ => LengthPercentageAuto::AUTO,
         }
     }
@@ -634,6 +656,14 @@ impl Calcs {
     fn max(&mut self, value: &stylo::MaxSize) -> LengthPercentageAuto {
         match value {
             stylo::MaxSize::LengthPercentage(value) => self.length(&value.0).into(),
+            stylo::MaxSize::AnchorSizeFunction(function) => {
+                let fallback = function.fallback.as_ref();
+                fallback.map_or(LengthPercentageAuto::AUTO, |value| self.max(value))
+            }
+            stylo::MaxSize::AnchorContainingCalcFunction(value) => {
+                let length = self.unanchored(&value.0);
+                length.map_or(LengthPercentageAuto::AUTO, Into::into)
+            }
             _ => LengthPercentageAuto::AUTO,
         }
     }
@@ -655,21 +685,48 @@ impl Calcs {
                 }
             },
             stylo::Size::Stretch | stylo::Size::WebkitFillAvailable => Dimension::stretch(),
-            _ => Dimension::AUTO,
+            stylo::Size::AnchorSizeFunction(function) => {
+                let fallback = function.fallback.as_ref();
+                fallback.map_or(Dimension::AUTO, |value| self.dimension(value))
+            }
+            stylo::Size::AnchorContainingCalcFunction(value) => {
+                let length = self.unanchored(&value.0);
+                length.map_or(Dimension::AUTO, Into::into)
+            }
         }
     }
 
     fn margin(&mut self, value: &stylo::MarginVal) -> LengthPercentageAuto {
         match value {
             stylo::MarginVal::LengthPercentage(value) => self.length(value).into(),
-            _ => LengthPercentageAuto::AUTO,
+            stylo::MarginVal::Auto => LengthPercentageAuto::AUTO,
+            stylo::MarginVal::AnchorSizeFunction(function) => {
+                let fallback = function.fallback.as_ref();
+                fallback.map_or(LengthPercentageAuto::ZERO, |value| self.margin(value))
+            }
+            stylo::MarginVal::AnchorContainingCalcFunction(value) => {
+                let length = self.unanchored(value);
+                length.map_or(LengthPercentageAuto::ZERO, Into::into)
+            }
         }
     }
 
     fn inset(&mut self, value: &stylo::InsetVal) -> LengthPercentageAuto {
         match value {
             stylo::InsetVal::LengthPercentage(value) => self.length(value).into(),
-            _ => LengthPercentageAuto::AUTO,
+            stylo::InsetVal::Auto => LengthPercentageAuto::AUTO,
+            stylo::InsetVal::AnchorFunction(function) => {
+                let fallback = function.fallback.as_ref();
+                fallback.map_or(LengthPercentageAuto::AUTO, |value| self.inset(value))
+            }
+            stylo::InsetVal::AnchorSizeFunction(function) => {
+                let fallback = function.fallback.as_ref();
+                fallback.map_or(LengthPercentageAuto::AUTO, |value| self.inset(value))
+            }
+            stylo::InsetVal::AnchorContainingCalcFunction(value) => {
+                let length = self.unanchored(value);
+                length.map_or(LengthPercentageAuto::AUTO, Into::into)
+            }
         }
     }
 

@@ -93,7 +93,7 @@ pub(crate) struct Reach {
 }
 
 /// Transforms do not apply to lines, segments and inline boxes.
-fn is_transformed(node: &BoxNode) -> bool {
+pub(crate) fn is_transformed(node: &BoxNode) -> bool {
     !matches!(
         node.content,
         Content::Inline(_) | Content::InlineEdge(_) | Content::InlineMark(_) | Content::Segment(_)
@@ -198,7 +198,7 @@ pub(crate) fn scrolls(style: &taffy::Style<style::Atom>) -> bool {
     style.overflow.x.is_scroll_container() || style.overflow.y.is_scroll_container()
 }
 
-fn moved(rect: Rect<f32>, by: Point<f32>) -> Rect<f32> {
+pub(crate) fn moved(rect: Rect<f32>, by: Point<f32>) -> Rect<f32> {
     Rect {
         left: rect.left + by.x,
         right: rect.right + by.x,

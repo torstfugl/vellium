@@ -147,6 +147,11 @@ struct OofAxis {
     reversed: bool,
     /// Whether the containing block is a scroll container which scrolls in this axis
     is_scroll_axis: bool,
+    /// Vellium: the containing block that an area beside an anchor was cut from. A box that is too
+    /// large for the area can go on in it.
+    limit: Line<f32>,
+    /// Vellium: the middle of the anchor that the box is centered on, if it is
+    center: Option<f32>,
 }
 
 impl OofAxis {
@@ -275,6 +280,20 @@ impl OofAxis {
             (Some(_), None) => imcb.start + margin.start,
             (None, Some(_)) => imcb.end - size - margin.end,
             (Some(_), Some(_)) => {
+                // Vellium: centered on an anchor, as far as there is room
+                if let Some(center) = self.center {
+                    let size = size + margin.start + margin.end;
+                    let start = center - size / 2.0;
+                    let limit = Line { start: imcb.start.min(self.limit.start), end: f32_max(imcb.end, self.limit.end) };
+                    let room = if size <= imcb.end - imcb.start { imcb } else { limit };
+                    let start = match self.safety {
+                        AlignmentSafety::Unsafe => start,
+                        _ if size > room.end - room.start => align_in_line(room, size, self.start_edge()),
+                        _ => f32_max(start.min(room.end - size), room.start),
+                    };
+                    return start + margin.start;
+                }
+
                 // Auto margins have already absorbed all of the free space
                 if self.margin.start.is_none() || self.margin.end.is_none() {
                     return imcb.start + margin.start;
@@ -299,7 +318,8 @@ impl OofAxis {
                             // The overflow limit rect is the bounding rect of the IMCB and the
                             // containing block, extended to infinity in the scrollable direction
                             // of a scroll container
-                            let mut limit = Line { start: imcb.start.min(0.0), end: f32_max(imcb.end, self.cb_size) };
+                            let mut limit =
+                                Line { start: imcb.start.min(self.limit.start), end: f32_max(imcb.end, self.limit.end) };
                             if self.is_scroll_axis {
                                 if self.reversed {
                                     limit.start = f32::NEG_INFINITY;
@@ -463,6 +483,42 @@ fn compute_oof_layout_for_area_with_origin(
     OofLayoutResult { hoisted, unclaimed, scrollable_overflow_rect }
 }
 
+/// Vellium: where a box goes whose place depends on others, its anchors. All of it is relative to the
+/// border box of the containing block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnchoredPlace {
+    /// The area that takes the place of the containing block
+    pub area: OofPositioningArea,
+    /// The containing block that the area is in
+    pub limit: Rect<f32>,
+    /// The middle of the anchor, in the axes in which the box is centered on that
+    pub center: Point<Option<f32>>,
+}
+
+/// Vellium: lays a box out for a possible place, and gives back its layout and the area that it should
+/// be in. This is not its last layout.
+pub fn try_oof_place(
+    tree: &mut impl LayoutContainingBlock,
+    candidate: OofCandidate,
+    place: &AnchoredPlace,
+    direction: Direction,
+    container_overflow: Point<Overflow>,
+) -> (Layout, Rect<f32>) {
+    let tried = layout_oof_box(
+        tree,
+        candidate,
+        place.area.size,
+        place.area.offset,
+        direction,
+        container_overflow,
+        #[cfg(feature = "grid")]
+        None,
+        Some(place),
+        |_, _| {},
+    );
+    (tried.layout, tried.inset_area)
+}
+
 /// The result of laying out a single out-of-flow box with [`layout_oof_box`].
 pub(crate) struct OofBoxLayout {
     /// The box's final layout (its `location` is relative to the containing block's border box)
@@ -470,6 +526,8 @@ pub(crate) struct OofBoxLayout {
     /// Out-of-flow candidates surfaced from within the box's subtree, with anchors relative to
     /// the box's own border box
     pub surfaced: OofCandidates,
+    /// Vellium: the containing block without the insets, relative to the owner's border box
+    pub inset_area: Rect<f32>,
     /// The box's `overflow` style
     #[cfg(feature = "content_size")]
     pub overflow: Point<Overflow>,
@@ -499,6 +557,7 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
     direction: Direction,
     container_overflow: Point<Overflow>,
     #[cfg(feature = "grid")] grid_owner: Option<NodeId>,
+    place: Option<&AnchoredPlace>,
     before_layout: impl FnOnce(&mut Tree, &LayoutInput),
 ) -> OofBoxLayout {
     let child_style = tree.get_oof_item_style(candidate.node);
@@ -528,6 +587,17 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         }
         _ => (area_size, area_offset),
     };
+    let (area_size, area_offset) = place.map_or((area_size, area_offset), |place| (place.area.size, place.area.offset));
+    let limit = place.map_or(
+        Rect { left: 0.0, right: area_size.width, top: 0.0, bottom: area_size.height },
+        |place| Rect {
+            left: place.limit.left - area_offset.x,
+            right: place.limit.right - area_offset.x,
+            top: place.limit.top - area_offset.y,
+            bottom: place.limit.bottom - area_offset.y,
+        },
+    );
+    let center = place.map_or(Point { x: None, y: None }, |place| place.center);
     let area_width = area_size.width;
     let area_height = area_size.height;
 
@@ -606,6 +676,8 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         is_inline: true,
         reversed: direction.is_rtl(),
         is_scroll_axis: container_overflow.x.is_scroll_container(),
+        limit: limit.horizontal_components(),
+        center: center.x.map(|center| center - area_offset.x),
     };
     let vertical = OofAxis {
         cb_size: area_height,
@@ -617,6 +689,8 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         is_inline: false,
         reversed: false,
         is_scroll_axis: container_overflow.y.is_scroll_container(),
+        limit: limit.vertical_components(),
+        center: center.y.map(|center| center - area_offset.y),
     };
     let stretch_fit_size = Size { width: horizontal.stretch_fit_size(), height: vertical.stretch_fit_size() };
     // The space available to the box's border box is its stretch-fit size (the IMCB minus its
@@ -757,15 +831,36 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
         margin: resolved_margin,
     };
     tree.set_unrounded_layout(candidate.node, &layout);
+    let [x, y] = [horizontal, vertical].map(|axis| match (axis.inset.start, axis.inset.end) {
+        // Insets that leave less than nothing have no room for a box
+        (Some(start), Some(end)) => Line { start, end: axis.cb_size - end },
+        _ => axis.inset_modified_containing_block(),
+    });
 
     OofBoxLayout {
         layout,
+        inset_area: Rect {
+            left: x.start + area_offset.x,
+            right: x.end + area_offset.x,
+            top: y.start + area_offset.y,
+            bottom: y.end + area_offset.y,
+        },
         surfaced: layout_output.oof_candidates.take(),
         #[cfg(feature = "content_size")]
         overflow,
         #[cfg(feature = "content_size")]
         contain,
     }
+}
+
+/// Whether the current node is the containing block of an out-of-flow box.
+fn claims_box(
+    tree: &impl LayoutContainingBlock,
+    claims: ContainingBlockClaims,
+    candidate: &OofCandidate,
+    node_id: NodeId,
+) -> bool {
+    claims.for_position(candidate.position) && !tree.passes(candidate.node, node_id)
 }
 
 /// Perform final layout on the out-of-flow candidates for which the current node is the
@@ -826,29 +921,48 @@ pub(crate) fn perform_oof_layout(
     };
 
     // Split the candidate list into an initial work list of claimed candidates and the unclaimed
-    // remainder. Further claimed candidates surfaced while laying out a claimed box are appended
-    // to the work list (Blink-style re-sweep).
-    let mut worklist: Vec<OofCandidate> = Vec::new();
-    for candidate in candidates {
-        if claims.for_position(candidate.position) && !tree.passes(candidate.node, node_id) {
-            worklist.push(*candidate);
-        } else {
-            unclaimed.push(*candidate);
+    // remainder. Vellium: the last one of the list is next. Further claimed candidates surfaced while
+    // laying out a claimed box come right after that, so that all of them are in document order, but for
+    // those in the top layer.
+    let mut worklist: Vec<(OofCandidate, bool)> = Vec::new();
+    let mut top_layer: Vec<(u32, OofCandidate)> = Vec::new();
+    for candidate in candidates.iter().rev() {
+        if !claims_box(tree, claims, candidate, node_id) {
+            continue;
         }
+        match tree.top_layer_place(candidate.node) {
+            Some(place) => top_layer.push((place, *candidate)),
+            None => worklist.push((*candidate, false)),
+        }
+    }
+    for candidate in candidates.iter().filter(|candidate| !claims_box(tree, claims, candidate, node_id)) {
+        unclaimed.push(*candidate);
     }
 
     #[cfg(not(feature = "grid"))]
     let _ = node_id;
 
-    let mut index = 0;
-    while index < worklist.len() {
-        let candidate = worklist[index];
-        index += 1;
+    loop {
+        if worklist.is_empty()
+            && let Some(lowest) = (0..top_layer.len()).min_by_key(|&index| top_layer[index].0)
+        {
+            worklist.push((top_layer.swap_remove(lowest).1, true));
+        }
+        let Some((candidate, is_late)) = worklist.pop() else { break };
+        // Vellium: a box that the container does not scroll cannot be scrolled to
+        let container_overflow = if tree.adds_overflow(node_id, &candidate) {
+            container_overflow
+        } else {
+            Point { x: Overflow::Visible, y: Overflow::Visible }
+        };
+        let area = OofPositioningArea { size: area_size, offset: area_offset };
+        let place = tree.place_by_anchors(node_id, &candidate, is_late, area, direction, container_overflow);
         hoisted.push(candidate.node);
 
         let OofBoxLayout {
             layout,
             surfaced,
+            inset_area: _,
             #[cfg(feature = "content_size")]
             overflow,
             #[cfg(feature = "content_size")]
@@ -862,6 +976,7 @@ pub(crate) fn perform_oof_layout(
             container_overflow,
             #[cfg(feature = "grid")]
             Some(node_id),
+            place.as_ref(),
             |_, _| {},
         );
         let location = layout.location;
@@ -873,18 +988,23 @@ pub(crate) fn perform_oof_layout(
         if !surfaced.is_empty() {
             surfaced.translate(location);
             for surfaced_candidate in surfaced.iter() {
-                if claims.for_position(surfaced_candidate.position)
-                    && !tree.passes(surfaced_candidate.node, node_id)
-                {
-                    worklist.push(*surfaced_candidate);
-                } else {
+                if !claims_box(tree, claims, surfaced_candidate, node_id) {
                     unclaimed.push(*surfaced_candidate);
+                }
+            }
+            for surfaced_candidate in surfaced.iter().rev() {
+                if !claims_box(tree, claims, surfaced_candidate, node_id) {
+                    continue;
+                }
+                match tree.top_layer_place(surfaced_candidate.node) {
+                    Some(place) => top_layer.push((place, *surfaced_candidate)),
+                    None => worklist.push((*surfaced_candidate, true)),
                 }
             }
         }
 
         #[cfg(feature = "content_size")]
-        {
+        if tree.adds_overflow(node_id, &candidate) {
             let relative_location = Point { x: location.x - area_offset.x, y: location.y - area_offset.y };
             absolute_overflow_rect = absolute_overflow_rect.union(compute_scrollable_overflow_contribution(
                 relative_location,

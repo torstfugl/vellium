@@ -35,6 +35,7 @@ use vellium_types::{
 use crate::{
     ImageEvent, LayoutEngine,
     anchor::{Anchoring, Edits},
+    anchored::Shifted,
     canvas::CanvasSubmit,
     font_loads::{FontCompletion, FontLoads, FontMutation},
     image_loads::ImageLoads,
@@ -790,6 +791,14 @@ impl<'pack> StaticDocument<'pack> {
         self
     }
 
+    /// Lets a box keep the `position-try-fallbacks` option it had for as long as
+    /// that fits, or goes through them anew in each layout, to compare an edited
+    /// document with a new one.
+    pub fn with_kept_fallbacks(mut self, keeps: bool) -> Self {
+        self.layout.forgets_fallbacks = !keeps;
+        self
+    }
+
     /// What the last layout pass did. Updates and queries that change
     /// nothing run none.
     pub fn layout_counts(&self) -> crate::LayoutCounts {
@@ -908,6 +917,52 @@ impl<'pack> StaticDocument<'pack> {
     /// Restyles what is in containers that came out of the layout with another
     /// size, and lays that out, until all of them have the size that the styles
     /// in them went by. Adds to the changes that the first layout was for.
+    /// How far scrolling moves boxes from where the layout has them.
+    fn scrolled_shifts(&self) -> FxHashMap<Shifted, Point> {
+        let back = |by: Point| Point { x: -by.x, y: -by.y };
+        let scrolled = self.scroll.scrolled();
+        let inside = scrolled.map(|(owner, by)| (Shifted::Inside(owner), back(by)));
+        let geometry = self.geometry();
+        let sticky = self.layout.sticky_owners().filter_map(|owner| {
+            let by = geometry.sticky(geometry.boxes(owner).next()?);
+            (by != Point::default()).then_some((Shifted::Sticky(owner), by))
+        });
+        inside.chain(sticky).collect()
+    }
+
+    /// Places the boxes again whose anchors scrolled away from them.
+    fn follow_scrolled_anchors(
+        &mut self,
+        input: &FrameInput<'_>,
+        origin: Instant,
+    ) -> Result<(), EngineError> {
+        if !self.layout.has_anchored_boxes() {
+            return Ok(());
+        }
+        // A box that is placed elsewhere can change how far others scroll.
+        for _ in 0..4 {
+            let shifts = self.scrolled_shifts();
+            if !self.layout.scroll_anchors(shifts) {
+                break;
+            }
+            let changes = LayoutChanges::default();
+            self.layout.update(
+                &self.document,
+                &self.cascade,
+                input.tick.viewport.css,
+                Some(&changes),
+                !self.full_layout,
+                &mut self.snapshot,
+            );
+            self.publish_fragments(input, origin, &Edits::new(&changes))?;
+            self.repaint = true;
+            if let Some(cache) = &mut self.accessibility {
+                cache.semantics.pending = true;
+            }
+        }
+        Ok(())
+    }
+
     fn settle_containers(
         &mut self,
         viewport: Viewport,
@@ -1279,6 +1334,7 @@ impl DocumentEngine for StaticDocument<'_> {
             let scrolled = self.apply_scroll_commands(input, false);
             if scrolled {
                 self.snapshot.scroll_revision = self.snapshot.scroll_revision.wrapping_add(1);
+                self.follow_scrolled_anchors(input, origin)?;
             }
             if scrolled || self.uploads.is_enlarging() {
                 // Scaled text can have come near the screen.
@@ -1350,6 +1406,7 @@ impl DocumentEngine for StaticDocument<'_> {
             );
         }
         self.publish_fragments(input, origin, &edits)?;
+        self.follow_scrolled_anchors(input, origin)?;
         if let Some(caret) = &mut self.snapshot.caret {
             caret.edit_revision = self.caret_edit_revision;
         }
@@ -1747,6 +1804,10 @@ impl DocumentEngine for StaticDocument<'_> {
                 (
                     (!style_only).then(|| self.geometry()).as_ref(),
                     self.part_fragment(node).filter(|_| !style_only).as_ref(),
+                    pseudo
+                        .is_none()
+                        .then(|| self.layout.anchored_insets(node))
+                        .flatten(),
                 ),
                 node,
                 pseudo,

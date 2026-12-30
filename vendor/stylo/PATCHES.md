@@ -386,3 +386,11 @@ Interpolated to its end, one to `transform: none` left an identity matrix behind
 which holds absolutely positioned boxes and stacks. An animation that fills gives
 the interpolated value of its first or last keyframe, as in Chromium, where such
 a matrix stays.
+## Resolve anchor functions in Servo builds
+
+In `values/computed/length_percentage.rs`, `CalcLengthPercentage` can replace
+the `anchor()` and `anchor-size()` functions in a `calc()` with lengths from the
+embedding layout engine, as it does for Gecko. In `values/specified/position.rs`,
+`ScopedNameList` tells whether it has a name. The layout engine finds the anchors,
+and reads all else of anchor positioning from the computed values. A flip of a
+`position-area` with one keyword, such as `top`, flips the axis of that keyword.

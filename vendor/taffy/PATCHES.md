@@ -84,3 +84,9 @@ with `Vellium:` marks it. The tests are in
   a tree that keeps layouts has to compare them as well. `Style::subgrid` has the
   line names. A grid that asks for tracks and has no grid around it gets narrow
   ones, as in Chromium.
+- `oof.rs`: `perform_oof_layout` asks the tree for the place of each box just before
+  its layout, with `place_by_anchors` in `traits.rs`, and `try_oof_place` lays one out
+  for a place that it may get. A box can be centered on a point, and one that is too
+  large for its area goes on in the containing block. The boxes come in document
+  order, those that come out of others too, and then those in the top layer.
+  `adds_overflow` leaves the fixed boxes out of what the root scrolls.

@@ -111,6 +111,16 @@ impl ScrollState {
         scrolling.chain(stopped).collect()
     }
 
+    /// How far each box is scrolled that is.
+    pub fn scrolled(&self) -> impl Iterator<Item = (NodeId, Point)> + '_ {
+        let positions = self.positions.iter();
+        positions
+            .filter(|(owner, at)| {
+                at.offset != Point::default() && self.fragments.contains_key(owner)
+            })
+            .map(|(&owner, at)| (owner, at.offset))
+    }
+
     pub fn forget(&mut self, owner: NodeId) {
         self.positions.remove(&owner);
     }

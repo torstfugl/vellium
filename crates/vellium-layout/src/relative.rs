@@ -138,6 +138,19 @@ impl Relative {
         ]
     }
 
+    /// The border box around all of it, for the boxes that it is an anchor of.
+    pub fn bounds(&self, basis: Option<f32>, calcs: &Calcs) -> Option<Rect<f32>> {
+        let [padding, border] = self.edges(basis, calcs);
+        let edges = padding + border;
+        let rects = self.pieces.iter().map(|piece| Rect {
+            left: self.offset.x + piece.x[0],
+            right: self.offset.x + piece.x[1],
+            top: self.offset.y + piece.y[0] - edges.top,
+            bottom: self.offset.y + piece.y[1] + edges.bottom,
+        });
+        rects.reduce(Rect::union)
+    }
+
     /// The containing block for absolute boxes: from the start of the first
     /// piece to the end of the last one, inside the borders.
     fn area(&self, basis: Option<f32>, rtl: bool, calcs: &Calcs) -> Option<OofPositioningArea> {
@@ -199,12 +212,22 @@ impl BoxTree<'_> {
         if *node.movers == *movers {
             return;
         }
+        let is_anchor = |mover: &Mover| crate::anchored::has_anchor_name(&mover.css);
+        // A new box is noted when it is in its place.
+        let is_named = !node.fresh && node.movers.iter().chain(movers).any(is_anchor);
+        if is_named {
+            self.anchors.forget(id, &self.boxes[id]);
+        }
+        let node = &mut self[id];
         node.movers = movers.into();
         node.claims = crate::css::containing_block_claims(
             node.css.as_ref().expect("a block-level box's style"),
         );
         node.claims.absolute |= movers.iter().any(Mover::is_relative);
         node.cache.clear();
+        if is_named {
+            self.anchors.note(id, &self.boxes[id]);
+        }
         self.boxes.mark_stale(id);
     }
 

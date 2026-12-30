@@ -392,6 +392,83 @@ const QUERIES: [&str; 14] = [
     "@container style(--x: purple)",
 ];
 
+/// Anchors, and boxes beside them.
+const ANCHORS: [Declaration; 73] = [
+    ("anchor-name", "--a"),
+    ("anchor-name", "--a"),
+    ("anchor-name", "--a"),
+    ("anchor-name", "--b"),
+    ("anchor-name", "--b"),
+    ("anchor-name", "--a, --b"),
+    ("anchor-name", "none"),
+    ("anchor-scope", "--a"),
+    ("anchor-scope", "all"),
+    ("anchor-scope", "none"),
+    ("position", "absolute"),
+    ("position", "absolute"),
+    ("position", "absolute"),
+    ("position", "absolute"),
+    ("position", "fixed"),
+    ("position", "relative"),
+    ("position", "relative"),
+    ("position", "sticky"),
+    ("position", "static"),
+    ("position-anchor", "--a"),
+    ("position-anchor", "--a"),
+    ("position-anchor", "--a"),
+    ("position-anchor", "--b"),
+    ("position-anchor", "--b"),
+    ("position-anchor", "auto"),
+    ("position-area", "top"),
+    ("position-area", "right"),
+    ("position-area", "bottom span-right"),
+    ("position-area", "left center"),
+    ("position-area", "span-all"),
+    ("position-area", "none"),
+    ("top", "anchor(bottom)"),
+    ("top", "anchor(--b top, 5px)"),
+    ("left", "anchor(right)"),
+    ("left", "anchor(--a 30%)"),
+    ("right", "anchor(left)"),
+    ("bottom", "anchor(top)"),
+    ("bottom", "calc(anchor(--a top) + 4px)"),
+    ("top", "auto"),
+    ("left", "auto"),
+    ("top", "3px"),
+    ("width", "anchor-size(width)"),
+    ("height", "anchor-size(--b height, 20px)"),
+    ("max-width", "anchor-size(height)"),
+    ("width", "80px"),
+    ("height", "40px"),
+    ("width", "auto"),
+    ("margin-top", "anchor-size(--a height)"),
+    ("justify-self", "anchor-center"),
+    ("align-self", "anchor-center"),
+    ("align-self", "stretch"),
+    ("align-self", "normal"),
+    ("position-try-fallbacks", "flip-block"),
+    ("position-try-fallbacks", "flip-inline, flip-block"),
+    ("position-try-fallbacks", "bottom, right"),
+    ("position-try-fallbacks", "--x"),
+    ("position-try-fallbacks", "none"),
+    ("position-try-order", "most-height"),
+    ("position-try-order", "normal"),
+    ("position-visibility", "always"),
+    ("position-visibility", "no-overflow"),
+    ("position-visibility", "anchors-visible"),
+    ("overflow", "auto"),
+    ("overflow", "hidden"),
+    ("overflow", "visible"),
+    ("transform", "translate(9px, 5px)"),
+    ("transform", "none"),
+    ("visibility", "hidden"),
+    ("visibility", "visible"),
+    ("display", "grid"),
+    ("display", "inline"),
+    ("display", "none"),
+    ("display", "block"),
+];
+
 /// Floats, and what decides where they go and what is beside them.
 const FLOATS: [Declaration; 45] = [
     ("float", "left"),
@@ -859,7 +936,8 @@ impl<'a> Side<'a> {
         let mut edits = Edits::new();
         let sheets = std::array::from_fn(|_| edits.create_sheet("none {}"));
         Self {
-            engine: accessibility::engine(pack),
+            // A new document knows of no fallback that a box had before.
+            engine: accessibility::engine(pack).with_kept_fallbacks(false),
             edits,
             names: pack_ids.clone(),
             ids: pack_ids,
@@ -2288,6 +2366,8 @@ struct Author<'a> {
     top_layer: bool,
     /// Whether most of the page has styles from `LINES`.
     lines: bool,
+    /// Whether most styles are those of anchors and what is beside them.
+    anchors: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2302,6 +2382,7 @@ enum Most {
     Texts,
     TopLayer,
     Lines,
+    Anchors,
 }
 
 impl Author<'_> {
@@ -2388,6 +2469,8 @@ impl Author<'_> {
             self.random.pick(&FLOATS)
         } else if self.grids && self.random.below(3) != 0 {
             self.random.pick(&GRIDS)
+        } else if self.anchors && self.random.below(3) != 0 {
+            self.random.pick(&ANCHORS)
         } else if self.texts && self.random.below(3) != 0 {
             self.random.pick(&TEXTS)
         } else if self.lines && self.random.below(4) != 0 {
@@ -2877,6 +2960,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         texts: most == Most::Texts,
         top_layer: most == Most::TopLayer,
         lines: most == Most::Lines,
+        anchors: most == Most::Anchors,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -3029,7 +3113,8 @@ fn run_seeds(variable: &str, usual: &str, most: Most, overlay: bool) {
     let is_usual = seeds.is_err();
     let seeds = seeds.unwrap_or_else(|_| usual.into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
-    let pack = Fixture::new("").pack();
+    let pack =
+        Fixture::new("@position-try --x { inset: auto; top: anchor(top); width: 30px }").pack();
     let mut paths = Paths::default();
     let mut failures = Vec::new();
     for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
@@ -3079,6 +3164,11 @@ fn float_edits_give_what_a_new_document_gives() {
 #[test]
 fn grid_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_GRID_SEEDS", "0..6", Most::Grids, false);
+}
+
+#[test]
+fn anchor_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_ANCHOR_SEEDS", "0..6", Most::Anchors, false);
 }
 
 #[test]

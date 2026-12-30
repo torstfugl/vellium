@@ -42,7 +42,11 @@ const CONTAINER_RULES = [
   ["(block-size <= 100px)", "display: inline-block; height: 10cqmax"],
   ["a, (width > 150px)", "container-type: normal; padding-left: 10cqmin"],
 ];
+/** `pages::check_cases` has the same. */
+const POSITION_TRY_RULES = `@position-try --x { position-area: bottom right; margin: 3px; width: 60px }
+@position-try --y { inset: auto; top: anchor(bottom); right: anchor(right); width: 80px; min-height: 30px }`;
 const CSS = `body { margin: 0; overflow: hidden; font: 15px/20px "Liberation Sans" }
+${POSITION_TRY_RULES}
 ${CONTAINER_RULES.map(([query, style], index) => `@container ${query} { [style*="--q: ${index};"] { ${style.replace(/;|$/g, " !important$&")} } }`).join("\n")}`;
 const VIEWPORT = { width: 640, height: 480 };
 const FIELDS = ["x", "y", "width", "height", "clientWidth", "clientHeight", "scrollWidth", "scrollHeight"];
@@ -64,7 +68,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -155,6 +159,41 @@ const KINDS = {
     if (r.chance(0.05)) out.push(`contain: ${r.pick(["layout", "paint", "style", "inline-size"])}`);
     if (r.chance(0.08)) out.push(`justify-self: ${r.pick(["center", "end"])}`);
     if (r.chance(0.08)) out.push(`align-self: ${r.pick(["center", "end", "baseline"])}`);
+    return out;
+  },
+  /** Anchors, and out-of-flow boxes beside them. */
+  anchor(r) {
+    const out = [];
+    const name = () => r.pick(["--a", "--a", "--b"]);
+    const own = () => r.pick(["", "", "", `${name()} `]);
+    if (r.chance(0.4)) out.push(`anchor-name: ${r.pick([name(), name(), "--a, --b"])}`);
+    if (r.chance(0.06)) out.push(`anchor-scope: ${r.pick(["--a", "--b", "all"])}`);
+    if (!r.chance(0.45)) return r.chance(0.25) ? [...out, "position: relative"] : out;
+    out.push(`position: ${r.pick(["absolute", "absolute", "absolute", "fixed"])}`);
+    if (r.chance(0.92)) out.push(`position-anchor: ${name()}`);
+    const area = () => r.pick(["top", "right", "bottom", "left", "center", "top left", "bottom right", "bottom span-right", "span-left top", "span-all", "span-all bottom", "start", "end", "block-end span-inline-end", "inline-start", "x-start y-end", "self-end", "center right", "start end"]);
+    const place = (side) => {
+      const horizontal = side === "left" || side === "right";
+      const at = r.pick([...(horizontal ? ["left", "right"] : ["top", "bottom"]), "start", "end", "center", "inside", "outside", "self-start", "30%", "120%"]);
+      const anchor = `anchor(${own()}${at}${r.pick(["", "", ", 7px", ", 10%"])})`;
+      return r.pick([anchor, anchor, `calc(${anchor} + ${r.int(-9, 9)}px)`, `max(${anchor}, 5%)`]);
+    };
+    const size = () => {
+      const anchor = `anchor-size(${own()}${r.pick(["", "width", "height", "inline", "self-block"])}${r.pick(["", "", ", 33px"])})`;
+      return r.pick([anchor, `calc(${anchor} * 1.5)`, `min(${anchor}, 60px)`]).replace("anchor-size(, ", "anchor-size(width, ");
+    };
+    if (r.chance(0.5)) out.push(`position-area: ${area()}`);
+    for (const side of ["top", "left", "right", "bottom"]) if (r.chance(0.28)) out.push(`${side}: ${r.chance(0.75) ? place(side) : r.pick(["0", "9px", "10%"])}`);
+    if (r.chance(0.2)) out.push(`${r.pick(["width", "height", "min-width", "max-height"])}: ${size()}`);
+    if (r.chance(0.08)) out.push(`margin-${r.pick(["top", "left"])}: ${size()}`);
+    if (r.chance(0.08)) out.push("justify-self: anchor-center", `left: ${r.pick(["0", place("left")])}`, "right: 0");
+    if (r.chance(0.08)) out.push("align-self: anchor-center", `top: ${r.pick(["0", place("top")])}`, "bottom: 0");
+    if (out.some((one) => one.startsWith("position-area")) && r.chance(0.2)) out.push(`${r.pick(["justify", "align"])}-self: ${r.pick(["center", "end", "start", "stretch", "safe end", "unsafe end"])}`);
+    if (r.chance(0.35)) {
+      const fallback = () => r.pick(["flip-block", "flip-inline", "flip-block flip-inline", "flip-start", area(), "--x", "--y", "--y flip-inline"]);
+      out.push(`position-try-fallbacks: ${Array.from({ length: r.int(1, 3) }, fallback).join(", ")}`);
+      if (r.chance(0.2)) out.push(`position-try-order: ${r.pick(["most-width", "most-height", "most-inline-size", "most-block-size"])}`);
+    }
     return out;
   },
   float(r) {

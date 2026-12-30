@@ -18,12 +18,13 @@ use style::{
 use vellium_mirror::{ChildChanges, ContainerSize, Document, LayoutChanges, container_size};
 use vellium_style::Cascade;
 use vellium_types::{
-    NodeId, Size,
+    NodeId, Point, Size,
     fragment::{FragmentId, FragmentKind, FragmentTree, shrink_emptied},
 };
 
 use crate::{
     Css, Id, LayoutEngine,
+    anchored::{Anchors, Shifted},
     boxes::{Builder, Principals, viewport_size},
     css::{Calcs, containing_block_claims, is_size_container},
     foresight::{self, Foresight},
@@ -56,6 +57,7 @@ pub(crate) struct Retained {
     sticky: FxHashSet<Id>,
     tables: Tables,
     transformed: Transformed,
+    anchors: Anchors,
     viewport: Size,
 }
 
@@ -98,6 +100,7 @@ impl LayoutEngine {
             sticky = std::mem::take(&mut old.sticky);
             tables = std::mem::take(&mut old.tables);
             tree.transformed = std::mem::take(&mut old.transformed);
+            tree.anchors = std::mem::take(&mut old.anchors);
             kept_root = Some(old.root);
         }
         let dirty = match (&retained, changes) {
@@ -221,7 +224,10 @@ impl LayoutEngine {
             let least = self.text_part.unwrap_or(foresight::LEAST);
             tree.foresight = Foresight::new(&tree, root, least);
         }
-        if full || resized || parts_moved || !answering.is_empty() {
+        tree.anchors.reordered |=
+            changes.is_some_and(|c| !(c.children.is_empty() && c.moved.is_empty()));
+        tree.anchors.prepare(&mut tree.boxes, document, &principals);
+        if full || resized || parts_moved || !answering.is_empty() || tree.anchors.have_moved() {
             scrollbars::layout(
                 &mut tree,
                 &mut bars,
@@ -237,6 +243,7 @@ impl LayoutEngine {
                 self.keep_scrollbars,
             );
         }
+        tree.finish_anchored(!self.forgets_fallbacks);
         for &id in &sticky {
             tree.boxes.mark_stale(id);
         }
@@ -288,6 +295,7 @@ impl LayoutEngine {
             boxes,
             calcs,
             transformed,
+            anchors,
             counts,
             ..
         } = tree;
@@ -301,12 +309,40 @@ impl LayoutEngine {
             sticky,
             tables,
             transformed,
+            anchors,
             viewport,
         });
     }
 }
 
 impl LayoutEngine {
+    /// Whether any box goes by where others are.
+    pub(crate) fn has_anchored_boxes(&self) -> bool {
+        let retained = self.retained.as_ref();
+        retained.is_some_and(|retained| retained.anchors.is_used())
+    }
+
+    /// The insets that the box of an element has through its anchors, where they
+    /// are not `auto`.
+    pub(crate) fn anchored_insets(&self, owner: NodeId) -> Option<taffy::Rect<Option<f32>>> {
+        let retained = self.retained.as_ref()?;
+        let node = &retained.boxes[*retained.principals.get(&owner)?];
+        node.anchored.as_ref().map(|anchored| anchored.insets)
+    }
+
+    /// The elements with a sticky box.
+    pub(crate) fn sticky_owners(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let retained = self.retained.iter();
+        retained.flat_map(|retained| retained.sticky.iter().map(|&id| retained.boxes[id].owner))
+    }
+
+    /// Takes over how far scrolling moves boxes, and tells whether that moves
+    /// the anchor of any box, which the next update then places again.
+    pub(crate) fn scroll_anchors(&mut self, shifts: FxHashMap<Shifted, Point>) -> bool {
+        let retained = self.retained.as_mut();
+        retained.is_some_and(|retained| retained.anchors.scroll(shifts, &retained.principals))
+    }
+
     /// The sizes of the containers whose children wait for one, and unless
     /// `only_new` those of the containers that got new fragments.
     pub(crate) fn container_sizes(
@@ -904,13 +940,16 @@ impl Update<'_> {
             if let Some(parent) = parent {
                 builder.fit_into(new, parent);
             }
+            tree.anchors.forget(id, &tree.boxes[id]);
             // The other boxes know the old one by its id.
             tree.boxes.replace(id, new);
             self.principals.insert(owner, id);
             // A line aligns the boxes in it by their computed style.
             let on_line =
                 parent.is_some_and(|parent| matches!(tree[parent].content, Content::Inline(_)));
-            let restyled = on_line || tree[new].style != tree[id].style;
+            // The place of an anchored box is up to its container.
+            let restyled =
+                on_line || tree[new].style != tree[id].style || tree[id].anchored.is_some();
             let old = &mut tree[new];
             let emission = crate::tree::Emission {
                 fragment: old.emission.fragment.take(),
@@ -981,6 +1020,7 @@ impl Update<'_> {
             }
             tree[id].css = self.document.computed_style(*owner);
             tree.transformed.note(id, &tree.boxes[id]);
+            tree.anchors.note_moved(id);
             tree.boxes.mark_stale(id);
             self.parts_moved = true;
         }
@@ -1031,6 +1071,8 @@ impl Update<'_> {
         let node = &mut tree[id];
         node.children = children;
         node.css = Some(css);
+        // It can have another transform.
+        tree.anchors.note_moved(id);
     }
 
     /// A paragraph in a box with the style `css`, which the text of generated
@@ -1188,6 +1230,7 @@ impl Update<'_> {
                 self.sticky.remove(&id);
             }
             tree.transformed.note(id, &tree.boxes[id]);
+            tree.anchors.note(id, &tree.boxes[id]);
             for index in 0..tree[id].children.len() {
                 let child = tree[id].children[index];
                 tree[child].parent = Some(id);
@@ -1245,6 +1288,7 @@ impl Update<'_> {
         let mut pending = vec![root];
         while let Some(id) = pending.pop() {
             let node = tree.boxes.remove(id);
+            tree.anchors.forget(id, &node);
             self.out.retire(&node, self.fragments);
             let axes = scrollbars::axes(node.gutter);
             if axes != [false; 2] {

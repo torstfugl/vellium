@@ -160,7 +160,10 @@ impl LayoutPartialTree for BoxTree<'_> {
         self.calcs.resolve(handle, basis)
     }
     fn set_unrounded_layout(&mut self, id: Id, layout: &Layout) {
-        self[id].layout = *layout;
+        let old = std::mem::replace(&mut self[id].layout, *layout);
+        if old.location != layout.location || old.size != layout.size {
+            self.anchors.note_moved(id);
+        }
     }
     fn compute_child_layout(&mut self, id: Id, input: LayoutInput) -> LayoutOutput {
         self.compute(id, input, None)
@@ -346,7 +349,10 @@ impl BoxTree<'_> {
             input.known_dimensions_are_definite.height = true;
         }
         let mut output = match &tree[id].content {
-            Content::Inline(_) => tree.inline_layout(id, input, block),
+            Content::Inline(_) => {
+                tree.anchors.note_moved(id);
+                tree.inline_layout(id, input, block)
+            }
             Content::Part(_) | Content::Column(_) => {
                 unreachable!("a table lays out its rows and columns")
             }
@@ -420,11 +426,7 @@ impl BoxTree<'_> {
                 tree.measure_scrolled(id, input.parent_size.width, &mut output);
             }
             tree.reach_moved_children(id, input.parent_size.width, &mut output);
-            if tree[id].kind == FragmentKind::Viewport {
-                position_viewport_boxes(tree, id, &mut output);
-            } else {
-                taffy::compute_oof_layout(tree, id, &mut output);
-            }
+            taffy::compute_oof_layout(tree, id, &mut output);
             if matches!(display, Display::Block | Display::FlowRoot)
                 && matches!(tree[id].content, Content::Container | Content::Segment(_))
                 && !tree[id].style.contain.suppresses_baseline()
@@ -765,6 +767,26 @@ impl LayoutContainingBlock for BoxTree<'_> {
         }
         self[id].hoisted.extend_from_slice(children);
     }
+    /// Absolute boxes with no positioned box around them reach into what the
+    /// root scrolls, but fixed ones do not: an overlay as large as the window
+    /// must not make the page scroll.
+    fn adds_overflow(&self, id: Id, candidate: &taffy::OofCandidate) -> bool {
+        self[id].kind != FragmentKind::Viewport || candidate.position != Position::Fixed
+    }
+    fn top_layer_place(&self, id: Id) -> Option<u32> {
+        self.top_layer_place(id)
+    }
+    fn place_by_anchors(
+        &mut self,
+        id: Id,
+        candidate: &taffy::OofCandidate,
+        is_late: bool,
+        area: taffy::OofPositioningArea,
+        direction: taffy::Direction,
+        overflow: taffy::Point<Overflow>,
+    ) -> Option<taffy::AnchoredPlace> {
+        self.place_anchored(id, candidate, is_late, area, direction, overflow)
+    }
     fn get_detailed_layout_info(&self, id: Id) -> &DetailedLayoutInfo<Atom> {
         &self[id].details
     }
@@ -900,29 +922,4 @@ fn fits_content_height(style: &CssStyle) -> bool {
             Expanded::Auto => !stretches(),
             _ => style.size.height.is_sizing_keyword() && !style.size.height.is_stretch(),
         }
-}
-
-/// Places the out-of-flow boxes the viewport claims. Absolute boxes with no
-/// positioned ancestor reach into the root's scrollable overflow; fixed boxes
-/// are placed against the same area but do not, as CSS has it: a window-sized
-/// `position: fixed` overlay must not make the page scroll.
-fn position_viewport_boxes(tree: &mut BoxTree<'_>, id: Id, output: &mut taffy::LayoutOutput) {
-    let claims = tree[id].claims;
-    tree[id].claims = ContainingBlockClaims {
-        absolute: true,
-        fixed: false,
-    };
-    taffy::compute_oof_layout(tree, id, output);
-    let overflow = output.scrollable_overflow_rect;
-    let absolute = std::mem::take(&mut tree[id].hoisted);
-    tree[id].claims = ContainingBlockClaims {
-        absolute: false,
-        fixed: true,
-    };
-    taffy::compute_oof_layout(tree, id, output);
-    output.scrollable_overflow_rect = overflow;
-    // The second pass replaced the hoisted list with its own.
-    let fixed = std::mem::replace(&mut tree[id].hoisted, absolute);
-    tree[id].hoisted.extend(fixed);
-    tree[id].claims = claims;
 }

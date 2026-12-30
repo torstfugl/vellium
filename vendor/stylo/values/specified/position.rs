@@ -446,6 +446,14 @@ impl ScopedNameList {
         });
         ALL.clone()
     }
+
+    /// Whether the list has a name, or all.
+    #[cfg(feature = "servo")]
+    pub fn contains(&self, name: &crate::Atom) -> bool {
+        self.0
+            .iter()
+            .any(|own| own.0 == *name || own.0 == atom!("all"))
+    }
 }
 
 impl Parse for ScopedNameList {
@@ -1453,7 +1461,9 @@ impl PositionArea {
     fn flip_logical_axis(&mut self, wm: WritingMode, axis: LogicalAxis) {
         if self.first.axis().to_logical(wm, LogicalAxis::Block) == Some(axis) {
             self.first = self.first.flip_track();
-        } else {
+        }
+        // The first keyword can be one without an axis, as in `span-all top`.
+        if self.second.axis().to_logical(wm, LogicalAxis::Inline) == Some(axis) {
             self.second = self.second.flip_track();
         }
     }

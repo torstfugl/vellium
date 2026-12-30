@@ -15,6 +15,7 @@ use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
     Css, Id,
+    anchored::{Anchored, has_anchor_name, is_anchored},
     inline::{AlignedIn, Grouped, Inline, Mark, Token, goes_by_height},
     relative::Mover,
     tree::{BoxTree, Content, Replacement},
@@ -159,6 +160,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         self.tree[id].epoch = self.tree.boxes.epoch;
         self.tree[id].css = Some(css.clone());
+        self.tree.anchors.note_moved(id);
         Some(id)
     }
 
@@ -207,11 +209,29 @@ impl<'a, 'b> Builder<'a, 'b> {
         let struts = std::mem::take(&mut self.struts);
         let groups = std::mem::take(&mut self.groups);
         let id = self.new_box_inside(owner, css);
+        self.place_beside_anchors(id);
         self.movers = movers;
         self.align = align;
         self.struts = struts;
         self.groups = groups;
         id
+    }
+
+    /// Gives an out-of-flow box what it needs to go by its anchors.
+    fn place_beside_anchors(&mut self, id: Id) {
+        let node = &self.tree[id];
+        let Some(css) = node.css.clone().filter(|css| is_anchored(css)) else {
+            return;
+        };
+        let fallbacks = self
+            .cascade
+            .position_fallbacks(self.document, node.owner, &css);
+        let calcs = Rc::get_mut(&mut self.tree.calcs).expect("styles are projected before layout");
+        let options = std::iter::once(css).chain(fallbacks).map(|css| {
+            let style = calcs.style(&css);
+            (css, style)
+        });
+        self.tree[id].anchored = Some(Box::new(Anchored::new(options)));
     }
 
     fn new_box_inside(&mut self, owner: NodeId, css: Css) -> Id {
@@ -536,7 +556,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         } else {
             let relative = style.get_box().position
                 == style::computed_values::position::T::Relative
-                || crate::paint::groups_inline(&style);
+                || crate::paint::groups_inline(&style)
+                || has_anchor_name(&style);
             if relative {
                 let taffy = Rc::get_mut(&mut self.tree.calcs)
                     .expect("styles are projected before layout")
@@ -987,6 +1008,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             _ => unreachable!("generated content slot"),
         };
         let child = self.generated_box(owner, kind, &css, &text);
+        self.place_beside_anchors(child);
         self.float_in(child, parent);
         self.note_inline(child, true);
         if !blockified

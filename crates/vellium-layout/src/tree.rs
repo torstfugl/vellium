@@ -20,6 +20,7 @@ use vellium_types::{
 
 use crate::{
     Css, Id, LayoutCounts,
+    anchored::{Anchored, Anchors},
     clamp::{Clamp, lines_shown},
     controls, css,
     css::Calcs,
@@ -51,6 +52,7 @@ pub(crate) struct BoxTree<'a> {
     /// in them yet.
     pub bordered: Vec<Id>,
     pub transformed: Transformed,
+    pub anchors: Anchors,
     /// The lines used in the box being laid out, if it is in one with
     /// `-webkit-line-clamp`.
     pub clamp: Option<Clamp>,
@@ -177,6 +179,8 @@ pub(crate) struct RareParts {
     pub limits: Option<Limits>,
     /// The tracks it has from the grid around it, if it is a subgrid.
     pub subgrid: Option<Rc<Subgrid>>,
+    /// What an out-of-flow box goes by that others give a place.
+    pub anchored: Option<Box<Anchored>>,
 }
 
 impl RareParts {
@@ -202,6 +206,7 @@ impl RareParts {
         label: None,
         limits: None,
         subgrid: None,
+        anchored: None,
     };
     const NONE: &Self = &Self::EMPTY;
 }
@@ -355,6 +360,23 @@ impl Boxes {
 
     pub fn depth(&self, id: Id) -> usize {
         std::iter::successors(self.layout_parent(id), |&id| self.layout_parent(id)).count()
+    }
+
+    /// Whether one box comes before another one in the document, or is around it.
+    pub fn comes_before(&self, a: Id, b: Id) -> bool {
+        let path = |id| {
+            let mut path: Vec<Id> =
+                std::iter::successors(Some(id), |&id| self[id].parent).collect();
+            path.reverse();
+            path
+        };
+        let (a, b) = (path(a), path(b));
+        let shared = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+        let (Some(first), Some(second)) = (a.get(shared), b.get(shared)) else {
+            return a.len() < b.len();
+        };
+        let children = &self[a[shared - 1]].children;
+        children.iter().find(|&id| id == first || id == second) == Some(first)
     }
 
     /// Drops the cached layouts that a change inside `id` makes wrong.
@@ -514,6 +536,7 @@ impl<'a> BoxTree<'a> {
             speculative: Vec::new(),
             bordered: Vec::new(),
             transformed: Transformed::default(),
+            anchors: Anchors::default(),
             clamp: None,
             counts: LayoutCounts::default(),
             ahead: None,
@@ -612,6 +635,10 @@ impl<'a> BoxTree<'a> {
                 && node.limits.is_none()
                 && !node.escapes.percent
                 && !old.forgot
+                && !node
+                    .anchored
+                    .as_ref()
+                    .is_some_and(|anchored| anchored.has_fallbacks())
                 && old.full.is_some()
                 && parent.is_none_or(|id| !self[id].content.holds_cells());
             for answer in old.sizes.iter().chain(old.full.as_deref()) {

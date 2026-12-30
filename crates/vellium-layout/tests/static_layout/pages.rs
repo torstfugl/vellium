@@ -114,7 +114,7 @@ fn characters(engine: &mut StaticDocument<'_>, node: u32, text: &str) -> Vec<f32
 }
 
 /// The client rect, and the client size and then the scroll size.
-fn measure_element(engine: &mut StaticDocument<'_>, node: u32) -> ([f32; 4], [i32; 4]) {
+pub fn measure_element(engine: &mut StaticDocument<'_>, node: u32) -> ([f32; 4], [i32; 4]) {
     let query = Query::BoundingRect(NodeId::from_raw(node));
     let QueryValue::Rect(rect) = engine.query(&input(), query).unwrap() else {
         panic!("a rect")
@@ -203,6 +203,9 @@ fn check_cases(cases: &str) {
         let mut fixture = Fixture::new(
             "@font-face { font-family: Liberation Sans; src: url(/sans.woff2) }
              @font-face { font-family: Liberation Mono; src: url(/mono.woff2) }
+             @position-try --x { position-area: bottom right; margin: 3px; width: 60px }
+             @position-try --y { inset: auto; top: anchor(bottom); right: anchor(right);
+                                 width: 80px; min-height: 30px }
              body { margin: 0; overflow: hidden; font: 15px/20px Liberation Sans }",
         );
         // The system has the font of ideographs, and the numbers are for one on
@@ -336,6 +339,11 @@ fn grids_measure_as_in_chromium() {
 #[test]
 fn subgrids_measure_as_in_chromium() {
     check_cases(include_str!("subgrids.jsonl"));
+}
+
+#[test]
+fn anchored_boxes_measure_as_in_chromium() {
+    check_cases(include_str!("anchors.jsonl"));
 }
 
 #[test]

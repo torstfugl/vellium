@@ -681,7 +681,7 @@ impl<'a> Geometry<'a> {
 
     /// How far a sticky box is from its place in the flow. Sticky boxes around
     /// it in the same scroller have moved it and the box it stays in already.
-    fn sticky(&self, item: &Fragment) -> Point {
+    pub(crate) fn sticky(&self, item: &Fragment) -> Point {
         let Some(sticky) = item.sticky.as_deref() else {
             return Point::default();
         };
@@ -1159,7 +1159,11 @@ pub(crate) fn needs_used_value(property: &str) -> bool {
 pub(crate) fn computed_style(
     document: &Document,
     cascade: &vellium_style::Cascade<'_>,
-    (geometry, part): (Option<&Geometry<'_>>, Option<&Fragment>),
+    (geometry, part, anchored_insets): (
+        Option<&Geometry<'_>>,
+        Option<&Fragment>,
+        Option<taffy::Rect<Option<f32>>>,
+    ),
     owner: NodeId,
     pseudo: Option<vellium_types::engine::Pseudo>,
     property: &str,
@@ -1232,6 +1236,17 @@ pub(crate) fn computed_style(
     };
     let resolve = |longhand: LonghandId| {
         let physical = longhand.to_physical(css.writing_mode);
+        let inset = anchored_insets.and_then(|insets| match physical {
+            LonghandId::Top => insets.top,
+            LonghandId::Right => insets.right,
+            LonghandId::Bottom => insets.bottom,
+            LonghandId::Left => insets.left,
+            _ => None,
+        });
+        if let Some(inset) = inset {
+            let inset = style::values::computed::CSSPixelLength::new(inset);
+            return style_traits::ToCss::to_css_string(&inset);
+        }
         let least = matches!(physical, LonghandId::MinWidth | LonghandId::MinHeight);
         first
             .zip(geometry)

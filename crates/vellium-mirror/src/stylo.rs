@@ -3204,6 +3204,33 @@ impl Document {
         Some(style)
     }
 
+    /// The styles that `position-try-fallbacks` gives a box in place of its own,
+    /// without those that name a missing rule.
+    pub fn position_fallbacks(
+        &self,
+        id: NodeId,
+        style: &ComputedValues,
+        stylist: &Stylist,
+    ) -> Vec<Arc<ComputedValues>> {
+        let fallbacks = &style.get_position().position_try_fallbacks;
+        if fallbacks.value.is_none() {
+            return Vec::new();
+        }
+        let _layout = LayoutThread::enter();
+        let _tree = TraversalTree::new(self);
+        let Some(element) = self.node(id).and_then(|node| NodeRef(node).as_element()) else {
+            return Vec::new();
+        };
+        let guard = self.style_lock.read();
+        let guards = StylesheetGuards {
+            author: &guard,
+            ua_or_user: &guard,
+        };
+        let resolve =
+            |item| stylist.resolve_position_try(style, &guards, fallbacks.scope, element, item);
+        fallbacks.value.0.iter().filter_map(resolve).collect()
+    }
+
     fn query_pseudo_style(
         &self,
         id: NodeId,

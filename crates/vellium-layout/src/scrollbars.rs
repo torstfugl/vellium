@@ -649,6 +649,7 @@ pub(crate) fn layout(
             },
         );
         tree.settle();
+        tree.settle_anchors();
         tree.follow_transforms(root);
     };
     let Some(theme) = theme else {

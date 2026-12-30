@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: MIT
+//! Boxes beside anchors that scroll, move or go. `anchors.jsonl` has the places
+//! that they have in Chromium on their own, and the numbers here are from there
+//! as well.
+use vellium_layout::StaticDocument;
+use vellium_types::{
+    NodeId, engine::DocumentEngine, fragment::Fragment, journal::Opcode, render::resource_channel,
+};
+
+use super::{BODY, Fixture, editor::Edits, pages::measure_element};
+
+const CSS: &str = "body { margin: 0 }
+    .port { width: 200px; height: 100px; overflow: hidden }
+    .anchor { width: 50px; height: 20px; anchor-name: --a }
+    .box { position: absolute; position-anchor: --a; width: 30px; height: 10px }";
+
+/// A page with an anchor 60px down in a box that scrolls, and a box outside.
+struct Page<'a> {
+    engine: StaticDocument<'a>,
+    _updates: std::sync::mpsc::Receiver<vellium_types::render::ResourceMessage>,
+    edits: Edits,
+    port: u32,
+    anchor: u32,
+    beside: u32,
+}
+
+impl<'a> Page<'a> {
+    fn new(pack: &'a vellium_assets::Pack, style: &str) -> Self {
+        let (send, updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let engine = StaticDocument::from_pack(pack, url, send).unwrap();
+        let mut edits = Edits::new();
+        let port = edits.element(BODY, "div", &[("class", "port")]);
+        edits.element(port, "div", &[("style", "height: 60px")]);
+        let anchor = edits.element(port, "div", &[("class", "anchor")]);
+        edits.element(port, "div", &[("style", "height: 600px")]);
+        let beside = edits.element(BODY, "div", &[("class", "box"), ("style", style)]);
+        Self {
+            engine,
+            _updates: updates,
+            edits,
+            port,
+            anchor,
+            beside,
+        }
+    }
+
+    fn place(&mut self) -> [f32; 2] {
+        self.edits.flush(&mut [&mut self.engine]);
+        let rect = measure_element(&mut self.engine, self.beside).0;
+        [rect[0], rect[1]]
+    }
+
+    fn scroll(&mut self, y: f32) -> [f32; 2] {
+        self.edits
+            .record(Opcode::ScrollTo, self.port, 0, y.to_bits());
+        self.place()
+    }
+
+    fn is_hidden(&self) -> bool {
+        let shown = |fragment: &&Fragment| fragment.owner == NodeId::from_raw(self.beside);
+        let nodes = &self.engine.snapshot().0.nodes;
+        let fragment = nodes.values().find(shown).unwrap();
+        fragment.style.properties.clip_rect.is_some()
+    }
+}
+
+#[test]
+fn a_box_follows_its_anchor_where_that_scrolls() {
+    let pack = Fixture::new(CSS).pack();
+    let mut page = Page::new(&pack, "position-area: right");
+    assert_eq!(page.place(), [50.0, 65.0]);
+    assert_eq!(page.scroll(40.0), [50.0, 25.0]);
+    assert!(!page.is_hidden());
+    // The anchor is out of sight, and the box with it.
+    assert_eq!(page.scroll(80.0), [50.0, -15.0]);
+    assert!(page.is_hidden());
+    assert_eq!(page.scroll(79.0), [50.0, -14.0]);
+    assert!(!page.is_hidden());
+    // Only the default anchor counts with where it is scrolled to.
+    let mut page = Page::new(
+        &pack,
+        "position-anchor: auto; left: anchor(--a right); top: anchor(--a top)",
+    );
+    assert_eq!(page.place(), [50.0, 60.0]);
+    assert_eq!(page.scroll(40.0), [50.0, 60.0]);
+}
+
+#[test]
+fn a_box_keeps_a_fallback_for_as_long_as_that_fits() {
+    let pack = Fixture::new(CSS).pack();
+    let style = "position-area: top; position-try-fallbacks: flip-block; height: 50px";
+    let mut page = Page::new(&pack, style);
+    assert_eq!(page.place(), [10.0, 10.0]);
+    assert_eq!(page.scroll(40.0), [10.0, 40.0]);
+    // There is room above again, but there is below as well.
+    assert_eq!(page.scroll(0.0), [10.0, 80.0]);
+    page.edits.text(page.beside, "x");
+    assert_eq!(page.place(), [10.0, 80.0]);
+    page.edits
+        .inline_style(page.beside, "position-try-fallbacks", "flip-block, right");
+    assert_eq!(page.place(), [10.0, 10.0]);
+}
+
+#[test]
+fn a_box_follows_an_anchor_that_changes() {
+    let pack = Fixture::new(CSS).pack();
+    let mut page = Page::new(&pack, "position-area: right");
+    assert_eq!(page.place(), [50.0, 65.0]);
+    page.edits.inline_style(page.anchor, "margin-left", "7px");
+    assert_eq!(page.place(), [57.0, 65.0]);
+    page.edits
+        .inline_style(page.anchor, "transform", "translate(0px, 5px)");
+    assert_eq!(page.place(), [57.0, 70.0]);
+    page.edits.inline_style(page.anchor, "anchor-name", "none");
+    assert_eq!(page.place(), [0.0, 100.0]);
+    page.edits.inline_style(page.port, "anchor-name", "--a");
+    assert_eq!(page.place(), [200.0, 45.0]);
+}
+
+#[test]
+fn a_popover_is_beside_what_opened_it() {
+    let pack = Fixture::new(CSS).pack();
+    let mut page = Page::new(&pack, "position-area: right; position-anchor: auto");
+    assert_eq!(page.place(), [0.0, 100.0]);
+    page.edits
+        .record(Opcode::SetInvoker, page.beside, page.anchor, 0);
+    assert_eq!(page.place(), [50.0, 65.0]);
+    page.edits.record(Opcode::SetInvoker, page.beside, 0, 0);
+    assert_eq!(page.place(), [0.0, 100.0]);
+}

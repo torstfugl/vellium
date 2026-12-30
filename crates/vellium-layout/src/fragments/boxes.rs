@@ -332,6 +332,13 @@ impl Emitter<'_, '_> {
                 style.properties.in_inline = data.in_inline;
                 style.art.symbol = kind == FragmentKind::Marker
                     && data.css.as_ref().is_some_and(crate::boxes::has_symbol);
+                if data
+                    .anchored
+                    .as_ref()
+                    .is_some_and(|anchored| anchored.hidden)
+                {
+                    style.properties.clip_rect = Some(Rect::default());
+                }
                 if data.is_generated_inline() {
                     untransformed(&mut style.properties);
                 }

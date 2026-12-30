@@ -127,9 +127,12 @@
 //! ```
 //!
 use super::{DetailedLayoutInfo, Layout, LayoutInput, LayoutOutput, NodeId, RequestedAxis, RunMode, SizingMode};
+use super::{OofCandidate, OofPositioningArea};
 use crate::CheapCloneStr;
+use crate::compute::AnchoredPlace;
 use crate::debug::debug_log;
-use crate::geometry::{AbsoluteAxis, Line, Size};
+use crate::geometry::{AbsoluteAxis, Line, Point, Size};
+use crate::style::{Direction, Overflow};
 use crate::style::CalcHandle;
 use crate::style::{AvailableSpace, CoreStyle, OofItemStyle};
 #[cfg(feature = "flexbox")]
@@ -258,6 +261,33 @@ pub trait LayoutContainingBlock: LayoutPartialTree {
     fn get_detailed_layout_info(&self, node_id: NodeId) -> &DetailedLayoutInfo<Self::CustomIdent> {
         let _ = node_id;
         &DetailedLayoutInfo::None
+    }
+
+    /// Vellium: whether an out-of-flow box counts for how far its containing block scrolls.
+    fn adds_overflow(&self, _owner: NodeId, _candidate: &OofCandidate) -> bool {
+        true
+    }
+
+    /// Vellium: the place of an out-of-flow box that is laid out after all others of its containing block,
+    /// which can so be its anchors.
+    fn top_layer_place(&self, _node_id: NodeId) -> Option<u32> {
+        None
+    }
+
+    /// Vellium: finds the place of an out-of-flow box that depends on others, just before its layout, whose
+    /// styles [`get_oof_item_style`](Self::get_oof_item_style) has from then on. `is_late` tells whether the
+    /// box came out of another one that the containing block laid out, and `area` is that of the containing
+    /// block.
+    fn place_by_anchors(
+        &mut self,
+        _owner: NodeId,
+        _candidate: &OofCandidate,
+        _is_late: bool,
+        _area: OofPositioningArea,
+        _direction: Direction,
+        _container_overflow: Point<Overflow>,
+    ) -> Option<AnchoredPlace> {
+        None
     }
 }
 
