@@ -301,6 +301,11 @@ impl GridItem {
             && !self.has_cyclic_block_size_dependency()
     }
 
+    /// Vellium: whether the minimum of the item is up to its content, and not to `min-width` or `min-height`
+    pub fn has_content_minimum(&self, axis: AbstractAxis) -> bool {
+        self.min_size.get(axis).is_auto() && !self.overflow.get(axis).is_scroll_container()
+    }
+
     /// This item's placement in the specified axis in OriginZero coordinates
     pub fn placement(&self, axis: AbstractAxis) -> Line<OriginZeroLine> {
         match axis {

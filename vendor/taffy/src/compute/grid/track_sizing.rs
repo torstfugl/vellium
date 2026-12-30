@@ -707,8 +707,8 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
                 } else {
                     None
                 };
-                let planned_increase = if track.stretches {
-                    // It is as large as its minimum.
+                let planned_increase = if track.stretches && !item.has_content_minimum(axis) {
+                    // Vellium: a track without an outer grid is as large as this minimum.
                     None
                 } else if max_track_sizing_function.is_fit_content() {
                     // Always increase the growth limit to at least the size of the *fit-content limited*
@@ -895,10 +895,12 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
         if !is_flex {
             // 5. For intrinsic maximums: Next increase the growth limit of tracks with an intrinsic max track sizing function by
             // distributing extra space as needed to account for these items' min-content contributions.
-            let has_intrinsic_max_track_sizing_function = move |track: &GridTrack| {
-                !track.stretches && !track.max_track_sizing_function.has_definite_value(axis_inner_node_size)
-            };
             for item in batch.iter_mut() {
+                let has_content_minimum = item.has_content_minimum(axis);
+                let has_intrinsic_max_track_sizing_function = move |track: &GridTrack| {
+                    (has_content_minimum || !track.stretches)
+                        && !track.max_track_sizing_function.has_definite_value(axis_inner_node_size)
+                };
                 if !item.spans_track_matching(axis, axis_tracks, has_intrinsic_max_track_sizing_function) {
                     continue;
                 }
