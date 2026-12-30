@@ -1458,17 +1458,29 @@ impl BoxTree<'_> {
         // An inline element can be in more than one box.
         let mut parts = group.sorted.chunk_by(|a, b| a.is_same(*b)).rev();
         parts.find_map(|parts| {
-            let mut found = parts.iter().filter_map(|&named| find(named));
+            let mut found = parts
+                .iter()
+                .filter_map(|&named| Some((named.id, find(named)?)));
             let first = found.next()?;
-            // Parts without any area only count if there is nothing else.
+            // Parts without any area only count if there is nothing else, and then
+            // the last one does. They are in no order here.
             let is_empty = |rect: Rect<f32>| rect.left >= rect.right || rect.top >= rect.bottom;
-            let all = found.fold(first, |all, part| Found {
-                rect: match (is_empty(all.rect), is_empty(part.rect)) {
-                    (_, true) => all.rect,
-                    (true, false) => part.rect,
-                    (false, false) => all.rect.union(part.rect),
-                },
-                shows: all.shows || part.shows,
+            let (_, all) = found.fold(first, |(id, all), (other, part)| {
+                let shows = all.shows || part.shows;
+                let is_other = match (is_empty(all.rect), is_empty(part.rect)) {
+                    (false, false) => {
+                        let rect = all.rect.union(part.rect);
+                        return (id, Found { rect, shows });
+                    }
+                    (true, true) => self.boxes.comes_before(id, other),
+                    (is_empty, _) => is_empty,
+                };
+                let (id, rect) = if is_other {
+                    (other, part.rect)
+                } else {
+                    (id, all.rect)
+                };
+                (id, Found { rect, shows })
             });
             Some(all)
         })

@@ -193,3 +193,29 @@ fn the_last_of_the_anchors_with_a_name_counts() {
         assert_eq!(page.place(), place, "{css}");
     }
 }
+
+/// An inline box is all of its parts together, but for those without any area.
+/// If none has any, the last one counts.
+#[test]
+fn an_empty_block_in_an_empty_inline_box_is_its_place() {
+    let css = "body { margin: 8px; font: 15px/18px monospace }
+        .anchor { anchor-name: --a }
+        .box { position: fixed; position-anchor: --a; top: anchor(bottom); left: anchor(left) }";
+    let pack = Fixture::new(css).pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let around = edits.element(BODY, "div", &[]);
+    edits.text(around, "a");
+    let anchor = edits.element(around, "span", &[("class", "anchor")]);
+    let beside = edits.element(BODY, "div", &[("class", "box")]);
+    let mut place = |edits: &mut Edits| {
+        edits.flush(&mut [&mut engine]);
+        let rect = measure_element(&mut engine, beside).0;
+        [rect[0], rect[1]]
+    };
+    assert!(place(&mut edits)[0] > 8.0);
+    edits.element(anchor, "div", &[]);
+    assert_eq!(place(&mut edits), [8.0, 26.0]);
+}
