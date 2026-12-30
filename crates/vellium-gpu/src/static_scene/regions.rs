@@ -3,8 +3,8 @@
 //! out right.
 
 use vellium_paint::{
-    ClipId, CommittedFrame, EffectId, EffectNode, Filter, Matrix, backdrop_bounds, effect_order,
-    outsets,
+    ClipId, CommittedFrame, Compose, EffectId, EffectNode, Filter, Matrix, backdrop_bounds,
+    effect_order, outsets,
 };
 
 use super::{
@@ -24,6 +24,8 @@ pub(super) struct Regions {
     pub clips: Vec<Option<PixelRect>>,
     /// Where its backdrop filter shows, inside its clips.
     pub backdrops: Vec<Option<PixelRect>>,
+    /// The group in it that is its mask.
+    pub masks: Vec<Option<EffectId>>,
     /// How far its own filters spread its pixels.
     pub spread: Vec<[u32; 4]>,
     /// The last group right in the scene whose backdrop filter shows in most of
@@ -50,6 +52,7 @@ impl Regions {
             outside: vec![Vec::new(); effects.len()],
             clips: vec![Some(window); effects.len()],
             backdrops: vec![None; effects.len()],
+            masks: vec![None; effects.len()],
             spread: vec![[0; 4]; effects.len()],
             cover: None,
         };
@@ -77,6 +80,9 @@ impl Regions {
                 regions.backdrops[index] = shown.zip(*bounds).and_then(|(a, b)| intersection(a, b));
             }
             regions.spread[index] = outsets(&effect.filters, scale);
+            if effect.compose == Compose::Masks {
+                regions.masks[effect.parent.0 as usize] = Some(EffectId(index as u32));
+            }
         }
         let Some(order) = effect_order(&frame.frame) else {
             // A group in pieces is drawn anew for each.
@@ -95,7 +101,9 @@ impl Regions {
         }
         let size = |[_, _, width, height]: PixelRect| u64::from(width) * u64::from(height);
         let covers = |&&child: &&usize| {
-            regions.backdrops[child].is_some_and(|area| size(area) > size(window) / 2)
+            // A mask can change without anything that is below it.
+            regions.masks[child].is_none()
+                && regions.backdrops[child].is_some_and(|area| size(area) > size(window) / 2)
         };
         let cover = children[0].iter().rev().find(covers);
         regions.cover = cover.map(|&child| EffectId(child as u32));

@@ -218,9 +218,20 @@ pub struct EffectNode {
     pub backdrop: Box<[Filter]>,
     pub blend: BlendMode,
     pub isolated: bool,
-    /// It draws nothing itself. The group around it keeps only as much of
-    /// each pixel as this one covers.
-    pub masks: bool,
+    pub compose: Compose,
+}
+
+/// What a group does to the one around it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Compose {
+    /// It goes over what is there.
+    #[default]
+    Over,
+    /// Once the group around it is drawn and filtered, that keeps only as much
+    /// of each pixel as this one covers.
+    Masks,
+    /// Goes with what is below in a mask, inside of its own clip.
+    Layer(MaskCompose),
 }
 
 impl EffectNode {
@@ -681,7 +692,7 @@ impl PropertyBuilder {
                 backdrop: Box::new([]),
                 blend: BlendMode::Normal,
                 isolated: false,
-                masks: false,
+                compose: Compose::Over,
             }],
             scrolls: vec![ScrollNode {
                 parent: ScrollId(0),
@@ -834,6 +845,22 @@ impl PropertyBuilder {
                 None,
             );
         }
+        // As in Chromium, nothing takes hits outside of a masked box, unless its
+        // mask goes on there.
+        let masked = style.mask.as_ref().filter(|layers| {
+            let clipped = |layer: &MaskLayer| layer.area.is_some();
+            layers.iter().all(clipped)
+        });
+        let border_box = ClipShape::Rect(fragment.border_box);
+        // A filter brings pixels into the box from outside of it.
+        let filtered = !style.filters.is_empty()
+            || style
+                .animations
+                .iter()
+                .any(crate::animation::affects_effect);
+        if masked.is_some() && filtered {
+            decoration = self.add_clip(decoration, border_box.clone());
+        }
         if style.has_effect() {
             let parent = decoration.effect;
             decoration.effect = EffectId::next(self.effects.len());
@@ -847,7 +874,7 @@ impl PropertyBuilder {
                 backdrop: style.backdrop.clone(),
                 blend: style.blend,
                 isolated: style.isolation,
-                masks: false,
+                compose: Compose::Over,
             });
         }
 
@@ -863,6 +890,10 @@ impl PropertyBuilder {
                 }),
                 style.has_effect().then_some(decoration.effect),
             ));
+        }
+
+        if masked.is_some() && !filtered {
+            decoration = self.add_clip(decoration, border_box);
         }
 
         let mut content = decoration;
@@ -957,15 +988,21 @@ impl PropertyBuilder {
             backdrop: Box::new([]),
             blend,
             isolated: true,
-            masks: false,
+            compose: Compose::Over,
         });
         refs
     }
 
     /// Starts a group whose shape is all that stays of the one around it.
-    pub fn add_mask(&mut self, refs: PropertyRefs, rect: Rect) -> PropertyRefs {
+    pub fn add_mask(&mut self, mut refs: PropertyRefs, rect: Rect) -> PropertyRefs {
+        refs.clip = self.effects[refs.effect.0 as usize].clip;
+        self.add_layer(refs, rect, Compose::Masks)
+    }
+
+    /// Starts a group that goes with what is below it in another way than over it.
+    pub fn add_layer(&mut self, refs: PropertyRefs, rect: Rect, compose: Compose) -> PropertyRefs {
         let refs = self.add_group(refs, rect, BlendMode::Normal);
-        self.effects[refs.effect.0 as usize].masks = true;
+        self.effects[refs.effect.0 as usize].compose = compose;
         refs
     }
 

@@ -1038,6 +1038,35 @@ pub struct BackgroundLayer {
     pub blend: BlendMode,
 }
 
+/// What a mask draws over the layers below it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskLayer {
+    /// The box it is in. `None` for one that no box clips.
+    pub clip: Option<BackgroundClip>,
+    /// Whether those below stay as they are outside of that box.
+    pub bounded: bool,
+    pub compose: MaskCompose,
+    /// Solid without one.
+    pub image: Option<BackgroundLayer>,
+}
+
+/// How a layer of a mask goes over what is below it. Only how much each covers
+/// counts, and not its colors.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MaskCompose {
+    Over,
+    /// What both cover.
+    In,
+    /// What the layer covers and those below do not.
+    Out,
+    /// What the layer leaves of those below.
+    Cut,
+    /// What only one of them covers.
+    Xor,
+    /// The sum of both.
+    Plus,
+}
+
 /// What a background image moves with.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Attachment {
@@ -1529,6 +1558,8 @@ pub struct PropertyValues {
     /// What the `clip` property leaves of a positioned box, from the origin
     /// of its border box. It makes no stacking context.
     pub clip_rect: Option<Rect>,
+    /// The layers of the mask, the lowest one first.
+    pub mask: Option<Arc<[MaskLayer]>>,
     pub opacity: f32,
     pub filters: Box<[Filter]>,
     pub backdrop_filters: Box<[Filter]>,
@@ -1582,6 +1613,7 @@ impl Default for PropertyValues {
             will_change_effect: false,
             clip: None,
             clip_rect: None,
+            mask: None,
             opacity: 1.0,
             filters: Box::default(),
             backdrop_filters: Box::default(),

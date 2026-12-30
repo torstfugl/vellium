@@ -13,7 +13,7 @@ use vellium_types::{
 use crate::{BorderSide, ClipShape, Filter, Matrix, PaintColor, PathPaint, SamplingMode, Shadow};
 
 pub use vellium_types::fragment::{
-    BlendMode, Cursor, FragmentId, FragmentKind, ObjectFit, OverscrollBehavior,
+    BlendMode, Cursor, FragmentId, FragmentKind, MaskCompose, ObjectFit, OverscrollBehavior,
     PositionKind as Position, ResizeGrip,
 };
 
@@ -137,6 +137,15 @@ pub struct BackgroundLayer {
     pub layer: vellium_types::fragment::BackgroundLayer,
 }
 
+/// See [`vellium_types::fragment::MaskLayer`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskLayer {
+    pub area: Option<BoxArea>,
+    pub bounded: bool,
+    pub compose: MaskCompose,
+    pub image: Option<BackgroundLayer>,
+}
+
 /// See [`vellium_types::fragment::TextStroke`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStroke {
@@ -207,6 +216,8 @@ pub struct PaintValues {
     pub clip: Option<ClipShape>,
     /// What the `clip` property leaves of the box.
     pub clip_rect: Option<Rect>,
+    /// The layers of the mask, the lowest one first.
+    pub mask: Option<Box<[MaskLayer]>>,
     pub opacity: f32,
     pub filters: Box<[Filter]>,
     pub backdrop: Box<[Filter]>,
@@ -260,6 +271,7 @@ impl Default for PaintValues {
             in_inline: false,
             clip: None,
             clip_rect: None,
+            mask: None,
             opacity: 1.0,
             filters: Box::new([]),
             backdrop: Box::new([]),
@@ -278,6 +290,7 @@ impl PaintValues {
             || !self.backdrop.is_empty()
             || self.blend != BlendMode::Normal
             || self.isolation
+            || self.mask.is_some()
             || self.animations.iter().any(crate::animation::affects_effect)
     }
 

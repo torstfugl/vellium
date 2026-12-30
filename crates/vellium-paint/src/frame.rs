@@ -10,12 +10,13 @@ use vellium_types::{
 };
 
 use crate::{
-    ClipShape, FillRule, HitRegion, HitTestTree, PropertyRefs, PropertyTrees, ScrollAxis, ScrollId,
-    groups,
+    ClipShape, Compose, FillRule, HitRegion, HitTestTree, PropertyRefs, PropertyTrees, ScrollAxis,
+    ScrollId, groups,
     hit::element_target,
     input::*,
     properties::{Around, PropertyBuilder},
     retained::{Skipped, Step, Walk},
+    spread::union,
     stacking::{PaintFragment, Phase, paint_order},
     text_line,
 };
@@ -597,6 +598,7 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
         paint_order(&fragments, tree.root(), |index, phase| {
             let paint = &fragments[index];
             let fragment = &*paint.fragment;
+            // As in Chromium, a hidden box does not mask what shows in it.
             if !fragment.style.visible || result.is_err() {
                 return;
             }
@@ -656,7 +658,7 @@ impl<M: MirrorRead, S: Source> WindowPaint<M, S> {
         });
         if let Some(walk) = &mut self.walk {
             let masks = (0..fragments.len())
-                .filter(|&index| groups::clips_to_text(&fragments[index].fragment.style))
+                .filter(|&index| groups::draws_text(&fragments[index].fragment.style))
                 .map(|index| groups::around_text(&fragments, index))
                 .collect();
             *walk = Walk {
@@ -705,6 +707,10 @@ pub(crate) fn emit(
                 painter.scrollbars();
                 painter.resize_grip();
             }
+            Phase::Mask => painter.mask(
+                || groups::texts_in(fragments, index, mirror),
+                || groups::has_layers(fragments, index),
+            ),
         }
     }
     if pickable {
@@ -962,6 +968,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             Phase::Collapsed => (1, paint.decoration),
             Phase::Outline => (2, paint.decoration),
             Phase::Chrome => (1 << 31, paint.decoration),
+            Phase::Mask => (3 << 30, paint.decoration),
         };
         Self {
             fragment,
@@ -1048,10 +1055,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             self.push(shape.rect, Primitive::Backdrop);
         }
         for &shadow in style.shadows.iter().rev().filter(|s| !s.inset) {
-            let extent = shadow.spread + shadow.blur * 2.0;
-            let mut bounds = shape.inset([-extent; 4]).rect;
-            bounds.origin.x += shadow.offset.x;
-            bounds.origin.y += shadow.offset.y;
+            let bounds = shadow_bounds(shape, &shadow);
             self.push(bounds, Primitive::Shadow { shape, shadow });
         }
         if !style.background_propagated {
@@ -1292,8 +1296,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
         // Transparent, but in view with the rest, so that the mask is there
         // also where it has no text.
         let shape = RoundedRect::new(rect, Default::default());
-        let color = PaintColor::srgb([1.0, 1.0, 1.0, 0.0]);
-        self.push_with(mask, rect, Primitive::RoundedRect { shape, color });
+        self.push_with(mask, rect, solid(shape, 0.0));
         // How much text there is depends on the view, which has no say in the
         // slots of what the box draws next.
         let next = std::mem::replace(&mut self.slot, self.mask_slot);
@@ -1303,6 +1306,81 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             }
         }
         self.mask_slot = std::mem::replace(&mut self.slot, next);
+    }
+
+    /// Cuts the group of the element down to its mask.
+    /// `holds_layers` tells whether it has boxes in it that are painted on their
+    /// own.
+    fn mask(&mut self, texts: impl Fn() -> Vec<&'tree Fragment>, holds_layers: impl Fn() -> bool) {
+        let Some(layers) = &self.fragment.style.mask else {
+            return;
+        };
+        let place = |painter: &Self, layer: &MaskLayer| match layer.area {
+            Some(area) => painter.area(area),
+            // As in Chromium, what is in the element and flows out of it only
+            // counts beside boxes that are painted on their own.
+            None if holds_layers() => {
+                let square = RoundedRect::new(painter.decoration.rect, Default::default());
+                square.inset([-UNCLIPPED; 4])
+            }
+            None => RoundedRect::new(painter.own_ink(), Default::default()),
+        };
+        let mask = self.properties.add_mask(self.refs, self.decoration.rect);
+        for layer in layers {
+            let mut shape = place(self, layer);
+            let refs = match layer.compose {
+                MaskCompose::Over => mask,
+                MaskCompose::Plus => {
+                    (self.properties).add_group(mask, shape.rect, BlendMode::PlusLighter)
+                }
+                MaskCompose::In | MaskCompose::Out => {
+                    let mut refs = mask;
+                    if layer.bounded {
+                        // The clip has the round corners.
+                        let clip = ClipShape::RoundedRect(shape);
+                        refs = self.properties.add_clip(refs, clip);
+                        shape = RoundedRect::new(shape.rect, Default::default());
+                    }
+                    let compose = Compose::Layer(layer.compose);
+                    let refs = self.properties.add_layer(refs, shape.rect, compose);
+                    // It also changes what is below where its image has nothing.
+                    self.push_with(refs, shape.rect, solid(shape, 0.0));
+                    refs
+                }
+                MaskCompose::Cut | MaskCompose::Xor => {
+                    let compose = Compose::Layer(layer.compose);
+                    self.properties.add_layer(mask, shape.rect, compose)
+                }
+            };
+            let draw = |painter: &mut Self, refs| match &layer.image {
+                None => painter.push_with(refs, shape.rect, solid(shape, 1.0)),
+                Some(image) => painter.push_with(
+                    refs,
+                    shape.rect,
+                    Primitive::BackgroundImage {
+                        shape,
+                        origin: image.origin,
+                        layer: image.layer.clone(),
+                    },
+                ),
+            };
+            if layer.area == Some(BoxArea::Text) {
+                self.in_text(refs, shape.rect, &texts, draw);
+            } else {
+                draw(self, refs);
+            }
+        }
+    }
+
+    /// The border box with the shadows and the outline around it.
+    fn own_ink(&self) -> Rect {
+        let style = &self.fragment.style;
+        let own = self.decoration;
+        let outline = style.outline.map_or(0.0, |o| o.side.width + o.offset);
+        let outer = style.shadows.iter().filter(|shadow| !shadow.inset);
+        outer.fold(own.inset([-outline.max(0.0); 4]).rect, |ink, shadow| {
+            union(ink, shadow_bounds(own, shadow))
+        })
     }
 
     fn content(&mut self, resource_updates: ResourceSeq) {
@@ -1562,6 +1640,23 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
             );
         }
     }
+}
+
+/// Where the shadow outside of a box shows.
+fn shadow_bounds(shape: RoundedRect, shadow: &Shadow) -> Rect {
+    let extent = shadow.spread + shadow.blur * 2.0;
+    let mut bounds = shape.inset([-extent; 4]).rect;
+    bounds.origin.x += shadow.offset.x;
+    bounds.origin.y += shadow.offset.y;
+    bounds
+}
+
+/// How far a layer of a mask goes that nothing clips.
+const UNCLIPPED: f32 = 16384.0;
+
+fn solid(shape: RoundedRect, alpha: f32) -> Primitive {
+    let color = PaintColor::srgb([0.0, 0.0, 0.0, alpha]);
+    Primitive::RoundedRect { shape, color }
 }
 
 const BLACK: PaintColor = PaintColor::srgb([0.0, 0.0, 0.0, 1.0]);

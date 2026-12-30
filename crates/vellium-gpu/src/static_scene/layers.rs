@@ -9,6 +9,8 @@ use super::{
 /// A child group that only needs its opacity and its clip applied.
 pub(super) struct Layer<'a> {
     pub batches: &'a [Batch],
+    /// What draws its mask, if it has one.
+    pub cut: Option<&'a [Batch]>,
     /// The only pixels the group draws.
     pub area: PixelRect,
     pub opacity: f32,
@@ -52,6 +54,7 @@ mod tests {
     fn layer(area: PixelRect) -> Layer<'static> {
         Layer {
             batches: &[],
+            cut: None,
             area,
             opacity: 0.5,
             mask: None,

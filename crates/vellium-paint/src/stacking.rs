@@ -18,6 +18,8 @@ pub(crate) enum Phase {
     Collapsed,
     Outline,
     Chrome,
+    /// The mask of the group that the element makes, after all else in it.
+    Mask,
 }
 
 #[derive(Debug)]
@@ -49,6 +51,7 @@ struct Context {
     /// The root is an inline box, whose background is part of its line and
     /// so above the boxes with a negative level.
     inline_root: bool,
+    masked: bool,
     negative: Vec<(i32, usize)>,
     blocks: Vec<Entry>,
     floats: Vec<Entry>,
@@ -99,6 +102,9 @@ impl Context {
             Self::emit(contexts, index, emit);
         }
         root(Phase::Chrome, emit);
+        if context.masked {
+            root(Phase::Mask, emit);
+        }
     }
 
     fn emit_entries(contexts: &[Self], entries: &[Entry], emit: &mut impl FnMut(usize, Phase)) {
@@ -166,6 +172,7 @@ pub(crate) fn paint_order(
             let context = Context {
                 root: Some(index),
                 inline_root: fragment.kind == FragmentKind::Box && style.display == Display::Inline,
+                masked: style.mask.is_some(),
                 ..Context::default()
             };
             let inner = if id == root || style.top_layer.is_some() {

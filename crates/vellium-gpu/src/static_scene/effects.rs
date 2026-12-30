@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+use std::cell::OnceCell;
+
 use bytemuck::{Pod, Zeroable};
 use vellium_paint::{Filter, blur_kernel};
 use vellium_types::fragment::BlendMode;
@@ -94,6 +96,39 @@ pub(super) enum Compose {
     Over,
     /// Leaves of what is there only as much as is drawn over it.
     Within,
+    /// Takes away what is there where it is drawn, or the other way around.
+    Cut,
+    Out,
+    /// Both of the last two.
+    Xor,
+}
+
+impl Compose {
+    /// Whether what is there changes also where nothing is drawn over it.
+    pub fn clears(self) -> bool {
+        matches!(self, Self::Replace | Self::Within | Self::Out)
+    }
+
+    fn blend(self) -> Option<wgpu::BlendState> {
+        use wgpu::BlendFactor as Factor;
+        let (src_factor, dst_factor) = match self {
+            Self::Replace => return None,
+            Self::Over => return Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            Self::Within => (Factor::Zero, Factor::SrcAlpha),
+            Self::Cut => (Factor::Zero, Factor::OneMinusSrcAlpha),
+            Self::Out => (Factor::OneMinusDstAlpha, Factor::Zero),
+            Self::Xor => (Factor::OneMinusDstAlpha, Factor::OneMinusSrcAlpha),
+        };
+        let component = wgpu::BlendComponent {
+            src_factor,
+            dst_factor,
+            operation: wgpu::BlendOperation::Add,
+        };
+        Some(wgpu::BlendState {
+            color: component,
+            alpha: component,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -103,6 +138,50 @@ pub(super) struct Effects {
     replace: wgpu::RenderPipeline,
     over: wgpu::RenderPipeline,
     within: wgpu::RenderPipeline,
+    /// The others, which few pages need.
+    cut: OnceCell<wgpu::RenderPipeline>,
+    out: OnceCell<wgpu::RenderPipeline>,
+    xor: OnceCell<wgpu::RenderPipeline>,
+    parts: PipelineParts,
+}
+
+/// What each pipeline is made from.
+#[derive(Debug)]
+struct PipelineParts {
+    device: wgpu::Device,
+    layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+}
+
+impl PipelineParts {
+    fn pipeline(&self, compose: Compose) -> wgpu::RenderPipeline {
+        self.device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("vellium effect pipeline"),
+                layout: Some(&self.layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vertex"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some("draw"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: SCENE_FORMAT,
+                        blend: compose.blend(),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+    }
 }
 
 impl Effects {
@@ -141,51 +220,20 @@ impl Effects {
                 .into(),
             ),
         });
-        let pipeline = |label, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vertex"),
-                    buffers: &[],
-                    compilation_options: Default::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("draw"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: SCENE_FORMAT,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+        let parts = PipelineParts {
+            device: device.clone(),
+            layout,
+            shader,
         };
         Self {
             counter: Counter::from_env(),
-            replace: pipeline("vellium effect replace", None),
-            over: pipeline(
-                "vellium effect over",
-                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            ),
-            within: pipeline("vellium effect within", {
-                let keep = wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Zero,
-                    dst_factor: wgpu::BlendFactor::SrcAlpha,
-                    operation: wgpu::BlendOperation::Add,
-                };
-                Some(wgpu::BlendState {
-                    color: keep,
-                    alpha: keep,
-                })
-            }),
+            replace: parts.pipeline(Compose::Replace),
+            over: parts.pipeline(Compose::Over),
+            within: parts.pipeline(Compose::Within),
+            cut: OnceCell::new(),
+            out: OnceCell::new(),
+            xor: OnceCell::new(),
+            parts,
             bindings,
         }
     }
@@ -283,6 +331,9 @@ impl Effects {
             Compose::Replace => &self.replace,
             Compose::Over => &self.over,
             Compose::Within => &self.within,
+            Compose::Cut => self.cut.get_or_init(|| self.parts.pipeline(compose)),
+            Compose::Out => self.out.get_or_init(|| self.parts.pipeline(compose)),
+            Compose::Xor => self.xor.get_or_init(|| self.parts.pipeline(compose)),
         });
         pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);

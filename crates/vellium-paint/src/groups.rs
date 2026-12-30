@@ -15,6 +15,15 @@ pub(crate) fn clips_to_text(style: &PaintValues) -> bool {
         || (style.background_layers.iter()).any(|layer| layer.area == BoxArea::Text)
 }
 
+/// Whether the background or the mask of a box draws the text in it.
+pub(crate) fn draws_text(style: &PaintValues) -> bool {
+    let layers = style.mask.iter().flatten();
+    clips_to_text(style)
+        || layers
+            .into_iter()
+            .any(|layer| layer.area == Some(BoxArea::Text))
+}
+
 /// Whether the decoration of a box adds property nodes as it is drawn.
 pub(crate) fn adds_nodes(style: &PaintValues) -> bool {
     let layers = &style.background_layers;
@@ -24,6 +33,7 @@ pub(crate) fn adds_nodes(style: &PaintValues) -> bool {
         })
         // It can have a clip, as part of an inline box.
         || style.border_image.is_some()
+        || style.mask.is_some()
 }
 
 /// The box of the root element, which places the background images of the
@@ -70,6 +80,22 @@ pub(crate) fn around_text(fragments: &[PaintFragment], index: usize) -> Range<us
         below
     });
     start..start + 1 + below.count()
+}
+
+/// Whether a box has others in it that are positioned or make a stacking
+/// context.
+pub(crate) fn has_layers(fragments: &[PaintFragment], index: usize) -> bool {
+    let mut inside = FxHashSet::from_iter([fragments[index].id]);
+    let below = fragments[index + 1..].iter().take_while(|paint| {
+        let below = (paint.fragment.parent).is_some_and(|parent| inside.contains(&parent));
+        if below {
+            inside.insert(paint.id);
+        }
+        below
+    });
+    below
+        .map(|paint| &paint.fragment.style)
+        .any(|style| style.position != Position::Static || style.creates_context())
 }
 
 /// The visible text in a box, where it is without any transforms and scrolling.
@@ -131,7 +157,7 @@ mod tests {
     use vellium_types::{Point, Rect, fragment as css, render::ResourceSeq};
 
     use super::*;
-    use crate::{ClipShape, Frame, Primitive, TransformId, build_frame, hit_test_tree};
+    use crate::{ClipShape, Compose, Frame, Primitive, TransformId, build_frame, hit_test_tree};
 
     struct Elements;
 
@@ -267,7 +293,10 @@ mod tests {
         let root = fragment(1, None, &[2], PAGE);
         let frame = frame([vec![root, own, positioned], text.into()].concat());
         let effects = &frame.property_trees.effects;
-        let mask = effects.iter().position(|effect| effect.masks).unwrap();
+        let mask = effects
+            .iter()
+            .position(|effect| effect.compose == Compose::Masks)
+            .unwrap();
         let group = effects[mask].parent;
         let of = |effect: usize| {
             let items = frame.display_list.iter();
@@ -333,6 +362,144 @@ mod tests {
                 assert_ne!(clip.space, TransformId(0), "the box scrolls over it");
                 assert!(matches!(clip.shape, Some(ClipShape::RoundedRect(_))));
             }
+        }
+    }
+
+    /// A scroller over most of the page with rows, and the layers of its mask.
+    fn masked_list(offset: f32, layers: Vec<css::MaskLayer>) -> crate::CommittedFrame {
+        let port = Rect::new(20.0, 20.0, 160.0, 160.0);
+        let rows: Vec<u64> = (3..23).collect();
+        let mut list = fragment(2, Some(1), &rows, port);
+        style(&mut list).properties.mask = Some(layers.into());
+        list.scroll = Some(Box::new(css::ScrollFrame {
+            owner: list.owner,
+            offset: Point { x: 0.0, y: offset },
+            generation: 1,
+            moved: Default::default(),
+            scrollport: port,
+            content: Rect::new(20.0, 20.0, 160.0, 800.0),
+            gutter: Default::default(),
+            scroll_x: false,
+            scroll_y: true,
+            clip_x: true,
+            clip_y: true,
+        }));
+        let row = |id: u64| {
+            let place = Rect::new(20.0, 20.0 + 40.0 * (id - 3) as f32, 160.0, 30.0);
+            let mut row = fragment(id, Some(2), &[], place);
+            style(&mut row).art.background_color = css::PaintColor::BLACK;
+            row
+        };
+        let mut all = vec![fragment(1, None, &[2], PAGE), list];
+        all.extend(rows.iter().copied().map(row));
+        crate::CommittedFrame {
+            id: vellium_types::render::FrameId(1),
+            viewport: vellium_types::render::Viewport {
+                css: PAGE.size,
+                device: [200, 200],
+                scale: 1.0,
+                epoch: 1,
+            },
+            frame: frame(all),
+            publication: None,
+            drag_overlay: None,
+            debug: None,
+        }
+    }
+
+    fn fade(angle_radians: f32, compose: css::MaskCompose) -> css::MaskLayer {
+        let mut layer = gradient(css::BackgroundClip::Border, Attachment::Scroll);
+        let css::BackgroundImage::Gradient(gradient) = &mut layer.image else {
+            unreachable!()
+        };
+        let stop = |alpha, px, fraction| css::GradientStop::Color {
+            position: Some(css::StopPosition::Length(css::LengthPercentage {
+                px,
+                fraction,
+            })),
+            color: css::PaintColor {
+                alpha,
+                ..css::PaintColor::BLACK
+            },
+        };
+        let shape = Arc::make_mut(gradient);
+        shape.geometry = css::GradientGeometry::Linear { angle_radians };
+        shape.stops = Box::new([
+            stop(0.0, 0.0, 0.0),
+            stop(1.0, 20.0, 0.0),
+            stop(1.0, -20.0, 1.0),
+            stop(0.0, 0.0, 1.0),
+        ]);
+        css::MaskLayer {
+            clip: Some(css::BackgroundClip::Border),
+            bounded: true,
+            compose,
+            image: Some(layer),
+        }
+    }
+
+    #[test]
+    fn a_list_that_fades_out_draws_only_its_ends_when_it_scrolls() {
+        let down = std::f32::consts::PI;
+        let redrawn = |layers: Vec<css::MaskLayer>| {
+            let frames = [0.0, 10.0].map(|offset| masked_list(offset, layers.clone()));
+            let [old, next] = &frames;
+            let viewport = old.viewport;
+            let scrolled = crate::scrolled(old, viewport, &next.frame, ResourceSeq(0)).unwrap();
+            assert_eq!(scrolled.by, [0, -10]);
+            scrolled.redraw
+        };
+        // Both ends as they are now, and where the pixels of the last frame went.
+        let ends = redrawn(vec![fade(down, css::MaskCompose::Over)]);
+        assert!(ends.iter().all(|area| area.size.width == 160.0));
+        let middle = Rect::new(20.0, 43.0, 160.0, 104.0);
+        assert!(
+            ends.iter().all(|area| area.intersection(&middle).is_none()),
+            "{ends:?}"
+        );
+        let covers = |areas: &[Rect], y: f32| {
+            let holds = |area: &Rect| area.origin.y <= y && y < area.max_y();
+            areas.iter().any(holds)
+        };
+        for y in [20.0, 39.0, 161.0, 179.0] {
+            assert!(covers(&ends, y), "{y}: {ends:?}");
+        }
+        // The sides fade too.
+        let all = redrawn(vec![
+            fade(down, css::MaskCompose::Over),
+            fade(down / 2.0, css::MaskCompose::In),
+        ]);
+        assert!(covers(&all, 100.0));
+        let middle = Rect::new(43.0, 43.0, 114.0, 104.0);
+        assert!(
+            all.iter().all(|area| area.intersection(&middle).is_none()),
+            "{all:?}"
+        );
+        // Nothing is known about what is left of a hole.
+        let hole = redrawn(vec![
+            fade(down, css::MaskCompose::Over),
+            fade(down, css::MaskCompose::Out),
+        ]);
+        assert!(
+            hole.iter().any(|area| area.size.height == 160.0),
+            "{hole:?}"
+        );
+    }
+
+    #[test]
+    fn a_masked_box_takes_hits_where_it_is_and_not_around_it() {
+        for (clip, out) in [(Some(css::BackgroundClip::Content), None), (None, Some(4))] {
+            let mut layer = fade(0.0, css::MaskCompose::Over);
+            layer.clip = clip;
+            let mut own = fragment(2, Some(1), &[3], Rect::new(20.0, 20.0, 60.0, 60.0));
+            style(&mut own).properties.mask = Some([layer].into());
+            let inner = fragment(3, Some(2), &[], Rect::new(50.0, 30.0, 60.0, 10.0));
+            let owners = [own.owner, inner.owner];
+            let frame = frame(vec![fragment(1, None, &[2], PAGE), own, inner]);
+            let hit = |x, y| hit_test_tree(&frame.hit_test, &frame.property_trees, Point { x, y });
+            assert_eq!(hit(21.0, 21.0), Some(owners[0]), "where nothing shows too");
+            assert_eq!(hit(60.0, 35.0), Some(owners[1]));
+            assert_eq!(hit(100.0, 35.0), out.map(NodeId::from_raw));
         }
     }
 

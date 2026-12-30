@@ -203,7 +203,7 @@ pub fn backdrop_bounds(
     ))
 }
 
-fn union(a: Rect, b: Rect) -> Rect {
+pub(crate) fn union(a: Rect, b: Rect) -> Rect {
     let [x, y] = [a.origin.x.min(b.origin.x), a.origin.y.min(b.origin.y)];
     let [right, bottom] = [a.max_x().max(b.max_x()), a.max_y().max(b.max_y())];
     Rect::new(x, y, right - x, bottom - y)

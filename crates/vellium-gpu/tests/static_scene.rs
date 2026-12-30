@@ -11,9 +11,10 @@ use vellium_types::{
         BorderStyle, Clip, ClipShape, DisplayKind, Edges, FillRule, Filter, Fragment,
         FragmentContent, FragmentId, FragmentKind, FragmentTree, GeometryBox, Gradient,
         GradientGeometry, GradientStop, HueInterpolation, ImageRendering, ImageSize,
-        LengthPercentage, MirrorRead, Name, NodeKind, NodeRead, Overflow, PaintColor, PaintValues,
-        PathCommand, Position2D, PositionKind, PositionedGlyph, PositionedRun, RadialExtent,
-        Repeat, ScrollFrame, Shadow, StickyConstraints, SvgGeometry, SvgPaint, SvgPath, Transform,
+        LengthPercentage, MaskCompose, MaskLayer, MirrorRead, Name, NodeKind, NodeRead, Overflow,
+        PaintColor, PaintValues, PathCommand, Position2D, PositionKind, PositionedGlyph,
+        PositionedRun, RadialExtent, Repeat, ScrollFrame, Shadow, StickyConstraints, SvgGeometry,
+        SvgPaint, SvgPath, Transform,
     },
     render::{
         Bitmap, BitmapFormat, FontInstanceId, FrameId, GlyphKey, ImageKey, ResourceKey,
@@ -2049,6 +2050,172 @@ fn effect_layers_share_their_textures() {
     let (again, second) = draw(8);
     assert_eq!(again, many);
     assert!(first.data == second.data);
+}
+
+/// A layer of a mask with this alpha at the top, and another one below.
+fn mask_layer(compose: MaskCompose, clip: BackgroundClip, alphas: [f32; 2]) -> MaskLayer {
+    let stop = |alpha, position| GradientStop::Color {
+        position: Some(vellium_types::fragment::StopPosition::Length(percent(
+            position,
+        ))),
+        color: PaintColor::srgb(1.0, 0.0, 0.0, alpha),
+    };
+    let [top, bottom] = alphas;
+    MaskLayer {
+        clip: Some(clip),
+        bounded: true,
+        compose,
+        image: Some(BackgroundLayer {
+            image: BackgroundImage::Gradient(Arc::new(Gradient {
+                geometry: GradientGeometry::LinearTo {
+                    horizontal: 0,
+                    vertical: 1,
+                },
+                space: vellium_types::fragment::ColorSpace::Srgb,
+                hue: HueInterpolation::Shorter,
+                stops: Box::new([
+                    stop(top, 0.0),
+                    stop(top, 0.5),
+                    stop(bottom, 0.5),
+                    stop(bottom, 1.0),
+                ]),
+                repeating: false,
+            })),
+            origin: GeometryBox::Border,
+            clip,
+            size: ImageSize::Explicit([None; 2]),
+            position: Position2D::default(),
+            repeat: [Repeat::Repeat; 2],
+            attachment: Default::default(),
+            blend: BlendMode::Normal,
+        }),
+    }
+}
+
+#[test]
+fn a_mask_goes_over_the_filtered_group_layer_by_layer() {
+    let Some(mut gpu) = gpu() else { return };
+    use BackgroundClip::{Border, Content};
+    use MaskCompose::{Cut, In, Out, Over, Plus, Xor};
+    // What is left of the box at the top and the bottom of its content, and
+    // beside that at the top, where the upper layer has no part.
+    let cases = [
+        (vec![(Over, Border, [1.0, 0.5])], [1.0, 0.5, 1.0]),
+        (
+            vec![(Over, Border, [0.5, 1.0]), (In, Content, [0.5, 0.0])],
+            [0.25, 0.0, 0.5],
+        ),
+        (
+            vec![(Over, Border, [0.5, 0.0]), (Out, Content, [1.0, 0.5])],
+            [0.5, 0.5, 0.5],
+        ),
+        (
+            vec![(Over, Border, [1.0, 0.5]), (Cut, Content, [0.25, 1.0])],
+            [0.75, 0.0, 1.0],
+        ),
+        (
+            vec![(Over, Border, [1.0, 1.0]), (Xor, Content, [1.0, 0.5])],
+            [0.0, 0.5, 1.0],
+        ),
+        (
+            vec![(Over, Border, [0.25, 0.5]), (Plus, Content, [0.5, 1.0])],
+            [0.75, 1.0, 0.25],
+        ),
+        (vec![], [0.0; 3]),
+    ];
+    for (layers, left) in cases {
+        for filtered in [false, true] {
+            for angle in [0.0, std::f32::consts::PI] {
+                let mut scene = Scene::new([100, 100], 1.0, PaintValues::default());
+                let mut style = solid(color(0.0, 1.0, 1.0));
+                let layers = layers.iter();
+                let layers =
+                    layers.map(|&(compose, clip, alphas)| mask_layer(compose, clip, alphas));
+                style.properties.mask = Some(layers.collect());
+                if filtered {
+                    style.properties.filters = Box::new([Filter::Invert(1.0)]);
+                }
+                if angle != 0.0 {
+                    // Off the grid of pixels, also with the corners elsewhere.
+                    style.properties.transform = Box::new([turned(angle)]);
+                }
+                let parent = scene.add(ROOT, Rect::new(20.0, 20.0, 60.0, 60.0), style);
+                let sides = Edges {
+                    left: 20.0,
+                    right: 20.0,
+                    ..Default::default()
+                };
+                parent.padding = sides;
+                let id = parent.id;
+                // Out of the mask.
+                scene.add(
+                    id,
+                    Rect::new(5.0, 40.0, 10.0, 20.0),
+                    solid(color(0.0, 1.0, 1.0)),
+                );
+                let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+                let turn = |x: usize, y: usize| {
+                    if angle == 0.0 {
+                        (x, y)
+                    } else {
+                        (99 - x, 99 - y)
+                    }
+                };
+                let own = if filtered { [255, 0, 0] } else { [0, 255, 255] };
+                for ((x, y), left) in [(50, 30), (50, 70), (30, 30)].into_iter().zip(left) {
+                    let mixed =
+                        own.map(|c| (f32::from(c as u8) * left + 255.0 * (1.0 - left)) as u8);
+                    let (x, y) = turn(x, y);
+                    pixels.near(x, y, [mixed[0], mixed[1], mixed[2], 255], 2);
+                }
+                let (x, y) = turn(10, 50);
+                assert_eq!(pixels.at(x, y), WHITE, "outside of the mask");
+            }
+        }
+    }
+}
+
+#[test]
+fn many_masked_boxes_share_their_textures() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut draw = |boxes: u16| {
+        let mut scene = Scene::new([256, 256], 1.0, PaintValues::default());
+        for index in 0..boxes {
+            let mut style = solid(color(0.0, 0.0, 1.0));
+            let layer = mask_layer(MaskCompose::Over, BackgroundClip::Border, [1.0, 0.0]);
+            style.properties.mask = Some([layer].into());
+            let rect = Rect::new(0.0, f32::from(index) * 20.0, 256.0, 16.0);
+            scene.add(ROOT, rect, style);
+        }
+        let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        for index in 0..usize::from(boxes) {
+            assert_eq!(pixels.at(128, index * 20 + 4), BLUE);
+            assert_eq!(pixels.at(128, index * 20 + 12), WHITE);
+        }
+        let report = gpu.device().generate_allocator_report()?;
+        let targets = report.allocations.iter();
+        Some(
+            targets
+                .filter(|a| a.name == "vellium static render target")
+                .count(),
+        )
+    };
+    let one = draw(1);
+    assert_eq!(draw(8), one);
+}
+
+#[test]
+fn a_mask_also_cuts_the_backdrop() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut scene = Scene::new([100, 100], 1.0, solid(color(1.0, 0.0, 0.0)));
+    let mut style = PaintValues::default();
+    style.properties.backdrop_filters = Box::new([Filter::Invert(1.0)]);
+    let layer = mask_layer(MaskCompose::Over, BackgroundClip::Border, [1.0, 0.0]);
+    style.properties.mask = Some([layer].into());
+    scene.add(ROOT, Rect::new(10.0, 10.0, 80.0, 80.0), style);
+    let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+    assert_eq!(pixels.at(50, 30), [0, 255, 255, 255]);
+    assert_eq!(pixels.at(50, 70), RED);
 }
 
 #[test]

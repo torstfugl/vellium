@@ -711,31 +711,7 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> inpu
         background_layers: box_paint
             .backgrounds
             .iter()
-            .map(|layer| input::BackgroundLayer {
-                area: area(layer.clip),
-                origin: match (layer.attachment, fragment.scroll.as_deref()) {
-                    (css::Attachment::Local, Some(frame)) => {
-                        let mut content = frame.content;
-                        content.origin.x += border.origin.x - fragment.border_box.origin.x;
-                        content.origin.y += border.origin.y - fragment.border_box.origin.y;
-                        let content = RoundedRect::new(content, [Size::default(); 4]);
-                        match layer.origin {
-                            css::GeometryBox::Border => {
-                                content.inset(edges(fragment.border).map(|side| -side)).rect
-                            }
-                            css::GeometryBox::Content => {
-                                content.inset(edges(fragment.padding)).rect
-                            }
-                            _ => content.rect,
-                        }
-                    }
-                    _ => strip(
-                        box_paint.strip,
-                        reference_box(fragment, border, layer.origin),
-                    ),
-                },
-                layer: layer.clone(),
-            })
+            .map(|layer| background_layer(fragment, border, layer))
             .collect(),
         border_image: box_paint.border_image.clone().map(|image| {
             let border = strip(box_paint.strip, border);
@@ -806,6 +782,16 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> inpu
             origin: border.origin.offset(rect.origin),
             size: rect.size,
         }),
+        mask: props.mask.as_ref().map(|layers| {
+            let layer = |layer: &css::MaskLayer| input::MaskLayer {
+                area: layer.clip.map(area),
+                bounded: layer.bounded,
+                compose: layer.compose,
+                image: (layer.image.as_ref())
+                    .map(|image| background_layer(fragment, border, image)),
+            };
+            layers.iter().map(layer).collect()
+        }),
         opacity: props.opacity,
         filters: props.filters.iter().copied().map(filter).collect(),
         backdrop: props.backdrop_filters.iter().copied().map(filter).collect(),
@@ -813,6 +799,36 @@ fn style(fragment: &css::Fragment, border: Rect, active: bool, dpr: f64) -> inpu
         overscroll: box_paint.overscroll,
         pointer_events: style.interaction.pointer_events != css::PointerEvents::None,
         cursor: style.interaction.cursor,
+    }
+}
+
+fn background_layer(
+    fragment: &css::Fragment,
+    border: Rect,
+    layer: &css::BackgroundLayer,
+) -> input::BackgroundLayer {
+    input::BackgroundLayer {
+        area: area(layer.clip),
+        origin: match (layer.attachment, fragment.scroll.as_deref()) {
+            (css::Attachment::Local, Some(frame)) => {
+                let mut content = frame.content;
+                content.origin.x += border.origin.x - fragment.border_box.origin.x;
+                content.origin.y += border.origin.y - fragment.border_box.origin.y;
+                let content = RoundedRect::new(content, [Size::default(); 4]);
+                match layer.origin {
+                    css::GeometryBox::Border => {
+                        content.inset(edges(fragment.border).map(|side| -side)).rect
+                    }
+                    css::GeometryBox::Content => content.inset(edges(fragment.padding)).rect,
+                    _ => content.rect,
+                }
+            }
+            _ => strip(
+                fragment.style.box_paint.strip,
+                reference_box(fragment, border, layer.origin),
+            ),
+        },
+        layer: layer.clone(),
     }
 }
 

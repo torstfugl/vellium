@@ -20,6 +20,7 @@ mod retained;
 mod scrollbar;
 mod scrolled;
 mod shared;
+mod solid;
 mod spread;
 mod stacking;
 mod text_line;

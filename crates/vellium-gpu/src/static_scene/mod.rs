@@ -32,7 +32,7 @@ use vellium_paint::{
 };
 use vellium_types::{
     NodeId,
-    fragment::{BlendMode, FragmentId},
+    fragment::{BlendMode, FragmentId, MaskCompose},
     render::{DebugOverlays, FrameId, ResourceMessage, ResourceSeq, Viewport},
 };
 use wgpu::util::DeviceExt;
@@ -1463,18 +1463,43 @@ impl Passes<'_> {
     fn layer<'b>(&self, id: EffectId, batches: &'b [Batch]) -> Option<Layer<'b>> {
         let effect = &self.nodes[id.0 as usize];
         let clip = self.regions.clips[id.0 as usize];
-        (effect.is_plain() && !effect.masks && batches.iter().all(|batch| batch.effect == id)).then(
-            || Layer {
+        let (batches, cut) = self.split_mask(id, batches);
+        let plain = effect.is_plain()
+            && effect.compose == vellium_paint::Compose::Over
+            && batches.iter().all(|batch| batch.effect == id)
+            && cut.is_none_or(|(mask, cut)| cut.iter().all(|batch| batch.effect == mask));
+        plain.then(|| {
+            let ink = self.ink(id, batches).zip(clip);
+            let mut area = ink.and_then(|(ink, clip)| intersection(ink, clip));
+            if let Some((mask, cut)) = cut {
+                let ink = area.zip(self.ink(mask, cut));
+                area = ink.and_then(|(area, ink)| intersection(area, ink));
+            }
+            Layer {
                 batches,
-                area: self
-                    .ink(id, batches)
-                    .zip(clip)
-                    .and_then(|(ink, clip)| intersection(ink, clip))
-                    .unwrap_or_default(),
+                cut: cut.map(|(_, cut)| cut),
+                area: area.unwrap_or_default(),
                 opacity: effect.opacity,
                 mask: self.data.masks[id.0 as usize].composite,
-            },
-        )
+            }
+        })
+    }
+
+    /// The batches of a group without those of its mask, which come last, and the
+    /// mask with those.
+    fn split_mask<'b>(
+        &self,
+        id: EffectId,
+        batches: &'b [Batch],
+    ) -> (&'b [Batch], Option<(EffectId, &'b [Batch])>) {
+        let Some(mask) = self.regions.masks[id.0 as usize] else {
+            return (batches, None);
+        };
+        let content = |batch: &&Batch| {
+            child_of(self.nodes, id, batch.effect).is_none_or(|child| child != mask)
+        };
+        let (content, cut) = batches.split_at(batches.iter().take_while(content).count());
+        (content, Some((mask, cut)))
     }
 
     fn round(
@@ -1502,6 +1527,7 @@ impl Passes<'_> {
                 }
             }
             drop(pass);
+            let cuts = self.cuts((&shared, around), areas, &round.layers);
             let masks: Vec<_> = round
                 .layers
                 .iter()
@@ -1510,7 +1536,11 @@ impl Passes<'_> {
                 .collect();
             let mask = (!masks.is_empty()).then(|| self.mask(around, &masks));
             composites.extend(round.layers.iter().map(|layer| {
-                let mask = mask.as_ref().filter(|_| layer.mask.is_some());
+                let mask = match (layer.mask, layer.cut) {
+                    (Some(_), _) => mask.as_ref(),
+                    (None, Some(_)) => cuts.as_ref(),
+                    (None, None) => None,
+                };
                 let shared_view = &shared.target.view;
                 let mask_view = mask.map_or(shared_view, |mask| &mask.target.view);
                 self.effects.bind(
@@ -1541,6 +1571,43 @@ impl Passes<'_> {
                 }
             }
         }
+    }
+
+    /// Draws the masks of layers into a surface like the one that has the layers.
+    /// Those that also have a clip are cut down to their masks there.
+    fn cuts(
+        &mut self,
+        (shared, around): (&Surface, PixelRect),
+        areas: &[PixelRect],
+        layers: &[Layer<'_>],
+    ) -> Option<Surface> {
+        if layers.iter().all(|layer| layer.cut.is_none()) {
+            return None;
+        }
+        let cuts = self.targets.part(self.device, around, self.size);
+        let place = self.raster.place(self.device, &cuts);
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
+        let mut pass = cuts.target.pass(self.encoder, clear);
+        for layer in layers {
+            for area in parts(areas, layer.area) {
+                let batches = layer.cut.unwrap_or_default();
+                self.raster.draw(&mut pass, (&cuts, &place), batches, area);
+            }
+        }
+        drop(pass);
+        let clipped = layers
+            .iter()
+            .filter(|layer| layer.cut.is_some() && layer.mask.is_some());
+        let shown: Vec<_> = clipped.flat_map(|layer| parts(areas, layer.area)).collect();
+        if !shown.is_empty() {
+            let bind = self.effects.bind(
+                self.device,
+                [&cuts.target.view; 3],
+                Params::opacity(1.0).between(&cuts, shared),
+            );
+            self.composite(shared, &bind, Compose::Within, &shown);
+        }
+        Some(cuts)
     }
 
     /// Rasterize mask instances, each in its own part of an area. The rest stays
@@ -1612,7 +1679,21 @@ impl Passes<'_> {
         around: &[PixelRect],
         batches: &[Batch],
     ) {
+        use vellium_paint::Compose as Kind;
         let effect = &self.nodes[id.0 as usize];
+        let compose = match effect.compose {
+            Kind::Over if effect.blend == BlendMode::Normal => Compose::Over,
+            Kind::Over => Compose::Replace,
+            Kind::Masks => Compose::Within,
+            Kind::Layer(MaskCompose::In) => Compose::Within,
+            Kind::Layer(MaskCompose::Out) => Compose::Out,
+            Kind::Layer(MaskCompose::Cut) => Compose::Cut,
+            Kind::Layer(MaskCompose::Xor) => Compose::Xor,
+            Kind::Layer(MaskCompose::Over | MaskCompose::Plus) => Compose::Over,
+        };
+        // Also where it draws nothing at all.
+        let clears = effect.compose != Kind::Over && compose.clears();
+        let (batches, cut) = self.split_mask(id, batches);
         let masks = self.data.masks[id.0 as usize];
         let window = [0, 0, self.size[0], self.size[1]];
         let below = self.below.filter(|(below, _)| below.id == id);
@@ -1638,6 +1719,9 @@ impl Passes<'_> {
                     .apply(&effect.backdrop);
                 let masks: Vec<_> = shown.iter().map(|&area| (index, area)).collect();
                 let mask = self.mask(area, &masks);
+                if let Some((id, batches)) = cut {
+                    self.isolated(id, &mask, &shown, batches);
+                }
                 let bind = self.effects.bind(
                     self.device,
                     [&filtered, &original, &mask].map(|surface| &surface.target.view),
@@ -1649,12 +1733,20 @@ impl Passes<'_> {
         if let Some((below, false)) = below {
             parent.copy(self.encoder, &below.surface, around);
         }
-        let Some(ink) = self.ink(id, batches) else {
+        let reach = if clears {
+            parent.area
+        } else if let Some(ink) = self.ink(id, batches) {
+            grown(ink, self.regions.spread[id.0 as usize], window)
+        } else {
             return;
         };
-        let reach = grown(ink, self.regions.spread[id.0 as usize], window);
-        let shown: Vec<_> = self.regions.clips[id.0 as usize]
-            .and_then(|clip| intersection(reach, clip))
+        let mut limit = self.regions.clips[id.0 as usize];
+        if let Some((mask, batches)) = cut {
+            let ink = limit.zip(self.ink(mask, batches));
+            limit = ink.and_then(|(limit, ink)| intersection(limit, ink));
+        }
+        let shown: Vec<_> = limit
+            .and_then(|limit| intersection(reach, limit))
             .into_iter()
             .flat_map(|area| parts(around, area))
             .collect();
@@ -1681,12 +1773,32 @@ impl Passes<'_> {
                 false,
             )
             .apply(&effect.filters);
+        if let Some((id, batches)) = cut {
+            self.isolated(id, &filtered, &shown, batches);
+        }
         let mask = masks.composite.map(|index| {
             let masks: Vec<_> = shown.iter().map(|&area| (index, area)).collect();
             self.mask(area, &masks)
         });
-        let plain = effect.blend == BlendMode::Normal;
-        let (backdrop, params) = if plain {
+        if clears && let Some(mask) = &mask {
+            // What is there stays as it is outside of the clip.
+            let original = self.copy(parent, area, &shown);
+            let changed = self.copy(parent, area, &shown);
+            let bind = self.effects.bind(
+                self.device,
+                [&filtered.target.view; 3],
+                Params::opacity(effect.opacity).between(&filtered, &changed),
+            );
+            self.composite(&changed, &bind, compose, &shown);
+            let bind = self.effects.bind(
+                self.device,
+                [&changed, &original, mask].map(|surface| &surface.target.view),
+                Params::backdrop(1.0).between(&changed, parent),
+            );
+            self.composite(parent, &bind, Compose::Replace, &shown);
+            return;
+        }
+        let (backdrop, params) = if compose != Compose::Replace {
             (filtered.clone(), Params::opacity(effect.opacity))
         } else {
             (
@@ -1700,11 +1812,6 @@ impl Passes<'_> {
             [&filtered, &backdrop, mask_view].map(|surface| &surface.target.view),
             params.with_mask(mask.is_some()).between(&filtered, parent),
         );
-        let compose = match (effect.masks, plain) {
-            (true, _) => Compose::Within,
-            (false, true) => Compose::Over,
-            (false, false) => Compose::Replace,
-        };
         self.composite(parent, &bind, compose, &shown);
     }
 

@@ -10,7 +10,7 @@ use vellium_types::{
 };
 
 use crate::{
-    BorderSide, ClipNode, ClipShape, CommittedFrame, DisplayItem, EffectId, Frame, Matrix,
+    BorderSide, ClipNode, ClipShape, CommittedFrame, Compose, DisplayItem, EffectId, Frame, Matrix,
     Primitive, PropertyTrees, RoundedRect, ScrollId,
     aligned::aligned,
     backdrop_bounds,
@@ -18,7 +18,8 @@ use crate::{
     effect_order,
     hit::world_transforms,
     outsets, pixel_aligned, planes,
-    spread::{Change, Drawn, spread},
+    solid::solid_part,
+    spread::{Change, Drawn, spread, union},
 };
 
 /// A scroll between two frames.
@@ -112,6 +113,7 @@ pub fn scrolled(
         slack: slack(trees, id, viewport),
         viewport,
         corners: Vec::new(),
+        masks: Vec::new(),
     };
     scroll.by = scroll.most_common_move(&matched, id)?;
     let changes = scroll.changes(&matched)?;
@@ -175,8 +177,11 @@ struct Scroll<'a> {
     by: [i64; 2],
     slack: f64,
     viewport: Viewport,
-    /// Of the still boxes around the port.
+    /// Of the still boxes around the port, and the parts of it that still masks
+    /// do not leave whole.
     corners: Vec<Rect>,
+    /// The effects that are still masks, with all in them.
+    masks: Vec<bool>,
 }
 
 impl Scroll<'_> {
@@ -229,6 +234,7 @@ impl Scroll<'_> {
         let [(old, before), (next, after)] = self.drawn;
         let clips = self.clips();
         let effects = self.effects(&clips);
+        self.find_masks();
         let scrolls = [old, next].map(|frame| &frame.property_trees.scrolls);
         let same_list = Arc::ptr_eq(&old.display_list, &next.display_list);
         let mut changes = Vec::new();
@@ -268,7 +274,11 @@ impl Scroll<'_> {
                         clip.ends_at_port
                             && self.moves_along(a, b, [before[spaces[0]], after[spaces[1]]])
                     }
-                    Motion::Still => still && self.is_even(&b.primitive, after[spaces[1]]),
+                    Motion::Still => {
+                        still
+                            && (self.is_in_mask(to.effect)
+                                || self.is_even(&b.primitive, after[spaces[1]]))
+                    }
                     Motion::Other => false,
                 };
             if settled {
@@ -388,7 +398,8 @@ impl Scroll<'_> {
                     still: true,
                 });
             let plain = a.is_plain() && b.is_plain() && a.parent == b.parent;
-            let same = (a.opacity, a.isolated, a.clip) == (b.opacity, b.isolated, b.clip);
+            let same = (a.opacity, a.isolated, a.clip, a.compose)
+                == (b.opacity, b.isolated, b.clip, b.compose);
             let clip = clips[b.clip.0 as usize];
             effects.push(Effects {
                 plain: around.plain && plain,
@@ -563,6 +574,50 @@ impl Scroll<'_> {
             .then(|| [0, 1].map(|axis| f64::from((world[3][axis] * scale + 0.5).floor())))
     }
 
+    fn is_in_mask(&self, effect: EffectId) -> bool {
+        self.masks.get(effect.0 as usize) == Some(&true)
+    }
+
+    /// Finds the masks that stay in place over what scrolls. The pixels in the
+    /// port move only where those leave them whole.
+    fn find_masks(&mut self) {
+        let (next, worlds) = self.drawn[1];
+        let nodes = &next.property_trees.effects;
+        if nodes.iter().all(|node| node.compose != Compose::Masks) {
+            return;
+        }
+        // Parents come before their children.
+        let mut mask_of: Vec<Option<EffectId>> = Vec::with_capacity(nodes.len());
+        for (index, node) in nodes.iter().enumerate() {
+            let around = mask_of.get(node.parent.0 as usize).copied().flatten();
+            let space = node.space.0 as usize;
+            let own = (node.compose == Compose::Masks
+                && self.motions[1][space] == Motion::Still
+                && translation_only(worlds[space]))
+            .then_some(EffectId(index as u32));
+            mask_of.push(around.or(own));
+        }
+        let mut items = next.display_list.iter().peekable();
+        while let Some(first) = items.peek() {
+            let mask_at = |item: &DisplayItem| mask_of[item.properties.effect.0 as usize];
+            let Some(mask) = mask_at(first) else {
+                items.next();
+                continue;
+            };
+            let mut all = first.bounds;
+            let of_mask = std::iter::from_fn(|| items.next_if(|item| mask_at(item) == Some(mask)));
+            let of_mask = of_mask.inspect(|item| all = union(all, item.bounds));
+            let solid = solid_part(mask, nodes, of_mask);
+            let world = worlds[nodes[mask.0 as usize].space.0 as usize];
+            let shown = project_bounds(all, world).and_then(|all| all.intersection(&self.port));
+            let solid = solid.and_then(|solid| project_bounds(solid, world));
+            if let Some(shown) = shown {
+                self.corners.extend(around(shown, solid));
+            }
+        }
+        self.masks = mask_of.iter().map(Option::is_some).collect();
+    }
+
     /// Whether a shape that stays in place has all of the port in it. Where its
     /// round corners are goes to `corners`.
     fn holds(&mut self, shape: RoundedRect, world: Matrix) -> bool {
@@ -621,6 +676,25 @@ fn inside(shape: RoundedRect, sides: &[BorderSide; 4]) -> RoundedRect {
         rect,
         radii: shape.radii,
     }
+}
+
+/// The parts of an area that are not in another one.
+fn around(area: Rect, inner: Option<Rect>) -> Vec<Rect> {
+    let Some(inner) = inner.and_then(|inner| inner.intersection(&area)) else {
+        return vec![area];
+    };
+    let [left, top, right, bottom] = [area.origin.x, area.origin.y, area.max_x(), area.max_y()];
+    let [from, to] = [inner.origin.y, inner.max_y()];
+    let sides = [
+        [left, top, right, from],
+        [left, to, right, bottom],
+        [left, from, inner.origin.x, to],
+        [inner.max_x(), from, right, to],
+    ];
+    (sides.into_iter())
+        .filter(|[left, top, right, bottom]| right > left && bottom > top)
+        .map(|[left, top, right, bottom]| Rect::new(left, top, right - left, bottom - top))
+        .collect()
 }
 
 fn contains(outer: Rect, inner: Rect) -> bool {
