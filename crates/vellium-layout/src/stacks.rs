@@ -965,7 +965,7 @@ fn child_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
 
 /// What of a box's subtree reaches the box around it, from its own style and
 /// its children's escapes.
-fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
+pub(crate) fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
     let node = &tree[id];
     let style = &node.style;
     let mut inner = Escapes::default();

@@ -127,6 +127,10 @@ fn flex_and_grid_items_are_atomic_while_floats_are_among_them() {
         assert_eq!(flags(&mut edits), [(true, false); 2], "{display}");
         edits.remove(one, float);
         assert_eq!(flags(&mut edits), [(false, false); 2], "{display}");
+        edits.inline_style(all, "display", "block");
+        assert_eq!(flags(&mut edits), [(false, false), (false, true)]);
+        edits.inline_style(all, "display", display);
+        assert_eq!(flags(&mut edits), [(false, false); 2], "{display}");
     }
 }
 

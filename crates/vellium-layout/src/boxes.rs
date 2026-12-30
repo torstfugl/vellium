@@ -555,6 +555,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         if (node.style.float, node.style.clear) != (float, clear) {
             let style = Rc::make_mut(&mut node.style);
             (style.float, style.clear) = (float, clear);
+            // The box can be one from before with another box around it.
+            self.tree[child].escapes = crate::stacks::escapes(self.tree, child);
         }
     }
 
