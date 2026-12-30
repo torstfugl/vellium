@@ -11,6 +11,7 @@ use style::{
         KeyframesIterationState, Transition,
     },
     dom::OpaqueNode,
+    properties::{LonghandId, PropertyDeclarationId},
     values::computed::{AnimationDirection, AnimationFillMode},
 };
 use vellium_types::{
@@ -29,6 +30,8 @@ pub(crate) struct Motion {
     pub events: Vec<(f64, AnimationEvent)>,
     pub now: f64,
     pub scripts: Scripts,
+    /// The elements whose transitions of `display` ended in this traversal.
+    pub redisplayed: Vec<NodeId>,
 }
 
 impl std::fmt::Debug for Motion {
@@ -174,6 +177,7 @@ impl Document {
         let sets = self.motion.sets.clone();
         let mut sets = sets.sets.write();
         let mut events = Vec::new();
+        let mut redisplayed = Vec::new();
         sets.retain(|key, set| {
             let Some(&id) = owners.get(&key.node.0) else {
                 return false;
@@ -239,8 +243,14 @@ impl Document {
             }
             set.clear_canceled_animations();
             if finish {
-                set.transitions
-                    .retain(|effect| effect.state != AnimationState::Finished);
+                let display = PropertyDeclarationId::Longhand(LonghandId::Display);
+                set.transitions.retain(|effect| {
+                    let over = effect.state == AnimationState::Finished;
+                    if over && effect.property_animation.property_id() == display {
+                        redisplayed.push(id);
+                    }
+                    !over
+                });
             }
             !set.is_empty()
         });
@@ -251,6 +261,7 @@ impl Document {
             .get_mut()
             .retain(|address, _| live.contains(address));
         self.motion.events.extend(events);
+        self.motion.redisplayed.extend(redisplayed);
         targets
     }
 }

@@ -2042,9 +2042,26 @@ impl Document {
 
     fn update_styles(&mut self, stylist: &mut Stylist, url: &UrlExtraData, reset: bool) {
         self.traverse_styles(stylist, url, reset);
-        if self.leave_top_layer() {
+        if self.leave_top_layer() | self.drop_ended_displays() {
             self.traverse_styles(stylist, url, false);
         }
+    }
+
+    /// The last style of an element with a transition of `display` still has the
+    /// value that this ended with, which also counts as the one that was set
+    /// for it. Marks those that have to be styled again without it.
+    fn drop_ended_displays(&mut self) -> bool {
+        let ended = std::mem::take(&mut self.motion.redisplayed);
+        for &id in &ended {
+            self.containers.go_on(id);
+            if let Some(node) = self.node(id).filter(|node| node.has_data.get()) {
+                let hint = RestyleHint::RESTYLE_SELF;
+                node.style.borrow_mut().hint.insert(hint);
+                let _tree = TraversalTree::new(self);
+                NodeRef(node).mark_ancestors_dirty();
+            }
+        }
+        !ended.is_empty()
     }
 
     /// Takes the closed elements whose computed `overlay` is `none` out of the

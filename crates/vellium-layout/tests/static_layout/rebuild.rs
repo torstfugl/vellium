@@ -3630,6 +3630,26 @@ fn edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_MIXED_SEEDS", "3..7", Most::Mixed, true);
 }
 
+/// What positions an inline element can have a transition of its `display`, which
+/// then takes longer to follow.
+#[test]
+fn an_element_leaves_the_line_before_its_display_follows() {
+    let rule = vec![
+        ("transition", "display .1s allow-discrete"),
+        ("position", "absolute"),
+    ];
+    check_edits(&[
+        Op::Rule(1, 0, "", ".a".into(), rule),
+        Op::Element(100, "div"),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Element(101, "span"),
+        Op::Insert(100, 101, 0),
+        Op::Frame(false, true),
+        Op::Attribute(101, "class", Some("a".into())),
+        Op::Frame(true, false),
+    ]);
+}
+
 /// A new document has no sizes of containers to start from.
 #[test]
 fn edits_in_containers_give_what_a_new_document_gives() {

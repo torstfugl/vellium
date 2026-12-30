@@ -228,6 +228,13 @@ impl Containers {
         Some(&self.update.as_ref()?.taken_out)
     }
 
+    /// Has an element start from what it has now in the rest of this update.
+    pub fn go_on(&mut self, id: NodeId) {
+        if let Some(update) = &mut self.update {
+            update.before.get_mut().remove(&id);
+        }
+    }
+
     /// Ends the styling of an element.
     pub fn end_again(&self) {
         if let Some(update) = &self.update {
