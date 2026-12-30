@@ -271,12 +271,9 @@ fn structural_mutations_match_a_fresh_cascade_without_visiting_unrelated_branche
         cascade.update(&mut incremental, media.clone()).unwrap();
         let targeted_time = start.elapsed();
         let start = Instant::now();
-        // A different viewport forces the baseline full cascade. None of the
-        // fixture's declarations depend on the small width change.
-        let viewport = 801.0 + timing.len() as f32;
-        full_cascade
-            .update(&mut full, screen(viewport, 600.0, 1.0))
-            .unwrap();
+        // The baseline is a full cascade.
+        full_cascade.invalidate_font_metrics();
+        full_cascade.update(&mut full, media.clone()).unwrap();
         let full_time = start.elapsed();
         let nodes = [CHILD, SIBLING, UNRELATED];
         for (node, expected) in nodes.into_iter().zip(expected) {
@@ -311,6 +308,10 @@ fn structural_mutations_match_a_fresh_cascade_without_visiting_unrelated_branche
             full_time,
         ));
     }
+    // None of the declarations use the width of the viewport.
+    let wider = screen(801.0, 600.0, 1.0);
+    full_cascade.update(&mut full, wider).unwrap();
+    assert!(full.restyled_elements() < 30);
     for (targeted, elapsed, full, baseline) in timing {
         println!(
             "targeted {targeted} elements in {elapsed:?}; full {full} elements in {baseline:?}"
