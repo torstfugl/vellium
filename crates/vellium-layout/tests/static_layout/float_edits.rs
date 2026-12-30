@@ -222,3 +222,35 @@ fn float_edit_cost() {
         }
     }
 }
+
+/// A cell is as wide as what is in it wants to be, also if that takes a part of
+/// the cell's width.
+#[test]
+fn a_cell_grows_with_a_box_that_takes_a_part_of_it() {
+    for kind in ["float: left", "display: inline-block"] {
+        for width in ["100%", "calc(100% - 13px)", "50%", "auto"] {
+            let css = format!("i {{ {kind}; width: {width} }}");
+            let pack = Fixture::new(&css).pack();
+            let measure = |texts: &[&str]| {
+                let (send, _updates) = resource_channel();
+                let url = "https://app.test/index.html".parse().unwrap();
+                let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+                let mut edits = Edits::new();
+                let cell = edits.element(BODY, "td", &[]);
+                let float = edits.element(cell, "i", &[]);
+                let block = edits.element(float, "div", &[]);
+                let text = edits.text(block, "");
+                for value in texts {
+                    edits.set_text(text, value);
+                    edits.flush(&mut [&mut engine]);
+                    engine.update_layout(&input()).unwrap();
+                }
+                let bounds = Query::BoundingRect(NodeId::from_raw(cell));
+                engine.query(&input(), bounds).unwrap()
+            };
+            let edited = measure(&["a", "every note"]);
+            assert_eq!(edited, measure(&["every note"]), "{kind}, {width}");
+            assert_ne!(edited, measure(&["a"]), "{kind}, {width}");
+        }
+    }
+}

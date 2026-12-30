@@ -228,6 +228,15 @@ pub(crate) fn paint_containment(style: &stylo::ComputedValues) -> bool {
     contain(box_style.contain, box_style.display).contains(taffy::Contain::PAINT)
 }
 
+/// Whether the width of a box is a part of the width around it.
+pub(crate) fn takes_part_of_width(style: &taffy::Style<style::Atom>) -> bool {
+    use taffy::style::ExpandedDimension;
+    !matches!(
+        style.size.width.expand(),
+        ExpandedDimension::Length(_) | ExpandedDimension::Auto
+    )
+}
+
 /// Which side a box floats to in a block, in which text goes from right to left
 /// if `rtl`.
 pub(crate) fn float(input: stylo::Float, rtl: bool) -> taffy::Float {

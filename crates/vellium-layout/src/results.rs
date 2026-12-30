@@ -84,15 +84,25 @@ impl Results {
     pub fn store(&mut self, answer: Answer) {
         match answer.question.input.run_mode {
             RunMode::PerformLayout => self.full = Some(Box::new(answer)),
-            RunMode::ComputeSize => {
-                if self.sizes.len() == SIZES {
-                    self.sizes.remove(0);
-                    self.forgot = true;
-                }
-                self.sizes.reserve_exact(1);
-                self.sizes.push(answer);
-            }
+            RunMode::ComputeSize => self.store_size(answer),
             RunMode::PerformHiddenLayout => {}
+        }
+    }
+
+    fn store_size(&mut self, answer: Answer) {
+        if self.sizes.len() == SIZES {
+            self.sizes.remove(0);
+            self.forgot = true;
+        }
+        self.sizes.reserve_exact(1);
+        self.sizes.push(answer);
+    }
+
+    /// Keeps the full layout among the sizes, for a parent that only measured the
+    /// box with it. The next full layout takes its place.
+    pub fn keep_measured(&mut self) {
+        if let Some(full) = &self.full {
+            self.store_size(Answer::clone(full));
         }
     }
 

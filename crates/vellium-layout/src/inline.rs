@@ -1348,6 +1348,10 @@ impl BoxTree<'_> {
             };
             constraints.available_space = available;
             let computed = self.compute_child_layout(child, constraints);
+            // The other boxes were also asked for their least and greatest width.
+            if constraints.run_mode != input.run_mode && crate::css::takes_part_of_width(&style) {
+                self[child].cache.keep_measured();
+            }
             if kind == InlineBoxKind::CustomOutOfFlow {
                 let edges = margin.sum_axes();
                 let widths = match (open, available.width) {
