@@ -517,6 +517,24 @@ impl<'pack> StaticDocument<'pack> {
             .enclosing_unit(&geometry, caret, unit, host, self.full_layout)
     }
 
+    /// The ascent and descent of the font of the element around a node.
+    fn strut_around(&mut self, node: NodeId) -> [f32; 2] {
+        let parent = self.document.parent(node);
+        let Some(css) = parent.and_then(|parent| self.document.computed_style(parent)) else {
+            return [0.0; 2];
+        };
+        let request = MeasureText {
+            font_css: "",
+            text: &[],
+            direction: vellium_types::engine::Direction::Ltr,
+            letter_spacing: "",
+            word_spacing: 0.0,
+            font_environment: parent,
+        };
+        let metrics = self.layout.fonts.measure(request, &css);
+        [metrics.font_ascent, metrics.font_descent].map(|extent| extent.round() as f32)
+    }
+
     /// The outer SVG around an element, with a map of what is in it.
     fn svg_map(&mut self, target: NodeId) -> Option<(NodeId, Rect, &SvgMap)> {
         let root = std::iter::successors(Some(target), |id| self.document.parent(*id))
@@ -1663,6 +1681,8 @@ impl DocumentEngine for StaticDocument<'_> {
                     && crate::svg::element_name(&self.document, node).is_some())
                 .then(|| self.svg_bounds(node))
                 .flatten();
+                let is_break = self.document.html_element(node) == Some("br");
+                let strut = is_break.then(|| self.strut_around(node));
                 let geometry = self.geometry();
                 let rects: Vec<_> = if let Some((_, rect, root)) = svg {
                     geometry
@@ -1673,11 +1693,11 @@ impl DocumentEngine for StaticDocument<'_> {
                         .collect()
                 } else if let Some(&(table, rect)) = self.layout.out.table_parts.get(&node) {
                     vec![geometry.client_rect(&self.snapshot.nodes[&table], rect)]
-                } else if self.document.html_element(node) == Some("br") {
+                } else if let Some(strut) = strut {
                     self.layout
                         .out
                         .flows
-                        .break_rect(node)
+                        .break_rect(node, strut)
                         .map(|(fragment, rect)| self.content_client_rect(fragment, rect))
                         .into_iter()
                         .collect()

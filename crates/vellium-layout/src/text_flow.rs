@@ -338,11 +338,23 @@ impl Flows {
     }
 
     /// The zero-width box of a line break, at the end of the text before it.
-    pub fn break_rect(&self, node: NodeId) -> Option<(FragmentId, Rect)> {
+    ///
+    /// `strut` is the ascent and descent of the font that the break is in.
+    pub fn break_rect(&self, node: NodeId, strut: [f32; 2]) -> Option<(FragmentId, Rect)> {
         let (flow, sources) = self.runs(node).first()?;
         let flow = &self[*flow];
-        let source = flow.sources.get(sources.start as usize)?;
-        Some((flow.fragment, flow.caret(source.byte as usize, false)?))
+        let byte = flow.sources.get(sources.start as usize)?.byte as usize;
+        let mut rect = flow.caret(byte, false)?;
+        let line = flow
+            .painted_lines()
+            .find(|line| line.text_range().contains(&byte))?;
+        // Beside boxes only, its place has the height of the line.
+        let [ascent, descent] = strut;
+        if (rect.size.height - ascent - descent).abs() > 0.01 {
+            rect.origin.y = flow.origin.y + line.metrics().baseline - ascent;
+            rect.size.height = ascent + descent;
+        }
+        Some((flow.fragment, rect))
     }
 
     /// The caret position for a client point that hit testing resolved to

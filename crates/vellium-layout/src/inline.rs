@@ -2726,7 +2726,12 @@ impl BoxTree<'_> {
             } else if (shown.is_none() || goes_on) && line_count == layout.len() {
                 layout.height()
             } else {
-                last.map_or(0.0, |line| line.metrics().block_max_coord)
+                // The places of the lines are whole pixels, and their heights are not.
+                let shown = shown.unwrap_or(line_count);
+                let heights = layout.lines().take(shown);
+                heights
+                    .map(|line| f64::from(line.metrics().line_height))
+                    .sum::<f64>() as f32
             },
         };
         if input.run_mode == RunMode::PerformLayout {

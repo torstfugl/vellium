@@ -250,3 +250,57 @@ fn an_automatic_least_size_is_zero_outside_of_flex_and_grid_boxes() {
     assert_eq!(least(item, "min-width"), "auto");
     assert_eq!(least(set, "min-width"), "7px");
 }
+
+/// CodeMirror ends the first row of its search panel with a break after boxes.
+#[test]
+fn a_break_beside_boxes_is_as_high_as_its_font() {
+    let pack = Fixture::new("body { margin: 0; font: 16px/20px serif }").pack();
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let line = |edits: &mut Edits, first: &str, style: &str| {
+        let line = edits.element(BODY, "div", &[]);
+        let first = edits.element(line, first, &[("style", style)]);
+        let last = edits.element(line, "br", &[]);
+        (line, first, last)
+    };
+    let tall = "display: inline-block; width: 10px; height: 50px";
+    let (_, tall, after_box) = line(&mut edits, "span", tall);
+    let (_, big, after_text) = line(&mut edits, "span", "font-size: 40px");
+    edits.text(big, "big");
+    let (plain, first, alone) = line(&mut edits, "br", "");
+    edits.text(plain, "text");
+    edits.flush(&mut [&mut engine]);
+    let frame = input();
+    engine.update_layout(&frame).unwrap();
+    let height = rect(&mut engine, &frame, first).size.height;
+    assert!(height > 10.0 && height < 20.0, "{height}");
+    for node in [after_box, after_text, alone] {
+        assert_eq!(rect(&mut engine, &frame, node).size.height, height);
+    }
+    // The bottom of the box is on the baseline of the line.
+    let (tall, last) = (
+        rect(&mut engine, &frame, tall),
+        rect(&mut engine, &frame, after_box),
+    );
+    assert!(last.origin.y > tall.origin.y + 30.0 && last.max_y() > tall.max_y());
+}
+
+/// CodeMirror adds up the heights of its lines, of which the blank ones hold a
+/// break.
+#[test]
+fn a_line_with_only_a_break_is_as_high_as_one_with_text() {
+    let pack = Fixture::new("body { margin: 0; font: 14px/1.4 monospace }").pack();
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let text = edits.element(BODY, "div", &[]);
+    edits.text(text, "x");
+    let blank = edits.element(BODY, "div", &[]);
+    edits.element(blank, "br", &[]);
+    let kept = edits.element(BODY, "div", &[("style", "white-space: pre")]);
+    edits.text(kept, "x\n\n");
+    edits.flush(&mut [&mut engine]);
+    let frame = input();
+    let mut height = |node| rect(&mut engine, &frame, node).size.height;
+    assert_eq!([height(text), height(blank)], [19.59375; 2]);
+    assert_eq!(height(kept), 39.1875);
+}
