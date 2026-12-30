@@ -98,8 +98,7 @@ pub(crate) struct Flows {
     flows: Pages<Flow>,
     last: FlowId,
     /// Each run of one node's sources in a flow.
-    /// Nearly every node has its text in one place.
-    texts: FxHashMap<NodeId, SmallVec<[(FlowId, Range<u32>); 1]>>,
+    texts: FxHashMap<NodeId, Places>,
     lines: Pages<FlowId>,
     movement: Option<movement::Navigation>,
     changes: FlowChanges,
@@ -114,6 +113,9 @@ pub(crate) struct FlowChanges {
     pub moved: FxHashSet<FlowId>,
     pub removed: BTreeSet<FlowId>,
 }
+
+/// Where the text of a node is. That mostly is one place.
+type Places = SmallVec<[(FlowId, Range<u32>); 1]>;
 
 impl std::ops::Index<FlowId> for Flows {
     type Output = Flow;

@@ -291,13 +291,15 @@ struct Around {
 /// Each is found by the address of its style, which the entry keeps alive.
 #[derive(Default)]
 struct Paints {
-    text: FxHashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
+    text: FxHashMap<*const ComputedValues, Painted>,
     /// What the last box of each style paints with.
-    boxes: FxHashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
+    boxes: FxHashMap<*const ComputedValues, Painted>,
     /// The values of the parts of inline boxes on a line, by which ends of the box
     /// they have.
-    slices: FxHashMap<(*const ComputedValues, [bool; 2]), (Css, Arc<PaintValues>)>,
+    slices: FxHashMap<(*const ComputedValues, [bool; 2]), Painted>,
 }
+
+type Painted = (Css, Arc<PaintValues>);
 
 impl Paints {
     fn text(&mut self, css: &Css) -> Arc<PaintValues> {
