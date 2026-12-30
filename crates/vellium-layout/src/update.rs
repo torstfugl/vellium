@@ -144,7 +144,7 @@ impl LayoutEngine {
             bars,
             sticky,
             tables,
-            kept_inside: false,
+            kept_inside: Vec::new(),
             out: &mut self.out,
             fragments,
             fresh: Vec::new(),
@@ -814,8 +814,8 @@ struct Update<'a> {
     bars: Bars,
     sticky: FxHashSet<Id>,
     tables: Tables,
-    /// Whether a new box took over an older one.
-    kept_inside: bool,
+    /// The older boxes that new ones took over.
+    kept_inside: Vec<Id>,
     out: &'a mut crate::fragments::Output,
     fragments: &'a FragmentTree,
     /// The boxes this update built.
@@ -1178,7 +1178,7 @@ impl Update<'_> {
                 if tree[child].fresh {
                     pending.push(child);
                 } else {
-                    self.kept_inside = true;
+                    self.kept_inside.push(child);
                 }
             }
         }
@@ -1197,12 +1197,26 @@ impl Update<'_> {
                     .insert(id, crate::table::in_flex_grid_or_cell(tree, id));
             }
         }
-        if !self.kept_inside {
-            return;
+        // A new box around a few older ones is no reason to go through all tables.
+        let mut within = Vec::new();
+        let mut left = self.tables.len();
+        while left > 0
+            && let Some(id) = self.kept_inside.pop()
+        {
+            left -= 1;
+            if let Some(node) = tree.boxes.get(id) {
+                self.kept_inside.extend(&node.children);
+                if self.tables.contains_key(&id) {
+                    within.push(id);
+                }
+            }
         }
-        for (&id, inside) in &mut self.tables {
+        if !self.kept_inside.is_empty() {
+            within = self.tables.keys().copied().collect();
+        }
+        for id in within {
             let now = crate::table::in_flex_grid_or_cell(tree, id);
-            if std::mem::replace(inside, now) != now {
+            if self.tables.insert(id, now) != Some(now) {
                 tree.boxes.invalidate(id);
             }
         }
