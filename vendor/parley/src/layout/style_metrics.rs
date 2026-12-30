@@ -211,13 +211,14 @@ fn shaped_run_metrics(
         .runs()
         .iter()
         .find(|run| {
-            run.font_index == font_index
+            run.font_index as usize == font_index
                 && run.font_size.to_bits() == font_size.to_bits()
-                && coords[run.normalized_coords_range.clone()]
+                && coords[run.normalized_coords_range.start as usize
+                    ..run.normalized_coords_range.end as usize]
                     .iter()
                     .all(|c| c.to_bits() == 0)
         })
-        .map(|run| run.font_metrics)
+        .map(|run| *run.font_metrics)
 }
 
 /// The line-height expanded box of a font at a resolved `line-height`: the font's content area

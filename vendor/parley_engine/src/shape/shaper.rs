@@ -3,6 +3,7 @@
 
 //! Shaping of text.
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use harfrust::ShapeOptions as HarfShapeOptions;
 use linebender_resource_handle::{Blob, FontData};
@@ -100,7 +101,7 @@ pub struct Shaper {
     shape_instance_cache: LruCache<cache::ShapeInstanceId, harfrust::Font>,
     shape_plan_cache: LruCache<cache::ShapePlanId, harfrust::ShapePlan>,
     /// The units per em and the metrics of runs.
-    metrics_cache: LruCache<cache::MetricsId, (f32, FontMetrics)>,
+    metrics_cache: LruCache<cache::MetricsId, (f32, Arc<FontMetrics>)>,
     /// The features for small capitals that fonts have for a script.
     caps_cache: LruCache<cache::CapsKey, Vec<[u8; 4]>>,
     /// What text is shaped into before it is copied without unused capacity.
@@ -452,7 +453,11 @@ fn shape_segment(
                 options.font_size,
                 instance.normalized_coords(),
             ),
-            || FontMetrics::of_run(font, options.font_size, instance.normalized_coords()),
+            || {
+                let coords = instance.normalized_coords();
+                let (units, metrics) = FontMetrics::of_run(font, options.font_size, coords);
+                (units, Arc::new(metrics))
+            },
         );
         shaped_text.push_run(
             text,
@@ -465,7 +470,7 @@ fn shape_segment(
             font,
             buffer,
             instance.normalized_coords(),
-            *metrics,
+            metrics.clone(),
         );
     };
 

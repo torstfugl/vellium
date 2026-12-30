@@ -89,7 +89,7 @@ impl<'a, B: Brush> Run<'a, B> {
             .data
             .shaped_text
             .fonts()
-            .get(self.shaped.font_index)
+            .get(self.shaped.font_index as usize)
             .unwrap()
             .font
     }
@@ -107,17 +107,18 @@ impl<'a, B: Brush> Run<'a, B> {
     /// Returns the synthesis suggestions for the font associated with the run.
     pub fn synthesis(&self) -> Synthesis {
         // Vellium: the run's font has it.
-        self.layout.data.shaped_text.fonts()[self.shaped.font_index].synthesis
+        self.layout.data.shaped_text.fonts()[self.shaped.font_index as usize].synthesis
     }
 
     /// Returns the normalized variation coordinates for the font associated
     /// with the run.
     pub fn normalized_coords(&self) -> &'a [NormalizedCoord] {
+        let range = &self.shaped.normalized_coords_range;
         self.layout
             .data
             .shaped_text
             .normalized_coords()
-            .get(self.shaped.normalized_coords_range.clone())
+            .get(range.start as usize..range.end as usize)
             .unwrap_or(&[])
     }
 

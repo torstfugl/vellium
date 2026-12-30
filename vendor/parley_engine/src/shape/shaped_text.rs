@@ -477,7 +477,7 @@ impl ShapedText {
         font: &FontInstance,
         glyph_buffer: &harfrust::Buffer,
         normalized_coords: &[harfrust::font::NormalizedCoord],
-        (units_per_em, font_metrics): (f32, FontMetrics),
+        (units_per_em, font_metrics): (f32, Arc<FontMetrics>),
     ) {
         debug_assert_eq!(
             range.char_range.len(),
@@ -495,13 +495,13 @@ impl ShapedText {
                     .iter()
                     .map(|c| NormalizedCoord::from_bits(c.to_bits())),
             );
-            start..parts.normalized_coords.len()
+            start as u32..parts.normalized_coords.len() as u32
         };
 
         let features_range = {
             let start = parts.features.len();
             parts.features.extend_from_slice(options.features);
-            start..parts.features.len()
+            start as u32..parts.features.len() as u32
         };
 
         let font_index = parts.fonts
@@ -646,10 +646,10 @@ impl ShapedText {
         parts.runs.push(ShapedRun {
             range,
             font_size: options.font_size,
-            font_index,
+            font_index: font_index as u32,
             characters_range: characters_start as u32..parts.characters.len() as u32,
             shaped_clusters_range,
-            glyphs_range: glyphs_start..parts.glyphs.len(),
+            glyphs_range: glyphs_start as u32..parts.glyphs.len() as u32,
             normalized_coords_range,
             features_range,
             bidi_level: segment.bidi_level,
@@ -692,17 +692,18 @@ pub struct ShapedRun {
     //
     // Note: We carry the font index instead of having `ShapedRun` carry `Arc<FontInstance>`,
     // meaning `ShapedRun` could become `Copy` once we have access to `core::range::Range`.
-    pub font_index: usize,
+    // Vellium: this and the ranges have 32 bits, and the runs in a font share its metrics.
+    pub font_index: u32,
     /// This run's characters, as a range into [`ShapedText::characters`].
     pub characters_range: Range<u32>,
     /// This run's shaped clusters, as a range into [`ShapedText::shaped_clusters`].
     pub shaped_clusters_range: Range<u32>,
     /// This run's glyphs, as a range into [`ShapedText::glyphs`].
-    pub glyphs_range: Range<usize>,
+    pub glyphs_range: Range<u32>,
     /// The normalized variation coords of this run, as a range into [`ShapedText::normalized_coords`].
-    pub normalized_coords_range: Range<usize>,
+    pub normalized_coords_range: Range<u32>,
     /// The font features this run was shaped with, as a range into [`ShapedText::features`].
-    pub features_range: Range<usize>,
+    pub features_range: Range<u32>,
     /// The bidi level of the run.
     pub bidi_level: BidiLevel,
     /// The script this run was shaped with.
@@ -710,7 +711,7 @@ pub struct ShapedRun {
     /// The language this run was shaped with.
     pub language: Option<Language>,
     /// The font metrics of this run.
-    pub font_metrics: FontMetrics,
+    pub font_metrics: Arc<FontMetrics>,
     /// The glyph and advance of a hyphen, for a run with soft hyphens.
     pub hyphen: Option<(u32, f32)>,
 }
