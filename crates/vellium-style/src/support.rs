@@ -269,15 +269,6 @@ pub const GAPS: &[Gap] = &[
         Values::Containing(&["ruby"]),
         Consumer::Layout,
     ),
-    gap(
-        &[
-            "grid-template",
-            "grid-template-columns",
-            "grid-template-rows",
-        ],
-        Values::Containing(&["subgrid"]),
-        Consumer::Layout,
-    ),
     // A mask can be an image, but not an element of the page.
     gap(
         &["mask", "mask-image"],

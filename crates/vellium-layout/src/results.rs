@@ -49,12 +49,18 @@ pub(crate) struct Question {
     pub in_block: Option<BlockPlace>,
     /// How many lines it can have, in a box with `-webkit-line-clamp`.
     pub lines: Option<Lines>,
+    /// The tracks a subgrid has from the grid around it.
+    pub subgrid: Option<Rc<Subgrid>>,
 }
+
+pub(crate) type Subgrid = taffy::Subgrid<style::Atom>;
 
 impl Question {
     /// Whether a full layout for the other question gives the same.
     pub fn is_like(&self, other: &Self) -> bool {
-        same_layout(&self.input, &other.input) && self.lines == other.lines
+        same_layout(&self.input, &other.input)
+            && self.lines == other.lines
+            && self.subgrid == other.subgrid
     }
 }
 
@@ -65,12 +71,15 @@ impl Results {
         &self,
         input: &LayoutInput,
         lines: Option<Lines>,
+        subgrid: Option<&Rc<Subgrid>>,
         mut block: Option<&mut BlockContext<'_>>,
     ) -> Option<&Answer> {
         let mut fits = |answer: &Answer| match &mut block {
             Some(block) => block.reuse(&answer.floats),
             None => answer.floats.is_none(),
         };
+        let mut fits =
+            |answer: &Answer| answer.question.subgrid.as_ref() == subgrid && fits(answer);
         match input.run_mode {
             RunMode::PerformLayout => self
                 .full

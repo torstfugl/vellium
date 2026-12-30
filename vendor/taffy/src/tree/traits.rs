@@ -365,6 +365,25 @@ pub trait LayoutGridContainer: LayoutPartialTree {
     fn set_detailed_grid_info(&mut self, _node_id: NodeId, _detailed_grid_info: DetailedGridInfo<Self::CustomIdent>) {
         debug_log!("LayoutGridContainer::set_detailed_grid_info called");
     }
+
+    /// Vellium: the axes in which a grid takes the tracks of the grid around it, which the caller knows
+    /// is one, with what its style says about them
+    fn subgrid_template(&self, _node_id: NodeId) -> Option<&crate::SubgridTemplate<Self::CustomIdent>> {
+        None
+    }
+
+    /// Vellium: what `set_subgrid` last set, for a node that is an item of a grid
+    fn subgrid(&self, _node_id: NodeId) -> Option<alloc::rc::Rc<crate::Subgrid<Self::CustomIdent>>> {
+        None
+    }
+
+    /// Vellium: keeps what a grid hands down to a subgrid. Layouts of that node from now on go by it.
+    fn set_subgrid(&mut self, _node_id: NodeId, _subgrid: alloc::rc::Rc<crate::Subgrid<Self::CustomIdent>>) {}
+
+    /// Vellium: lays a node out for its baseline, which is not where it stays
+    fn measure_baseline(&mut self, node_id: NodeId, input: LayoutInput) -> LayoutOutput {
+        self.compute_child_layout(node_id, input)
+    }
 }
 
 #[cfg(feature = "block_layout")]

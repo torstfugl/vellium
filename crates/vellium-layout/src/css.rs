@@ -44,7 +44,9 @@ pub(crate) mod stylo {
         computed_values::grid_auto_flow::T as GridAutoFlow,
         values::{
             computed::{GridLine, GridTemplateComponent},
-            generics::grid::{RepeatCount, TrackBreadth, TrackListValue, TrackSize},
+            generics::grid::{
+                LineNameListValue, RepeatCount, TrackBreadth, TrackListValue, TrackSize,
+            },
             specified::GenericGridTemplateComponent,
         },
     };
@@ -473,6 +475,55 @@ fn grid_template_area(input: &stylo::NamedArea) -> taffy::GridTemplateArea<Atom>
     }
 }
 
+/// Whether a grid in a grid can have its tracks. One whose content is laid out on
+/// its own cannot.
+fn is_subgrid(css: &stylo::ComputedValues, display: stylo::Display) -> bool {
+    display.inside() == stylo::DisplayInside::Grid
+        && !position(css.get_box().position).is_out_of_flow()
+        && !effective_contain(css).intersects(stylo::Contain::LAYOUT | stylo::Contain::PAINT)
+        && !is_size_container(css)
+}
+
+/// The names in `subgrid <line-name-list>`, as many as a grid can have lines.
+fn subgrid_line_names(
+    component: &stylo::GridTemplateComponent,
+) -> Option<taffy::SubgridLineNames<Atom>> {
+    use stylo::LineNameListValue as Value;
+    const MOST: usize = 10_001;
+    let stylo::GenericGridTemplateComponent::Subgrid(list) = component else {
+        return None;
+    };
+    let line = |names: &style::OwnedSlice<style::values::CustomIdent>| -> Vec<Atom> {
+        names.iter().map(|name| name.0.clone()).collect()
+    };
+    let mut before = Vec::new();
+    let mut repeated = None;
+    for value in list.line_names.iter() {
+        match value {
+            Value::LineNames(names) => before.push(line(names)),
+            Value::Repeat(repeat) => {
+                let lines: Vec<_> = repeat.line_names.iter().map(line).collect();
+                match repeat.count {
+                    stylo::RepeatCount::Number(count) => {
+                        let count = usize::try_from(count)
+                            .unwrap_or(0)
+                            .saturating_mul(lines.len());
+                        before.extend(lines.into_iter().cycle().take(count.min(MOST)));
+                    }
+                    _ => repeated = Some((before.len(), lines)),
+                }
+            }
+        }
+    }
+    let (at, repeated) = repeated.unwrap_or((before.len(), Vec::new()));
+    let after = before.split_off(at);
+    Some(taffy::SubgridLineNames {
+        before,
+        repeated,
+        after,
+    })
+}
+
 fn saturating_u16(value: i32) -> u16 {
     value.clamp(0, i32::from(u16::MAX)) as u16
 }
@@ -694,6 +745,28 @@ impl Calcs {
         taffy::MinMax { min, max }
     }
 
+    fn subgrid(
+        &mut self,
+        pos: &style::properties::style_structs::Position,
+        display: stylo::Display,
+        css: &stylo::ComputedValues,
+    ) -> Option<Box<taffy::SubgridTemplate<Atom>>> {
+        let columns = subgrid_line_names(&pos.grid_template_columns);
+        let rows = subgrid_line_names(&pos.grid_template_rows);
+        if columns.is_none() && rows.is_none() {
+            return None;
+        }
+        Some(Box::new(taffy::SubgridTemplate {
+            columns,
+            rows,
+            normal_gap: taffy::Size {
+                width: matches!(pos.column_gap, stylo::Gap::Normal),
+                height: matches!(pos.row_gap, stylo::Gap::Normal),
+            },
+            is_independent: !is_subgrid(css, display),
+        }))
+    }
+
     pub(crate) fn style(&mut self, css: &stylo::ComputedValues) -> taffy::Style<Atom> {
         let display = *css.get_display();
         let pos = css.get_position();
@@ -829,6 +902,7 @@ impl Calcs {
             grid_template_row_names: line_names(&pos.grid_template_rows),
             grid_template_column_names: line_names(&pos.grid_template_columns),
             grid_template_areas: areas,
+            subgrid: self.subgrid(pos, display, css),
             grid_auto_rows: pos
                 .grid_auto_rows
                 .0

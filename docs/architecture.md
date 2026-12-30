@@ -374,7 +374,7 @@ The layout tree is built from the mirror and computed styles: `display: none` pr
 | --- | --- | --- |
 | `block`, `flow-root`, `list-item` | Block layout with margin collapsing | Taffy block, plus a generated marker box for list items |
 | `flex`, `inline-flex` | Flexbox | Taffy flexbox |
-| `grid`, `inline-grid` | Grid without subgrid | Taffy grid |
+| `grid`, `inline-grid` | Grid with subgrid | Taffy grid |
 | `inline`, `inline-block`, text | Inline formatting context | Parley lays out the text runs. Each inline-block, inline-flex or replaced element is an inline box whose size comes from a nested Taffy pass through Taffy’s measure hook. |
 | `table` and its parts | Table layout | vellium-layout's own: CSS Tables 3 column widths (fixed and auto), rows that cells fill, `vertical-align` inside cells, row and table baselines, anonymous rows, cells and tables. A row or row group gets a box of its own only when its style moves it, gives it an effect or draws something. The table draws collapsed borders, which stay in place when a row moves. `<col>` and `<colgroup>` give a table widths and collapsed borders, and have a box only to draw a background in each cell that starts in them. A table with captions has a box around them and the box with its rows. |
 | `position: absolute` | Out of flow, containing block is the nearest positioned ancestor | A second pass after Taffy, because Taffy positions absolute children against their parent |

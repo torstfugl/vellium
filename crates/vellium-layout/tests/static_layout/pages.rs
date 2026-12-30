@@ -334,6 +334,11 @@ fn grids_measure_as_in_chromium() {
 }
 
 #[test]
+fn subgrids_measure_as_in_chromium() {
+    check_cases(include_str!("subgrids.jsonl"));
+}
+
+#[test]
 fn kerning_and_first_letters_are_as_in_chromium() {
     check_cases(include_str!("characters.jsonl"));
 }

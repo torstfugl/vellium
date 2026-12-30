@@ -8,6 +8,7 @@ use crate::style::{
     AlignContent, AlignItems, AlignItemsKeyword, AlignSelf, AvailableSpace, CoreStyle, GridItemStyle, Overflow,
     Position,
 };
+use crate::style_helpers::TaffyAuto;
 use crate::tree::{Layout, LayoutPartialTreeExt, NodeId, OofCandidates, SizingMode};
 use crate::util::sys::f32_max;
 use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
@@ -85,6 +86,14 @@ pub(super) fn align_tracks(
     }
 }
 
+/// Vellium: the sizes of an item, with `auto` in the axes in which it is a subgrid
+pub(super) fn fill_subgridded<T: TaffyAuto>(size: Size<T>, subgridded: InBothAbsAxis<bool>) -> Size<T> {
+    Size {
+        width: if subgridded.horizontal { T::AUTO } else { size.width },
+        height: if subgridded.vertical { T::AUTO } else { size.height },
+    }
+}
+
 /// Align and size a grid item into it's final position
 #[allow(clippy::too_many_arguments)]
 pub(super) fn align_and_position_item(
@@ -96,6 +105,8 @@ pub(super) fn align_and_position_item(
     // have the container's content box as their containing block in the stacking axis.
     containing_block_size: Size<f32>,
     container_alignment_styles: InBothAbsAxis<AlignItems>,
+    // Vellium: the axes in which the item is a subgrid, which fills its area whatever its style says.
+    subgridded: InBothAbsAxis<bool>,
     baseline_shim: f32,
     direction: Direction,
     #[cfg(feature = "content_size")] padding_box_inset: Rect<f32>,
@@ -110,7 +121,7 @@ pub(super) fn align_and_position_item(
     #[cfg(feature = "content_size")]
     let contain = style.contain();
     let scrollbar_width = style.scrollbar_width();
-    let aspect_ratio = style.aspect_ratio();
+    let aspect_ratio = style.aspect_ratio().filter(|_| !(subgridded.horizontal && subgridded.vertical));
     let is_replaced = style.is_replaced();
     let is_table = style.is_table();
     // Fall back to the container's justify-items/align-items if unset (`None`), and then resolve
@@ -128,6 +139,8 @@ pub(super) fn align_and_position_item(
         direction,
         false,
     );
+    let justify_self = if subgridded.horizontal { AlignSelf::STRETCH } else { justify_self };
+    let align_self = if subgridded.vertical { AlignSelf::STRETCH } else { align_self };
 
     let position = style.position();
     let inset_horizontal = style
@@ -149,20 +162,18 @@ pub(super) fn align_and_position_item(
     let box_sizing_adjustment =
         if style.box_sizing() == BoxSizing::ContentBox { padding_border_size } else { Size::ZERO };
 
-    let size_style = style.size();
+    let size_style = fill_subgridded(style.size(), subgridded);
     let inherent_size = size_style
         .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
-    let mut min_size = style
-        .min_size()
+    let mut min_size = fill_subgridded(style.min_size(), subgridded)
         .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
         .maybe_add(box_sizing_adjustment)
         .or(padding_border_size.map(Some))
         .maybe_max(padding_border_size)
         .maybe_apply_aspect_ratio(aspect_ratio);
-    let max_size = style
-        .max_size()
+    let max_size = fill_subgridded(style.max_size(), subgridded)
         .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
@@ -204,6 +215,12 @@ pub(super) fn align_and_position_item(
     let margin = style
         .margin()
         .map(|margin| margin.resolve_to_option(containing_block_size.width, |val, basis| tree.calc(val, basis)));
+    let margin = Rect {
+        left: margin.left.or(subgridded.horizontal.then_some(0.0)),
+        right: margin.right.or(subgridded.horizontal.then_some(0.0)),
+        top: margin.top.or(subgridded.vertical.then_some(0.0)),
+        bottom: margin.bottom.or(subgridded.vertical.then_some(0.0)),
+    };
 
     drop(style);
 

@@ -64,7 +64,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -124,6 +124,37 @@ const KINDS = {
     }
     if (r.chance(0.12)) out.push(`grid-column: ${r.pick(["span 2", "2", "1 / -1"])}`);
     if (r.chance(0.08)) out.push(`justify-self: ${r.pick(["center", "end"])}`);
+    return out;
+  },
+  /** Grids in each other, with the tracks of the outer ones. */
+  subgrid(r) {
+    const out = [];
+    const track = () => r.pick(["1fr", "2fr", "auto", "auto", `${r.int(10, 90)}px`, "20%", "minmax(0, 1fr)", "minmax(40px, 1fr)", "min-content", "max-content", "fit-content(60px)", "minmax(10px, auto)"]);
+    const name = () => r.pick(["a", "b", "c"]);
+    const names = () => (r.chance(0.4) ? `[${name()}]` : "");
+    const tracks = (count) => Array.from({ length: count }, () => `${names()} ${track()}`).join(" ") + ` ${names()}`;
+    const lines = () => r.pick(["", "", "", `[${name()}] [] [${name()}]`, `[${name()}]`, `repeat(auto-fill, [${name()}] [${name()}])`, `repeat(2, [${name()}]) [b]`]);
+    if (r.chance(0.75)) {
+      out.push(`display: ${r.pick(["grid", "grid", "grid", "grid", "inline-grid"])}`);
+      for (const axis of ["columns", "rows"]) {
+        if (r.chance(0.6)) out.push(`grid-template-${axis}: subgrid ${lines()}`.trim());
+        else if (r.chance(0.7)) out.push(`grid-template-${axis}: ${r.chance(0.1) ? "repeat(auto-fill, 40px)" : tracks(r.int(1, 4))}`);
+      }
+      if (r.chance(0.1)) out.push(`grid-template-areas: ${r.pick(["'a b' 'a c'", "'a a b'", "'. a' 'b b'"])}`);
+      if (r.chance(0.35)) out.push(`gap: ${r.pick([`${r.int(1, 16)}px`, `${r.int(1, 16)}px ${r.int(1, 16)}px`, "normal", "5%"])}`);
+      if (r.chance(0.15)) out.push(`grid-auto-flow: ${r.pick(["column", "dense", "column dense"])}`);
+      if (r.chance(0.15)) out.push(`grid-auto-${r.pick(["rows", "columns"])}: ${track()}`);
+      if (r.chance(0.2)) out.push(`justify-items: ${r.pick(["center", "end", "start"])}`);
+      if (r.chance(0.2)) out.push(`align-items: ${r.pick(["center", "end", "start", "baseline"])}`);
+      if (r.chance(0.12)) out.push(`justify-content: ${r.pick(["center", "end", "space-between", "space-evenly"])}`);
+      if (r.chance(0.12)) out.push(`align-content: ${r.pick(["center", "end", "space-between"])}`);
+    }
+    const place = () => r.pick(["span 2", "span 2", "span 3", "2", "1 / -1", "1 / 4", "1 / 3", "2 / 4", "-2", "a", "b", "a / c", "span b", "5"]);
+    if (r.chance(0.45)) out.push(`grid-column: ${place()}`);
+    if (r.chance(0.35)) out.push(`grid-row: ${place()}`);
+    if (r.chance(0.05)) out.push(`contain: ${r.pick(["layout", "paint", "style", "inline-size"])}`);
+    if (r.chance(0.08)) out.push(`justify-self: ${r.pick(["center", "end"])}`);
+    if (r.chance(0.08)) out.push(`align-self: ${r.pick(["center", "end", "baseline"])}`);
     return out;
   },
   float(r) {

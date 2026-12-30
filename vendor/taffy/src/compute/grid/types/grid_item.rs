@@ -1,16 +1,21 @@
 //! Contains GridItem used to represent a single grid item during layout
 use super::GridTrack;
+use crate::compute::common::alignment::child_first_baseline;
+use crate::compute::grid::alignment::fill_subgridded;
 use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
 use crate::compute::common::table::{hold_table_height, hold_table_width};
 use crate::compute::grid::OriginZeroLine;
 use crate::geometry::AbstractAxis;
-use crate::geometry::{Line, Point, Rect, Size};
+use crate::geometry::{InBothAbsAxis, Line, Point, Rect, Size};
 use crate::style::CalcHandle;
 use crate::style::{AlignItems, AlignSelf, AvailableSpace, Dimension, LengthPercentageAuto, Overflow};
-use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, NodeId, OofCandidates, SizingMode};
-use crate::util::sys::f32_max;
+use crate::style_helpers::{TaffyMinContent, TaffyZero};
+use crate::tree::{
+    LayoutInput, LayoutPartialTree, LayoutPartialTreeExt, NodeId, OofCandidates, RequestedAxis, RunMode, SizingMode,
+};
+use crate::util::sys::{Box, f32_max};
 use crate::util::{MaybeMath, MaybeResolve, ResolveOrZero};
-use crate::{AlignItemsKeyword, BoxSizing, GridItemStyle, LengthPercentage};
+use crate::{AlignItemsKeyword, BoxSizing, GridItemStyle, LayoutGridContainer, LengthPercentage};
 use core::ops::Range;
 
 /// The known_dimensions computed for a grid item for a given grid area size
@@ -22,8 +27,19 @@ pub(in super::super) struct KnownDimensionsCacheEntry {
     known_dimensions: Size<Option<f32>>,
 }
 
+/// Vellium: what makes an item of a subgrid count in the tracks of the grid around it
+#[derive(Debug, Clone, Copy)]
+pub(in super::super) struct NestedItem {
+    /// How far the edges of its own area are inside those of the outer tracks
+    pub extra: Line<f32>,
+    /// The size of its area in the other axis, if that is known
+    pub other_size: Option<f32>,
+    /// Whether it only stands for the edges of the subgrid
+    pub is_empty: bool,
+}
+
 /// Represents a single grid item
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in super::super) struct GridItem {
     /// The id of the node that this item represents
     pub node: NodeId,
@@ -112,6 +128,11 @@ pub(in super::super) struct GridItem {
     /// Out-of-flow candidates bubbled out of this item's subtree (anchors relative to the
     /// container's border box)
     pub oof_candidates: OofCandidates,
+
+    /// Vellium: the axes in which the item is a subgrid
+    pub subgridded: InBothAbsAxis<bool>,
+    /// Vellium: set for an item of a subgrid while the grid around that sizes its tracks
+    pub nested: Option<Box<NestedItem>>,
 }
 
 impl GridItem {
@@ -159,7 +180,100 @@ impl GridItem {
             y_position: 0.0,
             height: 0.0,
             oof_candidates: OofCandidates::NONE,
+            subgridded: InBothAbsAxis { horizontal: false, vertical: false },
+            nested: None,
         }
+    }
+
+    /// Vellium: has the item fill its area in the axes in which it is a subgrid
+    pub fn set_subgridded(&mut self, axes: InBothAbsAxis<bool>) {
+        self.subgridded = axes;
+        self.size = fill_subgridded(self.size, axes);
+        self.min_size = fill_subgridded(self.min_size, axes);
+        self.max_size = fill_subgridded(self.max_size, axes);
+        let zero = |margin: &mut LengthPercentageAuto| {
+            if margin.is_auto() {
+                *margin = LengthPercentageAuto::ZERO;
+            }
+        };
+        if axes.horizontal {
+            self.justify_self = AlignSelf::STRETCH;
+            zero(&mut self.margin.left);
+            zero(&mut self.margin.right);
+        }
+        if axes.vertical {
+            self.align_self = AlignSelf::STRETCH;
+            zero(&mut self.margin.top);
+            zero(&mut self.margin.bottom);
+        }
+        if axes.horizontal && axes.vertical {
+            self.aspect_ratio = None;
+        }
+    }
+
+    /// Vellium: puts an item of a subgrid in the tracks of the grid around it
+    pub fn set_nested(&mut self, axis: AbstractAxis, place: Line<OriginZeroLine>, nesting: NestedItem) {
+        match axis {
+            AbstractAxis::Inline => self.column = place,
+            AbstractAxis::Block => self.row = place,
+        }
+        self.subgridded = InBothAbsAxis { horizontal: false, vertical: false };
+        self.nested = Some(Box::new(nesting));
+        self.baseline_shim = 0.0;
+        self.grid_area_size_cache = None;
+        self.known_dimensions_cache = None;
+        self.min_content_contribution_cache = Size::NONE;
+        self.minimum_contribution_cache = Size::NONE;
+        self.max_content_contribution_cache = Size::NONE;
+    }
+
+    /// Vellium: whether the item is a subgrid in the axis, so that the items in it count and not itself
+    pub fn is_subgridded(&self, axis: AbstractAxis) -> bool {
+        self.subgridded.get(axis.as_abs_naive())
+    }
+
+    /// Vellium: whether the item is measured for an intrinsic track in the axis
+    pub fn measures_in_intrinsic(&self, axis: AbstractAxis) -> bool {
+        self.crosses_intrinsic_track(axis) && !self.is_subgridded(axis)
+    }
+
+    /// Vellium: the contribution of what has no content of its own
+    pub fn fixed_contribution(&self, axis: AbstractAxis) -> Option<f32> {
+        if self.is_subgridded(axis) {
+            return Some(0.0);
+        }
+        self.nested.as_ref().filter(|nested| nested.is_empty).map(|_| f32_max(self.nested_extra(), 0.0))
+    }
+
+    /// Vellium: what is between an item of a subgrid and the outer tracks
+    pub fn nested_extra(&self) -> f32 {
+        self.nested.as_ref().map_or(0.0, |nested| nested.extra.sum())
+    }
+
+    /// Vellium: the distance from the top of its area to its baseline
+    pub fn measure_baseline(&mut self, tree: &mut impl LayoutGridContainer, basis: Size<Option<f32>>) -> f32 {
+        let input = LayoutInput {
+            run_mode: RunMode::PerformLayout,
+            sizing_mode: SizingMode::InherentSize,
+            axis: RequestedAxis::Both,
+            known_dimensions: Size::NONE,
+            known_dimensions_are_definite: Size { width: true, height: true },
+            parent_size: basis,
+            available_space: Size::MIN_CONTENT,
+            vertical_margins_are_collapsible: Line::FALSE,
+        };
+        let output = tree.measure_baseline(self.node, input);
+        let height = output.size.height;
+        let baseline = child_first_baseline(output.baselines.first, height, self.overflow.y).unwrap_or(height);
+        self.baseline = Some(baseline);
+        self.margin_box_baseline(tree, basis.width)
+    }
+
+    /// Vellium: the distance from the top of its area to its baseline, once that is measured
+    pub fn margin_box_baseline(&self, tree: &impl LayoutPartialTree, basis: Option<f32>) -> f32 {
+        self.baseline.unwrap_or(0.0)
+            + self.margin.top.resolve_or_zero(basis, |val, basis| tree.calc(val, basis))
+            + self.nested.as_ref().map_or(0.0, |nested| nested.extra.start)
     }
 
     /// Whether the item has an auto margin in the block axis
@@ -330,7 +444,7 @@ impl GridItem {
     /// Compute the known_dimensions to be passed to the child sizing functions
     /// The key thing that is being done here is applying stretch alignment, which is necessary to
     /// allow percentage sizes further down the tree to resolve properly in some cases
-    fn known_dimensions(
+    pub fn known_dimensions(
         &self,
         tree: &mut impl LayoutPartialTree,
         grid_area_size: Size<Option<f32>>,
@@ -472,6 +586,7 @@ impl GridItem {
         resolve_calc_value: &impl Fn(CalcHandle, f32) -> f32,
     ) -> Size<Option<f32>> {
         let mut size = Size::NONE;
+        let extra = self.nested_extra();
         size.set(
             axis,
             axis_tracks[self.track_range_excluding_lines(axis)]
@@ -486,8 +601,13 @@ impl GridItem {
 
                     if min_size == max_size { Some(track.base_size) } else { None }
                 })
-                .sum::<Option<f32>>(),
+                .sum::<Option<f32>>()
+                .map(|size| if self.nested.is_some() { f32_max(size - extra, 0.0) } else { size }),
         );
+        if let Some(nested) = &self.nested {
+            size.set(axis.other(), nested.other_size);
+            return size;
+        }
 
         size.set(
             axis.other(),
@@ -811,7 +931,7 @@ impl GridItem {
                         });
                     let margins = self.margins_axis_sums_with_baseline_shims(grid_area_size.width, tree);
                     minimum_contribution
-                        .maybe_min(limit.map(|limit| f32_max(limit - margins.get(axis), padding_border_size.get(axis))))
+                        .maybe_min(limit.map(|limit| f32_max(limit - margins.get(axis) - self.nested_extra(), padding_border_size.get(axis))))
                 } else {
                     0.0
                 }

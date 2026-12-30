@@ -69,3 +69,11 @@ with `Vellium:` marks it. The tests are in
   `max-content` size of an item over more than one track before the others do.
 - `track_sizing.rs`: an item without a size also limits how far its track grows
   for an item over more than one.
+- `subgrid.rs` is new, and the rest of the grid algorithm calls it: `subgrid` for
+  the columns, the rows or both. `compute_grid_layout` now sets the grid up in
+  `set_up_grid` and sizes its tracks in `size_columns` and `size_rows`. A grid takes
+  the items of its subgrids into the sizes of its tracks, and hands the tracks down
+  with `set_subgrid` in `traits.rs`. The layout of a subgrid depends on those, so
+  a tree that keeps layouts has to compare them as well. `Style::subgrid` has the
+  line names. A grid that asks for tracks and has no grid around it gets narrow
+  ones, as in Chromium.

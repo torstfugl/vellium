@@ -440,6 +440,81 @@ const FLOATS: [Declaration; 45] = [
     ("text-align", "right"),
     ("text-indent", "20px"),
 ];
+/// Grids in each other, with the tracks of the outer ones.
+const GRIDS: [Declaration; 69] = [
+    ("display", "grid"),
+    ("display", "grid"),
+    ("display", "grid"),
+    ("display", "grid"),
+    ("display", "grid"),
+    ("display", "grid"),
+    ("display", "grid"),
+    ("display", "inline-grid"),
+    ("display", "contents"),
+    ("display", "block"),
+    ("display", "flex"),
+    ("grid-template-columns", "subgrid"),
+    ("grid-template-columns", "subgrid"),
+    ("grid-template-columns", "subgrid"),
+    ("grid-template-columns", "subgrid"),
+    ("grid-template-columns", "subgrid"),
+    ("grid-template-rows", "subgrid"),
+    ("grid-template-rows", "subgrid"),
+    ("grid-template-rows", "subgrid"),
+    ("grid-template-rows", "subgrid"),
+    ("grid-template-rows", "subgrid"),
+    ("grid-template-columns", "subgrid [a] [b]"),
+    ("grid-template-rows", "subgrid repeat(auto-fill, [a])"),
+    ("grid-template-columns", "auto auto auto"),
+    ("grid-template-columns", "1fr 2fr 60px"),
+    (
+        "grid-template-columns",
+        "[a] minmax(20px, 1fr) [b] auto [c]",
+    ),
+    ("grid-template-columns", "none"),
+    ("grid-template-rows", "auto 1fr"),
+    ("grid-template-rows", "20px 30%"),
+    ("grid-template-rows", "none"),
+    ("grid-column", "span 2"),
+    ("grid-column", "span 3"),
+    ("grid-column", "1 / -1"),
+    ("grid-column", "2"),
+    ("grid-column", "a"),
+    ("grid-column", "auto"),
+    ("grid-row", "span 2"),
+    ("grid-row", "span 3"),
+    ("grid-row", "1 / -1"),
+    ("grid-row", "auto"),
+    ("grid-auto-flow", "column"),
+    ("grid-auto-flow", "dense"),
+    ("gap", "7px"),
+    ("gap", "normal"),
+    ("gap", "5%"),
+    ("column-gap", "16px"),
+    ("align-items", "baseline"),
+    ("align-items", "baseline"),
+    ("align-self", "baseline"),
+    ("align-self", "center"),
+    ("justify-self", "end"),
+    ("justify-content", "space-between"),
+    ("align-content", "center"),
+    ("contain", "layout"),
+    ("container-type", "inline-size"),
+    ("position", "relative"),
+    ("position", "absolute"),
+    ("position", "static"),
+    ("overflow", "auto"),
+    ("overflow", "hidden"),
+    ("padding", "6px 4%"),
+    ("margin", "3px 9px"),
+    ("border", "2px solid"),
+    ("direction", "rtl"),
+    ("width", "50%"),
+    ("width", "120px"),
+    ("height", "90px"),
+    ("height", "50%"),
+    ("font-size", "22px"),
+];
 /// How lines break and where they go.
 const TEXTS: [Declaration; 51] = [
     ("text-wrap", "balance"),
@@ -2206,6 +2281,8 @@ struct Author<'a> {
     containers: bool,
     /// Whether most styles are those of floats and what is around them.
     floats: bool,
+    /// Whether most styles are those of grids in each other.
+    grids: bool,
     /// Whether most of the page is text with styles from `TEXTS`.
     texts: bool,
     top_layer: bool,
@@ -2221,6 +2298,7 @@ enum Most {
     Colors,
     Containers,
     Floats,
+    Grids,
     Texts,
     TopLayer,
     Lines,
@@ -2308,6 +2386,8 @@ impl Author<'_> {
             self.random.pick(&CONTAINERS)
         } else if self.floats && self.random.below(3) != 0 {
             self.random.pick(&FLOATS)
+        } else if self.grids && self.random.below(3) != 0 {
+            self.random.pick(&GRIDS)
         } else if self.texts && self.random.below(3) != 0 {
             self.random.pick(&TEXTS)
         } else if self.lines && self.random.below(4) != 0 {
@@ -2793,6 +2873,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         colors: most == Most::Colors,
         containers: most == Most::Containers,
         floats: most == Most::Floats,
+        grids: most == Most::Grids,
         texts: most == Most::Texts,
         top_layer: most == Most::TopLayer,
         lines: most == Most::Lines,
@@ -2993,6 +3074,11 @@ fn mixed_edits_give_what_a_new_document_gives() {
 #[test]
 fn float_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_FLOAT_SEEDS", "0..6", Most::Floats, false);
+}
+
+#[test]
+fn grid_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_GRID_SEEDS", "0..6", Most::Grids, false);
 }
 
 #[test]

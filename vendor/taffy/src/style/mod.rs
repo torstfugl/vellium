@@ -861,6 +861,9 @@ pub struct Style<S: CheapCloneStr = DefaultCheapStr> {
     /// The named lines between the rows
     #[cfg(feature = "grid")]
     pub grid_template_row_names: GridTrackVec<GridTrackVec<S>>,
+    /// Vellium: the axes in which the grid is a subgrid
+    #[cfg(feature = "grid")]
+    pub subgrid: Option<crate::util::sys::Box<crate::SubgridTemplate<S>>>,
 
     // Grid child properties
     /// Defines which row in the grid the item should start and end at
@@ -937,6 +940,8 @@ impl<S: CheapCloneStr> Style<S> {
         grid_template_column_names: GridTrackVec::new(),
         #[cfg(feature = "grid")]
         grid_template_row_names: GridTrackVec::new(),
+        #[cfg(feature = "grid")]
+        subgrid: None,
         #[cfg(feature = "grid")]
         grid_auto_rows: GridTrackVec::new(),
         #[cfg(feature = "grid")]

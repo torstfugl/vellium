@@ -1202,6 +1202,7 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.contain.enabled", true);
     // The document restyles what is in a container once layout knows its size.
     stylo_static_prefs::set_pref!("layout.css.container-queries.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.grid-template-subgrid-value.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.style-queries.enabled", true);
     // Paint and the GPU renderer filter what lies behind the box.
     stylo_static_prefs::set_pref!("layout.css.backdrop-filter.enabled", true);

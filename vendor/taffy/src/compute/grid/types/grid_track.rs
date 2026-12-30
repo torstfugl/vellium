@@ -61,6 +61,9 @@ pub(in super::super) struct GridTrack {
     /// The resolved `fit-content()` limit of the max track sizing function (infinity if it is not `fit-content()`
     /// or the limit cannot be resolved). Resolved once per track sizing pass by `resolve_fit_content_limit`.
     pub fit_content_limit: f32,
+
+    /// Vellium: whether the track takes up free space although its maximum is not `auto`
+    pub stretches: bool,
 }
 
 impl GridTrack {
@@ -84,6 +87,7 @@ impl GridTrack {
             growth_limit_planned_increase: 0.0,
             infinitely_growable: false,
             fit_content_limit: f32::INFINITY,
+            stretches: false,
         }
     }
 

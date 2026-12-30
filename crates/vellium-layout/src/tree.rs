@@ -30,7 +30,7 @@ use crate::{
     limits::Limits,
     reach::{Reach, Transformed, scrolls},
     relative::Mover,
-    results::{Question, Results},
+    results::{Question, Results, Subgrid},
     shaping, splice,
     stacks::{self, Escapes, Held, Stack},
     table,
@@ -175,6 +175,8 @@ pub(crate) struct RareParts {
     pub label: Option<vellium_mirror::MarkerText>,
     /// The widths it takes from its content as limits.
     pub limits: Option<Limits>,
+    /// The tracks it has from the grid around it, if it is a subgrid.
+    pub subgrid: Option<Rc<Subgrid>>,
 }
 
 impl RareParts {
@@ -199,6 +201,7 @@ impl RareParts {
         last_shown: None,
         label: None,
         limits: None,
+        subgrid: None,
     };
     const NONE: &Self = &Self::EMPTY;
 }
@@ -617,7 +620,9 @@ impl<'a> BoxTree<'a> {
                 }
                 // A new out-of-flow box can have the id of one that is gone,
                 // so equal answers can still leave it for a box further up.
-                same = self.answers_alike(id, answer)
+                // The grid around a subgrid goes by what is in it as well.
+                same = answer.question.subgrid.is_none()
+                    && self.answers_alike(id, answer)
                     && answer
                         .output
                         .oof_candidates

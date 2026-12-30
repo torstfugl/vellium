@@ -14,7 +14,7 @@ use vellium_types::fragment::FragmentKind;
 
 use crate::{
     clamp::{Clamp, Used},
-    results::{Answer, Question},
+    results::{Answer, Question, Subgrid},
     tree::{BoxTree, Content},
 };
 
@@ -188,17 +188,23 @@ impl BoxTree<'_> {
             input.known_dimensions_are_definite.height = false;
         }
         let lines = self.lines_for(id, &input);
+        let subgrid = self.subgrid(id);
         let question = Rc::new(Question {
             input,
             in_block: block.as_ref().map(|block| block.place()),
             lines,
+            subgrid: subgrid.clone(),
         });
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         if full && self.placing {
             self[id].asked = Some(Rc::clone(&question));
         }
         self.counts.taffy_calls += 1;
-        if let Some(answer) = self[id].cache.get(&input, lines, block.as_deref_mut()) {
+        if let Some(answer) =
+            self[id]
+                .cache
+                .get(&input, lines, subgrid.as_ref(), block.as_deref_mut())
+        {
             let (output, used) = (answer.output.clone(), answer.used);
             self.counts.taffy_cache_hits += 1;
             self.pass_lines(id, &input, used);
@@ -262,6 +268,9 @@ impl BoxTree<'_> {
         block: Option<&mut BlockContext<'_>>,
     ) -> (LayoutOutput, Option<Used>) {
         self.clamp = question.lines.map(Clamp::new);
+        if question.subgrid.is_some() {
+            self[id].subgrid.clone_from(&question.subgrid);
+        }
         let answer = self.answer(id, question.input, block);
         self.clamp = None;
         answer
@@ -702,7 +711,9 @@ impl BoxTree<'_> {
 
 impl CacheTree for BoxTree<'_> {
     fn cache_get(&self, id: Id, input: &LayoutInput) -> Option<LayoutOutput> {
-        let answer = self[id].cache.get(input, None, None)?;
+        let answer = self[id]
+            .cache
+            .get(input, None, self[id].subgrid.as_ref(), None)?;
         Some(answer.output.clone())
     }
     fn cache_store(&mut self, id: Id, input: &LayoutInput, output: LayoutOutput) {
@@ -710,6 +721,7 @@ impl CacheTree for BoxTree<'_> {
             input: *input,
             in_block: None,
             lines: None,
+            subgrid: self[id].subgrid.clone(),
         };
         self[id].cache.store(Answer {
             question: Rc::new(question),
@@ -842,6 +854,30 @@ impl LayoutGridContainer for BoxTree<'_> {
     }
     fn set_detailed_grid_info(&mut self, id: Id, info: taffy::DetailedGridInfo<Atom>) {
         self[id].details = DetailedLayoutInfo::Grid(Box::new(info));
+    }
+    fn subgrid_template(&self, id: Id) -> Option<&taffy::SubgridTemplate<Atom>> {
+        let node = &self[id];
+        let template = node.style.subgrid.as_deref()?;
+        matches!(node.content, Content::Container).then_some(template)
+    }
+    fn subgrid(&self, id: Id) -> Option<Rc<Subgrid>> {
+        let node = &self[id];
+        let subgrid = node.subgrid.as_ref()?;
+        // The box can have come from a grid into something else.
+        let around = &self[node.parent?];
+        (around.style.display == Display::Grid && matches!(around.content, Content::Container))
+            .then(|| Rc::clone(subgrid))
+    }
+    fn set_subgrid(&mut self, id: Id, subgrid: Rc<Subgrid>) {
+        self[id].subgrid = Some(subgrid);
+    }
+    fn measure_baseline(&mut self, id: Id, input: LayoutInput) -> LayoutOutput {
+        // The grid that places the box can keep its layout, so this one is not
+        // the last, and `settle` puts that back.
+        let placing = std::mem::replace(&mut self.placing, false);
+        let output = self.compute(id, input, None);
+        self.placing = placing;
+        output
     }
 }
 
