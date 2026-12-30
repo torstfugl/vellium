@@ -64,6 +64,7 @@
 //! selectors are effectively stripped off, so that matching them all against
 //! elements makes sense.
 
+use crate::applicable_declarations::ScopeProximity;
 use crate::bloom::StyleBloom;
 use crate::computed_value_flags::ComputedValueFlags;
 use crate::context::{SharedStyleContext, StyleContext};
@@ -76,7 +77,6 @@ use crate::stylist::Stylist;
 use crate::values::AtomIdent;
 use atomic_refcell::{AtomicRefCell, AtomicRefMut};
 use selectors::matching::{NeedsSelectorFlags, SelectorCaches, VisitedHandlingMode};
-use smallbitvec::SmallBitVec;
 use smallvec::SmallVec;
 use std::marker::PhantomData;
 use std::mem;
@@ -141,8 +141,10 @@ pub struct RevalidationResult {
 /// The results from trying to revalidate scopes this element is in.
 #[derive(Debug, Default, PartialEq)]
 pub struct ScopeRevalidationResult {
-    /// A bit for each scope activated.
-    pub scopes_matched: SmallBitVec,
+    /// How far the roots are that each scope is in effect for, with an infinity
+    /// at the end of each. An element can still be its own root where a limit
+    /// takes it out of the scope of one around it.
+    pub roots: SmallVec<[ScopeProximity; 4]>,
 }
 
 impl PartialEq for RevalidationResult {

@@ -509,7 +509,7 @@
     {"name":"@supports","kept":true,"example":"@supports (color: red) { a { color: red } }"},
     {"name":"@layer","kept":true,"example":"@layer base { a { color: red } }"},
     {"name":"@container","kept":true,"example":"@container (min-width: 1px) { a { color: red } }"},
-    {"name":"@scope","kept":false,"example":"@scope (.card) { a { color: red } }"},
+    {"name":"@scope","kept":true,"example":"@scope (.card) { a { color: red } }"},
     {"name":"@starting-style","kept":true,"example":"@starting-style { a { opacity: 0 } }"},
     {"name":"@keyframes","kept":true,"example":"@keyframes fade { from { opacity: 0 } }"},
     {"name":"@-webkit-keyframes","kept":true,"example":"@-webkit-keyframes fade { from { opacity: 0 } }"},

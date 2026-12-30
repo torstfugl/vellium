@@ -29,10 +29,12 @@ impl Cascade<'_> {
             let (lock, quirks) = (document.style_lock().clone(), document.quirks());
             let css = asset_text(&asset.bytes);
             let imports = self.imports(&css, &url);
+            let scope = super::scope_root(document, node, &css, &imports);
             let parse = move || {
                 let source = Source {
                     css,
                     imports: Some(imports),
+                    scope,
                     url,
                     media,
                     inline_owner: None,

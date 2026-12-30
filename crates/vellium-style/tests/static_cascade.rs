@@ -1432,6 +1432,11 @@ fn an_insert_into_a_long_list_does_not_look_at_every_sibling() {
             middle,
             false,
         ),
+        (
+            "@scope (.list) to (.c2) { .c1 { width: 12px } }",
+            middle,
+            false,
+        ),
         (".list > .c1:has(~ .c2) { width: 12px }", middle, true),
     ] {
         let (mut document, mut decoder, mut cascade) = load(&pack);
@@ -2523,6 +2528,22 @@ fn random_selector(random: &mut dyn FnMut(u32) -> u32, inside: u32, most: u32) -
     selector
 }
 
+/// Some seeds have their rules in `@scope`. Takes no random number, so that the
+/// others stay as they are.
+fn in_scope(seed: u32, index: usize, rule: String) -> String {
+    let bounds = [
+        "(.a)",
+        "(.a) to (.b)",
+        "(.c > *, :nth-child(2)) to (:scope > .d)",
+        "",
+        "(:not(.b)) to (> :hover)",
+    ];
+    match seed % 7 {
+        2 => format!("@scope {} {{ {rule} }}", bounds[index % bounds.len()]),
+        _ => rule,
+    }
+}
+
 fn style_seeds(usual: &str) -> (u32, u32) {
     let seeds = std::env::var("VELLIUM_STYLE_SEEDS").unwrap_or_else(|_| usual.into());
     let (from, to) = seeds.split_once("..").expect("a range of seeds");
@@ -2714,7 +2735,8 @@ fn random_sibling_selectors_match_a_fresh_cascade() {
                 selector += &random_compound(&mut random, 1);
                 selector.push(')');
             }
-            rules.push((inner, format!("{selector} {{ {property}: 7px }}")));
+            let rule = format!("{selector} {{ {property}: 7px }}");
+            rules.push((inner, in_scope(seed, index, rule)));
         }
         if seed % 4 == 3 {
             rules.extend(fillers.iter().map(|rule| (false, rule.clone())));

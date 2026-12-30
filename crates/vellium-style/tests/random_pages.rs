@@ -324,6 +324,14 @@ impl Random {
                     "@property --r {{ syntax: '<length>'; inherits: {inherits}; initial-value: 4px }}"
                 )
             }
+            8 => {
+                let (start, end) = (self.selector(0, 2, shadow), self.selector(0, 2, shadow));
+                let end = match self.one_in(2) {
+                    true => format!(" to ({end})"),
+                    false => String::new(),
+                };
+                format!("@scope ({start}){end} {{ {rule} }}")
+            }
             _ => rule,
         }
     }
@@ -1031,6 +1039,8 @@ fn a_changed_sibling_counts_for_nth_child_of() {
         ":nth-child(2 of :empty) { width: 7px }",
         ":nth-child(1 of .a + span) { width: 7px }",
         "div:has(:nth-child(2 of .a)) { width: 7px }",
+        "@scope (div) { span:nth-child(2 of .a) { width: 7px } }",
+        "@scope (:nth-child(1 of .a)) { :scope, :scope + span { width: 7px } }",
     ] {
         let edits = [set(116, "class", "a"), Edit::Update, set(111, "class", "a")];
         let more = [Edit::Update, set(116, "id", "i"), set(111, "class", "")];
@@ -1045,6 +1055,53 @@ fn a_changed_sibling_counts_for_nth_child_of() {
     assert_restyled([rule, ""], &edits);
     let edits = [&edits[..], &[set(111, STATES, "off")]].concat();
     assert_restyled([rule, ""], &edits);
+}
+
+/// Two siblings with the same classes are both in the scope of their own, and
+/// only the first one in that of the element around them.
+#[test]
+fn the_end_of_a_scope_keeps_a_sibling_from_sharing_a_style() {
+    let rule = "@scope (*) to (.a ~ span) { span { width: 7px } }";
+    let edits = [
+        set(116, "class", "a b"),
+        set(126, "class", "a b"),
+        Edit::Insert(101, 126, None),
+        Edit::Update,
+        set(126, "class", "a"),
+    ];
+    assert_restyled([rule, ""], &edits);
+}
+
+#[test]
+fn a_changed_sibling_moves_the_bounds_of_a_scope() {
+    for rule in [
+        "@scope (.b) to (.a ~ span) { span { width: 7px } }",
+        "@scope (.b:has(> .a)) { span { width: 7px } }",
+        "@scope (:has(> .b)) to (.a + span) { :scope span { width: 7px } }",
+    ] {
+        let edits = [set(101, "class", "b"), Edit::Update];
+        let edits = [&edits[..], &[set(111, "class", "a"), Edit::Update]].concat();
+        assert_restyled([rule, ""], &edits);
+        assert_restyled([rule, ""], &[&edits[..], &[set(111, "class", "")]].concat());
+    }
+}
+
+#[test]
+fn a_new_child_moves_the_bounds_of_a_scope() {
+    for rule in [
+        "@scope (div:has(.a)) { * { width: 7px } }",
+        "@scope (:is(.b, div:has(.a))) { * { width: 7px } }",
+        "@scope (div) to (:has(> .a)) { * { width: 7px } }",
+    ] {
+        let edits = [
+            set(120, "class", "a"),
+            Edit::Insert(107, 120, None),
+            Edit::Update,
+            Edit::Remove(120),
+        ];
+        assert_restyled([rule, ""], &edits);
+        assert_restyled([rule, ""], &edits[..2]);
+    }
 }
 
 /// Between the changed element and the one beside the anchor is one that no

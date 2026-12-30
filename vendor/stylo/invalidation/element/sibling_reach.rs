@@ -52,6 +52,9 @@ struct Inner {
     edges: usize,
     counts: bool,
     crosses: bool,
+    /// It has a `:scope`, whose parent is not one in the document tree unless
+    /// the rule is in an `@scope`.
+    scope: bool,
     /// It has a `:host`, `::slotted()` or `::part()`, which take the match to
     /// another tree.
     other_tree: bool,
@@ -165,7 +168,7 @@ impl Inner {
                 let mut inner = Self::default();
                 inner.note(list.iter().map(|relative| &relative.selector));
                 self.counts_by_others |= inner.counts_some;
-                if inner.adjacent != 0 || inner.counts {
+                if inner.adjacent != 0 || inner.counts || inner.scope {
                     self.counts = true;
                     self.crosses = true;
                 }
@@ -179,10 +182,9 @@ impl Inner {
                 self.note([selector]);
             },
             Component::Part(..) => self.other_tree = true,
-            // The parent of these is not one in the document tree.
-            Component::Scope
-            | Component::ImplicitScope
-            | Component::ParentSelector => {
+            Component::Scope | Component::ImplicitScope => self.scope = true,
+            // The parent of this is not one in the document tree.
+            Component::ParentSelector => {
                 self.counts = true;
                 self.crosses = true;
             },
@@ -192,8 +194,22 @@ impl Inner {
 }
 
 impl SiblingReach {
-    /// Notes the selector of a rule, which may be in an `@scope`.
-    pub fn note(&mut self, selector: &Selector<SelectorImpl>, scoped: bool) {
+    /// Notes the selector of a rule in an `@scope`, or one that says where the
+    /// scope starts or ends. It can be about any element around that of the rule.
+    pub fn note_scoped(&mut self, selector: &Selector<SelectorImpl>) {
+        let mut inner = Inner::default();
+        inner.note([selector]);
+        self.counts_by_others |= inner.counts_some;
+        let adjacent = inner.adjacent + inner.edges;
+        if adjacent != 0 || inner.counts {
+            self.adjacent = self.adjacent.max(adjacent);
+            self.counts_anywhere = true;
+            self.edges_anywhere = true;
+        }
+    }
+
+    /// Notes the selector of a rule that is in no `@scope`.
+    pub fn note(&mut self, selector: &Selector<SelectorImpl>) {
         let mut adjacent = 0;
         // Whether the siblings on the way to the next ancestor are counted.
         let mut counts = false;
@@ -217,6 +233,8 @@ impl SiblingReach {
             }
             let mut inner = Inner::default();
             inner.component(component);
+            inner.counts |= inner.scope;
+            inner.crosses |= inner.scope;
             adjacent += inner.adjacent + inner.edges;
             counts |= inner.counts;
             other_tree |= inner.other_tree;
@@ -224,12 +242,12 @@ impl SiblingReach {
             edges |= inner.edges != 0;
             self.counts_by_others |= inner.counts_by_others;
         }
-        self.edges_anywhere |= scoped || edges && other_tree;
+        self.edges_anywhere |= edges && other_tree;
         if edges && !self.edges_anywhere {
             self.note_edges(selector, false);
         }
         other_tree &= adjacent != 0 || !found.is_empty();
-        self.counts_anywhere |= counts || scoped || other_tree;
+        self.counts_anywhere |= counts || other_tree;
         self.adjacent = self.adjacent.max(adjacent);
         self.counting.append(&mut found);
     }
@@ -257,7 +275,7 @@ impl SiblingReach {
                     let mut inner = Inner::default();
                     inner.component(component);
                     edge |= inner.edges != 0;
-                    self.edges_anywhere |= inner.edges != 0 && inner.crosses;
+                    self.edges_anywhere |= inner.edges != 0 && (inner.crosses || inner.scope);
                 },
             }
         }

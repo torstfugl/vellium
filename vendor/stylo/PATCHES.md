@@ -314,3 +314,30 @@ In `properties/longhands.toml`, `overlay` takes the place of the internal
 agent and transitions apply. In `properties/helpers/animated_properties.mako.rs`,
 an element that enters or leaves the top layer is in it until the end of the
 transition.
+
+## Know the element that an implicit `@scope` is about in Servo builds
+
+In `stylesheets/stylesheet.rs`, `Stylesheet::scope_root` holds the parent of
+the element that owns the stylesheet, or the host of its shadow tree, which the
+embedding sets. In `stylist.rs` it is used as it is, since Servo builds share
+no style data between shadow trees. `invalidation/element/sibling_reach.rs`
+looks into the selectors of the rules and of the bounds, so that a scope that
+looks at no siblings restyles none.
+
+## Follow changes around the bounds of an `@scope`
+
+Upstream candidates, all found by random edits with `@scope`:
+
+- In `invalidation/element/invalidation_map.rs`, `normal_invalidation_kind` also
+  answers for a selector in a bound. A change inside of a `:has()` in one
+  panicked.
+- In `sharing/mod.rs` and `stylist.rs`, two elements share a style only if the
+  roots of each scope are as far from both. It compared whether there were any,
+  but an element can be its own root where the end of the scope takes it out of
+  the one around it.
+- In `invalidation/element/invalidator.rs`, an element that starts or no longer
+  starts the end of a scope is styled again itself, and not only what is in it,
+  when a sibling before it changed.
+- In `invalidation/element/invalidation_map.rs`, `bounds_scopes` says whether a
+  bound has a `:has()`, so that an embedding that looks for changed anchors
+  itself restyles all that is in one.

@@ -213,13 +213,14 @@ impl Dependency {
         }
     }
 
-    /// The kind of normal invalidation that this would generate. The dependency
-    /// in question must be a normal dependency.
+    /// The kind of normal invalidation that this would generate inside of a relative selector,
+    /// also where that one is in the start or the end of a scope. The dependency in question
+    /// must not be a relative dependency.
     pub fn normal_invalidation_kind(&self) -> NormalDependencyInvalidationKind {
-        if let DependencyInvalidationKind::Normal(kind) = self.kind {
-            return kind;
+        match get_non_relative_invalidation_kind(&self.selector, self.selector_offset, None) {
+            DependencyInvalidationKind::Normal(kind) => kind,
+            _ => unreachable!(),
         }
-        unreachable!("Querying normal invalidation kind on non-normal dependency.");
     }
 
     /// The kind of relative invalidation that this would generate. The dependency
@@ -401,6 +402,8 @@ pub struct AdditionalRelativeSelectorInvalidationMap {
     pub needs_ancestors_traversal: bool,
     /// Flag indicating if any relative selector looks at later siblings of its anchor.
     pub searches_siblings: bool,
+    /// Flag indicating if a scope starts or ends with a relative selector.
+    pub bounds_scopes: bool,
 }
 
 impl Default for AdditionalRelativeSelectorInvalidationMap {
@@ -419,6 +422,7 @@ impl AdditionalRelativeSelectorInvalidationMap {
             used: false,
             needs_ancestors_traversal: false,
             searches_siblings: false,
+            bounds_scopes: false,
         }
     }
 
@@ -428,6 +432,7 @@ impl AdditionalRelativeSelectorInvalidationMap {
         self.type_to_selector.clear();
         self.any_to_selector.clear();
         self.searches_siblings = false;
+        self.bounds_scopes = false;
     }
 
     /// Shrink the capacity of hash maps if needed.
@@ -1319,6 +1324,8 @@ impl<'a, 'b> RelativeSelectorDependencyCollector<'a, 'b> {
         };
         self.additional_relative_selector_invalidation_map
             .searches_siblings |= !self.selector.match_hint.is_descendant_direction();
+        self.additional_relative_selector_invalidation_map.bounds_scopes |=
+            self.scope_dependencies.scope_kind.is_some();
         loop {
             // Reset the compound state.
             self.compound_state = PerCompoundState::new(index);

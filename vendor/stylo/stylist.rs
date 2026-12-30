@@ -3356,6 +3356,8 @@ where
 #[derive(Copy, Clone, Debug, MallocSizeOf)]
 enum StylistImplicitScopeRoot {
     Normal(ImplicitScopeRoot),
+    // Servo builds share no style data between shadow trees.
+    #[cfg_attr(feature = "servo", allow(dead_code))]
     Cached(usize),
 }
 // Should be safe, only mutated through mutable methods in `Stylist`.
@@ -4184,8 +4186,11 @@ impl CascadeData {
             }
 
             if rebuild_kind.should_rebuild_invalidation() {
-                self.sibling_reach
-                    .note(&rule.selector, containing_rule_state.scope_is_effective());
+                if containing_rule_state.scope_is_effective() {
+                    self.sibling_reach.note_scoped(&rule.selector);
+                } else {
+                    self.sibling_reach.note(&rule.selector);
+                }
                 let mut scope_dependencies = note_selector_for_invalidation(
                     &rule.selector,
                     quirks_mode,
@@ -4650,6 +4655,12 @@ impl CascadeData {
                                 | ImplicitScopeRoot::DocumentElement => {
                                     StylistImplicitScopeRoot::Normal(root)
                                 },
+                                #[cfg(feature = "servo")]
+                                ImplicitScopeRoot::ShadowHost(_)
+                                | ImplicitScopeRoot::InShadowTree(_) => {
+                                    StylistImplicitScopeRoot::Normal(root)
+                                },
+                                #[cfg(feature = "gecko")]
                                 ImplicitScopeRoot::ShadowHost(_)
                                 | ImplicitScopeRoot::InShadowTree(_) => {
                                     // Style data can be shared between shadow trees, so we must
@@ -4684,6 +4695,14 @@ impl CascadeData {
                                 .push(implicit_scope_selector.clone());
                             ScopeBoundsWithHashes::new(quirks_mode, start, end)
                         };
+
+                    if rebuild_kind.should_rebuild_invalidation() {
+                        for bound in replaced.start.iter().chain(&replaced.end) {
+                            for selector in bound.selectors.slice() {
+                                self.sibling_reach.note_scoped(selector);
+                            }
+                        }
+                    }
 
                     if let Some(selectors) = replaced.start.as_ref() {
                         self.scope_subject_map
@@ -4968,23 +4987,23 @@ impl CascadeData {
         // results do not.
         for condition_id in 1..self.scope_conditions.len() {
             let condition = &self.scope_conditions[condition_id];
-            let matches = if condition.is_trivial {
+            if condition.is_trivial {
                 // Just ignore this condition - for style sharing candidates, guaranteed
                 // the same match result.
                 continue;
-            } else {
-                let result = scope_root_candidates(
-                    &self.scope_conditions,
-                    ScopeConditionId(condition_id as u16),
-                    element,
-                    // This should be ok since we aren't sharing styles across shadow boundaries.
-                    false,
-                    &self.scope_subject_map,
-                    matching_context,
-                );
-                !result.candidates.is_empty()
-            };
-            result.scopes_matched.push(matches);
+            }
+            let roots = scope_root_candidates(
+                &self.scope_conditions,
+                ScopeConditionId(condition_id as u16),
+                element,
+                // This should be ok since we aren't sharing styles across shadow boundaries.
+                false,
+                &self.scope_subject_map,
+                matching_context,
+            );
+            let proximities = roots.candidates.iter().map(|root| root.proximity);
+            result.roots.extend(proximities);
+            result.roots.push(ScopeProximity::infinity());
         }
     }
 

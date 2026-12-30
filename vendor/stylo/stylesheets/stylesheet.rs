@@ -229,6 +229,9 @@ pub struct Stylesheet {
     pub media: Arc<Locked<MediaList>>,
     /// Whether this stylesheet should be disabled.
     pub disabled: AtomicBool,
+    /// What an `@scope` rule without a start is about. The embedding sets it for
+    /// a stylesheet that an element owns.
+    pub scope_root: ImplicitScopeRoot,
 }
 
 /// A trait to represent a given stylesheet in a document.
@@ -279,7 +282,7 @@ impl StylesheetInDocument for Stylesheet {
     }
 
     fn implicit_scope_root(&self) -> Option<ImplicitScopeRoot> {
-        None
+        Some(self.scope_root)
     }
 }
 
@@ -309,7 +312,7 @@ impl StylesheetInDocument for DocumentStyleSheet {
     }
 
     fn implicit_scope_root(&self) -> Option<ImplicitScopeRoot> {
-        None
+        self.0.implicit_scope_root()
     }
 }
 
@@ -523,6 +526,7 @@ impl Stylesheet {
             shared_lock,
             media,
             disabled: AtomicBool::new(false),
+            scope_root: ImplicitScopeRoot::Constructed,
         }
     }
 
@@ -565,6 +569,7 @@ impl Clone for Stylesheet {
             media,
             shared_lock: lock,
             disabled: AtomicBool::new(self.disabled.load(Ordering::SeqCst)),
+            scope_root: self.scope_root,
         }
     }
 }

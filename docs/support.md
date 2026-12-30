@@ -99,7 +99,7 @@ then judged by the property tables above.
 | `@supports` | kept | `@supports (color: red) { a { color: red } }` |
 | `@layer` | kept | `@layer base { a { color: red } }` |
 | `@container` | kept | `@container (min-width: 1px) { a { color: red } }` |
-| `@scope` | dropped | `@scope (.card) { a { color: red } }` |
+| `@scope` | kept | `@scope (.card) { a { color: red } }` |
 | `@starting-style` | kept | `@starting-style { a { opacity: 0 } }` |
 | `@keyframes` | kept | `@keyframes fade { from { opacity: 0 } }` |
 | `@-webkit-keyframes` | kept | `@-webkit-keyframes fade { from { opacity: 0 } }` |

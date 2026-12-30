@@ -1135,6 +1135,8 @@ where
                         );
 
                         next_invalidations.extend(invalidations);
+                        // The rules of the scope can be for this element as well.
+                        result.invalidated_self = true;
 
                         continue;
                     }

@@ -2007,6 +2007,23 @@ impl Document {
                 ua_or_user: &guard,
             };
             let sheet_changes = stylist.flush(&guards);
+            let edited =
+                !(self.snapshots.is_empty() && structural_edits.is_empty() && relocated.is_empty());
+            for &root in self.scoped_slots.iter().filter(|_| edited) {
+                let host = self.shadow_host(root);
+                let children = host.and_then(|host| self.children(host));
+                for node in children
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&id| self.node(id))
+                {
+                    if node.has_data.get() {
+                        let hint = RestyleHint::RESTYLE_SELF;
+                        node.style.borrow_mut().hint.insert(hint);
+                        NodeRef(node).mark_ancestors_dirty();
+                    }
+                }
+            }
             self.restyle_relocated(relocated);
             if !reset {
                 self.invalidate_structure(stylist, structural_edits);
@@ -2566,6 +2583,11 @@ impl Document {
                     .searches_siblings
             })
         });
+        // The rules of a scope are for what is in its root.
+        let bounds_scopes = std::cell::LazyCell::new(|| {
+            self.rules_in_effect(stylist)
+                .any(|data| data.relative_invalidation_map_attributes().bounds_scopes)
+        });
         let sibling_rules = std::cell::LazyCell::new(|| self.sibling_rules(stylist));
         // Where one of these is, the elements after it are too.
         let following_hinted = RefCell::new(std::collections::HashSet::new());
@@ -2643,7 +2665,13 @@ impl Document {
                     hint(element, subtree);
                     mark_following(element);
                 } else if style_flags.contains(ElementSelectorFlags::ANCHORS_RELATIVE_SELECTOR) {
-                    hint(element, RestyleHint::RESTYLE_SELF);
+                    hint(
+                        element,
+                        match *bounds_scopes {
+                            true => subtree,
+                            false => RestyleHint::RESTYLE_SELF,
+                        },
+                    );
                 }
             };
             // Whether a rule for the element can look at the siblings after it.

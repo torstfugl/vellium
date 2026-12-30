@@ -939,6 +939,7 @@ p { clear: none; writing-mode: horizontal-tb; }
         assert!(kept("@keyframes"));
         assert!(kept("@import"));
         assert!(kept("@container"));
+        assert!(kept("@scope"));
         assert!(kept("@starting-style"));
     }
 }

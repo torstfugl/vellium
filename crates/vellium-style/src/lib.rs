@@ -23,6 +23,7 @@ use style::properties::{ComputedValues, style_structs::Font};
 use style::queries::values::PrefersColorScheme;
 use style::servo_arc::Arc;
 use style::shared_lock::{SharedRwLock, StylesheetGuards, ToCssWithGuard};
+use style::stylesheets::scope_rule::ImplicitScopeRoot;
 use style::stylesheets::{
     AllRules, AllowImportRules, CssRule, CssRuleType, CustomMediaEvaluator, CustomMediaMap,
     DocumentStyleSheet, InsertRuleContext, Origin, Stylesheet, StylesheetLoader,
@@ -129,6 +130,8 @@ struct Source {
     whole_rules: bool,
     /// What the text imports, or `None` where `@import` is not allowed.
     imports: Option<imports::Imports>,
+    /// For a text with `@scope`, the element that a rule without a start is about.
+    scope: Option<ImplicitScopeRoot>,
 }
 
 impl Source {
@@ -222,6 +225,7 @@ impl<'a> Cascade<'a> {
             owner: None,
             whole_rules: false,
             imports: None,
+            scope: None,
             url: document_url.clone(),
         };
         stylist.append_stylesheet(
@@ -337,7 +341,16 @@ impl<'a> Cascade<'a> {
                 styles.insert(root, author.data.clone());
             }
         }
-        document.set_shadow_styles(styles);
+        let scoped_slots = shadows
+            .iter()
+            .filter(|(_, sources)| {
+                sources
+                    .iter()
+                    .flat_map(Source::texts)
+                    .any(|css| mentions(css, "@scope") && mentions(css, "::slotted"))
+            })
+            .map(|(&root, _)| root);
+        document.set_shadow_styles(styles, scoped_slots.collect());
     }
 
     pub fn restyle(&mut self, document: &mut Document) -> Result<(), LoadError> {
@@ -478,6 +491,7 @@ impl<'a> Cascade<'a> {
             owner: None,
             whole_rules: false,
             imports: Some(BTreeMap::new()),
+            scope: None,
         };
         let sheet = parse_sheet(&source, document, Origin::Author);
         let lock = document.style_lock();
@@ -542,6 +556,7 @@ impl<'a> Cascade<'a> {
                 owner: Some(owner),
                 whole_rules: true,
                 imports: None,
+                scope: None,
             });
         source
             .or(unadopted.as_ref())
@@ -938,6 +953,7 @@ impl<'a> Cascade<'a> {
                 owner: None,
                 whole_rules: false,
                 imports: Some(BTreeMap::new()),
+                scope: None,
             },
         ))
     }
@@ -1063,6 +1079,7 @@ impl<'a> Cascade<'a> {
             };
             let imports = self.imports(&css, &url);
             let source = Source {
+                scope: scope_root(document, id, &css, &imports),
                 imports: Some(imports),
                 css,
                 url,
@@ -1088,6 +1105,7 @@ impl<'a> Cascade<'a> {
                     owner: Some(sheet),
                     whole_rules: true,
                     imports: None,
+                    scope: None,
                 })
             })
         };
@@ -1101,6 +1119,19 @@ impl<'a> Cascade<'a> {
             inline_styles,
         }
     }
+}
+
+fn scope_root(
+    document: &Document,
+    owner: NodeId,
+    css: &str,
+    imports: &imports::Imports,
+) -> Option<ImplicitScopeRoot> {
+    std::iter::once(css)
+        .chain(imports.values().map(String::as_str))
+        .any(|css| mentions(css, "@scope"))
+        .then(|| document.scope_root(owner))
+        .flatten()
 }
 
 /// Whether a text has a word of CSS syntax somewhere, in any case.
@@ -1167,6 +1198,7 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.overscroll-behavior.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.starting-style-at-rules.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.display-animations.enabled", true);
+    stylo_static_prefs::set_pref!("layout.css.at-scope.enabled", true);
 }
 
 fn author_context<'a>(
@@ -1279,6 +1311,7 @@ fn author_rule_count(css: &str, url: Url) -> usize {
         owner: None,
         whole_rules: false,
         imports: Some(BTreeMap::new()),
+        scope: None,
     };
     let sheet = parse_sheet(&source, &document, Origin::Author);
     let guard = document.style_lock().read();
@@ -1348,7 +1381,7 @@ fn parse_rules(
         around: vec![source.url.clone()],
         quirks,
     });
-    let sheet = Stylesheet::from_str(
+    let mut sheet = Stylesheet::from_str(
         &css,
         url,
         origin,
@@ -1365,6 +1398,9 @@ fn parse_rules(
             AllowImportRules::No
         },
     );
+    if let Some(root) = source.scope {
+        sheet.scope_root = root;
+    }
     DocumentStyleSheet(Arc::new(sheet))
 }
 

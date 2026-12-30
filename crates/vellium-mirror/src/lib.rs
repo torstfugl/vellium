@@ -14,6 +14,7 @@ use style::properties::{ComputedValues, PropertyDeclarationBlock};
 use style::selector_parser::PseudoElement;
 use style::servo_arc::Arc;
 use style::shared_lock::{Locked, SharedRwLock};
+use style::stylesheets::scope_rule::ImplicitScopeRoot;
 use style::stylist::CascadeData;
 use vellium_types::NodeId;
 use vellium_types::journal::DocumentSelection;
@@ -96,6 +97,9 @@ pub struct Document {
     /// The cascade data of each shadow root's stylesheets, which vellium-style
     /// builds and Stylo reads for the elements of that shadow tree.
     shadow_styles: BTreeMap<NodeId, Arc<CascadeData>>,
+    /// The shadow roots with `::slotted()` in `@scope`, which Stylo does not
+    /// invalidate when the scope changes.
+    scoped_slots: Vec<NodeId>,
     holders: RefCell<holders::Holders>,
     containers: containers::Containers,
     /// The styles that scripts read since the last change and no restyle gives.
@@ -629,6 +633,7 @@ impl Document {
             sheet_owners: BTreeSet::new(),
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
+            scoped_slots: Vec::new(),
             holders: RefCell::default(),
             containers: Default::default(),
             queried: RefCell::default(),
@@ -815,8 +820,13 @@ impl Document {
 
     /// Replaces every shadow root's cascade data. vellium-style restyles the
     /// document afterwards.
-    pub fn set_shadow_styles(&mut self, styles: BTreeMap<NodeId, Arc<CascadeData>>) {
+    pub fn set_shadow_styles(
+        &mut self,
+        styles: BTreeMap<NodeId, Arc<CascadeData>>,
+        scoped_slots: Vec<NodeId>,
+    ) {
         self.shadow_styles = styles;
+        self.scoped_slots = scoped_slots;
         self.queried.get_mut().clear();
     }
 
@@ -962,6 +972,21 @@ impl Document {
         self.accessibility
             .as_mut()
             .map(|state| std::mem::take(&mut state.changes))
+    }
+
+    /// What `@scope` rules without a start are about in the sheet of an element:
+    /// the parent of the element, or the host at the top of a shadow tree.
+    pub fn scope_root(&self, owner: NodeId) -> Option<ImplicitScopeRoot> {
+        let parent = self.parent(owner)?;
+        let host = self.shadow_host(parent);
+        let element = self
+            .node(host.unwrap_or(parent))
+            .filter(|node| node.element().is_some())?;
+        let element = selectors::OpaqueElement::new(element);
+        Some(match host {
+            Some(_) => ImplicitScopeRoot::ShadowHost(element),
+            None => ImplicitScopeRoot::InLightTree(element),
+        })
     }
 
     /// Has the next restyle read every style sheet again.
