@@ -1,0 +1,58 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":640,"height":440,"maxChannelDelta":6,"maxDiffRatio":0.012} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>The layers of a mask and how they go together</title>
+  <style>
+    html { height: 100%; background: repeating-linear-gradient(90deg, #fff 0 10px, #dde6f4 10px 20px); }
+    body { display: flex; flex-wrap: wrap; gap: 16px; align-content: flex-start; margin: 10px; }
+    i { box-sizing: border-box; width: 60px; height: 60px; padding: 8px; background: #06c; border: 6px solid #c30; }
+    b { display: block; width: 60px; height: 20px; background: gold; }
+    .round { border-radius: 24px 8px; }
+  </style>
+</head>
+<body>
+  <i style="mask: linear-gradient(#000, transparent)"></i>
+  <i style="mask: linear-gradient(90deg, transparent, #000 20px calc(100% - 20px), transparent)"></i>
+  <i style="mask: radial-gradient(#000 50%, transparent 70%)"></i>
+  <i style="mask: conic-gradient(#000, transparent)"></i>
+  <i class="round" style="mask: linear-gradient(#000 0 0) content-box, linear-gradient(#0006 0 0)"></i>
+  <i style="mask: linear-gradient(#000 0 0) 0 0 / 30px 100% no-repeat, linear-gradient(#0008 0 0) 100% 100% / 40px 20px no-repeat"></i>
+  <i style="mask: linear-gradient(45deg, #000, transparent) 0 0 / 30px 30px"></i>
+  <i style="mask: url(missing.png)"></i>
+
+  <i style="mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0)"></i>
+  <i class="round" style="mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0)"></i>
+  <i style="mask: linear-gradient(#000, transparent) subtract, linear-gradient(#000 0 0)"></i>
+  <i class="round" style="mask: linear-gradient(#000, #0004) content-box subtract, linear-gradient(#000 0 0)"></i>
+  <i style="mask: linear-gradient(transparent, #000) intersect, linear-gradient(90deg, #000, transparent)"></i>
+  <i class="round" style="mask: linear-gradient(90deg, #000, transparent) padding-box intersect, linear-gradient(#000 0 0)"></i>
+  <i style="mask: linear-gradient(#000 0 0) content-box intersect, linear-gradient(#000 0 0) subtract, radial-gradient(#000 40%, transparent 50%)"></i>
+  <i style="mask: none intersect, linear-gradient(#000, transparent)"></i>
+
+  <i style="-webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor"></i>
+  <i style="-webkit-mask: linear-gradient(#000, transparent), linear-gradient(90deg, #000, transparent); -webkit-mask-composite: source-in"></i>
+  <i style="-webkit-mask: linear-gradient(#000, transparent) content-box, linear-gradient(90deg, #000, transparent); -webkit-mask-composite: copy"></i>
+  <i style="-webkit-mask: linear-gradient(#000, transparent) content-box, linear-gradient(90deg, #000, transparent); -webkit-mask-composite: destination-out"></i>
+  <i style="mask: linear-gradient(90deg, #fff, #000) luminance"></i>
+  <i style="mask: linear-gradient(#f00, #0f0) luminance"></i>
+  <i style="mask: linear-gradient(#fff 0 0) content-box intersect luminance, linear-gradient(#000, transparent)"></i>
+  <i style="mask: linear-gradient(#000 0 0) padding-box"></i>
+
+  <i style="mask: linear-gradient(#000, transparent)"><b></b></i>
+  <i style="mask: linear-gradient(#000, #0004) no-clip"><b></b></i>
+  <i style="mask: linear-gradient(#000, transparent); opacity: .6"></i>
+  <i style="mask: linear-gradient(#000, transparent); filter: invert(1)"></i>
+  <i style="mask: linear-gradient(90deg, #000, transparent); filter: drop-shadow(8px 8px 0 #000)"></i>
+  <i style="mask: linear-gradient(#000, transparent); transform: scale(.8)"></i>
+  <i style="mask: linear-gradient(#000, transparent); clip-path: circle(40%)"></i>
+  <i style="mask: linear-gradient(#000, transparent); mix-blend-mode: multiply"></i>
+
+  <i style="mask: linear-gradient(#000, transparent); background: #fff4; backdrop-filter: invert(1)"></i>
+  <i style="mask: linear-gradient(#000 0 0) content-box; border: 0; backdrop-filter: invert(1); background: none"></i>
+  <i class="round" style="mask: linear-gradient(#000 0 0) 0 0 / 100% 50% no-repeat; overflow: hidden"><b></b></i>
+  <i style="mask: linear-gradient(90deg, #000, transparent); transform: rotate(90deg)"></i>
+</body>
+</html>

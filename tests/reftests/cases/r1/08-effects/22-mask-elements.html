@@ -1,0 +1,39 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":640,"height":360,"maxChannelDelta":6,"maxDiffRatio":0.02} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Masks on icons, scrollers, inline boxes, table parts and text</title>
+  <link rel="stylesheet" href="../_assets/r1.css">
+  <style>
+    html { background: #fff; }
+    body { display: grid; grid-template-columns: repeat(4, 144px); gap: 14px; margin: 10px; font: 16px/20px "TestSans"; }
+    div { min-height: 60px; }
+    .icon {
+      display: inline-block; width: 32px; height: 32px; background: currentColor;
+      --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2 22 21H2z'/%3E%3C/svg%3E");
+      mask: var(--icon) no-repeat; mask-size: 100% 100%;
+    }
+    .list { height: 100px; overflow: hidden; background: #eef; mask: linear-gradient(transparent, #000 24px, #000 calc(100% - 24px), transparent); }
+    .list p { margin: 0 0 4px; background: #9bd; }
+    .fade { mask: linear-gradient(90deg, #000, transparent); }
+    span.fade { background: #fc0; }
+    td { background: #9bd; }
+  </style>
+</head>
+<body>
+  <div><span class="icon" style="color: #c30"></span> <span class="icon" style="color: #06c; mask-size: 16px"></span> <span class="icon" style="color: #080; mask-size: auto"></span></div>
+  <div><span class="icon" style="color: #c30; mask-repeat: repeat; mask-size: 16px 16px"></span> <span class="icon" style="mask-position: 100% 100%; mask-size: 20px"></span> <span class="icon" style="width: 48px; mask-size: contain; mask-position: center"></span></div>
+  <div class="list"><p>one</p><p>two</p><p>three</p><p>four</p><p>five</p></div>
+  <div class="list" style="mask-composite: intersect; mask-image: linear-gradient(transparent, #000 24px), linear-gradient(90deg, transparent, #000 30px)"><p>one</p><p>two</p><p>three</p><p>four</p><p>five</p></div>
+  <div>In <span class="fade">a box that goes over lines</span> here</div>
+  <div><table><tr class="fade"><td>one</td><td>two</td></tr><tr><td class="fade">three</td><td>four</td></tr></table></div>
+  <div style="-webkit-mask: linear-gradient(90deg, #000, #0004) text; background: #c30; font-size: 40px; line-height: 60px">Text</div>
+  <div class="fade" style="background: #06c"><div class="fade" style="background: #fc0; margin: 10px; transform: rotate(180deg)">nested</div></div>
+  <div style="visibility: hidden; mask: linear-gradient(#000, transparent)"><p style="visibility: visible; margin: 0; background: #9bd">shows<br>and fades<br>out</p></div>
+  <div style="width: 100.4px; margin-left: .3px; background: #06c; mask: linear-gradient(90deg, #000, transparent)"></div>
+  <div class="fade" style="position: relative; background: #eef"><p style="position: absolute; left: 90px; top: 20px; width: 90px; margin: 0; background: #c30">outside</p></div>
+  <div style="mask: none; background: #080">none</div>
+</body>
+</html>
