@@ -75,7 +75,10 @@ impl PropertyAnimation {
 
     /// Update the given animation at a given point of progress.
     fn calculate_value(&self, progress: f64) -> AnimationValue {
-        let progress = self.timing_function_output(progress);
+        self.interpolate(self.timing_function_output(progress))
+    }
+
+    fn interpolate(&self, progress: f64) -> AnimationValue {
         let procedure = Procedure::Interpolate { progress };
         self.from.animate(&self.to, procedure).unwrap_or_else(|()| {
             // Fall back to discrete interpolation
@@ -972,42 +975,10 @@ impl Animation {
             return;
         }
 
-        // If we only need to take into account one keyframe, then exit early
-        // in order to avoid doing more work.
-        let mut add_declarations_to_map = |keyframe: &ComputedKeyframe| {
-            for value_or_reference in keyframe.values.iter() {
-                let AnimationValueOrReference::AnimationValue(value) = value_or_reference else {
-                    unreachable!("First or last keyframes define all properties");
-                };
-                map.insert(value.id().to_owned(), value.clone());
-            }
-        };
-
-        // Handle negative progress (before animation start) with backwards/both fill mode
-        if progress < 0.0 {
-            if let Some(keyframe) = match self.current_direction {
-                AnimationDirection::Normal => self.computed_steps.first(),
-                AnimationDirection::Reverse => self.computed_steps.last(),
-                _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-            } {
-                add_declarations_to_map(keyframe);
-            }
-            return;
-        }
-
-        // Progress clamped to the current iteration [0.0, 1.0].
+        // Progress clamped to the current iteration [0.0, 1.0]. The fill values at
+        // both ends are interpolated too, so that `none` becomes a list of
+        // functions that do nothing, as in Chromium.
         let total_progress = progress.min(self.current_iteration_end_progress()).max(0.0);
-
-        // At 1.0 there is nothing left to interpolate. Return end keyframe.
-        if total_progress == 1.0 {
-            let keyframe = match self.current_direction {
-                AnimationDirection::Normal => self.computed_steps.last().unwrap(),
-                AnimationDirection::Reverse => self.computed_steps.first().unwrap(),
-                _ => unreachable!("Current animation direction can only be `normal` or `reverse`."),
-            };
-            add_declarations_to_map(keyframe);
-            return;
-        }
 
         // Get the indices of the previous (from) keyframe and the next (to) keyframe.
         let next_keyframe_index;
@@ -1018,7 +989,8 @@ impl Animation {
                 next_keyframe_index = self
                     .computed_steps
                     .iter()
-                    .position(|step| total_progress < step.start_percentage);
+                    .position(|step| total_progress < step.start_percentage)
+                    .or(Some(num_steps - 1));
                 prev_keyframe_index = next_keyframe_index
                     .and_then(|pos| if pos != 0 { Some(pos - 1) } else { None })
                     .unwrap_or(0);
@@ -1028,8 +1000,9 @@ impl Animation {
                     .computed_steps
                     .iter()
                     .rev()
-                    .position(|step| total_progress <= 1. - step.start_percentage)
-                    .map(|pos| num_steps - pos - 1);
+                    .position(|step| total_progress < 1. - step.start_percentage)
+                    .map(|pos| num_steps - pos - 1)
+                    .or(Some(0));
                 prev_keyframe_index = next_keyframe_index
                     .and_then(|pos| {
                         if pos != num_steps - 1 {
@@ -1048,7 +1021,6 @@ impl Animation {
             prev_keyframe_index, next_keyframe_index
         );
 
-        let prev_keyframe = &self.computed_steps[prev_keyframe_index];
         let Some(next_keyframe_index) = next_keyframe_index else {
             unsafe {
                 debug_unreachable!(
@@ -1059,13 +1031,6 @@ impl Animation {
                 );
             }
         };
-
-        // Prevent division by zero from percentage_between_keyframes.
-        // This can happen for reverse direction at total_progress == 0.0.
-        if prev_keyframe_index == next_keyframe_index {
-            add_declarations_to_map(&prev_keyframe);
-            return;
-        }
 
         // Interpolate a new value for each animating property
         let reversed = self.current_direction != AnimationDirection::Normal;
@@ -1110,7 +1075,12 @@ impl Animation {
                 duration: duration_between_keyframes,
             };
 
-            let value = animation.calculate_value(progress_between_keyframes);
+            // A step function can jump at the start, but not before it.
+            let value = if progress < 0.0 {
+                animation.interpolate(0.0)
+            } else {
+                animation.calculate_value(progress_between_keyframes)
+            };
             map.insert(value.id().to_owned(), value);
         }
     }
@@ -1304,6 +1274,10 @@ impl Transition {
         } else {
             ((time - self.start_time) / self.property_animation.duration).clamp(0.0, 1.0)
         };
+        // Between lists of functions, the end would not be the style's own `none`.
+        if progress == 1.0 {
+            return self.property_animation.to.clone();
+        }
 
         self.property_animation.calculate_value(progress)
     }
