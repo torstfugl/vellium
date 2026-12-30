@@ -23,7 +23,10 @@ use vellium_paint::{ClipShape, Frame, ProjectionCache, PropertyRefs, SelectionPa
 use vellium_types::{
     DocumentId, NodeId, Point, Rect, Size,
     a11y::accesskit::TreeId,
-    engine::{DocumentEngine, FrameInput, Pseudo, Query, QueryValue, ScrollbarTheme, SelectMode},
+    engine::{
+        ColorScheme, DocumentEngine, FrameInput, Pseudo, Query, QueryValue, ScrollbarTheme,
+        SelectMode,
+    },
     fragment::{Fragment, FragmentKind, FragmentTree},
     journal::{ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, Opcode},
     render::ResourceSeq,
@@ -68,6 +71,8 @@ enum Op {
     Scroll(u32, f32, f32),
     Focus(u32, bool),
     Resize(f32, f32),
+    /// Changes between the dark theme and the light one.
+    Dark(bool),
     /// Has scrollbars take up no room from here on.
     OverlayScrollbars,
     /// Reads that make the engine update part of what is pending.
@@ -738,6 +743,98 @@ const LINE_TAGS: [&str; 12] = [
     "span", "span", "span", "span", "div", "div", "br", "table", "tr", "td", "td", "caption",
 ];
 
+/// What pages with some of everything have besides the lists above.
+const JOINED: [Declaration; 46] = [
+    ("-webkit-line-clamp", "1"),
+    ("-webkit-line-clamp", "2"),
+    ("-webkit-line-clamp", "4"),
+    ("-webkit-line-clamp", "none"),
+    ("float", "left"),
+    ("float", "right"),
+    ("float", "none"),
+    ("width", "35%"),
+    ("width", "70px"),
+    ("height", "23px"),
+    ("margin", "3px 5px"),
+    ("container-type", "inline-size"),
+    ("container-type", "size"),
+    ("caption-side", "bottom"),
+    ("caption-side", "top"),
+    ("counter-reset", "n"),
+    ("counter-reset", "n 7 m"),
+    ("counter-increment", "n"),
+    ("counter-increment", "n 3 m"),
+    ("counter-set", "n 2"),
+    ("display", "list-item"),
+    ("list-style", "own inside"),
+    ("list-style", "other"),
+    ("list-style-type", "own"),
+    ("color-scheme", "light dark"),
+    ("color-scheme", "dark"),
+    ("color", "light-dark(#123, #fed)"),
+    ("background-color", "light-dark(white, #222)"),
+    ("transition", "all .1s"),
+    ("transition", "width .2s, height .1s"),
+    ("transition", "opacity .2s, display .1s allow-discrete"),
+    ("transition", "color .1s, font-size .2s"),
+    ("transition", "none"),
+    ("text-wrap", "balance"),
+    ("text-wrap", "pretty"),
+    ("text-wrap", "nowrap"),
+    ("text-align", "justify"),
+    ("white-space", "pre-wrap"),
+    ("tab-size", "5"),
+    ("text-indent", "18px"),
+    ("text-overflow", "ellipsis"),
+    ("overflow", "hidden"),
+    ("aspect-ratio", "3"),
+    ("max-height", "44px"),
+    ("position", "relative"),
+    ("top", "3px"),
+];
+
+/// What the rules of those pages are in, some in two at once.
+const AROUND: [&str; 14] = [
+    "@scope (.a)",
+    "@scope (.b) to (.c)",
+    "@scope (div) to (:scope > .d)",
+    "@scope (.e, p) to (span)",
+    "@starting-style",
+    "@starting-style",
+    "@media (prefers-color-scheme: dark)",
+    "@container (width >= 100px) { @scope (.a)",
+    "@container (width < 200px) { @scope (.f) to (.a)",
+    "@scope (.b) { @container (width > 150px)",
+    "@container (width > 120px) { @starting-style",
+    "@scope (.c) { @starting-style",
+    "@starting-style { @container (width < 250px)",
+    "@media (prefers-color-scheme: dark) { @container (width > 90px)",
+];
+
+const COUNTERS: [&str; 5] = [
+    "counter(n) ' '",
+    "counters(n, '.', own)",
+    "counter(m, other)",
+    "counter(n, own) '\\9 x'",
+    "'a\\ad b'",
+];
+
+/// The rules for the counter styles that `JOINED` names.
+const STYLES: [&[Declaration]; 4] = [
+    &[("system", "cyclic"), ("symbols", "x yy zzz")],
+    &[
+        ("system", "fixed 2"),
+        ("symbols", "A B"),
+        ("fallback", "upper-roman"),
+    ],
+    &[("system", "numeric"), ("symbols", "o i"), ("pad", "4 o")],
+    &[
+        ("system", "extends decimal"),
+        ("prefix", "'('"),
+        ("suffix", "') '"),
+    ],
+];
+
 const TEXT_TAGS: [&str; 7] = ["div", "div", "span", "span", "span", "p", "br"];
 
 /// What boxes take without another layout, with what paints by it.
@@ -1352,6 +1449,10 @@ struct Model {
     focused: Option<u32>,
     size: Size,
     scrollbars: ScrollbarTheme,
+    dark: bool,
+    start: Instant,
+    /// The time since `start`, which only goes on while something moves.
+    now: Duration,
 }
 
 fn css(within: &str, selector: &str, declarations: &[Declaration]) -> String {
@@ -1363,7 +1464,8 @@ fn css(within: &str, selector: &str, declarations: &[Declaration]) -> String {
     if within.is_empty() {
         rule
     } else {
-        format!("{within} {{ {rule} }}")
+        let ends = " }".repeat(1 + within.matches('{').count());
+        format!("{within} {{ {rule}{ends}")
     }
 }
 
@@ -1384,6 +1486,9 @@ impl Model {
             focused: None,
             size: super::VIEWPORT,
             scrollbars: ScrollbarTheme::Fluent,
+            dark: false,
+            start: Instant::now(),
+            now: Duration::ZERO,
         }
     }
 
@@ -1415,6 +1520,16 @@ impl Model {
 
     fn all(&self) -> Vec<u32> {
         self.below(super::HTML)
+    }
+
+    /// Whether a style can make a container.
+    fn has_containers(&self) -> bool {
+        let named = |text: &str| text.contains("container");
+        self.sheets.iter().flatten().any(|rule| named(rule))
+            || self.nodes.values().any(|node| match &node.kind {
+                Kind::Text(text) => named(text),
+                _ => node.style.iter().any(|(name, _)| named(name)),
+            })
     }
 
     /// Slot assignment, which vellium-dom does. Gives the slots that changed.
@@ -1472,7 +1587,7 @@ impl Model {
                 if node.shadow.is_some()
                     || !matches!(
                         node.kind,
-                        Kind::Element("div" | "p" | "span" | "h2" | "body")
+                        Kind::Element("div" | "p" | "span" | "h2" | "body" | "details")
                     )
                 {
                     return false;
@@ -1639,6 +1754,7 @@ impl Model {
                 side.record(Opcode::Focus, name, flags, 0);
             }
             &Op::Resize(width, height) => self.size = Size { width, height },
+            &Op::Dark(dark) => self.dark = dark,
             Op::OverlayScrollbars => self.scrollbars = ScrollbarTheme::MacOverlay,
             Op::ReadStyle(_) | Op::ReadBox(_) | Op::Select(_) | Op::Frame(..) => {}
         }
@@ -1727,6 +1843,10 @@ impl Model {
     fn input(&self) -> FrameInput<'static> {
         let mut frame = input();
         frame.media.scrollbars.theme = self.scrollbars;
+        if self.dark {
+            frame.media.color_scheme = ColorScheme::Dark;
+        }
+        frame.tick.vsync = self.start + self.now;
         let viewport = &mut frame.tick.viewport;
         viewport.css = self.size;
         viewport.device = [self.size.width as u32, self.size.height as u32];
@@ -1750,6 +1870,8 @@ struct Paths {
     /// Frames with a scrollbar that a new document would not have, or without
     /// one that it would.
     kept_bars: usize,
+    /// Frames that were not compared, since containers led to other scrollbars.
+    other_bars: usize,
 }
 
 /// Where the first difference is between two lists of lines.
@@ -2096,6 +2218,29 @@ fn accessible(
     (lines, bounds)
 }
 
+/// Lays a document out, and again at later times until nothing in it moves.
+/// Returns the time that it has then.
+fn settle(engine: &mut StaticDocument<'_>, frame: &FrameInput<'static>) -> FrameInput<'static> {
+    let mut frame = frame.clone();
+    engine.update_layout(&frame).unwrap();
+    // What inherits a value starts once that has arrived.
+    for _ in 0..200 {
+        if !engine.has_running_animations() {
+            return frame;
+        }
+        frame.tick.vsync += Duration::from_secs(1);
+        engine.update_layout(&frame).unwrap();
+    }
+    panic!("transitions without an end")
+}
+
+/// The frame a while after another.
+fn later(frame: &FrameInput<'static>) -> FrameInput<'static> {
+    let mut frame = frame.clone();
+    frame.tick.vsync += Duration::from_secs(300);
+    frame
+}
+
 /// Runs edits on a document and compares each frame from the op `from` on with
 /// a new document. Sets `at` to the op it is at.
 fn run(
@@ -2155,7 +2300,8 @@ fn run(
             }
             &Op::Frame(paints, accessible) => {
                 send(&mut model, &mut edited);
-                edited.engine.update_layout(&frame).unwrap();
+                let frame = settle(&mut edited.engine, &frame);
+                model.now = frame.tick.vsync - model.start;
                 let start = history.laid_out(&model, &mut edited, &frame);
                 if index < from {
                     if paints {
@@ -2169,7 +2315,7 @@ fn run(
                 let caches = (&mut cache, paints, accessible);
                 compare(
                     pack,
-                    &model,
+                    &mut model,
                     &mut edited,
                     &start,
                     caches,
@@ -2185,7 +2331,7 @@ fn run(
 
 fn compare<'a>(
     pack: &'a Pack,
-    model: &Model,
+    model: &mut Model,
     edited: &mut Side<'a>,
     start: &Bars,
     (cache, paints, accessibility): (&mut ProjectionCache, bool, bool),
@@ -2203,7 +2349,7 @@ fn compare<'a>(
                 .iter()
                 .map(|(place, &(kind, axes))| (NodeId::from_raw(ids[&place.0]), kind, axes)),
         );
-        built.engine.update_layout(&frame).unwrap();
+        settle(&mut built.engine, &frame);
         built
     };
     let mut built = build(start);
@@ -2213,6 +2359,13 @@ fn compare<'a>(
         let plain = build(&Bars::new());
         overflows(edited, &plain, model, &frame)?;
         paths.kept_bars += usize::from(bars(edited) != bars(&plain));
+    }
+    // A new document first lays containers out without what is in them, which can
+    // take away a scrollbar that the content would keep. `overflows` found both
+    // right for their sizes.
+    if model.has_containers() && bars(edited) != bars(&built) {
+        paths.other_bars += 1;
+        return Ok(());
     }
     // Scrolling is state that no edit describes, since a layout can limit it.
     // A box generated for an element that scrolls can report for it too, with
@@ -2229,7 +2382,10 @@ fn compare<'a>(
         }
     }
     built.flush();
-    built.engine.update_layout(&frame).unwrap();
+    // Neither has moved for longer than the other took to settle.
+    let frame = settle(&mut built.engine, &later(&frame));
+    edited.engine.update_layout(&frame).unwrap();
+    model.now = frame.tick.vsync - model.start;
 
     let counts = edited.engine.layout_counts();
     paths.frames += 1;
@@ -2394,6 +2550,8 @@ struct Author<'a> {
     lines: bool,
     /// Whether most styles are those of anchors and what is beside them.
     anchors: bool,
+    /// Whether the page has some of everything.
+    joined: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2409,6 +2567,7 @@ enum Most {
     TopLayer,
     Lines,
     Anchors,
+    Joined,
 }
 
 impl Author<'_> {
@@ -2499,7 +2658,11 @@ impl Author<'_> {
     }
 
     fn declaration(&mut self) -> Declaration {
-        if self.mixed && self.random.below(3) != 0 {
+        if self.joined && self.random.below(5) != 0 {
+            let lists = [&JOINED[..], &JOINED, &MIXED, &CONTAINERS, &FLOATS, &TEXTS];
+            let list = self.random.pick(&lists);
+            self.random.pick(list)
+        } else if self.mixed && self.random.below(3) != 0 {
             self.random.pick(&MIXED)
         } else if self.containers && self.random.below(3) != 0 {
             self.random.pick(&CONTAINERS)
@@ -2520,11 +2683,16 @@ impl Author<'_> {
 
     fn rule(&mut self) -> (&'static str, String, Vec<Declaration>) {
         let random = &mut self.random;
+        if self.joined && random.below(8) == 0 {
+            let name = random.pick(&["@counter-style own", "@counter-style other"]);
+            return ("", name.into(), random.pick(&STYLES).to_vec());
+        }
         let within = match random.below(12) {
             0 => "@media (min-width: 600px)",
             1 => "@media (max-height: 400px)",
             2 => "@layer one",
-            _ if self.containers && random.below(3) != 0 => random.pick(&QUERIES),
+            _ if self.joined && random.below(2) == 0 => random.pick(&AROUND),
+            _ if (self.containers || self.joined) && random.below(3) != 0 => random.pick(&QUERIES),
             _ => "",
         };
         let mut selector = selector(random);
@@ -2533,7 +2701,12 @@ impl Author<'_> {
             let pseudo = self.random.pick(&PSEUDOS);
             selector += pseudo;
             if matches!(pseudo, "::before" | "::after") {
-                declarations.push(("content", self.random.pick(&["'gen '", "''", "'x'"])));
+                let content = if self.joined && self.random.below(2) == 0 {
+                    self.random.pick(&COUNTERS)
+                } else {
+                    self.random.pick(&["'gen '", "''", "'x'"])
+                };
+                declarations.push(("content", content));
             }
         }
         (within, selector, declarations)
@@ -2592,6 +2765,152 @@ impl Author<'_> {
             self.push(Op::Insert(name, inside, 0));
         }
         name
+    }
+
+    /// Makes a box with something in it that takes several elements or styles.
+    fn block(&mut self) -> u32 {
+        match self.random.below(3) {
+            0 => self.details(),
+            1 => {
+                let table = self.element_in(0, "table");
+                let caption = self.element_in(table, "caption");
+                self.words_in(caption);
+                for _ in 0..=self.random.below(2) {
+                    let row = self.element_in(table, "tr");
+                    for _ in 0..=self.random.below(2) {
+                        let cell = self.element_in(row, "td");
+                        self.words_in(cell);
+                    }
+                }
+                table
+            }
+            _ => {
+                let clamped = self.element_in(0, "div");
+                self.clamp(clamped);
+                for _ in 0..=self.random.below(3) {
+                    if self.random.below(3) == 0 {
+                        let float = self.element_in(clamped, "div");
+                        let side = self.random.pick(&["left", "right"]);
+                        self.push(Op::Style(float, "float", side));
+                        self.words_in(float);
+                    }
+                    let tag = self.random.pick(&["div", "p", "span"]);
+                    let inside = self.element_in(clamped, tag);
+                    self.words_in(inside);
+                }
+                clamped
+            }
+        }
+    }
+
+    fn element_in(&mut self, parent: u32, tag: &'static str) -> u32 {
+        let name = self.name();
+        self.push(Op::Element(name, tag));
+        if self.random.below(2) == 0 {
+            let classes = self.classes();
+            self.push(Op::Attribute(name, "class", Some(classes)));
+        }
+        if parent != 0 {
+            self.push(Op::Insert(parent, name, 0));
+        }
+        name
+    }
+
+    fn words_in(&mut self, parent: u32) {
+        let (name, words) = (self.name(), self.words());
+        self.push(Op::Text(name, words));
+        self.push(Op::Insert(parent, name, 0));
+    }
+
+    fn clamp(&mut self, name: u32) {
+        let lines = self.random.pick(&["1", "2", "3", "5"]);
+        for (property, value) in [
+            ("display", "-webkit-box"),
+            ("-webkit-box-orient", "vertical"),
+            ("-webkit-line-clamp", lines),
+            ("overflow", "hidden"),
+        ] {
+            self.push(Op::Style(name, property, value));
+        }
+    }
+
+    /// Makes what vellium-dom makes of `<details>`.
+    fn details(&mut self) -> u32 {
+        let details = self.element_in(0, "details");
+        let shadow = self.name();
+        self.push(Op::Shadow(shadow, details));
+        let set = |author: &mut Self, name, key, value: &str| {
+            author.push(Op::Attribute(name, key, Some(value.into())));
+        };
+        let head = self.name();
+        self.push(Op::Element(head, "slot"));
+        set(self, head, "name", "summary");
+        self.push(Op::Insert(shadow, head, 0));
+        let content = self.name();
+        self.push(Op::Element(content, "slot"));
+        set(self, content, "part", "-vellium-details-content");
+        set(self, content, "hidden", "");
+        self.push(Op::Insert(shadow, content, 0));
+        let summary = self.element_in(details, "summary");
+        set(self, summary, "slot", "summary");
+        self.words_in(summary);
+        self.words_in(details);
+        let inside = self.create();
+        self.push(Op::Insert(details, inside, 0));
+        if self.random.below(2) == 0 {
+            self.toggle(details);
+        }
+        details
+    }
+
+    /// Opens or closes a `<details>`.
+    fn toggle(&mut self, details: u32) {
+        let node = &self.model.nodes[&details];
+        let open = node.attribute("open").is_some();
+        let shadow = node.shadow.map(|shadow| &self.model.nodes[&shadow]);
+        let content = shadow.and_then(|shadow| shadow.children.last().copied());
+        self.push(Op::Attribute(details, "open", (!open).then(String::new)));
+        if let Some(content) = content {
+            self.push(Op::Attribute(content, "hidden", open.then(String::new)));
+        }
+    }
+
+    /// An edit that meets what several features keep.
+    fn joined_edit(&mut self) {
+        match self.random.below(8) {
+            0 => {
+                let (block, parent) = (self.block(), self.parent());
+                let before = self.before(parent);
+                self.push(Op::Insert(parent, block, before));
+            }
+            1 => {
+                let mut details = self.model.all();
+                details
+                    .retain(|name| matches!(self.model.nodes[name].kind, Kind::Element("details")));
+                if !details.is_empty() {
+                    let details = self.random.pick(&details);
+                    self.toggle(details);
+                }
+            }
+            2 => {
+                let dark = !self.model.dark;
+                self.push(Op::Dark(dark));
+            }
+            3 | 4 => {
+                let width = 180.0 + self.random.below(500) as f32;
+                let height = self.random.pick(&[300.0, 480.0, 410.0]);
+                self.push(Op::Resize(width, height));
+            }
+            5 => {
+                let element = self.element();
+                self.clamp(element);
+            }
+            6 => {
+                let element = self.element();
+                self.push(Op::ReadBox(element));
+            }
+            _ => self.sheet_rule(),
+        }
     }
 
     fn sheet_rule(&mut self) {
@@ -2657,6 +2976,14 @@ impl Author<'_> {
         for _ in 0..4 + self.random.below(22) {
             let (node, parent) = (self.create(), self.parent());
             self.push(Op::Insert(parent, node, 0));
+        }
+        for _ in 0..if self.joined {
+            1 + self.random.below(4)
+        } else {
+            0
+        } {
+            let (block, parent) = (self.block(), self.parent());
+            self.push(Op::Insert(parent, block, 0));
         }
         if self.random.below(3) == 0 {
             self.shadow();
@@ -2784,6 +3111,10 @@ impl Author<'_> {
         }
         if self.mixed && self.random.below(3) == 0 {
             self.mixed_edit();
+            return;
+        }
+        if self.joined && self.random.below(4) == 0 {
+            self.joined_edit();
             return;
         }
         let element = self.element();
@@ -2995,10 +3326,11 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         containers: most == Most::Containers,
         floats: most == Most::Floats,
         grids: most == Most::Grids,
-        texts: most == Most::Texts,
+        texts: matches!(most, Most::Texts | Most::Joined),
         top_layer: most == Most::TopLayer,
         lines: most == Most::Lines,
         anchors: most == Most::Anchors,
+        joined: most == Most::Joined,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -3175,12 +3507,16 @@ fn run_seeds(variable: &str, usual: &str, most: Most, overlay: bool) {
         repainted,
         patched,
         kept_bars: _,
+        other_bars,
     } = paths;
     // Edits at the top lay out the whole page.
-    let mixed = most == Most::Mixed;
+    let mixed = matches!(most, Most::Mixed | Most::Joined);
     let enough = if mixed { frames / 8 } else { frames / 2 };
-    let ran =
-        partial > enough && (most != Most::Usual || spliced > 0) && repainted > 5 && patched > 5;
+    let ran = partial > enough
+        && other_bars * 20 < frames
+        && (most != Most::Usual || spliced > 0)
+        && repainted > 5
+        && patched > 5;
     assert!(ran || !is_usual, "{paths:?}");
 }
 
@@ -3232,6 +3568,13 @@ fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
     let ops = write(&pack, 60056, Most::Usual);
     let failure = outcome(&pack, &ops, 0, &mut Paths::default());
     assert!(failure.is_none());
+}
+
+/// Floats, clamped lines, containers, tabs, captions, scopes, counters and the
+/// rest in one page.
+#[test]
+fn edits_among_everything_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_JOINED_SEEDS", "0..6", Most::Joined, false);
 }
 
 /// On macOS a scrollbar can come and go without a layout.

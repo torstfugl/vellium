@@ -68,7 +68,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -295,6 +295,8 @@ const KINDS = {
     if (r.chance(0.15)) out.push(`white-space: ${r.pick(["nowrap", "pre-wrap", "pre", "pre-line", "break-spaces"])}`);
     return out;
   },
+  /** Has the kinds for text use blocks and tables as well. */
+  blocks: () => [],
   /** How lines are placed and spaced. */
   lines(r) {
     const out = [];
@@ -343,7 +345,7 @@ export function generate(seed, only) {
     [...(kinds.includes("caption") ? Array.from({ length: r.pick([1, 1, 1, 2]) }, () => ["caption", style().replace(/display: [^;]*/g, ""), content(depth + 2)]) : []), ["tbody", "", Array.from({ length: r.int(1, 3) }, () => ["tr", "", Array.from({ length: r.int(1, 3) }, () => ["td", style().replace(/display: [^;]*/g, ""), content(depth + 2), spans()])])]],
   ];
   // Text kinds have more text and no blocks among it.
-  const inText = most === 25;
+  const inText = most === 25 && !kinds.includes("blocks");
   const node = (depth) => {
     if (inText) return [depth ? "span" : "div", style(), content(depth + 1)];
     if (kinds.includes("table") && depth < 3 && r.chance(0.25)) return table(depth);
