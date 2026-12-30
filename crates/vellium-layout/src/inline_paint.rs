@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 use style::values::computed::CSSPixelLength;
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
@@ -173,7 +174,7 @@ impl<'a> Slices<'a> {
         container: NodeId,
         mut apply: impl FnMut(&mut Slice, bool),
     ) {
-        let mut ancestors = Vec::new();
+        let mut ancestors = SmallVec::<[_; 4]>::new();
         let mut aligned = true;
         while owner != container {
             let Some(css) = document.computed_style(owner) else {

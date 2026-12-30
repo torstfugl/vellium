@@ -12,6 +12,7 @@ use style::{properties::ComputedValues, values::specified::box_::Contain};
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
 use vellium_style::Cascade;
+use vellium_text::{Fonts, TextBrush};
 use vellium_types::{
     NodeId, Point, Rect, Size,
     fragment::{
@@ -19,6 +20,7 @@ use vellium_types::{
         PaintColor, PaintValues, PointerEvents, PropertyValues, SvgGeometry,
     },
     pages::IdSet,
+    render::FontInstanceId,
 };
 
 use crate::{
@@ -266,6 +268,43 @@ impl Paints {
     }
 }
 
+/// The fonts of the runs in one pass, by what they are drawn with and the
+/// address of their style, which the entry keeps alive.
+#[derive(Default)]
+struct RunFonts(FxHashMap<RunFont, (Option<Css>, FontInstanceId)>);
+
+/// The style, the font with its number in its file, and the size.
+type RunFont = (Option<*const ComputedValues>, u64, u32, u32);
+
+impl RunFonts {
+    fn of(
+        &mut self,
+        run: &parley::Run<'_, TextBrush>,
+        css: Option<&Css>,
+        fonts: &mut Fonts,
+    ) -> FontInstanceId {
+        let font = run.font();
+        let coords = run.normalized_coords();
+        let mut intern = || {
+            let synthesis = css.map_or_else(Default::default, |css| {
+                fonts.synthesis(font, run.synthesis(), css.get_font())
+            });
+            let coords: Vec<_> = coords.iter().map(|coord| coord.to_bits()).collect();
+            fonts.intern(font, run.font_size(), &coords, synthesis)
+        };
+        // The style decides on the axes too, but not alone.
+        if !coords.is_empty() {
+            return intern();
+        }
+        let style = css.map(|css| &raw const **css);
+        let key = (style, font.data.id(), font.index, run.font_size().to_bits());
+        self.0
+            .entry(key)
+            .or_insert_with(|| (css.cloned(), intern()))
+            .1
+    }
+}
+
 pub(crate) struct Emitter<'a, 'b> {
     tree: &'a mut BoxTree<'b>,
     document: &'a Document,
@@ -277,6 +316,7 @@ pub(crate) struct Emitter<'a, 'b> {
     out: &'a mut Output,
     empty_paint: Arc<PaintValues>,
     paints: Paints,
+    fonts: RunFonts,
     recolored: recolor::Recolored,
     /// Inline SVGs by their markup. A page repeats its icons.
     drawings: FxHashMap<String, Arc<SvgGeometry>>,
@@ -303,6 +343,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             out,
             empty_paint: Arc::default(),
             paints: Paints::default(),
+            fonts: RunFonts::default(),
             recolored: Default::default(),
             drawings: FxHashMap::default(),
         }

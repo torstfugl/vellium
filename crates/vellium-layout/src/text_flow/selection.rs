@@ -225,7 +225,7 @@ impl Flows {
         }
         let nodes: BTreeSet<_> = paragraphs
             .iter()
-            .filter_map(|id| self.flows.get(id))
+            .filter_map(|id| self.get(*id))
             .flat_map(Flow::texts)
             .collect();
         for node in nodes {
@@ -264,7 +264,7 @@ impl Flows {
         out: &mut Vec<SelectionSpan<'a>>,
     ) {
         for (id, run) in self.runs(node) {
-            let flow = &self.flows[id];
+            let flow = &self[*id];
             let sources = &flow.sources;
             let run = run.start as usize..run.end as usize;
             let first = sources.partition(run.clone(), |s| {
@@ -292,7 +292,7 @@ impl Flows {
     pub(super) fn ends_paragraph(&self, node: NodeId) -> bool {
         self.runs(node)
             .last()
-            .is_some_and(|(flow, run)| run.end as usize == self.flows[flow].sources.len())
+            .is_some_and(|(flow, run)| run.end as usize == self[*flow].sources.len())
     }
 
     fn leaf_caret(
@@ -309,7 +309,7 @@ impl Flows {
         } else {
             iter.next()
         } {
-            let flow = &self.flows[index];
+            let flow = &self[*index];
             let sources = &flow.sources;
             let run = run.start as usize..run.end as usize;
             let source = if upstream {
@@ -459,7 +459,7 @@ impl Flows {
                     }
                 } else if !self.runs(leaf).is_empty() {
                     let (flow, run) = self.runs(leaf).first()?;
-                    let flow = &self.flows[flow];
+                    let flow = &self[*flow];
                     let source = flow.sources.get(run.start as usize)?;
                     let byte = if before {
                         flow.end_of(source)

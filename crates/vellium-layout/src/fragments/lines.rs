@@ -362,20 +362,7 @@ impl Emitter<'_, '_> {
                         let style_owner = inline.style_owner(item.style().brush.0, owner);
                         let text_owner = ranges.first().map_or(style_owner, |range| range.node);
                         let css = first_byte.and_then(|byte| inline.style_at(byte));
-                        let synthesis = css.map_or_else(Default::default, |css| {
-                            self.tree
-                                .fonts
-                                .synthesis(run.font(), run.synthesis(), css.get_font())
-                        });
-                        let font = self.tree.fonts.intern(
-                            run.font(),
-                            run.font_size(),
-                            &run.normalized_coords()
-                                .iter()
-                                .map(|coord| coord.to_bits())
-                                .collect::<Vec<_>>(),
-                            synthesis,
-                        );
+                        let font = self.fonts.of(run, css, self.tree.fonts);
                         let baseline = origin.y + item.baseline();
                         let text_box = Rect::new(
                             origin.x + item.offset(),
@@ -559,26 +546,8 @@ impl Emitter<'_, '_> {
                         continue;
                     };
                     let run = part.run();
-                    let synthesis =
-                        self.tree[node]
-                            .css
-                            .as_ref()
-                            .map_or_else(Default::default, |css| {
-                                self.tree.fonts.synthesis(
-                                    run.font(),
-                                    run.synthesis(),
-                                    css.get_font(),
-                                )
-                            });
-                    let font = self.tree.fonts.intern(
-                        run.font(),
-                        run.font_size(),
-                        &run.normalized_coords()
-                            .iter()
-                            .map(|coord| coord.to_bits())
-                            .collect::<Vec<_>>(),
-                        synthesis,
-                    );
+                    let css = self.tree[node].css.clone();
+                    let font = self.fonts.of(run, css.as_ref(), self.tree.fonts);
                     let paint = match self.tree[node].css.clone() {
                         Some(css) => self.paints.text(&css),
                         None => self.empty_paint.clone(),

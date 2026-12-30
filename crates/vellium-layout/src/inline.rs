@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     ops::Range,
     rc::Rc,
     sync::Arc,

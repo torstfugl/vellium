@@ -176,7 +176,7 @@ impl LayoutEngine {
                         return;
                     }
                     for (flow, run) in self.out.flows.runs(node) {
-                        let flow = &self.out.flows.flows[flow];
+                        let flow = &self.out.flows[*flow];
                         let source = |index: u32| {
                             flow.sources
                                 .get(index as usize)

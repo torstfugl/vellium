@@ -244,7 +244,7 @@ impl Navigation {
         let mut units = Vec::new();
         let within: BTreeSet<_> = nodes.iter().flat_map(|&node| flows.of_text(node)).collect();
         for fid in within {
-            let flow = &flows.flows[&fid];
+            let flow = &flows[fid];
             // Inline edges and generated bidi controls have no DOM characters.
             // Segment the joined stream so a mark boundary cannot split a word
             // or an extended grapheme.

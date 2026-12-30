@@ -10,20 +10,17 @@ pub(crate) mod movement;
 pub(crate) mod selectability;
 pub(crate) mod selection;
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    ops::Range,
-    rc::Rc,
-    sync::Arc,
-};
+use std::{collections::BTreeSet, ops::Range, rc::Rc, sync::Arc};
 
 use parley::{Layout, Line, PositionedLayoutItem};
 use rustc_hash::{FxHashMap, FxHashSet};
+use smallvec::SmallVec;
 use vellium_mirror::Document;
 use vellium_text::TextBrush;
 use vellium_types::{
     NodeId, Point, Rect,
     fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind},
+    pages::Pages,
 };
 
 use crate::{
@@ -98,11 +95,12 @@ pub(crate) type FlowId = u32;
 
 #[derive(Debug, Default)]
 pub(crate) struct Flows {
-    flows: BTreeMap<FlowId, Flow>,
+    flows: Pages<Flow>,
     last: FlowId,
     /// Each run of one node's sources in a flow.
-    texts: FxHashMap<NodeId, Vec<(FlowId, Range<u32>)>>,
-    lines: FxHashMap<FragmentId, FlowId>,
+    /// Nearly every node has its text in one place.
+    texts: FxHashMap<NodeId, SmallVec<[(FlowId, Range<u32>); 1]>>,
+    lines: Pages<FlowId>,
     movement: Option<movement::Navigation>,
     changes: FlowChanges,
     /// The paragraphs that came, went or moved, while something follows them.
@@ -117,17 +115,24 @@ pub(crate) struct FlowChanges {
     pub removed: BTreeSet<FlowId>,
 }
 
+impl std::ops::Index<FlowId> for Flows {
+    type Output = Flow;
+    fn index(&self, id: FlowId) -> &Flow {
+        self.get(id).expect("a paragraph with fragments")
+    }
+}
+
 impl Flows {
     /// The paragraphs with lines in the fragment tree.
     pub fn painted<'a>(&'a self, tree: &'a FragmentTree) -> impl Iterator<Item = FlowId> + 'a {
         self.flows
-            .keys()
-            .copied()
+            .iter()
+            .map(|(id, _)| id as FlowId)
             .filter(|&id| self.shown(id, tree).is_some())
     }
 
     pub fn get(&self, id: FlowId) -> Option<&Flow> {
-        self.flows.get(&id)
+        self.flows.get(id.into())
     }
 
     /// A paragraph that has lines in the fragment tree.
@@ -140,7 +145,7 @@ impl Flows {
     }
 
     pub fn of_line(&self, line: FragmentId) -> Option<FlowId> {
-        self.lines.get(&line).copied()
+        self.lines.get(line.0).copied()
     }
 
     /// The paragraphs that hold the text of a node.
@@ -176,7 +181,7 @@ impl Flows {
 
     /// The paragraph's box in the box tree.
     pub fn inline(&self, id: FlowId) -> Option<crate::Id> {
-        Some(self.flows.get(&id)?.inline)
+        Some(self.flows.get(id.into())?.inline)
     }
 
     /// The boxes that text in a paragraph paints in, with their lines.
@@ -187,7 +192,7 @@ impl Flows {
         object: bool,
         push: &mut impl FnMut(FragmentId, Rect),
     ) {
-        if let Some(flow) = self.flows.get(&id) {
+        if let Some(flow) = self.flows.get(id.into()) {
             flow.pieces(bytes, object, push);
         }
     }
@@ -200,14 +205,12 @@ impl Flows {
         });
         self.remove(id);
         for (node, sources) in flow.sources.nodes() {
-            // Nearly every node has its text in one place.
-            self.texts
-                .entry(node)
-                .or_insert_with(|| Vec::with_capacity(1))
-                .push((id, sources));
+            self.texts.entry(node).or_default().push((id, sources));
         }
-        self.lines.extend(flow.lines.iter().map(|&line| (line, id)));
-        self.flows.insert(id, flow);
+        for line in &flow.lines {
+            self.lines.insert(line.0, id);
+        }
+        self.flows.insert(id.into(), flow);
         self.changes.removed.remove(&id);
         self.changes.moved.remove(&id);
         self.changes.emitted.insert(id);
@@ -217,7 +220,7 @@ impl Flows {
     /// Gives a paragraph the layout for another width, in which its text is where
     /// it was.
     pub fn set_layout(&mut self, id: FlowId, layout: Arc<Layout<TextBrush>>) {
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.flows.get_mut(id.into()) {
             flow.layout = layout;
             self.touch(id);
             self.changes.emitted.insert(id);
@@ -226,14 +229,14 @@ impl Flows {
 
     pub fn remove(&mut self, id: FlowId) {
         self.touch(id);
-        let Some(flow) = self.flows.remove(&id) else {
+        let Some(flow) = self.flows.remove(id.into()) else {
             return;
         };
         self.changes.emitted.remove(&id);
         self.changes.removed.insert(id);
         for line in &flow.lines {
-            if self.lines.get(line) == Some(&id) {
-                self.lines.remove(line);
+            if self.lines.get(line.0) == Some(&id) {
+                self.lines.remove(line.0);
             }
         }
         for node in flow.texts() {
@@ -254,14 +257,14 @@ impl Flows {
 
     pub fn set_origin(&mut self, id: FlowId, origin: Point) {
         self.touch(id);
-        if let Some(flow) = self.flows.get_mut(&id) {
+        if let Some(flow) = self.flows.get_mut(id.into()) {
             flow.origin = origin;
             self.changes.moved.insert(id);
         }
     }
 
     fn runs(&self, node: NodeId) -> &[(FlowId, Range<u32>)] {
-        self.texts.get(&node).map_or(&[], Vec::as_slice)
+        self.texts.get(&node).map_or(&[], SmallVec::as_slice)
     }
 
     fn line_flow(&self, line: FragmentId) -> Option<&Flow> {
@@ -282,7 +285,7 @@ impl Flows {
                 .iter()
                 .take_while(|run| run.0 == flow_index)
                 .count();
-            let flow = &self.flows[&flow_index];
+            let flow = &self[flow_index];
             let group = &runs[first_run..first_run + count];
             first_run += count;
             let own = || {
@@ -318,7 +321,7 @@ impl Flows {
     /// The zero-width box of a line break, at the end of the text before it.
     pub fn break_rect(&self, node: NodeId) -> Option<(FragmentId, Rect)> {
         let (flow, sources) = self.runs(node).first()?;
-        let flow = &self.flows[flow];
+        let flow = &self[*flow];
         let source = flow.sources.get(sources.start as usize)?;
         Some((flow.fragment, flow.caret(source.byte as usize, false)?))
     }
@@ -754,7 +757,7 @@ impl<'a> Finder<'a, '_> {
         while let Some(node) = pending.pop() {
             if document.is_text(node) {
                 for run in self.flows.runs(node) {
-                    let flow = &self.flows.flows[&run.0];
+                    let flow = &self.flows[run.0];
                     let Some(distance) = self.flow_distance(flow) else {
                         continue;
                     };
