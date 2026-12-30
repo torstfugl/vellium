@@ -71,6 +71,8 @@ pub use crate::{
 
 const MAX_TASKS: usize = 64;
 const TASK_BUDGET: Duration = Duration::from_millis(4);
+/// The bytes of new garbage that a second collection in the same pause is for.
+const GARBAGE_LEFT: usize = 4 << 20;
 #[derive(Clone, Copy, Debug)]
 pub struct InitialViewport {
     pub tick: FrameTick,
@@ -396,8 +398,9 @@ pub struct DocumentRunner<'engine> {
     wake_sender: Option<Sender<DocumentTask>>,
     /// Gives the memory back that a collection in a pause made free.
     release_memory: Option<fn()>,
-    /// There was such a collection, and what it found may still be there.
-    collected: bool,
+    /// The size of the JavaScript heap after such a collection, while the engine
+    /// may still have to let go of what it found.
+    collected: Option<usize>,
     shutdown: DocumentShutdown,
     // Realm handles drop before their isolate.
     isolate: DocumentIsolate<'engine>,
@@ -555,7 +558,7 @@ impl<'engine> DocumentRunner<'engine> {
             next_turn: 0,
             wake_sender: None,
             release_memory: None,
-            collected: false,
+            collected: None,
             realm,
             shutdown,
             isolate,
@@ -906,13 +909,20 @@ impl<'engine> DocumentRunner<'engine> {
                             // V8 posts the finalizers of what it found, which
                             // have the engine let go of its part of the nodes.
                             self.schedule.pumped_v8(true);
-                            self.collected = true;
+                            self.collected = Some(self.isolate.heap_used());
                         }
                         Maintenance::PumpV8 => {
                             let ran_task = self.pump_idle_v8()?;
                             self.schedule.pumped_v8(ran_task);
-                            if self.collected && !ran_task && !self.wants_idle() {
-                                self.collected = false;
+                            if let Some(size) = self.collected
+                                && !ran_task
+                                && !self.wants_idle()
+                            {
+                                self.collected = None;
+                                // Letting go of many nodes leaves lists of them.
+                                if self.isolate.heap_used() > size + GARBAGE_LEFT {
+                                    self.isolate.collect_garbage();
+                                }
                                 if let Some(release) = self.release_memory {
                                     release();
                                 }
