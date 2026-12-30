@@ -400,11 +400,44 @@ impl<'a> Run<'a> {
         self.reference.update_layout(&self.frame).unwrap();
     }
 
+    /// Lays the boxes out again that have a scrollbar with nothing to scroll.
+    /// A layout can end with one, as in Chromium, and only the next layout of
+    /// the box takes it away, which comes sooner in the reference.
+    fn settle_scrollbars(&mut self) {
+        let nodes = self.updated.snapshot().0.nodes.values();
+        let idle = nodes.filter(|fragment| {
+            fragment.scroll.as_deref().is_some_and(|scroll| {
+                let (port, content, gutter) = (scroll.scrollport, scroll.content, scroll.gutter);
+                gutter.bottom > 0.0 && content.size.width <= port.size.width
+                    || gutter.left + gutter.right > 0.0 && content.size.height <= port.size.height
+            })
+        });
+        let idle: Vec<_> = idle.map(|fragment| fragment.owner.raw()).collect();
+        let idle = idle
+            .into_iter()
+            .filter(|node| self.model.children.contains_key(node));
+        let added: Vec<_> = idle
+            .map(|parent| {
+                let node = self.edits.create("div");
+                self.edits.insert(parent, node, 0);
+                (parent, node)
+            })
+            .collect();
+        self.update();
+        for (parent, node) in added {
+            self.edits.remove(parent, node);
+        }
+        self.update();
+    }
+
     fn compare(&mut self, random: &mut Random) -> Result<(), String> {
-        let (a, b) = (
-            dump(self.updated.snapshot().0),
-            dump(self.reference.snapshot().0),
-        );
+        let dumps =
+            |run: &Self| [&run.updated, &run.reference].map(|engine| dump(engine.snapshot().0));
+        let [mut a, mut b] = dumps(self);
+        if a != b {
+            self.settle_scrollbars();
+            [a, b] = dumps(self);
+        }
         if a != b {
             let (line, (a, b)) = a
                 .lines()
