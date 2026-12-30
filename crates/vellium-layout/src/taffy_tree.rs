@@ -816,6 +816,11 @@ impl LayoutFlexboxContainer for BoxTree<'_> {
     fn get_flexbox_child_style(&self, id: Id) -> &CssStyle {
         &self[id].style
     }
+    fn fits_flex_items(&self, id: Id) -> bool {
+        use crate::css::stylo::DisplayInside;
+        let css = self[id].css.as_ref();
+        css.is_some_and(|css| css.get_display().inside() == DisplayInside::WebkitBox)
+    }
 }
 
 impl LayoutGridContainer for BoxTree<'_> {

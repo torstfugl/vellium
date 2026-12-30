@@ -328,6 +328,13 @@ pub trait LayoutFlexboxContainer: LayoutPartialTree {
     ///
     /// Interpreted in the container's axes (see [`LayoutPartialTree::get_core_container_style`]).
     fn get_flexbox_child_style(&self, child_node_id: NodeId) -> Self::FlexboxItemStyle<'_>;
+
+    /// Vellium: whether the items fit their content up to the size of the container and do not
+    /// shrink, as in a `-webkit-box`.
+    #[inline(always)]
+    fn fits_flex_items(&self, _node_id: NodeId) -> bool {
+        false
+    }
 }
 
 #[cfg(feature = "grid")]

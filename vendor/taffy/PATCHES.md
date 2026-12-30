@@ -60,3 +60,5 @@ with `Vellium:` marks it. The tests are in
   margin goes out of it at the top, if there can be one.
 - `block.rs`, `traits.rs`: `grows_with_floats` can keep the floats in a block
   from making it higher, as `-webkit-line-clamp` does.
+- `flexbox.rs`, `traits.rs`: with `fits_flex_items`, as in a `-webkit-box`, items
+  fit their content up to the size of the container and do not shrink.

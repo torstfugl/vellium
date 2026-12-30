@@ -852,6 +852,9 @@ fn generate_anonymous_flex_items(
         ..percent_resolution_size
     };
 
+    // Vellium: items in the old kind of flex box.
+    let fits_items = tree.fits_flex_items(node);
+
     // Allocate once, for the child count, when the first item is generated (some children may not generate one)
     let child_count = tree.child_count(node);
     let mut flex_items = Vec::new();
@@ -882,7 +885,12 @@ fn generate_anonymous_flex_items(
                     .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
                     .maybe_apply_aspect_ratio(aspect_ratio)
                     .maybe_add(box_sizing_adjustment),
-                size_style: child_style.size(),
+                size_style: match child_style.size() {
+                    size if fits_items && !constants.is_column && size.width.is_auto() => {
+                        Size { width: Dimension::fit_content(), ..size }
+                    }
+                    size => size,
+                },
                 min_size: child_style
                     .min_size()
                     .maybe_resolve(percent_resolution_size, |val, basis| tree.calc(val, basis))
@@ -913,7 +921,7 @@ fn generate_anonymous_flex_items(
                 contain: child_style.contain(),
                 scrollbar_width: child_style.scrollbar_width(),
                 flex_grow: child_style.flex_grow(),
-                flex_shrink: child_style.flex_shrink(),
+                flex_shrink: if fits_items { 0.0 } else { child_style.flex_shrink() },
                 flex_basis_is_definite: false,
                 flex_basis: 0.0,
                 inner_flex_basis: 0.0,
