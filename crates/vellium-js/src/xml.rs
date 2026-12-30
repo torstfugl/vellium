@@ -9,7 +9,7 @@ use std::{
     rc::Rc,
 };
 
-use vellium_types::engine::{ParsedName, ParsedNode};
+use vellium_types::engine::{ParsedName, ParsedNode, SharedName};
 use xml5ever::{
     Attribute, LocalName, Namespace, Prefix, QualName, TokenizerResult,
     buffer_queue::BufferQueue,
@@ -551,8 +551,8 @@ fn export_children(nodes: &mut [Node], id: usize, utf16: &Utf16) -> Vec<ParsedNo
 
 fn parsed_name(name: QualName) -> ParsedName {
     ParsedName {
-        namespace: name.ns.to_string(),
-        local: name.local.to_string(),
+        namespace: SharedName::from(&*name.ns),
+        local: SharedName::from(&*name.local),
         prefix: name.prefix.map(|p| p.to_string()),
     }
 }

@@ -11,11 +11,13 @@ use html5ever::{
     tendril::{StrTendril, TendrilSink},
     tree_builder::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink, create_element},
 };
+use rustc_hash::FxHashMap;
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId,
     engine::{
         EngineError, FragmentContext, MAX_PARSED_DEPTH, ParsedDocument, ParsedName, ParsedNode,
+        SharedName,
     },
     fragment::MirrorRead,
 };
@@ -63,7 +65,7 @@ pub(crate) fn parse(
     let parsed = measure_timings.then(std::time::Instant::now);
     let root = nodes[0].children[0];
     let node_count = nodes.len();
-    let result = export_children(&mut nodes, root, &utf16);
+    let result = export_children(&mut nodes, root, &utf16, &mut Names::default());
     if let (Some(start), Some(prepared), Some(parsed)) = (start, prepared, parsed) {
         eprintln!(
             "vellium-html-fragment setup_us={} html5ever_us={} export_us={} units={} nodes={}",
@@ -148,7 +150,7 @@ pub(crate) fn parse_document(
     let (mut nodes, quirks) = html5ever::parse_document(Sink::new(), opts).one(input);
     let parsed = measure_timings.then(std::time::Instant::now);
     let node_count = nodes.len();
-    let result = export_children(&mut nodes, 0, &utf16);
+    let result = export_children(&mut nodes, 0, &utf16, &mut Names::default());
     if let (Some(start), Some(prepared), Some(parsed)) = (start, prepared, parsed) {
         eprintln!(
             "vellium-html-document setup_us={} html5ever_us={} export_us={} units={} nodes={}",
@@ -170,7 +172,12 @@ pub(crate) fn parse_document(
     })
 }
 
-fn export_children(nodes: &mut [Node], id: usize, utf16: &Utf16) -> Vec<ParsedNode> {
+fn export_children(
+    nodes: &mut [Node],
+    id: usize,
+    utf16: &Utf16,
+    names: &mut Names,
+) -> Vec<ParsedNode> {
     std::mem::take(&mut nodes[id].children)
         .into_iter()
         .filter_map(
@@ -192,12 +199,12 @@ fn export_children(nodes: &mut [Node], id: usize, utf16: &Utf16) -> Vec<ParsedNo
                     template,
                     ..
                 } => Some(ParsedNode::Element {
-                    name: parsed_name(name),
+                    name: parsed_name(name, names),
                     attrs: attrs
                         .into_iter()
-                        .map(|a| (parsed_name(a.name), utf16.decode(&a.value)))
+                        .map(|a| (parsed_name(a.name, names), utf16.decode(&a.value)))
                         .collect(),
-                    children: export_children(nodes, template.unwrap_or(child), utf16),
+                    children: export_children(nodes, template.unwrap_or(child), utf16, names),
                 }),
                 Data::Root | Data::Contents { .. } => None,
             },
@@ -205,10 +212,19 @@ fn export_children(nodes: &mut [Node], id: usize, utf16: &Utf16) -> Vec<ParsedNo
         .collect()
 }
 
-fn parsed_name(name: QualName) -> ParsedName {
+/// The names in a document so far.
+#[derive(Default)]
+struct Names {
+    namespaces: FxHashMap<Namespace, SharedName>,
+    locals: FxHashMap<LocalName, SharedName>,
+}
+
+fn parsed_name(name: QualName, names: &mut Names) -> ParsedName {
+    let namespace = names.namespaces.entry(name.ns);
+    let local = names.locals.entry(name.local);
     ParsedName {
-        namespace: name.ns.to_string(),
-        local: name.local.to_string(),
+        namespace: (namespace.or_insert_with_key(|name| SharedName::from(&**name))).clone(),
+        local: (local.or_insert_with_key(|name| SharedName::from(&**name))).clone(),
         // html5ever adjusts a foreign element's `xmlns` attribute to an empty
         // prefix; the DOM gives it none, so it serializes as `xmlns`.
         prefix: name.prefix.filter(|p| !p.is_empty()).map(|p| p.to_string()),

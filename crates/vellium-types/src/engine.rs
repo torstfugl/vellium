@@ -2,6 +2,7 @@
 //! Calls from the document-thread driver into the engine.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::fragment::{FragmentTree, MirrorRead};
@@ -810,10 +811,39 @@ pub enum ParsedNode {
     },
 }
 
+/// A name that all elements of a page with it can share.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SharedName(Arc<str>);
+
+impl SharedName {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for SharedName {
+    fn from(name: &str) -> Self {
+        Self(name.into())
+    }
+}
+
+impl std::ops::Deref for SharedName {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl PartialEq<&str> for SharedName {
+    fn eq(&self, other: &&str) -> bool {
+        &*self.0 == *other
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParsedName {
-    pub namespace: String,
-    pub local: String,
+    pub namespace: SharedName,
+    pub local: SharedName,
     pub prefix: Option<String>,
 }
 

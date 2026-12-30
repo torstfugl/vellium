@@ -4,13 +4,14 @@
 
 use std::{cell::RefCell, ptr::NonNull};
 
+use rustc_hash::FxHashMap;
 use v8::{Local, PinScope, Value};
 use vellium_journal::BatchDecoder;
 use vellium_types::{
     NodeId, Point, Rect, ScrollOffset,
     engine::{
         self, Direction, DocumentEngine, EngineError, FragmentContext, FrameInput, MeasureText,
-        MediaState, ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode,
+        MediaState, ParsedName, ParsedNode, Pseudo, Query, QueryValue, SelectMode, SharedName,
     },
     journal::Opcode,
     render::{DragImageSpec, FrameId, FramePainter, FrameTick},
@@ -939,9 +940,9 @@ fn parse_fragment(
     let parsed = with_bridge(scope, |bridge| bridge.engine.parse_fragment(context, &html));
     match parsed {
         Ok(nodes) => {
-            let mut list = Vec::new();
-            match nodes_in_order(scope, nodes, &mut list) {
-                Some(()) => result.set(v8::Array::new_with_elements(scope, &list).into()),
+            let mut list = NodeList::default();
+            match list.nodes(scope, nodes) {
+                Some(()) => result.set(v8::Array::new_with_elements(scope, &list.values).into()),
                 None => throw(scope, "could not build fragment result", false),
             }
         }
@@ -956,83 +957,121 @@ const HTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
 /// list is much faster to make than an object for each node. An HTML element
 /// has type 1 and only a local name. Others have type 2 and a full name, and
 /// so has an attribute after a null.
-fn nodes_in_order<'s>(
-    scope: &mut PinScope<'s, '_>,
-    nodes: Vec<ParsedNode>,
-    list: &mut Vec<Local<'s, Value>>,
-) -> Option<()> {
-    list.push(v8::Integer::new_from_unsigned(scope, nodes.len() as u32).into());
-    for node in nodes {
-        let kind = match node {
-            ParsedNode::Element { ref name, .. } => {
-                if name.namespace == HTML_NAMESPACE && name.prefix.is_none() {
-                    1
-                } else {
-                    2
+#[derive(Default)]
+struct NodeList<'s> {
+    values: Vec<Local<'s, Value>>,
+    /// The names in it, by their address. The same ones come again and again.
+    names: FxHashMap<*const u8, (SharedName, Local<'s, Value>)>,
+    numbers: [Option<Local<'s, Value>>; 16],
+}
+
+impl<'s> NodeList<'s> {
+    fn number(&mut self, scope: &mut PinScope<'s, '_>, number: usize) {
+        let value = match self.numbers.get(number) {
+            Some(Some(value)) => *value,
+            known => {
+                let is_small = known.is_some();
+                let value = v8::Integer::new_from_unsigned(scope, number as u32).into();
+                if is_small {
+                    self.numbers[number] = Some(value);
                 }
+                value
             }
-            ParsedNode::Text(_) => 3,
-            ParsedNode::Comment(_) => 8,
-            ParsedNode::Doctype { .. } => 10,
         };
-        list.push(v8::Integer::new(scope, kind).into());
-        match node {
-            ParsedNode::Element {
-                name,
-                attrs,
-                children,
-            } => {
-                name_in_order(scope, &name, kind == 1, list)?;
-                list.push(v8::Integer::new_from_unsigned(scope, attrs.len() as u32).into());
-                for (name, value) in attrs {
-                    let plain = name.namespace.is_empty() && name.prefix.is_none();
-                    if !plain {
-                        list.push(v8::null(scope).into());
+        self.values.push(value);
+    }
+
+    fn name(&mut self, scope: &mut PinScope<'s, '_>, name: &SharedName) -> Option<()> {
+        let value = match self.names.get(&name.as_ptr()) {
+            Some((_, value)) => *value,
+            None => {
+                let value = internalized(scope, name)?;
+                self.names.insert(name.as_ptr(), (name.clone(), value));
+                value
+            }
+        };
+        self.values.push(value);
+        Some(())
+    }
+
+    fn text(&mut self, scope: &mut PinScope<'s, '_>, text: &[u16]) -> Option<()> {
+        self.values.push(two_byte(scope, text)?.into());
+        Some(())
+    }
+
+    fn nodes(&mut self, scope: &mut PinScope<'s, '_>, nodes: Vec<ParsedNode>) -> Option<()> {
+        self.number(scope, nodes.len());
+        for node in nodes {
+            match node {
+                ParsedNode::Element {
+                    name,
+                    attrs,
+                    children,
+                } => {
+                    let is_html = name.namespace == HTML_NAMESPACE && name.prefix.is_none();
+                    self.number(scope, if is_html { 1 } else { 2 });
+                    self.qualified(scope, &name, is_html)?;
+                    self.number(scope, attrs.len());
+                    for (name, value) in attrs {
+                        let plain = name.namespace.is_empty() && name.prefix.is_none();
+                        if !plain {
+                            self.values.push(v8::null(scope).into());
+                        }
+                        self.qualified(scope, &name, plain)?;
+                        self.text(scope, &value)?;
                     }
-                    name_in_order(scope, &name, plain, list)?;
-                    list.push(two_byte(scope, &value)?.into());
+                    self.nodes(scope, children)?;
                 }
-                nodes_in_order(scope, children, list)?;
-            }
-            ParsedNode::Text(value) | ParsedNode::Comment(value) => {
-                list.push(two_byte(scope, &value)?.into());
-            }
-            ParsedNode::Doctype {
-                name,
-                public_id,
-                system_id,
-            } => {
-                for value in [name, public_id, system_id] {
-                    list.push(two_byte(scope, &value)?.into());
+                ParsedNode::Text(value) => {
+                    self.number(scope, 3);
+                    self.text(scope, &value)?;
+                }
+                ParsedNode::Comment(value) => {
+                    self.number(scope, 8);
+                    self.text(scope, &value)?;
+                }
+                ParsedNode::Doctype {
+                    name,
+                    public_id,
+                    system_id,
+                } => {
+                    self.number(scope, 10);
+                    for value in [name, public_id, system_id] {
+                        self.text(scope, &value)?;
+                    }
                 }
             }
         }
+        Some(())
     }
-    Some(())
+
+    fn qualified(
+        &mut self,
+        scope: &mut PinScope<'s, '_>,
+        name: &ParsedName,
+        only_local: bool,
+    ) -> Option<()> {
+        if only_local {
+            return self.name(scope, &name.local);
+        }
+        if name.namespace.is_empty() {
+            self.values.push(v8::null(scope).into());
+        } else {
+            self.name(scope, &name.namespace)?;
+        }
+        self.name(scope, &name.local)?;
+        let prefix = match &name.prefix {
+            Some(prefix) => internalized(scope, prefix)?,
+            None => v8::null(scope).into(),
+        };
+        self.values.push(prefix);
+        Some(())
+    }
 }
 
-fn name_in_order<'s>(
-    scope: &mut PinScope<'s, '_>,
-    name: &ParsedName,
-    only_local: bool,
-    list: &mut Vec<Local<'s, Value>>,
-) -> Option<()> {
-    if only_local {
-        let kind = v8::NewStringType::Internalized;
-        list.push(v8::String::new_from_utf8(scope, name.local.as_bytes(), kind)?.into());
-        return Some(());
-    }
-    let namespace = Some(name.namespace.as_str()).filter(|value| !value.is_empty());
-    for value in [namespace, Some(name.local.as_str()), name.prefix.as_deref()] {
-        list.push(match value {
-            Some(value) => {
-                let kind = v8::NewStringType::Internalized;
-                v8::String::new_from_utf8(scope, value.as_bytes(), kind)?.into()
-            }
-            None => v8::null(scope).into(),
-        });
-    }
-    Some(())
+fn internalized<'s>(scope: &mut PinScope<'s, '_>, value: &str) -> Option<Local<'s, Value>> {
+    let kind = v8::NewStringType::Internalized;
+    Some(v8::String::new_from_utf8(scope, value.as_bytes(), kind)?.into())
 }
 
 fn parse_html(
@@ -1290,9 +1329,9 @@ fn parsed_name(
     for (key, value) in [
         (
             "namespace",
-            Some(name.namespace.as_str()).filter(|value| !value.is_empty()),
+            Some(&*name.namespace).filter(|value| !value.is_empty()),
         ),
-        ("localName", Some(name.local.as_str())),
+        ("localName", Some(&*name.local)),
         ("prefix", name.prefix.as_deref()),
     ] {
         let value = match value {
