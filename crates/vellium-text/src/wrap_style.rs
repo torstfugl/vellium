@@ -77,6 +77,27 @@ pub fn break_lines<B: Brush>(
     break_at(layout, &widths, limit);
 }
 
+/// How wide the words are that start at the byte `from` or after it, but for the
+/// last one. Breaks the lines at all of them.
+pub fn widest_word<B: Brush>(layout: &mut Layout<B>, from: usize) -> f32 {
+    layout.break_all_lines(Some(0.0));
+    let mut widest: f32 = 0.0;
+    let mut width = 0.0;
+    for line in layout.lines().take(layout.len().saturating_sub(1)) {
+        if line.text_range().start < from {
+            continue;
+        }
+        let metrics = line.metrics();
+        width += metrics.advance;
+        // One that only broke for want of room goes on.
+        if line.break_reason() != BreakReason::Emergency {
+            widest = widest.max(width - metrics.hanging_advance);
+            width = 0.0;
+        }
+    }
+    widest
+}
+
 /// The lines as they are broken now.
 fn pieces<B: Brush>(layout: &Layout<B>) -> Vec<Piece> {
     layout

@@ -28,7 +28,7 @@ pub use metrics::FontMetricsSource;
 pub use raster::GlyphRasterizer;
 pub use shapers::Shapers;
 pub use web_fonts::{FaceSource, WebFont};
-pub use wrap_style::{WrapStyle, break_lines};
+pub use wrap_style::{WrapStyle, break_lines, widest_word};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

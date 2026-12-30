@@ -57,7 +57,7 @@ fn break_ahead(part: Vec<Paragraph>) -> Vec<Foreseen> {
         paragraph.setting.apply(&mut layout, &css, Some(width));
         let wrap = (vellium_text::wrap_style(&css), usize::MAX);
         let space = AvailableSpace::Definite(width);
-        break_text(&mut layout, space, false, wrap, &mut None);
+        break_text(&mut layout, space, (false, None), wrap, &mut None);
         Foreseen {
             id: paragraph.id,
             width,

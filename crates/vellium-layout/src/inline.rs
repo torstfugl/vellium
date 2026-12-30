@@ -361,20 +361,31 @@ impl Setting {
 }
 
 /// Breaks a text that has no floats beside it into lines. `open` text can choose
-/// its width up to the space there is. Notes how wide its content is, if that
-/// matters.
+/// its width up to the space there is, with room for the edges at its `end`.
+/// Notes how wide its content is, if that matters, and returns the room for the
+/// edges.
 pub(crate) fn break_text(
     layout: &mut TextLayout<TextBrush>,
     space: AvailableSpace,
-    open: bool,
+    (open, end): (bool, Option<(usize, f32)>),
     (wrap, most): (WrapStyle, usize),
     content: &mut Option<parley::ContentWidths>,
-) {
+) -> f32 {
+    let mut room_for_edges = f32::NEG_INFINITY;
+    let mut least = |layout: &mut TextLayout<TextBrush>, min: f32| {
+        let Some((from, edges)) = end else { return min };
+        room_for_edges = in_64ths(vellium_text::widest_word(layout, from) + edges);
+        min.max(room_for_edges)
+    };
     let mut content = || *content.insert(layout.calculate_content_widths());
     let limit = match space {
         AvailableSpace::Definite(value) => {
             let content = content();
-            let value = if open { value.max(content.min) } else { value };
+            let value = if open {
+                value.max(least(layout, content.min))
+            } else {
+                value
+            };
             // A box made to fit this content gets its width back
             // through sums that each round. Chromium keeps
             // widths in 64ths of a pixel, where they are equal.
@@ -387,10 +398,14 @@ pub(crate) fn break_text(
                 value.max(0.0)
             })
         }
-        AvailableSpace::MinContent => Some(in_64ths(content().min)),
+        AvailableSpace::MinContent => {
+            let min = content().min;
+            Some(in_64ths(least(layout, min)))
+        }
         AvailableSpace::MaxContent => None,
     };
     vellium_text::break_lines(layout, limit, wrap, most);
+    room_for_edges
 }
 
 /// A paragraph shaped around inline boxes of these sizes.
@@ -1109,6 +1124,26 @@ impl Inline {
         for object in &mut self.objects[from..] {
             object.index = self.text.len();
         }
+    }
+
+    /// Where the last text starts and how wide the edges after it are, if these
+    /// end the paragraph. As in Chromium, the least width has room for them
+    /// beside each word of that text.
+    fn edges_at_end(&self, boxes: &[InlineBox]) -> Option<(usize, f32)> {
+        let last = self.segments.last()?;
+        let is_end = |object: &&Object| object.edge == Some(false);
+        let ends = self.objects.iter().rev().take_while(is_end).count();
+        let (before, ends) = self.objects.split_at(self.objects.len() - ends);
+        let start = before.last().map_or(0, |object| object.index);
+        let in_text = |object: &Object| object.index < last.range.end;
+        if ends.is_empty() || ends.iter().any(in_text) || start >= last.range.end {
+            return None;
+        }
+        let widths = boxes[boxes.len().checked_sub(ends.len())?..].iter();
+        Some((
+            start.max(last.range.start),
+            widths.map(|edge| edge.width).sum(),
+        ))
     }
 
     /// Whether the line starting at byte `start` has text, an inline edge or
@@ -2106,6 +2141,7 @@ impl BoxTree<'_> {
             });
         }
         let mut boxes_around = None;
+        let mut room_for_edges = f32::NEG_INFINITY;
         // Going through the text for these takes about as long as breaking lines.
         let mut content = None;
         let fonts = &mut self.fonts;
@@ -2202,10 +2238,11 @@ impl BoxTree<'_> {
                         beside::break_lines(&mut layout, text, around, &floats);
                     return Arc::new(layout);
                 }
-                break_text(
+                let end = inline.edges_at_end(boxes_around.as_deref().unwrap_or_default());
+                room_for_edges = break_text(
                     &mut layout,
                     available.width,
-                    open,
+                    (open, end),
                     (wrap, most),
                     &mut content,
                 );
@@ -2530,7 +2567,7 @@ impl BoxTree<'_> {
             inline.basis = basis;
             reach = Some(boxes_reach.rect);
         }
-        let mut measured_width = Inline::width(&layout, f32::NEG_INFINITY);
+        let mut measured_width = Inline::width(&layout, f32::NEG_INFINITY).max(room_for_edges);
         if matches!(available.width, AvailableSpace::Definite(width) if measured_width > width) {
             // How far a box scrolls to text that sticks out of it.
             measured_width = in_64ths(measured_width);
