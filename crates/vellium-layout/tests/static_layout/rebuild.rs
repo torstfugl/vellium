@@ -3663,6 +3663,29 @@ fn block(name: u32, tag: &'static str, parent: u32, text: &str) -> [Op; 4] {
     ]
 }
 
+/// A box as high as half its width fits beside the scrollbar and not without it,
+/// so that stays. It goes once the box would fit, though that keeps its height.
+#[test]
+fn a_scrollbar_goes_with_what_kept_it_from_going() {
+    check_edits(&[
+        Op::Element(100, "div"),
+        Op::Style(100, "overflow", "auto"),
+        Op::Style(100, "width", "200px"),
+        Op::Style(100, "height", "95px"),
+        Op::Element(101, "div"),
+        Op::Style(101, "aspect-ratio", "2"),
+        Op::Element(102, "div"),
+        Op::Insert(102, 101, 0),
+        Op::Insert(100, 102, 0),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Frame(true, true),
+        Op::Style(101, "max-height", "94px"),
+        Op::Frame(true, true),
+        Op::Style(101, "max-height", ""),
+        Op::Frame(true, true),
+    ]);
+}
+
 /// The text of a clamped box goes by the size that a float in it gets.
 #[test]
 fn clamped_text_makes_room_for_a_float_that_grows() {

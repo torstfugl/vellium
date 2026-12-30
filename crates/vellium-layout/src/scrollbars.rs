@@ -243,6 +243,10 @@ struct Candidate {
     both_edges: bool,
     stable: bool,
     overflow: [Overflow; 2],
+    /// Whether an `auto` scrollbar stays only because the content does not fit
+    /// without it. Something in the box can end that and still answer the same
+    /// beside the scrollbar, so that the box itself is not laid out.
+    loose: bool,
 }
 
 fn is_rtl(node: &BoxNode) -> bool {
@@ -300,7 +304,18 @@ impl Candidate {
                 both_edges: css
                     .get_scrollbar_gutter()
                     .contains(ScrollbarGutter::BOTH_EDGES),
+                loose: false,
             })
+    }
+
+    /// Whether an `auto` scrollbar is there for content that fits beside it.
+    fn is_loose(&self, tree: &BoxTree<'_>) -> bool {
+        let [horizontal, vertical] = axes(tree[self.id].gutter);
+        let [taller, wider] = self.overflows(tree, Size::default());
+        let [x, y] = self.overflow;
+        !self.stable
+            && (vertical && !taller && y == Overflow::Auto
+                || horizontal && !wider && x == Overflow::Auto)
     }
 
     /// The gutters the box needs, with an `auto` scrollbar on the axes in
@@ -761,7 +776,8 @@ pub(crate) fn layout(
             .values()
             .filter(|bar| {
                 let emission = &tree[bar.id].emission;
-                emission.stale || emission.reached
+                let has_new = emission.touched && tree.counts.layouts_recomputed > 0;
+                emission.stale || emission.reached || bar.loose && has_new
             })
             .map(|bar| (tree.boxes.depth(bar.id), bar.id))
             .collect();
@@ -818,8 +834,11 @@ pub(crate) fn layout(
             tree[id].cache.clear();
         }
     }
-    for bar in bars.0.values() {
+    for bar in bars.0.values_mut() {
         let emission = &tree[bar.id].emission;
+        if emission.stale {
+            bar.loose = bar.is_loose(tree);
+        }
         let stale = emission.stale;
         if !(stale || emission.reached) {
             continue;
