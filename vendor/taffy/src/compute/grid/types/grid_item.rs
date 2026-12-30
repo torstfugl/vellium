@@ -889,9 +889,10 @@ impl GridItem {
                     .get(axis)
             })
             .or_else(|| {
-                // Vellium: what a scroll container has around its content still counts.
+                // Vellium: what a scroll container has around its content still counts, but its scrollbars do not.
                 let content = self.overflow.get(axis).maybe_into_automatic_min_size()?;
-                Some(content + padding_border_size.get(axis))
+                let around = padding_border_size - tree.scrollbars_in_border(self.node);
+                Some(content + around.get(axis))
             })
             .unwrap_or_else(|| {
                 // Automatic minimum size. See https://www.w3.org/TR/css-grid-1/#min-size-auto

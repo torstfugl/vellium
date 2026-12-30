@@ -160,6 +160,13 @@ impl LayoutPartialTree for BoxTree<'_> {
     fn resolve_calc_value(&self, handle: CalcHandle, basis: f32) -> f32 {
         self.calcs.resolve(handle, basis)
     }
+    fn scrollbars_in_border(&self, id: Id) -> Size<f32> {
+        let gutter = self[id].gutter;
+        Size {
+            width: gutter.left + gutter.right,
+            height: gutter.bottom,
+        }
+    }
     fn set_unrounded_layout(&mut self, id: Id, layout: &Layout) {
         let old = std::mem::replace(&mut self[id].layout, *layout);
         if old.location != layout.location {

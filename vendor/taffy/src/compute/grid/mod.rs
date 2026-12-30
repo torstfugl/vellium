@@ -32,7 +32,7 @@ use track_sizing::{
 use types::{CellOccupancyMatrix, GridAreasMap, GridTrack, NamedLineResolver};
 
 use crate::sys::{DefaultCheapStr, String};
-use crate::{CheapCloneStr, GridAreaAxis, GridPlacement, LengthPercentage};
+use crate::{AlignSelf, CheapCloneStr, GridAreaAxis, GridPlacement, LengthPercentage};
 use alloc::rc::Rc;
 use core::ops::Range;
 use types::{GridItem, GridTrackKind, TrackCounts};
@@ -1008,6 +1008,10 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
             );
             let align_self =
                 child_style.align_self().unwrap_or(align_items).resolve_self_relative(item_direction, direction, false);
+            // Vellium: as in Chromium, a box that asks for the tracks of this grid is not aligned, though it gets none.
+            let asks = tree.subgrid_template(child);
+            let justify_self = if asks.is_some_and(|own| own.columns.is_some()) { AlignSelf::STRETCH } else { justify_self };
+            let align_self = if asks.is_some_and(|own| own.rows.is_some()) { AlignSelf::STRETCH } else { align_self };
 
             // The static-position rectangle: the grid area determined by the grid-placement
             // properties when this grid is the child's containing block, and otherwise the

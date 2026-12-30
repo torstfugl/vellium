@@ -203,6 +203,12 @@ pub trait LayoutPartialTree: TraversePartialTree {
     /// Set the node's unrounded layout
     fn set_unrounded_layout(&mut self, node_id: NodeId, layout: &Layout);
 
+    /// Vellium: how much of the border of a box is there for its scrollbars
+    #[inline(always)]
+    fn scrollbars_in_border(&self, _node_id: NodeId) -> Size<f32> {
+        Size::ZERO
+    }
+
     /// Compute the specified node's size or full layout given the specified constraints
     fn compute_child_layout(&mut self, node_id: NodeId, inputs: LayoutInput) -> LayoutOutput;
 }

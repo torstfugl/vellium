@@ -75,7 +75,8 @@ with `Vellium:` marks it. The tests are in
   once it is known. The baseline of a grid is that of its first item in the order of
   the grid.
 - `grid_item.rs`: the automatic minimum size of a scroll container is its padding and
-  border.
+  border, without the part that `scrollbars_in_border` in `traits.rs` says is there for
+  its scrollbars.
 - `float_shape.rs` is new: what the lines beside a float go around instead of its
   margin box. `float_shape` in `traits.rs` asks the tree for it, `float.rs` keeps it with
   the float, and `find_line_slot` goes by it. As in Chromium, a line beside a shape that

@@ -1361,3 +1361,32 @@ fn scrollbars_of_an_absolute_box_leave_room_by_its_containing_block() {
         assert_eq!((x, y), expected, "{around}px, {width}");
     }
 }
+
+/// The tracks have the sizes that they have in Chromium.
+#[test]
+fn a_track_does_not_grow_for_the_scrollbars_of_an_item() {
+    for (rows, height) in [
+        ("minmax(auto, 0px)", 10.0),
+        ("subgrid", 10.0),
+        ("auto", 45.0),
+    ] {
+        let mut fixture = Fixture::new(
+            "body { margin: 0 } div { display: grid }
+            p { margin: 0; padding: 4px; border: 1px solid; overflow: scroll; line-height: 20px }",
+        );
+        let style = format!("grid-template-rows: {rows}");
+        let grid = fixture.element(BODY, "div", &[("style", &style)]);
+        let item = fixture.element(grid, "p", &[]);
+        fixture.text(item, "a");
+        let pack = fixture.pack();
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        let query = Query::BoundingRect(NodeId::from_raw(grid));
+        let frame = input(ScrollbarTheme::default());
+        let QueryValue::Rect(rect) = engine.query(&frame, query).unwrap() else {
+            panic!("a rect");
+        };
+        assert_eq!(rect.size.height, height, "{rows}");
+    }
+}
