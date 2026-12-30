@@ -3631,6 +3631,12 @@ impl CascadeData {
         &self.extra_data.counter_styles
     }
 
+    /// The `@position-try` rules in this data, for the embedding's layout.
+    #[cfg(feature = "servo")]
+    pub fn position_try_rules(&self) -> &LayerOrderedMap<Arc<Locked<PositionTryRule>>> {
+        &self.extra_data.position_try_rules
+    }
+
     /// Creates an empty `CascadeData`.
     pub fn new() -> Self {
         Self {

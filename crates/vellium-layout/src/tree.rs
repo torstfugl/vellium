@@ -138,7 +138,7 @@ pub(crate) struct BoxNode {
     pub epoch: u32,
     /// The update that built it.
     pub built: u32,
-    /// Built, but not yet linked to its parent.
+    /// Built, but not yet linked to its parent, or no longer.
     pub fresh: bool,
     pub emission: Emission,
 }
@@ -635,10 +635,7 @@ impl<'a> BoxTree<'a> {
                 && node.limits.is_none()
                 && !node.escapes.percent
                 && !old.forgot
-                && !node
-                    .anchored
-                    .as_ref()
-                    .is_some_and(|anchored| anchored.has_fallbacks())
+                && node.anchored.is_none()
                 && old.full.is_some()
                 && parent.is_none_or(|id| !self[id].content.holds_cells());
             for answer in old.sizes.iter().chain(old.full.as_deref()) {

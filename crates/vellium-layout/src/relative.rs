@@ -17,6 +17,7 @@ use vellium_types::NodeId;
 
 use crate::{
     Css, Id,
+    anchored::PlacingInline,
     css::Calcs,
     inline::{Inline, Strut, collapses_spaces},
     tree::{BoxTree, Content},
@@ -212,7 +213,7 @@ impl BoxTree<'_> {
         if *node.movers == *movers {
             return;
         }
-        let is_anchor = |mover: &Mover| crate::anchored::has_anchor_name(&mover.css);
+        let is_anchor = |mover: &Mover| crate::anchored::is_noted(&mover.css);
         // A new box is noted when it is in its place.
         let is_named = !node.fresh && node.movers.iter().chain(movers).any(is_anchor);
         if is_named {
@@ -496,6 +497,19 @@ impl BoxTree<'_> {
         self.clear_hoisted_children(id);
         let calcs = Rc::clone(&self.calcs);
         let rtl = self[id].style.direction.is_rtl();
+        if self.anchors.is_used() {
+            let anchors = inline
+                .relatives
+                .iter()
+                .filter(|relative| crate::anchored::has_anchor_name(&relative.mover.css));
+            let anchors = anchors.filter_map(|relative| {
+                Some((relative.mover.owner, relative.bounds(basis, &calcs)?))
+            });
+            self.anchors.placing = Some(PlacingInline {
+                paragraph: id,
+                anchors: anchors.collect(),
+            });
+        }
         for index in (0..inline.relatives.len()).rev() {
             let relative = &mut inline.relatives[index];
             relative.placed.clear();
@@ -551,6 +565,7 @@ impl BoxTree<'_> {
             }
             relative.placed = result.hoisted;
         }
+        self.anchors.placing = None;
         [moved.rect, reach.rect]
     }
 }

@@ -1069,11 +1069,8 @@ impl TryTacticAdjustment for LengthPercentage {
     fn try_tactic_adjustment(&mut self, old_side: PhysicalSide, new_side: PhysicalSide) {
         match self.unpack_mut() {
             UnpackedMut::Calc(calc) => calc.node.try_tactic_adjustment(old_side, new_side),
-            UnpackedMut::Percentage(mut p) => {
-                p.try_tactic_adjustment(old_side, new_side);
-                *self = Self::new_percent(p);
-            },
-            UnpackedMut::Length(..) => {},
+            // Only the percentages in `anchor()` are of an anchor, whose other side is now meant.
+            UnpackedMut::Percentage(..) | UnpackedMut::Length(..) => {},
         }
     }
 }
@@ -1087,10 +1084,19 @@ impl TryTacticAdjustment for GenericAnchorFunctionFallback<ComputedLeaf> {
 impl TryTacticAdjustment for CalcNode {
     fn try_tactic_adjustment(&mut self, old_side: PhysicalSide, new_side: PhysicalSide) {
         self.visit_depth_first(|node| match node {
-            Self::Leaf(ComputedLeaf::Percentage(p)) => {
-                p.value.try_tactic_adjustment(old_side, new_side)
+            Self::Anchor(a) => {
+                match &mut a.side {
+                    GenericAnchorSide::Percentage(p) => p.visit_depth_first(|node| {
+                        if let Self::Leaf(ComputedLeaf::Percentage(p)) = node {
+                            p.value.try_tactic_adjustment(old_side, new_side)
+                        }
+                    }),
+                    GenericAnchorSide::Keyword(k) => k.try_tactic_adjustment(old_side, new_side),
+                }
+                if let Some(fallback) = a.fallback.as_mut() {
+                    fallback.try_tactic_adjustment(old_side, new_side);
+                }
             },
-            Self::Anchor(a) => a.try_tactic_adjustment(old_side, new_side),
             Self::AnchorSize(a) => a.try_tactic_adjustment(old_side, new_side),
             _ => {},
         });

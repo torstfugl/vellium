@@ -52,6 +52,8 @@ pub(crate) mod stylo {
     };
 }
 
+use std::borrow::Cow;
+
 use stylo::Atom;
 use taffy::style_helpers::*;
 use taffy::{CalcHandle, Dimension, LengthPercentage, LengthPercentageAuto};
@@ -393,6 +395,47 @@ pub(crate) fn item_alignment(
     Some(align)
 }
 
+/// The length of a size, which is the fallback of an anchor function.
+pub(crate) fn length_of_size(size: &stylo::Size) -> Option<Cow<'_, stylo::LengthPercentage>> {
+    match size {
+        stylo::Size::LengthPercentage(value) => Some(Cow::Borrowed(&value.0)),
+        stylo::Size::AnchorSizeFunction(function) => length_of_size(function.fallback.as_ref()?),
+        stylo::Size::AnchorContainingCalcFunction(value) => without_anchors(&value.0),
+        _ => None,
+    }
+}
+
+pub(crate) fn length_of_max(size: &stylo::MaxSize) -> Option<Cow<'_, stylo::LengthPercentage>> {
+    match size {
+        stylo::MaxSize::LengthPercentage(value) => Some(Cow::Borrowed(&value.0)),
+        stylo::MaxSize::AnchorSizeFunction(function) => length_of_max(function.fallback.as_ref()?),
+        stylo::MaxSize::AnchorContainingCalcFunction(value) => without_anchors(&value.0),
+        _ => None,
+    }
+}
+
+/// The length of an inset of a box in the flow, which has no anchors.
+pub(crate) fn length_of_inset(inset: &stylo::InsetVal) -> Option<Cow<'_, stylo::LengthPercentage>> {
+    match inset {
+        stylo::InsetVal::LengthPercentage(value) => Some(Cow::Borrowed(value)),
+        stylo::InsetVal::Auto => None,
+        stylo::InsetVal::AnchorFunction(function) => length_of_inset(function.fallback.as_ref()?),
+        stylo::InsetVal::AnchorSizeFunction(function) => {
+            length_of_inset(function.fallback.as_ref()?)
+        }
+        stylo::InsetVal::AnchorContainingCalcFunction(value) => without_anchors(value),
+    }
+}
+
+/// A `calc()` with anchor functions as it is without any anchor, which is so for
+/// all boxes in the flow. An anchored box gets its lengths later.
+fn without_anchors(value: &stylo::LengthPercentage) -> Option<Cow<'_, stylo::LengthPercentage>> {
+    let stylo::UnpackedLengthPercentage::Calc(calc) = value.unpack() else {
+        return None;
+    };
+    calc.resolve_anchors(&mut |_| None).ok().map(Cow::Owned)
+}
+
 fn default_item_alignment(input: stylo::AlignFlags, is_horiz_rtl: bool) -> taffy::AlignItems {
     item_alignment(input, is_horiz_rtl).unwrap_or(taffy::AlignItems::NORMAL)
 }
@@ -628,44 +671,18 @@ impl Calcs {
         }
     }
 
-    /// A `calc()` with anchor functions as it is without any anchor, which is so
-    /// for all boxes in the flow. An anchored box gets its lengths later.
-    fn unanchored(&mut self, value: &stylo::LengthPercentage) -> Option<LengthPercentage> {
-        let stylo::UnpackedLengthPercentage::Calc(calc) = value.unpack() else {
-            return None;
-        };
-        let value = calc.resolve_anchors(&mut |_| None).ok()?;
-        Some(self.length(&value))
-    }
-
     fn fallback(&mut self, value: &stylo::Size) -> LengthPercentageAuto {
-        match value {
-            stylo::Size::LengthPercentage(value) => self.length(&value.0).into(),
-            stylo::Size::AnchorSizeFunction(function) => {
-                let fallback = function.fallback.as_ref();
-                fallback.map_or(LengthPercentageAuto::AUTO, |value| self.fallback(value))
-            }
-            stylo::Size::AnchorContainingCalcFunction(value) => {
-                let length = self.unanchored(&value.0);
-                length.map_or(LengthPercentageAuto::AUTO, Into::into)
-            }
-            _ => LengthPercentageAuto::AUTO,
-        }
+        let length = length_of_size(value);
+        length.map_or(LengthPercentageAuto::AUTO, |value| {
+            self.length(&value).into()
+        })
     }
 
     fn max(&mut self, value: &stylo::MaxSize) -> LengthPercentageAuto {
-        match value {
-            stylo::MaxSize::LengthPercentage(value) => self.length(&value.0).into(),
-            stylo::MaxSize::AnchorSizeFunction(function) => {
-                let fallback = function.fallback.as_ref();
-                fallback.map_or(LengthPercentageAuto::AUTO, |value| self.max(value))
-            }
-            stylo::MaxSize::AnchorContainingCalcFunction(value) => {
-                let length = self.unanchored(&value.0);
-                length.map_or(LengthPercentageAuto::AUTO, Into::into)
-            }
-            _ => LengthPercentageAuto::AUTO,
-        }
+        let length = length_of_max(value);
+        length.map_or(LengthPercentageAuto::AUTO, |value| {
+            self.length(&value).into()
+        })
     }
 
     fn dimension(&mut self, value: &stylo::Size) -> Dimension {
@@ -685,13 +702,9 @@ impl Calcs {
                 }
             },
             stylo::Size::Stretch | stylo::Size::WebkitFillAvailable => Dimension::stretch(),
-            stylo::Size::AnchorSizeFunction(function) => {
-                let fallback = function.fallback.as_ref();
-                fallback.map_or(Dimension::AUTO, |value| self.dimension(value))
-            }
-            stylo::Size::AnchorContainingCalcFunction(value) => {
-                let length = self.unanchored(&value.0);
-                length.map_or(Dimension::AUTO, Into::into)
+            stylo::Size::AnchorSizeFunction(_) | stylo::Size::AnchorContainingCalcFunction(_) => {
+                let length = length_of_size(value);
+                length.map_or(Dimension::AUTO, |value| self.length(&value).into())
             }
         }
     }
@@ -705,29 +718,19 @@ impl Calcs {
                 fallback.map_or(LengthPercentageAuto::ZERO, |value| self.margin(value))
             }
             stylo::MarginVal::AnchorContainingCalcFunction(value) => {
-                let length = self.unanchored(value);
-                length.map_or(LengthPercentageAuto::ZERO, Into::into)
+                let length = without_anchors(value);
+                length.map_or(LengthPercentageAuto::ZERO, |value| {
+                    self.length(&value).into()
+                })
             }
         }
     }
 
     fn inset(&mut self, value: &stylo::InsetVal) -> LengthPercentageAuto {
-        match value {
-            stylo::InsetVal::LengthPercentage(value) => self.length(value).into(),
-            stylo::InsetVal::Auto => LengthPercentageAuto::AUTO,
-            stylo::InsetVal::AnchorFunction(function) => {
-                let fallback = function.fallback.as_ref();
-                fallback.map_or(LengthPercentageAuto::AUTO, |value| self.inset(value))
-            }
-            stylo::InsetVal::AnchorSizeFunction(function) => {
-                let fallback = function.fallback.as_ref();
-                fallback.map_or(LengthPercentageAuto::AUTO, |value| self.inset(value))
-            }
-            stylo::InsetVal::AnchorContainingCalcFunction(value) => {
-                let length = self.unanchored(value);
-                length.map_or(LengthPercentageAuto::AUTO, Into::into)
-            }
-        }
+        let length = length_of_inset(value);
+        length.map_or(LengthPercentageAuto::AUTO, |value| {
+            self.length(&value).into()
+        })
     }
 
     fn gap(&mut self, value: &stylo::Gap) -> LengthPercentage {

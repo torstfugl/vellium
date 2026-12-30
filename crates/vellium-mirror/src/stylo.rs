@@ -42,7 +42,10 @@ use style::stylesheets::{CssRuleType, UrlExtraData, layer_rule::LayerOrder};
 use style::stylist::{CascadeData, Stylist};
 use style::thread_state::{self, ThreadState};
 use style::traversal::{DomTraversal, recalc_style_at};
-use style::values::{AtomIdent, AtomString, GenericAtomIdent, computed::Image};
+use style::values::{
+    AtomIdent, AtomString, GenericAtomIdent, computed::Image,
+    specified::position::PositionTryFallbacksItem,
+};
 use style::{animation::AnimationSetKey, applicable_declarations::ApplicableDeclarationBlock};
 use stylo_dom::ElementState;
 use vellium_types::NodeId;
@@ -3202,6 +3205,68 @@ impl Document {
         }?;
         self.queried.borrow_mut().insert(key, style.clone());
         Some(style)
+    }
+
+    /// The shadow root whose style sheets gave an element a value of this level, or
+    /// none for those of the document. Its names are for that tree.
+    pub fn tree_of(&self, id: NodeId, level: CascadeLevel) -> Option<NodeId> {
+        let order = level.shadow_order();
+        let same = CascadeLevel::same_tree_author_normal().shadow_order();
+        match order.cmp(&same) {
+            std::cmp::Ordering::Equal => self.containing_shadow_root(id),
+            // `:host` and `::slotted()` are rules of a tree further in.
+            std::cmp::Ordering::Less => self
+                .shadow_root(id)
+                .or_else(|| self.containing_shadow_root(self.assigned_slot(id)?)),
+            // `::part()` is one further out.
+            std::cmp::Ordering::Greater => self.outer_tree(self.containing_shadow_root(id)?),
+        }
+    }
+
+    /// The tree that has the host of a shadow root in it.
+    pub fn outer_tree(&self, root: NodeId) -> Option<NodeId> {
+        self.containing_shadow_root(self.shadow_host(root)?)
+    }
+
+    /// The elements that have a style for which `test` holds.
+    pub(crate) fn styled_nodes(&self, test: impl Fn(&ComputedValues) -> bool) -> Vec<NodeId> {
+        let live = self.slots.values().filter_map(|slot| match slot {
+            super::Slot::Live(node) => Some(node),
+            _ => None,
+        });
+        live.filter(|node| node.has_data.get())
+            .filter(|node| {
+                let style = node.style.borrow();
+                style.styles.get_primary().is_some_and(|css| test(css))
+            })
+            .map(|node| node.id)
+            .collect()
+    }
+
+    /// Takes the `@position-try` rules. When they are others than before, the
+    /// boxes that can have a fallback from them are made again, since nothing in
+    /// their own styles changed.
+    pub fn note_position_tries(&mut self, stylist: &Stylist) {
+        let own = stylist.iter_extra_data_origins();
+        let own = own.flat_map(|(data, _)| data.position_try_rules.iter());
+        let shadows = self.shadow_styles.values();
+        let shadows = shadows.flat_map(|data| data.position_try_rules().iter());
+        let rules: Vec<_> = own
+            .chain(shadows)
+            .filter_map(|(_, rules)| Some(rules.last()?.0.clone()))
+            .collect();
+        let old = std::mem::replace(&mut self.position_tries, rules);
+        let new = &self.position_tries;
+        if old.len() == new.len() && old.iter().zip(new).all(|(a, b)| Arc::ptr_eq(a, b)) {
+            return;
+        }
+        let boxes = self.styled_nodes(|css| {
+            let fallbacks = &css.get_position().position_try_fallbacks.value.0;
+            fallbacks.iter().any(|item| {
+                matches!(item, PositionTryFallbacksItem::IdentAndOrTactic(item) if !item.ident.is_empty())
+            })
+        });
+        self.layout_changes.content.extend(boxes);
     }
 
     /// The styles that `position-try-fallbacks` gives a box in place of its own,

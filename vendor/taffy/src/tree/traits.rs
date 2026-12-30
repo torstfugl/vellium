@@ -275,7 +275,7 @@ pub trait LayoutContainingBlock: LayoutPartialTree {
     }
 
     /// Vellium: finds the place of an out-of-flow box that depends on others, just before its layout, whose
-    /// styles [`get_oof_item_style`](Self::get_oof_item_style) has from then on. `is_late` tells whether the
+    /// styles [`get_oof_item_style`](Self::get_oof_item_style) has until [`leave_place`](Self::leave_place). `is_late` tells whether the
     /// box came out of another one that the containing block laid out, and `area` is that of the containing
     /// block.
     fn place_by_anchors(
@@ -289,6 +289,9 @@ pub trait LayoutContainingBlock: LayoutPartialTree {
     ) -> Option<AnchoredPlace> {
         None
     }
+
+    /// Vellium: tells that the layout of an out-of-flow box is done, which has its own style from now on.
+    fn leave_place(&mut self, _node_id: NodeId) {}
 }
 
 /// Trait used by the `compute_cached_layout` method which allows cached layout results to be stored and retrieved.

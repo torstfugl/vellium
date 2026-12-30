@@ -867,23 +867,10 @@ impl Document {
         }
         self.counter_styles = rules;
         self.shadow_counter_styles = shadows;
-        let counting: Vec<_> = self
-            .slots
-            .values()
-            .filter_map(|slot| match slot {
-                super::Slot::Live(node) => Some(node),
-                _ => None,
-            })
-            .filter(|node| node.has_data.get())
-            .filter(|node| {
-                let style = node.style.borrow();
-                style.styles.get_primary().is_some_and(|css| {
-                    css.get_display().is_list_item()
-                        && matches!(css.get_list_style_type().0, CounterStyle::Name(_))
-                })
-            })
-            .map(|node| node.id)
-            .collect();
+        let counting = self.styled_nodes(|css| {
+            css.get_display().is_list_item()
+                && matches!(css.get_list_style_type().0, CounterStyle::Name(_))
+        });
         if let Some(tracking) = &mut self.accessibility {
             tracking.changes.restyled.extend(&counting);
         }

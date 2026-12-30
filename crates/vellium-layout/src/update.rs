@@ -397,6 +397,15 @@ impl Retained {
     }
 }
 
+/// Has out-of-flow boxes no longer refer to one that placed them and is gone.
+fn release_placed(boxes: &mut Boxes, container: Id, placed: &[Id]) {
+    for &id in placed {
+        if boxes.get(id).is_some() && boxes[id].containing == Some(container) {
+            boxes[id].containing = None;
+        }
+    }
+}
+
 /// The elements that were put somewhere, or whose `display` is new.
 fn moved_elsewhere(
     document: &Document,
@@ -934,6 +943,7 @@ impl Update<'_> {
             else {
                 continue;
             };
+            let hoisted = std::mem::take(&mut tree[id].hoisted);
             let mut builder = self.builder(tree, units);
             let new = builder.make_box(owner, css);
             let parent = builder.tree[id].parent;
@@ -941,6 +951,8 @@ impl Update<'_> {
                 builder.fit_into(new, parent);
             }
             tree.anchors.forget(id, &tree.boxes[id]);
+            release_placed(&mut tree.boxes, id, &hoisted);
+            tree[id].fresh = true;
             // The other boxes know the old one by its id.
             tree.boxes.replace(id, new);
             self.principals.insert(owner, id);
@@ -1289,6 +1301,7 @@ impl Update<'_> {
         while let Some(id) = pending.pop() {
             let node = tree.boxes.remove(id);
             tree.anchors.forget(id, &node);
+            release_placed(&mut tree.boxes, id, &node.hoisted);
             self.out.retire(&node, self.fragments);
             let axes = scrollbars::axes(node.gutter);
             if axes != [false; 2] {

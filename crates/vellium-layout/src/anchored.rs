@@ -23,6 +23,7 @@ use style::{
         },
         specified::{
             align::AlignFlags,
+            box_::{DisplayInside, DisplayOutside},
             position::{
                 PositionAnchorKeyword, PositionAreaKeyword, PositionAreaTrack, PositionTryOrder,
                 PositionVisibility,
@@ -31,16 +32,19 @@ use style::{
     },
 };
 use taffy::{
-    AlignItems, AnchoredPlace, Dimension, Direction, LengthPercentageAuto, OofCandidate,
-    OofPositioningArea, Overflow, Point, Rect, Size, prelude::TaffyAuto,
+    AlignItems, AnchoredPlace, BoxSizing, Dimension, Direction, LengthPercentageAuto, MaybeResolve,
+    OofCandidate, OofPositioningArea, Overflow, Point, Rect, Size, prelude::TaffyAuto,
 };
 use vellium_mirror::Document;
-use vellium_types::{NodeId, fragment::FragmentKind};
+use vellium_types::{
+    NodeId,
+    fragment::{Edges, FragmentKind},
+};
 
 use crate::{
     Css, Id,
     boxes::Principals,
-    css::{item_alignment, paint_containment, stylo},
+    css::{Calcs, item_alignment, paint_containment, stylo},
     paint::effects::transformed,
     reach::{is_transformed, moved, scrolls},
     tree::{BoxNode, BoxTree, Boxes, Content},
@@ -53,8 +57,10 @@ type Style = taffy::Style<Atom>;
 pub(crate) struct Anchored {
     /// Its computed style and those of its fallbacks.
     options: Vec<(Css, Placing)>,
-    /// What the box itself had when it was built, which can differ from the
-    /// first of them.
+    /// The style that the box has for its place, but only while it is laid out.
+    /// All else, such as its static position, goes by its own style.
+    placed: Option<Placing>,
+    /// Its own style in the meantime.
     own: Option<Placing>,
     /// The element that is its anchor without a name.
     implicit: Option<Named>,
@@ -74,9 +80,15 @@ pub(crate) struct Anchored {
     sticks_out: bool,
     /// Whether nothing shows of it, as `position-visibility` can have it.
     pub hidden: bool,
+    /// The inline elements around it that have a name.
+    around: Vec<NodeId>,
+    /// The trees whose names it knows, its own first.
+    trees: Vec<Option<NodeId>>,
     /// Whether its container came to it through another out-of-flow box, after
     /// those that are its own.
     is_late: bool,
+    /// The size of the area that it is in.
+    pub area: Option<Size<f32>>,
     /// The insets that it has, where they are not `auto`.
     pub insets: Rect<Option<f32>>,
     /// The boxes that move its anchors.
@@ -117,6 +129,61 @@ impl Placing {
         }
     }
 
+    fn give(&self, style: &mut Style) {
+        style.inset = self.inset;
+        style.margin = self.margin;
+        style.size = self.size;
+        style.min_size = self.min_size;
+        style.max_size = self.max_size;
+        style.justify_self = self.justify_self;
+        style.align_self = self.align_self;
+    }
+
+    /// Takes the room of scrollbars off the sizes that are not those in `own`,
+    /// which leave it out already.
+    fn leave_out(&mut self, gutter: Size<f32>, own: &Self, area: Size<f32>, calcs: &Calcs) {
+        let resolve = |calc, basis| calcs.resolve(calc, basis);
+        let size = [
+            (
+                &mut self.size.width,
+                own.size.width,
+                area.width,
+                gutter.width,
+            ),
+            (
+                &mut self.size.height,
+                own.size.height,
+                area.height,
+                gutter.height,
+            ),
+        ];
+        for (size, own, basis, gutter) in size {
+            let length: Option<f32> = size.maybe_resolve(Some(basis), resolve);
+            if *size != own
+                && let Some(length) = length
+            {
+                *size = Dimension::length((length - gutter).max(0.0));
+            }
+        }
+        let [min, max] = [
+            (&mut self.min_size, own.min_size),
+            (&mut self.max_size, own.max_size),
+        ];
+        for (limits, own) in [min, max] {
+            let limits = [
+                (&mut limits.width, own.width, area.width, gutter.width),
+                (&mut limits.height, own.height, area.height, gutter.height),
+            ];
+            for (limit, own, basis, gutter) in limits {
+                if *limit != own
+                    && let Some(length) = limit.resolve_to_option(basis, resolve)
+                {
+                    *limit = LengthPercentageAuto::length((length - gutter).max(0.0));
+                }
+            }
+        }
+    }
+
     /// Takes over what `new` has other than `old`.
     fn overlay(&mut self, old: &Self, new: &Self) {
         macro_rules! take {
@@ -146,13 +213,30 @@ struct Named {
     owner: NodeId,
 }
 
+/// The inline boxes that are anchors in a paragraph, while that is being laid
+/// out and does not have them.
+#[derive(Debug)]
+pub(crate) struct PlacingInline {
+    pub paragraph: Id,
+    pub anchors: Vec<(NodeId, Rect<f32>)>,
+}
+
+/// An element with an anchor name, and for whom that is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Bearer {
+    named: Named,
+    /// The element around it that limits the name with `anchor-scope`.
+    limit: Option<NodeId>,
+    /// The shadow tree that the name is for, or the document.
+    tree: Option<NodeId>,
+}
+
 /// The elements with one anchor name.
 #[derive(Debug, Default)]
 struct Bearers {
     all: FxHashSet<Named>,
-    /// The same in the order of the document, each with the element around it
-    /// that limits the name with `anchor-scope`.
-    sorted: Vec<(Option<NodeId>, Named)>,
+    /// The same in the order of the document.
+    sorted: Vec<Bearer>,
     /// The boxes that asked for the name.
     askers: FxHashSet<Id>,
 }
@@ -180,7 +264,8 @@ pub(crate) struct Anchors {
     new_names: FxHashSet<Atom>,
     new_users: Vec<Id>,
     /// The elements that limit names.
-    scopes: FxHashMap<NodeId, Css>,
+    /// Each with how many boxes it has.
+    scopes: FxHashMap<NodeId, (Css, usize)>,
     rescoped: bool,
     /// Whether elements were put somewhere else in the document.
     pub reordered: bool,
@@ -191,6 +276,8 @@ pub(crate) struct Anchors {
     placed: Vec<Id>,
     /// The fallbacks that boxes had which this update built again.
     remembered: FxHashMap<(NodeId, u8), (Css, usize)>,
+    /// The paragraph that places boxes against an inline box in it.
+    pub placing: Option<PlacingInline>,
     /// Boxes in the top layer, from the bottom up.
     top_layer: FxHashMap<Id, u32>,
 }
@@ -222,7 +309,10 @@ pub(crate) fn is_anchored(css: &Css) -> bool {
     };
     let edge =
         |value: &MarginVal| !matches!(value, MarginVal::LengthPercentage(_) | MarginVal::Auto);
-    !pos.position_area.is_none()
+    !matches!(
+        pos.position_anchor.value,
+        PositionAnchorKeyword::Normal | PositionAnchorKeyword::None
+    ) || !pos.position_area.is_none()
         || !pos.position_try_fallbacks.value.is_none()
         || pos.justify_self.0.value() == AlignFlags::ANCHOR_CENTER
         || pos.align_self.0.value() == AlignFlags::ANCHOR_CENTER
@@ -248,6 +338,16 @@ pub(crate) fn has_anchor_name(css: &Css) -> bool {
     !css.get_box().anchor_name.value.0.is_empty()
 }
 
+/// Whether an element limits names to what is in it.
+fn limits_names(css: &Css) -> bool {
+    !css.get_box().anchor_scope.value.is_none()
+}
+
+/// Whether an inline element needs a place of its own for its anchors.
+pub(crate) fn is_noted(css: &Css) -> bool {
+    has_anchor_name(css) || limits_names(css)
+}
+
 /// Whether an element keeps the anchors in it with a name to those in it.
 fn limits_name(css: &Css, name: &Atom) -> bool {
     css.get_box().anchor_scope.value.contains(name)
@@ -259,9 +359,13 @@ impl Anchored {
             options: options
                 .map(|(css, style)| (css, Placing::of(&style)))
                 .collect(),
+            placed: None,
             own: None,
             implicit: None,
             scopes: Vec::new(),
+            around: Vec::new(),
+            trees: Vec::new(),
+            area: None,
             found: Vec::new(),
             chosen: 0,
             kept: None,
@@ -286,12 +390,15 @@ impl Anchored {
 }
 
 impl Anchors {
-    /// The names that a box brings, its own or those of inline boxes in it.
+    /// The elements that a box brings with a name or a limit for some, its own or
+    /// those of inline boxes in it.
     fn named(id: Id, node: &BoxNode) -> impl Iterator<Item = (&Css, Named)> {
-        let own = node
-            .css
-            .as_ref()
-            .filter(|_| !node.anonymous && !matches!(node.content, Content::Inline(_)));
+        // An inline element has its place from the line, not from its edges.
+        let has_place = !matches!(
+            node.content,
+            Content::Inline(_) | Content::InlineEdge(_) | Content::InlineMark(_)
+        );
+        let own = node.css.as_ref().filter(|_| has_place && !node.anonymous);
         let inline = match &node.content {
             Content::Inline(inline) => &*inline.relatives,
             _ => &[],
@@ -304,7 +411,7 @@ impl Anchors {
         own.map(|css| (css, node.owner))
             .into_iter()
             .chain(inline)
-            .filter(|(css, _)| has_anchor_name(css))
+            .filter(|(css, _)| is_noted(css))
             .map(move |(css, owner)| (css, Named { id, owner }))
     }
 
@@ -319,15 +426,14 @@ impl Anchors {
                     .insert(named);
                 self.new_names.insert(name.0.clone());
             }
-        }
-        if let Some(css) = &node.css
-            && !matches!(node.content, Content::Inline(_))
-        {
-            if !css.get_box().anchor_scope.value.is_none() {
-                self.scopes.insert(node.owner, css.clone());
+            if limits_names(css) {
+                let (kept, count) = self
+                    .scopes
+                    .entry(named.owner)
+                    .or_insert_with(|| (css.clone(), 0));
+                *kept = css.clone();
+                *count += 1;
                 self.rescoped = true;
-            } else if !self.scopes.is_empty() {
-                self.rescoped |= self.scopes.remove(&node.owner).is_some();
             }
         }
         if node.anchored.is_some() {
@@ -338,6 +444,10 @@ impl Anchors {
 
     /// Takes note that a box is gone, or that another one gets its id.
     pub fn forget(&mut self, id: Id, node: &BoxNode) {
+        // One that never got to its place was not noted either.
+        if node.fresh {
+            return;
+        }
         for (css, named) in Self::named(id, node) {
             for name in css.get_box().anchor_name.value.0.iter() {
                 if let Some(bearers) = self.names.get_mut(&name.0)
@@ -345,6 +455,15 @@ impl Anchors {
                 {
                     self.new_names.insert(name.0.clone());
                 }
+            }
+            if limits_names(css)
+                && let Some((_, count)) = self.scopes.get_mut(&named.owner)
+            {
+                *count -= 1;
+                if *count == 0 {
+                    self.scopes.remove(&named.owner);
+                }
+                self.rescoped = true;
             }
         }
         if let Some(anchored) = &node.anchored {
@@ -455,13 +574,38 @@ impl Anchors {
             if node.anchored.is_some() {
                 let css = node.css.clone();
                 let anchored = node.anchored.as_mut().unwrap();
-                if let (Some((old, kept)), Some(css)) = (old, css)
+                if let (Some((old, kept)), Some(css)) = (old, &css)
                     && old.get_position().position_try_fallbacks
                         == css.get_position().position_try_fallbacks
                     && kept < anchored.options.len()
                 {
                     anchored.kept = Some(kept);
                 }
+                let first = if is_generated {
+                    Some(owner)
+                } else {
+                    document.flat_parent(owner)
+                };
+                anchored.around = first
+                    .into_iter()
+                    .flat_map(around)
+                    .map_while(|node| Some((node, document.computed_style(node)?)))
+                    .take_while(|(_, css)| {
+                        let display = css.get_display();
+                        display.is_contents()
+                            || display.outside() == DisplayOutside::Inline
+                                && display.inside() == DisplayInside::Flow
+                    })
+                    .filter(|(_, css)| has_anchor_name(css))
+                    .map(|(node, _)| node)
+                    .collect();
+                let tree = css.as_ref().and_then(|css| {
+                    document.tree_of(owner, css.get_position().position_anchor.scope)
+                });
+                anchored.trees = std::iter::successors(Some(tree), |tree| {
+                    tree.map(|root| document.outer_tree(root))
+                })
+                .collect();
                 anchored.implicit = implicit;
                 anchored.scopes = if scopes.is_empty() {
                     Vec::new()
@@ -485,9 +629,19 @@ impl Anchors {
             }
             let sorted = sorted.into_iter().map(|named| {
                 let mut limits = around(named.owner).filter(|_| !scopes.is_empty());
-                let is_limit =
-                    |node: &NodeId| scopes.get(node).is_some_and(|css| limits_name(css, name));
-                (limits.find(is_limit), named)
+                let is_limit = |node: &NodeId| {
+                    scopes
+                        .get(node)
+                        .is_some_and(|(css, _)| limits_name(css, name))
+                };
+                let css = document.computed_style(named.owner);
+                Bearer {
+                    named,
+                    limit: limits.find(is_limit),
+                    tree: css.and_then(|css| {
+                        document.tree_of(named.owner, css.get_box().anchor_name.scope)
+                    }),
+                }
             });
             let sorted: Vec<_> = sorted.collect();
             if sorted != bearers.sorted {
@@ -937,7 +1091,12 @@ impl BoxTree<'_> {
     ) -> Option<Found> {
         let node = self.boxes.get(named.id)?;
         let mut css = node.css.as_ref();
+        let placing = self.anchors.placing.as_ref();
         let mut rect = match &node.content {
+            _ if let Some(placing) = placing.filter(|one| one.paragraph == named.id) => {
+                let mut anchors = placing.anchors.iter();
+                anchors.find(|(owner, _)| *owner == named.owner)?.1
+            }
             Content::Inline(inline) => {
                 let mut relatives = inline.relatives.iter();
                 let relative = relatives.find(|one| one.mover.owner == named.owner)?;
@@ -947,12 +1106,36 @@ impl BoxTree<'_> {
             }
             // The box is laid out before the size of its container is known.
             _ if named.id == container => return None,
-            _ => Rect {
-                left: 0.0,
-                top: 0.0,
-                right: node.layout.size.width,
-                bottom: node.layout.size.height,
-            },
+            _ => {
+                let Size { width, height } = node.layout.size;
+                let mut rect = Rect {
+                    left: 0.0,
+                    top: 0.0,
+                    right: width,
+                    bottom: height,
+                };
+                if node.owner != named.owner {
+                    // A block in an inline box takes up a line of that. Without any
+                    // area it adds nothing.
+                    if width.min(height) <= 0.0 {
+                        rect = Rect::ZERO;
+                    } else if let Some(asked) = &node.asked
+                        && let Some(line) = asked.input.parent_size.width
+                    {
+                        let margin = node.layout.margin;
+                        let is_rtl = node
+                            .parent
+                            .is_some_and(|id| self[id].style.direction.is_rtl());
+                        rect.left = if is_rtl {
+                            width + margin.right - line
+                        } else {
+                            -margin.left
+                        };
+                        rect.right = rect.left + line;
+                    }
+                }
+                rect
+            }
         };
         let mut shows = css.is_none_or(|css| *css.get_visibility() == Visibility::Visible);
         let is_empty = rect.right <= rect.left || rect.bottom <= rect.top;
@@ -1034,6 +1217,7 @@ impl BoxTree<'_> {
                 is_before(id)
                     && (!anchored.is_late
                         || self.anchors.top_layer.contains_key(&user)
+                        || anchored.around.contains(&named.owner)
                         || self.boxes.comes_before(named.id, user))
             };
             let before = passed.len();
@@ -1048,45 +1232,118 @@ impl BoxTree<'_> {
         };
         let sorted = &self.anchors.names.get(name)?.sorted;
         let limits = |scope: &NodeId| {
-            let css = self.anchors.scopes.get(scope);
-            css.is_some_and(|css| limits_name(css, name))
+            let found = self.anchors.scopes.get(scope);
+            found.is_some_and(|(css, _)| limits_name(css, name))
         };
         let scope = anchored.scopes.iter().copied().find(limits);
         // An inline element can be in more than one box.
-        let mut parts = sorted.chunk_by(|(_, a), (_, b)| a.owner == b.owner).rev();
-        parts.find_map(|parts| {
-            let mut found = parts.iter().filter(|(own, _)| *own == scope);
-            let first = found.find_map(|&(_, named)| find(named))?;
-            // Parts without any area only count if there is nothing else.
-            let is_empty = |rect: Rect<f32>| rect.left >= rect.right || rect.top >= rect.bottom;
-            let all = found
-                .filter_map(|&(_, named)| find(named))
-                .fold(first, |all, part| Found {
-                    rect: match (is_empty(all.rect), is_empty(part.rect)) {
-                        (_, true) => all.rect,
-                        (true, false) => part.rect,
-                        (false, false) => all.rect.union(part.rect),
-                    },
-                    shows: all.shows || part.shows,
-                });
-            Some(all)
+        anchored.trees.iter().find_map(|&tree| {
+            let mut parts = sorted.chunk_by(|a, b| a.named.owner == b.named.owner).rev();
+            parts.find_map(|parts| {
+                let mut found = parts
+                    .iter()
+                    .filter(|one| one.limit == scope && one.tree == tree);
+                let first = found.find_map(|one| find(one.named))?;
+                // Parts without any area only count if there is nothing else.
+                let is_empty = |rect: Rect<f32>| rect.left >= rect.right || rect.top >= rect.bottom;
+                let all = found
+                    .filter_map(|one| find(one.named))
+                    .fold(first, |all, part| Found {
+                        rect: match (is_empty(all.rect), is_empty(part.rect)) {
+                            (_, true) => all.rect,
+                            (true, false) => part.rect,
+                            (false, false) => all.rect.union(part.rect),
+                        },
+                        shows: all.shows || part.shows,
+                    });
+                Some(all)
+            })
         })
+    }
+
+    /// The containing block of a box with a default anchor. In a scroll container
+    /// that goes on as far as what is in the flow there.
+    fn scrolled_area(
+        &self,
+        user: Id,
+        container: Id,
+        area: OofPositioningArea,
+    ) -> OofPositioningArea {
+        let node = &self[container];
+        let is_fixed = self[user].style.position == taffy::Position::Fixed;
+        let is_window = node.kind == FragmentKind::Viewport;
+        let flow = match node.content {
+            _ if is_window && is_fixed => return area,
+            Content::Container if !is_window && scrolls(&node.style) => node.flow,
+            _ if is_window => {
+                let children = node.children.iter().map(|&id| &self[id]);
+                let in_flow = children.filter(|child| !child.style.position.is_out_of_flow());
+                in_flow.fold(Rect::ZERO, |flow, child| {
+                    let Point { x, y } = child.layout.location;
+                    flow.union(Rect {
+                        left: x,
+                        right: x + child.layout.size.width,
+                        top: y,
+                        bottom: y + child.layout.size.height,
+                    })
+                })
+            }
+            _ => return area,
+        };
+        let left = flow.left.min(0.0);
+        let top = flow.top.min(0.0);
+        OofPositioningArea {
+            size: Size {
+                width: flow.right.max(area.size.width) - left,
+                height: flow.bottom.max(area.size.height) - top,
+            },
+            offset: Point {
+                x: area.offset.x + left,
+                y: area.offset.y + top,
+            },
+        }
+    }
+
+    /// The part of a grid that is the containing block of a box, or all of it.
+    fn area_in_grid(
+        &self,
+        user: Id,
+        container: Id,
+        area: OofPositioningArea,
+        direction: Direction,
+    ) -> OofPositioningArea {
+        let taffy::DetailedLayoutInfo::Grid(grid) = &self[container].details else {
+            return area;
+        };
+        let style = &self[user].style;
+        let (row, column) = (style.grid_row.clone(), style.grid_column.clone());
+        let cell = grid.resolve_absolute_grid_area(row, column, direction, edges_of(area));
+        OofPositioningArea {
+            size: Size {
+                width: cell.right - cell.left,
+                height: cell.bottom - cell.top,
+            },
+            offset: Point {
+                x: cell.left,
+                y: cell.top,
+            },
+        }
     }
 
     /// The style and the place for one of the options.
     #[allow(clippy::too_many_arguments)]
     fn try_option(
         &self,
+        user: Id,
         css: &Css,
+        own_placing: &Placing,
         mut placing: Placing,
         container: Id,
-        area: OofPositioningArea,
-        limit: Rect<f32>,
+        areas: [(OofPositioningArea, Rect<f32>); 2],
         direction: Direction,
         find: &mut dyn FnMut(Wanted) -> Option<Rect<f32>>,
     ) -> Tried {
         let pos = css.get_position();
-        let around = edges_of(area);
         let has_area = !pos.position_area.is_none();
         let default = match &pos.position_anchor.value {
             PositionAnchorKeyword::Ident(name) => Some(Some(&name.0)),
@@ -1096,6 +1353,15 @@ impl BoxTree<'_> {
         };
         let cb = writing_mode(self[container].css.as_ref(), direction);
         let own = css.writing_mode;
+        let anchor = default.and_then(|name| {
+            find(Wanted {
+                name: name.cloned(),
+                follows: true,
+            })
+        });
+        // A box in a part of the container can still go on in all of that.
+        let (area, limit) = areas[usize::from(anchor.is_some())];
+        let around = edges_of(area);
         let mut place = AnchoredPlace {
             area,
             limit,
@@ -1103,14 +1369,7 @@ impl BoxTree<'_> {
         };
         let centers = [pos.justify_self.0, pos.align_self.0]
             .map(|align| align.value() == AlignFlags::ANCHOR_CENTER);
-        let anchor = (has_area || centers != [false; 2])
-            .then(|| {
-                find(Wanted {
-                    name: default?.cloned(),
-                    follows: true,
-                })
-            })
-            .flatten();
+        let anchor = anchor.filter(|_| has_area || centers != [false; 2]);
         let mut aligned = [pos.justify_self.0, pos.align_self.0];
         let in_area = has_area && anchor.is_some();
         // Whether a box is aligned by the area that it is in.
@@ -1199,6 +1458,21 @@ impl BoxTree<'_> {
             answer: &mut answer,
         }
         .resolve(&mut placing);
+        if self[user].gutter != Edges::default()
+            && self[user].style.box_sizing == BoxSizing::ContentBox
+        {
+            let Edges {
+                left,
+                right,
+                bottom,
+                ..
+            } = self[user].gutter;
+            let gutter = Size {
+                width: left + right,
+                height: bottom,
+            };
+            placing.leave_out(gutter, own_placing, area.size, &self.calcs);
+        }
         let is_centered = aligned.map(|align| align.value() == AlignFlags::ANCHOR_CENTER);
         if anchor.is_some() {
             let Placing { inset, margin, .. } = &mut placing;
@@ -1264,7 +1538,7 @@ impl BoxTree<'_> {
         container: Id,
         candidate: &OofCandidate,
         is_late: bool,
-        mut area: OofPositioningArea,
+        area: OofPositioningArea,
         direction: Direction,
         overflow: Point<Overflow>,
     ) -> Option<AnchoredPlace> {
@@ -1279,33 +1553,15 @@ impl BoxTree<'_> {
         node.anchored.as_ref()?;
         let mut anchored = node.anchored.take()?;
         anchored.is_late = is_late;
-        // A box in a part of the container can still go on in all of that.
-        let limit = edges_of(area);
-        if let taffy::DetailedLayoutInfo::Grid(grid) = &self[container].details {
-            let style = &self[user].style;
-            let cell = grid.resolve_absolute_grid_area(
-                style.grid_row.clone(),
-                style.grid_column.clone(),
-                direction,
-                limit,
-            );
-            area = OofPositioningArea {
-                size: Size {
-                    width: cell.right - cell.left,
-                    height: cell.bottom - cell.top,
-                },
-                offset: Point {
-                    x: cell.left,
-                    y: cell.top,
-                },
-            };
-        }
+        let areas = [area, self.scrolled_area(user, container, area)].map(|area| {
+            (
+                self.area_in_grid(user, container, area, direction),
+                edges_of(area),
+            )
+        });
         let old = std::mem::take(&mut anchored.watched);
         self.anchors.unwatch(user, &old);
-        let own = anchored
-            .own
-            .get_or_insert_with(|| Placing::of(&self[user].style))
-            .clone();
+        let own = Placing::of(&self[user].style);
         let mut passed = Vec::new();
         let mut found: Vec<(Wanted, Option<Rect<f32>>)> = Vec::new();
         let first = &anchored.options[0].1;
@@ -1326,7 +1582,9 @@ impl BoxTree<'_> {
                     found.push((wanted, rect));
                     rect
                 };
-                self.try_option(css, placing, container, area, limit, direction, &mut find)
+                self.try_option(
+                    user, css, &own, placing, container, areas, direction, &mut find,
+                )
             })
             .collect();
         passed.sort_unstable_by_key(|&id| usize::from(id));
@@ -1344,56 +1602,76 @@ impl BoxTree<'_> {
         }
         anchored.watched = passed;
         anchored.found = found;
-        let order = anchored.options[0].0.get_position().position_try_order;
-        let chosen = self.choose(candidate, &tried, anchored.kept, order, direction, overflow);
+        let css = anchored.options[0].0.get_position();
+        let (order, visibility) = (css.position_try_order, css.position_visibility);
+        let kept = anchored.kept;
+        self[user].anchored = Some(anchored);
+        let chosen = self.choose(candidate, &tried, kept, order, direction, overflow);
+        let sticks_out = visibility.contains(PositionVisibility::NO_OVERFLOW)
+            && !self
+                .try_place(candidate, &tried[chosen], direction, overflow)
+                .0;
         let Tried {
             placing,
             place,
             beside,
         } = &tried[chosen];
-        anchored.chosen = chosen;
-        anchored.beside = *beside;
-        let visibility = anchored.options[0].0.get_position().position_visibility;
-        anchored.sticks_out = visibility.contains(PositionVisibility::NO_OVERFLOW)
-            && !self
-                .try_place(candidate, &tried[chosen], direction, overflow)
-                .0;
-        self.anchors.placed.push(user);
         self.take_placing(user, placing);
         let resolve = |edge: LengthPercentageAuto, basis| {
             edge.resolve_to_option(basis, |calc, basis| self.calcs.resolve(calc, basis))
         };
-        anchored.insets = Rect {
+        let insets = Rect {
             left: resolve(placing.inset.left, place.area.size.width),
             right: resolve(placing.inset.right, place.area.size.width),
             top: resolve(placing.inset.top, place.area.size.height),
             bottom: resolve(placing.inset.bottom, place.area.size.height),
         };
-        self[user].anchored = Some(anchored);
+        self.anchors.placed.push(user);
+        let anchored = self[user].anchored.as_mut().expect("an anchored box");
+        anchored.chosen = chosen;
+        anchored.beside = *beside;
+        anchored.sticks_out = sticks_out;
+        anchored.area = Some(place.area.size);
+        anchored.insets = insets;
         Some(*place)
     }
 
-    /// Gives a box the style for its place.
+    /// Gives a box the style for a place, until `leave_place`.
     fn take_placing(&mut self, id: Id, new: &Placing) {
-        let old = Placing::of(&self[id].style);
-        if old == *new {
+        let BoxNode {
+            rare, style, cache, ..
+        } = &mut self[id];
+        let rare = rare.as_deref_mut();
+        let Some(anchored) = rare.and_then(|rare| rare.anchored.as_mut()) else {
             return;
+        };
+        let style = Rc::make_mut(style);
+        anchored.own.get_or_insert_with(|| Placing::of(style));
+        if anchored.placed.as_ref() != Some(new) {
+            anchored.placed = Some(new.clone());
+            cache.clear();
         }
+        new.give(style);
+    }
+
+    /// Gives a box the style that it was placed with, to lay it out again.
+    pub fn return_to_place(&mut self, id: Id) {
+        let anchored = self[id].anchored.as_ref();
+        if let Some(placed) = anchored.and_then(|anchored| anchored.placed.clone()) {
+            self.take_placing(id, &placed);
+        }
+    }
+
+    /// Gives a box its own style back.
+    pub fn leave_place(&mut self, id: Id) {
         let node = &mut self[id];
-        let style = Rc::make_mut(&mut node.style);
-        let Placing {
-            inset,
-            margin,
-            size,
-            min_size,
-            max_size,
-            justify_self,
-            align_self,
-        } = new.clone();
-        (style.inset, style.margin) = (inset, margin);
-        (style.size, style.min_size, style.max_size) = (size, min_size, max_size);
-        (style.justify_self, style.align_self) = (justify_self, align_self);
-        node.cache.clear();
+        if let Some(own) = node
+            .anchored
+            .as_mut()
+            .and_then(|anchored| anchored.own.take())
+        {
+            own.give(Rc::make_mut(&mut node.style));
+        }
     }
 
     /// Lays a box out with one of its options, and gives back whether it is

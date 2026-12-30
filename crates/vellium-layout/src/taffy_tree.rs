@@ -274,7 +274,9 @@ impl BoxTree<'_> {
         if question.subgrid.is_some() {
             self[id].subgrid.clone_from(&question.subgrid);
         }
+        self.return_to_place(id);
         let answer = self.answer(id, question.input, block);
+        self.leave_place(id);
         self.clamp = None;
         answer
     }
@@ -786,6 +788,9 @@ impl LayoutContainingBlock for BoxTree<'_> {
         overflow: taffy::Point<Overflow>,
     ) -> Option<taffy::AnchoredPlace> {
         self.place_anchored(id, candidate, is_late, area, direction, overflow)
+    }
+    fn leave_place(&mut self, id: Id) {
+        self.leave_place(id);
     }
     fn get_detailed_layout_info(&self, id: Id) -> &DetailedLayoutInfo<Atom> {
         &self[id].details

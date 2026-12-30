@@ -119,6 +119,24 @@ fn a_box_follows_an_anchor_that_changes() {
 }
 
 #[test]
+fn a_box_follows_the_rules_for_its_fallbacks() {
+    let pack = Fixture::new(CSS).pack();
+    let style = "position-area: top; position-try-fallbacks: --x; height: 90px";
+    let mut page = Page::new(&pack, style);
+    // Without the rule it goes on over its anchor.
+    assert_eq!(page.place(), [10.0, 0.0]);
+    let rule = "@position-try --x { position-area: right }";
+    let sheet = page.edits.create_sheet(rule);
+    page.edits.record(Opcode::AdoptSheet, 1, sheet, 0);
+    assert_eq!(page.place(), [50.0, 25.0]);
+    let rule = page
+        .edits
+        .string("@position-try --x { position-area: bottom }");
+    page.edits.record(Opcode::SheetInsert, sheet, 1, rule);
+    assert_eq!(page.place(), [10.0, 80.0]);
+}
+
+#[test]
 fn a_popover_is_beside_what_opened_it() {
     let pack = Fixture::new(CSS).pack();
     let mut page = Page::new(&pack, "position-area: right; position-anchor: auto");

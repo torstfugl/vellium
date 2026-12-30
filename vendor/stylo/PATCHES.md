@@ -391,6 +391,9 @@ a matrix stays.
 In `values/computed/length_percentage.rs`, `CalcLengthPercentage` can replace
 the `anchor()` and `anchor-size()` functions in a `calc()` with lengths from the
 embedding layout engine, as it does for Gecko. In `values/specified/position.rs`,
-`ScopedNameList` tells whether it has a name. The layout engine finds the anchors,
+`ScopedNameList` tells whether it has a name. `CascadeData::position_try_rules` in
+`stylist.rs` gives the embedding the rules of a shadow tree. The layout engine finds the anchors,
 and reads all else of anchor positioning from the computed values. A flip of a
 `position-area` with one keyword, such as `top`, flips the axis of that keyword.
+A flip leaves percentages as they are but for those that are a side in `anchor()`,
+as the specification and Chromium have it.

@@ -392,6 +392,20 @@ const QUERIES: [&str; 14] = [
     "@container style(--x: purple)",
 ];
 
+/// What puts a box beside its default anchor.
+const BESIDE: [Declaration; 10] = [
+    ("position-area", "top"),
+    ("position-area", "right"),
+    ("position-area", "bottom span-right"),
+    ("position-area", "left center"),
+    ("position-area", "span-all bottom"),
+    ("inset", "anchor(bottom) auto auto anchor(left)"),
+    ("inset", "auto anchor(left) anchor(top) auto"),
+    ("inset", "anchor(top) auto anchor(bottom) anchor(right)"),
+    ("width", "anchor-size(width)"),
+    ("place-self", "anchor-center"),
+];
+
 /// Anchors, and boxes beside them.
 const ANCHORS: [Declaration; 73] = [
     ("anchor-name", "--a"),
@@ -2455,9 +2469,21 @@ impl Author<'_> {
     }
 
     fn declarations(&mut self) -> Vec<Declaration> {
-        (0..=self.random.below(3))
+        let mut declarations: Vec<_> = (0..=self.random.below(3))
             .map(|_| self.declaration())
-            .collect()
+            .collect();
+        // Apart from each other these seldom come to a box with an anchor.
+        if self.anchors && self.random.below(3) != 0 {
+            let name = self.random.pick(&["--a", "--a", "--b"]);
+            if self.random.below(2) == 0 {
+                declarations.push(("anchor-name", name));
+            } else {
+                let position = self.random.pick(&["absolute", "absolute", "fixed"]);
+                declarations.extend([("position", position), ("position-anchor", name)]);
+                declarations.push(self.random.pick(&BESIDE));
+            }
+        }
+        declarations
     }
 
     fn declaration(&mut self) -> Declaration {

@@ -15,7 +15,7 @@ use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
     Css, Id,
-    anchored::{Anchored, has_anchor_name, is_anchored},
+    anchored::{Anchored, is_anchored, is_noted},
     inline::{AlignedIn, Grouped, Inline, Mark, Token, goes_by_height},
     relative::Mover,
     tree::{BoxTree, Content, Replacement},
@@ -557,7 +557,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             let relative = style.get_box().position
                 == style::computed_values::position::T::Relative
                 || crate::paint::groups_inline(&style)
-                || has_anchor_name(&style);
+                || is_noted(&style);
             if relative {
                 let taffy = Rc::get_mut(&mut self.tree.calcs)
                     .expect("styles are projected before layout")

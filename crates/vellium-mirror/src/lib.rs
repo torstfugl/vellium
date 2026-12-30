@@ -14,7 +14,7 @@ use style::properties::{ComputedValues, PropertyDeclarationBlock};
 use style::selector_parser::PseudoElement;
 use style::servo_arc::Arc;
 use style::shared_lock::{Locked, SharedRwLock};
-use style::stylesheets::scope_rule::ImplicitScopeRoot;
+use style::stylesheets::{PositionTryRule, scope_rule::ImplicitScopeRoot};
 use style::stylist::CascadeData;
 use vellium_types::NodeId;
 use vellium_types::journal::DocumentSelection;
@@ -105,6 +105,8 @@ pub struct Document {
     /// The `@counter-style` rules of the document and those of shadow trees.
     counter_styles: counter_styles::Rules,
     shadow_counter_styles: counter_styles::Rules,
+    /// The `@position-try` rules of both.
+    position_tries: Vec<Arc<Locked<PositionTryRule>>>,
     holders: RefCell<holders::Holders>,
     containers: containers::Containers,
     /// The styles that scripts read since the last change and no restyle gives.
@@ -703,6 +705,7 @@ impl Document {
             scoped_slots: Vec::new(),
             counter_styles: Vec::new(),
             shadow_counter_styles: Vec::new(),
+            position_tries: Vec::new(),
             holders: RefCell::default(),
             containers: Default::default(),
             queried: RefCell::default(),

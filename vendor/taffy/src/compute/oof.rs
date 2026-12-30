@@ -377,6 +377,10 @@ pub fn compute_oof_layout(tree: &mut impl LayoutContainingBlock, node_id: NodeId
     let reversed = output.scrollable_overflow_rect.is_reversed();
     #[cfg(not(feature = "content_size"))]
     let reversed = Point { x: false, y: false };
+    // Always record the hoisted child list (even when empty) so that lists recorded by previous
+    // layout runs do not persist. Vellium: the old one goes first, since a box that is placed can go by
+    // those that have a place already.
+    tree.clear_hoisted_children(node_id);
     let result = compute_oof_layout_for_area_with_origin(
         tree,
         node_id,
@@ -386,9 +390,6 @@ pub fn compute_oof_layout(tree: &mut impl LayoutContainingBlock, node_id: NodeId
         claims,
         reversed,
     );
-    // Always record the hoisted child list (even when empty) so that lists recorded by previous
-    // layout runs do not persist
-    tree.clear_hoisted_children(node_id);
     tree.add_hoisted_children(node_id, &result.hoisted);
     output.oof_candidates = result.unclaimed;
     #[cfg(feature = "content_size")]
@@ -979,6 +980,7 @@ pub(crate) fn perform_oof_layout(
             place.as_ref(),
             |_, _| {},
         );
+        tree.leave_place(candidate.node);
         let location = layout.location;
         let final_size = layout.size;
 

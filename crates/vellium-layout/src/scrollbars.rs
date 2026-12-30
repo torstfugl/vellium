@@ -25,7 +25,10 @@ use vellium_types::{
 
 use crate::{
     Id,
-    css::stylo::{CSSPixelLength, FlexBasis, MaxSize, Overflow, Size as CssSize},
+    css::{
+        length_of_max, length_of_size,
+        stylo::{CSSPixelLength, FlexBasis, MaxSize, Overflow, Size as CssSize},
+    },
     tree::{BoxNode, BoxTree, Content, exceeds},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -43,14 +46,8 @@ fn constrained_size(
             .map(|px| px.px())
             .or_else(|| basis.map(|basis| value.resolve(CSSPixelLength::new(basis)).px()))
     };
-    let length = |size: &CssSize| match size {
-        CssSize::LengthPercentage(value) => resolve(&value.0),
-        _ => None,
-    };
-    let max = match max {
-        MaxSize::LengthPercentage(value) => resolve(&value.0),
-        _ => None,
-    };
+    let length = |size| length_of_size(size).and_then(|value| resolve(&value));
+    let max = length_of_max(max).and_then(|value| resolve(&value));
     length(size)
         .unwrap_or(auto)
         .min(max.unwrap_or(f32::INFINITY))
@@ -359,7 +356,11 @@ impl Candidate {
             taffy::Position::Absolute | taffy::Position::Fixed
         );
         let around = node.containing.filter(|_| absolute).or(node.parent);
+        let anchored = node.anchored.as_ref().and_then(|anchored| anchored.area);
         let basis = around.filter(|_| measure).map(|around| {
+            if let Some(area) = anchored {
+                return area;
+            }
             let l = &tree[around].layout;
             let padding = if absolute {
                 taffy::Size::ZERO
@@ -504,19 +505,19 @@ impl Candidate {
         ] {
             // A table cell's specified dimensions are resolved by the table.
             if !dimension.is_auto()
-                && let CssSize::LengthPercentage(value) = size
+                && let Some(value) = length_of_size(size)
             {
-                *dimension = Dimension::from(calcs.inset_length(&value.0, gutter));
+                *dimension = Dimension::from(calcs.inset_length(&value, gutter));
             }
             if !min_size.is_auto()
-                && let CssSize::LengthPercentage(value) = min
+                && let Some(value) = length_of_size(min)
             {
-                *min_size = calcs.inset_length(&value.0, gutter).into();
+                *min_size = calcs.inset_length(&value, gutter).into();
             }
             if !max_size.is_auto()
-                && let MaxSize::LengthPercentage(value) = max
+                && let Some(value) = length_of_max(max)
             {
-                *max_size = calcs.inset_length(&value.0, gutter).into();
+                *max_size = calcs.inset_length(&value, gutter).into();
             }
         }
         if let FlexBasis::Size(CssSize::LengthPercentage(value)) = &pos.flex_basis {

@@ -303,6 +303,7 @@ impl<'a> Cascade<'a> {
                 document.cascade(&mut self.stylist, &url);
             }
             document.note_counter_styles(&self.stylist);
+            document.note_position_tries(&self.stylist);
             self.sources = sources;
             self.shadow_sources = shadows;
             self.device_changed = false;

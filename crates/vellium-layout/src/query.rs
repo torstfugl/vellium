@@ -20,6 +20,7 @@ use vellium_types::{
 
 use crate::{
     boxes::is_space,
+    css::length_of_inset,
     fragments::{Changes, inset},
     text_flow::union,
 };
@@ -299,13 +300,9 @@ impl<'a> Geometry<'a> {
             .and_then(|around| self.document.computed_style(around.owner))
             .is_some_and(|css| *css.get_direction() == style::computed_values::direction::T::Rtl);
         let inset = css.get_position();
-        let resolve = |value: &InsetVal, basis: f32| match value {
-            InsetVal::LengthPercentage(value) => Some(
-                value
-                    .resolve(style::values::computed::CSSPixelLength::new(basis))
-                    .px(),
-            ),
-            _ => None,
+        let resolve = |value: &InsetVal, basis: f32| {
+            let basis = style::values::computed::CSSPixelLength::new(basis);
+            length_of_inset(value).map(|value| value.resolve(basis).px())
         };
         let left = resolve(&inset.left, basis.width);
         let right = resolve(&inset.right, basis.width).map(|right| -right);
@@ -1379,7 +1376,7 @@ fn used_value(
     property: style::properties::LonghandId,
     fragment: &Fragment,
 ) -> Option<String> {
-    use crate::css::stylo::{BoxSizing as CssBoxSizing, InsetVal, Position as CssPosition};
+    use crate::css::stylo::{BoxSizing as CssBoxSizing, Position as CssPosition};
     use style::{properties::LonghandId::*, values::computed::CSSPixelLength};
     use style_traits::ToCss;
     let box_rect = geometry.tree.resolve(fragment.id, fragment.border_box);
@@ -1531,9 +1528,9 @@ fn used_value(
                 _ => (&position.left, &position.right, content_box.size.width),
             };
             let basis = CSSPixelLength::new(basis);
-            match (side, opposite) {
-                (InsetVal::LengthPercentage(length), _) => length.resolve(basis).px(),
-                (_, InsetVal::LengthPercentage(length)) => -length.resolve(basis).px(),
+            match (length_of_inset(side), length_of_inset(opposite)) {
+                (Some(length), _) => length.resolve(basis).px(),
+                (_, Some(length)) => -length.resolve(basis).px(),
                 _ => 0.0,
             }
         }
