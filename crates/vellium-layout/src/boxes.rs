@@ -51,9 +51,15 @@ pub(crate) struct Builder<'a, 'b> {
     groups: Vec<Grouped>,
     /// The inline boxes around it that need lines of another height than what
     /// is around them.
-    struts: Vec<OpenStrut>,
-    /// What stands for those on a line that a block began or ended.
-    placed_struts: Vec<Id>,
+    struts: Struts,
+}
+
+/// The inline boxes that need lines of their own height.
+#[derive(Default)]
+struct Struts {
+    open: Vec<OpenStrut>,
+    /// What stands for them on a line that a block began or ended.
+    placed: Vec<Id>,
 }
 
 /// An inline box that did not end yet.
@@ -84,8 +90,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             movers: Vec::new(),
             align: VerticalAlign::BASELINE,
             groups: Vec::new(),
-            struts: Vec::new(),
-            placed_struts: Vec::new(),
+            struts: Struts::default(),
         }
     }
 
@@ -563,7 +568,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                 is_strut: has_own_height && !self.has_text(owner),
             };
             if has_own_height {
-                self.struts.push(OpenStrut {
+                self.struts.open.push(OpenStrut {
                     owner,
                     css: style.clone(),
                     mark: Mark {
@@ -593,7 +598,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                 self.inline_edge(owner, &style, edge_style, false, tokens);
             }
             if has_own_height
-                && let Some(strut) = self.struts.pop()
+                && let Some(strut) = self.struts.open.pop()
                 && !matches!(tokens.get(open), Some(Token::Open(node)) if *node == owner)
             {
                 self.stand_on_line(&strut, tokens);
@@ -864,11 +869,11 @@ impl<'a, 'b> Builder<'a, 'b> {
         if !mark.empty && (opened.is_none() || !self.has_text(strut.owner)) {
             let id = self.inline_mark(strut.owner, &strut.css, mark);
             tokens.insert(start, Token::Strut(id));
-            self.placed_struts.push(id);
+            self.struts.placed.push(id);
         }
         let id = self.inline_mark(strut.owner, &strut.css, mark);
         tokens.push(Token::Mark { id, opened: false });
-        self.placed_struts.push(id);
+        self.struts.placed.push(id);
     }
 
     /// The groups of the paragraph that ends. Those that are open go on.
@@ -887,7 +892,7 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// Finishes a line that a block ends.
     fn stand_all_on_line(&mut self, tokens: &mut Vec<Token>) {
-        let struts = std::mem::take(&mut self.struts);
+        let struts = std::mem::take(&mut self.struts.open);
         let groups = std::mem::take(&mut self.groups);
         let makes_line = tokens.iter().any(Token::makes_line);
         if makes_line {
@@ -895,9 +900,9 @@ impl<'a, 'b> Builder<'a, 'b> {
                 self.stand_on_line(strut, tokens);
             }
         }
-        self.struts = struts;
+        self.struts.open = struts;
         self.groups = groups;
-        let placed = std::mem::take(&mut self.placed_struts);
+        let placed = std::mem::take(&mut self.struts.placed);
         if !makes_line && !placed.is_empty() {
             tokens.retain(|token| match token {
                 Token::Strut(id) | Token::Mark { id, .. } => !placed.contains(id),

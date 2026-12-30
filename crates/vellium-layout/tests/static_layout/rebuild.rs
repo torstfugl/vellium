@@ -491,6 +491,71 @@ const TEXTS: [Declaration; 51] = [
     ("--x", "purple"),
 ];
 
+/// Inline boxes in each other and what is on their lines, tables with sizes.
+const LINES: [Declaration; 57] = [
+    ("vertical-align", "middle"),
+    ("vertical-align", "middle"),
+    ("vertical-align", "top"),
+    ("vertical-align", "bottom"),
+    ("vertical-align", "text-top"),
+    ("vertical-align", "text-bottom"),
+    ("vertical-align", "super"),
+    ("vertical-align", "sub"),
+    ("vertical-align", "3.3px"),
+    ("vertical-align", "-20%"),
+    ("line-height", "1.5"),
+    ("line-height", "9px"),
+    ("line-height", "34px"),
+    ("line-height", "normal"),
+    ("font-size", "9px"),
+    ("font-size", "26px"),
+    ("font-family", "Liberation Mono"),
+    ("white-space", "nowrap"),
+    ("white-space", "normal"),
+    ("white-space", "pre-wrap"),
+    ("word-break", "break-word"),
+    ("display", "inline"),
+    ("display", "inline"),
+    ("display", "inline"),
+    ("display", "inline-block"),
+    ("display", "inline-block"),
+    ("display", "inline-flex"),
+    ("display", "flex"),
+    ("display", "block"),
+    ("display", "table"),
+    ("display", "table-cell"),
+    ("display", "-webkit-box"),
+    ("-webkit-box-orient", "vertical"),
+    ("-webkit-line-clamp", "2"),
+    ("overflow", "hidden"),
+    ("overflow", "auto"),
+    ("width", "70px"),
+    ("width", "140px"),
+    ("width", "min-content"),
+    ("width", "30%"),
+    ("height", "50%"),
+    ("height", "14px"),
+    ("height", "80px"),
+    ("min-height", "30px"),
+    ("max-height", "25px"),
+    ("table-layout", "fixed"),
+    ("border-collapse", "collapse"),
+    ("caption-side", "bottom"),
+    ("margin", "auto"),
+    ("margin", "0 auto"),
+    ("padding", "3px"),
+    ("padding-right", "12px"),
+    ("border", "1px solid"),
+    ("direction", "rtl"),
+    ("text-indent", "12px"),
+    ("position", "absolute"),
+    ("float", "left"),
+];
+
+const LINE_TAGS: [&str; 12] = [
+    "span", "span", "span", "span", "div", "div", "br", "table", "tr", "td", "td", "caption",
+];
+
 const TEXT_TAGS: [&str; 7] = ["div", "div", "span", "span", "span", "p", "br"];
 
 /// What boxes take without another layout, with what paints by it.
@@ -2140,6 +2205,8 @@ struct Author<'a> {
     /// Whether most of the page is text with styles from `TEXTS`.
     texts: bool,
     top_layer: bool,
+    /// Whether most of the page has styles from `LINES`.
+    lines: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2152,6 +2219,7 @@ enum Most {
     Floats,
     Texts,
     TopLayer,
+    Lines,
 }
 
 impl Author<'_> {
@@ -2238,6 +2306,8 @@ impl Author<'_> {
             self.random.pick(&FLOATS)
         } else if self.texts && self.random.below(3) != 0 {
             self.random.pick(&TEXTS)
+        } else if self.lines && self.random.below(4) != 0 {
+            self.random.pick(&LINES)
         } else {
             self.random.pick(&DECLARATIONS)
         }
@@ -2275,6 +2345,8 @@ impl Author<'_> {
             self.random.pick(&MIXED_TAGS)
         } else if self.texts && self.random.below(2) == 0 {
             self.random.pick(&TEXT_TAGS)
+        } else if self.lines && self.random.below(4) != 0 {
+            self.random.pick(&LINE_TAGS)
         } else {
             self.random.pick(&TAGS)
         };
@@ -2719,6 +2791,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         floats: most == Most::Floats,
         texts: most == Most::Texts,
         top_layer: most == Most::TopLayer,
+        lines: most == Most::Lines,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -2927,6 +3000,22 @@ fn text_edits_give_what_a_new_document_gives() {
 #[test]
 fn top_layer_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_TOP_LAYER_SEEDS", "0..8", Most::TopLayer, false);
+}
+
+#[test]
+fn line_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_LINE_SEEDS", "0..6", Most::Lines, false);
+}
+
+/// Seeds of random edits that failed before.
+#[test]
+fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
+    let pack = Fixture::new("").pack();
+    for seed in [60056] {
+        let ops = write(&pack, seed, Most::Usual);
+        let failure = outcome(&pack, &ops, 0, &mut Paths::default());
+        assert!(failure.is_none(), "seed {seed}");
+    }
 }
 
 /// On macOS a scrollbar can come and go without a layout.
