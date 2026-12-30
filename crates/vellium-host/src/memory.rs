@@ -24,8 +24,10 @@ pub(crate) const SUPPORTED: bool = cfg!(all(target_os = "linux", target_env = "g
 /// Arenas glibc may create. Its default is eight per core, so a 20-thread
 /// machine can end up with 160; the runtime's busy allocators are the document
 /// thread, the render thread, the layout pool and the driver's compiler threads.
+/// With 4, the document thread shares one with the layout pool, and they wait
+/// for each other all the time while a long page loads.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-const ARENA_MAX: i32 = 4;
+const ARENA_MAX: i32 = 8;
 
 /// No input for this long before the allocator is trimmed.
 const IDLE: Duration = Duration::from_secs(1);
