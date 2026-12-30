@@ -1601,6 +1601,8 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::BoxMetrics(id)
             | Query::SvgHits(id, _)
             | Query::SvgBBox(id)
+            | Query::SvgLength(id)
+            | Query::SvgPointAt(id, _)
             | Query::SvgComputedTextLength(id)
             | Query::FocusScroll(id)
             | Query::CaretRect(id, _)
@@ -1754,6 +1756,16 @@ impl DocumentEngine for StaticDocument<'_> {
                 self.svg_bounds(node)
                     .map_or(Rect::default(), |(local, _, _)| local),
             ),
+            Query::SvgLength(_) => {
+                let map = self.svg_map(node);
+                QueryValue::Number(map.map_or(0.0, |(_, _, map)| map.length(node)))
+            }
+            Query::SvgPointAt(_, length) => {
+                let map = self.svg_map(node);
+                let point = map.and_then(|(_, _, map)| map.point_at(node, length));
+                let point = point.unwrap_or_default();
+                QueryValue::Rect(Rect::new(point.x, point.y, 0.0, 0.0))
+            }
             Query::SvgComputedTextLength(_) => QueryValue::Number({
                 let runs = crate::svg_text::runs(&mut self.layout.fonts, &self.document, node);
                 crate::svg_text::within(&self.document, &runs, node)

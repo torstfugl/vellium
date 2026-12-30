@@ -619,6 +619,10 @@ pub enum Query<'a> {
     /// The elements of an SVG under a point of the viewport, topmost first.
     SvgHits(NodeId, Point),
     SvgBBox(NodeId),
+    /// How long the outline of a shape is.
+    SvgLength(NodeId),
+    /// The point this far along the outline of a shape, as a rect without size.
+    SvgPointAt(NodeId, f64),
     SvgComputedTextLength(NodeId),
     FocusScroll(NodeId),
     /// One-shot reveal after a committed user edit or movement. A stale

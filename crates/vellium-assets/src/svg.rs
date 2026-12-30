@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
-use std::{borrow::Cow, collections::HashSet, rc::Rc, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, rc::Rc, sync::Arc};
 
+use kurbo::{ParamCurveArclen, PathEl};
 use resvg::{
     tiny_skia::{PathSegment, Transform},
     usvg::{self, Color, Group, Node, Paint, PaintOrder},
@@ -16,14 +17,23 @@ use vellium_types::{
     },
 };
 
-/// The id given to a shape whose stroke keeps its width, because usvg drops `vector-effect`.
-const FIXED_STROKE: &str = "vellium-fixed-stroke";
+/// What starts the ids given to shapes with attributes that usvg drops.
+const MARKED: &str = "vellium-marked-";
+
+/// What usvg drops of a shape.
+#[derive(Clone, Copy, Debug, Default)]
+struct Marks {
+    /// Its stroke keeps its width, for `vector-effect: non-scaling-stroke`.
+    fixed_stroke: bool,
+    /// What its dashes take its whole length to be.
+    length: Option<f32>,
+}
 
 pub fn svg_geometry(xml: &str) -> Option<SvgGeometry> {
-    let (xml, fixed) = mark_fixed_strokes(xml);
+    let (xml, marks) = mark(xml);
     let tree = usvg::Tree::from_str(&xml, &crate::images::svg_options()).ok()?;
     let mut reader = PathReader {
-        fixed,
+        marks,
         clips: Vec::new(),
         paths: Vec::new(),
     };
@@ -33,41 +43,69 @@ pub fn svg_geometry(xml: &str) -> Option<SvgGeometry> {
     })
 }
 
-/// Give each `vector-effect: non-scaling-stroke` shape an id, and return the ids of them all.
-fn mark_fixed_strokes(xml: &str) -> (Cow<'_, str>, HashSet<String>) {
-    let mut ids = HashSet::new();
-    if !xml.contains("non-scaling-stroke") {
-        return (xml.into(), ids);
+/// Gives each shape with such an attribute an id, and returns what they have.
+fn mark(xml: &str) -> (Cow<'_, str>, HashMap<String, Marks>) {
+    let mut all = HashMap::new();
+    if !xml.contains("non-scaling-stroke") && !xml.contains("pathLength") {
+        return (xml.into(), all);
     }
     let Ok(document) = roxmltree::Document::parse(xml) else {
-        return (xml.into(), ids);
+        return (xml.into(), all);
     };
     let mut marked = String::with_capacity(xml.len());
     let mut written = 0;
     for node in document.descendants() {
-        if node.attribute("vector-effect").map(str::trim) != Some("non-scaling-stroke") {
+        let effect = node.attribute("vector-effect").map(str::trim);
+        let length = node.attribute("pathLength");
+        let marks = Marks {
+            fixed_stroke: effect == Some("non-scaling-stroke"),
+            length: length
+                .and_then(|length| length.trim().parse().ok())
+                .filter(|length: &f32| *length > 0.0),
+        };
+        if !marks.fixed_stroke && marks.length.is_none() {
             continue;
         }
         if let Some(id) = node.attribute("id") {
-            ids.insert(id.to_owned());
+            all.insert(id.to_owned(), marks);
             continue;
         }
         let start = node.range().start;
         let name = xml[start..].find([' ', '\t', '\n', '\r', '/', '>']);
         let at = start + name.unwrap_or_default();
+        let id = format!("{MARKED}{}", all.len());
         marked.push_str(&xml[written..at]);
         marked.push_str(" id=\"");
-        marked.push_str(FIXED_STROKE);
+        marked.push_str(&id);
         marked.push('"');
         written = at;
-        ids.insert(FIXED_STROKE.to_owned());
+        all.insert(id, marks);
     }
     marked.push_str(&xml[written..]);
-    (marked.into(), ids)
+    (marked.into(), all)
+}
+
+/// How long an outline is.
+fn length(commands: &[PathCommand]) -> f64 {
+    let point = |p: Point| kurbo::Point::new(p.x.into(), p.y.into());
+    let elements = commands.iter().map(|command| match *command {
+        PathCommand::Move(to) => PathEl::MoveTo(point(to)),
+        PathCommand::Line(to) => PathEl::LineTo(point(to)),
+        PathCommand::Quad { control, to } => PathEl::QuadTo(point(control), point(to)),
+        PathCommand::Cubic {
+            control1,
+            control2,
+            to,
+        } => PathEl::CurveTo(point(control1), point(control2), point(to)),
+        PathCommand::Close => PathEl::ClosePath,
+    });
+    kurbo::segments(elements)
+        .map(|segment| segment.arclen(1e-3))
+        .sum()
 }
 
 struct PathReader {
-    fixed: HashSet<String>,
+    marks: HashMap<String, Marks>,
     /// Around what is read, in the space of the SVG.
     clips: Vec<Rc<[SvgShape]>>,
     paths: Vec<SvgPath>,
@@ -86,7 +124,8 @@ impl PathReader {
                     // Normalize uniform viewBox scales into viewport-space paths so
                     // paint rasterizes their coverage at the final CSS dimensions.
                     // A fixed stroke has the same width in there at any transform.
-                    let fixed = path.stroke().is_some() && self.fixed.contains(path.id());
+                    let marks = self.marks.get(path.id()).copied().unwrap_or_default();
+                    let fixed = path.stroke().is_some() && marks.fixed_stroke;
                     let uniform = t.kx == 0.0 && t.ky == 0.0 && t.sx == t.sy && t.sx > 0.0;
                     let stroke_scale = if uniform && !fixed { t.sx } else { 1.0 };
                     let commands = path
@@ -101,7 +140,11 @@ impl PathReader {
                                 }
                             })
                         })
-                        .collect();
+                        .collect::<Arc<[_]>>();
+                    let dash_scale = match marks.length {
+                        Some(all) => length(&commands) as f32 / all,
+                        None => stroke_scale,
+                    };
                     let fill = path.fill();
                     // From the space of the path to that of the commands.
                     let (own, t) = if uniform || fixed {
@@ -128,9 +171,9 @@ impl PathReader {
                                     .dasharray()
                                     .unwrap_or_default()
                                     .iter()
-                                    .map(|dash| dash * stroke_scale)
+                                    .map(|dash| dash * dash_scale)
                                     .collect(),
-                                dash_offset: stroke.dashoffset() * stroke_scale,
+                                dash_offset: stroke.dashoffset() * dash_scale,
                                 line_cap: line_cap(stroke),
                                 line_join: line_join(stroke),
                                 miter_limit: stroke.miterlimit().get(),
@@ -608,6 +651,30 @@ mod tests {
         assert_eq!(stroke.width, 2.0);
         assert_eq!(stroke.dash_array.as_ref(), &[4.0, 8.0]);
         assert!(path.fill.is_none());
+    }
+
+    #[test]
+    fn dashes_are_parts_of_the_length_that_a_path_says_it_has() {
+        let geometry = svg_geometry(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 10 10">
+            <path d="M0,0 H8" pathLength="1" stroke="red" stroke-dasharray="0.5 1" stroke-dashoffset="0.25"/>
+            <path d="M0,0 H4" pathLength="8" stroke="red" stroke-dasharray="2"/>
+            <path d="M0,0 H4" pathLength="0" stroke="red" stroke-dasharray="2"/>
+        </svg>"#,
+        )
+        .unwrap();
+        let dashes = geometry.paths.iter().map(|path| {
+            let stroke = path.stroke.as_ref().unwrap();
+            (stroke.dash_array.to_vec(), stroke.dash_offset)
+        });
+        assert_eq!(
+            dashes.collect::<Vec<_>>(),
+            [
+                (vec![8.0, 16.0], 4.0),
+                (vec![2.0, 2.0], 0.0),
+                (vec![4.0, 4.0], 0.0)
+            ]
+        );
     }
 
     #[test]

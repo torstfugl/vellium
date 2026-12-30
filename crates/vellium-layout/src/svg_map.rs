@@ -2,7 +2,7 @@
 //! Where the elements of an inline SVG are, for scripts that measure them and
 //! for the pointer. One pass finds them all, and the map stays until something
 //! on the page changes, so that a chart can measure each of its labels.
-use kurbo::{BezPath, Cap, Join, Shape, Stroke, StrokeOpts};
+use kurbo::{BezPath, Cap, Join, ParamCurve, ParamCurveArclen, Shape, Stroke, StrokeOpts};
 use rustc_hash::{FxHashMap, FxHashSet};
 use style::properties::ComputedValues;
 use vellium_assets::SvgShape;
@@ -141,7 +141,7 @@ impl SvgMap {
         let targets = map.shapes.into_iter().filter_map(|shape| {
             let node = *names.nodes.get(&shape.id)?;
             let hits = names.hits.get(&node).copied().unwrap_or_default();
-            (hits.fill || hits.stroke).then(|| Target {
+            Some(Target {
                 node,
                 hits,
                 path: path(&shape.commands),
@@ -158,6 +158,40 @@ impl SvgMap {
         self.bounds.get(&node).copied()
     }
 
+    fn outline(&self, node: NodeId) -> Option<&BezPath> {
+        let target = self.targets.iter().find(|target| target.node == node);
+        target.map(|target| &target.path)
+    }
+
+    /// How long the outline of a shape is, in its own coordinates.
+    pub fn length(&self, node: NodeId) -> f64 {
+        let outline = self.outline(node);
+        outline.map_or(0.0, |path| path.perimeter(ACCURACY))
+    }
+
+    /// The point this far along the outline of a shape, or at its end.
+    pub fn point_at(&self, node: NodeId, length: f64) -> Option<Point> {
+        let mut left = length.max(0.0);
+        let mut found = None;
+        for segment in self.outline(node)?.segments() {
+            let whole = segment.arclen(ACCURACY);
+            let at = if left < whole {
+                segment.eval(segment.inv_arclen(left, ACCURACY))
+            } else {
+                segment.end()
+            };
+            found = Some(Point {
+                x: at.x as f32,
+                y: at.y as f32,
+            });
+            if left < whole {
+                break;
+            }
+            left -= whole;
+        }
+        found
+    }
+
     /// The elements at a point of the SVG, topmost first.
     pub fn hits(&self, point: Point) -> Vec<NodeId> {
         let mut found = Vec::new();
@@ -170,11 +204,17 @@ impl SvgMap {
     }
 }
 
+/// Of the lengths of curves.
+const ACCURACY: f64 = 1e-3;
+
 /// How far from an edge a point is on it, against rounding.
 const EDGE: f64 = 1e-4;
 
 impl Target {
     fn contains(&self, point: Point) -> bool {
+        if !self.hits.fill && !self.hits.stroke {
+            return false;
+        }
         let Some(local) = into_shape(&self.shape, point) else {
             return false;
         };
