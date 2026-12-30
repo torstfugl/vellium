@@ -497,18 +497,20 @@ Each library the README names has an app in `apps/` (`lib-*`, `shadcn`, `workben
 | React Router, TanStack Router | History API, `popstate`, `location` | TIER 1 Deep links arrive as a launch argument. |
 | Tailwind CSS v4, CSS Modules | Compiled CSS | TIER 1 Container-query utilities need tier 2. |
 | emotion, styled-components | `<style>` elements, `insertRule` | TIER 1 |
-| Radix UI, Floating UI, shadcn/ui | Portals, focus scopes, `getBoundingClientRect`, ResizeObserver, pointer events on `document` | TIER 1 |
+| Radix UI, Floating UI, shadcn/ui | Portals, focus scopes, `getBoundingClientRect`, ResizeObserver, pointer events on `document` | TIER 1 Checked by `apps/lib-radix`, `apps/lib-cmdk`, `apps/lib-sonner` and `apps/lib-base-ui` against Chromium (menus, selects, dialogs, sliders, tooltips, toasts, a command palette): markup, boxes, focus and selection match. |
 | React Hook Form, Formik | Form elements, `input` events, refs | TIER 1 |
-| TanStack Virtual, react-window | `scrollTop`, `scroll` events, ResizeObserver | TIER 1 Scroll reads can lag the compositor by a frame. |
-| Recharts, visx | SVG elements, `getBBox`, text measurement | TIER 1 |
-| Motion (Framer Motion) | rAF and style writes; `element.animate()` for hardware-accelerated values | TIER 1 |
+| TanStack Virtual, react-window | `scrollTop`, `scroll` events, ResizeObserver | TIER 1 Checked by `apps/lib-tanstack-table` against Chromium (1,000 virtual rows with sticky headers, sorting, filters, resizing and a group table). Scroll reads can lag the compositor by a frame. |
+| Recharts, visx | SVG elements, `getBBox`, text measurement | TIER 1 Checked by `apps/lib-recharts` against Chromium (line, pie, bar and area charts, tooltips, a brush, legends). visx is not checked. Patterns, masks and filters in inline SVG are not drawn. |
+| Motion (Framer Motion) | rAF and style writes; `element.animate()` for hardware-accelerated values | TIER 1 Checked by `apps/lib-motion` against Chromium (layout animations, gestures, drags, presence, scroll progress, `pathLength`) where animations come to rest. |
 | Chart.js, Konva | Canvas 2D | TIER 1 Canvas 2D is built, as Excalidraw uses it; these libraries are not checked yet. |
 | Monaco Editor | Range and caret hit testing, Selection, `MouseEvent.pageX`, the editor worker, `@font-face`, Shadow DOM for its context menu, `execCommand('copy')` | TIER 1 Checked by `apps/workbench` against Chromium (editing, completion, hover, find, context menu, diff editor): DOM state matches; glyph positions still differ slightly because inline text widths are not rounded to 1/64 px. |
 | xterm.js | Hidden-textarea input, `document.hasFocus`, character measurement, ResizeObserver | TIER 1 Checked by `apps/workbench` against Chromium, and in a full IDE with a real PTY. Without `OffscreenCanvas` it measures cells from a DOM span, 7.8125 px wide against Chromium's 7.8. |
 | KaTeX | `@font-face` weights and styles, inline tables, fractional `vertical-align` | TIER 1 Checked by `apps/lib-katex` against Chromium (a formula gallery and a live `katex.render` preview): markup and computed styles match; screenshots differ by about 0.57% because inline text widths are not rounded to 1/64 px, and the √ stroke is slightly heavier. |
 | marked, DOMPurify | `document.implementation`, NodeIterator, `<template>`, the `align` attribute of table cells | TIER 1 DOMPurify sanitizes its XSS test payloads exactly as in Chromium (`apps/lib-markdown`). |
 | ProseMirror | `contenteditable`, Selection, Range, MutationObserver, composition events | TIER 1 Checked by `apps/lib-prosemirror` against Chromium (typing, marks, lists, an inline atom, undo, mouse selection, drag, paste, IME): the document, selection and DOM match. |
-| Lexical, Slate, TipTap | `contenteditable`, Selection, Range, `beforeinput` | LATER Not checked yet. |
+| Lexical, CodeMirror 6 | `contenteditable`, Selection, Range, `beforeinput`, range rects | TIER 1 Checked by `apps/lib-lexical` and `apps/lib-codemirror` against Chromium (typing, marks, lists, copy and paste, IME, several cursors, search, folding, completion): the document, selection and DOM match. |
+| dnd-kit, react-resizable-panels, React Day Picker | Pointer capture, `getBoundingClientRect`, key events | TIER 1 Checked by `apps/lib-dnd-kit`, `apps/lib-resizable-panels` and `apps/lib-day-picker` against Chromium. |
+| Slate, TipTap | `contenteditable`, Selection, Range, `beforeinput` | LATER Not checked yet. |
 | three.js, react-three-fiber | WebGL | NO Use `<GpuView>` (§13, planned), or the WebGPU renderer once `navigator.gpu` lands. |
 
 ## §12 Toolchain
