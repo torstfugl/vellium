@@ -356,12 +356,12 @@ Five sources feed one cascade, which has four consumers. Inline styles arrive as
 
 | Area | Tier 1 · v1 | Tier 2 · planned | Not planned |
 | --- | --- | --- | --- |
-| Selectors, cascade | Everything Stylo supports, including `:has()`, `:is()`, `:where()`, `:focus-visible`, `@layer`, `@supports`, `@property` |  |  |
+| Selectors, cascade | Everything Stylo supports, including `:has()`, `:is()`, `:where()`, `:focus-visible`, `@import`, `@layer`, `@scope`, `@supports`, `@property` |  |  |
 | Values | Custom properties, `calc()` `min()` `max()` `clamp()`, `color-mix()`, `oklch()` `oklab()` `lab()`, `rem` `dvh` `svh` `lvh` |  |  |
 | Layout | block, inline, inline-block, flex, grid, table (CSS Tables 3 column widths, cell alignment, anonymous boxes, collapsed borders, `<col>` widths, transforms and effects on rows), `contents`, `float` and `clear`, all `position` values, overflow, `aspect-ratio`, `gap`, `z-index`, `contain`, size and style container queries | `shape-outside`, table captions, subgrid, anchor positioning | Multi-column, vertical writing modes, regions, shapes |
 | Text | `font-*`, variable fonts, `@font-face` (WOFF2, TTF, OTF) with weight, style and `unicode-range` matching, synthetic bold and italic (`font-synthesis`), font-relative units (`ex`, `ch`, `cap`, `ic`) from the primary font, `line-height`, spacing, `white-space`, `word-break`, `overflow-wrap`, `text-overflow: ellipsis`, decorations, `text-shadow`, bidi | `-webkit-line-clamp`, `hyphens`, `text-wrap: balance \| pretty`, ruby | Vertical text |
 | Paint | Backgrounds with linear, radial and conic gradients; borders (solid, dashed, dotted, double); `border-radius`; `box-shadow`; `outline`; `opacity`; 2D and 3D transforms; `backface-visibility`; `filter`; `backdrop-filter`; `mix-blend-mode`; `clip-path`; `cursor`; `pointer-events` | `accent-color`, `mask-image`, `border-image`, `background-blend-mode` |  |
-| Motion | Transitions, `@keyframes`, the Web Animations API, `will-change`. The compositor runs `transform`, `opacity` and `filter`; the document thread runs the rest | Scroll-driven animations, view transitions |  |
+| Motion | Transitions, also of `display` and `overlay` and from `@starting-style`, `@keyframes`, the Web Animations API, `will-change`. The compositor runs `transform`, `opacity` and `filter`; the document thread runs the rest | Scroll-driven animations, view transitions |  |
 | Media queries | Width, height, orientation, `prefers-color-scheme`, `prefers-reduced-motion`, `prefers-contrast`, resolution, `hover`, `pointer` |  | Print, `@page` |
 
 Tailwind CSS v4 output needs `@layer`, `@property`, `oklch()` and `color-mix()`, and its container-query utilities need `@container`, all tier 1. When layout or paint ignores a computed value, the dev build warns once per property and stylesheet location.
