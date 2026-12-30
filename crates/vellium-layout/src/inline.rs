@@ -2422,7 +2422,7 @@ impl BoxTree<'_> {
                     .as_ref()
                     .is_some_and(|new| !Arc::ptr_eq(new, &old))
             {
-                lists.forget(&old);
+                lists.forget(&old, &inline.sources);
             }
             // They come later where workers still look for lines.
             if self.placing

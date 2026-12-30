@@ -190,10 +190,18 @@ pub(crate) struct Lists {
     /// The lines that no thread has yet, and how much text is on them.
     part: Part,
     bytes: usize,
-    /// The pieces of each paragraph on their way, by its layout. All that is
-    /// about a layout keeps it, so no other gets its address.
-    waiting: FxHashMap<*const TextLayout<TextBrush>, Pieces>,
+    /// The pieces of each paragraph on their way.
+    waiting: FxHashMap<Key, Pieces>,
     lister: Lister,
+}
+
+/// The addresses of the layout of a paragraph and of its sources. What is about
+/// them keeps both, so nothing else gets these. Two paragraphs in one block can
+/// have the same text and then share a layout.
+type Key = (*const TextLayout<TextBrush>, *const Sources);
+
+fn key(layout: &Arc<TextLayout<TextBrush>>, sources: &Arc<Sources>) -> Key {
+    (Arc::as_ptr(layout), Arc::as_ptr(sources))
 }
 
 #[derive(Default)]
@@ -204,8 +212,8 @@ struct Pieces {
 
 impl Lists {
     /// Forgets the lines of a layout that has made room for another.
-    pub fn forget(&mut self, layout: &Arc<TextLayout<TextBrush>>) {
-        self.waiting.remove(&Arc::as_ptr(layout));
+    pub fn forget(&mut self, layout: &Arc<TextLayout<TextBrush>>, sources: &Arc<Sources>) {
+        self.waiting.remove(&key(layout, sources));
     }
 
     /// Adds a paragraph. A thread gets about `each` bytes of text at once.
@@ -216,7 +224,7 @@ impl Lists {
         bytes: usize,
         each: usize,
     ) {
-        let key = Arc::as_ptr(layout);
+        let key = key(layout, sources);
         if self.waiting.contains_key(&key) {
             return;
         }
@@ -256,9 +264,13 @@ impl Lists {
     }
 
     /// All lines of a paragraph, if it was added and no thread is stuck with it.
-    pub fn take(&mut self, layout: &Arc<TextLayout<TextBrush>>) -> Option<Vec<Listed>> {
-        let key = Arc::as_ptr(layout);
-        while self.waiting.get(&key)?.missing > 0 {
+    pub fn take(
+        &mut self,
+        layout: &Arc<TextLayout<TextBrush>>,
+        sources: &Arc<Sources>,
+    ) -> Option<Vec<Listed>> {
+        let wanted = key(layout, sources);
+        while self.waiting.get(&wanted)?.missing > 0 {
             let queue = self.queue.as_mut()?;
             let done = match queue.ready() {
                 Some(done) => done,
@@ -271,7 +283,7 @@ impl Lists {
                 // A paragraph that got other lines and then these again has the
                 // same pieces twice.
                 let start = lines.range.start;
-                if let Some(pieces) = self.waiting.get_mut(&Arc::as_ptr(&lines.layout))
+                if let Some(pieces) = self.waiting.get_mut(&key(&lines.layout, &lines.sources))
                     && (pieces.done.iter()).all(|(lines, _)| lines.range.start != start)
                 {
                     pieces.missing -= 1;
@@ -279,7 +291,7 @@ impl Lists {
                 }
             }
         }
-        let mut done = self.waiting.remove(&key)?.done;
+        let mut done = self.waiting.remove(&wanted)?.done;
         done.sort_unstable_by_key(|(lines, _)| lines.range.start);
         done.into_iter()
             .map(|(_, listed)| listed)

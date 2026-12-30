@@ -226,7 +226,7 @@ impl Emitter<'_, '_> {
         let mut with_blocks = WithBlocks::default();
         let mut strips = Vec::new();
         let lists = self.tree.lists.as_mut();
-        let listed = lists.and_then(|lists| lists.take(&layout));
+        let listed = lists.and_then(|lists| lists.take(&layout, &inline.sources));
         // They are for these lines if nothing in them is painted in its own way.
         let listed = listed.filter(|_| highlight.is_none() && !inline.has_marker());
         let mut listed = listed.map(Vec::into_iter);

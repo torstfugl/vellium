@@ -8,8 +8,9 @@ use std::{
 
 use vellium_layout::StaticDocument;
 use vellium_types::{
-    Size,
+    NodeId, Size,
     engine::{DocumentEngine, FrameInput},
+    fragment::FragmentContent,
     render::{ResourceMessage, ResourceUpdate, resource_channel},
 };
 
@@ -329,6 +330,44 @@ fn threads_shape_text_as_one_does() {
                 assert_eq!(one.len(), other.len(), "{place}");
             }
         });
+    }
+}
+
+/// Two paragraphs with the same text in one block share a layout, but each is of
+/// another node. A line below all of them has the last one listed first.
+#[test]
+fn paragraphs_with_the_same_text_keep_their_own_nodes() {
+    let pack = pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let page = edits.element(BODY, "div", &[]);
+    let mut texts = Vec::new();
+    for index in 0..100 {
+        let block = edits.element(page, "div", &[]);
+        let text = format!("the same text again in the block with the number {index}");
+        // The first line of a block can be another than those after it.
+        for _ in 0..3 {
+            texts.push(NodeId::from_raw(edits.text(block, &text)));
+            edits.element(block, "div", &[]);
+        }
+    }
+    for style in ["", "text-decoration: underline"] {
+        edits.attribute(page, "style", style);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let fragments = engine.snapshot().0.nodes.values();
+        let mut shown: Vec<_> = fragments
+            .filter_map(|fragment| match &fragment.content {
+                FragmentContent::Text(runs) => {
+                    Some((fragment.owner, runs[0].source_ranges[0].node))
+                }
+                _ => None,
+            })
+            .collect();
+        shown.sort_unstable();
+        assert!(shown.into_iter().eq(texts.iter().map(|&text| (text, text))));
     }
 }
 
