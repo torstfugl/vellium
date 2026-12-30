@@ -329,6 +329,11 @@ fn text_in_a_flex_box_keeps_its_line_breaks() {
 }
 
 #[test]
+fn grids_measure_as_in_chromium() {
+    check_cases(include_str!("grids.jsonl"));
+}
+
+#[test]
 fn kerning_and_first_letters_are_as_in_chromium() {
     check_cases(include_str!("characters.jsonl"));
 }
