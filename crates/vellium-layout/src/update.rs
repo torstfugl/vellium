@@ -30,6 +30,7 @@ use crate::{
     reach::Transformed,
     relative::Mover,
     scrollbars::{self, Bars, Carried},
+    shaping::Ahead,
     splice::{self, Splice, SpliceFallback},
     stacks::Spliced,
     tree::{BoxNode, BoxTree, Boxes, Content, Replacement},
@@ -79,6 +80,8 @@ impl LayoutEngine {
         let theme = (!self.hide_scrollbars).then_some(self.scrollbar_theme);
         let mut retained = self.retained.take();
         let mut tree = BoxTree::new(&mut self.fonts, &mut self.lines);
+        tree.ahead = (!self.one_text_thread).then(|| Ahead::new(self.text_part));
+        tree.lists = (!self.one_text_thread).then(Default::default);
         let mut principals = Principals::default();
         let mut bars = Bars::default();
         let mut sticky = FxHashSet::default();
@@ -211,9 +214,7 @@ impl LayoutEngine {
         }
         tree.update_stacks(&fresh, &rebuilt, spliced, !self.flat_stacks);
         let boxes_done = timer();
-        if !self.one_text_thread {
-            tree.shape_ahead(&fresh);
-        }
+        tree.shape_ahead(&fresh);
         if full || resized || parts_moved || !answering.is_empty() {
             scrollbars::layout(
                 &mut tree,
@@ -252,9 +253,7 @@ impl LayoutEngine {
             fragments,
             &mut self.out,
         );
-        if !self.one_text_thread {
-            emitter.list_ahead(root);
-        }
+        emitter.list_ahead(root);
         emitter.emit(root, stable);
         let emitted = taffy_done.map(|done| done.elapsed());
         tree.counts.fragments_changed = fragments

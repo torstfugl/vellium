@@ -237,25 +237,32 @@ impl Way<'_> {
     }
 }
 
+enum Threads {
+    Usual,
+    One,
+    AsOnLongPages,
+}
+
 /// Lays out one random page in each way, and again after each of its edits.
 fn run(
     seed: u64,
     pack: &vellium_assets::Pack,
-    ways: &[bool],
+    ways: &[Threads],
     mut check: impl FnMut(Vec<String>, &str),
 ) {
     let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut ways: Vec<_> = ways
         .iter()
-        .map(|&threads| {
+        .map(|threads| {
             let (send, updates) = resource_channel();
             let url = "https://app.test/index.html".parse().unwrap();
-            Way {
-                engine: StaticDocument::from_pack(pack, url, send)
-                    .unwrap()
-                    .with_text_threads(threads),
-                updates,
-            }
+            let engine = StaticDocument::from_pack(pack, url, send).unwrap();
+            let engine = match threads {
+                Threads::Usual => engine,
+                Threads::One => engine.with_text_threads(false),
+                Threads::AsOnLongPages => engine.with_text_parts(150),
+            };
+            Way { engine, updates }
         })
         .collect();
     let mut edits = Edits::new();
@@ -310,12 +317,17 @@ fn pack() -> vellium_assets::Pack {
 fn threads_shape_text_as_one_does() {
     let pack = pack();
     for seed in super::incremental::seeds("0..6") {
-        run(seed, &pack, &[true, false], |pages, place| {
-            let [a, b] = &pages[..] else { unreachable!() };
-            let mut lines = a.lines().zip(b.lines());
-            let differs = lines.find(|(a, b)| a != b);
-            assert!(differs.is_none(), "{place}: {differs:#?}");
-            assert_eq!(a.len(), b.len(), "{place}");
+        let ways = [Threads::One, Threads::Usual, Threads::AsOnLongPages];
+        run(seed, &pack, &ways, |pages, place| {
+            let [one, others @ ..] = &pages[..] else {
+                unreachable!()
+            };
+            for other in others {
+                let mut lines = one.lines().zip(other.lines());
+                let differs = lines.find(|(a, b)| a != b);
+                assert!(differs.is_none(), "{place}: {differs:#?}");
+                assert_eq!(one.len(), other.len(), "{place}");
+            }
         });
     }
 }
@@ -330,7 +342,9 @@ fn digests_of_text_pages() {
     let mut lines = String::new();
     for seed in super::incremental::seeds("0..200") {
         let mut hash = DefaultHasher::new();
-        run(seed, &pack, &[true], |pages, _| pages.hash(&mut hash));
+        run(seed, &pack, &[Threads::Usual], |pages, _| {
+            pages.hash(&mut hash)
+        });
         writeln!(lines, "{seed} {:016x}", hash.finish()).unwrap();
     }
     std::fs::write(path, lines).unwrap();

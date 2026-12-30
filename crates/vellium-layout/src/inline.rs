@@ -19,6 +19,7 @@ use vellium_types::{NodeId, fragment::TextRange};
 use crate::{
     Css, Id, beside,
     fragments::Placed,
+    fragments::glyphs::list_new,
     relative::{Mover, Relative},
     shaping::{self, Paragraph, RunStyles, ShapingCache, ShapingStyle, Span},
     sources::{Source, Sources},
@@ -240,6 +241,8 @@ pub(crate) struct Inline {
     pub(crate) continues: bool,
     pub(crate) layout: Option<Arc<TextLayout<TextBrush>>>,
     unbroken: Option<Shaped>,
+    /// Where the shaped text will be that another thread is at.
+    ahead: Option<shaping::Ticket>,
     pub(crate) overflow_marker: Option<Box<OverflowMarker>>,
     /// The last line that `-webkit-line-clamp` shows of text that goes on, and
     /// its ellipsis.
@@ -295,6 +298,24 @@ struct Shaped {
 }
 
 impl Shaped {
+    /// Another thread's layout of a paragraph, which others can have too if it
+    /// `shares` them.
+    fn shared(
+        shapes: &mut ShapingCache,
+        paragraph: &Paragraph,
+        layout: TextLayout<TextBrush>,
+        shares: bool,
+    ) -> Self {
+        let layout = Arc::new(layout);
+        if shares {
+            shapes.insert(paragraph, &layout);
+        }
+        Self {
+            boxes: paragraph.boxes.clone(),
+            layout,
+        }
+    }
+
     /// Gives the boxes their sizes. Tells whether that was all to do, as the
     /// text around them stays as it is shaped.
     fn fit<'a>(&mut self, boxes: impl ExactSizeIterator<Item = &'a InlineBox> + Clone) -> bool {
@@ -601,6 +622,7 @@ impl Inline {
             continues: false,
             layout: None,
             unbroken: None,
+            ahead: None,
             overflow_marker: None,
             last_shown: None,
             full_height: None,
@@ -1366,11 +1388,91 @@ impl BoxTree<'_> {
         Some((object, layout))
     }
 
+    /// Has other threads shape the text of a new paragraph, if there is much text
+    /// of others before it.
+    pub(crate) fn note_text(&mut self, id: Id) {
+        let Content::Inline(inline) = &self.boxes[id].content else {
+            return;
+        };
+        let bytes = inline.text.len();
+        if let Some(ahead) = &mut self.ahead
+            && ahead.note(id, bytes)
+        {
+            self.send_ahead();
+        }
+    }
+
+    /// Hands the paragraphs noted since the last time to other threads.
+    fn send_ahead(&mut self) {
+        let Some(mut ahead) = self.ahead.take() else {
+            return;
+        };
+        let mut part = Vec::with_capacity(ahead.boxes.len());
+        for id in std::mem::take(&mut ahead.boxes) {
+            // Another box can have taken the place of the noted one since.
+            if let Some(paragraph) = self.unshaped(id, &mut ahead) {
+                let ticket = ahead.ticket();
+                part.push((ticket, paragraph));
+                let Content::Inline(inline) = &mut self.boxes[id].content else {
+                    unreachable!("a paragraph")
+                };
+                inline.ahead = Some(ticket);
+            }
+        }
+        ahead.send(part, self.fonts);
+        self.ahead = Some(ahead);
+    }
+
+    /// What to shape for a paragraph, unless it is shaped or about to be. That
+    /// goes too for one with the text of an earlier one, whose layout it shares later
+    /// on.
+    fn unshaped(&mut self, id: Id, ahead: &mut shaping::Ahead) -> Option<Paragraph> {
+        let node = self.boxes.get(id)?;
+        let (Content::Inline(inline), Some(css)) = (&node.content, &node.css) else {
+            return None;
+        };
+        if inline.unbroken.is_some()
+            || inline.ahead.is_some_and(|ticket| ahead.is_from(ticket))
+            || inline.text.is_empty()
+            || self.lines.shaped(node.owner, inline, css).is_some()
+        {
+            return None;
+        }
+        let place = |object: &Object| {
+            let Object { index, kind, .. } = *object;
+            let flat = self.flat_object(object.id, kind, index, None);
+            // The size of any other box comes later.
+            flat.map_or_else(
+                || unsized_object(object.id, kind, index),
+                |(object, _)| object,
+            )
+        };
+        let boxes = inline.objects.iter().map(place).collect();
+        let styles = &mut self.lines.styles;
+        let paragraph = inline.paragraph((node.owner, css), boxes, styles, self.fonts);
+        let known = inline.shares_shaping()
+            && (!ahead.texts.insert(Arc::clone(&inline.text))
+                || (self.lines.shapes)
+                    .get(&inline.text, &paragraph.style)
+                    .is_some());
+        (!known).then_some(paragraph)
+    }
+
     /// Shapes the text of new paragraphs on several threads, if there is much
     /// of it. What depends on the width follows when their layout asks for it.
     pub(crate) fn shape_ahead(&mut self, fresh: &[Id]) {
+        let Some(mut ahead) = self.ahead.take() else {
+            return;
+        };
+        if ahead.is_on() {
+            // The rest follows while this thread begins with the layout.
+            ahead.boxes.extend_from_slice(fresh);
+            self.ahead = Some(ahead);
+            self.send_ahead();
+            return;
+        }
         let mut bytes = 0;
-        let waits = |id: &&Id| match &self[**id].content {
+        let waits = |id: &&Id| match &self.boxes[**id].content {
             Content::Inline(inline) if inline.unbroken.is_none() => {
                 bytes += inline.text.len();
                 !inline.text.is_empty()
@@ -1383,38 +1485,11 @@ impl BoxTree<'_> {
         }
         let mut ids = Vec::with_capacity(waiting.len());
         let mut paragraphs = Vec::with_capacity(waiting.len());
-        let mut texts = HashSet::new();
         for id in waiting {
-            let node = &self.boxes[id];
-            let (Content::Inline(inline), Some(css)) = (&node.content, &node.css) else {
-                continue;
-            };
-            if self.lines.shaped(node.owner, inline, css).is_some() {
-                continue;
+            if let Some(paragraph) = self.unshaped(id, &mut ahead) {
+                ids.push(id);
+                paragraphs.push(paragraph);
             }
-            let place = |object: &Object| {
-                let Object { index, kind, .. } = *object;
-                let flat = self.flat_object(object.id, kind, index, None);
-                // The size of any other box comes later.
-                flat.map_or_else(
-                    || unsized_object(object.id, kind, index),
-                    |(object, _)| object,
-                )
-            };
-            let boxes = inline.objects.iter().map(place).collect();
-            let styles = &mut self.lines.styles;
-            let paragraph = inline.paragraph((node.owner, css), boxes, styles, self.fonts);
-            // Those with the same text share the first one's layout later on.
-            if inline.shares_shaping()
-                && (!texts.insert(Arc::clone(&inline.text))
-                    || (self.lines.shapes)
-                        .get(&inline.text, &paragraph.style)
-                        .is_some())
-            {
-                continue;
-            }
-            ids.push(id);
-            paragraphs.push(paragraph);
         }
         let (paragraphs, shaped) = shaping::shape_all(paragraphs, self.fonts);
         for ((id, paragraph), layout) in ids.into_iter().zip(&*paragraphs).zip(shaped) {
@@ -1422,15 +1497,30 @@ impl BoxTree<'_> {
             else {
                 continue;
             };
-            let layout = Arc::new(layout);
-            self.counts.paragraphs_shaped += 1;
-            if inline.shares_shaping() {
-                self.lines.shapes.insert(paragraph, &layout);
-            }
-            inline.unbroken = Some(Shaped {
-                boxes: paragraph.boxes.clone(),
+            inline.unbroken = Some(Shaped::shared(
+                &mut self.lines.shapes,
+                paragraph,
                 layout,
-            });
+                inline.shares_shaping(),
+            ));
+            self.counts.paragraphs_shaped += 1;
+        }
+    }
+
+    /// Takes the shaped text that another thread made for the paragraph.
+    fn take_shaped(&mut self, inline: &mut Inline) {
+        let ticket = inline.ahead.take().filter(|_| inline.unbroken.is_none());
+        let ahead = self.ahead.as_mut();
+        if let Some((ticket, ahead)) = ticket.zip(ahead)
+            && let Some((paragraph, layout)) = ahead.take(ticket, self.fonts)
+        {
+            self.counts.paragraphs_shaped += 1;
+            inline.unbroken = Some(Shaped::shared(
+                &mut self.lines.shapes,
+                &paragraph,
+                layout,
+                inline.shares_shaping(),
+            ));
         }
     }
 
@@ -1445,6 +1535,7 @@ impl BoxTree<'_> {
         let Content::Inline(mut inline) = content else {
             unreachable!("inline layout expected")
         };
+        self.take_shaped(&mut inline);
         let css = self[id].css.clone().expect("inline formatting style");
         let owner = self[id].owner;
         let width = available.width.into_option();
@@ -2150,6 +2241,12 @@ impl BoxTree<'_> {
                 shaped.layout = Arc::clone(&layout);
             }
             inline.layout = Some(layout);
+            if self.placing
+                && let Some(ahead) = self.ahead.as_ref().filter(|ahead| ahead.is_on())
+                && let Some(lists) = &mut self.lists
+            {
+                list_new(lists, &inline, ahead.part);
+            }
         }
         self[id].content = Content::Inline(inline);
         InlineOutput {

@@ -957,6 +957,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.tree[id].claims = taffy::ContainingBlockClaims::NONE;
         self.tree[id].children = children;
         self.tree[parent].children.push(id);
+        self.tree.note_text(id);
     }
 
     /// Floats with no line to be on are blocks like others.

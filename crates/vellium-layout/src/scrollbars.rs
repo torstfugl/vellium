@@ -735,7 +735,13 @@ pub(crate) fn layout(
     // keep the document thread in layout.
     let mut remaining = bars.0.len().saturating_mul(6);
     relayout(tree, rebuilt);
+    let mut again = false;
     loop {
+        if std::mem::replace(&mut again, true)
+            && let Some(lists) = &mut tree.lists
+        {
+            lists.restart();
+        }
         layout_root(tree);
         if remaining == 0 {
             break;

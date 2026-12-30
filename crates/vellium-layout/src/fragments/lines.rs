@@ -14,7 +14,7 @@ use vellium_types::{
 
 use super::{
     Around, Emitter, Output, caret,
-    glyphs::{Lister, RunGlyphs, Shown},
+    glyphs::{Listed, Lister, RunGlyphs, Shown},
     highlight, simple_fragment,
 };
 use crate::{
@@ -217,7 +217,8 @@ impl Emitter<'_, '_> {
         let mut next_piece = 0;
         let mut with_blocks = WithBlocks::default();
         let mut strips = Vec::new();
-        let listed = self.glyphs.remove(&node);
+        let lists = self.tree.lists.as_mut();
+        let listed = lists.and_then(|lists| lists.take(&layout));
         // They are for these lines if nothing in them is painted in its own way.
         let listed = listed.filter(|_| highlight.is_none() && !inline.has_marker());
         let mut listed = listed.map(Vec::into_iter);
@@ -278,7 +279,19 @@ impl Emitter<'_, '_> {
             }
             // The spaces where the line wraps can be far from the text before them.
             let mut hanging = Vec::new();
-            for item in line.items() {
+            let mut items = listed.is_none().then(|| line.items());
+            let mut next = || match (&mut listed, &mut items) {
+                (Some(listed), _) => match listed.next()? {
+                    Listed::Text(place, glyphs) => {
+                        let run = line.glyph_run(&place).expect("a run on this line");
+                        Some((PositionedLayoutItem::GlyphRun(run), Some(glyphs)))
+                    }
+                    Listed::Box(item) => Some((PositionedLayoutItem::InlineBox(item), None)),
+                    Listed::End => None,
+                },
+                (None, items) => Some((items.as_mut()?.next()?, None)),
+            };
+            while let Some((item, known)) = next() {
                 match item {
                     PositionedLayoutItem::InlineBox(item) => {
                         let child = Id::from(item.id as usize);
@@ -315,7 +328,6 @@ impl Emitter<'_, '_> {
                     }
                     PositionedLayoutItem::GlyphRun(item) => {
                         let run = item.run();
-                        let known = listed.as_mut().and_then(Iterator::next);
                         let RunGlyphs {
                             mut glyphs,
                             selected: mut selected_glyphs,

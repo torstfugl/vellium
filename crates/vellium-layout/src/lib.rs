@@ -100,6 +100,8 @@ pub struct LayoutEngine {
     flat_stacks: bool,
     /// Shapes all text on this thread.
     one_text_thread: bool,
+    /// How much text goes to another thread at once instead of the usual, in tests.
+    text_part: Option<usize>,
     counts: LayoutCounts,
     /// The scrollbars the next update starts with, in tests.
     start: Option<scrollbars::Carried>,

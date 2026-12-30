@@ -154,6 +154,32 @@ impl<'a, B: Brush> Line<'a, B> {
     }
 }
 
+/// Vellium: what is worked out for a [`GlyphRun`], to have it again without another walk over
+/// the line.
+#[derive(Clone, Debug)]
+pub struct GlyphRunPlace {
+    item: u32,
+    style_index: u16,
+    shaped_clusters: Range<u32>,
+    offset: f32,
+    baseline: f32,
+    advance: f32,
+}
+
+impl<'a, B: Brush> Line<'a, B> {
+    /// Vellium: the glyph run at a place that came from this line of the same layout.
+    pub fn glyph_run(&self, place: &GlyphRunPlace) -> Option<GlyphRun<'a, B>> {
+        Some(GlyphRun {
+            run: self.item(place.item as usize)?.run()?,
+            style_index: place.style_index,
+            shaped_clusters: place.shaped_clusters.clone(),
+            offset: place.offset,
+            baseline: place.baseline,
+            advance: place.advance,
+        })
+    }
+}
+
 /// Metrics information for a line.
 ///
 /// A line has an inline axis and a block axis. The inline axis runs along a line of a text; the
@@ -302,6 +328,18 @@ impl<'a, B: Brush> GlyphRun<'a, B> {
     /// Returns the underlying run.
     pub fn run(&self) -> &Run<'a, B> {
         &self.run
+    }
+
+    /// Vellium: what [`Line::glyph_run`] makes this run from again.
+    pub fn place(&self) -> GlyphRunPlace {
+        GlyphRunPlace {
+            item: self.run.index,
+            style_index: self.style_index,
+            shaped_clusters: self.shaped_clusters.clone(),
+            offset: self.offset,
+            baseline: self.baseline,
+            advance: self.advance,
+        }
     }
 
     /// Returns the associated style.

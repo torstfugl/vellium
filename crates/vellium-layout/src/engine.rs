@@ -735,6 +735,14 @@ impl<'pack> StaticDocument<'pack> {
         self
     }
 
+    /// Gives other threads this many bytes of text at once, so that small pages
+    /// go the way of long ones.
+    #[doc(hidden)]
+    pub fn with_text_parts(mut self, bytes: usize) -> Self {
+        self.layout.text_part = Some(bytes);
+        self
+    }
+
     /// Lays long block stacks out in segments, or flat to compare with.
     pub fn with_stack_segments(mut self, segments: bool) -> Self {
         self.layout.flat_stacks = !segments;

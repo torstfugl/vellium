@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: MIT
 //! Shapes paragraphs. Many new ones are shaped on several threads before their
 //! layout asks for them.
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 use parley::{
     BaseDirection, FontContext, InlineBox, Layout as TextLayout, LayoutContext, VerticalAlign,
 };
 use rustc_hash::FxHashMap;
 use style::properties::ComputedValues;
-use vellium_text::{Fonts, TextBrush};
+use vellium_text::{Fonts, Shapers, TextBrush};
 use vellium_types::NodeId;
 
 use crate::{
-    Css,
+    Css, Id,
     inline::KEPT_STYLES,
-    sharing::{self, Share},
+    sharing::{self, Queue, Share, Worker},
 };
 
 type RunStyle = parley::TextStyle<'static, 'static, TextBrush>;
@@ -201,6 +208,144 @@ impl ShapingCache {
     pub fn finish_layout(&mut self) {
         self.0.retain(|_, shaped| std::mem::take(&mut shaped.used));
     }
+}
+
+/// How much text goes to a worker at once while boxes are built.
+const PART: usize = 12_000;
+
+/// The number of a paragraph in [`Ahead`]. No two in the process are the same.
+pub(crate) type Ticket = u64;
+
+fn next_ticket() -> Ticket {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+type ShapedAhead = (Ticket, Paragraph, TextLayout<TextBrush>);
+
+/// What a worker shapes at once, and with what.
+struct Part {
+    paragraphs: Vec<(Ticket, Paragraph)>,
+    shapers: Shapers,
+}
+
+/// Shapes the text of a long page on other threads while the document's thread
+/// builds its boxes and lays out what is before it.
+pub(crate) struct Ahead {
+    pub part: usize,
+    queue: Option<Queue<Part, Vec<ShapedAhead>>>,
+    /// The boxes with text that came since the last part went out, and how
+    /// much text that is.
+    pub boxes: Vec<Id>,
+    bytes: usize,
+    first: Ticket,
+    /// The small texts on their way. The same ones share a layout.
+    pub texts: HashSet<Arc<String>>,
+    shaped: ShapedByTicket,
+}
+
+impl Ahead {
+    /// `part` is how much text goes to a worker at once, if not the usual.
+    pub fn new(part: Option<usize>) -> Self {
+        Self {
+            part: part.unwrap_or(PART),
+            queue: None,
+            boxes: Vec::new(),
+            bytes: 0,
+            first: next_ticket(),
+            texts: HashSet::new(),
+            shaped: ShapedByTicket::default(),
+        }
+    }
+
+    /// Adds a box with text. Tells whether there is enough for a part now.
+    pub fn note(&mut self, id: Id, bytes: usize) -> bool {
+        self.boxes.push(id);
+        self.bytes += bytes;
+        self.bytes >= self.part && Queue::<(), ()>::has_helpers()
+    }
+
+    /// Whether anything went to other threads.
+    pub fn is_on(&self) -> bool {
+        self.queue.is_some()
+    }
+
+    pub fn ticket(&self) -> Ticket {
+        next_ticket()
+    }
+
+    /// Whether a ticket is not left from an earlier layout.
+    pub fn is_from(&self, ticket: Ticket) -> bool {
+        ticket > self.first
+    }
+
+    pub fn send(&mut self, paragraphs: Vec<(Ticket, Paragraph)>, fonts: &mut Fonts) {
+        self.bytes = 0;
+        if paragraphs.is_empty() {
+            return;
+        }
+        let part = Part {
+            paragraphs,
+            // A web font can have come with the last paragraphs.
+            shapers: fonts.shapers(),
+        };
+        let help = |worker: Worker<Part, _>| -> Box<dyn FnOnce() + Send> {
+            Box::new(move || {
+                worker.work(|part| {
+                    let mut shaped = Vec::new();
+                    part.shapers
+                        .with(|layout, fonts| shaped = shape_part(part.paragraphs, layout, fonts));
+                    shaped
+                });
+            })
+        };
+        self.queue.get_or_insert_with(Queue::new).push(part, help);
+    }
+
+    /// The shaped paragraph with this ticket. Without one the caller has to
+    /// shape it.
+    pub fn take(
+        &mut self,
+        ticket: Ticket,
+        fonts: &mut Fonts,
+    ) -> Option<(Paragraph, TextLayout<TextBrush>)> {
+        let first = self.first;
+        let queue = self.queue.as_mut().filter(|_| ticket > first)?;
+        loop {
+            while let Some(part) = queue.ready() {
+                store(&mut self.shaped, part);
+            }
+            if let Some(shaped) = self.shaped.remove(&ticket) {
+                return Some(shaped);
+            }
+            let part = match queue.take() {
+                Some(part) => shape_part(part.paragraphs, &mut fonts.layout, &mut fonts.context),
+                None => queue.wait()?,
+            };
+            store(&mut self.shaped, part);
+        }
+    }
+}
+
+type ShapedByTicket = FxHashMap<Ticket, (Paragraph, TextLayout<TextBrush>)>;
+
+fn store(shaped: &mut ShapedByTicket, part: Vec<ShapedAhead>) {
+    shaped.extend(
+        part.into_iter()
+            .map(|(ticket, paragraph, layout)| (ticket, (paragraph, layout))),
+    );
+}
+
+fn shape_part(
+    paragraphs: Vec<(Ticket, Paragraph)>,
+    layout: &mut LayoutContext<TextBrush>,
+    fonts: &mut FontContext,
+) -> Vec<ShapedAhead> {
+    let shape = |(ticket, paragraph): (Ticket, Paragraph)| {
+        let shaped = paragraph.shape(layout, fonts);
+        (ticket, paragraph, shaped)
+    };
+    paragraphs.into_iter().map(shape).collect()
 }
 
 /// The least bytes of text that are worth waking a thread for.

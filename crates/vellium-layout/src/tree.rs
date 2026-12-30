@@ -24,11 +24,12 @@ use crate::{
     controls, css,
     css::Calcs,
     css::stylo::Overflow,
+    fragments::glyphs::Lists,
     inline::{Inline, LineCache},
     reach::{Reach, Transformed, scrolls},
     relative::Mover,
     results::{Question, Results},
-    splice,
+    shaping, splice,
     stacks::{self, Escapes, Held, Stack},
     table,
 };
@@ -52,6 +53,10 @@ pub(crate) struct BoxTree<'a> {
     /// `-webkit-line-clamp`.
     pub clamp: Option<Clamp>,
     pub counts: LayoutCounts,
+    /// `None` to shape all text on this thread.
+    pub ahead: Option<shaping::Ahead>,
+    /// `None` to list all glyphs on this thread.
+    pub lists: Option<Lists>,
     styles: Styles,
 }
 
@@ -451,6 +456,8 @@ impl<'a> BoxTree<'a> {
             transformed: Transformed::default(),
             clamp: None,
             counts: LayoutCounts::default(),
+            ahead: None,
+            lists: None,
             styles: Styles::default(),
         }
     }

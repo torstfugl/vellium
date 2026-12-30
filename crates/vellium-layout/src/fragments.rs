@@ -31,7 +31,7 @@ use crate::{
 
 mod boxes;
 mod caret;
-mod glyphs;
+pub(crate) mod glyphs;
 mod highlight;
 pub(crate) mod ink;
 mod lines;
@@ -278,7 +278,6 @@ pub(crate) struct Emitter<'a, 'b> {
     empty_paint: Arc<PaintValues>,
     paints: Paints,
     recolored: recolor::Recolored,
-    glyphs: glyphs::Listed,
     /// Inline SVGs by their markup. A page repeats its icons.
     drawings: FxHashMap<String, Arc<SvgGeometry>>,
 }
@@ -305,14 +304,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             empty_paint: Arc::default(),
             paints: Paints::default(),
             recolored: Default::default(),
-            glyphs: Default::default(),
             drawings: FxHashMap::default(),
         }
     }
 
-    /// Lists the glyphs of the text to emit on several threads, if there is much.
+    /// Has other threads list the glyphs of the text to emit, if there is much.
     pub fn list_ahead(&mut self, root: Id) {
-        self.glyphs = glyphs::list_ahead(self.tree, self.out, root);
+        glyphs::list_ahead(self.tree, self.out, root);
     }
 
     /// Brings the fragments up to date with the boxes below `root`. `stable`

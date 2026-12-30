@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: MIT
 //! The glyphs of lines, with the text behind each. Those of many paragraphs are
-//! listed on several threads before their fragments are made.
-use std::{collections::hash_map::Entry, ops::Range, sync::Arc};
+//! listed on several threads while others are laid out or get their fragments.
+use std::{ops::Range, sync::Arc};
 
-use parley::{Glyph, Layout as TextLayout, PositionedLayoutItem, layout::GlyphRun};
+use parley::{
+    Glyph, Layout as TextLayout, PositionedInlineBox, PositionedLayoutItem,
+    layout::{GlyphRun, GlyphRunPlace},
+};
 use rustc_hash::FxHashMap;
 use vellium_text::TextBrush;
 use vellium_types::{
@@ -14,7 +17,8 @@ use vellium_types::{
 use super::{Output, lines::only_widened};
 use crate::{
     Id,
-    sharing::{self, Share},
+    inline::Inline,
+    sharing::{self, Queue, Worker},
     sources::Sources,
     tree::{BoxTree, Content},
 };
@@ -22,9 +26,12 @@ use crate::{
 /// The least bytes of text whose glyphs are worth a thread of their own.
 const SHARE: usize = 2000;
 
+/// The most text that a thread lists at once.
+const PART: usize = 12_000;
+
 /// The glyphs of a part of a line with one style, from where the paragraph
 /// starts.
-pub(super) struct RunGlyphs {
+pub(crate) struct RunGlyphs {
     pub glyphs: Box<[PositionedGlyph]>,
     pub selected: Box<[PositionedGlyph]>,
     pub ranges: Box<[TextRange]>,
@@ -116,7 +123,15 @@ impl Lister {
     }
 }
 
-/// Some painted lines of a paragraph.
+/// What is on a line, in its order.
+pub(crate) enum Listed {
+    Text(GlyphRunPlace, RunGlyphs),
+    Box(PositionedInlineBox),
+    /// The line ends here.
+    End,
+}
+
+/// Some lines of a paragraph.
 struct Lines {
     layout: Arc<TextLayout<TextBrush>>,
     sources: Arc<Sources>,
@@ -124,27 +139,163 @@ struct Lines {
 }
 
 impl Lines {
-    fn list(&self, lister: &mut Lister) -> Vec<RunGlyphs> {
-        let lines = self.range.clone();
-        let lines = lines.filter_map(|index| Some((index, self.layout.get(index)?)));
-        let items = lines.flat_map(|(index, line)| line.items().map(move |item| (index, item)));
+    fn list(&self, lister: &mut Lister) -> Vec<Listed> {
         lister.run = None;
-        items
-            .filter_map(|(line, item)| match item {
+        let mut listed = Vec::new();
+        for (index, line) in self
+            .range
+            .clone()
+            .zip(self.layout.lines().skip(self.range.start))
+        {
+            listed.extend(line.items().map(|item| match item {
                 PositionedLayoutItem::GlyphRun(item) => {
-                    Some(lister.list(line, &item, &self.sources, |_, _| Shown::Plain))
+                    let glyphs = lister.list(index, &item, &self.sources, |_, _| Shown::Plain);
+                    Listed::Text(item.place(), glyphs)
                 }
-                PositionedLayoutItem::InlineBox(_) => None,
-            })
-            .collect()
+                PositionedLayoutItem::InlineBox(item) => Listed::Box(item),
+            }));
+            listed.push(Listed::End);
+        }
+        listed
     }
 }
 
-/// The glyphs of the paragraphs whose fragments the next emission makes again,
-/// if there are many.
-pub(super) type Listed = FxHashMap<Id, Vec<RunGlyphs>>;
+/// The lines that a thread lists at once.
+type Part = Vec<Lines>;
+type Done = Vec<(Lines, Vec<Listed>)>;
 
-pub(super) fn list_ahead(tree: &BoxTree<'_>, out: &Output, root: Id) -> Listed {
+fn list(part: Part, lister: &mut Lister) -> Done {
+    let list = |lines: Lines| {
+        let listed = lines.list(lister);
+        (lines, listed)
+    };
+    part.into_iter().map(list).collect()
+}
+
+/// Lists the lines of paragraphs on other threads, while the document's thread
+/// lays out or makes the fragments of what is before them.
+#[derive(Default)]
+pub(crate) struct Lists {
+    queue: Option<Queue<Part, Done>>,
+    /// The lines that no thread has yet, and how much text is on them.
+    part: Part,
+    bytes: usize,
+    /// The pieces of each paragraph on their way, by its layout. All that is
+    /// about a layout keeps it, so no other gets its address.
+    waiting: FxHashMap<*const TextLayout<TextBrush>, Pieces>,
+    lister: Lister,
+}
+
+#[derive(Default)]
+struct Pieces {
+    missing: usize,
+    done: Vec<(Lines, Vec<Listed>)>,
+}
+
+impl Lists {
+    /// Forgets what is not taken, as the layout starts again.
+    pub fn restart(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Adds a paragraph. A thread gets about `each` bytes of text at once.
+    pub fn add(
+        &mut self,
+        layout: &Arc<TextLayout<TextBrush>>,
+        sources: &Arc<Sources>,
+        bytes: usize,
+        each: usize,
+    ) {
+        let key = Arc::as_ptr(layout);
+        if self.waiting.contains_key(&key) {
+            return;
+        }
+        // The lines of a long paragraph can be shared too.
+        let step = layout.len().div_ceil(bytes.div_ceil(each).max(1)).max(1);
+        let mut pieces = Pieces::default();
+        for start in (0..layout.len()).step_by(step) {
+            let end = (start + step).min(layout.len());
+            self.part.push(Lines {
+                layout: Arc::clone(layout),
+                sources: Arc::clone(sources),
+                range: start..end,
+            });
+            pieces.missing += 1;
+            self.bytes += bytes * (end - start) / layout.len();
+            if self.bytes >= each {
+                self.send();
+            }
+        }
+        self.waiting.insert(key, pieces);
+    }
+
+    pub fn send(&mut self) {
+        self.bytes = 0;
+        if self.part.is_empty() {
+            return;
+        }
+        let help = |worker: Worker<Part, Done>| -> Box<dyn FnOnce() + Send> {
+            Box::new(move || {
+                let mut lister = Lister::default();
+                worker.work(|part| list(part, &mut lister));
+            })
+        };
+        self.queue
+            .get_or_insert_with(Queue::new)
+            .push(std::mem::take(&mut self.part), help);
+    }
+
+    /// All lines of a paragraph, if it was added and no thread is stuck with it.
+    pub fn take(&mut self, layout: &Arc<TextLayout<TextBrush>>) -> Option<Vec<Listed>> {
+        let key = Arc::as_ptr(layout);
+        while self.waiting.get(&key)?.missing > 0 {
+            let queue = self.queue.as_mut()?;
+            let done = match queue.ready() {
+                Some(done) => done,
+                None => match queue.take() {
+                    Some(part) => list(part, &mut self.lister),
+                    None => queue.wait()?,
+                },
+            };
+            for (lines, listed) in done {
+                if let Some(pieces) = self.waiting.get_mut(&Arc::as_ptr(&lines.layout)) {
+                    pieces.missing -= 1;
+                    pieces.done.push((lines, listed));
+                }
+            }
+        }
+        let mut done = self.waiting.remove(&key)?.done;
+        done.sort_unstable_by_key(|(lines, _)| lines.range.start);
+        done.into_iter()
+            .map(|(_, listed)| listed)
+            .reduce(|mut all, mut listed| {
+                all.append(&mut listed);
+                all
+            })
+    }
+}
+
+/// Whether the glyphs of a paragraph are all painted in the same way.
+fn is_plain(inline: &Inline) -> bool {
+    inline.edit.is_none() && !inline.has_marker()
+}
+
+/// Lists the lines of a new paragraph of a long page right after its layout.
+pub(crate) fn list_new(lists: &mut Lists, inline: &Inline, part: usize) {
+    if is_plain(inline)
+        && inline.flow.is_none()
+        && let Some(layout) = &inline.layout
+    {
+        lists.add(layout, &inline.sources, inline.text.len(), part);
+    }
+}
+
+/// Has the lines listed of the paragraphs whose fragments the next emission
+/// makes again, if there are many.
+pub(super) fn list_ahead(tree: &mut BoxTree<'_>, out: &Output, root: Id) {
+    let Some(mut lists) = tree.lists.take() else {
+        return;
+    };
     let mut ids = Vec::new();
     let mut size = 0;
     let mut pending = vec![root];
@@ -152,70 +303,29 @@ pub(super) fn list_ahead(tree: &BoxTree<'_>, out: &Output, root: Id) -> Listed {
         let Some(node) = tree.boxes.get(id) else {
             continue;
         };
-        pending.extend_from_slice(&node.emission.below);
+        // The first ones are made first.
+        pending.extend(node.emission.below.iter().rev());
         // Of the others, some glyphs are painted in another way or not at all.
         if node.emission.stale
             && let Content::Inline(inline) = &node.content
-            && inline.edit.is_none()
-            && !inline.has_marker()
+            && is_plain(inline)
             && (node.emission.outdated || !only_widened(inline, out))
         {
             ids.push(id);
             size += inline.text.len();
         }
     }
-    // The lines of a long paragraph can be shared too.
     let helpers = sharing::helpers(size / SHARE, size, SHARE);
-    if helpers == 0 {
-        return Listed::default();
-    }
-    let mut parts = Vec::with_capacity(ids.len());
-    for id in ids {
-        let Content::Inline(inline) = &tree[id].content else {
-            continue;
-        };
-        let Some(layout) = &inline.layout else {
-            continue;
-        };
-        let count = inline.line_count(layout);
-        let each = count.div_ceil(inline.text.len().div_ceil(SHARE).max(1));
-        for start in (0..count).step_by(each.max(1)) {
-            let lines = Lines {
-                layout: Arc::clone(layout),
-                sources: Arc::clone(&inline.sources),
-                range: start..(start + each).min(count),
-            };
-            parts.push((id, lines));
+    if helpers > 0 {
+        let each = (size / 64).clamp(SHARE, PART);
+        for id in ids {
+            if let Content::Inline(inline) = &tree[id].content
+                && let Some(layout) = &inline.layout
+            {
+                lists.add(layout, &inline.sources, inline.text.len(), each);
+            }
         }
     }
-    let parts = Arc::new(parts);
-    let help = |share: Share<_>| -> Box<dyn FnOnce() + Send> {
-        let parts = Arc::clone(&parts);
-        Box::new(move || {
-            let mut lister = Lister::default();
-            share.work(|index| parts[index].1.list(&mut lister));
-        })
-    };
-    let mut lister = Lister::default();
-    let done = sharing::share(parts.len(), helpers, help, |index| {
-        parts[index].1.list(&mut lister)
-    });
-    let mut listed = Listed::default();
-    let mut missing = Vec::new();
-    for ((id, _), glyphs) in parts.iter().zip(done) {
-        match glyphs {
-            Some(mut glyphs) => match listed.entry(*id) {
-                Entry::Vacant(first) => {
-                    first.insert(glyphs);
-                }
-                Entry::Occupied(before) => before.into_mut().append(&mut glyphs),
-            },
-            None => missing.push(*id),
-        }
-    }
-    // The emission lists all of a paragraph or nothing.
-    for id in missing {
-        listed.remove(&id);
-    }
-    listed
+    lists.send();
+    tree.lists = Some(lists);
 }
