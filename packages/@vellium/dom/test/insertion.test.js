@@ -6,7 +6,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { bootstrapDocument, installDOM } from "@vellium/dom";
 import { ElementState, Journal, Opcode, RECORD_BYTES } from "@vellium/dom/journal";
-import { journalFor, mutate, nodeId } from "../dist/document.js";
+import { installScriptLoader, journalFor, mutate, nodeId } from "../dist/document.js";
 
 const names = ["div", "span", "input", "select", "option", "style", "label", "p", "svg", "x-late"];
 
@@ -233,6 +233,64 @@ test("elements that react to being inserted are found however deep they were bui
   assert.notEqual(style.sheet, null);
   host.remove();
   assert.equal(style.sheet, null);
+});
+
+test("a script that an edit inserts finds the other nodes in place and the record queued", () => {
+  const global = {};
+  const document = installDOM(global);
+  const { body } = document;
+  let run;
+  installScriptLoader(document, script => run(script));
+  const ways = {
+    fragment(nodes, before) {
+      const fragment = document.createDocumentFragment();
+      fragment.append(...nodes);
+      body.insertBefore(fragment, before);
+    },
+    before: (nodes, before) => before.before(...nodes),
+    replaceWith: (nodes, before) => before.replaceWith(...nodes),
+    replaceChildren: nodes => body.replaceChildren(...nodes),
+  };
+  for (const [name, way] of Object.entries(ways)) {
+    const [a, b, script, last, late] = ["a", "b", "script", "i", "u"].map(tag => document.createElement(tag));
+    body.replaceChildren(a, b);
+    const observer = new global.MutationObserver(() => {});
+    observer.observe(body, { childList: true });
+    let seen;
+    run = node => {
+      seen = [...body.childNodes];
+      node.before(late);
+      last.remove();
+    };
+    way([script, last], b);
+    assert.ok(seen.includes(last), name);
+    assert.deepEqual([...body.childNodes].slice(0, 3).filter(node => node !== a && node !== b), [late, script], name);
+    const [first, second, third, ...rest] = observer.takeRecords();
+    assert.deepEqual([...first.addedNodes], [script, last], name);
+    assert.equal(first.previousSibling, name === "replaceChildren" ? null : a, name);
+    assert.deepEqual([second.addedNodes[0], third.removedNodes[0], rest], [late, last, []], name);
+  }
+});
+
+test("a node among those of an edit leaves its parent before the edit finds its place", () => {
+  const global = {};
+  const document = installDOM(global);
+  const { body } = document;
+  const [a, b, c] = ["a", "b", "i"].map(tag => body.appendChild(document.createElement(tag)));
+  const order = () => [...body.children].map(node => node.localName).join("");
+  b.before(b, a);
+  assert.equal(order(), "bai");
+  b.after(c, b, "x");
+  assert.equal(order(), "iba");
+  a.replaceWith(c, a);
+  assert.equal(order(), "bia");
+  a.before(a);
+  assert.equal(order(), "bia");
+  const observer = new global.MutationObserver(() => {});
+  observer.observe(body, { childList: true });
+  body.replaceChildren(c, "y");
+  const [moved, replaced] = observer.takeRecords();
+  assert.deepEqual([[...moved.removedNodes], replaced.removedNodes.length, order()], [[c], 3, "i"]);
 });
 
 test("a custom element defined after its tree was built is upgraded when that is inserted", () => {

@@ -961,9 +961,17 @@ function byClass(node: Node, names: string): HTMLCollection<Element> {
   });
 }
 
+/**
+ * DOM's "convert nodes into a node". Several nodes go into a fragment first,
+ * which only shows if one of them leaves a parent.
+ */
 function convertNodes(context: Node, values: (Node | string)[]): Node[] {
   const document = ownerOf(context);
-  return values.map((value) => nodes.has(value) ? value as Node : document.createTextNode(String(value)));
+  const converted = values.map((value) => nodes.has(value) ? value as Node : document.createTextNode(String(value)));
+  if (converted.length < 2 || converted.every(node => nodeState(node).parent === null)) return converted;
+  const fragment = document.createDocumentFragment();
+  mutate(fragment, converted, null);
+  return [fragment];
 }
 
 function neighborElement(node: Node, direction: number): Element | null {
@@ -976,10 +984,14 @@ function neighborElement(node: Node, direction: number): Element | null {
 function relativeInsert(node: Node, values: (Node | string)[], position: "before" | "after" | "replace"): void {
   const parent = node.parentNode;
   if (parent === null) return;
+  // Converting can move the node and its neighbours.
+  const step = position === "before" ? -1 : 1;
+  let beside = sibling(node, step);
+  while (beside !== null && values.includes(beside)) beside = sibling(beside, step);
   const incoming = convertNodes(node, values);
-  if (incoming.length === 1 && position !== "replace" &&
-      insertNew(parent, incoming[0], position === "after" ? node.nextSibling : node)) return;
-  mutate(parent, incoming, position === "after" ? node.nextSibling : node, position === "replace" ? [node] : []);
+  if (position === "replace" && node.parentNode === parent) return mutate(parent, incoming, node, [node]);
+  const before = position !== "before" ? beside : beside === null ? parent.firstChild : beside.nextSibling;
+  if (incoming.length !== 1 || !insertNew(parent, incoming[0], before)) mutate(parent, incoming, before);
 }
 
 export abstract class CharacterData extends Node {
@@ -1227,6 +1239,7 @@ function attachShadowRoot(element: Element, init: ShadowRootInit): ShadowRoot {
     state.declarative = false;
     return existing;
   }
+  made.shadows = true;
   return new ShadowRoot(shadowToken, element, init);
 }
 
@@ -1239,7 +1252,6 @@ export function controlShadow(element: Element, slotNameOf?: (child: Node) => st
   shadowState(root).slotNameOf = slotNameOf;
   return root;
 }
-  made.shadows = true;
 /** Puts the children in the slots that are theirs now, after the slots or their names changed. */
 export { assignSlottablesForTree as assignSlots };
 
@@ -5128,6 +5140,24 @@ function noteReacting(parent: Node): void {
   }
 }
 
+/** The scripts and frames that `treeChanged` found in what an edit inserts. */
+let toStart: (HTMLScriptElement | HTMLIFrameElement)[] = [];
+
+/**
+ * Runs the inserted scripts and loads the inserted frames. A script can change
+ * the tree, so an edit does this last, with all of its nodes in place and its
+ * mutation record queued.
+ */
+function startInserted(): void {
+  if (toStart.length === 0) return;
+  const nodes = toStart;
+  toStart = [];
+  for (const node of nodes) {
+    if (implementsNode(node, HTMLIFrameElement)) connectFrame(node);
+    else if (node.isConnected && !parserInsertedScripts.has(node)) documents.find(node.ownerDocument)?.loadScript?.(node);
+  }
+}
+
 function treeChanged(parent: Node, child: Node, inserted: boolean): void {
   const owner = ownerOf(parent);
   documents.get(owner)!.windowElements = undefined;
@@ -5155,10 +5185,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     syncParts(child);
     if (implementsNode(child, HTMLStyleElement)) syncStyleText(child);
     if (implementsNode(child, HTMLLinkElement)) syncLinkSheet(child);
-    if (implementsNode(child, HTMLScriptElement) && child.isConnected && !parserInsertedScripts.has(child)) {
-      documents.find(child.ownerDocument)?.loadScript?.(child);
-    }
-    if (implementsNode(child, HTMLIFrameElement)) connectFrame(child);
+    if (implementsNode(child, HTMLScriptElement) || implementsNode(child, HTMLIFrameElement)) toStart.push(child);
     customElementInserted(child, connected);
     if (implementsNode(child, HTMLElement)) controlMoved(child);
     for (const node of shadowIncludingDescendants(child)) {
@@ -5169,10 +5196,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
       syncParts(node);
       if (implementsNode(node, HTMLStyleElement)) syncStyleText(node);
       if (implementsNode(node, HTMLLinkElement)) syncLinkSheet(node);
-      if (implementsNode(node, HTMLScriptElement) && node.isConnected && !parserInsertedScripts.has(node)) {
-        documents.find(node.ownerDocument)?.loadScript?.(node);
-      }
-      if (implementsNode(node, HTMLIFrameElement)) connectFrame(node);
+      if (implementsNode(node, HTMLScriptElement) || implementsNode(node, HTMLIFrameElement)) toStart.push(node);
       customElementInserted(node, connected);
       if (implementsNode(node, HTMLElement)) controlMoved(node);
     }
@@ -6535,6 +6559,7 @@ function replaceWithNew(parent: Node, child: Node, old: Node): boolean {
   if (observing.started) {
     queueMutation(parent, { type: "childList", added: [child], removed: [old], previous, next: after });
   }
+  startInserted();
   return true;
 }
 
@@ -6556,7 +6581,6 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
     wake(tracker, parentState, parent);
     wake(tracker, state, child);
   }
-  // Inserting can run script, such as that of an inline script element.
   const previous = siblings[index - 1] ?? null;
   if (before === null) addLast(parentState, child);
   else {
@@ -6574,6 +6598,7 @@ function insertNew(parent: Node, child: Node, before: Node | null): boolean {
   if (observing.started) {
     queueMutation(parent, { type: "childList", added: [child], removed: [], previous, next: before });
   }
+  startInserted();
   return true;
 }
 
@@ -6617,6 +6642,7 @@ function insertFragment(parent: Node, fragment: Node, before: Node | null): bool
   }
   for (const child of after) siblings.push(child);
   for (const child of moved) treeChanged(parent, child, true);
+  startInserted();
   return true;
 }
 
@@ -6686,6 +6712,7 @@ export function mutate(parent: Node, incoming: readonly Node[], before: Node | n
       reference !== null ? reference.previousSibling : parent.lastChild;
     queueMutation(parent, { type: "childList", added, removed: [...removed], previous, next: reference });
   }
+  startInserted();
 }
 
 function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
@@ -6708,6 +6735,7 @@ function replaceParsedChildren(parent: ParentNode, added: Node[]): void {
     const previous = added.length > 0 ? added[0].previousSibling : parent.lastChild;
     queueMutation(parent, { type: "childList", added, removed, previous, next: null });
   }
+  startInserted();
 }
 
 function linkFreshChild(parent: Node, parentState: NodeState, child: Node): number {

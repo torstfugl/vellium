@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: MIT
+// Loads one page in Chromium and in Vellium, for tests that compare what the
+// page finds out by itself.
+
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { ChromiumDriver } from "./chromium-driver.mjs";
+import { VelliumDriver } from "./vellium-driver.mjs";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+const built = (name) => path.join(root, "target/debug", name + (process.platform === "win32" ? ".exe" : ""));
+
+/** What a test that starts both needs. */
+export const gated = { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000 };
+
+/** Runs `use` with a driver of each on the page, Chromium first, and gives what it returned for each. */
+export async function inBoth(html, use, size = { width: 640, height: 480 }) {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), "same-page-"));
+  try {
+    const distDir = path.join(work, "dist");
+    fs.mkdirSync(distDir);
+    fs.writeFileSync(path.join(distDir, "index.html"), html);
+    const pack = path.join(work, "page.velpak");
+    execFileSync(process.env.VELLIUM_BIN ?? built("vellium"), ["pack", distDir, "--out", pack], { timeout: 15_000 });
+    const run = async (driver) => {
+      try {
+        return await use(driver);
+      } finally {
+        await driver.close();
+      }
+    };
+    const chromium = await run(await ChromiumDriver.launch({ distDir, ...size }));
+    const vellium = await run(await VelliumDriver.launch({
+      binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? built("vellium-runtime"),
+      args: [pack], ...size, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER,
+    }));
+    return [chromium, vellium];
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
+}
+
+/** What the page puts in `window.result` in the end. */
+export async function result(driver) {
+  const deadline = Date.now() + 15_000;
+  while (!(await driver.eval("window.result !== undefined"))) {
+    assert.ok(Date.now() < deadline, "the page has no result");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return JSON.parse(await driver.eval("JSON.stringify(window.result)"));
+}
