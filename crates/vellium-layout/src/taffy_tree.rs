@@ -430,10 +430,18 @@ impl BoxTree<'_> {
                     // baseline of a line box before the table.
                     if child.style.position.is_out_of_flow()
                         || child.style.float.is_floated()
-                        || child.style.overflow.y != taffy::Overflow::Visible
                         || matches!(child.content, Content::Table(_) | Content::Captioned)
                     {
                         return None;
+                    }
+                    if child.style.overflow.y != taffy::Overflow::Visible {
+                        // A block that scrolls has it at its bottom margin edge.
+                        let layout = &child.layout;
+                        let end = layout.location.y + layout.size.height + layout.margin.bottom;
+                        return (child.style.overflow.y.is_scroll_container()
+                            && child.style.display != Display::Flex
+                            && child.style.display != Display::Grid)
+                            .then_some(end);
                     }
                     child
                         .inline_block_baseline(child.baselines)
