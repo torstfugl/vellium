@@ -639,6 +639,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     let has_height = !style.size.height.is_auto();
     let min_height = height_of(style.min_size.height.maybe_resolve(parent.height, resolve));
     let max_height = height_of(style.max_size.height.maybe_resolve(parent.height, resolve));
+    let style_width = style.size.width;
     let rtl = style.direction.is_rtl();
     let overflow = style.overflow;
     let contain = style.contain;
@@ -722,6 +723,10 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         max_content(&columns)
     };
     let table_max = (content_max.max(min_sum) + extras).max(table_min);
+    // As in Chromium, one with a fixed layout and a share of what is around it
+    // takes all there is.
+    let takes_all = table.fixed && css_width.is_none() && percent_of(style_width).is_some();
+    let table_max = if takes_all { WIDEST } else { table_max };
     let css_width = css_width.or(match keyword {
         Some(size) if size == Dimension::min_content() => Some(table_min),
         Some(size) if size == Dimension::max_content() => Some(table_max),
