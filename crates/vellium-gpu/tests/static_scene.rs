@@ -844,6 +844,41 @@ fn gradient(shape: GradientGeometry) -> PaintValues {
 }
 
 #[test]
+fn a_gradient_does_not_start_again_at_the_end_of_its_box() {
+    let Some(mut gpu) = gpu() else { return };
+    let stop = |color| GradientStop::Color {
+        position: None,
+        color,
+    };
+    for turned_by in [0.0, 0.2] {
+        for (x, width) in [(10.0, 40.5), (10.4, 40.3), (10.6, 39.7), (10.0, 40.0)] {
+            let mut style = gradient(GradientGeometry::Linear {
+                angle_radians: std::f32::consts::FRAC_PI_2,
+            });
+            let BackgroundImage::Gradient(image) = &mut style.box_paint.backgrounds[0].image else {
+                unreachable!()
+            };
+            Arc::make_mut(image).stops =
+                Box::new([color(0.0, 0.0, 0.0), color(1.0, 1.0, 1.0)].map(stop));
+            if turned_by != 0.0 {
+                style.properties.transform = Box::new([turned(turned_by)]);
+            }
+            let mut scene = Scene::new([64, 64], 1.0, PaintValues::default());
+            scene.add(ROOT, Rect::new(x, 20.0, width, 20.0), style);
+            let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+            // Its light end has nothing dark in it or right after it.
+            let end = if turned_by == 0.0 { 46 } else { 58 };
+            for y in 0..64 {
+                for x in end..64 {
+                    let [light, ..] = pixels.at(x, y);
+                    assert!(light > 200, "{light} at ({x}, {y}) of a box {width} wide");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn takes_the_color_after_a_hard_stop_at_a_pixel_center() {
     let Some(mut gpu) = gpu() else { return };
     // Monaco's diff editor fill: 8px tiles of -45deg stripes whose hard

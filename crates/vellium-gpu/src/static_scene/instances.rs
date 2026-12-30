@@ -510,7 +510,7 @@ impl Prepared {
                             );
                             draw.gradient(shape, ramp.geometry, ramp.range, ramp.repeating);
                             draw.flags[3] |= UNBLENDED_RAMP;
-                            draw.tile(ramp.tile);
+                            draw.tile(ramp.tile.around(shape.rect));
                             draw.texels = [0.0, ramp.row as f32, RAMP_WIDTH as f32, 1.0];
                             scene.push(draw, props.effect, 2, scissor);
                         }
@@ -528,6 +528,7 @@ impl Prepared {
                             let [_, _, w, h] = levels[0].rect.map(|side| side as f32);
                             let src = Rect::new(0.0, 0.0, w, h);
                             let world = scene.matrices[props.transform.0 as usize];
+                            let tile = tile.snapped(*origin, snap_box(*origin, world, scale));
                             let level =
                                 mip_level(src, tile.rect, world, scale, SamplingMode::Linear);
                             let placed = &levels[level.min(levels.len() - 1)];
@@ -1423,9 +1424,15 @@ impl Ramps {
         let mut rows = HashMap::new();
         let mut data = Vec::new();
         for (index, item) in list.iter().enumerate().filter(|(index, _)| visible[*index]) {
+            let world = matrices[item.properties.transform.0 as usize];
             let (image, tile) = match &item.primitive {
                 Primitive::BackgroundImage { layer, origin, .. } => {
-                    (&layer.image, tile(layer, *origin, None))
+                    let snapped = snap_box(*origin, world, scale);
+                    let tile = tile(layer, *origin, None);
+                    (
+                        &layer.image,
+                        tile.map(|tile| tile.snapped(*origin, snapped)),
+                    )
                 }
                 Primitive::ImagePiece(piece) => {
                     let Size { width, height } = piece.size;
@@ -1443,7 +1450,6 @@ impl Ramps {
             // A repeated pattern starts on a whole pixel, as in Chromium, or
             // its hard stops would cover a different number of them.
             if tile.period != [0.0; 2] {
-                let world = matrices[item.properties.transform.0 as usize];
                 tile.rect.origin = snap_box(tile.rect, world, scale).origin;
             }
             let gradient = resolve_gradient(value, tile.rect);
