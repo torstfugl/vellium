@@ -3762,6 +3762,31 @@ fn an_element_leaves_the_line_before_its_display_follows() {
     ]);
 }
 
+/// What was in the end of a scope is in the scope once that does not end there.
+#[test]
+fn a_scope_that_ends_further_down_reaches_generated_boxes() {
+    let has_generated = vec![("content", "'gen '")];
+    let mut ops = vec![Op::Rule(
+        1,
+        0,
+        "@scope (.b) to (.c)",
+        ":only-child::before".into(),
+        has_generated,
+    )];
+    for (name, parent, class) in [(100, super::BODY, "b"), (101, 100, "c"), (102, 101, "")] {
+        ops.extend([
+            Op::Element(name, "div"),
+            Op::Attribute(name, "class", Some(class.into())),
+            Op::Insert(parent, name, 0),
+        ]);
+    }
+    for class in ["c", "", "c"] {
+        ops.push(Op::Attribute(101, "class", Some(class.into())));
+        ops.push(Op::Frame(true, true));
+    }
+    check_edits(&ops);
+}
+
 /// A new document has no sizes of containers to start from.
 #[test]
 fn edits_in_containers_give_what_a_new_document_gives() {

@@ -337,7 +337,8 @@ Upstream candidates, all found by random edits with `@scope`:
   the one around it.
 - In `invalidation/element/invalidator.rs`, an element that starts or no longer
   starts the end of a scope is styled again itself, and not only what is in it,
-  when a sibling before it changed.
+  when a sibling before it changed. An element with a rule for a pseudo-element
+  that comes into a scope or leaves it is styled again too.
 - In `invalidation/element/invalidation_map.rs`, `bounds_scopes` says whether a
   bound has a `:has()`, so that an embedding that looks for changed anchors
   itself restyles all that is in one.

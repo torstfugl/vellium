@@ -336,7 +336,11 @@ impl<'a> Invalidation<'a> {
     ) -> Self {
         let mut compound_offset = 0;
         for s in dependency.selector.iter_raw_match_order() {
-            if s.is_combinator() {
+            // Rules for a pseudo-element have the element that it is of as their
+            // subject here, as no element matches the pseudo-element.
+            if s.is_combinator()
+                && !matches!(s, Component::Combinator(Combinator::PseudoElement))
+            {
                 break;
             }
             compound_offset += 1;
@@ -1316,6 +1320,28 @@ where
 
         for next_invalidation in next_invalidations {
             let next_invalidation_kind = if next_invalidation.always_effective_for_next_descendant {
+                // The element of a pseudo-element, which nothing further down can be.
+                if next_invalidation.offset != 0
+                    && matches!(
+                        next_invalidation
+                            .dependency
+                            .selector
+                            .combinator_at_parse_order(next_invalidation.offset - 1),
+                        Combinator::PseudoElement
+                    )
+                    && self.processor.invalidates_on_pseudo_element()
+                {
+                    result.invalidated_self = true;
+                    if next_invalidation
+                        .dependency
+                        .selector
+                        .pseudo_element()
+                        .is_some_and(|p| p.is_lazy_painted_highlight_pseudo())
+                    {
+                        self.processor.invalidated_highlight_pseudo(self.element);
+                    }
+                    continue;
+                }
                 InvalidationKind::Descendant(DescendantInvalidationKind::Dom)
             } else {
                 debug_assert_ne!(
