@@ -434,6 +434,8 @@ struct Column {
     percent: Option<f32>,
     /// Whether a cell in the column has a fixed width.
     fixed: bool,
+    /// What a fixed layout adds to the share in percent for the cell's edges.
+    edges: f32,
 }
 
 impl Column {
@@ -469,6 +471,8 @@ struct Measure {
     baseline: f32,
     /// The cell's bottom padding and border.
     end: f32,
+    /// Whether it is on the baseline of its row. An empty cell is not.
+    on_baseline: bool,
 }
 
 pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> LayoutOutput {
@@ -631,11 +635,8 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             .then(|| style.size.height.maybe_resolve(parent.height, resolve))
             .flatten(),
     );
-    let definite_height = style
-        .size
-        .height
-        .maybe_resolve(parent.height, resolve)
-        .is_some();
+    // One in percent counts even where there is nothing for it to be of.
+    let has_height = !style.size.height.is_auto();
     let min_height = height_of(style.min_size.height.maybe_resolve(parent.height, resolve));
     let max_height = height_of(style.max_size.height.maybe_resolve(parent.height, resolve));
     let rtl = style.direction.is_rtl();
@@ -806,7 +807,9 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
                 vertical_margins_are_collapsible: Line::FALSE,
             },
         );
-        let style = &tree[child].style;
+        let node = &tree[child];
+        let is_empty = matches!(node.content, Content::Container) && node.children.is_empty();
+        let style = &node.style;
         let padding = style.padding.resolve_or_zero(Some(basis), resolve);
         let border = style.border.resolve_or_zero(Some(basis), resolve);
         let adjustment = match style.box_sizing {
@@ -839,19 +842,20 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             has_height,
             baseline,
             end,
+            on_baseline: cell.align == Align::Baseline && !is_empty,
         });
     }
     // Cells aligned on the baseline share their first row's baseline.
     let mut baselines: Vec<Option<f32>> = vec![None; row_count];
     for (cell, measure) in table.cells.iter().zip(&measures) {
-        if cell.align == Align::Baseline {
+        if measure.on_baseline {
             let baseline = &mut baselines[cell.row];
             *baseline = Some(baseline.map_or(measure.baseline, |b| b.max(measure.baseline)));
         }
     }
     let needed = |cell: &Cell, measure: &Measure| {
-        let content = match (cell.align, baselines[cell.row]) {
-            (Align::Baseline, Some(baseline)) => baseline - measure.baseline + measure.content,
+        let content = match (measure.on_baseline, baselines[cell.row]) {
+            (true, Some(baseline)) => baseline - measure.baseline + measure.content,
             _ => measure.content,
         };
         content.max(measure.specified)
@@ -860,6 +864,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         let row = &mut rows[cell.row];
         if cell.rows > 1 {
             row.starts_span = true;
+            row.height = row.height.max(baselines[cell.row].unwrap_or(0.0));
             continue;
         }
         row.height = row.height.max(needed(cell, measure));
@@ -877,11 +882,9 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     for index in spanning {
         let cell = &table.cells[index];
         let range = cell.row..(cell.row + cell.rows).min(row_count);
-        heights::hold_cell(
-            &mut rows[range],
-            needed(cell, &measures[index]),
-            spacing.height,
-        );
+        let measure = &measures[index];
+        let height = measure.content.max(measure.specified);
+        heights::hold_cell(&mut rows[range], height, spacing.height);
     }
     let groups = table.groups(|height| height.maybe_resolve(None, resolve));
     heights::hold_groups(&mut rows, &groups, spacing.height);
@@ -999,7 +1002,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         let border = style.border.resolve_or_zero(Some(basis), resolve);
         // Percentages in a cell resolve against a height set on it, or on the
         // table where the cell is taller than its content, as in Chromium.
-        let definite = definite_height && height > measure.content + 0.01
+        let definite = has_height && height > measure.content + 0.01
             || cell.size.height.maybe_resolve(None, resolve).is_some();
         let mut output = tree.compute_child_layout(
             child,
@@ -1248,6 +1251,7 @@ fn column_constraints(
             max: width.unwrap_or(0.0).max(min),
             percent,
             fixed: width.is_some(),
+            edges: 0.0,
         };
     }
     if fixed_layout {
@@ -1264,11 +1268,17 @@ fn column_constraints(
             let column = match cell.size.width.expand() {
                 ExpandedDimension::Percent(percent) => Column {
                     percent: Some(percent / span as f32),
+                    edges: if span == 1 {
+                        edges.adjustment.max(0.0)
+                    } else {
+                        0.0
+                    },
                     ..Column::default()
                 },
                 _ => match cell.size.width.maybe_resolve(None, resolve) {
                     Some(width) => {
-                        let width = (width + edges.adjustment).max(edges.sum);
+                        let most = cell.max_width.maybe_resolve(None, resolve);
+                        let width = (width.maybe_min(most) + edges.adjustment).max(edges.sum);
                         let inner = table.spacing.width * (span - 1) as f32;
                         let width = (width - inner).max(0.0) / span as f32;
                         Column {
@@ -1276,6 +1286,7 @@ fn column_constraints(
                             max: width,
                             percent: None,
                             fixed: true,
+                            edges: 0.0,
                         }
                     }
                     None => Column::default(),
@@ -1309,8 +1320,25 @@ fn column_constraints(
 }
 
 /// Makes columns wide enough for a cell across them, as Chromium does. The cell
-/// gives them no fixed width, but what is left of its share in percent.
+/// gives them no fixed width, but first what they leave of its share in percent.
 fn hold_span(columns: &mut [Column], cell: Column, spacing: f32) {
+    let percent = |column: &Column| column.percent;
+    let left = cell.percent.unwrap_or(0.0) - columns.iter().filter_map(percent).sum::<f32>();
+    if left > 0.0 {
+        let open = || columns.iter().filter(|column| column.percent.is_none());
+        let count = open().count() as f32;
+        let total: f32 = open().map(|column| column.max).sum();
+        let share = |max: f32| {
+            if total > 0.0 {
+                max / total
+            } else {
+                1.0 / count
+            }
+        };
+        for column in columns.iter_mut() {
+            column.percent = column.percent.or(Some(left * share(column.max)));
+        }
+    }
     let inner = spacing * columns.len().saturating_sub(1) as f32;
     let share = |columns: &[Column], width: f32| {
         distribute_auto(columns, (width - inner).max(0.0), cell.fixed)
@@ -1323,27 +1351,6 @@ fn hold_span(columns: &mut [Column], cell: Column, spacing: f32) {
     let maxes = share(columns, cell.max);
     for (column, max) in columns.iter_mut().zip(maxes) {
         column.max = column.max.max(max);
-    }
-    let Some(percent) = cell.percent else {
-        return;
-    };
-    let left = percent
-        - columns
-            .iter()
-            .filter_map(|column| column.percent)
-            .sum::<f32>();
-    let open = || columns.iter().filter(|column| column.percent.is_none());
-    let count = open().count() as f32;
-    let total: f32 = open().map(|column| column.max).sum();
-    if left > 0.0 {
-        for column in columns.iter_mut().filter(|column| column.percent.is_none()) {
-            let share = if total > 0.0 {
-                column.max / total
-            } else {
-                1.0 / count
-            };
-            column.percent = Some(left * share);
-        }
     }
 }
 
@@ -1425,6 +1432,7 @@ fn cell_constraint(tree: &mut BoxTree<'_>, child: Id, cell: &Cell) -> Column {
         max,
         percent,
         fixed: width.is_some(),
+        edges: 0.0,
     }
 }
 
@@ -1446,9 +1454,14 @@ fn max_content(columns: &[Column]) -> f32 {
                 total = total.max(column.max / share);
             }
         }
+        // A column for which others leave no share is like one without.
+        let has_share = |column: &Column| match column.percent {
+            Some(share) => share > 0.0 || percent < 1.0,
+            None => false,
+        };
         let rest: f32 = columns
             .iter()
-            .filter(|column| column.percent.is_none())
+            .filter(|column| !has_share(column))
             .map(|column| column.max)
             .sum();
         // Without a share left for the rest, no width is enough.
@@ -1466,14 +1479,14 @@ fn max_content(columns: &[Column]) -> f32 {
 /// Fixed table layout: fixed and percentage columns take their widths and
 /// automatic columns share what remains, or else fixed ones, or else all.
 fn distribute_fixed(columns: &[Column], target: f32) -> Vec<f32> {
-    let mut widths: Vec<f32> = columns
-        .iter()
-        .map(|column| {
-            column
-                .percent
-                .map_or(column.max, |percent| percent * target)
-        })
-        .collect();
+    let share_of = |column: &Column| Some(column.percent? * target + column.edges);
+    let shares: f32 = columns.iter().filter_map(share_of).sum();
+    let others = columns.iter().filter(|column| column.percent.is_none());
+    // Shares get no more than what fixed widths leave.
+    let left = (target - others.map(|column| column.max).sum::<f32>()).max(0.0);
+    let scale = if shares > left { left / shares } else { 1.0 };
+    let width = |column: &Column| share_of(column).map_or(column.max, |share| share * scale);
+    let mut widths: Vec<f32> = columns.iter().map(width).collect();
     let excess = target - widths.iter().sum::<f32>();
     let automatic: Vec<f32> = columns
         .iter()
