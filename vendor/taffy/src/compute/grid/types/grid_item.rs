@@ -887,6 +887,7 @@ impl GridItem {
                     .maybe_apply_aspect_ratio(self.aspect_ratio)
                     .maybe_add(box_sizing_adjustment)
                     .get(axis)
+                    .map(|size| f32_max(size, padding_border_size.get(axis)))
             })
             .or_else(|| {
                 // Vellium: what a scroll container has around its content still counts, but its scrollbars do not.

@@ -672,7 +672,8 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
                             // (note that overflow:hidden counts as a scroll container), giving the automatic minimum size of scroll
                             // containers (zero) precedence over the min-content contributions.
                             Some(_)
-                                if !item.overflow.get(axis).is_scroll_container() =>
+                                if !item.overflow.get(axis).is_scroll_container()
+                                    && (item.has_content_minimum(axis) || !track.stretches) =>
                             {
                                 let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
                                 let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
@@ -774,9 +775,14 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
             //
             // However, in practice browsers only seem to apply this rule if the item is not a scroll container (note that overflow:hidden counts as
             // a scroll container), giving the automatic minimum size of scroll containers (zero) precedence over the min-content contributions.
+            let stretches = axis_tracks[item.track_range_excluding_lines(axis)].iter().any(|track| track.stretches);
             let space = match constraint {
                 // Vellium: as in Chromium, that is only so for items that cross no flexible track.
-                Some(_) if !is_flex && !item.overflow.get(axis).is_scroll_container() => {
+                Some(_)
+                    if !is_flex
+                        && !item.overflow.get(axis).is_scroll_container()
+                        && (item.has_content_minimum(axis) || !stretches) =>
+                {
                     let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
                     let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
                     let limit = item.spanned_track_limit(axis, axis_tracks, axis_inner_node_size, &|val, basis| {
