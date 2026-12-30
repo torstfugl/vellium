@@ -74,6 +74,9 @@ struct InstanceKey {
     synthesis: Synthesis,
 }
 
+/// How many outlines of glyphs to keep, a few hundred bytes each.
+const KEPT_OUTLINES: usize = 4096;
+
 /// A font, a glyph and the bits of a scale.
 type OutlineKey = (FontInstanceId, u32, u32);
 
@@ -221,6 +224,10 @@ impl Fonts {
         let scale = self.outline_scale;
         let key = (font, glyph, scale.to_bits());
         let mut known = self.outlines.lock().expect("no panic with outlines");
+        // Text whose size is animated has others in every frame.
+        if known.len() == KEPT_OUTLINES && !known.contains_key(&key) {
+            known.clear();
+        }
         let outline = known.entry(key).or_insert_with(|| {
             self.instance(font)
                 .and_then(|font| outline::outline(font, glyph, scale))
@@ -536,4 +543,16 @@ fn a_very_long_cluster_covers_its_text() {
         }
     }
     assert_eq!(end, text.len());
+}
+
+#[cfg(test)]
+#[test]
+fn outlines_of_many_sizes_do_not_pile_up() {
+    let mut fonts = Fonts::default();
+    let font = FontInstanceId(1);
+    for step in 0..3 * KEPT_OUTLINES {
+        fonts.outline_scale = 1.0 + step as f32 / 1024.0;
+        fonts.outline(font, 7);
+    }
+    assert!(fonts.outlines.lock().unwrap().len() <= KEPT_OUTLINES);
 }
