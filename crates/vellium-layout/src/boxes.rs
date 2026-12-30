@@ -1963,13 +1963,13 @@ pub(crate) fn ordinals(document: &Document, list: NodeId) -> HashMap<NodeId, i32
     let mut next = number(list, "start").unwrap_or(1);
     let mut ordinals = HashMap::new();
     for &child in document.children(list).unwrap_or_default() {
+        if document.html_element(child) != Some("li") {
+            ordinals.insert(child, next);
+            continue;
+        }
         let ordinal = number(child, "value").unwrap_or(next);
         ordinals.insert(child, ordinal);
-        next = if document.html_element(child) == Some("li") {
-            ordinal.saturating_add(1)
-        } else {
-            ordinal
-        };
+        next = ordinal.saturating_add(1);
     }
     ordinals
 }

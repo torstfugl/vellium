@@ -676,6 +676,15 @@ fn random_edits_update_layout_to_what_a_full_layout_gives() {
     }
 }
 
+/// A scrollbar that has nothing to scroll any more, and a `value` on an element
+/// in a list that is not an item.
+#[test]
+fn edits_that_once_left_another_layout_match_a_full_one() {
+    for seed in [1127, 7403] {
+        run(seed);
+    }
+}
+
 /// Relative inline boxes in each other, with what they move and contain.
 #[test]
 fn random_edits_to_relative_inline_boxes_match_a_full_layout() {
