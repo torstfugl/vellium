@@ -373,7 +373,10 @@ fn set_up_grid<Tree: LayoutGridContainer>(
         });
         let mut item =
             GridItem::new_with_style_and_order(child_node, child_style, align_items, justify_items, index as u16);
-        item.set_subgridded(subgridded_axes(tree, child_node));
+        let axes = subgridded_axes(tree, child_node);
+        if axes.horizontal || axes.vertical {
+            item.set_subgridded(axes);
+        }
         items.push(item);
     }
 

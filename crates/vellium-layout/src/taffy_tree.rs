@@ -169,6 +169,9 @@ impl LayoutPartialTree for BoxTree<'_> {
     }
     fn set_unrounded_layout(&mut self, id: Id, layout: &Layout) {
         let old = std::mem::replace(&mut self[id].layout, *layout);
+        if !self.anchors.is_used() {
+            return;
+        }
         if old.location != layout.location {
             self.anchors.note_moved(id);
         } else if old.size != layout.size {

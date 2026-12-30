@@ -498,6 +498,12 @@ impl Anchors {
 
     /// Takes note of a new box.
     pub fn note(&mut self, id: Id, node: &BoxNode) {
+        // Hardly any box has something to do with anchors.
+        let is_plain = !matches!(node.content, Content::Inline(_)) && node.movers.is_empty();
+        if is_plain && node.anchored.is_none() && node.css.as_ref().is_none_or(|css| !is_noted(css))
+        {
+            return;
+        }
         for (css, named) in Self::named(id, node) {
             for name in css.get_box().anchor_name.value.0.iter() {
                 let bearers = self.names.entry(name.0.clone()).or_default();
