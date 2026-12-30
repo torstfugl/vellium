@@ -295,7 +295,7 @@ const KINDS = {
     if (r.chance(0.15)) out.push(`white-space: ${r.pick(["nowrap", "pre-wrap", "pre", "pre-line", "break-spaces"])}`);
     return out;
   },
-  /** Has the kinds for text use blocks and tables as well. */
+  /** Has the kinds for text use blocks and tables as well, though no blocks in a span. */
   blocks: () => [],
   /** How lines are placed and spaced. */
   lines(r) {
@@ -346,15 +346,17 @@ export function generate(seed, only) {
   ];
   // Text kinds have more text and no blocks among it.
   const inText = most === 25 && !kinds.includes("blocks");
-  const node = (depth) => {
+  const node = (depth, inSpan) => {
+    if (inSpan) return ["span", style(), content(depth + 1, true)];
     if (inText) return [depth ? "span" : "div", style(), content(depth + 1)];
     if (kinds.includes("table") && depth < 3 && r.chance(0.25)) return table(depth);
-    return [r.pick(["div", "div", "div", "div", "span", "p"]), style(), content(depth + 1)];
+    const tag = r.pick(["div", "div", "div", "div", "span", "p"]);
+    return [tag, style(), content(depth + 1, tag === "span" && kinds.includes("blocks"))];
   };
-  const content = (depth) => {
+  const content = (depth, inSpan) => {
     const count = depth > 3 ? 0 : r.pick([0, 1, 1, 2, 2, 3, 4]);
     const out = [];
-    for (let i = 0; i < count; i++) out.push(r.chance(0.25) ? text() : node(depth));
+    for (let i = 0; i < count; i++) out.push(r.chance(0.25) ? text() : node(depth, inSpan));
     if (count === 0 && r.chance(0.5)) out.push(text());
     return out;
   };
