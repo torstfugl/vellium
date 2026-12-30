@@ -118,17 +118,14 @@ impl Clamp {
             return;
         }
         self.used.overrun |= self.used.left == 0 && self.given.count > 0;
-        // Without any lines left, a box ends with the first thing in it.
-        if self.given.count == 0 {
-            self.end = Some(id);
-            self.used.ends = true;
-        }
-        let Some(used) = used else {
+        // After the last line that counts, a box ends with the first thing in it.
+        let is_after = self.given.count == 0;
+        let Some(used) = used.or(is_after.then(Used::default)) else {
             return;
         };
         self.used.left = used.left;
         self.used.overrun |= used.overrun;
-        if used.ends {
+        if used.ends || is_after {
             self.end = Some(id);
             self.end_height = used.height;
             self.used.ends = true;
