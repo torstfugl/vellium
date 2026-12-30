@@ -516,8 +516,11 @@ impl Prepared {
                         }
                     }
                     BackgroundImage::Image(key) => {
-                        let resource =
-                            resources.get(item.document, ResourceKey::Image(key), prefix)?;
+                        let Some(resource) =
+                            resources.get_kept(item.document, ResourceKey::Image(key), prefix)?
+                        else {
+                            continue;
+                        };
                         let [_, _, w, h] = resource.levels[0].rect;
                         let intrinsic = Size {
                             width: w as f32,
@@ -570,8 +573,14 @@ impl Prepared {
                             scene.push(draw, props.effect, 2, scissor);
                         }
                         BackgroundImage::Image(key) => {
-                            let resource =
-                                resources.get(item.document, ResourceKey::Image(key), prefix)?;
+                            let Some(resource) = resources.get_kept(
+                                item.document,
+                                ResourceKey::Image(key),
+                                prefix,
+                            )?
+                            else {
+                                continue;
+                            };
                             let levels = resources.image_levels(item.document, resource, prefix);
                             let sides = |rect: [u32; 4]| {
                                 [
@@ -616,8 +625,14 @@ impl Prepared {
                     let mut original = None;
                     let levels = match image.source {
                         ImageSource::Decoded(key) => {
-                            let resource =
-                                resources.get(item.document, ResourceKey::Image(key), prefix)?;
+                            let Some(resource) = resources.get_kept(
+                                item.document,
+                                ResourceKey::Image(key),
+                                prefix,
+                            )?
+                            else {
+                                continue;
+                            };
                             original = resource.levels.first();
                             resources.image_levels(item.document, resource, prefix)
                         }
@@ -673,14 +688,11 @@ impl Prepared {
                             PixelGrid::new(world, scale, key.raster_scale(), first)
                         });
                     for &(key, position) in run.glyphs.iter() {
-                        let resource =
-                            match resources.get(item.document, ResourceKey::Glyph(key), prefix) {
-                                Ok(resource) => resource,
-                                // A drag image can outlive the bitmaps of the
-                                // text it was taken from.
-                                Err(_) if prefix < resources.floor() => continue,
-                                Err(error) => return Err(error),
-                            };
+                        let Some(resource) =
+                            resources.get_kept(item.document, ResourceKey::Glyph(key), prefix)?
+                        else {
+                            continue;
+                        };
                         let Some(placed) = resource.levels.first() else {
                             continue;
                         };

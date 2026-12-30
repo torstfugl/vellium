@@ -287,6 +287,20 @@ impl Resources {
             .ok_or_else(|| format!("missing render resource {key:?} at prefix {}", prefix.0).into())
     }
 
+    /// [`Self::get`] for what a drag image can show, which can outlive the
+    /// bitmaps of the page it was taken from.
+    pub fn get_kept(
+        &self,
+        document: DocumentId,
+        key: ResourceKey,
+        prefix: ResourceSeq,
+    ) -> Result<Option<&Resource>, Error> {
+        match self.get(document, key, prefix) {
+            Err(_) if prefix < self.floor => Ok(None),
+            found => found.map(Some),
+        }
+    }
+
     /// The bitmaps to draw an image of a page with, the largest first.
     pub fn image_levels<'a>(
         &'a self,
@@ -585,7 +599,7 @@ impl Resources {
                 return Ok(());
             }
         };
-        if let (ResourceKey::Glyph(_), Some(resource)) =
+        if let (ResourceKey::Glyph(_) | ResourceKey::Image(_), Some(resource)) =
             (key, self.entries.get_mut(&(document, key)))
             && resource.freed.is_some()
         {
@@ -1302,6 +1316,42 @@ mod tests {
         gpu.retire_resources(prefix).unwrap();
         assert_eq!(gpu.resources.texture_bytes(), 0);
         assert!(gpu.resources.pages.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_freed_image_can_come_back_under_its_key() {
+        if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let mut gpu = pollster::block_on(StaticRenderer::headless()).unwrap();
+        let (sender, receiver) = vellium_types::render::resource_channel();
+        let key = ResourceKey::Image(ImageKey(5));
+        let put = || ResourceUpdate::PutImage {
+            key: ImageKey(5),
+            bitmap: Bitmap {
+                size: [8, 8],
+                stride: 32,
+                format: BitmapFormat::Rgba8SrgbPremultiplied,
+                pixels: vec![70u8; 256].into(),
+            },
+        };
+        let root = DocumentId::ROOT;
+        let first = sender.send(put()).unwrap();
+        gpu.drain_resources(&receiver).unwrap();
+        // Before the renderer let go of it, and after that.
+        for retires in [false, true] {
+            let freed = sender.send(ResourceUpdate::Free { key }).unwrap();
+            gpu.drain_resources(&receiver).unwrap();
+            if retires {
+                gpu.retire_resources(freed).unwrap();
+            }
+            assert!(gpu.resources.get(root, key, freed).is_err());
+            let again = sender.send(put()).unwrap();
+            gpu.drain_resources(&receiver).unwrap();
+            assert!(gpu.resources.get(root, key, again).is_ok());
+        }
+        // What was taken from a page as it was does without it.
+        assert!(gpu.resources.get_kept(root, key, first).unwrap().is_none());
     }
 
     #[test]
