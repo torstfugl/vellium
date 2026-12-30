@@ -49,6 +49,18 @@ pub(crate) struct Builder<'a, 'b> {
     align: VerticalAlign,
     /// The style that puts them in the middle or at an edge of the text around.
     aligned_by: Option<Css>,
+    /// The inline boxes around it that need lines of another height than what
+    /// is around them.
+    struts: Vec<OpenStrut>,
+    /// What stands for those on a line that a block began or ended.
+    placed_struts: Vec<Id>,
+}
+
+/// An inline box that did not end yet.
+struct OpenStrut {
+    owner: NodeId,
+    css: Css,
+    mark: Mark,
 }
 
 impl<'a, 'b> Builder<'a, 'b> {
@@ -72,6 +84,8 @@ impl<'a, 'b> Builder<'a, 'b> {
             movers: Vec::new(),
             align: VerticalAlign::BASELINE,
             aligned_by: None,
+            struts: Vec::new(),
+            placed_struts: Vec::new(),
         }
     }
 
@@ -184,9 +198,11 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn new_box(&mut self, owner: NodeId, css: Css) -> Id {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
+        let struts = std::mem::take(&mut self.struts);
         let id = self.new_box_inside(owner, css);
         self.movers = movers;
         self.align = align;
+        self.struts = struts;
         id
     }
 
@@ -524,12 +540,23 @@ impl<'a, 'b> Builder<'a, 'b> {
             if self.align != around {
                 tokens.push(Token::Align(self.align));
             }
+            let has_own_height = !crate::paint::shares_lines(css, &style);
             // Text in it makes its lines high enough.
             let mark = Mark {
                 empty: false,
                 align: self.align,
-                is_strut: !crate::paint::shares_lines(css, &style) && !self.has_text(owner),
+                is_strut: has_own_height && !self.has_text(owner),
             };
+            if has_own_height {
+                self.struts.push(OpenStrut {
+                    owner,
+                    css: style.clone(),
+                    mark: Mark {
+                        is_strut: true,
+                        ..mark
+                    },
+                });
+            }
             let start = tokens.len();
             let before = (tokens.len(), self.tree[parent].children.len());
             let controls = bidi_controls(&style);
@@ -551,6 +578,12 @@ impl<'a, 'b> Builder<'a, 'b> {
                 self.inline_edge(owner, &style, edge_style, false, tokens);
             }
             self.aligned_by = aligned_around;
+            if has_own_height
+                && let Some(strut) = self.struts.pop()
+                && !matches!(tokens.get(open), Some(Token::Open(node)) if *node == owner)
+            {
+                self.stand_on_line(&strut, tokens);
+            }
             if self.align != around {
                 self.align = around;
                 tokens.push(Token::Align(around));
@@ -796,6 +829,52 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
     }
 
+    /// Makes the line that a block began or ends as high as an inline box
+    /// needs that goes on around the block.
+    fn stand_on_line(&mut self, strut: &OpenStrut, tokens: &mut Vec<Token>) {
+        let is_open = |token: &Token| matches!(token, Token::Open(owner) if *owner == strut.owner);
+        let is_carried = |token: &&Token| matches!(token, Token::Relative(_) | Token::Align(_));
+        let opened = tokens.iter().rposition(is_open);
+        let start = opened.map_or_else(
+            || tokens.iter().take_while(is_carried).count(),
+            |open| open + 1,
+        );
+        let mark = Mark {
+            empty: tokens[start..].iter().all(Token::takes_no_place),
+            ..strut.mark
+        };
+        if !mark.empty && (opened.is_none() || !self.has_text(strut.owner)) {
+            let id = self.inline_mark(strut.owner, &strut.css, mark);
+            tokens.insert(start, Token::Strut(id));
+            self.placed_struts.push(id);
+        }
+        let id = self.inline_mark(strut.owner, &strut.css, mark);
+        tokens.push(Token::Mark { id, opened: false });
+        self.placed_struts.push(id);
+    }
+
+    /// Finishes a line that a block ends.
+    fn stand_all_on_line(&mut self, tokens: &mut Vec<Token>) {
+        let struts = std::mem::take(&mut self.struts);
+        let makes_line = tokens.iter().any(Token::makes_line);
+        if makes_line {
+            for strut in &struts {
+                self.stand_on_line(strut, tokens);
+            }
+        }
+        self.struts = struts;
+        let placed = std::mem::take(&mut self.placed_struts);
+        if !makes_line && !placed.is_empty() {
+            tokens.retain(|token| match token {
+                Token::Strut(id) | Token::Mark { id, .. } => !placed.contains(id),
+                _ => true,
+            });
+            for id in placed {
+                self.tree.boxes.remove(id);
+            }
+        }
+    }
+
     /// Keeps the place of an inline box with nothing in it, such as an empty
     /// `<span>` that a page measures or observes.
     fn inline_mark(&mut self, owner: NodeId, css: &Css, content: Mark) -> Id {
@@ -890,6 +969,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     fn generated_box(&mut self, owner: NodeId, kind: FragmentKind, css: &Css, text: &str) -> Id {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
+        let struts = std::mem::take(&mut self.struts);
         let style = Rc::get_mut(&mut self.tree.calcs)
             .expect("projection precedes layout")
             .style(css);
@@ -907,6 +987,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         }
         self.movers = movers;
         self.align = align;
+        self.struts = struts;
         id
     }
 
@@ -973,6 +1054,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         if tokens.is_empty() {
             return;
         }
+        self.stand_all_on_line(tokens);
         self.take_out_floats(parent, tokens);
         self.turn_edges(css, tokens);
         let mut inline = Inline::new(std::mem::take(tokens));
@@ -1074,9 +1156,11 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.tree[table].anonymous = true;
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
+        let struts = std::mem::take(&mut self.struts);
         self.make_table(table, owner, run);
         self.movers = movers;
         self.align = align;
+        self.struts = struts;
         if inline {
             tokens.push(Token::plain_box(table));
         } else {

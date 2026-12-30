@@ -679,7 +679,8 @@ impl Emitter<'_, '_> {
             slices.set_baselines(&strut_baselines);
             slices.set_heights(|css, own| {
                 if blank {
-                    return [origin.y + metrics.block_min_coord; 2];
+                    let raised = own.map_or(0.0, |own| baseline - own);
+                    return [origin.y + metrics.block_min_coord - raised; 2];
                 }
                 let [ascent, descent] = self.tree.strut(css).extent;
                 let baseline = own.unwrap_or(baseline);
