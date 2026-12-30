@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Static UA and author cascade. Stylesheet metadata preserves tree order.
 
+mod imports;
 mod media;
 mod sheets;
 pub mod support;
+pub use imports::references as imported_sheets;
 pub use support::{Consumer, CssWarning};
 
 use std::collections::{BTreeMap, HashSet};
@@ -23,7 +25,7 @@ use style::servo_arc::Arc;
 use style::shared_lock::{SharedRwLock, StylesheetGuards, ToCssWithGuard};
 use style::stylesheets::{
     AllRules, AllowImportRules, CssRule, CssRuleType, CustomMediaEvaluator, CustomMediaMap,
-    DocumentStyleSheet, InsertRuleContext, Origin, Stylesheet,
+    DocumentStyleSheet, InsertRuleContext, Origin, Stylesheet, StylesheetLoader,
 };
 use style::stylist::Stylist;
 use style::values::computed::font::{GenericFontFamily, QueryFontMetricsFlags};
@@ -73,6 +75,8 @@ pub struct Cascade<'a> {
     /// The sheets of the packed links that no update has used yet.
     ahead: BTreeMap<NodeId, std::thread::JoinHandle<(Source, DocumentStyleSheet)>>,
     blob_resolver: Option<std::sync::Arc<vellium_assets::BlobResolver>>,
+    /// The imported sheets that the page fetched from its server.
+    fetched_imports: imports::Imports,
     document_url: Url,
     media: MediaData,
     stylist: Stylist,
@@ -123,6 +127,18 @@ struct Source {
     owner: Option<NodeId>,
     /// The text is a list of rules that script edits one by one.
     whole_rules: bool,
+    /// What the text imports, or `None` where `@import` is not allowed.
+    imports: Option<imports::Imports>,
+}
+
+impl Source {
+    /// The text of the sheet and of each that it imports.
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        let imports = self.imports.iter().flat_map(BTreeMap::values);
+        std::iter::once(&self.css)
+            .chain(imports)
+            .map(String::as_str)
+    }
 }
 
 struct AuthorSources {
@@ -205,6 +221,7 @@ impl<'a> Cascade<'a> {
             inline_owner: None,
             owner: None,
             whole_rules: false,
+            imports: None,
             url: document_url.clone(),
         };
         stylist.append_stylesheet(
@@ -218,6 +235,7 @@ impl<'a> Cascade<'a> {
                 packed_links: BTreeMap::new(),
                 ahead: BTreeMap::new(),
                 blob_resolver: None,
+                fetched_imports: BTreeMap::new(),
                 document_url,
                 media,
                 stylist,
@@ -397,6 +415,10 @@ impl<'a> Cascade<'a> {
                         .iter_rules::<AllRules, _>(self.stylist.device(), &custom, &guard)
                         .filter_map(|rule| match rule {
                             CssRule::Media(media) => Some(media.media_queries.clone()),
+                            CssRule::Import(import) => {
+                                let sheet = import.read_with(&guard).stylesheet.as_sheet()?;
+                                Some(sheet.media.clone())
+                            }
                             _ => None,
                         }),
                 )
@@ -455,6 +477,7 @@ impl<'a> Cascade<'a> {
             inline_owner: None,
             owner: None,
             whole_rules: false,
+            imports: Some(BTreeMap::new()),
         };
         let sheet = parse_sheet(&source, document, Origin::Author);
         let lock = document.style_lock();
@@ -465,13 +488,19 @@ impl<'a> Cascade<'a> {
             containing_rule_types: Default::default(),
             parse_relative_rule_type: None,
         };
+        let imports = BTreeMap::new();
+        let loader = imports::Loader {
+            imports: &imports,
+            around: vec![self.document_url.clone()],
+            quirks: document.quirks(),
+        };
         let rule = CssRule::parse(
             &String::from_utf16_lossy(text),
             context,
             sheet.0.contents.read_with(&guard),
             lock,
-            None,
-            AllowImportRules::No,
+            Some(&loader),
+            AllowImportRules::Yes,
         )
         .ok()?;
         Some(rule.to_css_string(&guard).encode_utf16().collect())
@@ -512,22 +541,28 @@ impl<'a> Cascade<'a> {
                 inline_owner: None,
                 owner: Some(owner),
                 whole_rules: true,
+                imports: None,
             });
         source
             .or(unadopted.as_ref())
-            .map(|source| {
-                let sheet = parse_sheet(source, document, Origin::Author);
-                let guard = document.style_lock().read();
-                sheet
-                    .0
-                    .contents
-                    .read_with(&guard)
-                    .rules(&guard)
-                    .iter()
-                    .map(|rule| rule.to_css_string(&guard))
-                    .collect()
-            })
+            .map(|source| self.rule_texts(document, source))
             .unwrap_or_default()
+    }
+
+    fn rule_texts(&self, document: &Document, source: &Source) -> Vec<String> {
+        let sheet = parse_sheet(source, document, Origin::Author);
+        let guard = document.style_lock().read();
+        // An import whose `supports()` does not hold is not a rule of the sheet.
+        let holds = |rule: &&CssRule| match rule {
+            CssRule::Import(import) => {
+                let supports = &import.read_with(&guard).supports;
+                supports.as_ref().is_none_or(|supports| supports.enabled)
+            }
+            _ => true,
+        };
+        let contents = sheet.0.contents.read_with(&guard);
+        let rules = contents.rules(&guard).iter().filter(holds);
+        rules.map(|rule| rule.to_css_string(&guard)).collect()
     }
 
     /// Prints each warning the first time it appears.
@@ -571,7 +606,12 @@ impl<'a> Cascade<'a> {
         } = self.sources(document);
         sources
             .iter()
-            .flat_map(|source| support::stylesheet(&source.css, &source.url, source.inline_owner))
+            .flat_map(|source| {
+                let own = support::stylesheet(&source.css, &source.url, source.inline_owner);
+                let imports = source.imports.iter().flatten();
+                own.into_iter()
+                    .chain(imports.flat_map(|(url, css)| support::stylesheet(css, url, None)))
+            })
             .chain(
                 inline_styles
                     .iter()
@@ -864,6 +904,76 @@ impl<'a> Cascade<'a> {
         }
     }
 
+    /// What a sheet imports from the pack, a blob or a `data:` address.
+    fn imports(&self, css: &str, url: &Url) -> imports::Imports {
+        let read = |url: &Url| {
+            if let Some(css) = self.fetched_imports.get(url) {
+                return Some(css.clone());
+            }
+            let sheet = self.resources().get(url)?;
+            sheet
+                .mime
+                .to_ascii_lowercase()
+                .starts_with("text/css")
+                .then(|| asset_text(&sheet.bytes))
+        };
+        let mut imports = BTreeMap::new();
+        imports::collect(css, url, &read, &mut imports);
+        imports
+    }
+
+    /// The rules of a sheet that others import, if it could be loaded.
+    pub fn imported_rules(&self, document: &Document, url: &str) -> Option<Vec<String>> {
+        let url = Url::parse(url).ok()?;
+        let source = self
+            .all_sources()
+            .find_map(|source| source.imports.as_ref()?.get(&url))?;
+        Some(self.rule_texts(
+            document,
+            &Source {
+                css: source.clone(),
+                url,
+                media: String::new(),
+                inline_owner: None,
+                owner: None,
+                whole_rules: false,
+                imports: Some(BTreeMap::new()),
+            },
+        ))
+    }
+
+    /// The addresses that the sheet of an element imports and that could not be
+    /// read, with or without what its imports import.
+    pub fn missing_imports(&self, owner: NodeId, nested: bool) -> Vec<String> {
+        let source = self
+            .all_sources()
+            .find(|source| source.owner == Some(owner));
+        let Some((source, known)) = source.and_then(|it| Some((it, it.imports.as_ref()?))) else {
+            return Vec::new();
+        };
+        std::iter::once((&source.url, source.css.as_str()))
+            .chain(
+                known
+                    .iter()
+                    .filter(|_| nested)
+                    .map(|(url, css)| (url, css.as_str())),
+            )
+            .flat_map(|(base, css)| {
+                let urls = imports::references(css).into_iter();
+                urls.filter_map(|reference| base.join(&reference).ok())
+            })
+            .filter(|url| !known.contains_key(url))
+            .map(String::from)
+            .collect()
+    }
+
+    /// Takes the text of a sheet that the page fetched because another imports it.
+    pub fn add_import(&mut self, url: &str, css: String) {
+        if let Ok(url) = Url::parse(url) {
+            self.fetched_imports.insert(url, css);
+        }
+    }
+
     fn sources(&self, document: &Document) -> AuthorSources {
         let mut sheets = Vec::new();
         let mut shadows: BTreeMap<NodeId, Vec<Source>> = BTreeMap::new();
@@ -951,7 +1061,9 @@ impl<'a> Cascade<'a> {
                 }
                 _ => continue,
             };
+            let imports = self.imports(&css, &url);
             let source = Source {
+                imports: Some(imports),
                 css,
                 url,
                 media: attr("media").unwrap_or_default(),
@@ -975,6 +1087,7 @@ impl<'a> Cascade<'a> {
                     inline_owner: None,
                     owner: Some(sheet),
                     whole_rules: true,
+                    imports: None,
                 })
             })
         };
@@ -988,6 +1101,15 @@ impl<'a> Cascade<'a> {
             inline_styles,
         }
     }
+}
+
+/// Whether a text has a word of CSS syntax somewhere, in any case.
+fn mentions(css: &str, word: &str) -> bool {
+    css.match_indices(&word[..1]).any(|(at, _)| {
+        css.as_bytes()[at..]
+            .get(..word.len())
+            .is_some_and(|text| text.eq_ignore_ascii_case(word.as_bytes()))
+    })
 }
 
 fn asset_text(bytes: &[u8]) -> String {
@@ -1156,6 +1278,7 @@ fn author_rule_count(css: &str, url: Url) -> usize {
         inline_owner: None,
         owner: None,
         whole_rules: false,
+        imports: Some(BTreeMap::new()),
     };
     let sheet = parse_sheet(&source, &document, Origin::Author);
     let guard = document.style_lock().read();
@@ -1220,27 +1343,33 @@ fn parse_rules(
     );
     let media = MediaList::parse(&mut context, &mut Parser::new(&source.media));
     let css = control_parts(&source.css);
+    let loader = source.imports.as_ref().map(|imports| imports::Loader {
+        imports,
+        around: vec![source.url.clone()],
+        quirks,
+    });
     let sheet = Stylesheet::from_str(
         &css,
         url,
         origin,
         Arc::new(lock.wrap(media)),
         lock.clone(),
-        None,
+        loader
+            .as_ref()
+            .map(|loader| loader as &dyn StylesheetLoader),
         None,
         quirks,
-        AllowImportRules::No,
+        if loader.is_some() {
+            AllowImportRules::Yes
+        } else {
+            AllowImportRules::No
+        },
     );
     DocumentStyleSheet(Arc::new(sheet))
 }
 
 fn judge_supports(source: &Source, sheet: &DocumentStyleSheet) {
-    if source
-        .css
-        .as_bytes()
-        .windows(b"@supports".len())
-        .any(|window| window.eq_ignore_ascii_case(b"@supports"))
-    {
+    if source.texts().any(|css| mentions(css, "@supports")) {
         support::judge_supports_rules(&sheet.0);
     }
 }

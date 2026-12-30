@@ -269,6 +269,20 @@ pub trait DocumentEngine {
         None
     }
 
+    /// The rules of a sheet that others import, if it could be loaded.
+    fn imported_rules(&self, _url: &str) -> Option<Vec<String>> {
+        None
+    }
+
+    /// The addresses that the sheet of an element imports and that could not
+    /// be read, with or without what its imports import.
+    fn missing_imports(&self, _owner: NodeId, _nested: bool) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Takes the text of an imported sheet that the page fetched.
+    fn add_import(&mut self, _url: &str, _css: String) {}
+
     fn set_media_state(&mut self, _viewport: &Viewport, _media: &MediaState) {}
 
     fn evaluate_media(&self, query: &[u16]) -> (Vec<u16>, bool) {

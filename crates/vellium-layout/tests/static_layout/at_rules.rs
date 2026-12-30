@@ -365,6 +365,44 @@ fn a_closed_dialog_that_stays_displayed_leaves_the_top_layer() {
     });
 }
 
+#[test]
+fn imports_apply_in_order_with_their_conditions() {
+    let css = "@layer low, high;
+        @import 'css/one.css' layer(high);
+        @import 'css/two.css' layer(low);
+        @import 'css/three.css' print;
+        @import 'css/four.css' supports(display: nonsense);
+        @import 'css/five.css' supports(display: grid) screen;
+        @import 'missing.css';
+        div { height: 7px }";
+    let files = [
+        ("/css/one.css", "div { width: 1px }"),
+        ("/css/two.css", "div { width: 2px; min-height: 2px }"),
+        ("/css/three.css", "div { width: 3px !important }"),
+        ("/css/four.css", "div { width: 4px !important }"),
+        // Each address is relative to the sheet it is in, and no sheet loads
+        // one that is around it.
+        (
+            "/css/five.css",
+            "@import 'deep/six.css'; div { height: 5px }",
+        ),
+        (
+            "/css/deep/six.css",
+            "@import '../five.css'; div { max-width: 60px; background-image: url(a.png) }",
+        ),
+    ];
+    open(css, ("div", &[]), &files, |page, node| {
+        assert_eq!(page.style(0, node, "width"), "1px");
+        assert_eq!(page.style(0, node, "min-height"), "2px");
+        assert_eq!(page.style(0, node, "height"), "7px");
+        assert_eq!(page.style(0, node, "max-width"), "60px");
+        assert_eq!(
+            page.style(0, node, "background-image"),
+            "url(\"https://app.test/css/deep/a.png\")"
+        );
+    });
+}
+
 /// The nodes of a random page, the first of which is in the body.
 const NODES: std::ops::Range<u32> = 600..612;
 

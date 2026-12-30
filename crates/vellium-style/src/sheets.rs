@@ -27,9 +27,12 @@ impl Cascade<'_> {
             let media = document.attribute(node, "media");
             let media = media.map(String::from_utf16_lossy).unwrap_or_default();
             let (lock, quirks) = (document.style_lock().clone(), document.quirks());
+            let css = asset_text(&asset.bytes);
+            let imports = self.imports(&css, &url);
             let parse = move || {
                 let source = Source {
-                    css: asset_text(&asset.bytes),
+                    css,
+                    imports: Some(imports),
                     url,
                     media,
                     inline_owner: None,

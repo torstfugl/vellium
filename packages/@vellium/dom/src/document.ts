@@ -382,6 +382,8 @@ type DocumentState = {
   url: string;
   ready: ReadyState;
   sheetOwners: Map<number, Element>;
+  /** The `<style>` elements of the page that import other sheets. */
+  importers?: HTMLStyleElement[];
   styleSheets?: StyleSheetList;
   cssom?: SheetHost;
   bindings?: DocumentBindings;
@@ -4358,6 +4360,12 @@ type SheetHost = {
   query(kind: number, id: number): unknown;
   cssParseRule(rule: string): string | null;
   cssSpecifiedValue?(name: string, value: string): string | null;
+  /** The rules of a sheet that others import, and null if it did not load. */
+  cssImportedRules?(url: string): readonly string[] | null;
+  /** What the sheet of an element imports that could not be read, with or without what its imports import. */
+  cssMissingImports?(id: number, nested: boolean): readonly string[];
+  /** Gives the engine the text of a sheet that others import. */
+  cssAddImport?(url: string, css: string): void;
 };
 type SheetBacking = {
   count: number;
@@ -4367,7 +4375,7 @@ type SheetBacking = {
   raw: boolean;
   rules?: readonly string[];
   sheet?: CSSStyleSheet;
-  /** Bumped for each fetch of a link's stylesheet, so stale load events are dropped. */
+  /** Bumped for each load of the stylesheet, so stale load events are dropped. */
   loads?: number;
 };
 const sheetBackings = shared("document.sheetBackings", () => new WeakMap<SheetOwner, SheetBacking>());
@@ -4439,6 +4447,60 @@ function syncStyleText(owner: HTMLStyleElement, changed = false): void {
   state.text = text;
   state.raw = text !== "";
   replaceSheetRecords(owner, state, text === "" ? [] : [text]);
+  queueSheetLoad(owner, state, /@import/i.test(text));
+}
+
+/** Fires the `load` event of a sheet's owner once what it imports is there, or `error` if something is not. */
+function queueSheetLoad(owner: SheetOwner, state: SheetBacking, imports = true): void {
+  const generation = state.loads = (state.loads ?? 0) + 1;
+  const current = () => state.loads === generation && owner.isConnected;
+  const settle = (loaded: boolean) => {
+    if (current()) dispatchTrustedEvent(owner, new Event(loaded ? "load" : "error"));
+  };
+  queueDocumentTask(owner.ownerDocument, () => {
+    if (!current()) return;
+    if (imports) void loadImports(owner, current, settle);
+    else settle(true);
+  });
+}
+
+/**
+ * Loads what the sheet of an element imports. The engine reads what is in the
+ * pack itself, and the server of the document can have the rest.
+ */
+function loadImports(owner: SheetOwner, current: () => boolean, settle: (loaded: boolean) => void): void | Promise<void> {
+  const document = owner.ownerDocument;
+  const { bindings: host, frameNetwork, cssom } = documents.get(document)!;
+  const missing = (nested: boolean) => {
+    flushDocument(document);
+    cssom?.query(13, nodeId(owner));
+    return cssom?.cssMissingImports?.(nodeId(owner), nested) ?? [];
+  };
+  // As in Chromium, only what the sheet itself imports counts for the event.
+  const done = () => settle(missing(false).length === 0);
+  let urls = missing(true);
+  if (urls.length === 0 || !host?.servedOrigin || frameNetwork === undefined) return done();
+  return (async () => {
+    const asked = new Set<string>();
+    while (current() && (urls = urls.filter(url => !asked.has(url))).length > 0) {
+      await Promise.all(urls.map(async url => {
+        asked.add(url);
+        const css = await fetchedStyle(frameNetwork, url);
+        if (css !== undefined) cssom!.cssAddImport!(url, css);
+      }));
+      urls = missing(true);
+    }
+    if (current()) done();
+  })();
+}
+
+async function fetchedStyle(network: FrameNetwork, url: string): Promise<string | undefined> {
+  try {
+    const response = await network.fetch(url);
+    const type = response.headers.get("content-type") ?? "";
+    if (response.ok && /^text\/css(?:;|$)/i.test(type.trim())) return await response.text();
+  } catch { /* The error event reports a failed request. */ }
+  return undefined;
 }
 
 function isStylesheetLink(link: HTMLLinkElement): boolean {
@@ -4475,19 +4537,15 @@ function syncLinkSheet(link: HTMLLinkElement): void {
   const settle = (loaded: boolean) => dispatchTrustedEvent(link, new Event(loaded ? "load" : "error"));
   const finish = () => {
     if (!current()) return;
-    if (applied()) return settle(true);
+    if (applied()) return void loadImports(link, current, settle);
     const network = host?.servedOrigin ? record.frameNetwork : undefined;
     if (network === undefined) return settle(false);
     void (async () => {
-      let css: string | undefined;
-      try {
-        const response = await network.fetch(link.href);
-        const type = response.headers.get("content-type") ?? "";
-        if (response.ok && /^text\/css(?:;|$)/i.test(type.trim())) css = await response.text();
-      } catch { /* The error event below reports a failed request. */ }
+      const css = await fetchedStyle(network, link.href);
       if (!current()) return;
       if (css !== undefined) replaceSheetRecords(link, state, [css === "" ? " " : css]);
-      settle(css !== undefined && applied());
+      if (css !== undefined && applied()) await loadImports(link, current, settle);
+      else settle(false);
     })();
   };
   if (host !== undefined) host.postTask(finish);
@@ -4536,7 +4594,10 @@ type FrameNetwork = {
   script: (element: HTMLScriptElement) => Promise<void>;
 };
 export function installFrameNetwork(document: Document, services: FrameNetwork): void {
-  documents.get(document)!.frameNetwork = services;
+  const state = documents.get(document)!;
+  state.frameNetwork = services;
+  for (const owner of state.importers ?? []) queueSheetLoad(owner, backing(owner));
+  state.importers = undefined;
 }
 
 type FrameContent = {
@@ -5964,7 +6025,7 @@ installConstructedSheets((sheet, media) => {
         state.raw = false;
         return state.rules = serialized;
       },
-      parse: rule => engine().cssParseRule(rule),
+      parse: rule => /^\s*@import\b/i.test(rule) ? null : engine().cssParseRule(rule),
       insert,
       remove,
     },
@@ -6859,6 +6920,7 @@ export function bootstrapDocument(
       const state = backing(owner);
       state.text = styleText(owner);
       state.raw ||= state.text !== "";
+      if (/@import/i.test(state.text)) (documents.get(document)!.importers ??= []).push(owner);
     }
   }
   // The Rust bridge is registered after bootstrap. A large editable subtree

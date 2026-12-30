@@ -1817,6 +1817,21 @@ impl DocumentEngine for StaticDocument<'_> {
         self.cascade.parse_rule(&self.document, text)
     }
 
+    fn imported_rules(&self, url: &str) -> Option<Vec<String>> {
+        self.cascade.imported_rules(&self.document, url)
+    }
+
+    fn missing_imports(&self, owner: NodeId, nested: bool) -> Vec<String> {
+        self.cascade.missing_imports(owner, nested)
+    }
+
+    fn add_import(&mut self, url: &str, css: String) {
+        self.cascade.add_import(url, css);
+        self.document.read_sheets_again();
+        self.changed = true;
+        self.cascade_dirty = true;
+    }
+
     fn set_time_origin(&mut self, origin: Instant) {
         self.time_origin = Some(origin);
     }

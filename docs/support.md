@@ -93,7 +93,7 @@ then judged by the property tables above.
 
 | At-rule | Stylo | Judged by |
 | --- | --- | --- |
-| `@import` | dropped | `@import url(other.css);` |
+| `@import` | kept | `@import url(other.css);` |
 | `@namespace` | kept | `@namespace svg url(http://www.w3.org/2000/svg);` |
 | `@media` | kept | `@media (min-width: 1px) { a { color: red } }` |
 | `@supports` | kept | `@supports (color: red) { a { color: red } }` |

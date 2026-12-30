@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
 use v8::{Function, Local, Object, PinScope, Value};
-use vellium_types::pack::ScriptKind;
+use vellium_types::{NodeId, pack::ScriptKind};
 
 use crate::{
-    bindings::{array, set, two_byte, utf16, with_bridge},
+    bindings::{array, set, two_byte, unsigned, utf16, with_bridge},
     bootstrap::PackedDocument,
     loader,
 };
@@ -17,7 +17,62 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, host: Local<'_, Object>) -> 
     set(scope, host, "cssParseRule", parse.into())?;
     let css_supports = Function::new(scope, supports)?;
     set(scope, host, "cssSupports", css_supports.into())?;
+    let imported = Function::new(scope, imported_rules)?;
+    set(scope, host, "cssImportedRules", imported.into())?;
+    let missing = Function::new(scope, missing_imports)?;
+    set(scope, host, "cssMissingImports", missing.into())?;
+    let add = Function::new(scope, add_import)?;
+    set(scope, host, "cssAddImport", add.into())?;
     set(scope, host, "matchMedia", media.into())
+}
+
+fn imported_rules(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut result: v8::ReturnValue,
+) {
+    let Some(url) = utf16(scope, args.get(0)) else {
+        return;
+    };
+    let url = String::from_utf16_lossy(&url);
+    let rules = with_bridge(scope, |bridge| bridge.engine.imported_rules(&url));
+    match rules.and_then(|rules| strings(scope, rules)) {
+        Some(rules) => result.set(rules.into()),
+        None => result.set_null(),
+    }
+}
+
+fn missing_imports(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    mut result: v8::ReturnValue,
+) {
+    let Some(owner) = unsigned(args.get(0)).map(NodeId::from_raw) else {
+        return;
+    };
+    let nested = args.get(1).is_true();
+    let urls = with_bridge(scope, |bridge| bridge.engine.missing_imports(owner, nested));
+    if let Some(urls) = strings(scope, urls) {
+        result.set(urls.into());
+    }
+}
+
+fn add_import(
+    scope: &mut PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments<'_>,
+    _: v8::ReturnValue,
+) {
+    let (Some(url), Some(css)) = (utf16(scope, args.get(0)), utf16(scope, args.get(1))) else {
+        return;
+    };
+    let [url, css] = [url, css].map(|text| String::from_utf16_lossy(&text));
+    with_bridge(scope, |bridge| bridge.engine.add_import(&url, css));
+}
+
+fn strings<'s>(scope: &mut PinScope<'s, '_>, list: Vec<String>) -> Option<Local<'s, v8::Array>> {
+    array(scope, list, |scope, text| {
+        Some(v8::String::new(scope, &text)?.into())
+    })
 }
 
 fn supports(

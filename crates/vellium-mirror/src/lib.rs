@@ -964,6 +964,11 @@ impl Document {
             .map(|state| std::mem::take(&mut state.changes))
     }
 
+    /// Has the next restyle read every style sheet again.
+    pub fn read_sheets_again(&mut self) {
+        self.style_sources.sheets = true;
+    }
+
     pub fn take_style_sources(&mut self) -> StyleSources {
         std::mem::take(&mut self.style_sources)
     }

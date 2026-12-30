@@ -109,12 +109,25 @@ fn build(
     let compiled = compile_html_to_document_bin(html, url.path())?;
     let mut pack = PackBuilder::new();
     let mut seen = std::collections::HashSet::new();
-    for path in compiled.blocking {
+    let mut wanted: std::collections::VecDeque<_> = compiled.blocking.into();
+    while let Some(path) = wanted.pop_front() {
         if !is_valid_pack_path(&path) || local(&path) || !seen.insert(path.clone()) {
             continue;
         }
         match fetch(&path) {
-            Some((mime, bytes)) => pack.add_entry(path, MimeSpec::from_mime(&mime), bytes)?,
+            Some((mime, bytes)) => {
+                if mime.to_ascii_lowercase().starts_with("text/css") {
+                    let imports = vellium_layout::imported_sheets(&String::from_utf8_lossy(&bytes));
+                    let sheet = url.join(&path)?;
+                    let imports = imports.iter().filter_map(|import| sheet.join(import).ok());
+                    wanted.extend(
+                        imports
+                            .filter(|import| import.origin() == url.origin())
+                            .map(|import| import.path().to_owned()),
+                    );
+                }
+                pack.add_entry(path, MimeSpec::from_mime(&mime), bytes)?;
+            }
             None => eprintln!("vellium: could not load {path}"),
         }
     }
@@ -167,12 +180,17 @@ mod tests {
             |path| path == "/disk.css",
             |path| {
                 requested.push(path.to_owned());
-                (path == "/a.css").then(|| ("text/css; charset=utf-8".into(), b"a{}".to_vec()))
+                let css = match path {
+                    "/a.css" => "@import 'css/b.css'; @import 'https://other.test/c.css'; a{}",
+                    "/css/b.css" => "@import '../a.css'; @import '/disk.css'; b{}",
+                    _ => return None,
+                };
+                Some(("text/css; charset=utf-8".into(), css.into()))
             },
         )
         .unwrap();
-        assert_eq!(requested, ["/a.css", "/missing.css"]);
-        assert_eq!(pack.entry("/a.css").unwrap().bytes.as_ref(), b"a{}");
+        assert_eq!(requested, ["/a.css", "/missing.css", "/css/b.css"]);
+        assert!(pack.entry("/a.css").is_some() && pack.entry("/css/b.css").is_some());
         assert!(pack.entry("/missing.css").is_none());
         assert!(
             pack.entry("/a.js").is_none(),

@@ -479,6 +479,7 @@ fn judge_rules(
 ) {
     let mut nested = Vec::new();
     let mut style_rules = Vec::new();
+    let mut imports = Vec::new();
     for rule in &mut rules.write_with(guard).0 {
         if let CssRule::Supports(supports) = rule
             && names_ignored_declaration(&supports.condition)
@@ -494,6 +495,7 @@ fn judge_rules(
             }
         }
         match rule {
+            CssRule::Import(rule) => imports.push(rule.clone()),
             CssRule::Supports(rule) => nested.push(rule.rules.clone()),
             CssRule::Media(rule) => nested.push(rule.rules.clone()),
             CssRule::Container(rule) => nested.push(rule.rules.clone()),
@@ -504,6 +506,11 @@ fn judge_rules(
             CssRule::AppearanceBase(rule) => nested.push(rule.rules.clone()),
             CssRule::Style(rule) => style_rules.push(rule.clone()),
             _ => {}
+        }
+    }
+    for rule in imports {
+        if let Some(sheet) = rule.write_with(guard).stylesheet.as_sheet().cloned() {
+            nested.push(sheet.contents.write_with(guard).rules.clone());
         }
     }
     for rule in style_rules {
@@ -930,8 +937,7 @@ p { clear: none; writing-mode: horizontal-tb; }
         assert!(kept("@layer"));
         assert!(kept("@property"));
         assert!(kept("@keyframes"));
-        // The cascade parses author sheets without loading imports.
-        assert!(!kept("@import"));
+        assert!(kept("@import"));
         assert!(kept("@container"));
         assert!(kept("@starting-style"));
     }

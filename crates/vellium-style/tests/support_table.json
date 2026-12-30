@@ -503,7 +503,7 @@
     {"name":"zoom","kind":"longhand","support":"dropped","noOps":["1","100%","none","auto","normal"],"cssSupports":false}
   ],
   "atRules": [
-    {"name":"@import","kept":false,"example":"@import url(other.css);"},
+    {"name":"@import","kept":true,"example":"@import url(other.css);"},
     {"name":"@namespace","kept":true,"example":"@namespace svg url(http://www.w3.org/2000/svg);"},
     {"name":"@media","kept":true,"example":"@media (min-width: 1px) { a { color: red } }"},
     {"name":"@supports","kept":true,"example":"@supports (color: red) { a { color: red } }"},
