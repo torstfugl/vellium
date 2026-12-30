@@ -89,7 +89,8 @@ fn inner_table_paint(style: &mut PaintValues) {
 /// both sizes when each is rounded, so that `scrollTop` can reach
 /// `scrollHeight` less `clientHeight`.
 fn scrolled_content(port: Rect, content: Rect, scale: f32, is_field: bool) -> Rect {
-    let snap = |value: f32| (value * scale + 0.5).floor() / scale;
+    // Sizes are whole 64ths of a pixel, but for noise in long sums.
+    let snap = |value: f32| ((value * 64.0).round() / 64.0 * scale + 0.5).floor() / scale;
     let axis = |start: f32, end: f32, from: f32, to: f32| {
         let (before, after) = ((start - from).max(0.0), (to - end).max(0.0));
         if before + after < 0.001 {
