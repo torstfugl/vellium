@@ -18,7 +18,7 @@ export type InlineStyle = {
 
 // The properties the engine lays out and paints, which docs/support.md lists, without Firefox's aliases.
 const properties = new Set(`
-  align-content align-items align-self alignment-baseline all animation animation-composition
+  align-content align-items align-self alignment-baseline all anchor-name anchor-scope animation animation-composition
   animation-delay animation-direction animation-duration animation-fill-mode animation-iteration-count
   animation-name animation-play-state animation-timing-function appearance aspect-ratio background
   background-attachment background-blend-mode background-clip background-color background-image background-origin
@@ -58,7 +58,8 @@ const properties = new Set(`
   overscroll-behavior overscroll-behavior-block overscroll-behavior-inline overscroll-behavior-x
   overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom
   padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top paint-order perspective
-  perspective-origin place-content place-items place-self pointer-events position quotes r resize right
+  perspective-origin place-content place-items place-self pointer-events position position-anchor position-area
+  position-try position-try-fallbacks position-try-order position-visibility quotes r resize right
   rotate row-gap rx ry scale scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width stop-color
   stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit
   stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-decoration
