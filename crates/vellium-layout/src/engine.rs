@@ -643,6 +643,14 @@ impl<'pack> StaticDocument<'pack> {
         let resources = self.cascade.resources();
         let resized =
             (self.uploads).prepare(fragments, &mut self.layout, images, resources, dpr)?;
+        if self.uploads.has_many_glyphs() {
+            let mut origins = rustc_hash::FxHashMap::default();
+            let texts = snapshot.nodes.values().filter_map(|fragment| {
+                let text = matches!(fragment.content, FragmentContent::Text(_));
+                text.then(|| (fragment, snapshot.origin_among(fragment, &mut origins)))
+            });
+            self.uploads.free_glyphs(texts, dpr)?;
+        }
         Ok(resized || !rescaled.is_empty())
     }
 

@@ -95,6 +95,80 @@ struct Counts {
     uses: FxHashMap<GlyphKey, u32>,
 }
 
+/// The most bytes of images to hold that nothing draws any more. One that comes
+/// back after that is decoded again.
+const UNUSED_IMAGE_BYTES: u64 = 64 * 1024 * 1024;
+
+/// The bytes of glyphs for text at its own size from which on those are freed
+/// that no text has any more. A key takes room as well as its bitmap.
+const FLAT_GLYPH_BYTES: u64 = 16 * 1024 * 1024;
+const GLYPH_KEY_BYTES: u64 = 256;
+
+/// What the page draws images in.
+#[derive(Default)]
+struct DrawnImages {
+    of: FxHashMap<FragmentId, Box<[ImageKey]>>,
+    uses: FxHashMap<ImageKey, u32>,
+    /// The bytes of the uploaded ones.
+    bytes: FxHashMap<ImageKey, u64>,
+    /// Those that nothing draws any more, the oldest first.
+    unused: Vec<ImageKey>,
+    /// Whether there are more of those since the last look at them.
+    more_unused: bool,
+    /// Canvases can draw these again at any time.
+    on_canvas: FxHashSet<ImageKey>,
+}
+
+impl DrawnImages {
+    /// Notes the images that a fragment draws, or that it is gone.
+    fn set(&mut self, id: FragmentId, images: &[ImageKey]) {
+        if images.is_empty() && self.of.is_empty() {
+            return;
+        }
+        for key in images {
+            let uses = self.uses.entry(*key).or_default();
+            *uses += 1;
+            if *uses == 1 {
+                self.unused.retain(|unused| unused != key);
+            }
+        }
+        let old = match images {
+            [] => self.of.remove(&id),
+            _ => self.of.insert(id, images.into()),
+        };
+        for key in old.into_iter().flatten() {
+            let uses = self.uses.get_mut(&key).expect("a counted image");
+            *uses -= 1;
+            if *uses == 0 {
+                self.uses.remove(&key);
+                self.unused.push(key);
+                self.more_unused = true;
+            }
+        }
+    }
+
+    /// Takes the oldest unused images that go beyond `limit`, of those that
+    /// `can_go`.
+    fn take_unused(&mut self, limit: u64, can_go: impl Fn(ImageKey) -> bool) -> Vec<ImageKey> {
+        if !std::mem::take(&mut self.more_unused) {
+            return Vec::new();
+        }
+        let size = |key: &ImageKey| self.bytes.get(key).copied().unwrap_or_default();
+        let mut held: u64 = self.unused.iter().map(size).sum();
+        if held <= limit {
+            return Vec::new();
+        }
+        let gone = self.unused.extract_if(.., |key| {
+            let goes = held > limit && !self.on_canvas.contains(key) && can_go(*key);
+            if goes {
+                held -= self.bytes.remove(key).unwrap_or_default();
+            }
+            goes
+        });
+        gone.collect()
+    }
+}
+
 pub(crate) struct Uploads {
     sender: ResourceSender,
     /// What [`Self::refit`] goes on from.
@@ -110,6 +184,11 @@ pub(crate) struct Uploads {
     /// size.
     density: f64,
     sent: FxHashSet<ResourceKey>,
+    /// The bytes of the glyphs for text at its own size, and how many of them
+    /// to free some at.
+    flat_bytes: u64,
+    flat_limit: u64,
+    drawn: DrawnImages,
     sent_fonts: FxHashSet<FontInstanceId>,
     font_bytes: FxHashMap<u64, Arc<[u8]>>,
     unscaled: Unscaled,
@@ -179,6 +258,9 @@ impl Uploads {
             wanted: Vec::new(),
             density: 0.5,
             sent: FxHashSet::default(),
+            flat_bytes: 0,
+            flat_limit: FLAT_GLYPH_BYTES,
+            drawn: DrawnImages::default(),
             sent_fonts: FxHashSet::default(),
             font_bytes: FxHashMap::default(),
             unscaled: Unscaled::default(),
@@ -232,6 +314,9 @@ impl Uploads {
         self.unscaled = Unscaled::default();
         self.scaled.clear();
         self.scaled_bytes = 0;
+        self.flat_bytes = 0;
+        self.drawn.bytes.clear();
+        self.drawn.unused.clear();
         self.fitted = None;
         self.counts = None;
         self.wanted.clear();
@@ -283,6 +368,7 @@ impl Uploads {
         used: Vec<ImageKey>,
     ) -> Result<(), EngineError> {
         for key in used {
+            self.drawn.on_canvas.insert(key);
             if self.sent.contains(&ResourceKey::Image(key)) {
                 continue;
             }
@@ -438,7 +524,9 @@ impl Uploads {
     }
 
     pub fn free_images(&mut self, unused: Vec<ImageKey>) -> Result<(), EngineError> {
-        for key in unused.into_iter().map(ResourceKey::Image) {
+        for key in unused {
+            self.drawn.bytes.remove(&key);
+            let key = ResourceKey::Image(key);
             if self.sent.remove(&key) {
                 self.send(ResourceUpdate::Free { key })?;
             }
@@ -452,6 +540,9 @@ impl Uploads {
         key: ImageKey,
         bitmap: Bitmap,
     ) -> Result<(), EngineError> {
+        // The smaller sizes the GPU draws it from take a third more.
+        let bytes = bitmap.pixels.len() as u64 / 3 * 4;
+        self.drawn.bytes.insert(key, bytes);
         self.send(ResourceUpdate::PutImage { key, bitmap })?;
         self.sent.insert(ResourceKey::Image(key));
         catalog.did_upload(key);
@@ -641,6 +732,63 @@ impl Uploads {
         Ok(all_new)
     }
 
+    /// Frees the images that go beyond what may be there without a use.
+    fn free_unused_images(
+        &mut self,
+        catalog: &mut ImageCatalog,
+        resources: Resources<'_>,
+    ) -> Result<(), EngineError> {
+        let can_go = |key| catalog.can_decode_again(key, resources);
+        let mut gone = self.drawn.take_unused(UNUSED_IMAGE_BYTES, can_go);
+        for index in 0..gone.len() {
+            gone.extend(catalog.drop_page_image(gone[index]));
+        }
+        self.free_images(gone)
+    }
+
+    /// Whether to call [`Self::free_glyphs`].
+    pub fn has_many_glyphs(&self) -> bool {
+        self.flat_bytes > self.flat_limit
+    }
+
+    /// Frees the bitmaps of the glyphs that no text on the page has, given all
+    /// fragments with the origins of their spaces.
+    pub fn free_glyphs<'a>(
+        &mut self,
+        fragments: impl Iterator<Item = (&'a Fragment, Point)>,
+        dpr: f64,
+    ) -> Result<(), EngineError> {
+        let mut used = FxHashSet::default();
+        for (fragment, origin) in fragments {
+            if let FragmentContent::Text(runs) = &fragment.content {
+                for run in runs {
+                    let scale = GlyphKey::units(dpr * f64::from(run.scale));
+                    used.extend(glyphs(run, origin, scale));
+                }
+            }
+        }
+        let unused: Vec<_> = (self.sent.iter())
+            .filter(|key| match key {
+                // `fit` looks after the others.
+                ResourceKey::Glyph(key) => !used.contains(key) && !self.scaled.contains_key(key),
+                _ => false,
+            })
+            .copied()
+            .collect();
+        let sent = |key: &&ResourceKey| matches!(key, ResourceKey::Glyph(_));
+        let before = self.sent.iter().filter(sent).count().max(1) as u64;
+        // They are about the same size.
+        self.flat_bytes -= self.flat_bytes / before * unused.len() as u64;
+        self.flat_limit = FLAT_GLYPH_BYTES.max(2 * self.flat_bytes);
+        // Those that go are to be sent again when they come back.
+        self.unscaled = Unscaled::default();
+        for key in unused {
+            self.sent.remove(&key);
+            self.send(ResourceUpdate::Free { key })?;
+        }
+        Ok(())
+    }
+
     /// Sends what the fragments draw with, each text given with the origin of
     /// its space, and the glyphs that [`Self::fit`] found missing.
     pub fn prepare<'a>(
@@ -659,6 +807,7 @@ impl Uploads {
         let mut other_vectors = self.image_dpr != Some(dpr) || self.is_enlarging();
         for id in images_near.removed {
             other_vectors |= self.vectors.remove(&id).is_some();
+            self.drawn.set(id, &[]);
         }
         let catalog = layout.images();
         let unscaled = GlyphKey::units(dpr);
@@ -683,9 +832,11 @@ impl Uploads {
         };
         for (fragment, origin) in fragments {
             let mut vectors = Vec::new();
+            let mut drawn = Vec::new();
             for layer in image_layers(&fragment.style) {
                 if let BackgroundImage::Image(key) = layer.image {
                     add_image(key, &mut pending);
+                    drawn.push(key);
                     if let Some(natural) = catalog.vector_size(key) {
                         let scale = image_scale::background(fragment, layer, natural);
                         vectors.extend(scale.map(|scale| (key, scale)));
@@ -696,6 +847,7 @@ impl Uploads {
                 && let BackgroundImage::Image(key) = border.image
             {
                 add_image(key, &mut pending);
+                drawn.push(key);
                 if catalog.vector_size(key).is_some() {
                     vectors.push((key, [1.0; 2]));
                 }
@@ -703,6 +855,7 @@ impl Uploads {
             match &fragment.content {
                 FragmentContent::Image { key, .. } => {
                     add_image(*key, &mut pending);
+                    drawn.push(*key);
                     if let Some(natural) = catalog.vector_size(*key) {
                         let scale = image_scale::content(fragment, natural);
                         vectors.extend(scale.map(|scale| (*key, scale)));
@@ -724,6 +877,7 @@ impl Uploads {
                 }
                 _ => {}
             }
+            self.drawn.set(fragment.id, &drawn);
             other_vectors |= if vectors.is_empty() {
                 self.vectors.remove(&fragment.id).is_some()
             } else {
@@ -763,12 +917,14 @@ impl Uploads {
         };
         // Install the exact prefix this snapshot needs before paint can read it.
         for (key, update) in bitmaps {
-            if key.scale != unscaled
-                && let ResourceUpdate::PutGlyph { bitmap, .. } = &update
-            {
+            if let ResourceUpdate::PutGlyph { bitmap, .. } = &update {
                 let bytes = bitmap.pixels.len() as u64;
-                self.scaled.insert(key, bytes);
-                self.scaled_bytes += bytes;
+                if key.scale == unscaled {
+                    self.flat_bytes += bytes + GLYPH_KEY_BYTES;
+                } else {
+                    self.scaled.insert(key, bytes);
+                    self.scaled_bytes += bytes;
+                }
             }
             self.send(update)?;
             self.sent.insert(ResourceKey::Glyph(key));
@@ -785,6 +941,7 @@ impl Uploads {
         for (key, bitmap) in images {
             self.send_image(layout.images_mut(), key, bitmap)?;
         }
+        self.free_unused_images(layout.images_mut(), resources)?;
         if !self.vectors.is_empty() && self.image_scales != *images_near.scales {
             self.image_scales.clone_from(images_near.scales);
             self.zoomed = Some(Instant::now());

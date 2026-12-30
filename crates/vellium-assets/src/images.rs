@@ -591,6 +591,24 @@ impl ImageCatalog {
         }
     }
 
+    /// Whether [`Self::bitmap`] can give the bitmap of an image that is uploaded
+    /// already.
+    pub fn can_decode_again(&self, key: ImageKey, resources: Resources<'_>) -> bool {
+        self.vectors.contains_key(&key)
+            || self.url(key).is_some_and(|url| {
+                url.scheme() == "data"
+                    || self.blobs.contains_key(url)
+                    || resources.contains_packed(url)
+            })
+    }
+
+    /// The bitmap of its own that a page draws an SVG image from, which it
+    /// takes anew the next time.
+    pub fn drop_page_image(&mut self, key: ImageKey) -> Option<ImageKey> {
+        let page = self.vectors.get_mut(&key)?.page.take()?;
+        Some(page.key)
+    }
+
     /// The loaded images whose bitmaps are gone and take another request.
     pub fn remote(&self, resources: Resources<'_>) -> Vec<Url> {
         let loaded = self.elements.iter().filter(|(url, state)| {

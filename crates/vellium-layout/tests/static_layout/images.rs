@@ -828,6 +828,85 @@ fn sends_an_svg_image_at_the_size_the_page_draws_it() {
     );
 }
 
+/// Ten images of 16 MB each, of which a page that shows none keeps four.
+#[test]
+fn images_that_the_page_no_longer_draws_go_when_they_are_many() {
+    let mut fixture =
+        Fixture::new("img { display: block } @media (min-width: 800px) { img { display: none } }");
+    for color in 0..10 {
+        let source = format!(
+            "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='2000' height='1500'%3E%3Crect width='9' height='{color}'/%3E%3C/svg%3E"
+        );
+        fixture.element(BODY, "img", &[("src", &source)]);
+    }
+    let pack = fixture.pack();
+    let mut sent = image_updates(&pack);
+    assert_eq!(sent(640.0, 1.0).len(), 10);
+    let mut freed: Vec<_> = sent(900.0, 1.0)
+        .iter()
+        .map(|update| {
+            let key = update.strip_prefix("free Image(ImageKey(").unwrap();
+            format!("{} [2000, 1500]", key.trim_end_matches(')'))
+        })
+        .collect();
+    freed.sort();
+    assert_eq!(freed.len(), 6, "{freed:?}");
+    assert!(sent(910.0, 1.0).is_empty());
+    let mut again = sent(640.0, 1.0);
+    again.sort();
+    assert_eq!(again, freed);
+    assert!(sent(650.0, 1.0).is_empty());
+}
+
+/// Each width of the page has other glyphs, about half a megabyte of them.
+#[test]
+fn glyphs_of_sizes_that_no_text_has_any_more_go_when_they_are_many() {
+    use std::collections::HashMap;
+    use vellium_types::render::ResourceKey;
+    let mut fixture = Fixture::new("body { margin: 0; font: 20vw 'Liberation Sans' }");
+    let text = fixture.element(BODY, "p", &[]);
+    fixture.text(text, "abcdefghijklm nopqrstuvwxyz");
+    let pack = fixture.pack();
+    let (publisher, updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/".parse().unwrap(), publisher).unwrap();
+    let mut held = HashMap::new();
+    let (mut most, mut all) = (0, 0);
+    // The first widths come back.
+    for width in (900..1080).chain(900..910) {
+        let mut input = frame();
+        input.tick.viewport.css.width = width as f32;
+        engine.update_layout(&input).unwrap();
+        for message in updates.try_iter() {
+            match message.update {
+                ResourceUpdate::PutGlyph { key, bitmap, .. } => {
+                    all += bitmap.pixels.len();
+                    assert!(held.insert(key, bitmap.pixels.len()).is_none());
+                }
+                ResourceUpdate::Free {
+                    key: ResourceKey::Glyph(key),
+                } => assert!(held.remove(&key).is_some()),
+                _ => {}
+            }
+        }
+        most = most.max(held.values().sum::<usize>());
+        let (tree, mirror) = engine.snapshot();
+        let frame = vellium_paint::build_frame(tree, mirror, Default::default(), 1.0).unwrap();
+        let mut painted = 0;
+        for item in frame.display_list.iter() {
+            if let vellium_paint::Primitive::GlyphRun(run) = &item.primitive {
+                for (key, _) in run.glyphs.iter() {
+                    assert!(held.contains_key(key), "paint misses {key:?}");
+                    painted += 1;
+                }
+            }
+        }
+        assert!(painted > 10);
+    }
+    assert!(all > 32 << 20, "too little to tell: {all}");
+    assert!(most < 18 << 20, "{most} of {all}");
+}
+
 #[test]
 fn sends_an_svg_image_at_the_size_a_transform_shows_it_at() {
     let mut fixture = Fixture::new(
