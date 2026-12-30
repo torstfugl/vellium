@@ -17,8 +17,9 @@ use taffy::{
     AvailableSpace, Baselines, BoxSizing, Dimension, Display, FlexDirection, Layout, LayoutInput,
     LayoutOutput, LayoutPartialTree, LengthPercentage, LengthPercentageAuto, Line, MaybeMath,
     MaybeResolve, OofCandidates, OofPositioningArea, Overflow, Point, Rect, RequestedAxis,
-    ResolveOrZero, RunMode, ScrollableOverflow, Size, SizingMode, prelude::TaffyAuto,
-    style::ExpandedDimension,
+    ResolveOrZero, RunMode, ScrollableOverflow, Size, SizingMode,
+    prelude::TaffyAuto,
+    style::{ExpandedDimension, ExpandedLengthPercentageAuto},
 };
 use vellium_types::{
     NodeId, Point as CssPoint, Rect as CssRect,
@@ -235,6 +236,14 @@ impl Table {
             groups.push(open(next..self.rows.len()));
         }
         groups
+    }
+}
+
+/// The share that a column wants, which a `max-width` in percent limits.
+fn at_most(percent: f32, max: LengthPercentageAuto) -> f32 {
+    match max.expand() {
+        ExpandedLengthPercentageAuto::Percent(max) => percent.min(max),
+        _ => percent,
     }
 }
 
@@ -717,7 +726,9 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             }
         }
         max
-    } else if keyword.is_some() || intrinsic && in_flex_grid_or_cell(tree, id) {
+    } else if keyword.is_some_and(|size| size != Dimension::fit_content())
+        || (intrinsic || keyword.is_some()) && in_flex_grid_or_cell(tree, id)
+    {
         columns.iter().map(|column| column.max).sum()
     } else {
         max_content(&columns)
@@ -1292,7 +1303,7 @@ fn column_constraints(
             let edges = horizontal_edges(tree, child);
             let column = match cell.size.width.expand() {
                 ExpandedDimension::Percent(percent) => Column {
-                    percent: Some(percent / span as f32),
+                    percent: Some(at_most(percent, cell.max_width) / span as f32),
                     edges: if span == 1 {
                         edges.adjustment.max(0.0)
                     } else {
@@ -1439,7 +1450,7 @@ fn cell_constraint(tree: &mut BoxTree<'_>, child: Id, cell: &Cell) -> Column {
     let css_min = cell.min_width.maybe_resolve(None, resolve).map(border_box);
     let css_max = cell.max_width.maybe_resolve(None, resolve).map(border_box);
     let (width, percent) = match cell.size.width.expand() {
-        ExpandedDimension::Percent(percent) => (None, Some(percent)),
+        ExpandedDimension::Percent(percent) => (None, Some(at_most(percent, cell.max_width))),
         _ => (
             cell.size.width.maybe_resolve(None, resolve).map(border_box),
             None,
