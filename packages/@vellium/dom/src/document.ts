@@ -86,6 +86,22 @@ type Attribute = {
   readonly value: string;
 };
 
+/** What an element is called. All elements of one name share it. */
+type ElementName = { readonly localName: string; readonly namespaceURI: string | null; readonly prefix: string | null };
+const htmlNames = new Map<string, ElementName>();
+const svgNames = new Map<string, ElementName>();
+
+function elementName(localName: string, namespaceURI: string | null, prefix: string | null): ElementName {
+  const known = prefix !== null ? undefined : namespaceURI === HTML_NAMESPACE ? htmlNames : namespaceURI === SVG_NAMESPACE ? svgNames : undefined;
+  let name = known?.get(localName);
+  if (name === undefined) {
+    name = { localName, namespaceURI, prefix };
+    // Script can make up names without end.
+    if (known !== undefined && known.size < 512) known.set(localName, name);
+  }
+  return name;
+}
+
 /** The objects by which script sees parts of a node, made when it first asks for them. */
 type Views = {
   childNodes?: NodeList<Node>;
@@ -105,6 +121,8 @@ type NodeState = {
   interfaces: Map<string, Function>;
   id: number;
   type: number;
+  /** Elements have one. */
+  name: ElementName | undefined;
   owner: Document | null;
   parent: Node | null;
   /** The node, or one in it, does something when it is inserted or removed. */
@@ -583,6 +601,44 @@ function withNamedProperties(node: Node, named: NamedProperty): Node {
   return proxy;
 }
 
+/** The element whose declarations a node sees. */
+function namespaceScope(node: Node): Element | null {
+  if (implementsNode(node, Element)) return node;
+  if (implementsNode(node, Document)) return node.documentElement;
+  return implementsNode(node, Attr) ? node.ownerElement : node.parentElement;
+}
+
+function locateNamespace(node: Node, prefix: string | null): string | null {
+  for (let element = namespaceScope(node); element !== null; element = element.parentElement) {
+    if (prefix === "xml") return XML_NAMESPACE;
+    if (prefix === "xmlns") return XMLNS_NAMESPACE;
+    if (element.namespaceURI !== null && element.prefix === prefix) return element.namespaceURI;
+    const declared = prefix === null ? element.getAttributeNS(XMLNS_NAMESPACE, "xmlns") : element.getAttributeNS(XMLNS_NAMESPACE, prefix);
+    if (declared !== null) return declared || null;
+  }
+  return null;
+}
+
+function equalNodes(one: Node, other: Node): boolean {
+  if (one === other) return true;
+  if (one.nodeType !== other.nodeType) return false;
+  if (implementsNode(one, Element) && implementsNode(other, Element)) {
+    if (one.localName !== other.localName || one.namespaceURI !== other.namespaceURI || one.prefix !== other.prefix ||
+      one.attributes.length !== other.attributes.length) return false;
+    for (const { namespaceURI, localName, value } of one.attributes) {
+      if (other.getAttributeNS(namespaceURI, localName) !== value) return false;
+    }
+  } else if (implementsNode(one, Attr) && implementsNode(other, Attr)) {
+    return one.namespaceURI === other.namespaceURI && one.localName === other.localName && one.value === other.value;
+  } else if (implementsNode(one, DocumentType) && implementsNode(other, DocumentType)) {
+    return one.name === other.name && one.publicId === other.publicId && one.systemId === other.systemId;
+  } else if (one.nodeValue !== other.nodeValue) {
+    return false;
+  }
+  const children = childrenOf(one), others = childrenOf(other);
+  return children.length === others.length && children.every((child, index) => equalNodes(child, others[index]!));
+}
+
 export class Node extends EventTarget {
   static readonly ELEMENT_NODE = 1;
   static readonly ATTRIBUTE_NODE = 2;
@@ -612,7 +668,7 @@ export class Node extends EventTarget {
     const node: Node = named === undefined ? this : withNamedProperties(this, named);
     // V8 keeps the properties an object starts with inside it, and puts later ones in a second one.
     const state: NodeState = {
-      id, type, owner, parent: null, place: 0, reacts: false, value, interfaces: nodeInterfaces, noted: false, attributes: undefined,
+      id, type, name: undefined, owner, parent: null, place: 0, reacts: false, value, interfaces: nodeInterfaces, noted: false, attributes: undefined,
       children: undefined, views: undefined, dormant: undefined,
     };
     nodes.set(node, state);
@@ -652,6 +708,24 @@ export class Node extends EventTarget {
 
   get ownerDocument(): Document | null { return nodeState(this).owner; }
   get parentNode(): Node | null { return nodeState(this).parent; }
+  isEqualNode(other: Node | null): boolean {
+    if (other !== null && !implementsNode(other, Node)) throw new TypeError("Expected a Node");
+    return other !== null && equalNodes(this, other);
+  }
+
+  lookupNamespaceURI(prefix: string | null): string | null { return locateNamespace(this, prefix === null || prefix === "" ? null : String(prefix)); }
+  lookupPrefix(namespace: string | null): string | null {
+    if (namespace === null || namespace === "") return null;
+    for (let element = namespaceScope(this); element !== null; element = element.parentElement) {
+      if (element.namespaceURI === namespace && element.prefix !== null) return element.prefix;
+      const declared = [...element.attributes].find(({ prefix, value }) => prefix === "xmlns" && value === namespace);
+      if (declared !== undefined) return declared.localName;
+    }
+    return null;
+  }
+  isDefaultNamespace(namespace: string | null): boolean {
+    return locateNamespace(this, null) === (namespace === "" || namespace === null ? null : String(namespace));
+  }
   get parentElement(): Element | null { return implementsNode(this.parentNode, Element) ? this.parentNode : null; }
   get firstChild(): Node | null { return childrenOf(this)[0] ?? null; }
   get lastChild(): Node | null { return childrenOf(this).at(-1) ?? null; }
@@ -951,10 +1025,11 @@ function collection(node: Node, key: string, filter: (element: Element) => boole
 }
 
 function byTag(node: Node, name: string): HTMLCollection<Element> {
+  const lower = lowerAscii(name);
   return collection(node, "tag:" + name, child => {
-    const qualified = child.prefix === null ? child.localName : child.prefix + ":" + child.localName;
-    return name === "*" || qualified === (documents.get(ownerOf(node))!.html &&
-      child.namespaceURI === HTML_NAMESPACE ? lowerAscii(name) : name);
+    const { localName, prefix, namespaceURI } = nameOf(child);
+    const qualified = prefix === null ? localName : prefix + ":" + localName;
+    return name === "*" || qualified === (namespaceURI === HTML_NAMESPACE && documents.get(ownerOf(node))!.html ? lower : name);
   });
 }
 
@@ -1369,24 +1444,27 @@ function syncParts(node: Node): void {
   if (implementsNode(node, HTMLElement) && node.isConnected) partBuilders.get(node.localName)?.(node);
 }
 
-export class Element extends ParentNode {
-  readonly localName: string;
-  readonly namespaceURI: string | null;
-  readonly prefix: string | null;
+function illegalInvocation(): never { throw new TypeError("Illegal invocation"); }
 
+function nameOf(element: Element): ElementName {
+  return nodeState(element).name ?? illegalInvocation();
+}
+
+export class Element extends ParentNode {
   constructor(localName: string, namespace: string | null, id: number, owner: Document, prefix: string | null = null,
               named?: NamedProperty) {
     super(id, ELEMENT, owner, null, named);
     if (!documents.has(owner)) throw new TypeError("Illegal Element constructor");
-    this.localName = localName;
-    this.namespaceURI = namespace;
-    this.prefix = prefix;
+    nodeState(this).name = elementName(localName, namespace, prefix);
     if (namespace === HTML_NAMESPACE) {
       if (reactingElements.has(localName)) nodeState(this).reacts = true;
       else if (localName === "select") made.selects = true;
     }
   }
 
+  get namespaceURI(): string | null { return nameOf(this).namespaceURI; }
+  get prefix(): string | null { return nameOf(this).prefix; }
+  get localName(): string { return nameOf(this).localName; }
   override get ownerDocument(): Document { return nodeState(this).owner!; }
 
   #html(): boolean { return this.namespaceURI === HTML_NAMESPACE && documents.get(this.ownerDocument)!.html; }
@@ -1397,8 +1475,9 @@ export class Element extends ParentNode {
 
   override get nodeName(): string { return this.tagName; }
   get tagName(): string {
-    const qualified = this.prefix === null ? this.localName : this.prefix + ":" + this.localName;
-    return this.#html() ? upperAscii(qualified) : qualified;
+    const { localName, prefix, namespaceURI } = nameOf(this);
+    const qualified = prefix === null ? localName : prefix + ":" + localName;
+    return namespaceURI === HTML_NAMESPACE && documents.get(this.ownerDocument)!.html ? upperAscii(qualified) : qualified;
   }
 
   get nextElementSibling(): Element | null { return neighborElement(this, 1); }
@@ -2535,6 +2614,26 @@ export function reflect(prototype: object, fields: Record<string, string>, boole
   }
 }
 
+/** The ARIA properties that take text. Those that take elements are not there. */
+export const ariaNames = ["Atomic", "AutoComplete", "BrailleLabel", "BrailleRoleDescription", "Busy", "Checked", "ColCount", "ColIndex",
+  "ColIndexText", "ColSpan", "Current", "Description", "Disabled", "Expanded", "HasPopup", "Hidden", "Invalid", "KeyShortcuts", "Label", "Level",
+  "Live", "Modal", "MultiLine", "MultiSelectable", "Orientation", "Placeholder", "PosInSet", "Pressed", "ReadOnly", "Relevant", "Required",
+  "RoleDescription", "RowCount", "RowIndex", "RowIndexText", "RowSpan", "Selected", "SetSize", "Sort", "ValueMax", "ValueMin", "ValueNow",
+  "ValueText"];
+
+/** Reflects an attribute as text or null, which removes it. */
+function reflectNullable(prototype: object, property: string, attribute: string): void {
+  Object.defineProperty(prototype, property, {
+    configurable: true, enumerable: true,
+    get(this: Element) { return this.getAttributeNS(null, attribute); },
+    set: ceWrap(function (this: Element, value: unknown) {
+      reflectAttribute(this, attribute, value === null || value === undefined ? false : String(value));
+    }),
+  });
+}
+reflectNullable(Element.prototype, "role", "role");
+for (const name of ariaNames) reflectNullable(Element.prototype, "aria" + name, "aria-" + name.toLowerCase());
+
 function reflectAttribute(element: Element, name: string, value: string | boolean): void {
   const previous = nodeState(element).attributes?.get(attributeKey(null, name));
   if (value === false) {
@@ -2682,6 +2781,7 @@ reflect(HTMLElement.prototype, { title: "title", lang: "lang", dir: "dir", acces
 reflect(HTMLElement.prototype, { hidden: "hidden" }, true);
 // GlobalEventHandlers: HTML and SVG elements, documents and windows share them.
 const globalEventHandlers = ["click", "dblclick", "input", "change", "toggle", "beforetoggle", "focus", "blur", "error", "load", "reset", "submit", "beforeinput",
+  "contextmenu", "auxclick", "close", "invalid", "formdata", "scroll", "scrollend",
   "focusin", "focusout", "select", "selectstart", "selectionchange", "search", "cancel", "copy", "cut", "paste", "compositionstart", "compositionupdate", "compositionend", "keydown", "keyup", "keypress", "wheel", "touchmove", "mousedown", "mouseup", "mousemove",
   "mouseover", "mouseout", "mouseenter", "mouseleave", "pointerdown", "pointerup", "pointermove", "pointercancel",
   "pointerover", "pointerout", "pointerenter", "pointerleave", "gotpointercapture", "lostpointercapture",
@@ -5595,7 +5695,7 @@ function constructCustomElement(document: Document, definition: CustomElementDef
     if (result.parentNode !== null) fail("NotSupportedError", "A newly constructed custom element must not have a parent");
     if (result.ownerDocument !== document) fail("NotSupportedError", "A newly constructed custom element belongs to another document");
     if (result.localName !== localName) fail("NotSupportedError", "A newly constructed custom element has another local name");
-    (result as { prefix: string | null }).prefix = prefix;
+    nodeState(result).name = elementName(localName, HTML_NAMESPACE, prefix);
     return result;
   } catch (error) {
     reportException(error);

@@ -1,52 +1,14 @@
 // SPDX-License-Identifier: MIT
 
-// Runs the real DOMPurify against vellium-dom. The HTML parser bindings are
-// parse5 here (vellium-js gives the realm html5ever), and the expected output
-// is what DOMPurify returns in the pinned Chromium.
+// Runs the real DOMPurify against vellium-dom. The expected output is what
+// DOMPurify returns in the pinned Chromium.
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createContext, runInContext } from "node:vm";
 import createDOMPurify from "dompurify";
-import { parse, parseFragment } from "parse5";
-import { installDocumentBindings, installDOM } from "@vellium/dom";
-import { inOrder } from "./fixtures/fragment.js";
+import { window } from "./fixtures/parsing-window.js";
 // Inputs and the output DOMPurify 3.5.0 gives for each in Chromium 159.
 import payloads from "./fixtures/dompurify-payloads.json" with { type: "json" };
-
-const quirks = { "no-quirks": 0, "limited-quirks": 1, quirks: 2 };
-
-function parsed(node) {
-  switch (node.nodeName) {
-    case "#text": return { kind: "text", value: node.value };
-    case "#comment": return { kind: "comment", value: node.data };
-    case "#documentType": return { kind: "doctype", name: node.name, publicId: node.publicId ?? "", systemId: node.systemId ?? "" };
-    default: return {
-      kind: "element", namespace: node.namespaceURI, localName: node.tagName, prefix: null,
-      attrs: node.attrs.map(({ name, value, namespace, prefix }) => ({ namespace: namespace ?? null, localName: name, prefix: prefix ?? null, value })),
-      children: (node.content ?? node).childNodes.map(parsed),
-    };
-  }
-}
-
-/** A window whose HTML parsing goes through parse5, with scripting disabled as DOMParser's is. */
-function window() {
-  const context = createContext({});
-  const global = runInContext("globalThis", context);
-  const document = installDOM(global, undefined, { url: "https://app.test/" });
-  installDocumentBindings(global, document, {
-    parseFragment: html => inOrder(parseFragment(html).childNodes.map(parsed)),
-    parseHtml(html) {
-      const tree = parse(html, { scriptingEnabled: false });
-      return { quirksMode: quirks[tree.mode], nodes: tree.childNodes.map(parsed) };
-    },
-    query() { return null; },
-    scrollOffset() { return { left: 0, top: 0 }; },
-    queryNumber() { return 0; },
-    postTask(callback) { callback(); },
-  });
-  return global;
-}
 
 test("DOMPurify is supported and sanitises XSS payloads exactly as it does in Chromium", () => {
   const global = window();

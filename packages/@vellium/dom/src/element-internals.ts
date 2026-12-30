@@ -5,7 +5,7 @@
 import type { NodeList } from "./collections.js";
 import { definitionOf, enqueueFormCallback, isFormAssociated } from "./custom-elements.js";
 import {
-  associationHooks, disabledControl, Element, engineAttribute, exposeInterface, formFor, formHooks, HTMLElement, HTMLFormElement, implementsNode, nodeId,
+  ariaNames, associationHooks, disabledControl, Element, engineAttribute, exposeInterface, formFor, formHooks, HTMLElement, HTMLFormElement, implementsNode, nodeId,
   noteControl, shadowIncludingContains, ShadowRoot, shadowRootOf, stateOn,
 } from "./document.js";
 import type { HTMLLabelElement } from "./document.js";
@@ -122,12 +122,6 @@ export class CustomStateSet implements Iterable<string> {
 
 const flags: readonly ValidityFlag[] = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort", "rangeUnderflow", "rangeOverflow",
   "stepMismatch", "badInput", "customError"];
-
-/** The ARIA properties that take text. Those that take elements are not there. */
-const ariaNames = ["Atomic", "AutoComplete", "BrailleLabel", "BrailleRoleDescription", "Busy", "Checked", "ColCount", "ColIndex", "ColIndexText",
-  "ColSpan", "Current", "Description", "Disabled", "Expanded", "HasPopup", "Hidden", "Invalid", "KeyShortcuts", "Label", "Level", "Live", "Modal",
-  "MultiLine", "MultiSelectable", "Orientation", "Placeholder", "PosInSet", "Pressed", "ReadOnly", "Relevant", "Required", "RoleDescription", "RowCount",
-  "RowIndex", "RowIndexText", "RowSpan", "Selected", "SetSize", "Sort", "ValueMax", "ValueMin", "ValueNow", "ValueText"];
 
 export class ElementInternals {
   readonly #element: HTMLElement;
