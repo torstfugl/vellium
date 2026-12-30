@@ -20,7 +20,9 @@ use style::context::{
     QuirksMode, RegisteredSpeculativePainter, RegisteredSpeculativePainters, SharedStyleContext,
     StyleContext,
 };
-use style::data::{ElementData, ElementDataMut, ElementDataRef, ElementStyles, RestyleKind};
+use style::data::{
+    ElementData, ElementDataMut, ElementDataRef, ElementStyles, RestyleKind, ViewportUnitUsage,
+};
 use style::dom::{LayoutIterator, NodeInfo, OpaqueNode, TDocument, TElement, TNode, TShadowRoot};
 use style::global_style_data::GLOBAL_STYLE_DATA;
 use style::invalidation::element::restyle_hints::RestyleHint;
@@ -2000,6 +2002,29 @@ impl Document {
     /// Recompute the entire document, for a new device or stylesheet set.
     pub fn cascade(&mut self, stylist: &mut Stylist, url: &UrlExtraData) {
         self.update_styles(stylist, url, true);
+    }
+
+    /// Has the next restyle look at the elements whose styles use units of the
+    /// viewport.
+    pub fn restyle_viewport_units(&mut self) {
+        let _tree = TraversalTree::new(self);
+        for slot in self.slots.values() {
+            let super::Slot::Live(node) = slot else {
+                continue;
+            };
+            let uses_them = node.has_data.get() && {
+                let data = node.style.borrow();
+                data.styles.get_primary().is_some()
+                    && data.styles.viewport_unit_usage() != ViewportUnitUsage::None
+            };
+            if uses_them {
+                node.style
+                    .borrow_mut()
+                    .hint
+                    .insert(RestyleHint::RESTYLE_SELF);
+                NodeRef(node).mark_ancestors_dirty();
+            }
+        }
     }
 
     pub fn restyle(&mut self, stylist: &mut Stylist, url: &UrlExtraData) {

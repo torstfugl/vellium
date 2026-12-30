@@ -90,6 +90,8 @@ pub struct Cascade<'a> {
     sheets_revision: u64,
     reported: HashSet<WarningLocation>,
     device_changed: bool,
+    /// The viewport has another size, which no more than its units show.
+    viewport_resized: bool,
     preferences: media::Preferences,
     preferences_changed: bool,
     font_metrics: Option<MetricsProvider>,
@@ -249,6 +251,7 @@ impl<'a> Cascade<'a> {
                 sheets_revision: 0,
                 reported: HashSet::new(),
                 device_changed: false,
+                viewport_resized: false,
                 preferences: Default::default(),
                 preferences_changed: false,
                 font_metrics: None,
@@ -258,6 +261,9 @@ impl<'a> Cascade<'a> {
 
     pub fn update(&mut self, document: &mut Document, media: MediaData) -> Result<(), LoadError> {
         self.set_media(document, media);
+        if std::mem::take(&mut self.viewport_resized) {
+            document.restyle_viewport_units();
+        }
         let changed = document.take_style_sources();
         // Reading every sheet costs far more than a small restyle, so only a
         // change to one of them does.
@@ -462,6 +468,21 @@ impl<'a> Cascade<'a> {
         self.stylist.device_mut().set_media_data(media.clone());
         let device = self.stylist.device();
         let affected = (self.stylist).media_features_change_changed_style(&guards, device);
+        let resized = MediaData {
+            viewport_size: media.viewport_size,
+            device_size: media.device_size,
+            ..self.media.clone()
+        };
+        if affected.is_empty()
+            && resized == media
+            && self.shadow_sources.values().all(Vec::is_empty)
+            // Keyframes can use units of the viewport that the style does not.
+            && !document.has_animations()
+        {
+            self.viewport_resized |= device.used_viewport_size();
+            self.media = media;
+            return true;
+        }
         self.stylist.force_stylesheet_origins_dirty(affected);
         self.media = media;
         self.device_changed = true;

@@ -50,6 +50,11 @@ impl Document {
         self.has_running_animations()
     }
 
+    /// Whether any element has animations or transitions, running or not.
+    pub fn has_animations(&self) -> bool {
+        !self.motion.owners.borrow().is_empty()
+    }
+
     pub fn has_running_animations(&self) -> bool {
         self.motion
             .sets

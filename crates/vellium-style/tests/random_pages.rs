@@ -1090,6 +1090,31 @@ fn the_font_size_of_the_root_outlives_a_resize() {
 }
 
 #[test]
+fn units_of_the_viewport_follow_its_size() {
+    let edits = [
+        set(116, "class", "a"),
+        set(100, "class", "b"),
+        Edit::Adopt(501, vec![]),
+        Edit::Adopt(510, vec![]),
+        Edit::Update,
+        Edit::Resize(900.0),
+    ];
+    for rule in [
+        ".a { width: 7vw }",
+        ".a::before { content: 'x'; width: 7vw }",
+        "html { font-size: 7vw } .a { width: 1rem }",
+        ".b { --a: 7vw } .a { width: var(--a) }",
+        "@property --r { syntax: '<length>'; inherits: true; initial-value: 4px }
+         .b { --r: 7vw } .a { width: var(--r) }",
+        ".b { width: calc(3px + 7vw) } .a { width: 5px; height: inherit }",
+        ".a { width: 7cqw }",
+        ".b { container-type: inline-size } @container (width < 7vw) { .a { width: 5px } }",
+    ] {
+        assert_restyled([rule, ""], &edits);
+    }
+}
+
+#[test]
 fn a_changed_sibling_counts_for_nth_child_of() {
     for rule in [
         "span:nth-child(2 of .a) { width: 7px }",
