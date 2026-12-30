@@ -377,11 +377,11 @@ test("a collected tree is released from its root down", async () => {
   assert.deepEqual(released, ids);
 });
 
-test("new nodes take the ids of collected ones when no idle period comes", async () => {
+test("new nodes take the ids of collected ones when there are many and no idle period comes", async () => {
   v8.setFlagsFromString("--expose-gc");
   const gc = vm.runInNewContext("gc");
   const journal = new Journal((buffer, length) => new DataView(buffer, 0, length).getUint32(0, true) / RECORD_BYTES);
-  const document = bootstrapDocument(journal, 1, 0, []);
+  const document = bootstrapDocument(journal, 0x8_0000, 0, []);
   const waiting = [];
   releaseNodesWhenIdle(document, { whenIdle: callback => waiting.push(callback) });
   const slot = node => nodeId(node) & 0xff_ffff;
@@ -397,7 +397,7 @@ test("new nodes take the ids of collected ones when no idle period comes", async
       gc();
     }
     page();
-    assert.ok(slot(document.createElement("p")) <= first + 2, `round ${round}`);
+    assert.ok(slot(document.createElement("p")) <= first + 64, `round ${round}`);
   }
   assert.equal(waiting.length, 1, "one callback is enough");
 });

@@ -193,6 +193,9 @@ type WhenIdle = (callback: () => void, options: { timeout: number }) => unknown;
 
 /** Nodes released in one idle callback, which takes a few milliseconds. */
 const RELEASED_AT_ONCE = 1024;
+/** With more slots than this, new nodes take those of collected ones, so many at once, before any more. */
+const MANY_SLOTS = 0x8_0000;
+const RELEASED_FOR_NEW = 64;
 
 /** Nodes looked at before the task that made or removed them ends. More of them wait for an idle period. */
 const SETTLED_AT_ONCE = 16_384;
@@ -521,9 +524,9 @@ function allocate(document: Document): number {
   const { allocator, journal } = documents.get(document)!;
   if (journal === null || allocator === null) return 0;
   let recycled = journal.takeRecycledNodeId();
-  if (recycled === undefined && journal.nodes?.whenIdle !== undefined && journal.nodes.collected.length !== 0) {
+  if (recycled === undefined && allocator.nextSlot > MANY_SLOTS && journal.nodes?.whenIdle !== undefined && journal.nodes.collected.length !== 0) {
     // Work without a pause would else take new slots for as long as it goes on.
-    releaseCollected(journal.nodes, RELEASED_AT_ONCE);
+    releaseCollected(journal.nodes, RELEASED_FOR_NEW);
     journal.flush();
     recycled = journal.takeRecycledNodeId();
   }
