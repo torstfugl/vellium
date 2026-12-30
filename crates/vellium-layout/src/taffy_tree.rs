@@ -763,8 +763,9 @@ impl LayoutBlockContainer for BoxTree<'_> {
     fn get_block_child_style(&self, id: Id) -> &CssStyle {
         &self[id].style
     }
-    fn last_block_child_with_height(&self, _: Id) -> Option<Id> {
-        self.clamp?.end
+    fn last_block_child_with_height(&self, _: Id) -> Option<(Id, Option<f32>)> {
+        let clamp = self.clamp?;
+        Some((clamp.end?, clamp.end_height()))
     }
     fn grows_with_floats(&self, id: Id) -> bool {
         self[id].clamps.is_none()

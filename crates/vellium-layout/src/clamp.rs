@@ -40,6 +40,9 @@ pub(crate) struct Used {
     overrun: bool,
     /// Whether it has neither lines nor boxes.
     empty: bool,
+    /// For text that goes on after a block in it, how high its lines that count
+    /// are, in 64ths of a pixel. The block comes after all lines.
+    height: Option<i32>,
 }
 
 /// The lines used so far in the box being laid out.
@@ -49,6 +52,8 @@ pub(crate) struct Clamp {
     used: Used,
     /// The child that the box ends with.
     pub end: Option<Id>,
+    /// How high the content is in that child, if that is not all of it.
+    height: Option<i32>,
     /// The last child, and what there was before it, as a parent can measure a
     /// child before it lays it out.
     last: Option<(Id, Used, Option<Id>)>,
@@ -63,6 +68,7 @@ impl Clamp {
                 ..Used::default()
             },
             end: None,
+            height: None,
             last: None,
         }
     }
@@ -76,6 +82,15 @@ impl Clamp {
 
     pub fn used(&self) -> Used {
         self.used
+    }
+
+    /// Notes how high the lines of a paragraph are that count, if more follow.
+    pub fn set_height(&mut self, height: f32) {
+        self.used.height = Some((height * 64.0) as i32);
+    }
+
+    pub fn end_height(&self) -> Option<f32> {
+        Some(self.height? as f32 / 64.0)
     }
 
     /// Goes past a child in the flow. One with lines of its own used none.
@@ -104,6 +119,7 @@ impl Clamp {
         self.used.overrun |= used.overrun;
         if used.ends {
             self.end = Some(id);
+            self.height = used.height;
             self.used.ends = true;
             self.used.more |= used.more;
         }
@@ -121,6 +137,7 @@ impl Clamp {
             more,
             overrun: false,
             empty: lines == 0,
+            height: None,
         };
         self.used.ends.then_some(count.max(1) as usize)
     }

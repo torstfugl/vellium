@@ -275,6 +275,8 @@ pub(crate) struct Inline {
     /// Whether other content of its block comes before it, so that its first
     /// line is not the block's.
     pub(crate) continues: bool,
+    /// Whether a block in one of its inline boxes ends it.
+    pub(crate) goes_on: bool,
     /// Where text can wrap though it cannot in the inline box that ends there.
     wraps_after: Vec<usize>,
     /// The inline boxes in it that its lines place by their content.
@@ -769,6 +771,7 @@ impl Inline {
             single_line,
             is_control,
             continues: false,
+            goes_on: false,
             wraps_after: Vec::new(),
             groups: Vec::new(),
             layout: None,
@@ -2360,9 +2363,17 @@ impl BoxTree<'_> {
         let shown = clamp
             .as_mut()
             .and_then(|clamp| clamp.use_lines(if blank { 0 } else { line_count }));
-        self.clamp = clamp;
         let last = shown.unwrap_or(line_count).checked_sub(1);
         let last = last.and_then(|i| layout.get(i));
+        // The block after it comes after all of its lines.
+        let goes_on = shown.is_some() && inline.goes_on;
+        if goes_on
+            && let Some(clamp) = &mut clamp
+            && let Some(last) = &last
+        {
+            clamp.set_height(last.metrics().block_max_coord);
+        }
+        self.clamp = clamp;
         let baselines = Baselines {
             first: layout
                 .get(0)
@@ -2697,7 +2708,7 @@ impl BoxTree<'_> {
                 // Lines start on whole pixels, but floats can end between them.
                 let shown = shown.unwrap_or(line_count);
                 shown.checked_sub(1).map_or(0.0, |last| line_ends[last])
-            } else if shown.is_none() && line_count == layout.len() {
+            } else if (shown.is_none() || goes_on) && line_count == layout.len() {
                 layout.height()
             } else {
                 last.map_or(0.0, |line| line.metrics().block_max_coord)

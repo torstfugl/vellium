@@ -1095,24 +1095,25 @@ pub(crate) fn reference_point(rect: Rect, position: Position2D) -> Point {
     }
 }
 
-pub(crate) fn bounding(mut rects: impl Iterator<Item = Rect>) -> Rect {
-    let Some(first) = rects.next() else {
-        return Rect::default();
+pub(crate) fn bounding(rects: impl Iterator<Item = Rect>) -> Rect {
+    let is_empty = |rect: Rect| rect.size.width == 0.0 || rect.size.height == 0.0;
+    let union = |a: Rect, b: Rect| {
+        if is_empty(a) {
+            return b;
+        }
+        if is_empty(b) {
+            return a;
+        }
+        let x = a.origin.x.min(b.origin.x);
+        let y = a.origin.y.min(b.origin.y);
+        Rect::new(
+            x,
+            y,
+            a.max_x().max(b.max_x()) - x,
+            a.max_y().max(b.max_y()) - y,
+        )
     };
-    std::iter::once(first)
-        .chain(rects)
-        .filter(|r| r.size.width != 0.0 && r.size.height != 0.0)
-        .reduce(|a, b| {
-            let x = a.origin.x.min(b.origin.x);
-            let y = a.origin.y.min(b.origin.y);
-            Rect::new(
-                x,
-                y,
-                a.max_x().max(b.max_x()) - x,
-                a.max_y().max(b.max_y()) - y,
-            )
-        })
-        .unwrap_or(first)
+    rects.reduce(union).unwrap_or_default()
 }
 
 /// Only properties that `used_value` resolves against fragments need layout.

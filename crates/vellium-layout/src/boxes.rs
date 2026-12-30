@@ -54,7 +54,8 @@ pub(crate) struct Builder<'a, 'b> {
     struts: Struts,
 }
 
-/// The inline boxes that need lines of their own height.
+/// The inline boxes that a block can be in, with a place on the lines before
+/// and after it, which some need higher.
 #[derive(Default)]
 struct Struts {
     open: Vec<OpenStrut>,
@@ -502,7 +503,15 @@ impl<'a, 'b> Builder<'a, 'b> {
             if !flex_grid && in_flow {
                 self.carry_markers(tokens);
             }
+            let count = self.tree[parent].children.len();
             self.flush_parent_inline(parent, tokens);
+            if inline
+                && in_flow
+                && let Some(&before) = self.tree[parent].children.get(count)
+                && let Content::Inline(before) = &mut self.tree[before].content
+            {
+                before.goes_on = true;
+            }
             let child = self.make_box(owner, style);
             self.fit_into(child, parent);
             let movers = if in_flow { &*self.movers } else { &[] };
@@ -567,16 +576,14 @@ impl<'a, 'b> Builder<'a, 'b> {
                 align: self.align,
                 is_strut: has_own_height && !self.has_text(owner),
             };
-            if has_own_height {
-                self.struts.open.push(OpenStrut {
-                    owner,
-                    css: style.clone(),
-                    mark: Mark {
-                        is_strut: true,
-                        ..mark
-                    },
-                });
-            }
+            self.struts.open.push(OpenStrut {
+                owner,
+                css: style.clone(),
+                mark: Mark {
+                    is_strut: has_own_height,
+                    ..mark
+                },
+            });
             let start = tokens.len();
             let before = (tokens.len(), self.tree[parent].children.len());
             let controls = bidi_controls(&style);
@@ -597,8 +604,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             if let Some(edge_style) = &edge_style {
                 self.inline_edge(owner, &style, edge_style, false, tokens);
             }
-            if has_own_height
-                && let Some(strut) = self.struts.open.pop()
+            if let Some(strut) = self.struts.open.pop()
                 && !matches!(tokens.get(open), Some(Token::Open(node)) if *node == owner)
             {
                 self.stand_on_line(&strut, tokens);

@@ -1105,7 +1105,8 @@ fn generated_boxes_of_a_block_leave_out_the_inline_elements_around_it() {
         };
         use vellium_types::fragment::FragmentKind::{Before, Box};
         assert_eq!(widths(block, Before).len(), 1);
-        assert!(widths(around, Box).is_empty());
+        // As in Chromium it ends without any width on the line after the block.
+        assert_eq!(widths(around, Box), [0.0]);
         // An inline element does paint behind what is generated for it.
         assert!(widths(inline, Box)[0] > widths(inline, Before)[0]);
         assert_eq!(dump(tree), dump(run.reference.snapshot().0));

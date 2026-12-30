@@ -386,9 +386,10 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
         true
     }
 
-    /// Vellium: the child that the content of a block ends with, where those after it add no height
+    /// Vellium: the child that the content of a block ends with, where those after it add no height.
+    /// The content can also end at a height in that child.
     #[inline(always)]
-    fn last_block_child_with_height(&self, _node_id: NodeId) -> Option<NodeId> {
+    fn last_block_child_with_height(&self, _node_id: NodeId) -> Option<(NodeId, Option<f32>)> {
         None
     }
 
