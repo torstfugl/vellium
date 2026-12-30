@@ -6,7 +6,7 @@ use vellium_layout::{LayoutCounts, StaticDocument};
 use vellium_types::{
     NodeId,
     engine::{DocumentEngine, Query, QueryValue},
-    fragment::FragmentKind,
+    fragment::{FragmentKind, PositionKind},
     render::resource_channel,
 };
 
@@ -256,5 +256,37 @@ fn a_cell_grows_with_a_box_that_takes_a_part_of_it() {
             assert_eq!(edited, measure(&["every note"]), "{kind}, {width}");
             assert_ne!(edited, measure(&["a"]), "{kind}, {width}");
         }
+    }
+}
+
+/// A relative inline box moves a float in it, alone or beside text.
+#[test]
+fn a_float_moves_with_its_inline_box_when_text_comes_beside_it() {
+    let css = "body { margin: 0 } b { position: relative; top: 7px }
+        i { float: left; width: 30px; height: 10px }";
+    let pack = Fixture::new(css).pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let around = edits.element(BODY, "div", &[]);
+    let inline = edits.element(around, "b", &[]);
+    let float = edits.element(inline, "i", &[]);
+    let text = edits.create_text("a");
+    for step in 0..4 {
+        match step {
+            1 | 3 => edits.insert(around, text, inline),
+            2 => edits.remove(around, text),
+            _ => {}
+        }
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let (tree, _) = engine.snapshot();
+        let mut boxes = tree.nodes.values();
+        let float = boxes.find(|f| f.owner.raw() == float).unwrap();
+        assert_eq!(float.border_box.origin.y, 7.0, "{step}");
+        // Beside text the inline box is what is relative.
+        let relative = float.style.stacking.position == PositionKind::Relative;
+        assert_eq!(relative, step % 2 == 0, "{step}");
     }
 }

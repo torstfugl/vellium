@@ -911,8 +911,16 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// Floats with no line to be on are blocks like others.
     fn take_out_floats(&mut self, parent: Id, tokens: &mut Vec<Token>) {
-        let is_float = |token: &Token| matches!(token, Token::Float(_));
-        if !tokens.iter().any(is_float) || tokens.iter().any(Token::makes_line) {
+        if tokens.iter().any(Token::makes_line) {
+            for token in tokens {
+                // The line moves it with its inline box.
+                if let Token::Float(id) = token {
+                    self.tree.move_with(*id, &[]);
+                }
+            }
+            return;
+        }
+        if !tokens.iter().any(|token| matches!(token, Token::Float(_))) {
             return;
         }
         let mut movers = Vec::new();
