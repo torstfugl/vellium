@@ -47,15 +47,9 @@ pub(crate) enum Shown {
     Not,
 }
 
-/// Lists the glyphs of the runs on lines, in their order.
+/// Lists the glyphs of runs, with room that is used again.
 #[derive(Default)]
 pub(crate) struct Lister {
-    /// The run on a line that `sources` is of, and how many of its glyphs are
-    /// listed.
-    run: Option<[usize; 2]>,
-    listed: usize,
-    /// The text behind each glyph of the run.
-    sources: Vec<Range<usize>>,
     glyphs: Vec<PositionedGlyph>,
     selected: Vec<PositionedGlyph>,
     ranges: Vec<TextRange>,
@@ -64,43 +58,27 @@ pub(crate) struct Lister {
 impl Lister {
     pub fn list(
         &mut self,
-        line: usize,
         item: &GlyphRun<'_, TextBrush>,
         dom: &Sources,
-        show: impl Fn(&Glyph, Option<&Range<usize>>) -> Shown,
+        show: impl Fn(&Glyph, &Range<usize>) -> Shown,
     ) -> RunGlyphs {
-        let run = item.run();
-        let place = [line, run.index()];
-        if self.run.replace(place) != Some(place) {
-            self.listed = 0;
-            self.sources.clear();
-            for cluster in run.visual_clusters() {
-                let source = cluster.text_range();
-                let glyphs = cluster.glyphs().map(|_| source.clone());
-                self.sources.extend(glyphs);
-            }
-        }
         self.glyphs.clear();
         self.selected.clear();
         self.ranges.clear();
-        let sources = self.sources.get(self.listed..).unwrap_or_default();
-        let mut previous = None;
+        let mut first_byte = None;
+        let mut previous = 0..0;
         let mut cluster = 0;
-        let mut count = 0;
-        for (index, glyph) in item.positioned_glyphs().enumerate() {
-            count += 1;
-            let source = sources.get(index);
-            if let Some(bytes) = source
-                && previous != source
-            {
-                previous = source;
+        item.visit_glyphs(|glyph, source| {
+            if first_byte.is_none() || previous != source {
+                first_byte.get_or_insert(source.start);
+                previous = source.clone();
                 cluster = self.ranges.len() as u32;
-                dom.push_ranges(bytes.clone(), &mut self.ranges);
+                dom.push_ranges(source.clone(), &mut self.ranges);
             }
-            let glyphs = match show(&glyph, source) {
+            let glyphs = match show(&glyph, &source) {
                 Shown::Plain => &mut self.glyphs,
                 Shown::Selected => &mut self.selected,
-                Shown::Not => continue,
+                Shown::Not => return,
             };
             if (cluster as usize) < self.ranges.len() {
                 glyphs.push(PositionedGlyph {
@@ -112,13 +90,12 @@ impl Lister {
                     cluster,
                 });
             }
-        }
-        self.listed += count;
+        });
         RunGlyphs {
             glyphs: self.glyphs.as_slice().into(),
             selected: self.selected.as_slice().into(),
             ranges: self.ranges.as_slice().into(),
-            first_byte: sources.first().map(|range| range.start),
+            first_byte,
         }
     }
 }
@@ -174,7 +151,6 @@ struct Lines {
 
 impl Lines {
     fn list(&self, lister: &mut Lister) -> Vec<Listed> {
-        lister.run = None;
         let mut listed = Vec::new();
         for (index, line) in self
             .range
@@ -183,7 +159,7 @@ impl Lines {
         {
             listed.extend(line.items().map(|item| match item {
                 PositionedLayoutItem::GlyphRun(item) => {
-                    let glyphs = lister.list(index, &item, &self.sources, |_, _| Shown::Plain);
+                    let glyphs = lister.list(&item, &self.sources, |_, _| Shown::Plain);
                     Listed::Text(item.place(), glyphs)
                 }
                 PositionedLayoutItem::InlineBox(item) => Listed::Box(item),

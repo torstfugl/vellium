@@ -344,7 +344,7 @@ impl Emitter<'_, '_> {
                             ranges,
                             first_byte,
                         } = known.unwrap_or_else(|| {
-                            let show = |glyph: &Glyph, bytes: Option<&Range<usize>>| {
+                            let show = |glyph: &Glyph, bytes: &Range<usize>| {
                                 let fits =
                                     |marked: &MarkedLine| marked.shows([glyph.x, glyph.advance]);
                                 let is_selected = |bytes: &Range<usize>| {
@@ -354,13 +354,13 @@ impl Emitter<'_, '_> {
                                 };
                                 if !marked.as_ref().is_none_or(fits) {
                                     Shown::Not
-                                } else if highlight.is_some() && bytes.is_some_and(is_selected) {
+                                } else if highlight.is_some() && is_selected(bytes) {
                                     Shown::Selected
                                 } else {
                                     Shown::Plain
                                 }
                             };
-                            lister.list(line_index, &item, &inline.sources, show)
+                            lister.list(&item, &inline.sources, show)
                         });
                         for glyph in glyphs.iter_mut().chain(&mut selected_glyphs) {
                             glyph.position.x += origin.x;

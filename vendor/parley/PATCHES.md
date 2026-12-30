@@ -15,7 +15,8 @@ The source is from the crates.io release at Parley commit
   the other direction.
 - `line.rs`: `Line::justified_advance` counts what justification adds.
 - `line.rs`: `GlyphRun::place` and `Line::glyph_run` keep what is worked out for a glyph
-  run, to have it again on another thread.
+  run, to have it again on another thread. `GlyphRun::visit_glyphs` gives the glyphs and
+  the text behind them in one walk.
 - `IndentOptions::continues` is for text after other content of its paragraph,
   whose first line is not the first of the paragraph.
 - `line_break.rs`: a line that wraps at a soft hyphen shows a hyphen and has the

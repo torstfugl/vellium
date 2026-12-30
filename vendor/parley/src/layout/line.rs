@@ -380,6 +380,48 @@ impl<'a, B: Brush> GlyphRun<'a, B> {
         self.advance
     }
 
+    /// Vellium: gives `visit` each glyph as [`Self::positioned_glyphs`] does, with the range of
+    /// the text that the cluster it belongs to has in [`Cluster::text_range`](crate::Cluster).
+    /// One walk finds both.
+    pub fn visit_glyphs(&self, mut visit: impl FnMut(Glyph, Range<usize>)) {
+        let slice = self.run.full_slice().narrow(self.shaped_clusters.clone());
+        let is_rtl = self.run.is_rtl();
+        let spacing = self.run.line_spacing();
+        let spacing = (!spacing.is_zero()).then_some(spacing);
+        let mut offset = self.offset;
+        let mut atoms = if is_rtl { slice.atoms_end() } else { slice.atoms_start() };
+        while let Some(atom) = if is_rtl { atoms.prev() } else { atoms.next() } {
+            let clusters = atom.shaped_clusters();
+            let count: usize = clusters.iter().map(|cluster| usize::from(cluster.glyph_len())).sum();
+            // The glyphs of a ligature go with its first cluster.
+            let Some(first) = atom.graphemes_start().next().filter(|_| count > 0) else {
+                continue;
+            };
+            let source = slice.text_byte_range(first.char_range());
+            let gaps = spacing.map(|spacing| spacing.gaps(&atom));
+            let mut place = 0;
+            let mut clusters = atom.shaped_clusters_range();
+            while let Some(cluster) = if is_rtl { clusters.next_back() } else { clusters.next() } {
+                for mut glyph in slice.shaped_cluster_glyphs(cluster) {
+                    if let Some(gaps) = &gaps {
+                        if place == 0 {
+                            glyph.x += gaps.before;
+                            glyph.advance += gaps.before;
+                        }
+                        place += 1;
+                        if place == count {
+                            glyph.advance += gaps.after;
+                        }
+                    }
+                    glyph.x += offset;
+                    glyph.y += self.baseline;
+                    offset += glyph.advance;
+                    visit(glyph, source.clone());
+                }
+            }
+        }
+    }
+
     /// Returns an iterator over the glyphs in the run.
     pub fn glyphs(&self) -> impl Iterator<Item = Glyph> + 'a + Clone + use<'a, B> {
         self.run.glyphs_in(self.shaped_clusters.clone())
