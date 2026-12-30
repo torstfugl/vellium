@@ -161,6 +161,9 @@ pub fn build_window_frame_with_overlays(
         )?
     };
     cache.finish_frame(counts);
+    if let Some(walk) = &walk {
+        cache.forget_far(document, walk);
+    }
     cache.last = walk.map(|walk| Last {
         walk,
         frame: frame.clone(),
@@ -325,6 +328,10 @@ pub struct ProjectionCache {
     resources: Option<ResourceSender>,
 }
 
+/// How many paint inputs a document keeps besides twice what its last frame had.
+/// The pages of the unit tests are small.
+const FAR_KEPT: usize = if cfg!(test) { 32 } else { 4096 };
+
 /// The last frame, if a later one can start from it.
 #[derive(Debug)]
 struct Last {
@@ -362,6 +369,12 @@ impl ProjectionCache {
     /// What the last frame built with this cache did.
     pub fn counts(&self) -> crate::PaintCounts {
         self.counts
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_inputs(&mut self) -> usize {
+        let kept = |cached: &mut RefCell<Projected>| cached.get_mut().nodes.len();
+        self.documents.values_mut().map(kept).sum()
     }
 
     /// Counts the groups each frame invalidates, which [`Self::counts`]
@@ -463,6 +476,27 @@ impl ProjectionCache {
             mirror,
             resources: self.resources.as_ref(),
         }
+    }
+
+    /// Drops the inputs of fragments that the last frame of a document has left
+    /// out, once there are many. A scroll through a long page leaves those of
+    /// all that was on the way.
+    fn forget_far(&mut self, document: DocumentId, walk: &crate::retained::Walk) {
+        let Some(cached) = self.documents.get_mut(&document) else {
+            return;
+        };
+        let cached = cached.get_mut();
+        let used = walk.fragments.len() + walk.skipped.len();
+        if cached.nodes.len() <= FAR_KEPT + 2 * used {
+            return;
+        }
+        let used: FxHashSet<_> = (walk.fragments.iter().map(|paint| paint.id))
+            .chain(walk.skipped.iter().map(|skipped| skipped.id))
+            .collect();
+        cached.sources.retain(|id, _| used.contains(id));
+        cached.nodes.retain(|id, _| used.contains(id));
+        cached.sources.shrink_to_fit();
+        cached.nodes.shrink_to_fit();
     }
 
     /// Drops documents that the frame did not show, and keeps its counts.

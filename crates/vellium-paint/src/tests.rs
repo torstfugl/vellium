@@ -2996,6 +2996,22 @@ mod groups {
     }
 
     #[test]
+    fn a_scroll_through_a_page_keeps_no_input_of_all_it_passed() {
+        let mut tree = stack(500);
+        let mut cache = ProjectionCache::default();
+        frame(&unbounded(&tree), &mut cache);
+        let all = cache.kept_inputs();
+        let mut cache = ProjectionCache::default();
+        let mut most = 0;
+        for y in (0..9700).step_by(100).chain((0..9700).rev().step_by(700)) {
+            scroll_to(&mut tree, y as f32);
+            check_culled(&tree, &mut cache);
+            most = most.max(cache.kept_inputs());
+        }
+        assert!(most < all / 2, "{most} of {all}");
+    }
+
+    #[test]
     fn a_scroll_keeps_a_culled_frame_until_half_a_viewport() {
         let mut tree = stack(500);
         scroll_to(&mut tree, 2000.0);
