@@ -3804,6 +3804,38 @@ fn text_from_the_right_is_read_in_the_order_of_the_line() {
     ]);
 }
 
+fn clamp(name: u32, lines: &'static str) -> [Op; 3] {
+    [
+        Op::Style(name, "display", "-webkit-box"),
+        Op::Style(name, "-webkit-box-orient", "vertical"),
+        Op::Style(name, "-webkit-line-clamp", lines),
+    ]
+}
+
+/// What a clamped box shows does not go by whether it was laid out or first measured
+/// for its `aspect-ratio`.
+#[test]
+fn a_clamped_box_with_a_ratio_measures_what_it_shows() {
+    let ratio = vec![("aspect-ratio", "3")];
+    let mut ops = vec![
+        Op::Rule(0, 0, "", "html, body, section".into(), ratio),
+        Op::Element(100, "button"),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Element(101, "div"),
+        Op::Insert(100, 101, 0),
+        Op::Element(102, "section"),
+        Op::Insert(super::BODY, 102, 0),
+    ];
+    ops.extend(clamp(super::BODY, "1"));
+    ops.extend([
+        Op::Frame(true, true),
+        Op::Attribute(101, "placeholder", Some("hint".into())),
+        Op::Style(101, "width", "20px"),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
 /// An empty inline box makes a line after the floats beside it, though it comes first.
 /// A block between the floats goes after that line.
 #[test]

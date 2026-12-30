@@ -662,20 +662,24 @@ impl BoxTree<'_> {
         self[id].without_ratio = true;
         // The lines that count are for the layout after this.
         let lines = self.clamp;
-        let content = self.compute_uncached(
-            id,
-            LayoutInput {
-                run_mode: RunMode::ComputeSize,
-                axis: RequestedAxis::Vertical,
-                known_dimensions: Size {
-                    width: Some(width),
-                    height: None,
-                },
-                ..*input
+        let question = LayoutInput {
+            run_mode: RunMode::ComputeSize,
+            axis: RequestedAxis::Vertical,
+            known_dimensions: Size {
+                width: Some(width),
+                height: None,
             },
-            None,
-        );
-        self.clamp = lines;
+            ..*input
+        };
+        let content = if let Some(count) = self[id].clamps {
+            let content = self.compute_clamped(id, question, None, count);
+            self.clamp = Some(Clamp::new(self.lines_of(id, count)));
+            content
+        } else {
+            let content = self.compute_uncached(id, question, None);
+            self.clamp = lines;
+            content
+        };
         self[id].without_ratio = false;
         Some(height.max(clamp(content.size.height, None, max)))
     }

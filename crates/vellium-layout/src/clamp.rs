@@ -208,6 +208,12 @@ impl BoxTree<'_> {
         }
     }
 
+    /// The lines of a box that shows `count` of them.
+    pub fn lines_of(&self, id: Id, count: u32) -> Lines {
+        let followed = self[id].clamp_followed;
+        Lines { count, followed }
+    }
+
     /// Lays out a box that shows only so many lines.
     pub fn compute_clamped(
         &mut self,
@@ -216,12 +222,10 @@ impl BoxTree<'_> {
         mut block: Option<&mut BlockContext<'_>>,
         count: u32,
     ) -> LayoutOutput {
-        let mut lines = Lines {
-            count,
-            followed: self[id].clamp_followed,
-        };
-        self.clamp = Some(Clamp::new(lines));
+        self.clamp = Some(Clamp::new(self.lines_of(id, count)));
         let mut output = self.compute_uncached(id, input, block.as_deref_mut());
+        // Measuring the box for its ratio can have changed them.
+        let mut lines = self.lines_of(id, count);
         let is_wrong = |Clamp { used, .. }| match lines.followed {
             true => used.ends && !used.more,
             false => used.overrun,
