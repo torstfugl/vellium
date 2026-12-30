@@ -541,6 +541,38 @@ fn a_node_without_a_width_comes_and_goes_with_the_ones_next_to_it() {
     }
 }
 
+/// A soft hyphen in an element of its own has no width.
+#[test]
+fn text_without_a_width_is_read_before_the_text_after_it() {
+    let pack = pack();
+    let mut engine = engine(&pack);
+    let mut edits = Edits::new();
+    let block = edits.element(super::BODY, "p", &[]);
+    // The text that comes last has the lower number.
+    let last = edits.text(block, "a");
+    for text in ["note", "\u{ad}"] {
+        let span = edits.create("span");
+        edits.text(span, text);
+        edits.insert(block, span, last);
+    }
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&input()).unwrap();
+    let mut client = Client::new();
+    client.update(&mut engine);
+    let runs = |node: &ax::Node| node.role() == ax::Role::TextRun;
+    let first = client
+        .nodes
+        .values()
+        .find(|node| runs(node) && node.previous_on_line().is_none());
+    let mut line = Vec::new();
+    let mut next = first;
+    while let Some(node) = next {
+        line.push(node.value().unwrap_or_default());
+        next = node.next_on_line().map(|id| &client.nodes[&id]);
+    }
+    assert_eq!(line, ["note", "\u{ad}", "a"]);
+}
+
 /// A scroll gives the client the scroll container and the few nodes at the
 /// edges of the view, however long the document.
 #[test]
