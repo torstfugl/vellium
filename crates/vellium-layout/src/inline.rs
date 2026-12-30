@@ -7,7 +7,10 @@ use std::{
 };
 
 use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout, VerticalAlign};
-use style::values::{computed::TextTransform, generics::text::GenericTextIndent};
+use style::{
+    computed_values::text_wrap_mode::T as TextWrapMode,
+    values::{computed::TextTransform, generics::text::GenericTextIndent},
+};
 use taffy::prelude::TaffyAuto;
 use taffy::{
     AvailableSpace, Baselines, BlockContext, BlockPlace, Layout, LayoutBlockContainer, LayoutInput,
@@ -1267,16 +1270,16 @@ impl Inline {
         self.overflow_marker.is_some() || self.last_shown.is_some()
     }
 
-    /// Whether the lines have text that wraps, or boxes.
-    fn wraps(&self) -> bool {
-        use style::computed_values::text_wrap_mode::T as Wrap;
-        let is_box =
-            |object: &Object| object.kind == InlineBoxKind::InFlow && object.edge.is_none();
-        self.objects.iter().any(is_box)
-            || self
-                .segments
-                .iter()
-                .any(|segment| segment.css.get_inherited_text().text_wrap_mode == Wrap::Wrap)
+    /// Whether a box is on the lines as if it was a character.
+    fn has_atomic(&self) -> bool {
+        let mut objects = self.objects.iter();
+        objects.any(|object| object.kind == InlineBoxKind::InFlow && object.edge.is_none())
+    }
+
+    /// Whether all floats in it are before the text and the other boxes.
+    fn starts_with_floats(&self) -> bool {
+        let mut objects = self.objects.iter();
+        objects.all(|object| object.kind != InlineBoxKind::CustomOutOfFlow || object.index == 0)
     }
 
     /// Notes the widths of the spaces right before floats. As in Chromium, a
@@ -2346,6 +2349,7 @@ impl BoxTree<'_> {
                     inline.note_spaces(&mut layout, &mut floats);
                     around.set_width(width.max(0.0));
                     float_width = open.then_some(width);
+                    let text_wrap_mode = css.get_inherited_text().text_wrap_mode;
                     let rtl = *css.get_direction() == style::computed_values::direction::T::Rtl;
                     let clears = inline.clears.iter();
                     let clears: Vec<_> = clears
@@ -2358,11 +2362,28 @@ impl BoxTree<'_> {
                             each_line: options.each_line,
                             continues: options.continues,
                         },
-                        drops: inline.wraps(),
+                        drops: text_wrap_mode == TextWrapMode::Wrap
+                            && (!inline.segments.is_empty() || inline.has_atomic()),
                         clears: &clears,
+                        from_right: rtl.then_some(width.max(0.0)),
+                        widths: &[],
                     };
+                    let before = around.mark_floats();
                     (float_places, line_ends) =
                         beside::break_lines(&mut layout, text, around, &floats);
+                    if wrap != WrapStyle::Fill
+                        && !inline.has_atomic()
+                        && inline.starts_with_floats()
+                        && let Some(limits) = beside::line_widths(&layout, around)
+                        && let Some(widths) =
+                            vellium_text::choose_widths(&mut layout, limits, wrap, most)
+                    {
+                        around.undo_floats(&before);
+                        let widths = &widths;
+                        let text = beside::Lines { widths, ..text };
+                        (float_places, line_ends) =
+                            beside::break_lines(&mut layout, text, around, &floats);
+                    }
                     return Arc::new(layout);
                 }
                 let end = inline.edges_at_end(boxes_around.as_deref().unwrap_or_default());

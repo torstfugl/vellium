@@ -15,6 +15,34 @@ pub enum WrapStyle {
     Pretty,
 }
 
+/// How wide each line of a text can be. A float can take some of the room of the
+/// first ones.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LineWidths {
+    pub first: f32,
+    /// How many lines are as wide as `first`.
+    pub count: usize,
+    pub rest: f32,
+}
+
+impl LineWidths {
+    pub fn all(width: f32) -> Self {
+        Self {
+            first: width,
+            count: 0,
+            rest: width,
+        }
+    }
+
+    pub fn of(&self, line: usize) -> f32 {
+        if line < self.count {
+            self.first
+        } else {
+            self.rest
+        }
+    }
+}
+
 /// Chromium balances no more lines than this.
 const MOST_BALANCED: usize = 6;
 /// The lines at the end that `pretty` breaks again.
@@ -36,8 +64,6 @@ struct Piece {
 }
 
 /// Breaks the lines of a text. Without a limit they end only at forced breaks.
-///
-/// Chromium fills all lines of a text with more than the `shown` ones.
 pub fn break_lines<B: Brush>(
     layout: &mut Layout<B>,
     limit: Option<f32>,
@@ -45,36 +71,57 @@ pub fn break_lines<B: Brush>(
     shown: usize,
 ) {
     layout.break_all_lines(limit);
-    let changes = style != WrapStyle::Fill && (2..=shown).contains(&layout.len());
-    let Some(limit) = limit.filter(|_| changes) else {
-        return;
-    };
+    if let Some(limit) = limit
+        && let Some(widths) = choose_widths(layout, LineWidths::all(limit), style, shown)
+    {
+        break_at(layout, &widths, limit);
+    }
+}
+
+/// How wide the lines of a text can get to break at better places than where
+/// they are full, as `layout` has them. If there are such places its lines have to
+/// be broken again.
+///
+/// Chromium fills all lines of a text with more than the `shown` ones.
+pub fn choose_widths<B: Brush>(
+    layout: &mut Layout<B>,
+    limits: LineWidths,
+    style: WrapStyle,
+    shown: usize,
+) -> Option<Vec<f32>> {
+    if style == WrapStyle::Fill || !(2..=shown).contains(&layout.len()) {
+        return None;
+    }
     // Forced breaks part the text into paragraphs of their own.
     let is_forced = |piece: &Piece| piece.reason == BreakReason::Explicit;
     let lines = pieces(layout);
     // Chromium balances only the first of them.
-    let improves = |(at, lines): (usize, &[Piece])| {
-        (at == 0 || style == WrapStyle::Pretty) && can_improve(lines, limit, style)
+    let improves = |start: usize, lines: &[Piece]| {
+        (start == 0 || style == WrapStyle::Pretty) && can_improve(lines, start, limits, style)
     };
-    let mut paragraphs = lines.split_inclusive(is_forced).enumerate();
-    if !paragraphs.any(improves) {
-        return;
+    let mut start = 0;
+    if !lines.split_inclusive(is_forced).any(|lines| {
+        start += lines.len();
+        improves(start - lines.len(), lines)
+    }) {
+        return None;
     }
     layout.break_all_lines(Some(0.0));
     let words = words(pieces(layout));
-    let paragraphs = lines.split_inclusive(is_forced).enumerate();
+    let paragraphs = lines.split_inclusive(is_forced);
     let mut widths = Vec::with_capacity(lines.len());
-    for (paragraph, words) in paragraphs.zip(words.split_inclusive(is_forced)) {
-        let lines = paragraph.1;
-        let chosen = improves(paragraph)
-            .then(|| choose(words, lines, limit, style))
+    let mut start = 0;
+    for (lines, words) in paragraphs.zip(words.split_inclusive(is_forced)) {
+        let chosen = improves(start, lines)
+            .then(|| choose(words, lines, start, limits, style))
             .flatten();
+        start += lines.len();
         match chosen {
             Some(chosen) => widths.extend(chosen),
-            None => widths.extend(lines.iter().map(|_| limit)),
+            None => widths.extend((start - lines.len()..start).map(|line| limits.of(line))),
         }
     }
-    break_at(layout, &widths, limit);
+    Some(widths)
 }
 
 /// How wide the words are that start at the byte `from` or after it, but for the
@@ -130,27 +177,36 @@ fn words(pieces: Vec<Piece>) -> Vec<Piece> {
     words
 }
 
-/// Whether other breaks can be better for the lines of a paragraph.
-fn can_improve(lines: &[Piece], limit: f32, style: WrapStyle) -> bool {
+/// Whether other breaks can be better for the lines of a paragraph, the first of
+/// which is line `start` of the text.
+fn can_improve(lines: &[Piece], start: usize, limits: LineWidths, style: WrapStyle) -> bool {
     // With a word that is too long all stay as they are.
-    let fits = |line: &Piece| {
+    let fits = |(index, line): (usize, &Piece)| {
         line.reason != BreakReason::Emergency
-            && line.indent + line.advance - line.hanging <= limit + ROUNDING
+            && line.indent + line.advance - line.hanging <= limits.of(start + index) + ROUNDING
     };
+    let mut places = lines.iter().enumerate();
     match style {
-        WrapStyle::Balance => (2..=MOST_BALANCED).contains(&lines.len()) && lines.iter().all(fits),
+        WrapStyle::Balance => (2..=MOST_BALANCED).contains(&lines.len()) && places.all(fits),
         WrapStyle::Pretty if lines.len() > 1 => {
             let last = lines[lines.len() - 1];
-            let end = &lines[lines.len().saturating_sub(PRETTY_LINES)..];
-            last.advance - last.hanging < limit / 3.0 && end.iter().all(fits)
+            let before_end = lines.len().saturating_sub(PRETTY_LINES);
+            last.advance - last.hanging < limits.rest / 3.0 && places.skip(before_end).all(fits)
         }
         _ => false,
     }
 }
 
 /// How wide the lines of a paragraph can get to break at better places.
-/// `words` has all pieces of its text, and `lines` how they fill the lines.
-fn choose(words: &[Piece], lines: &[Piece], limit: f32, style: WrapStyle) -> Option<Vec<f32>> {
+/// `words` has all pieces of its text, and `lines` how they fill the lines from
+/// line `at` of the text on.
+fn choose(
+    words: &[Piece],
+    lines: &[Piece],
+    at: usize,
+    limits: LineWidths,
+    style: WrapStyle,
+) -> Option<Vec<f32>> {
     let mut widths = Vec::with_capacity(lines.len() + 1);
     let mut first = 0;
     if style == WrapStyle::Pretty {
@@ -164,7 +220,7 @@ fn choose(words: &[Piece], lines: &[Piece], limit: f32, style: WrapStyle) -> Opt
                 advance += words.get(first)?.advance;
                 first += 1;
             }
-            widths.push(limit);
+            widths.push(limits.of(at + widths.len()));
         }
     }
     let words = &words[first..];
@@ -178,19 +234,24 @@ fn choose(words: &[Piece], lines: &[Piece], limit: f32, style: WrapStyle) -> Opt
     // The indent of the first line, and that of the others.
     let indents = [0, 1].map(|line| lines.get(line).map_or(0.0, |line| f64::from(line.indent)));
     let is_first = |start: usize| start + first == 0;
-    let limit = f64::from(limit);
-    // For each word, the least cost of the lines before it and where the last
-    // of these starts.
-    let mut best = vec![(f64::INFINITY, 0); words.len() + 1];
-    best[0].0 = 0.0;
+    let kept = widths.len();
+    // For each word, the least cost of the lines before it, where the last of these
+    // starts and how many there are.
+    let mut best = vec![(f64::INFINITY, 0, 0); words.len() + 1];
+    best[0] = (0.0, 0, kept);
     for end in 1..=words.len() {
         for start in (0..end).rev() {
+            let (mut cost, _, line) = best[start];
+            let limit = f64::from(limits.of(at + line));
             let room = limit - width(start, end);
             if room - indents[usize::from(!is_first(start))] < -f64::from(ROUNDING) {
-                break;
+                // Without floats no longer line has more room.
+                if limits.count == 0 {
+                    break;
+                }
+                continue;
             }
             let is_last = end == words.len();
-            let mut cost = best[start].0;
             if !is_last || style == WrapStyle::Balance {
                 // As in Chromium, only the indent of the first line counts.
                 let left = room - if is_first(start) { indents[0] } else { 0.0 };
@@ -201,20 +262,19 @@ fn choose(words: &[Piece], lines: &[Piece], limit: f32, style: WrapStyle) -> Opt
             }
             // Of two that cost the same, the one with the longer last line.
             if cost <= best[end].0 * (1.0 + 1e-6) {
-                best[end] = (cost, start);
+                best[end] = (cost, start, line + 1);
             }
         }
     }
     if !best[words.len()].0.is_finite() {
         return None;
     }
-    let kept = widths.len();
     let mut end = words.len();
     while end > 0 {
-        let start = best[end].1;
+        let (_, start, lines) = best[end];
         let indent = indents[usize::from(!is_first(start))];
         widths.push(match end == words.len() {
-            true => limit as f32,
+            true => limits.of(at + lines - 1),
             false => (indent + width(start, end)) as f32 + ROUNDING,
         });
         end = start;

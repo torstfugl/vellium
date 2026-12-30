@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use parley::{BreakLines, BreakReason, Layout as TextLayout, YieldData};
-use taffy::{BlockContext, Clear, FloatDirection, FloatShape, Point, Size};
-use vellium_text::TextBrush;
+use taffy::{BlockContext, Clear, FloatDirection, FloatShape, LineSlot, Point, Size};
+use vellium_text::{LineWidths, TextBrush};
 
 /// A float among the text.
 #[derive(Clone, Debug)]
@@ -67,6 +67,48 @@ pub(crate) struct Lines<'a> {
     pub drops: bool,
     /// The line breaks with `clear`, by how many others are before them.
     pub clears: &'a [(usize, Clear)],
+    /// The width of the block if its lines start on the right.
+    pub from_right: Option<f32>,
+    /// How wide the first lines get at most.
+    pub widths: &'a [f32],
+}
+
+impl Lines<'_> {
+    /// How far a line starts from the edge that tab stops count from.
+    fn start(&self, slot: &LineSlot) -> f32 {
+        self.from_right
+            .map_or(slot.x, |width| width - slot.x - slot.width)
+    }
+}
+
+/// The room for the lines of a paragraph, whose floats are placed, if it takes no
+/// more than one change of their width. Chromium chooses no other breaks where
+/// more floats end beside the text, or where the lines are not all as high.
+pub(crate) fn line_widths(
+    layout: &TextLayout<TextBrush>,
+    block: &mut BlockContext<'_>,
+) -> Option<LineWidths> {
+    let mut heights = layout.lines().map(|line| line.metrics().line_height);
+    let height = heights.next()?;
+    let slot = block.find_line_slot(0.0, 0.0);
+    let mut widths = LineWidths::all(slot.width);
+    if let Some(end) = slot.next.filter(|_| slot.beside) {
+        let below = block.find_line_slot(end, 0.0);
+        if below.beside || height <= 0.0 || heights.any(|other| other != height) {
+            return None;
+        }
+        widths = LineWidths {
+            first: slot.width,
+            count: (end / height).ceil() as usize,
+            rest: below.width,
+        };
+    }
+    let has_room = |(index, line): (usize, parley::Line<'_, _>)| {
+        let metrics = line.metrics();
+        let room = metrics.inline_max_coord - metrics.inline_min_coord;
+        (room - widths.of(index)).abs() <= EPSILON
+    };
+    layout.lines().enumerate().all(has_room).then_some(widths)
 }
 
 /// The first float after the line that ended last. How far along the line one is
@@ -110,7 +152,7 @@ pub(crate) fn break_lines(
         // no room for.
         let mut waiting = Vec::new();
         let mut skipped = Vec::new();
-        let mut ends_at = None;
+        let mut ends_at = text.widths.get(ends.len()).copied();
         loop {
             // The floats met on the line and how far along that was.
             let mut on_line = Vec::new();
@@ -120,6 +162,7 @@ pub(crate) fn break_lines(
             let state = lines.state_mut();
             state.set_line_y(f64::from(top));
             state.set_line_x(slot.x);
+            state.set_line_start(text.start(&slot));
             state.set_line_max_advance(ends_at.unwrap_or(slot.width));
             let line = loop {
                 let met = match lines.break_next() {
@@ -159,6 +202,7 @@ pub(crate) fn break_lines(
                 }
                 slot = block.find_line_slot(top, height);
                 state.set_line_x(slot.x);
+                state.set_line_start(text.start(&slot));
                 state.set_line_max_advance(ends_at.unwrap_or(slot.width));
             };
             let metrics = &line.metrics;

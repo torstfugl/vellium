@@ -324,6 +324,11 @@ fn balanced_and_pretty_lines_break_where_they_do_in_chromium() {
 }
 
 #[test]
+fn lines_beside_floats_are_as_in_chromium() {
+    check_cases(include_str!("beside.jsonl"));
+}
+
+#[test]
 fn lines_break_where_they_do_in_chromium() {
     check_cases(include_str!("breaks.jsonl"));
 }

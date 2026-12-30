@@ -7,7 +7,8 @@ The source is from the crates.io release at Parley commit
 
 - `layout/tabs.rs` is new. A tab reaches to the next tab stop of its line, by
   the `tab_size` of its style. `line_break.rs` sets its advance when the line is
-  broken, and `data.rs` adds it up for the content widths.
+  broken, and `data.rs` adds it up for the content widths. The stops of a line
+  beside a float count from where `BreakerState::set_line_start` says.
 - `spacing.rs`: a tab gets no letter spacing, as that is in the distance of the
   stops, and justified lines get wider at tabs too.
 - `line_break.rs`: white space at the end of a line gets the direction of the

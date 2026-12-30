@@ -662,6 +662,8 @@ pub struct BreakerState {
 
     /// The x coordinate of the left/start of the current line
     line_x: f32,
+    /// Vellium: how far the current line starts from the start edge that tab stops count from
+    line_start: f32,
     /// The y coordinate of the top/start of the current line
     /// Use of f64 here is important. f32 causes test failures due to accumulated error
     line_y: f64,
@@ -699,6 +701,7 @@ impl Clone for BreakerState {
             run_idx: self.run_idx,
             cluster_idx: self.cluster_idx,
             line_x: self.line_x,
+            line_start: self.line_start,
             line_y: self.line_y,
             layout_max_advance: self.layout_max_advance,
             line_max_advance: self.line_max_advance,
@@ -720,6 +723,7 @@ impl Clone for BreakerState {
             run_idx,
             cluster_idx,
             line_x,
+            line_start,
             line_y,
             layout_max_advance,
             line_max_advance,
@@ -736,6 +740,7 @@ impl Clone for BreakerState {
         self.run_idx = *run_idx;
         self.cluster_idx = *cluster_idx;
         self.line_x = *line_x;
+        self.line_start = *line_start;
         self.line_y = *line_y;
         self.layout_max_advance = *layout_max_advance;
         self.line_max_advance = *line_max_advance;
@@ -757,6 +762,7 @@ impl Default for BreakerState {
             run_idx: 0,
             cluster_idx: 0,
             line_x: 0.0,
+            line_start: 0.0,
             line_y: 0.0,
             layout_max_advance: 0.0,
             line_max_advance: 0.0,
@@ -933,6 +939,12 @@ impl BreakerState {
     #[inline(always)]
     pub fn set_line_x(&mut self, x: f32) {
         self.line_x = x;
+    }
+
+    /// Vellium: set how far the current line starts from the start edge that tab stops count from
+    #[inline(always)]
+    pub fn set_line_start(&mut self, start: f32) {
+        self.line_start = start;
     }
 
     /// Get the y-offset of the current line
@@ -1361,7 +1373,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let is_tab = SPECIAL && whitespace == Whitespace::Tab;
                         let advance = if is_tab {
                             // Vellium: a tab reaches to the next stop on the line it is on.
-                            let x = line_indent + self.state.line.x;
+                            let x = self.state.line_start + line_indent + self.state.line.x;
                             let advance =
                                 self.layout.data.tab_stops.advance(style.tab_size, x);
                             self.tabs
