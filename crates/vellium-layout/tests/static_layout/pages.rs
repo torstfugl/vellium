@@ -304,6 +304,11 @@ fn rows_share_the_height_of_a_table() {
 }
 
 #[test]
+fn an_item_larger_than_its_place_reaches_out_at_the_end() {
+    check_cases(include_str!("margins.jsonl"));
+}
+
+#[test]
 fn kerning_and_first_letters_are_as_in_chromium() {
     check_cases(include_str!("characters.jsonl"));
 }

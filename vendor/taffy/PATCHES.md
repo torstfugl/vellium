@@ -50,3 +50,5 @@ with `Vellium:` marks it. The tests are in
 - `traits.rs`, `oof.rs`: the tree can say that an out-of-flow box
   goes past a containing block (`passes`), as the backdrop of a transformed dialog
   does.
+- `flexbox.rs`, `grid/alignment.rs`: an item with an auto margin that is larger
+  than its line or area reaches out of it at the end.

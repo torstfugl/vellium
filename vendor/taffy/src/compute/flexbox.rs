@@ -2449,6 +2449,16 @@ fn resolve_cross_axis_auto_margins(flex_lines: &mut [FlexLine], constants: &Algo
         for child in line.items.iter_mut() {
             let free_space = line_cross_size - child.outer_target_size.cross(constants.dir);
 
+            // Vellium: an item that is larger than its line reaches out of it at the end if a margin is auto.
+            let any_auto =
+                child.margin_is_auto.cross_start(constants.dir) || child.margin_is_auto.cross_end(constants.dir);
+            if any_auto && free_space < 0.0 {
+                if constants.is_column && constants.layout_direction.is_rtl() {
+                    child.margin.left += free_space;
+                }
+                continue;
+            }
+
             if child.margin_is_auto.cross_start(constants.dir) && child.margin_is_auto.cross_end(constants.dir) {
                 if constants.is_row {
                     child.margin.top = free_space / 2.0;
