@@ -251,7 +251,8 @@ fn wraps_beside_words<B: Brush>(
 /// and after one that ends it (UAX #14, LB19 and LB19a).
 fn wraps_at_quotes(text: &str) -> Vec<usize> {
     let mut wraps = Vec::new();
-    if !text.contains(is_quote) {
+    // All of them begin with this byte.
+    if !text.as_bytes().contains(&0xe2) {
         return wraps;
     }
     let mut before = None;

@@ -12,14 +12,16 @@ use parlance::BidiLevel;
 
 use crate::inline_box::{LayoutInlineBox, inline_object_box_index};
 use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
-use crate::layout::spacing::{EffectiveSpacing, Justification, is_justification_opportunity};
+use crate::layout::spacing::{
+    EffectiveSpacing, Justification, is_justification_opportunity, is_word_separator,
+};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
 use crate::layout::whitespace::{atom_hanging_advance, whitespace_hangs};
 use crate::layout::{
     BreakReason, Layout, LayoutData, LayoutItem, LayoutItemKind, LineData, LineItemData,
     LineMetrics, Run,
 };
-use crate::style::Brush;
+use crate::style::{Brush, TextJustify};
 use crate::{
     BaselineShift, InlineBoxKind, OverflowWrap, TextWrapMode, VerticalAlign, WhiteSpaceCollapse,
 };
@@ -773,8 +775,8 @@ impl BreakerState {
     /// styles (and those of their ancestors) are added to the line too, as is the box of the atom's
     /// run, see [`LineBoxMetrics::add_text`]. `is_word_separator` is `true` iff the atom is a
     /// [word separator](`is_word_separator`), i.e., a justification opportunity.
-    #[inline]
-    fn append_atom_to_line<B: Brush>(
+    #[inline(always)]
+    fn append_atom_to_line<B: Brush, const SPECIAL: bool>(
         &mut self,
         atom: &Atom<'_>,
         next_x: f32,
@@ -787,14 +789,15 @@ impl BreakerState {
         self.cluster_idx = atom.shaped_clusters_range().end;
         self.line.x = next_x;
         self.line.num_word_separators += u32::from(is_word_separator);
-        // An inline object without an opportunity before it is no more than an edge of a box.
         let first_cluster = atom.shaped_clusters()[0];
-        if first_cluster.is_soft_hyphen() {
+        if SPECIAL && first_cluster.is_soft_hyphen() {
             let hyphen = data.shaped_text.runs()[self.run_idx].hyphen;
-            self.line.hyphen =
-                hyphen.map(|hyphen| (atom.shaped_clusters_range().start, hyphen));
-        } else if !first_cluster.is_inline_object()
-            || first_cluster.is_soft_wrap_opportunity_before()
+            let start = atom.shaped_clusters_range().start;
+            self.line.hyphen = hyphen.map(|hyphen| (start, hyphen));
+        } else if SPECIAL
+            // An inline object without an opportunity before it is no more than an edge of a box.
+            && (!first_cluster.is_inline_object()
+                || first_cluster.is_soft_wrap_opportunity_before())
         {
             self.line.hyphen = None;
         }
@@ -1122,6 +1125,17 @@ impl<'a, B: Brush> BreakLines<'a, B> {
     /// Computes the next line in the paragraph. Returns the advance and size
     /// (width and height for horizontal layouts) of the line.
     pub fn break_next(&mut self) -> Option<YieldData> {
+        // Vellium: most text has nothing that needs more than the source had.
+        let data = &self.layout.data;
+        if data.shaped_text.is_special() || data.justify != TextJustify::Auto {
+            self.break_next_of::<true>()
+        } else {
+            self.break_next_of::<false>()
+        }
+    }
+
+    /// Vellium: `SPECIAL` is whether to look for tabs, soft hyphens and ideographs.
+    fn break_next_of<const SPECIAL: bool>(&mut self) -> Option<YieldData> {
         assert!(
             self.state.layout_max_advance == f32::INFINITY
                 || self.state.line_max_advance - self.state.layout_max_advance < 1.0
@@ -1202,6 +1216,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         }
                     }
 
+                    let justify = self.layout.data.justify;
                     // Iterate over the remaining atoms in the Run
                     for atom in slice.atoms_from(self.state.cluster_idx) {
                         // Retrieve metadata about the atom
@@ -1209,8 +1224,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         let whitespace = first_cluster.whitespace();
                         let is_newline = whitespace == Whitespace::Newline;
                         // Whether this atom is a justification opportunity.
-                        let is_separator =
-                            is_justification_opportunity(&atom, self.layout.data.justify);
+                        let is_separator = if SPECIAL {
+                            is_justification_opportunity(&atom, justify)
+                        } else {
+                            is_word_separator(whitespace)
+                        };
                         let is_soft_wrap_opportunity =
                             first_cluster.is_soft_wrap_opportunity_before();
                         let max_height_exceeded = self.state.line.max_height_exceeded;
@@ -1227,7 +1245,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 return self.max_height_break_data(line_height);
                             }
 
-                            self.state.append_atom_to_line(
+                            self.state.append_atom_to_line::<B, SPECIAL>(
                                 &atom,
                                 self.state.line.x,
                                 style_index,
@@ -1246,7 +1264,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             //
                             // Vellium: a hyphen that does not fit leaves the line to the opportunity
                             // before it.
-                            let hyphen_fits = self.state.line.hyphen.is_none_or(|(_, hyphen)| {
+                            let hyphen_fits = !SPECIAL || self.state.line.hyphen.is_none_or(|(_, hyphen)| {
                                 self.state.line.x + hyphen.1 <= max_advance
                                     || self.state.prev_boundary.is_none()
                             });
@@ -1266,7 +1284,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
 
                         // Breaking an atom requires reshaping, which we don't do here, so it is
                         // consumed as a whole (this includes all clusters of a ligature).
-                        let is_tab = whitespace == Whitespace::Tab;
+                        let is_tab = SPECIAL && whitespace == Whitespace::Tab;
                         let advance = if is_tab {
                             // Vellium: a tab reaches to the next stop on the line it is on.
                             let x = line_indent + self.state.line.x;
@@ -1275,7 +1293,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             self.tabs
                                 .push((atom.shaped_clusters_range().start, advance));
                             advance
-                        } else if first_cluster.is_soft_hyphen() {
+                        } else if SPECIAL && first_cluster.is_soft_hyphen() {
                             self.soft_hyphens.push(atom.shaped_clusters_range().start);
                             0.
                         } else {
@@ -1292,7 +1310,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             if max_height_exceeded {
                                 return self.max_height_break_data(line_height);
                             }
-                            self.state.append_atom_to_line(
+                            self.state.append_atom_to_line::<B, SPECIAL>(
                                 &atom,
                                 next_x,
                                 style_index,
@@ -1324,7 +1342,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 if max_height_exceeded {
                                     return self.max_height_break_data(line_height);
                                 }
-                                self.state.append_atom_to_line(
+                                self.state.append_atom_to_line::<B, SPECIAL>(
                                     &atom,
                                     next_x,
                                     style_index,
@@ -1368,7 +1386,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                 if max_height_exceeded {
                                     return self.max_height_break_data(line_height);
                                 }
-                                self.state.append_atom_to_line(
+                                self.state.append_atom_to_line::<B, SPECIAL>(
                                     &atom,
                                     next_x,
                                     style_index,
@@ -1452,7 +1470,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         } else {
                             self.state.line.x + advance
                         };
-                        self.state.append_atom_to_line(
+                        self.state.append_atom_to_line::<B, true>(
                             &atom,
                             next_x,
                             first_cluster.style_index,

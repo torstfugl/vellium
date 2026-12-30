@@ -234,6 +234,9 @@ struct Parts {
     fonts: Vec<FontInstance>,
     normalized_coords: Vec<NormalizedCoord>,
     features: Vec<FontFeature>,
+    /// Vellium: whether there are tabs, soft hyphens or characters that justified lines get wider
+    /// beside.
+    special: bool,
 }
 
 impl ShapedText {
@@ -285,10 +288,18 @@ impl ShapedText {
             parts.fonts.clear();
             parts.normalized_coords.clear();
             parts.features.clear();
+            parts.special = false;
         } else {
             self.parts = Arc::default();
         }
         self.has_safe_to_concat_flags = false;
+    }
+
+    /// Vellium: whether there are tabs, soft hyphens or characters that justified lines get wider
+    /// beside, which all need more work when lines are broken.
+    #[inline]
+    pub fn is_special(&self) -> bool {
+        self.parts.special
     }
 
     /// Whether this text was shaped with production of [`ShapedCluster::is_safe_to_concat_before`]
@@ -511,18 +522,26 @@ impl ShapedText {
 
         // Push all characters.
         let characters_start = parts.characters.len();
-        let mut has_soft_hyphen = false;
-        // The characters that justified lines get wider beside.
+        // Vellium: whether there are soft hyphens, and the characters that justified lines get wider
+        // beside.
+        let mut soft_hyphens = Vec::new();
         let mut expandable = Vec::new();
+        let run_text = &text[range.byte_range.clone()];
+        parts.special |= run_text.as_bytes().contains(&b'\t');
+        if !run_text.is_ascii() {
+            for (index, ch) in run_text.chars().enumerate() {
+                if ch == '\u{ad}' {
+                    soft_hyphens.push((characters_start + index) as u32);
+                } else if is_expandable(ch) {
+                    expandable.push((characters_start + index) as u32);
+                }
+            }
+        }
         for (((byte_offset, ch), info), style_index) in text[range.byte_range.clone()]
             .char_indices()
             .zip(&char_info[range.char_range.clone()])
             .zip(&char_style_indices[range.char_range.clone()])
         {
-            has_soft_hyphen |= ch == '\u{ad}';
-            if is_expandable(ch) {
-                expandable.push(parts.characters.len() as u32);
-            }
             parts.characters.push(Character {
                 text_byte_start: (range.byte_range.start + byte_offset) as u32,
                 style_index: *style_index,
@@ -544,7 +563,7 @@ impl ShapedText {
             parts.characters[characters_start].grapheme_start = true;
         }
 
-        let hyphen = has_soft_hyphen.then(|| {
+        let hyphen = (!soft_hyphens.is_empty()).then(|| {
             let font_ref =
                 skrifa::FontRef::from_index(font.font.data.as_ref(), font.font.index).ok()?;
             let charmap = font_ref.charmap();
@@ -595,6 +614,18 @@ impl ShapedText {
         if next.is_some_and(is_expandable) {
             expandable.push(parts.characters.len() as u32);
         }
+        if !soft_hyphens.is_empty() {
+            for cluster in &mut parts.shaped_clusters[shaped_clusters_start..] {
+                let (start, end) = cluster.chars_range;
+                if end - start == 1 && soft_hyphens.binary_search(&start).is_ok() {
+                    // It has no glyph and no advance until it is shown.
+                    cluster.flags = cluster.flags.with_soft_hyphen().with_own_glyph(false);
+                    cluster.glyph_offset = 0;
+                    cluster.advance = 0.;
+                }
+            }
+        }
+        parts.special |= !soft_hyphens.is_empty() || !expandable.is_empty();
         if !expandable.is_empty() {
             let mut expandable = expandable.into_iter().peekable();
             for cluster in &mut parts.shaped_clusters[shaped_clusters_start..] {
@@ -739,12 +770,9 @@ fn process_shaped_clusters<'a>(
             !is_inline_object || char_end - cluster.characters_start == 1,
             "an inline object must be a cluster of its own"
         );
-        let is_soft_hyphen =
-            first_character.flags.is_soft_hyphen() && char_end - cluster.characters_start == 1;
-        let elided = is_newline || is_inline_object || is_soft_hyphen;
-        let (glyph_offset, glyph_len, inline_glyph, advance) = if elided {
-            // Elide glyphs and advances of newlines, inline objects and soft hyphens. Note that the
-            // advances of the last two can be set later by the user.
+        let (glyph_offset, glyph_len, inline_glyph, advance) = if is_newline || is_inline_object {
+            // Elide glyphs and advances of newlines and inline objects. Note that inline objects'
+            // advances can be set later by the user.
             (cluster.glyphs_start as u32, 0, false, 0.)
         } else if let Some(inline_glyph) = cluster.inline_glyph.take() {
             (inline_glyph.id, 1, true, cluster.advance)
@@ -766,7 +794,6 @@ fn process_shaped_clusters<'a>(
                 .with_safe_to_concat_before(cluster.safe_to_concat_before)
                 .with_inline_glyph(inline_glyph)
                 .with_inline_object(is_inline_object)
-                .with_soft_hyphen(is_soft_hyphen)
                 .with_first_char(
                     first_character.flags.is_soft_wrap_opportunity(),
                     first_character.whitespace,

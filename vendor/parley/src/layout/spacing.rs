@@ -3,7 +3,10 @@
 
 //! Additional advance applied on top of shaped advance.
 
-use parley_engine::{Atom, Grapheme, ShapedSlice, shape::Whitespace};
+use parley_engine::{
+    Atom, Grapheme, ShapedSlice,
+    shape::{ShapedCluster, Whitespace},
+};
 
 use crate::style::TextJustify;
 
@@ -28,14 +31,25 @@ pub(crate) fn is_justification_opportunity(atom: &Atom<'_>, justify: TextJustify
     let clusters = atom.shaped_clusters();
     let whitespace = clusters[0].whitespace();
     let at_space = is_word_separator(whitespace) || whitespace == Whitespace::Tab;
+    if justify == TextJustify::Auto {
+        return at_space || clusters.last().is_some_and(|last| last.is_expandable_after());
+    }
+    is_other_justification_opportunity(clusters[0], at_space, justify)
+}
+
+#[cold]
+fn is_other_justification_opportunity(
+    cluster: ShapedCluster,
+    at_space: bool,
+    justify: TextJustify,
+) -> bool {
     match justify {
-        TextJustify::Auto => at_space || clusters[clusters.len() - 1].is_expandable_after(),
+        TextJustify::Auto | TextJustify::InterWord => at_space,
         TextJustify::None => false,
-        TextJustify::InterWord => at_space,
         TextJustify::InterCharacter => {
-            whitespace != Whitespace::Newline
-                && !clusters[0].is_default_ignorable()
-                && !clusters[0].is_inline_object()
+            cluster.whitespace() != Whitespace::Newline
+                && !cluster.is_default_ignorable()
+                && !cluster.is_inline_object()
         }
     }
 }

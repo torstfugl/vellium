@@ -735,6 +735,7 @@ pub(crate) fn analyze_text(
     let mut prev_prev_char = None;
     // Whether the preceding character is a mandatory break.
     let mut prev_is_mandatory_linebreak = false;
+    let mut prev_is_plain = false;
     // Whether the preceding character is a break-space, i.e. a space, tab or ideographic space in
     // a `break_spaces` range.
     let mut prev_is_break_space = false;
@@ -791,6 +792,7 @@ pub(crate) fn analyze_text(
         // and we never have one right after a mandatory break: the mandatory break is handled
         // separately.
         let is_soft_wrap_opportunity = if is_mandatory_linebreak || prev_is_mandatory_linebreak {
+            prev_is_plain = false;
             false
         } else {
             let mut opportunity = if is_break_anywhere {
@@ -801,7 +803,15 @@ pub(crate) fn analyze_text(
             };
             // Consumers can override soft wrap opportunities, except around a mandatory
             // break.
-            if let (Some(prev), Some(lb_override)) = (prev_char, options.line_break_override) {
+            //
+            // Vellium: nobody has another opinion between ASCII letters and spaces, which most
+            // text is.
+            let is_plain = ch.is_ascii_alphabetic() || ch == ' ';
+            let both_plain = is_plain && prev_is_plain;
+            prev_is_plain = is_plain;
+            if !both_plain
+                && let (Some(prev), Some(lb_override)) = (prev_char, options.line_break_override)
+            {
                 let forced = lb_override(LineBreakContext {
                     before_before: prev_prev_char,
                     before: prev,

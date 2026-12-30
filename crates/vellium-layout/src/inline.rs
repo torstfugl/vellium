@@ -352,6 +352,7 @@ fn in_64ths(width: f32) -> f32 {
 /// `ch`.
 fn starts_word(before: bool, ch: char) -> bool {
     match ch {
+        _ if ch.is_ascii_alphanumeric() => false,
         // They can be in the middle of a word.
         '\'' | '\u{2019}' | '\u{b7}' | '_' | '\u{ad}' | '\u{300}'..='\u{36f}' => before,
         _ => !ch.is_alphanumeric(),
