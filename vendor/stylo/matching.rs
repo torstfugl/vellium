@@ -778,12 +778,13 @@ trait PrivateMatchMethods: TElement {
 
         let starting_style = self.starting_style(context, old_values, new_values, pseudo);
         let before_change_style = starting_style.as_ref().or(old_values);
-        let might_need_transitions_update = self.might_need_transitions_update(
-            context,
-            before_change_style.map(|style| &**style),
-            new_values,
-            pseudo_element,
-        );
+        let might_need_transitions_update = !self.drops_ended_transitions()
+            && self.might_need_transitions_update(
+                context,
+                before_change_style.map(|style| &**style),
+                new_values,
+                pseudo_element,
+            );
 
         let mut after_change_style = None;
         if might_need_transitions_update {

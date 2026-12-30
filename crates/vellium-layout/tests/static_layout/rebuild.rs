@@ -3804,6 +3804,31 @@ fn text_from_the_right_is_read_in_the_order_of_the_line() {
     ]);
 }
 
+/// A transition to `none` ends with that, not with a transform, filter or shadow
+/// that does nothing. Those would still hold the fixed boxes in the element.
+#[test]
+fn a_transition_to_none_leaves_nothing() {
+    for (property, value) in [
+        ("transform", "scale(1.5)"),
+        ("translate", "15px 40px"),
+        ("rotate", "20deg"),
+        ("scale", "2"),
+        ("filter", "blur(2px)"),
+        ("backdrop-filter", "blur(2px)"),
+        ("box-shadow", "1px 2px 3px black"),
+    ] {
+        check_edits(&[
+            Op::Element(100, "div"),
+            Op::Style(100, "transition", "all .1s"),
+            Op::Style(100, property, value),
+            Op::Insert(super::BODY, 100, 0),
+            Op::Frame(true, true),
+            Op::Style(100, property, ""),
+            Op::Frame(true, true),
+        ]);
+    }
+}
+
 /// A new document has no sizes of containers to start from.
 #[test]
 fn edits_in_containers_give_what_a_new_document_gives() {

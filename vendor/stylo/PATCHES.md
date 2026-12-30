@@ -242,6 +242,8 @@ to style again when one changes:
   of a new container for later. They keep their hints.
 - `TElement::keyframes_changed` has the keyframes of an element computed again when
   they can use the units of a container with another size.
+- `TElement::drops_ended_transitions` keeps an element that is styled once more
+  after its transitions ended from starting others.
 - `TElement::before_change_styles` gives the styles to start transitions from
   when one update takes several traversals.
 - In `matching.rs`, all descendants are matched again when an element gets another

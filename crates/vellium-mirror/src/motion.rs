@@ -30,8 +30,11 @@ pub(crate) struct Motion {
     pub events: Vec<(f64, AnimationEvent)>,
     pub now: f64,
     pub scripts: Scripts,
-    /// The elements whose transitions of `display` ended in this traversal.
-    pub redisplayed: Vec<NodeId>,
+    /// The elements with transitions that ended in this traversal and left a
+    /// trace in the style.
+    pub ended: Vec<NodeId>,
+    /// Those that are styled again without it.
+    pub dropping: FxHashSet<NodeId>,
 }
 
 impl std::fmt::Debug for Motion {
@@ -177,7 +180,7 @@ impl Document {
         let sets = self.motion.sets.clone();
         let mut sets = sets.sets.write();
         let mut events = Vec::new();
-        let mut redisplayed = Vec::new();
+        let mut ended = Vec::new();
         sets.retain(|key, set| {
             let Some(&id) = owners.get(&key.node.0) else {
                 return false;
@@ -243,11 +246,10 @@ impl Document {
             }
             set.clear_canceled_animations();
             if finish {
-                let display = PropertyDeclarationId::Longhand(LonghandId::Display);
                 set.transitions.retain(|effect| {
                     let over = effect.state == AnimationState::Finished;
-                    if over && effect.property_animation.property_id() == display {
-                        redisplayed.push(id);
+                    if over && leaves_a_trace(effect) {
+                        ended.push(id);
                     }
                     !over
                 });
@@ -261,9 +263,24 @@ impl Document {
             .get_mut()
             .retain(|address, _| live.contains(address));
         self.motion.events.extend(events);
-        self.motion.redisplayed.extend(redisplayed);
+        self.motion.ended.extend(ended);
         targets
     }
+}
+
+/// Whether the last value of a transition is not the one that the rules give. The
+/// value of `display` also counts as the one that was set, and what goes to `none`
+/// ends with a transform, filter or shadow that does nothing.
+fn leaves_a_trace(effect: &Transition) -> bool {
+    use LonghandId::{
+        BackdropFilter, BoxShadow, Display, Filter, Rotate, Scale, Transform, Translate,
+    };
+    matches!(
+        effect.property_animation.property_id(),
+        PropertyDeclarationId::Longhand(
+            Display | Transform | Translate | Rotate | Scale | Filter | BackdropFilter | BoxShadow
+        )
+    )
 }
 
 type Emit<'a> = dyn FnMut(f64, vellium_types::engine::AnimationEventType, String, f64) + 'a;

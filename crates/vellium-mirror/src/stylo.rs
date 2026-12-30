@@ -1310,6 +1310,10 @@ impl<'a> TElement for NodeRef<'a> {
             .contains(&self.0.id)
     }
 
+    fn drops_ended_transitions(&self) -> bool {
+        self.doc().motion.dropping.contains(&self.0.id)
+    }
+
     fn before_change_styles(&self) -> Option<ElementStyles> {
         self.doc().containers.before_change(self.0.id)
     }
@@ -2042,16 +2046,16 @@ impl Document {
 
     fn update_styles(&mut self, stylist: &mut Stylist, url: &UrlExtraData, reset: bool) {
         self.traverse_styles(stylist, url, reset);
-        if self.leave_top_layer() | self.drop_ended_displays() {
+        if self.leave_top_layer() | self.drop_ended_transitions() {
             self.traverse_styles(stylist, url, false);
+            self.motion.dropping.clear();
         }
     }
 
-    /// The last style of an element with a transition of `display` still has the
-    /// value that this ended with, which also counts as the one that was set
-    /// for it. Marks those that have to be styled again without it.
-    fn drop_ended_displays(&mut self) -> bool {
-        let ended = std::mem::take(&mut self.motion.redisplayed);
+    /// The last style of an element with a transition still has the value that this
+    /// ended with. Marks those that have to be styled again without it.
+    fn drop_ended_transitions(&mut self) -> bool {
+        let ended = std::mem::take(&mut self.motion.ended);
         for &id in &ended {
             self.containers.go_on(id);
             if let Some(node) = self.node(id).filter(|node| node.has_data.get()) {
@@ -2061,6 +2065,7 @@ impl Document {
                 NodeRef(node).mark_ancestors_dirty();
             }
         }
+        self.motion.dropping.extend(&ended);
         !ended.is_empty()
     }
 

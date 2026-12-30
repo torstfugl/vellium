@@ -978,6 +978,12 @@ pub trait TElement:
         None
     }
 
+    /// Whether the last style differs from the next one only by what transitions that ended
+    /// left in it, so that no other transition starts.
+    fn drops_ended_transitions(&self) -> bool {
+        false
+    }
+
     /// Returns true if the element has all of specified selector flags.
     fn has_selector_flags(&self, flags: ElementSelectorFlags) -> bool;
 
