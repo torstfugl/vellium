@@ -570,8 +570,10 @@ mod tests {
         assert!(output.status.success());
         let units: Vec<_> = output
             .stdout
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .as_chunks()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
             .collect();
         let short = String::from_utf16(&units).unwrap();
         let short = Path::new(short.trim());
