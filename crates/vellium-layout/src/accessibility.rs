@@ -750,12 +750,10 @@ pub(crate) fn attach(
                 let r = run.node.transform().map_or(r, |t| t.transform_rect_bbox(r));
                 bounds = Some(bounds.map_or(r, |b| b.union(r)));
             }
-            lines.entry(run.line).or_default().push((
-                run.visual_x,
-                run.bytes[0],
-                tree.nodes.len(),
-                id,
-            ));
+            // A line break has no width and starts where the text beside it does.
+            let place = (run.visual_x, run.rect.size.width, run.bytes[0]);
+            let line = lines.entry(run.line).or_default();
+            line.push((place, tree.nodes.len(), id));
             tree.nodes.push((id, run.node.clone()));
         }
         let node = &mut tree.nodes[index].1;
@@ -780,11 +778,13 @@ pub(crate) fn attach(
         }
     }
     for line in lines.values_mut() {
-        // A run without a width starts where the one after it does.
-        line.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        line.sort_by(|((x, width, byte), ..), (other, ..)| {
+            let by_place = x.total_cmp(&other.0).then(width.total_cmp(&other.1));
+            by_place.then(byte.cmp(&other.2))
+        });
         for pair in line.windows(2) {
-            tree.nodes[pair[0].2].1.set_next_on_line(pair[1].3);
-            tree.nodes[pair[1].2].1.set_previous_on_line(pair[0].3);
+            tree.nodes[pair[0].1].1.set_next_on_line(pair[1].2);
+            tree.nodes[pair[1].1].1.set_previous_on_line(pair[0].2);
         }
     }
     Ok(attached)

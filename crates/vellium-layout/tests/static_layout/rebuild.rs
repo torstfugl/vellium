@@ -3787,6 +3787,23 @@ fn a_scope_that_ends_further_down_reaches_generated_boxes() {
     check_edits(&ops);
 }
 
+/// The order of the text on a line for a screen reader does not go by which node was
+/// made first.
+#[test]
+fn text_from_the_right_is_read_in_the_order_of_the_line() {
+    check_edits(&[
+        Op::Element(100, "div"),
+        Op::Text(101, "while\u{ad}\nevery".into()),
+        Op::Insert(100, 101, 0),
+        Op::Insert(super::BODY, 100, 0),
+        Op::Text(102, "a".into()),
+        Op::Insert(100, 102, 101),
+        Op::Attribute(100, "dir", Some("rtl".into())),
+        Op::Style(100, "white-space", "pre-wrap"),
+        Op::Frame(true, true),
+    ]);
+}
+
 /// A new document has no sizes of containers to start from.
 #[test]
 fn edits_in_containers_give_what_a_new_document_gives() {
