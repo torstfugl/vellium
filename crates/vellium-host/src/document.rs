@@ -562,6 +562,9 @@ pub(crate) fn run_packed(
         runner.set_accessibility_title(title);
     }
     runner.set_network_wakeup(wake_tasks);
+    runner.set_memory_release(|| {
+        crate::memory::release_free_memory();
+    });
     if let Err(error) = runner.frame(initial.tick) {
         if shutdown.is_closed() {
             // Render can close the document while startup is still in flight.
