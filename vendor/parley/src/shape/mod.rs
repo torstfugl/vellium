@@ -212,17 +212,11 @@ pub(crate) fn shape_text<'a, B: Brush>(
 
         // Push out-of-flow boxes positioned before the start of this item.
         //
-        // TODO: this gives the box the bidi level of the previous run. At direction boundaries it
-        // puts the box on the wrong side, e.g. at the start of an RTL paragraph, or at the end of
-        // an LTR one that ends in RTL text.
-        let prev_bidi_level = if shaped_run_idx > 0 {
-            layout.data.shaped_text.runs()[&shaped_run_idx - 1].bidi_level
-        } else {
-            BidiLevel::new(0)
-        };
+        // Vellium: they are at the start of what follows them, as in Chromium.
+        let bidi_level = shaped_run.bidi_level;
         while let Some((box_idx, inline_box)) = out_of_flow_box_iter.peek() {
             if inline_box.index <= run_text_byte_start {
-                layout.data.push_out_of_flow_box(*box_idx, prev_bidi_level);
+                layout.data.push_out_of_flow_box(*box_idx, bidi_level);
                 out_of_flow_box_iter.next();
             } else {
                 break;
@@ -244,15 +238,8 @@ pub(crate) fn shape_text<'a, B: Brush>(
 
     // Process any remaining inline boxes whose index is greater than the length of the text
     //
-    // Give the box the same bidi level as the last text run (or else default to 0 if there is no
-    // text run).
-    let bidi_level = layout
-        .data
-        .shaped_text
-        .runs()
-        .last()
-        .map(|r| r.bidi_level)
-        .unwrap_or(BidiLevel::new(0));
+    // Vellium: they are at the end of the line.
+    let bidi_level = layout.data.base_level;
     for (box_idx, _inline_box) in out_of_flow_box_iter {
         layout.data.push_out_of_flow_box(box_idx, bidi_level);
     }

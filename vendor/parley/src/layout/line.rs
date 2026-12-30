@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::inline_box::inline_object_box_index;
+use crate::layout::aligned::{GROUP, in_group};
 use crate::layout::data::BreakReason;
-use crate::layout::data::{LayoutItemKind, LineData};
+use crate::layout::data::{AlignedSubtreeOffset, LayoutItemKind, LineData};
 use crate::layout::layout::Layout;
 use crate::layout::run::Run;
 use crate::layout::spacing::EffectiveSpacing;
@@ -87,6 +88,27 @@ impl<'a, B: Brush> Line<'a, B> {
         }
     }
 
+    /// Vellium: the ids of the groups with something on the line, with the block-axis coordinates
+    /// of their baselines.
+    pub fn group_baselines(&self) -> impl Iterator<Item = (u32, f32)> {
+        let range = &self.data.aligned_subtree_offsets;
+        let offsets = &self.layout.data.aligned_subtree_offsets;
+        let placed = &offsets[range.start as usize..range.end as usize];
+        let line = self.data.metrics.baseline;
+        let place = move |placed: &AlignedSubtreeOffset| {
+            (placed.root & !GROUP, line - placed.baseline_offset)
+        };
+        placed.iter().map(place)
+    }
+
+    /// Vellium: block-axis coordinate of the baseline of an [`AlignedGroup`](crate::AlignedGroup)
+    /// with something on the line.
+    pub fn group_baseline(&self, id: u32) -> f32 {
+        let offsets = &self.layout.data.aligned_subtree_offsets;
+        let root = if id == 0 { 0 } else { id | GROUP };
+        self.data.metrics.baseline - self.data.aligned_subtree_offset(offsets, root)
+    }
+
     /// Block-axis coordinate of the top edge of the layout's inline box `index`.
     pub(crate) fn inline_box_top(&self, index: usize) -> f32 {
         let layout_box = &self.layout.data.inline_boxes[index];
@@ -95,12 +117,13 @@ impl<'a, B: Brush> Line<'a, B> {
             BaselineShift::Top => self.data.metrics.block_min_coord,
             BaselineShift::Bottom => self.data.metrics.block_max_coord - inline_box.height,
             _ => {
-                let aligned_subtree_root = self
-                    .layout
-                    .data
-                    .style_metrics
-                    .get(usize::from(layout_box.parent_style_index))
-                    .map_or(0, |m| m.aligned_subtree_root);
+                let metrics = &self.layout.data.style_metrics;
+                let aligned_subtree_root = in_group(inline_box.vertical_align)
+                    .or_else(|| {
+                        let parent = metrics.get(usize::from(layout_box.parent_style_index));
+                        parent.map(|m| m.aligned_subtree_root)
+                    })
+                    .unwrap_or(0);
                 let ascent = inline_box.baseline.unwrap_or(inline_box.height);
                 self.data.metrics.baseline
                     - self.data.aligned_subtree_offset(

@@ -3,6 +3,7 @@
 
 //! Layout types.
 
+mod aligned;
 mod alignment;
 mod cluster;
 mod line;
@@ -24,6 +25,7 @@ pub use parley_engine::{FontMetrics, Glyph};
 
 pub(crate) mod data;
 
+pub use aligned::AlignedGroup;
 pub use alignment::{Alignment, AlignmentOptions};
 pub use cluster::{Affinity, Cluster, ClusterPath, ClusterSide};
 pub use data::BreakReason;

@@ -15,7 +15,7 @@ use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
     Css, Id,
-    inline::{AlignedIn, Inline, Mark, Token, aligned},
+    inline::{AlignedIn, Grouped, Inline, Mark, Token, aligned, goes_by_height},
     relative::Mover,
     tree::{BoxTree, Content, Replacement},
 };
@@ -47,8 +47,8 @@ pub(crate) struct Builder<'a, 'b> {
     movers: Vec<Mover>,
     /// How the inline boxes around it align text in its block.
     align: VerticalAlign,
-    /// The style that puts them in the middle or at an edge of the text around.
-    aligned_by: Option<Css>,
+    /// Those in its block that the lines place by their content.
+    groups: Vec<Grouped>,
     /// The inline boxes around it that need lines of another height than what
     /// is around them.
     struts: Vec<OpenStrut>,
@@ -83,7 +83,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             markers: Vec::new(),
             movers: Vec::new(),
             align: VerticalAlign::BASELINE,
-            aligned_by: None,
+            groups: Vec::new(),
             struts: Vec::new(),
             placed_struts: Vec::new(),
         }
@@ -199,10 +199,12 @@ impl<'a, 'b> Builder<'a, 'b> {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
         let struts = std::mem::take(&mut self.struts);
+        let groups = std::mem::take(&mut self.groups);
         let id = self.new_box_inside(owner, css);
         self.movers = movers;
         self.align = align;
         self.struts = struts;
+        self.groups = groups;
         id
     }
 
@@ -531,16 +533,29 @@ impl<'a, 'b> Builder<'a, 'b> {
             let open = tokens.len();
             tokens.push(Token::Open(owner));
             let around = self.align;
-            self.align = aligned(&style, &AlignedIn::new(css, around));
-            let aligned_around = self.aligned_by.clone();
-            let own = vellium_text::vertical_align(&style).alignment;
-            if own != parley::AlignmentBaseline::Baseline {
-                self.aligned_by = Some(style.clone());
+            let aligned_in = AlignedIn {
+                css: css.clone(),
+                outer: around,
+            };
+            self.align = aligned(&style, &aligned_in);
+            let has_own_height = !crate::paint::shares_lines(css, &style);
+            // Its lines are as high as it needs, also where only others have text.
+            if has_own_height && (goes_by_height(self.align) || self.has_elements(owner)) {
+                let id = self.groups.last().map_or(0, |group| group.id) + 1;
+                self.groups.push(Grouped {
+                    id,
+                    owner,
+                    css: style.clone(),
+                    around: aligned_in,
+                });
+                self.align = VerticalAlign {
+                    group: id,
+                    ..VerticalAlign::BASELINE
+                };
             }
             if self.align != around {
                 tokens.push(Token::Align(self.align));
             }
-            let has_own_height = !crate::paint::shares_lines(css, &style);
             // Text in it makes its lines high enough.
             let mark = Mark {
                 empty: false,
@@ -577,7 +592,6 @@ impl<'a, 'b> Builder<'a, 'b> {
             if let Some(edge_style) = &edge_style {
                 self.inline_edge(owner, &style, edge_style, false, tokens);
             }
-            self.aligned_by = aligned_around;
             if has_own_height
                 && let Some(strut) = self.struts.pop()
                 && !matches!(tokens.get(open), Some(Token::Open(node)) if *node == owner)
@@ -853,9 +867,24 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.placed_struts.push(id);
     }
 
+    /// The groups of the paragraph that ends. Those that are open go on.
+    fn take_groups(&mut self) -> Vec<Grouped> {
+        let groups = std::mem::take(&mut self.groups);
+        let mut open = self.align.group;
+        for group in groups.iter().rev() {
+            if group.id == open {
+                open = group.around.outer.group;
+                self.groups.push(group.clone());
+            }
+        }
+        self.groups.reverse();
+        groups
+    }
+
     /// Finishes a line that a block ends.
     fn stand_all_on_line(&mut self, tokens: &mut Vec<Token>) {
         let struts = std::mem::take(&mut self.struts);
+        let groups = std::mem::take(&mut self.groups);
         let makes_line = tokens.iter().any(Token::makes_line);
         if makes_line {
             for strut in &struts {
@@ -863,6 +892,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             }
         }
         self.struts = struts;
+        self.groups = groups;
         let placed = std::mem::take(&mut self.placed_struts);
         if !makes_line && !placed.is_empty() {
             tokens.retain(|token| match token {
@@ -895,6 +925,13 @@ impl<'a, 'b> Builder<'a, 'b> {
         children
             .iter()
             .any(|&child| self.document.text(child).is_some() && !self.is_space(child))
+    }
+
+    fn has_elements(&self, owner: NodeId) -> bool {
+        let children = self.document.flat_children(owner);
+        children
+            .iter()
+            .any(|&child| self.document.text(child).is_none())
     }
 
     fn append_pseudo(
@@ -955,14 +992,13 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// A box on a line, in inline boxes of which the innermost has the style
     /// `around`.
     fn atomic(&self, id: Id, around: &Css, replaced: Option<NodeId>) -> Token {
-        let is_shifted = self.align.alignment == parley::AlignmentBaseline::Baseline;
         Token::Box {
             id,
             replaced,
-            around: AlignedIn {
-                by: self.aligned_by.clone().filter(|_| !is_shifted),
-                ..AlignedIn::new(around, self.align)
-            },
+            around: Some(AlignedIn {
+                css: around.clone(),
+                outer: self.align,
+            }),
         }
     }
 
@@ -970,6 +1006,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
         let struts = std::mem::take(&mut self.struts);
+        let groups = std::mem::take(&mut self.groups);
         let style = Rc::get_mut(&mut self.tree.calcs)
             .expect("projection precedes layout")
             .style(css);
@@ -988,6 +1025,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         self.movers = movers;
         self.align = align;
         self.struts = struts;
+        self.groups = groups;
         id
     }
 
@@ -1061,6 +1099,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         let node = &self.tree[parent];
         let has_items = matches!(node.style.display, Display::Flex | Display::Grid);
         inline.continues = !has_items && !node.children.is_empty();
+        inline.groups = self.take_groups();
         // Relative inline boxes go on after the block that ends this line.
         tokens.extend(self.movers.iter().cloned().map(Token::Relative));
         if self.align != VerticalAlign::BASELINE {
@@ -1157,10 +1196,12 @@ impl<'a, 'b> Builder<'a, 'b> {
         let movers = std::mem::take(&mut self.movers);
         let align = std::mem::replace(&mut self.align, VerticalAlign::BASELINE);
         let struts = std::mem::take(&mut self.struts);
+        let groups = std::mem::take(&mut self.groups);
         self.make_table(table, owner, run);
         self.movers = movers;
         self.align = align;
         self.struts = struts;
+        self.groups = groups;
         if inline {
             tokens.push(Token::plain_box(table));
         } else {

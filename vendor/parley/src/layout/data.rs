@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use crate::inline_box::LayoutInlineBox;
+use crate::layout::AlignedGroup;
 use crate::layout::spacing::{Justification, Spacing};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
 use crate::layout::whitespace::whitespace_hangs;
@@ -11,6 +12,7 @@ use crate::style::{Brush, TextJustify};
 use crate::{IndentOptions, LineHeight, OverflowWrap, TextWrapMode, WhiteSpaceCollapse};
 use core::ops::Range;
 
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use parlance::BidiLevel;
 use parley_engine::shape::Whitespace;
@@ -105,7 +107,7 @@ pub(crate) struct LineData {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct AlignedSubtreeOffset {
     /// Style index of the subtree root (a span with `vertical-align: top | bottom`)
-    pub(crate) root: u16,
+    pub(crate) root: u32,
     /// Offset from the line's baseline to the subtree's baseline (positive upwards).
     pub(crate) baseline_offset: f32,
 }
@@ -116,7 +118,7 @@ impl LineData {
     pub(crate) fn aligned_subtree_offset(
         &self,
         offsets: &[AlignedSubtreeOffset],
-        root: u16,
+        root: u32,
     ) -> f32 {
         if root == 0 {
             return 0.;
@@ -217,6 +219,8 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) tab_stops: TabStops,
     /// Vellium: where justified lines get wider.
     pub(crate) justify: TextJustify,
+    /// Vellium: by id.
+    pub(crate) aligned_groups: Arc<[AlignedGroup]>,
 
     // Output of line breaking
     /// The lines in the
@@ -269,6 +273,7 @@ impl<B: Brush> Default for LayoutData<B> {
             indent_options: IndentOptions::default(),
             tab_stops: TabStops::default(),
             justify: TextJustify::default(),
+            aligned_groups: Arc::default(),
         }
     }
 }
@@ -287,6 +292,7 @@ impl<B: Brush> LayoutData<B> {
         self.indent_options = IndentOptions::default();
         self.tab_stops = TabStops::default();
         self.justify = TextJustify::default();
+        self.aligned_groups = Arc::default();
         self.styles.clear();
         self.style_metrics.clear();
         self.inline_boxes.clear();

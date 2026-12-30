@@ -319,6 +319,11 @@ fn inline_boxes_without_text_make_their_line_higher() {
 }
 
 #[test]
+fn a_line_places_aligned_inline_boxes_by_their_content() {
+    check_cases(include_str!("aligned.jsonl"));
+}
+
+#[test]
 fn text_in_a_flex_box_keeps_its_line_breaks() {
     check_cases(include_str!("flex_text.jsonl"));
 }

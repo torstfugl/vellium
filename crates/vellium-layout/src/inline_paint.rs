@@ -156,6 +156,20 @@ impl<'a> Slices<'a> {
         }
     }
 
+    /// Notes where the baselines of the others are, of which `baseline` knows
+    /// some by their elements. What is in one of those is on its baseline.
+    pub fn find_baselines(&mut self, baselines: &[(NodeId, f32)]) {
+        // Those around others come before them.
+        for index in 0..self.list.len() {
+            let slice = &self.list[index];
+            if slice.baseline.is_none() {
+                let around = slice.around.and_then(|around| self.list[around].baseline);
+                let own = baselines.iter().find(|(owner, _)| *owner == slice.owner);
+                self.list[index].baseline = own.map(|&(_, baseline)| baseline).or(around);
+            }
+        }
+    }
+
     /// Gives the inline boxes with no text of their own a height.
     /// `height` gets the baseline of text in them, if that is theirs too.
     pub fn set_heights(&mut self, mut height: impl FnMut(&Css, Option<f32>) -> [f32; 2]) {

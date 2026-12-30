@@ -251,7 +251,9 @@ impl BoxTree<'_> {
             return Some(None);
         };
         let is_there = self.take_shaped(&mut inline, false);
-        let shaped = inline.lend_shaped().zip(self[id].css.clone());
+        let can_break = inline.groups.is_empty();
+        let shaped = can_break.then(|| inline.lend_shaped()).flatten();
+        let shaped = shaped.zip(self[id].css.clone());
         self[id].content = Content::Inline(inline);
         is_there.then_some(shaped)
     }

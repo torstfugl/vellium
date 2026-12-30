@@ -42,3 +42,9 @@ The source is from the crates.io release at Parley commit
   them, can be between two pixels. Only the ascent, the descent and the space
   above and below the text are whole ones.
 - `line_break.rs`: a line can wrap after a box without a width.
+- `layout/aligned.rs` is new. A line places an inline box in the middle or at an
+  edge of the text around it, or at an edge of the line, by all that is in it on
+  that line. `VerticalAlign::group` says which one text or a box is in, and
+  `Layout::set_aligned_groups` gives their sizes.
+- `shape/mod.rs`: an out-of-flow box goes along with the direction of the text
+  after it, and with that of the paragraph at the end.

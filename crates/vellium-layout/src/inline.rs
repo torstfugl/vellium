@@ -41,7 +41,7 @@ pub(crate) enum Token {
         id: Id,
         /// The element, if it is a replaced one.
         replaced: Option<NodeId>,
-        around: AlignedIn,
+        around: Option<AlignedIn>,
     },
     /// `mark` is a character with a direction to put on both sides of it.
     Edge {
@@ -120,7 +120,7 @@ impl Token {
         Self::Box {
             id,
             replaced: None,
-            around: AlignedIn::default(),
+            around: None,
         }
     }
 
@@ -144,59 +144,58 @@ pub(crate) struct Mark {
 /// which can change without another layout of the text.
 #[derive(Clone, Debug)]
 pub(crate) struct AlignedIn {
-    /// The font size of the element around it.
-    pub font_size: f32,
+    /// The style of the element around it.
+    pub css: Css,
     /// How the inline boxes around it align.
     pub outer: VerticalAlign,
-    /// The style of the one among them that is in the middle or at an edge of
-    /// the text around it.
-    pub by: Option<Css>,
 }
 
-impl Default for AlignedIn {
-    fn default() -> Self {
-        Self {
-            font_size: 0.0,
-            outer: VerticalAlign::BASELINE,
-            by: None,
-        }
-    }
-}
-
-impl AlignedIn {
-    pub fn new(css: &Css, outer: VerticalAlign) -> Self {
-        Self {
-            font_size: css.get_font().font_size.used_size.0.px(),
-            outer,
-            by: None,
-        }
-    }
+/// An inline box in the middle or at an edge of the text around it, or at an
+/// edge of the line. The line places it by all that is in it there.
+#[derive(Clone, Debug)]
+pub(crate) struct Grouped {
+    pub id: u32,
+    pub owner: NodeId,
+    pub css: Css,
+    pub around: AlignedIn,
 }
 
 /// How a box with this style aligns. Shifts add up, as those of a link in a
 /// `<sup>` do.
 pub(crate) fn aligned(css: &Css, around: &AlignedIn) -> VerticalAlign {
-    use parley::{AlignmentBaseline, BaselineShift};
-    let &AlignedIn {
-        font_size, outer, ..
-    } = around;
+    use parley::BaselineShift;
     let own = vellium_text::vertical_align(css);
+    let font_size = around.css.get_font().font_size.used_size.0.px();
     // Chromium's lengths are in 64ths of a pixel.
     let share = |parts: f32| (font_size / parts * 64.0).trunc() / 64.0 + 1.0;
     let shift = match own.shift {
         BaselineShift::Sub => -share(5.0),
         BaselineShift::Super => share(3.0),
         BaselineShift::Length(shift) => shift,
-        BaselineShift::Top | BaselineShift::Bottom => return own,
+        line_edge => {
+            return VerticalAlign {
+                shift: line_edge,
+                ..around.outer
+            };
+        }
     };
-    if own.alignment != AlignmentBaseline::Baseline {
-        return VerticalAlign::new(own.alignment, BaselineShift::Length(shift));
+    VerticalAlign {
+        alignment: own.alignment,
+        shift: BaselineShift::Length(shift + shift_of(around.outer)),
+        group: around.outer.group,
     }
-    let shift = match outer.shift {
-        BaselineShift::Length(outer) => BaselineShift::Length(outer + shift),
-        line_edge => line_edge,
-    };
-    VerticalAlign::new(outer.alignment, shift)
+}
+
+/// Whether a line places something by its own height or by that of its content.
+pub(crate) fn goes_by_height(align: VerticalAlign) -> bool {
+    align.is_line_relative() || align.alignment != parley::AlignmentBaseline::Baseline
+}
+
+fn shift_of(align: VerticalAlign) -> f32 {
+    match align.shift {
+        parley::BaselineShift::Length(shift) => shift,
+        _ => 0.0,
+    }
 }
 
 /// Whether text is only white space that lines collapse, where they collapse
@@ -224,13 +223,22 @@ struct Segment {
     align: VerticalAlign,
 }
 
+/// A collapsed space that is only there if something follows it.
+struct Space {
+    owner: NodeId,
+    css: Css,
+    source: TextRange,
+    /// How the inline boxes align it that it is in, not those before what follows.
+    align: VerticalAlign,
+}
+
 /// A box among the text.
 #[derive(Debug)]
 struct Object {
     index: usize,
     id: Id,
     kind: InlineBoxKind,
-    around: AlignedIn,
+    around: Option<AlignedIn>,
     /// The relative inline box around it.
     relative: Option<usize>,
     /// Whether an inline box starts between the text or box before it and
@@ -264,6 +272,8 @@ pub(crate) struct Inline {
     /// Whether other content of its block comes before it, so that its first
     /// line is not the block's.
     pub(crate) continues: bool,
+    /// The inline boxes in it that its lines place by their content.
+    pub(crate) groups: Vec<Grouped>,
     pub(crate) layout: Option<Arc<TextLayout<TextBrush>>>,
     unbroken: Option<Shaped>,
     /// Where the shaped text will be that another thread is at.
@@ -754,6 +764,7 @@ impl Inline {
             single_line,
             is_control,
             continues: false,
+            groups: Vec::new(),
             layout: None,
             unbroken: None,
             ahead: None,
@@ -854,8 +865,8 @@ impl Inline {
                                 result.open_with_room(&mut waiting);
                             }
                             spaced = false;
-                            if let Some((owner, css, source)) = space.take() {
-                                result.push_space(ahead_of_space, owner, &css, source);
+                            if let Some(space) = space.take() {
+                                result.push_space(ahead_of_space, space);
                             }
                             let word = &rest[..count];
                             result.push_plain(word, style_owner, &css, owner, offset);
@@ -891,7 +902,12 @@ impl Inline {
                         };
                         if collapsible {
                             if !spaced && space.is_none() {
-                                space = Some((style_owner, css.clone(), source));
+                                space = Some(Space {
+                                    owner: style_owner,
+                                    css: css.clone(),
+                                    source,
+                                    align: result.align,
+                                });
                                 ahead_of_space = 0;
                                 opened = 0;
                                 waiting.clear();
@@ -906,8 +922,8 @@ impl Inline {
                         spaced = ch == '\n' && collapse != Collapse::PreserveSpaces;
                         if spaced {
                             space = None;
-                        } else if let Some((owner, css, source)) = space.take() {
-                            result.push_space(ahead_of_space, owner, &css, source);
+                        } else if let Some(space) = space.take() {
+                            result.push_space(ahead_of_space, space);
                         }
                         let ch =
                             if collapse == Collapse::PreserveSpaces && matches!(ch, '\n' | '\t') {
@@ -961,9 +977,9 @@ impl Inline {
                 Token::Bidi(control) => {
                     // The space before them is not in the part they are around.
                     if goes_on.as_ref().is_some_and(|goes_on| goes_on[place])
-                        && let Some((owner, css, source)) = space.take()
+                        && let Some(space) = space.take()
                     {
-                        result.push_space(ahead_of_space, owner, &css, source);
+                        result.push_space(ahead_of_space, space);
                         spaced = true;
                     }
                     result.text_mut().push_str(control);
@@ -1002,9 +1018,9 @@ impl Inline {
                     // At the end of a line the space goes, and the edge does
                     // not keep it.
                     if goes_on.as_ref().is_some_and(|goes_on| goes_on[place])
-                        && let Some((owner, css, source)) = space.take()
+                        && let Some(space) = space.take()
                     {
-                        result.push_space(ahead_of_space, owner, &css, source);
+                        result.push_space(ahead_of_space, space);
                         spaced = true;
                     }
                     if space.is_none() {
@@ -1028,8 +1044,8 @@ impl Inline {
                     opened = 0;
                     result.open_with_room(&mut waiting);
                     spaced = false;
-                    if let Some((owner, css, source)) = space.take() {
-                        result.push_space(ahead_of_space, owner, &css, source);
+                    if let Some(space) = space.take() {
+                        result.push_space(ahead_of_space, space);
                     }
                     // The containing block supplies the style of the object replacement character.
                     // Replaced DOM elements have boundary points on either side in their parent.
@@ -1108,7 +1124,7 @@ impl Inline {
             index: self.text.len(),
             id,
             kind,
-            around: AlignedIn::default(),
+            around: None,
             relative,
             opened: false,
             opens: None,
@@ -1118,9 +1134,12 @@ impl Inline {
 
     /// Adds a collapsed space. The last `ahead` objects, positioned boxes
     /// that came after it in the document, move behind it.
-    fn push_space(&mut self, ahead: usize, owner: NodeId, css: &Css, source: TextRange) {
+    fn push_space(&mut self, ahead: usize, space: Space) {
         let from = self.objects.len() - ahead;
-        self.push(" ", owner, css, source);
+        let align = std::mem::replace(&mut self.align, space.align);
+        self.push(" ", space.owner, &space.css, space.source);
+        self.starts_segment |= align != space.align;
+        self.align = align;
         for object in &mut self.objects[from..] {
             object.index = self.text.len();
         }
@@ -1638,41 +1657,33 @@ impl BoxTree<'_> {
         output
     }
 
-    /// How far above the baseline of a paragraph with the style `root` that of an
-    /// inline box without text of its own is, if it is not at an edge of the line.
-    fn raised(&mut self, css: &Css, align: VerticalAlign, root: &Css) -> Option<f32> {
-        use parley::{AlignmentBaseline, BaselineShift};
-        let BaselineShift::Length(shift) = align.shift else {
-            return None;
-        };
-        let [over, under] = self.strut(css).line;
-        let root = self.strut(root);
-        let [ascent, descent] = root.extent;
-        Some(match align.alignment {
-            AlignmentBaseline::Middle => shift + (root.x_height - over + under) / 2.0,
-            AlignmentBaseline::TextTop => shift + ascent - over,
-            AlignmentBaseline::TextBottom => shift + under - descent,
-            _ => shift,
-        })
+    /// What a line needs to place an inline box by its content.
+    fn aligned_group(&mut self, id: u32, css: &Css, around: &AlignedIn) -> parley::AlignedGroup {
+        let own = self.strut(css);
+        let (line, text) = (own.line, own.extent);
+        parley::AlignedGroup {
+            id,
+            align: aligned(css, around),
+            line,
+            text,
+            lifted: shift_of(around.outer),
+            around: self.text_around(&around.css),
+        }
     }
 
-    /// Where the baseline of an inline box without text of its own is on a line
-    /// of a paragraph with the style `root`.
-    pub fn marked_baseline(&mut self, id: Id, line: &parley::LineMetrics, root: &Css) -> f32 {
-        use parley::BaselineShift;
-        let node = &self[id];
-        let (Content::InlineMark(mark), Some(css)) = (&node.content, &node.css) else {
-            return line.baseline;
+    /// The ascent, the descent and the x-height of text with this style.
+    fn text_around(&mut self, css: &Css) -> [f32; 3] {
+        let around = self.strut(css);
+        let [ascent, descent] = around.extent;
+        [ascent, descent, around.x_height]
+    }
+
+    /// Where the baseline of an inline box without text of its own is on a line.
+    pub fn marked_baseline(&self, id: Id, line: &parley::Line<'_, TextBrush>) -> f32 {
+        let Content::InlineMark(mark) = &self[id].content else {
+            return line.metrics().baseline;
         };
-        let (align, css) = (mark.align, css.clone());
-        if let Some(raised) = self.raised(&css, align, root) {
-            return line.baseline - raised;
-        }
-        let [over, under] = self.strut(&css).line;
-        match align.shift {
-            BaselineShift::Bottom => line.block_min_coord + line.line_height - under,
-            _ => line.block_min_coord + over,
-        }
+        line.group_baseline(mark.align.group) - shift_of(mark.align)
     }
 
     /// What makes a line as high as an inline box without text of its own.
@@ -1681,7 +1692,6 @@ impl BoxTree<'_> {
         id: Id,
         index: usize,
         opens: Option<parley::Opens>,
-        root: &Css,
     ) -> Option<InlineBox> {
         let node = &self[id];
         let Content::InlineMark(Mark {
@@ -1698,10 +1708,8 @@ impl BoxTree<'_> {
         object.height = over + under;
         // One with a box out of the flow in it goes along with that.
         object.opens = opens.unwrap_or(parley::Opens::Always);
-        match self.raised(&css, align, root) {
-            Some(raised) => object.baseline = Some(over + raised),
-            None => object.vertical_align = align,
-        }
+        object.baseline = Some(over + shift_of(align));
+        object.vertical_align.group = align.group;
         Some(object)
     }
 
@@ -1920,8 +1928,11 @@ impl BoxTree<'_> {
         let mut float_widths = Vec::new();
         // The lines in the boxes on a line do not count.
         let mut clamp = self.clamp.take();
-        // Those of the boxes on its lines are other ones.
-        let root = css.clone();
+        let mut groups: Vec<_> = inline
+            .groups
+            .iter()
+            .map(|group| self.aligned_group(group.id, &group.css, &group.around))
+            .collect();
         for object in &inline.objects {
             let &Object {
                 index,
@@ -1930,8 +1941,7 @@ impl BoxTree<'_> {
                 opens,
                 ..
             } = object;
-            let around = &object.around;
-            if let Some(object) = self.strut_object(child, index, opens, &css) {
+            if let Some(object) = self.strut_object(child, index, opens) {
                 objects.push((object, Layout::new(), OofCandidates::NONE, 0.0));
                 continue;
             }
@@ -2050,30 +2060,48 @@ impl BoxTree<'_> {
                 .map(|baseline| baseline + margin.top);
             let height = (computed.size.height + margin.top + margin.bottom).max(0.0);
             let css = self[child].css.clone().expect("atomic inline style");
-            let mut around = around.clone();
-            if let Some(by) = around.by.take() {
-                let raised = self.raised(&by, around.outer, &root);
-                around.outer = raised.map_or(VerticalAlign::BASELINE, |raised| {
-                    let shift = parley::BaselineShift::Length(raised);
-                    VerticalAlign::new(parley::AlignmentBaseline::Baseline, shift)
-                });
-            }
-            let mut vertical_align = aligned(&css, &around);
-            let resolve = |calc, basis| self.calcs.resolve(calc, basis);
-            // Parley rounds alignment offsets along with the line metrics,
-            // where Chromium keeps fractional ones. Raising a box on the
-            // baseline is the same as lowering its baseline inside it, which
-            // Parley takes exactly, line height included.
-            let correction = match (vertical_align.alignment, vertical_align.shift) {
-                (parley::AlignmentBaseline::Baseline, parley::BaselineShift::Length(shift)) => {
-                    if shift != 0.0 {
-                        baseline = Some(baseline.unwrap_or(height) + shift);
-                        vertical_align.shift = parley::BaselineShift::Length(0.0);
+            let around = object.around.as_ref();
+            let vertical_align = around.map_or(VerticalAlign::BASELINE, |around| {
+                let align = aligned(&css, around);
+                if align.is_line_relative() {
+                    if around.outer == VerticalAlign::BASELINE {
+                        return align;
                     }
-                    0.0
+                    // The boxes around it also move it.
+                    let id = groups.last().map_or(0, |group| group.id) + 1;
+                    groups.push(parley::AlignedGroup {
+                        id,
+                        align,
+                        line: [f32::NEG_INFINITY; 2],
+                        text: [f32::NEG_INFINITY; 2],
+                        lifted: shift_of(around.outer),
+                        around: [0.0; 3],
+                    });
+                    return VerticalAlign {
+                        group: id,
+                        ..VerticalAlign::BASELINE
+                    };
                 }
-                _ => 0.0,
-            };
+                // Raising a box is the same as lowering its baseline inside it.
+                let over = baseline.unwrap_or(height);
+                let place = parley::AlignedGroup {
+                    id: 0,
+                    align,
+                    line: [0.0; 2],
+                    text: [0.0; 2],
+                    lifted: 0.0,
+                    around: match goes_by_height(align) {
+                        true => self.text_around(&around.css),
+                        false => [0.0; 3],
+                    },
+                };
+                baseline = Some(over + place.raised([over, height - over]));
+                VerticalAlign {
+                    group: align.group,
+                    ..VerticalAlign::BASELINE
+                }
+            });
+            let resolve = |calc, basis| self.calcs.resolve(calc, basis);
             objects.push((
                 InlineBox {
                     id: usize::from(child) as u64,
@@ -2098,7 +2126,7 @@ impl BoxTree<'_> {
                     ..Layout::new()
                 },
                 computed.oof_candidates,
-                correction,
+                0.0,
             ));
         }
         let wrap = match available.width {
@@ -2120,7 +2148,9 @@ impl BoxTree<'_> {
         // Another thread can have found the lines already.
         let mut found = None;
         if let Some(foreseen) = foreseen {
+            // The lines break without the boxes that they place by their content.
             let usable = !open
+                && groups.is_empty()
                 && most == usize::MAX
                 && clamp.is_none()
                 && available.width == AvailableSpace::Definite(foreseen.width)
@@ -2202,6 +2232,7 @@ impl BoxTree<'_> {
                 let shaped = unbroken.take().expect("shaped text");
                 let mut layout = Arc::unwrap_or_clone(shaped.layout);
                 boxes_around = Some(shaped.boxes);
+                layout.set_aligned_groups(groups.into());
                 let (indent, options) = inline.setting().apply(&mut layout, &css, basis);
                 if beside_floats {
                     let width = match (available.width, open) {
@@ -2390,7 +2421,7 @@ impl BoxTree<'_> {
                                 && line.metrics().line_height > 0.0
                                 && let Some(own) = self[child].css.clone()
                             {
-                                let baseline = self.marked_baseline(child, line.metrics(), &css);
+                                let baseline = self.marked_baseline(child, &line);
                                 let [ascent, descent] = self.strut(&own).extent;
                                 let [above, below] =
                                     crate::paint::vertical_edges(&own, basis.unwrap_or(0.0));

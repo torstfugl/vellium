@@ -189,6 +189,8 @@ pub struct VerticalAlign {
     pub alignment: AlignmentBaseline,
     /// The `baseline-shift` component.
     pub shift: BaselineShift,
+    /// Vellium: the [`AlignedGroup`](crate::AlignedGroup) it is in, or zero.
+    pub group: u32,
 }
 
 impl VerticalAlign {
@@ -212,7 +214,11 @@ impl VerticalAlign {
 
     /// Combine an `alignment-baseline` with a `baseline-shift`.
     pub const fn new(alignment: AlignmentBaseline, shift: BaselineShift) -> Self {
-        Self { alignment, shift }
+        Self {
+            alignment,
+            shift,
+            group: 0,
+        }
     }
 
     /// `vertical-align: <length>`: raise the baseline of the box by `length` (in layout units)
@@ -229,6 +235,7 @@ impl VerticalAlign {
 
     pub(crate) fn nearly_eq(self, other: Self) -> bool {
         self.alignment == other.alignment
+            && self.group == other.group
             && match (self.shift, other.shift) {
                 (BaselineShift::Length(a), BaselineShift::Length(b)) => nearly_eq(a, b),
                 (a, b) => a == b,

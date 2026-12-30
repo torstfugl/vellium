@@ -15,6 +15,7 @@ use crate::layout::data::{AlignedSubtreeOffset, run_box_metrics};
 use crate::layout::spacing::{
     EffectiveSpacing, Justification, is_justification_opportunity, is_word_separator,
 };
+use crate::layout::aligned::{in_group, place_groups};
 use crate::layout::style_metrics::{BoxMetrics, StyleMetrics, inline_box_placement};
 use crate::layout::whitespace::{atom_hanging_advance, whitespace_hangs};
 use crate::layout::{
@@ -150,15 +151,15 @@ struct LineBoxMetrics {
 ///
 /// [independent aligned subtree]: crate::layout::style_metrics#aligned-subtrees
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct SubtreeExtents {
+pub(super) struct SubtreeExtents {
     /// Style index of the subtree root: `0` for the root span box, otherwise a style with
     /// `vertical-align: top | bottom`.
-    root: u16,
+    pub(super) root: u32,
     /// The line-height expanded extents.
     ///
     /// The extents are in block flow direction; i.e., for horizontal text, these are vertical, and
     /// for vertical text, these are horizontal.
-    line_box: Extents,
+    pub(super) line_box: Extents,
     /// The content extents.
     ///
     /// This covers, roughly, the glyphs and inline boxes. This does not take into account
@@ -166,15 +167,15 @@ struct SubtreeExtents {
     /// leading, this can be larger than [`Self::line_box`].
     ///
     /// Like [`Self::line_box`], these are in block flow direction.
-    content_box: Extents,
+    pub(super) content_box: Extents,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Extents {
+pub(super) struct Extents {
     /// The space over the baseline.
-    over: f32,
+    pub(super) over: f32,
     /// The space under the baseline.
-    under: f32,
+    pub(super) under: f32,
 }
 
 impl Default for Extents {
@@ -193,7 +194,7 @@ impl Default for Extents {
 
 impl Extents {
     /// Resolve unset (default) extents to zero.
-    fn or_zero(self) -> Self {
+    pub(super) fn or_zero(self) -> Self {
         if self.over == f32::NEG_INFINITY && self.under == f32::NEG_INFINITY {
             Self {
                 over: 0.,
@@ -207,7 +208,7 @@ impl Extents {
     /// Grow to include a box extending `over` above and `under` below a baseline that is itself
     /// `baseline_offset` above the extents' baseline.
     #[inline(always)]
-    fn add(&mut self, baseline_offset: f32, over: f32, under: f32) {
+    pub(super) fn add(&mut self, baseline_offset: f32, over: f32, under: f32) {
         self.over = self.over.max(baseline_offset + over);
         self.under = self.under.max(under - baseline_offset);
     }
@@ -219,7 +220,7 @@ impl Extents {
 }
 
 impl SubtreeExtents {
-    fn new(root: u16) -> Self {
+    pub(super) fn new(root: u32) -> Self {
         Self {
             root,
             line_box: Extents::default(),
@@ -286,7 +287,7 @@ impl SubtreeHistory {
 
     /// Grow the subtree rooted at `root` to include a box whose baseline is `baseline_offset`
     /// above the subtree's baseline. Returns the subtree's new extents.
-    fn grow(&mut self, root: u16, baseline_offset: f32, metrics: BoxMetrics) -> SubtreeExtents {
+    fn grow(&mut self, root: u32, baseline_offset: f32, metrics: BoxMetrics) -> SubtreeExtents {
         let index = self.entries.iter().rposition(|s| s.root == root);
         let old = index.map(|i| self.entries[i]);
         let mut new = old.unwrap_or(SubtreeExtents::new(root));
@@ -345,7 +346,7 @@ impl LineBoxMetrics {
     #[inline]
     fn add_box(
         &mut self,
-        aligned_subtree_root: u16,
+        aligned_subtree_root: u32,
         baseline_offset: f32,
         metrics: BoxMetrics,
         subtrees: &mut SubtreeHistory,
@@ -527,7 +528,7 @@ impl LineBoxMetrics {
     /// `aligned_subtree_root`.
     fn add_inline_box(
         &mut self,
-        aligned_subtree_root: u16,
+        aligned_subtree_root: u32,
         baseline_offset: f32,
         ascent: f32,
         descent: f32,
@@ -843,7 +844,8 @@ impl BreakerState {
         } else {
             let ascent = strut.baseline.unwrap_or(strut.height);
             let descent = strut.height - ascent;
-            metrics.add_inline_box(0, 0., ascent, descent, &mut self.subtrees);
+            let root = in_group(strut.vertical_align).unwrap_or(0);
+            metrics.add_inline_box(root, 0., ascent, descent, &mut self.subtrees);
         }
         metrics.has_content = has_content;
         self.update_max_height_exceeded();
@@ -1689,9 +1691,24 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         let subtrees = self.state.subtrees.current();
         let mut top_height = box_metrics.line_relative_top_height;
         let mut bottom_height = box_metrics.line_relative_bottom_height;
-        for subtree in &subtrees {
+        // Vellium: groups go by their whole content. Their line has no styles at its edges.
+        let groups = &self.layout.data.aligned_groups;
+        let has_groups = !groups.is_empty() && !subtrees.is_empty();
+        let offsets = &mut self.lines.aligned_subtree_offsets;
+        line.aligned_subtree_offsets.start = offsets.len() as u32;
+        if has_groups {
+            let mut extents = box_metrics.root;
+            place_groups(groups, &subtrees, &mut extents, [top_height, bottom_height], offsets);
+            if !invisible {
+                line_box_extents = extents.line_box;
+                content_box_extents = extents.content_box.or_zero();
+                line.metrics.line_height = extents.line_box.height();
+            }
+        }
+        let subtrees = if has_groups { &[] } else { &subtrees[..] };
+        for subtree in subtrees {
             let height = subtree.line_box.height();
-            match self.layout.data.styles[usize::from(subtree.root)]
+            match self.layout.data.styles[subtree.root as usize]
                 .vertical_align
                 .shift
             {
@@ -1708,11 +1725,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
             line_box_extents.over += bottom_height - root_height;
         }
 
-        let offsets = &mut self.lines.aligned_subtree_offsets;
-        line.aligned_subtree_offsets.start = offsets.len() as u32;
-        for subtree in &subtrees {
+        for subtree in subtrees {
             let extents = subtree.line_box.or_zero();
-            let offset = match self.layout.data.styles[usize::from(subtree.root)]
+            let offset = match self.layout.data.styles[subtree.root as usize]
                 .vertical_align
                 .shift
             {

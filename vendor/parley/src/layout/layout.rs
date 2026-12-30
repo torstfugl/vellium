@@ -3,6 +3,7 @@
 
 use crate::IndentOptions;
 use crate::InlineBox;
+use crate::layout::AlignedGroup;
 use crate::layout::data::LayoutData;
 use crate::layout::style_metrics::StyleMetrics;
 use crate::layout::{
@@ -11,6 +12,7 @@ use crate::layout::{
 };
 use crate::style::{Brush, TextJustify};
 
+use alloc::sync::Arc;
 use core::cmp::Ordering;
 use core::fmt;
 
@@ -279,6 +281,12 @@ impl<B: Brush> Layout<B> {
     pub fn set_tab_spacing(&mut self, word: f32, letter: f32) {
         self.data.tab_stops.word_spacing = word;
         self.data.tab_stops.letter_spacing = letter;
+    }
+
+    /// Vellium: sets the groups that text and boxes are in, by their id. Like the text-indent it
+    /// must be set before breaking lines.
+    pub fn set_aligned_groups(&mut self, groups: Arc<[AlignedGroup]>) {
+        self.data.aligned_groups = groups;
     }
 
     /// Vellium: sets where justified lines get wider. Like the text-indent it must be set before

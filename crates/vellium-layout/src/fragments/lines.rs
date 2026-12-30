@@ -325,18 +325,12 @@ impl Emitter<'_, '_> {
                         let data = &self.tree[child];
                         if let Content::InlineMark(mark) = &data.content {
                             let (marked, is_empty) = (data.owner, mark.empty);
-                            let root = self.tree[node].css.clone();
-                            let baseline = root.map_or(metrics.baseline, |root| {
-                                self.tree.marked_baseline(child, metrics, &root)
-                            });
+                            let baseline = self.tree.marked_baseline(child, &line);
                             strut_baselines.push((marked, origin.y + baseline));
                             if !is_empty {
                                 continue;
                             }
-                            // At the end of a line from the right it is on the left.
-                            let ends =
-                                layout.is_rtl() && inline.place_of(child) == line.text_range().end;
-                            let x = if ends { kept[0] } else { origin.x + item.x };
+                            let x = origin.x + item.x;
                             let x = x.max(kept[0]).min(kept[1]);
                             slices.inside(self.document, marked, owner, x, 0.0);
                         } else if let Content::InlineEdge(left) = data.content {
@@ -677,6 +671,13 @@ impl Emitter<'_, '_> {
             let baseline = origin.y + metrics.baseline;
             let blank = inline.text.is_empty();
             slices.set_baselines(&strut_baselines);
+            if !inline.groups.is_empty() {
+                let baselines = line.group_baselines().filter_map(|(id, baseline)| {
+                    let index = inline.groups.binary_search_by_key(&id, |group| group.id);
+                    Some((inline.groups[index.ok()?].owner, origin.y + baseline))
+                });
+                slices.find_baselines(&baselines.collect::<Vec<_>>());
+            }
             slices.set_heights(|css, own| {
                 if blank {
                     let raised = own.map_or(0.0, |own| baseline - own);
