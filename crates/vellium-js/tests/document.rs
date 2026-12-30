@@ -881,36 +881,27 @@ fn packed_module_cache_reopens_and_recovers_from_changed_or_corrupt_data() {
             .collect::<String>()
     };
     let app = |value: u8| name("http://vellium.invalid/entry.js", &source(value));
-    let wait_for = |name: &str| {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            if let Some(path) = files().into_iter().find(|path| path.ends_with(name))
-                && path.metadata().unwrap().len() > 40
-            {
-                return path;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "packed module cache did not publish"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    // A document that ends waits until its entries are written.
+    let entry = |name: &str| {
+        let path = files().into_iter().find(|path| path.ends_with(name));
+        let path = path.expect("an entry for the module");
+        assert!(path.metadata().unwrap().len() > 40);
+        path
     };
 
     run(1);
-    // Entries are written in load order, so the runtime's come before the app's.
-    let file = wait_for(&app(1));
+    let file = entry(&app(1));
     let runtime = std::fs::read_to_string(key("packages/@vellium/dom/dist/runtime.js")).unwrap();
-    wait_for(&name("vellium-runtime:///runtime.js", &runtime));
+    entry(&name("vellium-runtime:///runtime.js", &runtime));
     let count = files().len();
     run(1);
     assert_eq!(files().len(), count);
     std::fs::write(&file, b"corrupt cache entry").unwrap();
     run(1);
-    wait_for(&app(1));
+    entry(&app(1));
     assert_eq!(files().len(), count);
     run(2);
-    wait_for(&app(2));
+    entry(&app(2));
     assert_eq!(files().len(), count + 1);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -7,6 +7,8 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    thread::JoinHandle,
+    time::{Duration, Instant, SystemTime},
 };
 
 #[cfg(unix)]
@@ -15,8 +17,18 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use ring::digest::{Context, SHA256, digest};
 
 pub(crate) const MIN_SOURCE_BYTES: usize = 64 * 1024;
-const MAX_CACHE_BYTES: usize = 8 * 1024 * 1024;
+/// Compiled code loads in about a fifth of the time that compiling it takes, at
+/// any size, so this only bounds the disk and memory it takes.
+const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Making the data of a module stops the page, for about 40 ms at this size. Past
+/// it only the start does that, not each pause.
+pub(crate) const MAX_GROWING_BYTES: usize = 8 * 1024 * 1024;
 const CHECKSUM_BYTES: usize = 32;
+/// V8 drops code that has not run for this long when it collects garbage.
+const CODE_LIFETIME: Duration = Duration::from_secs(180);
+/// A write takes much less than this.
+const STALE: Duration = Duration::from_secs(60);
+const PENDING: &str = ".pending-";
 
 pub(crate) fn root(override_root: Option<&Path>) -> Option<PathBuf> {
     let base = match override_root {
@@ -64,6 +76,7 @@ pub(crate) fn entry(root: &Path, url: &str, source: &str) -> PathBuf {
     root.join(name)
 }
 
+/// The data of an entry, with nothing in it if that is too large to keep.
 pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
     // Only consume data generated in the per-user cache. Packs provide source
     // text, never serialized V8 data.
@@ -77,7 +90,7 @@ pub(crate) fn read(path: &Path) -> Option<Vec<u8>> {
         return None;
     }
     let size = usize::try_from(metadata.len()).ok()?;
-    if !(CHECKSUM_BYTES + 1..=MAX_CACHE_BYTES + CHECKSUM_BYTES).contains(&size) {
+    if !(CHECKSUM_BYTES..=MAX_CACHE_BYTES + CHECKSUM_BYTES).contains(&size) {
         return None;
     }
     let mut checksum = [0; CHECKSUM_BYTES];
@@ -99,18 +112,59 @@ pub(crate) struct NewEntry {
 }
 
 pub(crate) fn fits(bytes: &[u8]) -> bool {
-    (1..=MAX_CACHE_BYTES).contains(&bytes.len())
+    bytes.len() <= MAX_CACHE_BYTES
 }
 
-pub(crate) fn write_entries(entries: Vec<NewEntry>) {
-    if !entries.is_empty() {
-        let _ = std::thread::Builder::new()
+/// Whether V8 can have dropped code that ran at `start`. An entry made after
+/// that would take the place of one that has it.
+pub(crate) fn may_lack_code(start: Instant, collected: Option<Instant>) -> bool {
+    collected.is_some_and(|at| at.saturating_duration_since(start) >= CODE_LIFETIME)
+}
+
+/// Writes entries on another thread, and waits for them when it is dropped, as
+/// the process can end right after.
+#[derive(Default)]
+pub(crate) struct Writer(Option<JoinHandle<()>>);
+
+impl Writer {
+    pub(crate) fn write(&mut self, entries: Vec<NewEntry>) {
+        let Some(first) = entries.first() else {
+            return;
+        };
+        let directory = first.path.parent().map(Path::to_owned);
+        let before = self.0.take();
+        self.0 = std::thread::Builder::new()
             .name("vellium-module-cache".into())
             .spawn(move || {
+                if let Some(before) = before {
+                    let _ = before.join();
+                } else if let Some(directory) = directory {
+                    remove_stale(&directory, SystemTime::now() - STALE);
+                }
                 for entry in &entries {
                     let _ = write(entry);
                 }
-            });
+            })
+            .ok();
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        if let Some(thread) = self.0.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Removes what writers left behind that ended before their entry was in place.
+fn remove_stale(directory: &Path, before: SystemTime) {
+    for file in fs::read_dir(directory).into_iter().flatten().flatten() {
+        let pending = file.file_name().to_string_lossy().starts_with(PENDING);
+        let modified = || file.metadata().ok()?.modified().ok();
+        if pending && modified().is_some_and(|at| at < before) {
+            let _ = fs::remove_file(file.path());
+        }
     }
 }
 
@@ -131,7 +185,7 @@ fn write(entry: &NewEntry) -> io::Result<()> {
     directory.create(parent)?;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temporary = parent.join(format!(
-        ".pending-{}-{}",
+        "{PENDING}{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -154,7 +208,7 @@ fn write(entry: &NewEntry) -> io::Result<()> {
 mod tests {
     use std::env;
 
-    use super::{NewEntry, cache_directory_with, read, write};
+    use super::*;
 
     #[test]
     fn an_entry_gives_way_only_to_more_code_or_when_it_is_no_use() {
@@ -176,6 +230,64 @@ mod tests {
         std::fs::write(&path, [7; 100]).unwrap();
         assert_eq!(put(b"start", false), b"start");
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_empty_entry_stands_for_data_over_the_limit() {
+        let root = env::temp_dir().join(format!("vellium-cache-limit-{}", std::process::id()));
+        let path = root.join("entry");
+        let put = |bytes: Vec<u8>| {
+            assert!(fits(&bytes));
+            write(&NewEntry {
+                path: path.clone(),
+                bytes,
+                replaces: false,
+            })
+            .unwrap();
+            read(&path).unwrap().len()
+        };
+        assert_eq!(put(Vec::new()), 0);
+        assert_eq!(put(vec![7; MAX_CACHE_BYTES]), MAX_CACHE_BYTES);
+        assert_eq!(put(Vec::new()), MAX_CACHE_BYTES);
+        assert!(!fits(&vec![7; MAX_CACHE_BYTES + 1]));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_writer_ends_with_its_entries_in_place_and_what_a_crash_left_gone() {
+        let root = env::temp_dir().join(format!("vellium-cache-writer-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (old, new) = (root.join(".pending-1-0"), root.join(".pending-2-0"));
+        let ago = SystemTime::now() - 2 * STALE;
+        std::fs::File::create(&old)
+            .and_then(|file| file.set_modified(ago))
+            .unwrap();
+        std::fs::write(&new, b"another process writes this").unwrap();
+        let entries = ["a", "b"].map(|name| NewEntry {
+            path: root.join(name),
+            bytes: vec![1; 9],
+            replaces: false,
+        });
+        let mut writer = Writer::default();
+        for entry in entries {
+            writer.write(vec![entry]);
+        }
+        drop(writer);
+        assert_eq!(
+            ["a", "b"].map(|name| read(&root.join(name)).unwrap().len()),
+            [9; 2]
+        );
+        assert_eq!([old.exists(), new.exists()], [false, true]);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn code_can_be_gone_after_a_collection_long_after_the_start() {
+        let start = Instant::now();
+        let after = |seconds| Some(start + Duration::from_secs(seconds));
+        assert!(!may_lack_code(start, None));
+        assert!(!may_lack_code(start, after(179)));
+        assert!(may_lack_code(start, after(180)));
     }
 
     #[test]

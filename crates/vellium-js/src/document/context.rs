@@ -3,7 +3,7 @@
 //! Bootstrap a packed document in a fresh context of the window isolate.
 
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     pin::Pin,
     rc::Rc,
@@ -49,6 +49,25 @@ pub(super) struct RealmInit<'pack, 'engine> {
     pub(super) initial_media: MediaState,
 }
 
+thread_local! {
+    static LAST_FULL_COLLECTION: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// When V8 last collected all garbage on this thread, for which it can drop
+/// compiled code.
+pub(crate) fn last_full_collection() -> Option<Instant> {
+    LAST_FULL_COLLECTION.get()
+}
+
+extern "C" fn fully_collected(
+    _: v8::UnsafeRawIsolatePtr,
+    _: v8::GCType,
+    _: v8::GCCallbackFlags,
+    _: *mut std::ffi::c_void,
+) {
+    LAST_FULL_COLLECTION.set(Some(Instant::now()));
+}
+
 pub(super) struct DocumentIsolate<'engine> {
     pub(super) frames: Option<Box<super::frames::FrameTree<'engine>>>,
     pub(super) inspector: Option<Rc<crate::inspector::InspectorSession>>,
@@ -61,6 +80,11 @@ impl<'engine> DocumentIsolate<'engine> {
     pub(super) fn new() -> Self {
         let mut v8 = crate::crash::new_isolate(crate::isolate_params());
         crate::errors::install_isolate(&mut v8);
+        v8.add_gc_epilogue_callback(
+            fully_collected,
+            std::ptr::null_mut(),
+            v8::GCType::kGCTypeMarkSweepCompact,
+        );
         Self {
             v8,
             bridges: BTreeMap::new(),

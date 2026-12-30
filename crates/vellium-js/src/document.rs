@@ -19,6 +19,7 @@ pub use menu::MenuDocument;
 mod schedule;
 mod scheduling;
 mod typing;
+pub(crate) use context::last_full_collection;
 use context::{DocumentIsolate, RealmInit};
 pub use frames::{ChildDocumentFactory, ChildDocumentServices};
 use inbox::Inbox;

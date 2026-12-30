@@ -6,6 +6,7 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     path::PathBuf,
     sync::{Arc, mpsc},
+    time::Instant,
 };
 
 use percent_encoding::percent_decode_str;
@@ -387,9 +388,11 @@ pub(crate) struct Loader {
     served: Option<ServedModules>,
     cache_root: Option<PathBuf>,
     cached: Vec<CachedModule>,
+    start: Instant,
 }
 
-/// A module that the code cache can hold, and how many bytes it has for it.
+/// A module that the code cache can hold, and how many bytes it has for it, or
+/// the greatest number if they were too many to keep.
 struct CachedModule {
     path: PathBuf,
     module: v8::Global<v8::Module>,
@@ -425,6 +428,7 @@ pub(crate) fn install(scope: &mut PinScope<'_, '_>, document: Url, sources: Scri
         served: None,
         cache_root,
         cached: Vec::new(),
+        start: Instant::now(),
     });
     if let Some(RuntimeModules(modules)) = scope.remove_context_slot::<RuntimeModules>() {
         let scripts: Vec<_> = modules
@@ -653,6 +657,8 @@ fn compile<'s>(
     let origin = origin(scope, base.as_str(), true)?;
     let (cache_path, cached) = cache.unzip();
     let cached = cached.flatten();
+    let too_large = cached.as_ref().is_some_and(Vec::is_empty);
+    let cached = cached.filter(|_| !too_large);
     let (module, cache_hit) = if let Some(bytes) = &cached {
         let mut source = Source::new_with_cached_data(code, Some(&origin), CachedData::new(bytes));
         let module = script_compiler::compile_module2(
@@ -678,7 +684,11 @@ fn compile<'s>(
             path,
             module: global.clone(),
             rejected: cached.is_some() && !cache_hit,
-            bytes: cached.filter(|_| cache_hit).map_or(0, |bytes| bytes.len()),
+            bytes: match cached {
+                Some(bytes) if cache_hit => bytes.len(),
+                _ if too_large => usize::MAX,
+                _ => 0,
+            },
         });
     }
     loader.scripts.insert(module.script_id()?, key.into());
@@ -704,7 +714,7 @@ pub(crate) fn finish_startup(scope: &mut PinScope<'_, '_>) {
             (loader.cached[index].bytes == 0).then(|| grown_code(scope, index))?
         })
         .collect();
-    module_cache::write_entries(entries);
+    write_entries(scope, entries);
 }
 
 /// Caches the code of a module if more of its functions have run than before.
@@ -716,15 +726,29 @@ pub(crate) fn cache_used_code(scope: &mut PinScope<'_, '_>, index: usize) -> Opt
     loader.cached.get(index)?;
     let entry = grown_code(scope, index);
     let grew = entry.is_some();
-    module_cache::write_entries(entry.into_iter().collect());
+    write_entries(scope, entry.into_iter().collect());
     Some(grew)
+}
+
+/// The isolate keeps the writer, so that a document that goes does not wait.
+fn write_entries(scope: &mut PinScope<'_, '_>, entries: Vec<module_cache::NewEntry>) {
+    if scope.get_slot::<module_cache::Writer>().is_none() {
+        scope.set_slot(module_cache::Writer::default());
+    }
+    if let Some(writer) = scope.get_slot_mut::<module_cache::Writer>() {
+        writer.write(entries);
+    }
 }
 
 fn grown_code(scope: &mut PinScope<'_, '_>, index: usize) -> Option<module_cache::NewEntry> {
     let loader = scope.context_slot::<Loader>().unwrap();
     let module = loader.cached[index].module.clone();
     let module = Local::new(scope, module);
-    if module.get_status() != v8::ModuleStatus::Evaluated {
+    let kept = loader.cached[index].bytes;
+    if module.get_status() != v8::ModuleStatus::Evaluated
+        || kept > module_cache::MAX_GROWING_BYTES
+        || module_cache::may_lack_code(loader.start, crate::document::last_full_collection())
+    {
         return None;
     }
     let bytes = module
@@ -738,9 +762,11 @@ fn grown_code(scope: &mut PinScope<'_, '_>, index: usize) -> Option<module_cache
         return None;
     }
     cached.bytes = bytes.len();
-    module_cache::fits(&bytes).then(|| module_cache::NewEntry {
+    let fits = module_cache::fits(&bytes);
+    (fits || kept == 0).then(|| module_cache::NewEntry {
         path: cached.path.clone(),
-        bytes,
+        // The next start then does not make it again only to find it too large.
+        bytes: if fits { bytes } else { Vec::new() },
         replaces: std::mem::take(&mut cached.rejected),
     })
 }
