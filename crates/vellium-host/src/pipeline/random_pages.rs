@@ -155,6 +155,53 @@ const FLOATS: [Declaration; 7] = [
     ("clear", "none"),
 ];
 
+/// What a box can have on a page with masks. Those that scroll often have the
+/// first ones.
+const MASKS: [Declaration; 22] = [
+    (
+        "mask",
+        "linear-gradient(transparent, #000 24px, #000 calc(100% - 24px), transparent)",
+    ),
+    ("mask", "linear-gradient(#000 80%, transparent)"),
+    (
+        "mask",
+        "linear-gradient(90deg, transparent, #000 20px calc(100% - 20px), transparent) intersect, linear-gradient(transparent, #000 20px)",
+    ),
+    (
+        "mask",
+        "linear-gradient(transparent, #000 30px) 0 0/calc(100% - 12px) 100% no-repeat, linear-gradient(#000 0 0) 100% 0/12px 100% no-repeat",
+    ),
+    ("mask-image", "none"),
+    ("mask", "none"),
+    ("mask", "radial-gradient(#000 40%, transparent 70%)"),
+    ("mask", "conic-gradient(#000, #0003, #000)"),
+    ("mask", "linear-gradient(35deg, #000, #0000)"),
+    ("mask", "linear-gradient(90deg, #fff, #000) luminance"),
+    (
+        "mask",
+        "linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0)",
+    ),
+    (
+        "mask",
+        "radial-gradient(#000 50%, transparent 60%) subtract, linear-gradient(#000, #0004)",
+    ),
+    (
+        "mask",
+        "linear-gradient(#000 0 0) padding-box intersect, linear-gradient(90deg, #000, #0000)",
+    ),
+    ("mask", "linear-gradient(#000, #0002) no-clip"),
+    ("mask", "url(missing.png)"),
+    ("mask", DOTS),
+    ("mask-position", "7px 3px"),
+    ("mask-size", "50% 40px"),
+    ("mask-repeat", "no-repeat"),
+    ("mask-composite", "subtract"),
+    ("mask-clip", "content-box"),
+    ("padding", "6px 9px"),
+];
+
+const DOTS: &str = "url(\"data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%2720%27 height=%2720%27%3E%3Ccircle cx=%2710%27 cy=%2710%27 r=%278%27/%3E%3C/svg%3E\") 0 0/20px 20px round";
+
 const WORDS: [&str; 8] = [
     "lorem ",
     "ipsum dolor ",
@@ -170,6 +217,7 @@ struct Page {
     html: String,
     boxes: usize,
     floats: bool,
+    masks: bool,
 }
 
 impl Page {
@@ -210,10 +258,18 @@ impl Page {
             let width = random.of(&["auto", "40%", "90px"]);
             let _ = write!(style, "{name}:{value};width:{width};");
         }
+        if self.masks && random.one_in(6) {
+            let (name, value) = random.of(&MASKS);
+            let _ = write!(style, "{name}:{value};");
+        }
         let scrolls = depth > 0 && random.one_in(16);
         if scrolls {
             let height = 60 + random.below(260);
             let _ = write!(style, "height:{height}px;overflow:auto;");
+            if self.masks && random.one_in(2) {
+                let (name, value) = random.of(&MASKS[..4]);
+                let _ = write!(style, "{name}:{value};");
+            }
             if random.one_in(4) {
                 style += "scrollbar-width:none;";
             }
@@ -233,13 +289,14 @@ impl Page {
     }
 
     /// Either the window scrolls, or a pane beside bars as in an app.
-    fn new(random: &mut Random, floats: bool) -> Self {
+    fn new(random: &mut Random, floats: bool, masks: bool) -> Self {
         let mut page = Self {
             html: String::from(
                 "<!doctype html><html id=root><body style='margin:0;font:14px/1.3 sans-serif'>",
             ),
             boxes: 0,
             floats,
+            masks,
         };
         let effects = random.of(&[0, 0, 4, 20, 60]);
         let app = random.one_in(2);
@@ -252,12 +309,17 @@ impl Page {
                 page.block(random, 0, effects);
             }
             page.html += "</div>";
-            page.open(random.of(&[
+            let mut pane = String::from(random.of(&[
                 "flex:1;overflow:auto;background:#fff",
                 "flex:1;overflow:auto",
                 "flex:1;overflow:auto;border-radius:16px;border:1px solid #999;background:#fafafa",
                 "flex:1;overflow:auto;border-radius:16px;box-shadow:0 0 12px #0006",
             ]));
+            if masks && !random.one_in(3) {
+                let (name, value) = random.of(&MASKS[..4]);
+                let _ = write!(pane, ";{name}:{value}");
+            }
+            page.open(&pane);
         }
         for _ in 0..12 + random.below(20) {
             page.block(random, 2, effects);
@@ -334,6 +396,7 @@ struct Edits {
     atoms: Vec<&'static str>,
     last: Option<NodeId>,
     floats: bool,
+    masks: bool,
 }
 
 impl Edits {
@@ -397,6 +460,11 @@ impl Edits {
         let raw = node.raw();
         if self.floats && random.one_in(4) {
             let (name, value) = random.of(&FLOATS);
+            self.style(node, name, value);
+            return format!("{raw} {name}:{value}");
+        }
+        if self.masks && random.one_in(4) {
+            let (name, value) = random.of(&MASKS);
             self.style(node, name, value);
             return format!("{raw} {name}:{value}");
         }
@@ -481,7 +549,8 @@ fn random_pages_draw_over_the_last_frame_what_a_whole_draw_shows() {
 fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Result<(), String> {
     let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let floats = seed / 4 % 5 == 4;
-    let page = Page::new(&mut random, floats);
+    let masks = seed / 4 % 5 == 2;
+    let page = Page::new(&mut random, floats, masks);
     let compiled = vellium_packer::compile_html_to_document_bin(&page.html, "/index.html").unwrap();
     let mut pack = vellium_packer::PackBuilder::new();
     let mime = vellium_packer::MimeSpec::Builtin(0);
@@ -510,6 +579,7 @@ fn check(seed: u64, renderer: &mut StaticRenderer, counts: &mut Counts) -> Resul
     let mut router = InputRouter::default();
     let mut edits = Edits {
         floats,
+        masks,
         ..Edits::default()
     };
     let mut seen = (0, 0, Vec::new());
