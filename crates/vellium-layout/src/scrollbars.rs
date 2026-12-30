@@ -674,6 +674,7 @@ pub(crate) fn layout(
     let Some(theme) = theme else {
         relayout(tree, rebuilt);
         layout_root(tree);
+        tree.mark_last_lines();
         return;
     };
     let viewport_style = full
@@ -834,6 +835,7 @@ pub(crate) fn layout(
             tree[id].cache.clear();
         }
     }
+    tree.mark_last_lines();
     for bar in bars.0.values_mut() {
         let emission = &tree[bar.id].emission;
         if emission.stale {

@@ -3812,6 +3812,42 @@ fn clamp(name: u32, lines: &'static str) -> [Op; 3] {
     ]
 }
 
+/// The ellipsis moves on when the box with it goes away. It goes on no line that is
+/// built at the same time and has the id of that box.
+#[test]
+fn an_ellipsis_leaves_a_box_that_goes_away() {
+    let mut ops = clamp(super::BODY, "3").to_vec();
+    for (name, parent, tag) in [
+        (101, super::BODY, "br"),
+        (102, super::BODY, "span"),
+        (103, super::BODY, "div"),
+        (104, super::BODY, "div"),
+        (109, 103, "div"),
+        (111, 109, "div"),
+        (114, 103, "div"),
+        (119, 104, "div"),
+        (120, 119, "div"),
+        (126, 111, "div"),
+        (127, 126, "div"),
+        (132, 111, "input"),
+    ] {
+        ops.extend([Op::Element(name, tag), Op::Insert(parent, name, 0)]);
+    }
+    for (name, parent) in [(105, 102), (121, 120)] {
+        ops.extend([Op::Text(name, "a".into()), Op::Insert(parent, name, 0)]);
+    }
+    ops.extend([
+        Op::Frame(true, true),
+        Op::Element(133, "details"),
+        Op::Element(137, "summary"),
+        Op::Insert(133, 137, 0),
+        Op::Insert(120, 133, 121),
+        Op::Remove(109),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
 /// What a clamped box shows does not go by whether it was laid out or first measured
 /// for its `aspect-ratio`.
 #[test]

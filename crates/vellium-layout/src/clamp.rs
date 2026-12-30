@@ -7,6 +7,7 @@
 //! How many lines a box in there may still have is a part of what its parent
 //! asks it, and how many it leaves is a part of its answer, so that the kept
 //! answers stay right.
+use rustc_hash::FxHashSet;
 use taffy::{BlockContext, Display, LayoutInput, LayoutOutput, RequestedAxis, RunMode};
 
 use crate::{
@@ -52,6 +53,8 @@ pub(crate) struct Clamp {
     used: Used,
     /// The child that the box ends with.
     pub end: Option<Id>,
+    /// Whether that child has lines that count and ends early too.
+    ends_inside: bool,
     /// How much of the height of that child counts, if that is not all of it.
     end_height: Option<f32>,
     /// The last child, and what there was before it, as a parent can measure a
@@ -68,6 +71,7 @@ impl Clamp {
                 ..Used::default()
             },
             end: None,
+            ends_inside: false,
             end_height: None,
             last: None,
         }
@@ -127,6 +131,7 @@ impl Clamp {
         self.used.overrun |= used.overrun;
         if used.ends || is_after {
             self.end = Some(id);
+            self.ends_inside = used.ends;
             self.end_height = used.height;
             self.used.ends = true;
             self.used.more |= used.more;
@@ -241,7 +246,7 @@ impl BoxTree<'_> {
         }
         if input.run_mode == RunMode::PerformLayout {
             let more = self.note_end(id);
-            self.mark_last_line(id, more);
+            self.clamped.push((id, more));
         }
         self.clamp = None;
         output
@@ -250,12 +255,25 @@ impl BoxTree<'_> {
     /// Notes which child a box ends with. Returns whether there is more.
     pub fn note_end(&mut self, id: Id) -> bool {
         let clamp = self.clamp.as_ref();
-        let end = clamp.and_then(|clamp| clamp.end);
+        // Any other child can be built again without another layout for this box.
+        let end = clamp.filter(|clamp| clamp.ends_inside);
+        let end = end.and_then(|clamp| clamp.end);
         let more = clamp.is_some_and(|clamp| clamp.used.more);
         if self[id].last_shown != end {
             self[id].last_shown = end;
         }
         more
+    }
+
+    /// Puts the ellipses on the last lines shown. Only once all is laid out does
+    /// each box know which child it ends with.
+    pub fn mark_last_lines(&mut self) {
+        let mut seen = FxHashSet::default();
+        for (id, more) in std::mem::take(&mut self.clamped).into_iter().rev() {
+            if self.boxes.get(id).is_some() && seen.insert(id) {
+                self.mark_last_line(id, more);
+            }
+        }
     }
 
     /// Puts an ellipsis on the last line shown, if there is more after it.

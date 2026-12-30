@@ -48,6 +48,9 @@ pub(crate) struct BoxTree<'a> {
     /// Boxes that a size-only computation laid out in full, such as for a
     /// baseline. Their layout may not be the one their parent placed.
     pub speculative: Vec<Id>,
+    /// The boxes with `-webkit-line-clamp` that were laid out, and whether each
+    /// has more than it shows. The last time is the one that counts.
+    pub clamped: Vec<(Id, bool)>,
     /// Boxes that a table gave their borders, which have no room for scrollbars
     /// in them yet.
     pub bordered: Vec<Id>,
@@ -541,6 +544,7 @@ impl<'a> BoxTree<'a> {
             lines,
             placing: true,
             speculative: Vec::new(),
+            clamped: Vec::new(),
             bordered: Vec::new(),
             transformed: Transformed::default(),
             anchors: Anchors::default(),
