@@ -1066,7 +1066,6 @@ impl<'pack> StaticDocument<'pack> {
     /// Applies scroll offsets, caret reveals and scroll commands to the
     /// tree, and tells whether any of them changed it.
     fn apply_scroll_commands(&mut self, input: &FrameInput<'_>, new_layout: bool) -> bool {
-        self.scroll.scale = input.tick.viewport.scale;
         let mut changed = self
             .scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
@@ -1110,7 +1109,8 @@ impl<'pack> StaticDocument<'pack> {
                     scroll.offset.y,
                 ),
             };
-            self.scroll.scroll_to(&mut self.snapshot, node, offset);
+            self.scroll
+                .scroll_to_pixel(&mut self.snapshot, node, offset);
             changed = true;
         }
         self.reveal_caret.clear();
