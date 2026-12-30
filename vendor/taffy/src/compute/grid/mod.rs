@@ -389,12 +389,21 @@ fn set_up_grid<Tree: LayoutGridContainer>(
     let extra_rows = prepare(AbsoluteAxis::Vertical, row_span);
     let (mut est_col_counts, mut est_row_counts) =
         compute_grid_size_estimate(explicit_col_count, explicit_row_count, &placements);
-    est_col_counts.positive_implicit += extra_cols;
-    est_row_counts.positive_implicit += extra_rows;
+    let mut limit = None;
+    for (span, counts, extra, axis) in [
+        (column_span, &mut est_col_counts, extra_cols, AbsoluteAxis::Horizontal),
+        (row_span, &mut est_row_counts, extra_rows, AbsoluteAxis::Vertical),
+    ] {
+        if let Some(span) = span.filter(|_| primary_axis == axis) {
+            *counts = TrackCounts::from_raw(0, span, extra);
+            limit = Some(span + extra);
+        }
+    }
 
     // 5. Grid Item Placement
     // Match items (children) to a definite grid position (row start/end and column start/end position)
     let mut cell_occupancy_matrix = CellOccupancyMatrix::with_track_counts(est_col_counts, est_row_counts);
+    cell_occupancy_matrix.limit = limit;
     // `items` is in document order from here on (placement only fills in each item's grid area). The track
     // sizing and baseline passes sort references to the items rather than the items themselves.
     place_grid_items(&mut cell_occupancy_matrix, &mut items, &placements, style.grid_auto_flow());
@@ -408,14 +417,21 @@ fn set_up_grid<Tree: LayoutGridContainer>(
         final_col_counts = subgrid_counts(span);
         let is_primary = primary_axis == AbsoluteAxis::Horizontal;
         for (item, placement) in items.iter_mut().zip(&placements) {
-            item.column = settle_placement(item.column, placement.horizontal, is_primary, span, extra_cols);
+            item.column = settle_placement(
+                item.column,
+                placement,
+                AbsoluteAxis::Horizontal,
+                is_primary,
+                span,
+                extra_cols,
+            );
         }
     }
     if let Some(span) = row_span {
         final_row_counts = subgrid_counts(span);
         let is_primary = primary_axis == AbsoluteAxis::Vertical;
         for (item, placement) in items.iter_mut().zip(&placements) {
-            item.row = settle_placement(item.row, placement.vertical, is_primary, span, extra_rows);
+            item.row = settle_placement(item.row, placement, AbsoluteAxis::Vertical, is_primary, span, extra_rows);
         }
     }
 
@@ -472,7 +488,7 @@ fn set_up_grid<Tree: LayoutGridContainer>(
     // Record this as a boolean (per-axis) on each item for later use in the track-sizing algorithm
     determine_if_item_crosses_flexible_or_intrinsic_tracks(&mut items, &columns, &rows);
 
-    let inner = inner_grids(tree, style, around.as_deref(), &name_resolver, &items);
+    let inner = inner_grids(tree, style, around.as_deref(), template, &name_resolver, &items);
     GridSetUp {
         items,
         columns,
@@ -498,6 +514,10 @@ fn size_columns<Tree: LayoutGridContainer>(
     inner_node_size: Size<Option<f32>>,
     has_row_sizes: bool,
 ) {
+    if !grid.inner.is_empty() {
+        // What they had from before could be for other places.
+        share_tracks(tree, grid, InBothAbsAxis { horizontal: false, vertical: false }, inner_node_size);
+    }
     let nested = if grid.sizes_nested(AbsoluteAxis::Horizontal) {
         nested_items(tree, grid, AbstractAxis::Inline, inner_node_size)
     } else {
@@ -649,9 +669,6 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     // around them about their items.
     let mut grid = set_up_grid(tree, node, &style, &constants, around);
     drop(style);
-    if !grid.inner.is_empty() {
-        share_tracks(tree, &grid, InBothAbsAxis { horizontal: false, vertical: false }, inner_node_size);
-    }
     follow_baselines(tree, &mut grid, inner_node_size);
 
     // Run track sizing algorithm for Inline axis
@@ -761,7 +778,12 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     //   - Column sizing was re-run and any grid item crossing an intrinsically sized track's min content contribution height has changed
     // TODO: Only rerun sizing for tracks that actually require it rather than for all tracks if any need it.
     let parent_height_indefinite = outer_node_size.height.is_none();
-    let mut rerun_row_sizing = parent_height_indefinite && has_percentage_row;
+    // Vellium: as in Chromium, rows that take less than all of the height take that part of it once it is known.
+    let row_flex_sum: f32 = grid.rows.iter().map(|track| track.flex_factor()).sum();
+    let has_partial_rows = row_flex_sum > 0.0 && row_flex_sum < 1.0;
+    // Percentages in a subgrid stay without a size there if it does not stretch.
+    let mut rerun_row_sizing =
+        parent_height_indefinite && (has_percentage_row || has_partial_rows) && grid.around.is_none();
     let mut intrinsic_row_contribution_changed = false;
 
     if rerun_row_sizing {
@@ -1114,13 +1136,11 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
 
         // Check if any items in *this row* participate in baseline alignment
         // (items with an auto block-axis margin do not participate: https://www.w3.org/TR/css-align-3/#baseline-align-self)
-        let mut first_row_items = items.iter().filter(|item| item.row_indexes.start == first_row);
-        let first_item = first_row_items.next().unwrap();
-        let item = if first_item.participates_in_baseline_alignment() {
-            first_item
-        } else {
-            first_row_items.find(|item| item.participates_in_baseline_alignment()).unwrap_or(first_item)
-        };
+        // Vellium: the first in the order of the grid, not of the document.
+        let first_row_items = items.iter().filter(|item| item.row_indexes.start == first_row);
+        let item = first_row_items
+            .min_by_key(|item| (!item.participates_in_baseline_alignment(), item.column_indexes.start))
+            .unwrap();
 
         Some(item.y_position + item.baseline.unwrap_or(item.height))
     };

@@ -156,6 +156,8 @@ pub(crate) struct CellOccupancyMatrix {
     row_intervals: Vec<TrackIntervals>,
     /// For each column track: the occupied intervals within that column (in row coordinates)
     column_intervals: Vec<TrackIntervals>,
+    /// Vellium: how many tracks there are in the primary axis, if there can be no more
+    pub limit: Option<u16>,
 }
 
 /// Debug impl that represents the matrix in a compact 2d text format
@@ -202,7 +204,7 @@ impl CellOccupancyMatrix {
         row_intervals.resize(rows.len(), TrackIntervals::default());
         let mut column_intervals = new_vec_with_capacity(columns.len());
         column_intervals.resize(columns.len(), TrackIntervals::default());
-        Self { rows, columns, row_intervals, column_intervals }
+        Self { rows, columns, row_intervals, column_intervals, limit: None }
     }
 
     /// The per-track interval lists for tracks in the specified axis. Each row track's intervals
@@ -256,6 +258,13 @@ impl CellOccupancyMatrix {
         secondary_span: Line<OriginZeroLine>,
         value: CellOccupancyState,
     ) {
+        let primary_span = match self.limit {
+            Some(limit) => primary_span.map(|line| OriginZeroLine(line.0.min(limit as i16))),
+            None => primary_span,
+        };
+        if primary_span.start == primary_span.end {
+            return;
+        }
         let (row_span, column_span) = match primary_axis {
             AbsoluteAxis::Horizontal => (secondary_span, primary_span),
             AbsoluteAxis::Vertical => (primary_span, secondary_span),

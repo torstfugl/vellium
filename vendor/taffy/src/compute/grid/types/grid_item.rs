@@ -34,8 +34,8 @@ pub(in super::super) struct NestedItem {
     pub extra: Line<f32>,
     /// The size of its area in the other axis, if that is known
     pub other_size: Option<f32>,
-    /// Whether it only stands for the edges of the subgrid
-    pub is_empty: bool,
+    /// Set if it only stands for one or both edges of the subgrid
+    pub edge: Option<Line<bool>>,
 }
 
 /// Represents a single grid item
@@ -242,7 +242,7 @@ impl GridItem {
         if self.is_subgridded(axis) {
             return Some(0.0);
         }
-        self.nested.as_ref().filter(|nested| nested.is_empty).map(|_| f32_max(self.nested_extra(), 0.0))
+        self.nested.as_ref().filter(|nested| nested.edge.is_some()).map(|_| f32_max(self.nested_extra(), 0.0))
     }
 
     /// Vellium: what is between an item of a subgrid and the outer tracks
@@ -883,7 +883,11 @@ impl GridItem {
                     .maybe_add(box_sizing_adjustment)
                     .get(axis)
             })
-            .or_else(|| self.overflow.get(axis).maybe_into_automatic_min_size())
+            .or_else(|| {
+                // Vellium: what a scroll container has around its content still counts.
+                let content = self.overflow.get(axis).maybe_into_automatic_min_size()?;
+                Some(content + padding_border_size.get(axis))
+            })
             .unwrap_or_else(|| {
                 // Automatic minimum size. See https://www.w3.org/TR/css-grid-1/#min-size-auto
 

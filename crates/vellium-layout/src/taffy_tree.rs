@@ -489,6 +489,8 @@ impl BoxTree<'_> {
             return None;
         }
         let [inline, block] = crate::css::size_containment(self[id].css.as_deref()?);
+        // As in Chromium, a subgrid counts what is in it all the same.
+        let inline = inline && self.subgrid(id).is_none();
         if !inline && !block {
             return None;
         }

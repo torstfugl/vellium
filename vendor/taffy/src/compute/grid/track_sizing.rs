@@ -707,7 +707,10 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
                 } else {
                     None
                 };
-                let planned_increase = if max_track_sizing_function.is_fit_content() {
+                let planned_increase = if track.stretches {
+                    // It is as large as its minimum.
+                    None
+                } else if max_track_sizing_function.is_fit_content() {
                     // Always increase the growth limit to at least the size of the *fit-content limited*
                     // max-content contribution
                     let max_content_contribution =
@@ -772,37 +775,14 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
             // However, in practice browsers only seem to apply this rule if the item is not a scroll container (note that overflow:hidden counts as
             // a scroll container), giving the automatic minimum size of scroll containers (zero) precedence over the min-content contributions.
             let space = match constraint {
-                Some(_)
-                    if !item.overflow.get(axis).is_scroll_container() =>
-                {
+                // Vellium: as in Chromium, that is only so for items that cross no flexible track.
+                Some(_) if !is_flex && !item.overflow.get(axis).is_scroll_container() => {
                     let axis_minimum_size = item_sizer.minimum_contribution(item, axis_tracks);
                     let axis_min_content_size = item_sizer.min_content_contribution(item, axis_tracks);
                     let limit = item.spanned_track_limit(axis, axis_tracks, axis_inner_node_size, &|val, basis| {
                         item_sizer.calc(val, basis)
                     });
-                    let limited_min_content = axis_min_content_size.maybe_min(limit).max(axis_minimum_size);
-
-                    // For items crossing flexible tracks, browsers hand the content-derived contribution to
-                    // the flexible tracks only in proportion to the crossed flex factor sum, clamped at one
-                    // (CSS Grid 2, 12.5: "if the sum is less than one, distribute that proportion of
-                    // space"). The proportion applies to the space left after covering the spanned
-                    // inflexible tracks, and the item's minimum contribution acts as a floor on the result:
-                    // a definite size still spreads over `0fr` tracks in full. This is what lets a `0fr`
-                    // track holding a `min-height: 0` item collapse to zero, which the
-                    // `grid-template-rows: 0fr` to `1fr` collapse animation pattern relies on.
-                    if is_flex {
-                        let spanned_tracks = &axis_tracks[item.track_range_excluding_lines(axis)];
-                        let inflexible_sizes: f32 = spanned_tracks
-                            .iter()
-                            .filter(|track| !track.is_flexible())
-                            .map(|track| track.base_size)
-                            .sum();
-                        let scale = f32_min(crossed_flex_factor_sum(spanned_tracks), 1.0);
-                        let excess = f32_max(limited_min_content - inflexible_sizes, 0.0);
-                        f32_max(axis_minimum_size, inflexible_sizes + excess * scale)
-                    } else {
-                        limited_min_content
-                    }
+                    axis_min_content_size.maybe_min(limit).max(axis_minimum_size)
                 }
                 _ => item_sizer.minimum_contribution(item, axis_tracks),
             };
@@ -915,8 +895,9 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
         if !is_flex {
             // 5. For intrinsic maximums: Next increase the growth limit of tracks with an intrinsic max track sizing function by
             // distributing extra space as needed to account for these items' min-content contributions.
-            let has_intrinsic_max_track_sizing_function =
-                move |track: &GridTrack| !track.max_track_sizing_function.has_definite_value(axis_inner_node_size);
+            let has_intrinsic_max_track_sizing_function = move |track: &GridTrack| {
+                !track.stretches && !track.max_track_sizing_function.has_definite_value(axis_inner_node_size)
+            };
             for item in batch.iter_mut() {
                 if !item.spans_track_matching(axis, axis_tracks, has_intrinsic_max_track_sizing_function) {
                     continue;
@@ -961,12 +942,6 @@ fn resolve_intrinsic_track_sizes<Tree: LayoutPartialTree>(
         .iter_mut()
         .filter(|track| track.growth_limit == f32::INFINITY)
         .for_each(|track| track.growth_limit = track.base_size);
-}
-
-/// The sum of the flex factors of the flexible tracks in an item's spanned track range
-#[inline(always)]
-fn crossed_flex_factor_sum(tracks: &[GridTrack]) -> f32 {
-    tracks.iter().filter(|track| track.is_flexible()).map(|track| track.flex_factor()).sum()
 }
 
 /// 11.5.1. Distributing Extra Space Across Spanned Tracks
@@ -1252,7 +1227,7 @@ fn expand_flexible_tracks<Tree: LayoutPartialTree>(
                 // that the item crosses and a space to fill of the item’s max-content contribution.
                 items
                     .iter_mut()
-                    .filter(|item| item.crosses_flexible_track(axis))
+                    .filter(|item| item.crosses_flexible_track(axis) && item.fixed_contribution(axis).is_none())
                     .map(|item| {
                         let max_content_contribution = item_sizer.max_content_contribution(item, axis_tracks);
                         let tracks = &axis_tracks[item.track_range_excluding_lines(axis)];

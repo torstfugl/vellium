@@ -218,19 +218,19 @@ pub(super) fn prepare_placements(
     is_primary: bool,
     span: u16,
 ) -> u16 {
-    let line = |placement: &ItemPlacement| placement.get(axis);
-    let asked = |placement: &ItemPlacement| {
-        let line = line(placement);
+    let asked = |placement: &ItemPlacement, axis: AbsoluteAxis| {
+        let line = placement.get(axis);
         line.is_definite().then(|| line.resolve_definite_grid_lines())
     };
-    let before = placements.iter().filter_map(asked).map(|lines| lines.start.implied_negative_implicit_tracks());
-    let before = before.max().unwrap_or(0);
+    let before = placements.iter().filter_map(|placement| asked(placement, axis));
+    let before = before.map(|lines| lines.start.implied_negative_implicit_tracks()).max().unwrap_or(0);
     for placement in placements {
-        let prepared = match asked(placement) {
-            Some(lines) if is_primary => clamp_to_span(lines, span).map(OriginZeroGridPlacement::Line),
-            Some(lines) => lines.map(|line| OriginZeroGridPlacement::Line(line + before)),
+        let is_moved = is_moved(placement, axis, is_primary);
+        let prepared = match asked(placement, axis) {
+            Some(lines) if is_moved => lines.map(|line| OriginZeroGridPlacement::Line(line + before)),
+            Some(lines) => clamp_to_span(lines, span).map(OriginZeroGridPlacement::Line),
             None if is_primary => {
-                let within = line(placement).indefinite_span().min(span);
+                let within = placement.get(axis).indefinite_span().min(span);
                 Line { start: OriginZeroGridPlacement::Span(within), end: OriginZeroGridPlacement::Auto }
             }
             None => continue,
@@ -243,15 +243,22 @@ pub(super) fn prepare_placements(
     before
 }
 
+/// Whether an item keeps its lines until all items have a place. One that asks for lines in both axes does not
+/// stand in the way of others when it is outside.
+fn is_moved(placement: &ItemPlacement, axis: AbsoluteAxis, is_primary: bool) -> bool {
+    placement.get(axis).is_definite() && (!is_primary || placement.get(axis.other_axis()).is_definite())
+}
+
 /// Takes an item back from the tracks that `prepare_placements` counted
 pub(super) fn settle_placement(
     lines: Line<OriginZeroLine>,
-    placement: Line<OriginZeroGridPlacement>,
+    placement: &ItemPlacement,
+    axis: AbsoluteAxis,
     is_primary: bool,
     span: u16,
     before: u16,
 ) -> Line<OriginZeroLine> {
-    let is_moved = !is_primary && placement.is_definite();
+    let is_moved = is_moved(placement, axis, is_primary);
     clamp_to_span(if is_moved { lines.map(|line| line - before) } else { lines }, span)
 }
 
@@ -280,6 +287,7 @@ pub(super) fn inner_grids<Tree: LayoutGridContainer>(
     tree: &Tree,
     style: &Tree::GridContainerStyle<'_>,
     around: Option<&Subgrid<Tree::CustomIdent>>,
+    template: Option<&SubgridTemplate<Tree::CustomIdent>>,
     names: &NamedLineResolver<Tree::CustomIdent>,
     items: &[GridItem],
 ) -> Vec<InnerGrid<Tree::CustomIdent>> {
@@ -301,11 +309,20 @@ pub(super) fn inner_grids<Tree: LayoutGridContainer>(
                 let is_reversed = is_reversed && axis == AbsoluteAxis::Horizontal;
                 (if is_reversed { end - line } else { line - start }) as u32 + 1
             };
-            let named = names.line_name_pairs(axis).iter();
-            let named = named.filter(|(line, _)| (start..=end).contains(&(*line as i32 - 1)));
+            let named = names.line_name_pairs(axis).iter().map(|(line, name)| (*line, name));
+            // As in Chromium, the names after `subgrid` in a grid that is none count for those in it.
+            let unused = template.filter(|_| around.is_none_or(|around| around.axis(axis).is_none()));
+            let unused = unused.and_then(|template| match axis {
+                AbsoluteAxis::Horizontal => template.columns.as_ref(),
+                AbsoluteAxis::Vertical => template.rows.as_ref(),
+            });
+            let unused = unused.into_iter().flat_map(|names| names.expand(end.max(0) as usize + 1));
+            let named = named.chain(unused).filter(|(line, _)| (start..=end).contains(&(*line as i32 - 1)));
             let mut areas: Vec<(Tree::CustomIdent, Line<u32>)> = Vec::new();
             let mut add_area = |name: &Tree::CustomIdent, from: u32, to: u32| {
                 if from as i32 - 1 <= end && to as i32 > start {
+                    // As in Chromium, these do not turn around with the direction as the lines do.
+                    let place = |line: u32| ((line as i32 - 1).clamp(start, end) - start) as u32 + 1;
                     areas.push((name.clone(), Line { start: place(from), end: place(to) }));
                 }
             };
@@ -318,7 +335,7 @@ pub(super) fn inner_grids<Tree: LayoutGridContainer>(
             for (name, lines) in around.and_then(|around| around.axis(axis)).iter().flat_map(|axis| &axis.lines.areas) {
                 add_area(name, lines.start, lines.end);
             }
-            Rc::new(OuterLines { names: named.map(|(line, name)| (place(*line), name.clone())).collect(), areas })
+            Rc::new(OuterLines { names: named.map(|(line, name)| (place(line), name.clone())).collect(), areas })
         };
         inner.push(InnerGrid {
             item: index,
@@ -493,7 +510,8 @@ pub(super) fn nested_items<Tree: LayoutGridContainer>(
             let area = area_between(&grid.columns, item.column_indexes, is_rtl);
             area.end - area.start
         });
-        let edges = edges(tree, item, absolute, Size { width, height: None });
+        // Percentages count for nothing before the tracks have a size.
+        let edges = edges(tree, item, absolute, Size::NONE);
         let (at_start, at_end) =
             if is_inline && is_rtl { (edges.after, edges.before) } else { (edges.before, edges.after) };
         let between = edges.gap.map_or(0.0, |gap| (gap - outer_gap) / 2.0);
@@ -515,21 +533,29 @@ pub(super) fn nested_items<Tree: LayoutGridContainer>(
             if is_reversed {
                 place = Line { start: line(span - place.end.0), end: line(span - place.start.0) };
                 nesting.extra = Line { start: nesting.extra.end, end: nesting.extra.start };
+                nesting.edge = nesting.edge.map(|edge| Line { start: edge.end, end: edge.start });
             }
-            nesting.extra.start += if place.start.0 == 0 { at_start } else { between };
-            nesting.extra.end += if place.end.0 == span { at_end } else { between };
+            let sides = nesting.edge.unwrap_or(Line::TRUE);
+            if sides.start {
+                nesting.extra.start += if place.start.0 == 0 { at_start } else { between };
+            }
+            if sides.end {
+                nesting.extra.end += if place.end.0 == span { at_end } else { between };
+            }
             add(item, place, nesting);
         }
         // Its margin, border and padding count also where no item is beside them.
-        let mut add_edge = |start: i16, extra: Line<f32>| {
-            let nesting = NestedItem { extra, other_size: None, is_empty: true };
+        let mut add_edge = |start: i16, edge: Line<bool>| {
+            let extra =
+                Line { start: if edge.start { at_start } else { 0.0 }, end: if edge.end { at_end } else { 0.0 } };
+            let nesting = NestedItem { extra, other_size: None, edge: Some(edge) };
             add(item.clone(), Line { start: line(start), end: line(start + 1) }, nesting);
         };
         if span == 1 {
-            add_edge(0, Line { start: at_start, end: at_end });
+            add_edge(0, Line::TRUE);
         } else {
-            add_edge(0, Line { start: at_start, end: 0.0 });
-            add_edge(span - 1, Line { start: 0.0, end: at_end });
+            add_edge(0, Line { start: true, end: false });
+            add_edge(span - 1, Line { start: false, end: true });
         }
     }
     nested
@@ -594,7 +620,7 @@ fn items_of_subgrid<Tree: LayoutGridContainer>(
                 Some(area.end - area.start)
             }
         };
-        (item.clone(), NestedItem { extra: Line { start: 0.0, end: 0.0 }, other_size, is_empty: false })
+        (item.clone(), NestedItem { extra: Line { start: 0.0, end: 0.0 }, other_size, edge: None })
     });
     let mut items: Vec<_> = own.collect();
     items.extend(nested.drain(..).filter_map(|mut item| {

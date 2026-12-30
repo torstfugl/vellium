@@ -69,6 +69,13 @@ with `Vellium:` marks it. The tests are in
   `max-content` size of an item over more than one track before the others do.
 - `track_sizing.rs`: an item without a size also limits how far its track grows
   for an item over more than one.
+- `track_sizing.rs`: an item over more than one track of which some are flexible has no
+  automatic minimum size, also under a constraint.
+- `grid/mod.rs`: rows with flex factors below one in sum take their part of the height
+  once it is known. The baseline of a grid is that of its first item in the order of
+  the grid.
+- `grid_item.rs`: the automatic minimum size of a scroll container is its padding and
+  border.
 - `subgrid.rs` is new, and the rest of the grid algorithm calls it: `subgrid` for
   the columns, the rows or both. `compute_grid_layout` now sets the grid up in
   `set_up_grid` and sizes its tracks in `size_columns` and `size_rows`. A grid takes
