@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MIT
 //! Conversion functions from Stylo computed style types to Taffy equivalents
 
+use std::borrow::Cow;
+
+use style::properties::LonghandId;
+use style_traits::ToCss as _;
+
 /// Private module of type aliases so we can refer to stylo types with nicer names
 pub(crate) mod stylo {
     pub(crate) use style::Atom;
@@ -51,8 +56,6 @@ pub(crate) mod stylo {
         },
     };
 }
-
-use std::borrow::Cow;
 
 use stylo::Atom;
 use taffy::style_helpers::*;
@@ -427,6 +430,78 @@ pub(crate) fn length_of_inset(inset: &stylo::InsetVal) -> Option<Cow<'_, stylo::
     }
 }
 
+/// The computed value of a property with an anchor function on an element that
+/// has no box, and `None` for one without such a function.
+pub(crate) fn without_box(css: &stylo::ComputedValues, property: LonghandId) -> Option<String> {
+    use LonghandId as P;
+    use stylo::{InsetVal as Inset, MarginVal as Margin, MaxSize as Max, Size};
+    let pos = css.get_position();
+    let margin = css.get_margin();
+    let (length, initial) = match property {
+        P::Top | P::Right | P::Bottom | P::Left => {
+            let value = match property {
+                P::Top => &pos.top,
+                P::Right => &pos.right,
+                P::Bottom => &pos.bottom,
+                _ => &pos.left,
+            };
+            if matches!(value, Inset::LengthPercentage(_) | Inset::Auto) {
+                return None;
+            }
+            (length_of_inset(value), "auto")
+        }
+        P::Width | P::Height | P::MinWidth | P::MinHeight => {
+            let value = match property {
+                P::Width => &pos.width,
+                P::Height => &pos.height,
+                P::MinWidth => &pos.min_width,
+                _ => &pos.min_height,
+            };
+            let (Size::AnchorSizeFunction(_) | Size::AnchorContainingCalcFunction(_)) = value
+            else {
+                return None;
+            };
+            (length_of_size(value), "auto")
+        }
+        P::MaxWidth | P::MaxHeight => {
+            let value = match property {
+                P::MaxWidth => &pos.max_width,
+                _ => &pos.max_height,
+            };
+            let (Max::AnchorSizeFunction(_) | Max::AnchorContainingCalcFunction(_)) = value else {
+                return None;
+            };
+            (length_of_max(value), "none")
+        }
+        P::MarginTop | P::MarginRight | P::MarginBottom | P::MarginLeft => {
+            let value = match property {
+                P::MarginTop => &margin.margin_top,
+                P::MarginRight => &margin.margin_right,
+                P::MarginBottom => &margin.margin_bottom,
+                _ => &margin.margin_left,
+            };
+            if matches!(value, Margin::LengthPercentage(_) | Margin::Auto) {
+                return None;
+            }
+            (length_of_margin(value), "0px")
+        }
+        _ => return None,
+    };
+    Some(length.map_or_else(|| initial.into(), |length| length.to_css_string()))
+}
+
+/// The length of a margin without any anchor.
+fn length_of_margin(margin: &stylo::MarginVal) -> Option<Cow<'_, stylo::LengthPercentage>> {
+    match margin {
+        stylo::MarginVal::LengthPercentage(value) => Some(Cow::Borrowed(value)),
+        stylo::MarginVal::Auto => None,
+        stylo::MarginVal::AnchorSizeFunction(function) => {
+            length_of_margin(function.fallback.as_ref()?)
+        }
+        stylo::MarginVal::AnchorContainingCalcFunction(value) => without_anchors(value),
+    }
+}
+
 /// A `calc()` with anchor functions as it is without any anchor, which is so for
 /// all boxes in the flow. An anchored box gets its lengths later.
 fn without_anchors(value: &stylo::LengthPercentage) -> Option<Cow<'_, stylo::LengthPercentage>> {
@@ -710,20 +785,13 @@ impl Calcs {
     }
 
     fn margin(&mut self, value: &stylo::MarginVal) -> LengthPercentageAuto {
-        match value {
-            stylo::MarginVal::LengthPercentage(value) => self.length(value).into(),
-            stylo::MarginVal::Auto => LengthPercentageAuto::AUTO,
-            stylo::MarginVal::AnchorSizeFunction(function) => {
-                let fallback = function.fallback.as_ref();
-                fallback.map_or(LengthPercentageAuto::ZERO, |value| self.margin(value))
-            }
-            stylo::MarginVal::AnchorContainingCalcFunction(value) => {
-                let length = without_anchors(value);
-                length.map_or(LengthPercentageAuto::ZERO, |value| {
-                    self.length(&value).into()
-                })
-            }
+        if matches!(value, stylo::MarginVal::Auto) {
+            return LengthPercentageAuto::AUTO;
         }
+        let length = length_of_margin(value);
+        length.map_or(LengthPercentageAuto::ZERO, |value| {
+            self.length(&value).into()
+        })
     }
 
     fn inset(&mut self, value: &stylo::InsetVal) -> LengthPercentageAuto {

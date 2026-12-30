@@ -76,14 +76,16 @@ pub(crate) struct Anchored {
     /// Whether it is beside its default anchor or centered on it, and so goes out
     /// of sight with it.
     beside: bool,
+    /// Whether it goes by an anchor that is not there.
+    lacks: bool,
     /// Whether it sticks out of its area with every option.
     sticks_out: bool,
     /// Whether nothing shows of it, as `position-visibility` can have it.
     pub hidden: bool,
     /// The inline elements around it that have a name.
     around: Vec<NodeId>,
-    /// The trees whose names it knows, its own first.
-    trees: Vec<Option<NodeId>>,
+    /// The shadow tree whose names it knows, or the document.
+    tree: Option<NodeId>,
     /// Whether its container came to it through another out-of-flow box, after
     /// those that are its own.
     is_late: bool,
@@ -211,6 +213,15 @@ struct Named {
     /// Its box, or the paragraph that an inline one is in.
     id: Id,
     owner: NodeId,
+    /// Whether it is the `::before` or `::after` of that.
+    is_generated: bool,
+}
+
+impl Named {
+    /// Whether both are parts of one element.
+    fn is_same(self, other: Self) -> bool {
+        self.owner == other.owner && self.is_generated == other.is_generated
+    }
 }
 
 /// The inline boxes that are anchors in a paragraph, while that is being laid
@@ -278,8 +289,9 @@ pub(crate) struct Anchors {
     remembered: FxHashMap<(NodeId, u8), (Css, usize)>,
     /// The paragraph that places boxes against an inline box in it.
     pub placing: Option<PlacingInline>,
-    /// Boxes in the top layer, from the bottom up.
-    top_layer: FxHashMap<Id, u32>,
+    /// The place of the elements in the top layer that are anchored, or have an
+    /// anchor in them.
+    top_layer: FxHashMap<NodeId, u32>,
 }
 
 /// Whether the place of an out-of-flow box depends on others, or it has fallbacks.
@@ -338,6 +350,10 @@ pub(crate) fn has_anchor_name(css: &Css) -> bool {
     !css.get_box().anchor_name.value.0.is_empty()
 }
 
+fn is_generated(node: &BoxNode) -> bool {
+    matches!(node.kind, FragmentKind::Before | FragmentKind::After)
+}
+
 /// Whether an element limits names to what is in it.
 fn limits_names(css: &Css) -> bool {
     !css.get_box().anchor_scope.value.is_none()
@@ -364,12 +380,13 @@ impl Anchored {
             implicit: None,
             scopes: Vec::new(),
             around: Vec::new(),
-            trees: Vec::new(),
+            tree: None,
             area: None,
             found: Vec::new(),
             chosen: 0,
             kept: None,
             beside: false,
+            lacks: false,
             sticks_out: false,
             hidden: false,
             is_late: false,
@@ -412,7 +429,15 @@ impl Anchors {
             .into_iter()
             .chain(inline)
             .filter(|(css, _)| is_noted(css))
-            .map(move |(css, owner)| (css, Named { id, owner }))
+            .map(move |(css, owner)| {
+                let is_generated = is_generated(node) && owner == node.owner;
+                let named = Named {
+                    id,
+                    owner,
+                    is_generated,
+                };
+                (css, named)
+            })
     }
 
     /// Takes note of a new box.
@@ -547,13 +572,23 @@ impl Anchors {
         } else {
             new_users
         };
-        self.top_layer.retain(|&id, _| boxes.get(id).is_some());
+        self.top_layer.retain(|&owner, place| {
+            let now = document.top_layer_order(owner);
+            *place = now.unwrap_or(*place);
+            now.is_some()
+        });
+        let layers = &mut self.top_layer;
+        let mut note_layer = |owner| {
+            if let Some(place) = document.top_layer_order(owner) {
+                layers.insert(owner, place);
+            }
+        };
         for user in again {
             let Some(node) = boxes.get(user) else {
                 continue;
             };
             let owner = node.owner;
-            let is_generated = matches!(node.kind, FragmentKind::Before | FragmentKind::After);
+            let is_generated = is_generated(node);
             let implicit = if is_generated {
                 Some(owner)
             } else {
@@ -563,12 +598,12 @@ impl Anchors {
                 Some(Named {
                     id: *principals.get(&owner)?,
                     owner,
+                    is_generated: false,
                 })
             });
-            match document.top_layer_order(owner).filter(|_| !is_generated) {
-                Some(order) => self.top_layer.insert(user, order),
-                None => self.top_layer.remove(&user),
-            };
+            if !is_generated {
+                note_layer(owner);
+            }
             let node = &mut boxes[user];
             let old = self.remembered.remove(&(owner, node.kind as u8));
             if node.anchored.is_some() {
@@ -599,13 +634,9 @@ impl Anchors {
                     .filter(|(_, css)| has_anchor_name(css))
                     .map(|(node, _)| node)
                     .collect();
-                let tree = css.as_ref().and_then(|css| {
+                anchored.tree = css.as_ref().and_then(|css| {
                     document.tree_of(owner, css.get_position().position_anchor.scope)
                 });
-                anchored.trees = std::iter::successors(Some(tree), |tree| {
-                    tree.map(|root| document.outer_tree(root))
-                })
-                .collect();
                 anchored.implicit = implicit;
                 anchored.scopes = if scopes.is_empty() {
                     Vec::new()
@@ -625,7 +656,7 @@ impl Anchors {
         let mut sort = |name: &Atom, bearers: &mut Bearers| {
             let mut sorted: Vec<_> = bearers.all.iter().copied().collect();
             if sorted.len() > 1 {
-                sorted.sort_by_cached_key(|named| order.path(named.owner));
+                sorted.sort_by_cached_key(|named| (order.path(named.owner), named.is_generated));
             }
             let sorted = sorted.into_iter().map(|named| {
                 let mut limits = around(named.owner).filter(|_| !scopes.is_empty());
@@ -634,6 +665,7 @@ impl Anchors {
                         .get(node)
                         .is_some_and(|(css, _)| limits_name(css, name))
                 };
+                around(named.owner).for_each(&mut note_layer);
                 let css = document.computed_style(named.owner);
                 Bearer {
                     named,
@@ -1035,6 +1067,7 @@ struct Tried {
     placing: Placing,
     place: AnchoredPlace,
     beside: bool,
+    lacks: bool,
 }
 
 /// The border box of an anchor, and whether anything shows of it.
@@ -1216,7 +1249,7 @@ impl BoxTree<'_> {
             let is_before = &|id| {
                 is_before(id)
                     && (!anchored.is_late
-                        || self.anchors.top_layer.contains_key(&user)
+                        || self.top_layer_place(user).is_some()
                         || anchored.around.contains(&named.owner)
                         || self.boxes.comes_before(named.id, user))
             };
@@ -1237,27 +1270,25 @@ impl BoxTree<'_> {
         };
         let scope = anchored.scopes.iter().copied().find(limits);
         // An inline element can be in more than one box.
-        anchored.trees.iter().find_map(|&tree| {
-            let mut parts = sorted.chunk_by(|a, b| a.named.owner == b.named.owner).rev();
-            parts.find_map(|parts| {
-                let mut found = parts
-                    .iter()
-                    .filter(|one| one.limit == scope && one.tree == tree);
-                let first = found.find_map(|one| find(one.named))?;
-                // Parts without any area only count if there is nothing else.
-                let is_empty = |rect: Rect<f32>| rect.left >= rect.right || rect.top >= rect.bottom;
-                let all = found
-                    .filter_map(|one| find(one.named))
-                    .fold(first, |all, part| Found {
-                        rect: match (is_empty(all.rect), is_empty(part.rect)) {
-                            (_, true) => all.rect,
-                            (true, false) => part.rect,
-                            (false, false) => all.rect.union(part.rect),
-                        },
-                        shows: all.shows || part.shows,
-                    });
-                Some(all)
-            })
+        let mut parts = sorted.chunk_by(|a, b| a.named.is_same(b.named)).rev();
+        parts.find_map(|parts| {
+            let mut found = parts
+                .iter()
+                .filter(|one| one.limit == scope && one.tree == anchored.tree);
+            let first = found.find_map(|one| find(one.named))?;
+            // Parts without any area only count if there is nothing else.
+            let is_empty = |rect: Rect<f32>| rect.left >= rect.right || rect.top >= rect.bottom;
+            let all = found
+                .filter_map(|one| find(one.named))
+                .fold(first, |all, part| Found {
+                    rect: match (is_empty(all.rect), is_empty(part.rect)) {
+                        (_, true) => all.rect,
+                        (true, false) => part.rect,
+                        (false, false) => all.rect.union(part.rect),
+                    },
+                    shows: all.shows || part.shows,
+                });
+            Some(all)
         })
     }
 
@@ -1415,7 +1446,9 @@ impl BoxTree<'_> {
         }
         let area = place.area;
         let mut beside = anchor.is_some();
+        let mut lacks = anchor.is_none() && (has_area || centers != [false; 2]);
         let mut answer = |name: &DashedIdent, asked: Asked| {
+            let before = std::mem::replace(&mut lacks, true);
             let name = if name.0.is_empty() {
                 default?
             } else {
@@ -1425,7 +1458,11 @@ impl BoxTree<'_> {
                 name: name.cloned(),
                 follows: default == Some(name),
             };
-            let anchor = find(wanted)?;
+            let anchor = find(wanted);
+            // As in Chromium, a side of another anchor can be missing.
+            let is_other = matches!(asked, Asked::Side(..)) && default != Some(name);
+            lacks = before || anchor.is_none() && !is_other;
+            let anchor = anchor?;
             Some(match asked {
                 Asked::Side(side, of) => {
                     beside |= default == Some(name);
@@ -1528,6 +1565,7 @@ impl BoxTree<'_> {
             placing,
             place,
             beside,
+            lacks,
         }
     }
 
@@ -1615,6 +1653,7 @@ impl BoxTree<'_> {
             placing,
             place,
             beside,
+            lacks,
         } = &tried[chosen];
         self.take_placing(user, placing);
         let resolve = |edge: LengthPercentageAuto, basis| {
@@ -1630,6 +1669,7 @@ impl BoxTree<'_> {
         let anchored = self[user].anchored.as_mut().expect("an anchored box");
         anchored.chosen = chosen;
         anchored.beside = *beside;
+        anchored.lacks = *lacks;
         anchored.sticks_out = sticks_out;
         anchored.area = Some(place.area.size);
         anchored.insets = insets;
@@ -1800,11 +1840,12 @@ impl BoxTree<'_> {
             };
             let kept = (keeps && anchored.has_fallbacks()).then_some(anchored.chosen);
             let css = anchored.options[0].0.get_position();
-            let goes_along = css
-                .position_visibility
-                .contains(PositionVisibility::ANCHORS_VISIBLE)
-                && anchored.beside;
-            let hidden = anchored.sticks_out || goes_along && !self.shows_anchor(id, anchored);
+            let visibility = css.position_visibility;
+            let hidden = anchored.sticks_out
+                || anchored.lacks && visibility.contains(PositionVisibility::ANCHOR_VALID)
+                || anchored.beside
+                    && visibility.contains(PositionVisibility::ANCHOR_VISIBLE)
+                    && !self.shows_anchor(id, anchored);
             let anchored = self[id].anchored.as_mut().expect("an anchored box");
             anchored.kept = kept;
             if std::mem::replace(&mut anchored.hidden, hidden) != hidden {
@@ -1849,6 +1890,10 @@ impl BoxTree<'_> {
     /// The place of a box in the top layer. Those come after the others, which
     /// can so be their anchors.
     pub fn top_layer_place(&self, id: Id) -> Option<u32> {
-        self.anchors.top_layer.get(&id).copied()
+        let layers = &self.anchors.top_layer;
+        if layers.is_empty() || is_generated(&self[id]) {
+            return None;
+        }
+        layers.get(&self[id].owner).copied()
     }
 }

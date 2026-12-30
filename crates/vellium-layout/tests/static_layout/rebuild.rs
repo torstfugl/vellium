@@ -469,7 +469,7 @@ const ANCHORS: [Declaration; 73] = [
     ("position-try-order", "normal"),
     ("position-visibility", "always"),
     ("position-visibility", "no-overflow"),
-    ("position-visibility", "anchors-visible"),
+    ("position-visibility", "anchor-valid no-overflow"),
     ("overflow", "auto"),
     ("overflow", "hidden"),
     ("overflow", "visible"),

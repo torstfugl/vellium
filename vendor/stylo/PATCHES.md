@@ -396,4 +396,5 @@ embedding layout engine, as it does for Gecko. In `values/specified/position.rs`
 and reads all else of anchor positioning from the computed values. A flip of a
 `position-area` with one keyword, such as `top`, flips the axis of that keyword.
 A flip leaves percentages as they are but for those that are a side in `anchor()`,
-as the specification and Chromium have it.
+as the specification and Chromium have it. `position-visibility` has the keywords of
+Chromium 159, `anchor-valid` and `anchor-visible`, and still takes `anchors-visible`.

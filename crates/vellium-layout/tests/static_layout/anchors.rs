@@ -147,3 +147,15 @@ fn a_popover_is_beside_what_opened_it() {
     page.edits.record(Opcode::SetInvoker, page.beside, 0, 0);
     assert_eq!(page.place(), [0.0, 100.0]);
 }
+
+#[test]
+fn a_box_only_shows_with_its_anchor_if_it_says_so() {
+    let pack = Fixture::new(CSS).pack();
+    let style = "position-area: right; position-visibility: anchor-valid";
+    let mut page = Page::new(&pack, style);
+    page.place();
+    assert!(!page.is_hidden());
+    page.edits.inline_style(page.anchor, "anchor-name", "none");
+    page.place();
+    assert!(page.is_hidden());
+}

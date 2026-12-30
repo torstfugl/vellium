@@ -825,7 +825,6 @@ impl PositionTryOrder {
     Debug,
     Eq,
     MallocSizeOf,
-    Parse,
     PartialEq,
     Serialize,
     SpecifiedValueInfo,
@@ -835,7 +834,7 @@ impl PositionTryOrder {
     ToShmem,
     ToTyped,
 )]
-#[css(bitflags(single = "always", mixed = "anchors-valid,anchors-visible,no-overflow"))]
+#[css(bitflags(single = "always", mixed = "anchor-valid,anchor-visible,no-overflow"))]
 #[repr(C)]
 /// Specified keyword values for the position-visibility property.
 pub struct PositionVisibility(u8);
@@ -843,12 +842,36 @@ bitflags! {
     impl PositionVisibility: u8 {
         /// Element is displayed without regard for its anchors or its overflowing status.
         const ALWAYS = 0;
-        /// anchors-valid
-        const ANCHORS_VALID = 1 << 0;
-        /// anchors-visible
-        const ANCHORS_VISIBLE = 1 << 1;
+        /// anchor-valid
+        const ANCHOR_VALID = 1 << 0;
+        /// anchor-visible
+        const ANCHOR_VISIBLE = 1 << 1;
         /// no-overflow
         const NO_OVERFLOW = 1 << 2;
+    }
+}
+
+impl Parse for PositionVisibility {
+    fn parse(_: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        let mut result = Self::ALWAYS;
+        loop {
+            let flag = match input.try_parse(|input| input.expect_ident_cloned()) {
+                Ok(ident) => cssparser::match_ignore_ascii_case! { &ident,
+                    "always" if result.is_empty() => return Ok(Self::ALWAYS),
+                    "anchor-valid" => Self::ANCHOR_VALID,
+                    // The old name, which browsers still take.
+                    "anchor-visible" | "anchors-visible" => Self::ANCHOR_VISIBLE,
+                    "no-overflow" => Self::NO_OVERFLOW,
+                    _ => return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError)),
+                },
+                Err(_) if !result.is_empty() => return Ok(result),
+                Err(error) => return Err(error.into()),
+            };
+            if result.contains(flag) {
+                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+            }
+            result |= flag;
+        }
     }
 }
 

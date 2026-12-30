@@ -1252,6 +1252,9 @@ pub(crate) fn computed_style(
                 if longhand == LonghandId::FontFamily {
                     return chromium_font_family(&css.get_font().font_family);
                 }
+                if let Some(value) = crate::css::without_box(&css, physical) {
+                    return value;
+                }
                 let value = css.computed_value_to_string(PropertyDeclarationId::Longhand(longhand));
                 if least && value == "auto" && !is_item() {
                     return "0px".into();
