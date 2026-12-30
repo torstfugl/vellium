@@ -107,7 +107,7 @@ then judged by the property tables above.
 | `@font-face` | kept | `@font-face { font-family: Demo; src: url(demo.woff2) }` |
 | `@font-feature-values` | kept | `@font-feature-values Demo { @styleset { fancy: 1 } }` |
 | `@font-palette-values` | dropped | `@font-palette-values --warm { font-family: Demo }` |
-| `@counter-style` | dropped | `@counter-style thumbs { system: cyclic; symbols: x; suffix: ' ' }` |
+| `@counter-style` | kept | `@counter-style thumbs { system: cyclic; symbols: x; suffix: ' ' }` |
 | `@page` | dropped | `@page { margin: 1cm }` |
 | `@position-try` | dropped | `@position-try --below { top: anchor(bottom) }` |
 | `@view-transition` | dropped | `@view-transition { navigation: auto }` |

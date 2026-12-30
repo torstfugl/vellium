@@ -341,3 +341,9 @@ Upstream candidates, all found by random edits with `@scope`:
 - In `invalidation/element/invalidation_map.rs`, `bounds_scopes` says whether a
   bound has a `:has()`, so that an embedding that looks for changed anchors
   itself restyles all that is in one.
+
+## Parse `@counter-style` in Servo builds
+
+In `stylesheets/rule_parser.rs`, the rule is no longer for Gecko alone.
+`CascadeData::counter_styles` in `stylist.rs` gives the embedding the rules of a
+shadow tree. The embedding writes the list markers.

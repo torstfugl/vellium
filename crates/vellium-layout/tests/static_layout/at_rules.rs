@@ -403,6 +403,31 @@ fn imports_apply_in_order_with_their_conditions() {
     });
 }
 
+#[test]
+fn markers_follow_the_rules_of_their_counter_style() {
+    let width = |page: &mut Page<'_>| {
+        page.engine.update_layout(&page.at(0)).unwrap();
+        let (tree, _) = page.engine.snapshot();
+        let mut markers = tree.nodes.values();
+        let marker = markers.find(|fragment| fragment.kind == FragmentKind::Marker);
+        marker.unwrap().border_box.size.width
+    };
+    let css = "li { list-style-type: lower-alpha }";
+    open(css, ("li", &[("value", "2")]), &[], |page, _| {
+        let letter = width(page);
+        let sheet = [
+            record(Opcode::CreateSheet, 900, u32::MAX, 0),
+            record(Opcode::SheetInsert, 900, 0, 0),
+            record(Opcode::AdoptSheet, 1, 900, 0),
+        ];
+        let rule = "@counter-style lower-alpha { system: cyclic; symbols: x; prefix: 'wwww' }";
+        page.flush(&sheet, &[rule]);
+        assert!(width(page) > letter + 20.0);
+        page.flush(&[record(Opcode::SheetDelete, 900, 0, 0)], &[]);
+        assert_eq!(width(page), letter);
+    });
+}
+
 /// The nodes of a random page, the first of which is in the body.
 const NODES: std::ops::Range<u32> = 600..612;
 

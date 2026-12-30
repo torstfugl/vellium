@@ -3625,6 +3625,12 @@ pub fn replace_parent_selector_with_implicit_scope(
 }
 
 impl CascadeData {
+    /// The `@counter-style` rules in this data, for the embedding's list markers.
+    #[cfg(feature = "servo")]
+    pub fn counter_styles(&self) -> &LayerOrderedMap<Arc<Locked<CounterStyleRule>>> {
+        &self.extra_data.counter_styles
+    }
+
     /// Creates an empty `CascadeData`.
     pub fn new() -> Self {
         Self {

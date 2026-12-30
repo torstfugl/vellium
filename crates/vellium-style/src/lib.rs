@@ -296,6 +296,7 @@ impl<'a> Cascade<'a> {
             } else {
                 document.cascade(&mut self.stylist, &url);
             }
+            document.note_counter_styles(&self.stylist);
             self.sources = sources;
             self.shadow_sources = shadows;
             self.device_changed = false;

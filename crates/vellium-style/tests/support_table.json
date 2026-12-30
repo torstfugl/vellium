@@ -517,7 +517,7 @@
     {"name":"@font-face","kept":true,"example":"@font-face { font-family: Demo; src: url(demo.woff2) }"},
     {"name":"@font-feature-values","kept":true,"example":"@font-feature-values Demo { @styleset { fancy: 1 } }"},
     {"name":"@font-palette-values","kept":false,"example":"@font-palette-values --warm { font-family: Demo }"},
-    {"name":"@counter-style","kept":false,"example":"@counter-style thumbs { system: cyclic; symbols: x; suffix: ' ' }"},
+    {"name":"@counter-style","kept":true,"example":"@counter-style thumbs { system: cyclic; symbols: x; suffix: ' ' }"},
     {"name":"@page","kept":false,"example":"@page { margin: 1cm }"},
     {"name":"@position-try","kept":false,"example":"@position-try --below { top: anchor(bottom) }"},
     {"name":"@view-transition","kept":false,"example":"@view-transition { navigation: auto }"},

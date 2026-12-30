@@ -133,7 +133,7 @@ pub(crate) struct BoxNode {
     /// Whether the marker of a list item around it went to a line in here.
     pub hangs_marker: bool,
     /// The text of a list item's marker.
-    pub label: Option<String>,
+    pub label: Option<vellium_mirror::MarkerText>,
     /// The update that built this box or last kept it in a rebuilt parent.
     pub epoch: u32,
     /// The update that built it.

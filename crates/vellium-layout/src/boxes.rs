@@ -10,7 +10,7 @@ use style::values::{
 use taffy::prelude::{TaffyAuto, TaffyZero};
 use taffy::{Dimension, Display, Style};
 use vellium_assets::{ElementImage, ImageCatalog, IntrinsicSize, Resources, svg_intrinsic};
-use vellium_mirror::Document;
+use vellium_mirror::{Document, MarkerText};
 use vellium_types::{NodeId, Size, fragment::FragmentKind};
 
 use crate::{
@@ -819,9 +819,9 @@ impl<'a, 'b> Builder<'a, 'b> {
         id
     }
 
-    fn marker_label(&mut self, owner: NodeId, css: &Css) -> Option<String> {
+    fn marker_label(&mut self, owner: NodeId, css: &Css) -> Option<MarkerText> {
         let document = self.document;
-        marker_label(css, || {
+        marker_label(document, owner, css, || {
             let parent = document.parent(owner)?;
             self.ordinals
                 .entry(parent)
@@ -831,15 +831,17 @@ impl<'a, 'b> Builder<'a, 'b> {
         })
     }
 
-    fn marker(&mut self, owner: NodeId, css: &Css, label: &str) -> Id {
-        let marker = self.generated_box(owner, FragmentKind::Marker, css, label);
+    fn marker(&mut self, owner: NodeId, css: &Css, label: &MarkerText) -> Id {
+        let marker = self.generated_box(owner, FragmentKind::Marker, css, &label.text);
         // The marker's size comes from its own glyphs, independently of the list item's box.
         let mut style = Style {
             display: Display::Block,
             ..Default::default()
         };
-        style.margin.right =
-            taffy::LengthPercentageAuto::length(css.get_font().font_size.used_size.0.px() * 0.35);
+        if !label.exact {
+            let gap = css.get_font().font_size.used_size.0.px() * 0.35;
+            style.margin.right = taffy::LengthPercentageAuto::length(gap);
+        }
         self.tree[marker].style = Rc::new(style);
         self.tree[marker].claims = taffy::ContainingBlockClaims::NONE;
         self.tree[marker].marker_outside = *css.get_list_style_position()
@@ -1714,48 +1716,57 @@ fn bidi_controls(css: &Css) -> Option<(&'static str, &'static str)> {
 
 /// The text of a list item's marker. `ordinal` gives the item's number when
 /// the list style counts.
-pub(crate) fn marker_label(css: &Css, ordinal: impl FnOnce() -> Option<i32>) -> Option<String> {
+pub(crate) fn marker_label(
+    document: &Document,
+    owner: NodeId,
+    css: &Css,
+    ordinal: impl FnOnce() -> Option<i32>,
+) -> Option<MarkerText> {
     use style::counter_style::CounterStyle;
-    Some(match &css.get_list_style_type().0 {
+    let style = &css.get_list_style_type().0;
+    let bullet = |text: &str| MarkerText {
+        text: text.into(),
+        exact: false,
+    };
+    Some(match style {
         CounterStyle::None => return None,
-        CounterStyle::String(label) => label.as_str().to_owned(),
-        CounterStyle::Name(name) => match symbol(name.0.as_str()) {
-            Some(symbol) => symbol.into(),
-            None => format!("{}.", ordinal()?),
+        CounterStyle::String(label) => bullet(label),
+        _ => match fixed_marker(style) {
+            Some(text) => bullet(text),
+            None => document.counter_text(owner, style, ordinal()?),
         },
-        CounterStyle::Symbols { .. } => return None,
     })
 }
 
-fn symbol(name: &str) -> Option<&'static str> {
-    Some(match name {
+/// The bullet of a counter style that shows the same for each number.
+fn fixed_marker(style: &style::counter_style::CounterStyle) -> Option<&'static str> {
+    use style::counter_style::CounterStyle;
+    let CounterStyle::Name(name) = style else {
+        return None;
+    };
+    Some(match name.0.as_str() {
         "disc" => "•",
         "circle" => "◦",
         "square" => "▪",
-        "disclosure-closed" => "▸",
         "disclosure-open" => "▾",
+        "disclosure-closed" => "▸",
         _ => return None,
     })
 }
 
 /// Whether the marker of a list item is a symbol and not text.
 pub(crate) fn has_symbol(css: &Css) -> bool {
-    use style::counter_style::CounterStyle;
-    matches!(&css.get_list_style_type().0,
-        CounterStyle::Name(name) if symbol(name.0.as_str()).is_some())
+    fixed_marker(&css.get_list_style_type().0).is_some()
 }
 
 /// Whether a box with this style has a marker that changes with the items
 /// before it.
 pub(crate) fn counts_items(css: &Css) -> bool {
-    let mut counts = false;
-    if css.get_display().is_list_item() {
-        marker_label(css, || {
-            counts = true;
-            None
-        });
-    }
-    counts
+    use style::counter_style::CounterStyle;
+    let style = &css.get_list_style_type().0;
+    css.get_display().is_list_item()
+        && !matches!(style, CounterStyle::None | CounterStyle::String(_))
+        && fixed_marker(style).is_none()
 }
 
 /// The number of every item in a list, counted in one pass.

@@ -941,5 +941,6 @@ p { clear: none; writing-mode: horizontal-tb; }
         assert!(kept("@container"));
         assert!(kept("@scope"));
         assert!(kept("@starting-style"));
+        assert!(kept("@counter-style"));
     }
 }

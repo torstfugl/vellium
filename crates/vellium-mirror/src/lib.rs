@@ -21,6 +21,7 @@ use vellium_types::journal::DocumentSelection;
 
 mod arena;
 mod containers;
+mod counter_styles;
 mod forms;
 mod hints;
 mod holders;
@@ -34,6 +35,7 @@ pub use script_motion::{CssEffect, Steer};
 mod stylo;
 
 pub use containers::{ContainerSize, container_size};
+pub use counter_styles::MarkerText;
 pub use replay::{FlushReport, ReplayError};
 pub use stylo::makes_same_boxes;
 
@@ -100,6 +102,9 @@ pub struct Document {
     /// The shadow roots with `::slotted()` in `@scope`, which Stylo does not
     /// invalidate when the scope changes.
     scoped_slots: Vec<NodeId>,
+    /// The `@counter-style` rules of the document and those of shadow trees.
+    counter_styles: counter_styles::Rules,
+    shadow_counter_styles: counter_styles::Rules,
     holders: RefCell<holders::Holders>,
     containers: containers::Containers,
     /// The styles that scripts read since the last change and no restyle gives.
@@ -634,6 +639,8 @@ impl Document {
             motion: Default::default(),
             shadow_styles: BTreeMap::new(),
             scoped_slots: Vec::new(),
+            counter_styles: Vec::new(),
+            shadow_counter_styles: Vec::new(),
             holders: RefCell::default(),
             containers: Default::default(),
             queried: RefCell::default(),
