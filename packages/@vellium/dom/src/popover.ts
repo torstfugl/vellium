@@ -11,12 +11,12 @@
 // its user agent styles and puts it in the top layer after the popovers shown
 // before it.
 //
-// Known limits, documented in docs/popover.md: no `anchor` positioning, no
-// `command` and `commandfor` invokers, no `popover` on SVG elements.
+// Known limits, documented in docs/popover.md: no `command` and
+// `commandfor` invokers, no `popover` on SVG elements.
 
 import {
   Document, Element, flatTreeParent, focus, focusable, focusedElement, HTMLButtonElement, HTMLDialogElement, HTMLElement, HTMLInputElement, implementsNode, isModalDialog,
-  Node, popoverHooks, queueDocumentTask, ShadowRoot, shadowIncludingContains, stateOn,
+  Node, popoverHooks, queueDocumentTask, recordInvoker, ShadowRoot, shadowIncludingContains, stateOn,
 } from "./document.js";
 import { dispatchTrustedEvent, DOMException, ToggleEvent } from "./events.js";
 import { ElementState } from "./journal.js";
@@ -32,6 +32,8 @@ type PopoverState = {
   busy: boolean;
   /** The element that opened this popover, for nesting. */
   invoker: HTMLElement | null;
+  /** Whether the engine has an invoker for it, also after it closed. */
+  hasAnchor: boolean;
   previousFocus: HTMLElement | null;
   /** The queued `toggle` event, which a later change replaces. */
   toggle: { cancelled: boolean; oldState: "open" | "closed" } | null;
@@ -59,7 +61,7 @@ function typeOfAttribute(element: Element): PopoverType | null {
 function stateOf(element: HTMLElement): PopoverState {
   let state = states.get(element);
   if (state === undefined) {
-    state = { type: typeOfAttribute(element), showing: false, busy: false, invoker: null, previousFocus: null, toggle: null };
+    state = { type: typeOfAttribute(element), showing: false, busy: false, invoker: null, hasAnchor: false, previousFocus: null, toggle: null };
     states.set(element, state);
   }
   return state;
@@ -249,6 +251,8 @@ function show(element: HTMLElement, throwExceptions: boolean, invoker: HTMLEleme
     popovers.all.add(element);
     if (originalType === "auto") popovers.auto.push(element);
     else if (originalType === "hint") popovers.hint.push(element);
+    if (invoker !== null || state.hasAnchor) recordInvoker(element, invoker);
+    state.hasAnchor = invoker !== null;
     stateOn(element, ElementState.PopoverOpen, true);
     const control = autofocusControl(element);
     if (control !== null) focus(document, control, false);

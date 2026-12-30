@@ -203,7 +203,7 @@ impl ListenerFlags {
 }
 
 /// Opcodes. 0x01–0x0F are listed in docs/architecture.md §4; the comments on
-/// 0x10–0x1C give their operands.
+/// 0x10–0x1D give their operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Opcode {
@@ -259,6 +259,9 @@ pub enum Opcode {
     AdoptSheet = 0x1B,
     /// Anchor, focus, side-table index. Zero endpoints and NO_STRING clear it.
     DocumentSelection = 0x1C,
+    /// Popover NodeId, then the NodeId of the element that opened it, which is its
+    /// implicit anchor, or zero, and zero.
+    SetInvoker = 0x1D,
 }
 
 impl Opcode {
@@ -293,6 +296,7 @@ impl Opcode {
             0x1A => CreateSheet,
             0x1B => AdoptSheet,
             0x1C => DocumentSelection,
+            0x1D => SetInvoker,
             _ => return None,
         })
     }
@@ -437,7 +441,7 @@ mod tests {
 
     #[test]
     fn every_opcode_round_trips() {
-        for b in 0x01..=0x1Cu8 {
+        for b in 0x01..=0x1Du8 {
             let op = Opcode::from_u8(b).unwrap();
             let r = Record {
                 op,

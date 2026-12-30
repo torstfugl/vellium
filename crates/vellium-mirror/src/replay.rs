@@ -268,6 +268,7 @@ impl Document {
                     | Opcode::SheetDelete
                     | Opcode::AdoptSheet
                     | Opcode::DocumentSelection
+                    | Opcode::SetInvoker
                     | Opcode::FontFace
                     | Opcode::CanvasSize => ax.pending = true,
                     Opcode::Focus => {
@@ -697,6 +698,7 @@ impl Changes<'_> {
                         state_mask: 0,
                         top_layer: None,
                         leaves_top_layer: false,
+                        invoker: None,
                         value: None,
                         text_edit: None,
                         image_generation: 0,
@@ -1013,6 +1015,11 @@ impl Changes<'_> {
                     }
                     self.node_mut(id)?.links.list.push(sheet);
                 }
+                Ok(())
+            }
+            Opcode::SetInvoker if c == 0 => {
+                let invoker = (b != 0).then(|| NodeId::from_raw(b));
+                self.element_mut(id)?.invoker = invoker;
                 Ok(())
             }
             _ => Err(invalid),

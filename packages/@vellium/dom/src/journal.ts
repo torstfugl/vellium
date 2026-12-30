@@ -41,6 +41,7 @@ export const Opcode = {
   CreateSheet: 0x1a,
   AdoptSheet: 0x1b,
   DocumentSelection: 0x1c,
+  SetInvoker: 0x1d,
 } as const;
 
 export const AtomKind = {

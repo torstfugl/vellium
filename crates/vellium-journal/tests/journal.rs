@@ -501,6 +501,8 @@ fn shadow_roots_slots_and_constructed_sheets_create_and_name_live_nodes() {
     writer.record(AdoptSheet, 0, 3, 0, 0).unwrap();
     writer.record(AdoptSheet, 0, 3, 5, 0).unwrap();
     writer.record(AdoptSheet, 0, ROOT.raw(), 6, 0).unwrap();
+    writer.record(SetInvoker, 0, 2, 4, 0).unwrap();
+    writer.record(SetInvoker, 0, 2, 0, 0).unwrap();
     decoder.validate(&writer.finish()[0]).unwrap().commit();
 
     for (op, a, b, c) in [
@@ -515,6 +517,9 @@ fn shadow_roots_slots_and_constructed_sheets_create_and_name_live_nodes() {
         (CreateSheet, 7, 99, 0),
         (AdoptSheet, 9, 0, 0),
         (AdoptSheet, 3, 9, 0),
+        (SetInvoker, 9, 0, 0),
+        (SetInvoker, 2, 9, 0),
+        (SetInvoker, 2, 4, 1),
     ] {
         let mut writer = BatchWriter::new();
         writer.record(op, 0, a, b, c).unwrap();

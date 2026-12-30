@@ -214,6 +214,7 @@ impl BatchDecoder {
                 | AssignSlot
                 | CreateSheet
                 | AdoptSheet
+                | SetInvoker
         ) && c != 0
         {
             return Err(Operand("unused c"));
@@ -395,7 +396,7 @@ impl BatchDecoder {
             AttachShadow => {
                 node(b)?;
             }
-            AssignSlot | AdoptSheet => {
+            AssignSlot | AdoptSheet | SetInvoker => {
                 node(a)?;
                 if b != 0 {
                     node(b)?;

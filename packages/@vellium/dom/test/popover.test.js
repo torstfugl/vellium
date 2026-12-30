@@ -508,3 +508,28 @@ test("a dialog in a hint in an auto popover keeps the whole chain", () => {
   assert.equal(hint.togglePopover(), false, "the hint is showing");
   assert.equal(auto.togglePopover(), false, "so is the auto popover that holds it");
 });
+
+test("the engine learns what opened a popover", async () => {
+  const { bootstrapDocument } = await import("@vellium/dom");
+  const { Journal, Opcode } = await import("@vellium/dom/journal");
+  const { nodeId } = await import("../dist/document.js");
+  const journal = new Journal();
+  const told = [];
+  const record = journal.record.bind(journal);
+  journal.record = (opcode, ...operands) => {
+    if (opcode === Opcode.SetInvoker) told.push(operands);
+    record(opcode, ...operands);
+  };
+  const document = bootstrapDocument(journal, 1, 0, []);
+  const body = document.appendChild(document.createElement("html")).appendChild(document.createElement("body"));
+  const button = body.appendChild(document.createElement("button"));
+  const popover = body.appendChild(document.createElement("div"));
+  popover.setAttribute("popover", "manual");
+  popover.showPopover();
+  popover.hidePopover();
+  assert.deepEqual(told, [], "nothing opened it");
+  popover.showPopover({ source: button });
+  popover.hidePopover();
+  popover.showPopover();
+  assert.deepEqual(told, [[nodeId(popover), nodeId(button), 0], [nodeId(popover), 0, 0]]);
+});

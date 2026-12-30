@@ -21,6 +21,9 @@ is not, and how it was checked.
   popover has no box; a showing one is a fixed box centered in the viewport, as
   the HTML rendering section has it, and an author's own `position`, `inset` and
   `margin` win over that default.
+- **Anchors.** The element that opened a popover, through `popovertarget` or as
+  the `source` of `showPopover()`, is its anchor without a name, for
+  `position-area` and `anchor()`.
 - **Events.** `beforetoggle` (cancelable when opening) and `toggle` fire as
   `ToggleEvent`, with `oldState`, `newState` and `source`. A toggle event is
   queued once however many times the popover changes in a task.
@@ -77,7 +80,6 @@ These are not implemented, and each has an entry in
   image that is a popover, is not drawn.
 - **Inertness on the way out.** In Chromium nothing in an element that fades
   out can be clicked or focused. Here it can until it is gone.
-- **CSS anchor positioning** (`anchor-name`, `position-anchor`, `anchor()`).
 - **Touch input** for light dismiss and invokers; the test control has no touch
   pointer.
 - **`HTMLFieldSetElement`**, so `fieldset.disabled = true` is a plain property.

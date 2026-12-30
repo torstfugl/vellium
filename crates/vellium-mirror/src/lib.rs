@@ -473,6 +473,8 @@ struct Element {
     /// The popover or dialog is closed, and stays in the top layer for as long
     /// as its computed `overlay` is `auto`.
     leaves_top_layer: bool,
+    /// What opened the popover, which is its anchor without a name.
+    invoker: Option<NodeId>,
     value: Option<Box<[u16]>>,
     text_edit: Option<Box<TextEdit>>,
     image_generation: u32,
@@ -578,6 +580,7 @@ impl DomNode {
             return self.kind != old.kind;
         };
         new.top_layer != old.top_layer
+            || new.invoker != old.invoker
             || new.value != old.value
             || new.text_edit != old.text_edit
             || new.image_generation != old.image_generation

@@ -249,6 +249,11 @@ impl Document {
         self.node(id)?.element()?.top_layer
     }
 
+    /// The anchor that an element has without a name: what opened the popover.
+    pub fn implicit_anchor(&self, id: NodeId) -> Option<NodeId> {
+        self.node(id)?.element()?.invoker
+    }
+
     pub fn control_state(&self, id: NodeId) -> ElementState {
         let mut bits = self
             .node(id)

@@ -1958,6 +1958,11 @@ export function stateOn(element: Element, mask: number, enabled: boolean): void 
   journalFor(element)?.record(Opcode.SetState, nodeId(element), enabled ? mask : 0, mask);
 }
 
+/** Tells the engine what opened a popover, which is its anchor without a name. */
+export function recordInvoker(popover: Element, invoker: Element | null): void {
+  journalFor(popover)?.record(Opcode.SetInvoker, nodeId(popover), invoker === null ? 0 : nodeId(invoker), 0);
+}
+
 function writeValue(element: Element, value: string): void {
   matchVersion++;
   journalFor(element)?.record(Opcode.SetValue, nodeId(element), value, 0);
