@@ -46,7 +46,8 @@ with `Vellium:` marks it. The tests are in
 - `block.rs`: a table in a box sized by its content counts with the width that it
   gets, not with its `width`.
 - `block.rs`, `traits.rs`: `last_block_child_with_height` can end the content of
-  a block before its last child, as `-webkit-line-clamp` does.
+  a block before its last child, as `-webkit-line-clamp` does. A group only
+  says how much of its height counts (`note_group_height`).
 - `traits.rs`, `oof.rs`: the tree can say that an out-of-flow box
   goes past a containing block (`passes`), as the backdrop of a transformed dialog
   does.

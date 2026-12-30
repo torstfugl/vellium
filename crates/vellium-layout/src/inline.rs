@@ -2390,7 +2390,7 @@ impl BoxTree<'_> {
             && let Some(clamp) = &mut clamp
             && let Some(last) = &last
         {
-            clamp.set_height(last.metrics().block_max_coord);
+            clamp.note_height(last.metrics().block_max_coord);
         }
         self.clamp = clamp;
         let baselines = Baselines {

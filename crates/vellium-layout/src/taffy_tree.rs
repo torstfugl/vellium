@@ -657,6 +657,8 @@ impl BoxTree<'_> {
             return Some(height);
         }
         self[id].without_ratio = true;
+        // The lines that count are for the layout after this.
+        let lines = self.clamp;
         let content = self.compute_uncached(
             id,
             LayoutInput {
@@ -670,6 +672,7 @@ impl BoxTree<'_> {
             },
             None,
         );
+        self.clamp = lines;
         self[id].without_ratio = false;
         Some(height.max(clamp(content.size.height, None, max)))
     }
@@ -827,8 +830,13 @@ impl LayoutBlockContainer for BoxTree<'_> {
         &self[id].style
     }
     fn last_block_child_with_height(&self, _: Id) -> Option<(Id, Option<f32>)> {
-        let clamp = self.clamp?;
+        let clamp = self.clamp.as_ref()?;
         Some((clamp.end?, clamp.end_height()))
+    }
+    fn note_group_height(&mut self, _: Id, height: f32) {
+        if let Some(clamp) = &mut self.clamp {
+            clamp.note_height(height);
+        }
     }
     fn grows_with_floats(&self, id: Id) -> bool {
         self[id].clamps.is_none()

@@ -281,6 +281,43 @@ fn a_clamp_ends_a_box_with_its_last_line() {
     check_cases(include_str!("clamps.jsonl"));
 }
 
+/// Long lists are laid out in groups, which a clamp does not cut off.
+#[test]
+fn a_clamp_ends_a_long_list_as_it_does_a_short_one() {
+    let css = "body { margin: 0; overflow: hidden; font: 15px/20px sans-serif } p { margin: 0 }";
+    let pack = Fixture::new(css).pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let style = "display: -webkit-box; -webkit-box-orient: vertical";
+    let list = edits.element(BODY, "div", &[("style", style)]);
+    let items: Vec<_> = (0..300)
+        .map(|_| {
+            let item = edits.element(list, "p", &[]);
+            edits.text(item, "a");
+            edits.element(item, "br", &[]);
+            edits.text(item, "b");
+            item
+        })
+        .collect();
+    for clamp in [1_usize, 3, 40, 41, 377, 599, 600, 5] {
+        edits.inline_style(list, "-webkit-line-clamp", &clamp.to_string());
+        edits.flush(&mut [&mut engine]);
+        let height = measure_element(&mut engine, list).0[3];
+        assert_eq!(height, clamp as f32 * 20.0, "{clamp}");
+        let mut top = 0.0;
+        for (index, &item) in items.iter().enumerate() {
+            let rect = measure_element(&mut engine, item).0;
+            // After the last line that counts, each ends with its first line.
+            let lines = clamp.saturating_sub(index * 2).clamp(1, 2);
+            let expected = [0.0, top, 640.0, lines as f32 * 20.0];
+            assert_eq!(rect, expected, "{clamp}: {index}");
+            top += expected[3];
+        }
+    }
+}
+
 #[test]
 fn balanced_and_pretty_lines_break_where_they_do_in_chromium() {
     check_cases(include_str!("wraps.jsonl"));

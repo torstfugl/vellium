@@ -451,12 +451,17 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
         true
     }
 
-    /// Vellium: the child that the content of a block ends with, where those after it add no height.
-    /// The content can also end at a height in that child.
+    /// Vellium: the child that the content of a block ends with, where those after it add no height, and
+    /// how much of its height counts if that is not all
     #[inline(always)]
     fn last_block_child_with_height(&self, _node_id: NodeId) -> Option<(NodeId, Option<f32>)> {
         None
     }
+
+    /// Vellium: takes note of how much of the height of a group counts, whose last child with height is not
+    /// its last. What comes after the group still starts below all of it.
+    #[inline(always)]
+    fn note_group_height(&mut self, _node_id: NodeId, _height: f32) {}
 
     /// Compute the specified node's size or full layout given the specified constraints
     #[cfg(feature = "block_layout")]

@@ -28,7 +28,7 @@ pub(crate) struct Lines {
 }
 
 /// What a box did with its lines.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Used {
     pub left: u32,
     /// Whether the box ends early, with the last line that counts or, after
@@ -40,9 +40,9 @@ pub(crate) struct Used {
     overrun: bool,
     /// Whether it has neither lines nor boxes.
     empty: bool,
-    /// For text that goes on after a block in it, how high its lines that count
-    /// are, in 64ths of a pixel. The block comes after all lines.
-    height: Option<i32>,
+    /// How much of the height counts, if it ends early: of a segment, or of text
+    /// that goes on after a block in it. What comes after starts below all of it.
+    height: Option<f32>,
 }
 
 /// The lines used so far in the box being laid out.
@@ -52,8 +52,8 @@ pub(crate) struct Clamp {
     used: Used,
     /// The child that the box ends with.
     pub end: Option<Id>,
-    /// How high the content is in that child, if that is not all of it.
-    height: Option<i32>,
+    /// How much of the height of that child counts, if that is not all of it.
+    end_height: Option<f32>,
     /// The last child, and what there was before it, as a parent can measure a
     /// child before it lays it out.
     last: Option<(Id, Used, Option<Id>)>,
@@ -68,7 +68,7 @@ impl Clamp {
                 ..Used::default()
             },
             end: None,
-            height: None,
+            end_height: None,
             last: None,
         }
     }
@@ -80,17 +80,28 @@ impl Clamp {
         }
     }
 
+    /// The lines left for a child, also if it was measured before.
+    fn left_for(&self, id: Id) -> Lines {
+        match self.last {
+            Some((last, before, _)) if last == id => Lines {
+                count: before.left,
+                ..self.given
+            },
+            _ => self.left(),
+        }
+    }
+
     pub fn used(&self) -> Used {
         self.used
     }
 
-    /// Notes how high the lines of a paragraph are that count, if more follow.
-    pub fn set_height(&mut self, height: f32) {
-        self.used.height = Some((height * 64.0) as i32);
+    pub fn end_height(&self) -> Option<f32> {
+        self.end_height
     }
 
-    pub fn end_height(&self) -> Option<f32> {
-        Some(self.height? as f32 / 64.0)
+    /// Notes how much of the height of a segment or paragraph counts.
+    pub fn note_height(&mut self, height: f32) {
+        self.used.height = Some(height);
     }
 
     /// Goes past a child in the flow. One with lines of its own used none.
@@ -119,7 +130,7 @@ impl Clamp {
         self.used.overrun |= used.overrun;
         if used.ends {
             self.end = Some(id);
-            self.height = used.height;
+            self.end_height = used.height;
             self.used.ends = true;
             self.used.more |= used.more;
         }
@@ -182,7 +193,7 @@ impl BoxTree<'_> {
     /// The lines that the box around `id` leaves for it, if they count there.
     pub fn lines_for(&self, id: Id, input: &LayoutInput) -> Option<Lines> {
         let clamp = self.clamp.as_ref()?;
-        (asks_height(input) && joins(&self[id])).then(|| clamp.left())
+        (asks_height(input) && joins(&self[id])).then(|| clamp.left_for(id))
     }
 
     /// Goes on in the box around `id` after its layout.

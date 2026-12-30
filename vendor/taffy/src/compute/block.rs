@@ -812,7 +812,7 @@ fn compute_inner(
     );
 
     // Vellium: with `-webkit-line-clamp` the content can end before its last child.
-    let cut_height = tree.last_block_child_with_height(node_id).and_then(|(last, height)| {
+    let cut_height = tree.last_block_child_with_height(node_id).and_then(|(last, counts)| {
         let item = items.iter().find(|item| item.node_id == last)?;
         let layout = item.final_layout.as_ref()?;
         let inner_width = container_outer_width - resolved_content_box_inset.horizontal_axis_sum();
@@ -820,9 +820,16 @@ fn compute_inner(
             container_percentage_resolution_height.maybe_sub(resolved_content_box_inset.vertical_axis_sum());
         let parent_size = Size { width: Some(inner_width.max(0.0)), height: percentage_height };
         let offset = resolve_relative_offset(item, parent_size, direction, tree).y;
-        let height = height.unwrap_or(layout.size.height);
+        let height = counts.unwrap_or(layout.size.height);
         Some(layout.location.y - offset + height + resolved_content_box_inset.bottom)
     });
+    let cut_height = match cut_height {
+        Some(height) if tree.is_group(node_id) => {
+            tree.note_group_height(node_id, height);
+            None
+        }
+        cut_height => cut_height,
+    };
     if let Some(height) = cut_height {
         intrinsic_outer_height = height;
     }
