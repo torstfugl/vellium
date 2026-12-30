@@ -1,0 +1,45 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":480,"height":420,"dpr":1,"maxChannelDelta":2,"maxDiffRatio":0.001} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Boxes beside anchors, with areas, functions, fallbacks and an anchor that is out of sight</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: #ffffff; }
+    .c { position: relative; margin: 10px; height: 120px; background: #e2e8f0; }
+    .a { position: absolute; width: 60px; height: 30px; background: #475569; }
+    .b { position: absolute; width: 44px; height: 22px; background: #3b82f6; border: 2px solid #1e3a8a; }
+    .g { background: #10b981; }
+    .y { background: #f59e0b; }
+    @position-try --side { position-area: right; width: 70px; height: 40px; }
+  </style>
+</head>
+<body>
+  <div class="c">
+    <div class="a" style="left:80px;top:45px;anchor-name:--one"></div>
+    <div class="b" style="position-anchor:--one;position-area:top"></div>
+    <div class="b g" style="position-anchor:--one;position-area:bottom span-right;margin-top:4px"></div>
+    <div class="b y" style="position-anchor:--one;position-area:left;height:auto;align-self:stretch;width:20px"></div>
+    <div class="b" style="position-anchor:--one;left:anchor(right);top:anchor(center);width:anchor-size(width);height:calc(anchor-size(height) / 2)"></div>
+    <div class="a" style="left:300px;top:20px;anchor-name:--two"></div>
+    <div class="b g" style="position-anchor:--two;justify-self:anchor-center;top:calc(anchor(bottom) + 6px);width:100px"></div>
+    <div class="b y" style="top:anchor(--one bottom);bottom:0;left:anchor(--one right);right:anchor(--two left);height:auto;width:auto"></div>
+  </div>
+  <div class="c">
+    <div class="a" style="left:20px;top:4px;anchor-name:--three"></div>
+    <div class="b" style="position-anchor:--three;position-area:top;position-try-fallbacks:flip-block"></div>
+    <div class="a" style="right:4px;top:60px;anchor-name:--four"></div>
+    <div class="b g" style="position-anchor:--four;position-area:right;position-try-fallbacks:flip-inline"></div>
+    <div class="a" style="left:180px;top:45px;height:20px;transform:translate(10px,5px) scale(1.5);anchor-name:--five"></div>
+    <div class="b y" style="position-anchor:--five;position-area:top;height:100px;position-try-fallbacks:--side"></div>
+  </div>
+  <div class="c">
+    <div style="width:150px;height:60px;overflow:hidden;background:#cbd5e1"><div class="a" style="position:static;margin:20px;anchor-name:--six"></div><div class="a" style="position:static;margin:30px;anchor-name:--seven"></div></div>
+    <div class="b" style="position-anchor:--six;position-area:right"></div>
+    <div class="b g" style="position-anchor:--seven;position-area:right"></div>
+    <div class="b y" style="position-anchor:--seven;position-area:bottom right;position-visibility:always"></div>
+  </div>
+</body>
+</html>
