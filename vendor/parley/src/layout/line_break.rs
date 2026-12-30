@@ -1218,7 +1218,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                     if inline_box.height != 0. {
                         let opens = match inline_box.opens {
                             Opens::Never => false,
-                            Opens::WithRoom => self.state.line.x <= max_advance,
+                            Opens::WithRoom => self.state.line.x <= room,
                             Opens::Always => true,
                         };
                         let opens = opens && self.wraps_after_box();
