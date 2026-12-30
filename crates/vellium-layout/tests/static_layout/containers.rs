@@ -850,3 +850,18 @@ fn container_cost() {
         }
     }
 }
+
+#[test]
+fn a_fixed_box_has_its_insets_from_the_viewport() {
+    let css = "#m { margin: 30px } #a, #b { position: fixed; top: 10px; left: 12px; width: 20px; height: 20px }";
+    let markup = r#"<div id="m"><div id="a"><div id="b"></div></div></div>"#;
+    with_page(css, markup, |mut page| {
+        let right = page.style("a", "right");
+        for id in ["a", "b"] {
+            assert_eq!(page.style(id, "top"), "10px");
+            assert_eq!(page.style(id, "left"), "12px");
+            assert_eq!(page.style(id, "right"), right);
+        }
+        assert_eq!(right, format!("{}px", super::VIEWPORT.width - 32.0));
+    });
+}

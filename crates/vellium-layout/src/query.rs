@@ -155,7 +155,9 @@ fn leaves_line(css: &ComputedValues) -> bool {
 
 /// One line's piece of an inline element, which has no margins of its own.
 pub(crate) fn is_inline_slice(fragment: &Fragment) -> bool {
-    fragment.style.stacking.display == DisplayKind::Inline && !fragment.kind.is_replaced()
+    fragment.style.stacking.display == DisplayKind::Inline
+        && !fragment.kind.is_replaced()
+        && fragment.kind != FragmentKind::Viewport
 }
 
 /// The properties of the box that decides whether a fragment has a depth,
