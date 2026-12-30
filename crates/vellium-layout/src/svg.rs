@@ -9,16 +9,20 @@ use style::{
 };
 use style_traits::ToCss;
 use vellium_mirror::Document;
-use vellium_types::{NodeId, Rect, Size, fragment::MirrorRead};
+use vellium_text::Fonts;
+use vellium_types::{
+    NodeId, Rect, Size,
+    fragment::{MirrorRead, PathCommand},
+};
 
-use crate::svg_map::Names;
+use crate::{svg_map::Names, svg_text::Run};
 
 /// What an inline SVG draws at a size, as a document of its own. Empty when the
 /// size is.
-pub(crate) fn markup(document: &Document, root: NodeId, size: Size) -> String {
+pub(crate) fn markup(document: &Document, fonts: &mut Fonts, root: NodeId, size: Size) -> String {
     let mut xml = String::new();
     if size.width > 0.0 && size.height > 0.0 {
-        write_node(document, root, Some(size), None, &mut xml);
+        write_node(document, fonts, root, Some(size), None, &mut xml);
     }
     xml
 }
@@ -34,7 +38,13 @@ pub(crate) fn element_name(document: &Document, id: NodeId) -> Option<String> {
 }
 
 /// Writes the boxes of a text and of the elements in it.
-fn write_text_boxes(document: &Document, text: NodeId, names: &mut Names<'_>, xml: &mut String) {
+fn write_text_boxes(
+    document: &Document,
+    fonts: &mut Fonts,
+    text: NodeId,
+    names: &mut Names,
+    xml: &mut String,
+) {
     let name = names.name(document, text, "text");
     let _ = write!(xml, "<g id=\"{}\"", escaped(&name));
     if let Some(transform) = document.attribute(text, "transform") {
@@ -43,7 +53,7 @@ fn write_text_boxes(document: &Document, text: NodeId, names: &mut Names<'_>, xm
         xml.push('"');
     }
     xml.push('>');
-    let runs = crate::svg_text::runs(names.fonts, document, text);
+    let runs = crate::svg_text::runs(fonts, document, text);
     let mut pending = vec![text];
     while let Some(node) = pending.pop() {
         let children = document.children(node).unwrap_or_default().iter().rev();
@@ -67,6 +77,55 @@ fn write_text_boxes(document: &Document, text: NodeId, names: &mut Names<'_>, xm
     xml.push_str("</g>");
 }
 
+/// Writes the glyphs of an SVG text as paths, in a group for each element in it.
+fn write_glyphs(
+    document: &Document,
+    fonts: &mut Fonts,
+    node: NodeId,
+    runs: &[Run],
+    xml: &mut String,
+) {
+    for &child in document.children(node).unwrap_or_default() {
+        if let Some(run) = runs.iter().find(|run| run.source == child) {
+            let glyphs = crate::svg_text::draw(fonts, document, run);
+            xml.push_str("<path d=\"");
+            for command in glyphs {
+                let _ = match command {
+                    PathCommand::Move(to) => write!(xml, "M{} {}", to.x, to.y),
+                    PathCommand::Line(to) => write!(xml, "L{} {}", to.x, to.y),
+                    PathCommand::Quad { control, to } => {
+                        write!(xml, "Q{} {} {} {}", control.x, control.y, to.x, to.y)
+                    }
+                    PathCommand::Cubic {
+                        control1: a,
+                        control2: b,
+                        to,
+                    } => write!(xml, "C{} {} {} {} {} {}", a.x, a.y, b.x, b.y, to.x, to.y),
+                    PathCommand::Close => write!(xml, "Z"),
+                };
+            }
+            xml.push_str("\"/>");
+        } else if matches!(
+            element_name(document, child).as_deref(),
+            Some("tspan" | "a")
+        ) {
+            xml.push_str("<g");
+            write_paints(document, child, false, false, xml);
+            for name in ["fill", "stroke"] {
+                // Paint servers stay in the attributes.
+                if let Some(value) = document.attribute(child, name) {
+                    let _ = write!(xml, " {name}=\"");
+                    escape(value, xml);
+                    xml.push('"');
+                }
+            }
+            xml.push('>');
+            write_glyphs(document, fonts, child, runs, xml);
+            xml.push_str("</g>");
+        }
+    }
+}
+
 /// Whether nothing in an element has a box.
 fn is_empty(document: &Document, node: NodeId) -> bool {
     document
@@ -84,9 +143,10 @@ fn is_empty(document: &Document, node: NodeId) -> bool {
 /// mapped: each element with an id, and all shapes painted.
 pub(crate) fn write_node(
     document: &Document,
+    fonts: &mut Fonts,
     id: NodeId,
     root_size: Option<Size>,
-    mut names: Option<&mut Names<'_>>,
+    mut names: Option<&mut Names>,
     xml: &mut String,
 ) {
     let Some(node) = MirrorRead::node(document, id) else {
@@ -116,17 +176,18 @@ pub(crate) fn write_node(
     if name == "text"
         && let Some(names) = names.as_deref_mut()
     {
-        write_text_boxes(document, id, names, xml);
+        write_text_boxes(document, fonts, id, names, xml);
         return;
     }
+    let runs = (name == "text").then(|| crate::svg_text::runs(fonts, document, id));
     let own_name = names
         .as_deref_mut()
         .map(|names| names.name(document, id, &name));
     // An image counts as its box, whatever is in it.
-    let name = if names.is_some() && name == "image" {
-        "rect".to_owned()
-    } else {
-        name
+    let name = match &*name {
+        "image" if names.is_some() => "rect".to_owned(),
+        "text" => "g".to_owned(),
+        _ => name,
     };
     // The root has a group for all in it, which its own attributes do not move.
     let has_group = root_size.is_some() && own_name.is_some();
@@ -174,8 +235,12 @@ pub(crate) fn write_node(
         names.mark_empty(own_name);
         xml.push_str("<path d=\"M0 0H1V1H0Z\"/>");
     }
-    for &child in document.children(id).unwrap_or_default() {
-        write_node(document, child, None, names.as_deref_mut(), xml);
+    if let Some(runs) = runs {
+        write_glyphs(document, fonts, id, &runs, xml);
+    } else {
+        for &child in document.children(id).unwrap_or_default() {
+            write_node(document, fonts, child, None, names.as_deref_mut(), xml);
+        }
     }
     if has_group {
         xml.push_str("</g>");

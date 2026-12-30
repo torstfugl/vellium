@@ -85,6 +85,25 @@ fn inner_table_paint(style: &mut PaintValues) {
 }
 
 impl Emitter<'_, '_> {
+    /// What an inline SVG draws in its box.
+    fn drawing(&mut self, node: Id) -> Option<Arc<vellium_types::fragment::SvgGeometry>> {
+        let data = &self.tree[node];
+        let Content::Replaced(replaced) = &data.content else {
+            return None;
+        };
+        if !matches!(replaced.1, Replacement::Svg) {
+            return None;
+        }
+        let (owner, layout) = (data.owner, data.layout);
+        let rect = Rect::new(0.0, 0.0, layout.size.width, layout.size.height);
+        let content = inset(inset(rect, edges(layout.border)), edges(layout.padding));
+        let xml = crate::svg::markup(self.document, self.tree.fonts, owner, content.size);
+        let drawing = self.drawings.entry(xml).or_insert_with_key(|xml| {
+            Arc::new(vellium_assets::svg_geometry(xml).unwrap_or_default())
+        });
+        Some(Arc::clone(drawing))
+    }
+
     /// Makes a box's own fragment. Without `repaint` only its place changed,
     /// and the fragment keeps its paint values and content.
     pub(super) fn emit_box(
@@ -96,6 +115,8 @@ impl Emitter<'_, '_> {
         repaint: bool,
     ) {
         let canvas = (self.tree[node].kind == FragmentKind::Viewport).then(|| self.canvas(node));
+        let paints = repaint || !self.fragments.nodes.contains_key(&id);
+        let drawing = paints.then(|| self.drawing(node)).flatten();
         let data = &self.tree[node];
         let owner = data.owner;
         let kind = data.kind;
@@ -402,11 +423,7 @@ impl Emitter<'_, '_> {
                             data.style.direction.is_rtl(),
                         ),
                         Replacement::Svg => {
-                            let xml = crate::svg::markup(self.document, owner, content_box.size);
-                            let drawing = self.drawings.entry(xml).or_insert_with_key(|xml| {
-                                Arc::new(vellium_assets::svg_geometry(xml).unwrap_or_default())
-                            });
-                            FragmentContent::Svg(Arc::clone(drawing))
+                            FragmentContent::Svg(drawing.expect("the drawing of an SVG"))
                         }
                         Replacement::IFrame | Replacement::EmptyImage => FragmentContent::None,
                     },

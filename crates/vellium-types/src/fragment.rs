@@ -1259,6 +1259,11 @@ pub enum GradientGeometry {
     Linear {
         angle_radians: f32,
     },
+    /// Between two points, as SVG has it.
+    Between {
+        start: Point,
+        end: Point,
+    },
     LinearTo {
         horizontal: i8,
         vertical: i8,
@@ -1402,6 +1407,30 @@ pub enum PathCommand {
     Close,
 }
 
+impl PathCommand {
+    /// The command with each of its points moved.
+    pub fn map(self, point: impl Fn(Point) -> Point) -> Self {
+        match self {
+            Self::Move(to) => Self::Move(point(to)),
+            Self::Line(to) => Self::Line(point(to)),
+            Self::Quad { control, to } => Self::Quad {
+                control: point(control),
+                to: point(to),
+            },
+            Self::Cubic {
+                control1,
+                control2,
+                to,
+            } => Self::Cubic {
+                control1: point(control1),
+                control2: point(control2),
+                to: point(to),
+            },
+            Self::Close => Self::Close,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ClipShape {
     Inset {
@@ -1432,6 +1461,7 @@ pub struct Clip {
 #[derive(Clone, Debug, PartialEq)]
 pub enum SvgPaint {
     Color(PaintColor),
+    /// Its lengths are in the space of the commands of the path.
     Gradient(Arc<Gradient>),
 }
 
@@ -1466,7 +1496,8 @@ pub struct SvgPath {
     pub fill: Option<SvgPaint>,
     pub fill_rule: FillRule,
     pub stroke: Option<SvgStroke>,
-    pub clip: Option<Clip>,
+    /// What is outside of any of them does not show.
+    pub clips: Box<[Clip]>,
     pub transform: [[f32; 4]; 4],
 }
 

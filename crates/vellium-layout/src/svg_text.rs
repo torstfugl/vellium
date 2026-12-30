@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 
-use style::computed_values::direction::T;
+use parley::TextStyle;
+use style::{computed_values::direction::T, properties::ComputedValues};
 use vellium_mirror::Document;
-use vellium_text::Fonts;
+use vellium_text::{Fonts, TextBrush};
 use vellium_types::{
     NodeId, Point, Rect,
-    engine::{Direction, MeasureText},
+    engine::{Direction, MeasureText, TextMetrics},
+    fragment::PathCommand,
 };
 
 /// Text in one element of an SVG text, where it is drawn.
@@ -13,6 +15,10 @@ pub(crate) struct Run {
     pub node: NodeId,
     pub rect: Rect,
     pub length: f64,
+    /// The text node with the text, which is as it is drawn.
+    pub source: NodeId,
+    text: Vec<u16>,
+    baseline: f32,
     /// Counts the places that `x` and `y` set.
     chunk: usize,
 }
@@ -50,6 +56,68 @@ pub(crate) fn runs(fonts: &mut Fonts, document: &Document, target: NodeId) -> Ve
         start = end;
     }
     runs
+}
+
+/// The glyphs of a run.
+pub(crate) fn draw(fonts: &mut Fonts, document: &Document, run: &Run) -> Vec<PathCommand> {
+    let Some(css) = document.computed_style(run.node) else {
+        return Vec::new();
+    };
+    let style = vellium_text::style(run.node, &css);
+    let start = Point {
+        x: run.rect.origin.x,
+        y: run.baseline,
+    };
+    let request = request(&run.text, &style, &css, run.node);
+    let outline = fonts.draw(request, &css);
+    let moved = outline.into_iter();
+    moved
+        .map(|command| command.map(|point| point.offset(start)))
+        .collect()
+}
+
+fn request<'a>(
+    text: &'a [u16],
+    style: &TextStyle<'_, '_, TextBrush>,
+    css: &ComputedValues,
+    node: NodeId,
+) -> MeasureText<'a> {
+    MeasureText {
+        font_css: "",
+        text,
+        direction: if *css.get_direction() == T::Rtl {
+            Direction::Rtl
+        } else {
+            Direction::Ltr
+        },
+        letter_spacing: "",
+        word_spacing: style.word_spacing,
+        font_environment: Some(node),
+    }
+}
+
+/// How far the baseline of the text goes below the place of the text.
+fn baseline_shift(
+    fonts: &mut Fonts,
+    document: &Document,
+    node: NodeId,
+    css: &ComputedValues,
+    metrics: &TextMetrics,
+) -> f32 {
+    let (ascent, descent) = (metrics.font_ascent as f32, metrics.font_descent as f32);
+    match inherited(document, node, "dominant-baseline").as_deref() {
+        Some("middle") => {
+            let style = vellium_text::style(node, css);
+            let x = fonts.measure(request(&[u16::from(b'x')], &style, css, node), css);
+            x.actual_ascent as f32 / 2.0
+        }
+        Some("central") => (ascent - descent) / 2.0,
+        Some("hanging") => ascent * 0.8,
+        Some("mathematical") => ascent / 2.0,
+        Some("text-before-edge" | "text-top") => ascent,
+        Some("ideographic" | "text-after-edge" | "text-bottom") => -descent,
+        _ => 0.0,
+    }
 }
 
 /// The runs in an element.
@@ -164,11 +232,6 @@ impl Writer<'_> {
         self.point.x = x.unwrap_or(self.point.x) + attr("dx").unwrap_or_default();
         self.point.y = y.unwrap_or(self.point.y) + attr("dy").unwrap_or_default();
         let text_style = vellium_text::style(node, &css);
-        let direction = if *css.get_direction() == T::Rtl {
-            Direction::Rtl
-        } else {
-            Direction::Ltr
-        };
         for &child in document.children(node).unwrap_or_default() {
             if document.is_text(child) {
                 let preserve = matches!(
@@ -180,24 +243,20 @@ impl Writer<'_> {
                 if text.is_empty() {
                     continue;
                 }
-                let metrics = self.fonts.measure(
-                    MeasureText {
-                        font_css: "",
-                        text: &text,
-                        direction,
-                        letter_spacing: "",
-                        word_spacing: text_style.word_spacing,
-                        font_environment: Some(node),
-                    },
-                    &css,
-                );
+                let request = request(&text, &text_style, &css, node);
+                let metrics = self.fonts.measure(request, &css);
                 let width = metrics.width as f32;
                 let ascent = metrics.font_ascent as f32;
                 let descent = metrics.font_descent as f32;
+                let baseline =
+                    self.point.y + baseline_shift(self.fonts, document, node, &css, &metrics);
                 self.runs.push(Run {
                     node,
-                    rect: Rect::new(self.point.x, self.point.y - ascent, width, ascent + descent),
+                    rect: Rect::new(self.point.x, baseline - ascent, width, ascent + descent),
                     length: metrics.width,
+                    source: child,
+                    text,
+                    baseline,
                     chunk: self.chunk,
                 });
                 self.point.x += width;

@@ -43,6 +43,13 @@ pub fn resolve_gradient(value: &css::Gradient, rect: Rect) -> Gradient {
         css::GradientGeometry::Linear {
             angle_radians: angle,
         } => line(angle.sin(), -angle.cos()),
+        css::GradientGeometry::Between { start, end } => (
+            GradientGeometry::Linear {
+                start: absolute(start),
+                end: absolute(end),
+            },
+            (end.x - start.x).hypot(end.y - start.y),
+        ),
         css::GradientGeometry::LinearTo {
             horizontal: x,
             vertical: y,

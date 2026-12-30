@@ -1050,35 +1050,34 @@ fn content(
                     .iter()
                     .map(|svg| {
                         let path = path(&svg.commands, Point::default(), false);
-                        let bounds = path.bounding_box();
-                        let bounds = Rect::new(
-                            bounds.x0 as f32,
-                            bounds.y0 as f32,
-                            bounds.width() as f32,
-                            bounds.height() as f32,
-                        );
                         let matrix = multiply(translation(origin.x, origin.y, 0.0), svg.transform);
                         input::SvgPath {
                             paint: PathPaint {
                                 path: Arc::new(path),
-                                fill: svg.fill.as_ref().map(|paint| {
-                                    (svg_brush(paint, bounds), fill_rule(svg.fill_rule))
-                                }),
-                                stroke: svg.stroke.as_ref().map(|stroke| {
-                                    (svg_brush(&stroke.paint, bounds), svg_stroke(stroke))
-                                }),
+                                fill: svg
+                                    .fill
+                                    .as_ref()
+                                    .map(|paint| (svg_brush(paint), fill_rule(svg.fill_rule))),
+                                stroke: svg
+                                    .stroke
+                                    .as_ref()
+                                    .map(|stroke| (svg_brush(&stroke.paint), svg_stroke(stroke))),
                             },
-                            clip: svg.clip.as_ref().map(|clip| {
-                                clip_shape(
-                                    clip,
-                                    Rect::new(
-                                        0.0,
-                                        0.0,
-                                        reference.size.width,
-                                        reference.size.height,
-                                    ),
-                                )
-                            }),
+                            clips: svg
+                                .clips
+                                .iter()
+                                .map(|clip| {
+                                    clip_shape(
+                                        clip,
+                                        Rect::new(
+                                            0.0,
+                                            0.0,
+                                            reference.size.width,
+                                            reference.size.height,
+                                        ),
+                                    )
+                                })
+                                .collect(),
                             transform: (matrix != IDENTITY).then_some(matrix),
                         }
                     })
@@ -1117,11 +1116,11 @@ fn svg_paint_origin(
     origin
 }
 
-fn svg_brush(paint: &css::SvgPaint, bounds: Rect) -> crate::PathBrush {
+fn svg_brush(paint: &css::SvgPaint) -> crate::PathBrush {
     match paint {
         css::SvgPaint::Color(value) => crate::PathBrush::Color(color(*value)),
         css::SvgPaint::Gradient(gradient) => {
-            crate::PathBrush::Gradient(Arc::new(crate::resolve_gradient(gradient, bounds)))
+            crate::PathBrush::Gradient(Arc::new(crate::resolve_gradient(gradient, Rect::default())))
         }
     }
 }

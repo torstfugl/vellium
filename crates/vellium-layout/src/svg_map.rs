@@ -24,8 +24,7 @@ struct Hits {
 }
 
 /// What `write_node` notes when it writes an SVG to be mapped.
-pub(crate) struct Names<'a> {
-    pub fonts: &'a mut Fonts,
+pub(crate) struct Names {
     /// The elements by the ids they are written with.
     nodes: FxHashMap<String, NodeId>,
     uses: FxHashSet<String>,
@@ -33,7 +32,7 @@ pub(crate) struct Names<'a> {
     hits: FxHashMap<NodeId, Hits>,
 }
 
-impl Names<'_> {
+impl Names {
     /// The id of an element in the written SVG, which is its own if it is the
     /// first with that.
     pub fn name(&mut self, document: &Document, node: NodeId, kind: &str) -> String {
@@ -109,14 +108,20 @@ pub(crate) struct SvgMap {
 impl SvgMap {
     pub fn new(document: &Document, fonts: &mut Fonts, root: NodeId, size: Size) -> Self {
         let mut names = Names {
-            fonts,
             nodes: FxHashMap::default(),
             uses: FxHashSet::default(),
             empty: FxHashSet::default(),
             hits: FxHashMap::default(),
         };
         let mut xml = String::new();
-        write_node(document, root, Some(size), Some(&mut names), &mut xml);
+        write_node(
+            document,
+            fonts,
+            root,
+            Some(size),
+            Some(&mut names),
+            &mut xml,
+        );
         let is_empty = |id: &str| names.empty.contains(id);
         let map = vellium_assets::svg_map(&xml, &|id| names.uses.contains(id), &is_empty)
             .unwrap_or_default();

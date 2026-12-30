@@ -347,7 +347,7 @@ fn filled(commands: Arc<[PathCommand]>, color: PaintColor) -> SvgPath {
         commands,
         fill: Some(SvgPaint::Color(color)),
         stroke: None,
-        clip: None,
+        clips: Box::default(),
         fill_rule: FillRule::NonZero,
         transform: IDENTITY,
     }
@@ -357,7 +357,7 @@ fn stroked(commands: Arc<[PathCommand]>, color: PaintColor, width: f32) -> SvgPa
     SvgPath {
         commands,
         fill: None,
-        clip: None,
+        clips: Box::default(),
         fill_rule: FillRule::NonZero,
         transform: IDENTITY,
         stroke: Some(SvgStroke {

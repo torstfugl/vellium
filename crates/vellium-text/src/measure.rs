@@ -12,8 +12,9 @@ use skrifa::{
 };
 use style::{properties::ComputedValues, values::computed::font::SingleFontFamily};
 use vellium_types::{
-    NodeId,
+    NodeId, Point,
     engine::{Direction, MeasureText, TextMetrics},
+    fragment::PathCommand,
     render::FontInstanceId,
 };
 
@@ -624,6 +625,43 @@ impl Fonts {
 
     pub fn measure(&mut self, request: MeasureText<'_>, css: &ComputedValues) -> TextMetrics {
         self.measure_plain(request, css, false)
+    }
+
+    /// The outline of a line of text from its start on the baseline, for an SVG.
+    pub fn draw(&mut self, request: MeasureText<'_>, css: &ComputedValues) -> Vec<PathCommand> {
+        let mut style = crate::style(NodeId::NONE, css);
+        style.word_spacing = request.word_spacing;
+        let text = canvas_whitespace(request.text);
+        let layout = self.shape_plain(&text, style, request.direction, false);
+        let mut commands = Vec::new();
+        let Some(line) = layout.lines().next() else {
+            return commands;
+        };
+        let baseline = line.metrics().baseline;
+        for item in line.items() {
+            let PositionedLayoutItem::GlyphRun(item) = item else {
+                continue;
+            };
+            let run = item.run();
+            let coords = run.normalized_coords().iter();
+            let coords: Vec<_> = coords.map(|coord| coord.to_bits()).collect();
+            let synthesis = self.synthesis(run.font(), run.synthesis(), css.get_font());
+            let font = self.intern(run.font(), run.font_size(), &coords, synthesis);
+            for glyph in item.positioned_glyphs() {
+                let at = Point {
+                    x: glyph.x,
+                    y: glyph.y - baseline,
+                };
+                // Browsers do not hint text in an SVG.
+                let outline = self.outlined(font, glyph.id, false);
+                commands.extend(
+                    outline
+                        .iter()
+                        .map(|command| command.map(|point| point.offset(at))),
+                );
+            }
+        }
+        commands
     }
 
     pub fn measure_canvas(

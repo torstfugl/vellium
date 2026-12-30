@@ -1430,7 +1430,7 @@ impl<'a, 'tree> ItemBuilder<'a, 'tree> {
                     if let Some(local) = path.transform {
                         refs = self.properties.add_transform(refs, fragment.owner, local);
                     }
-                    if let Some(shape) = &path.clip {
+                    for shape in &path.clips {
                         refs = self.properties.add_clip(refs, shape.clone());
                     }
                     self.push_with(

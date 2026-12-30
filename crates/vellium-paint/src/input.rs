@@ -90,7 +90,7 @@ pub enum FragmentContent {
 #[derive(Debug)]
 pub struct SvgPath {
     pub paint: PathPaint,
-    pub clip: Option<ClipShape>,
+    pub clips: Box<[ClipShape]>,
     pub transform: Option<Matrix>,
 }
 

@@ -353,6 +353,7 @@ pub(crate) fn outline(
     instance: &FontInstance,
     glyph: u32,
     scale: f32,
+    hinted: bool,
 ) -> Option<Arc<[PathCommand]>> {
     let font = FontRef::from_index(instance.font.data.as_ref(), instance.font.index).ok()?;
     let coords = instance.coords.iter().copied();
@@ -366,7 +367,7 @@ pub(crate) fn outline(
     let outlines = font.outline_glyphs();
     let glyph = outlines.get(GlyphId::new(glyph))?;
     // Chromium draws slanted glyphs unhinted.
-    let hint = (!synthesis.italic)
+    let hint = (hinted && !synthesis.italic)
         .then(|| light_hint(&outlines, size, &coords))
         .flatten();
     let settings = match &hint {
@@ -723,7 +724,7 @@ mod tests {
             synthesis: Synthesis::default(),
         };
         let top = |scale: f32| {
-            let outline = outline(&font, id, scale).unwrap();
+            let outline = outline(&font, id, scale, true).unwrap();
             let heights = outline.iter().filter_map(|command| match command {
                 PathCommand::Move(to) | PathCommand::Line(to) => Some(-to.y),
                 _ => None,

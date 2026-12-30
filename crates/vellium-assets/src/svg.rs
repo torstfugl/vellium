@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use std::{borrow::Cow, collections::HashSet, rc::Rc};
+use std::{borrow::Cow, collections::HashSet, rc::Rc, sync::Arc};
 
 use resvg::{
     tiny_skia::{PathSegment, Transform},
@@ -9,7 +9,9 @@ use resvg::{
 use vellium_types::{
     Point, Rect,
     fragment::{
-        FillRule, LineCap, LineJoin, PaintColor, PathCommand, SvgGeometry, SvgPaint, SvgPath,
+        Clip, ClipShape, ColorSpace, Edges, FillRule, GeometryBox, Gradient, GradientGeometry,
+        GradientStop, HueInterpolation, LengthPercentage, LineCap, LineJoin, PaintColor,
+        PathCommand, Position2D, RadialExtent, StopPosition, SvgGeometry, SvgPaint, SvgPath,
         SvgStroke,
     },
 };
@@ -20,10 +22,14 @@ const FIXED_STROKE: &str = "vellium-fixed-stroke";
 pub fn svg_geometry(xml: &str) -> Option<SvgGeometry> {
     let (xml, fixed) = mark_fixed_strokes(xml);
     let tree = usvg::Tree::from_str(&xml, &crate::images::svg_options()).ok()?;
-    let mut paths = Vec::new();
-    collect_paths(tree.root(), 1.0, &fixed, &mut paths);
+    let mut reader = PathReader {
+        fixed,
+        clips: Vec::new(),
+        paths: Vec::new(),
+    };
+    reader.group(tree.root(), 1.0);
     Some(SvgGeometry {
-        paths: paths.into_boxed_slice(),
+        paths: reader.paths.into_boxed_slice(),
     })
 }
 
@@ -60,87 +66,100 @@ fn mark_fixed_strokes(xml: &str) -> (Cow<'_, str>, HashSet<String>) {
     (marked.into(), ids)
 }
 
-fn collect_paths(group: &Group, opacity: f32, fixed: &HashSet<String>, paths: &mut Vec<SvgPath>) {
-    let opacity = opacity * group.opacity().get();
-    for child in group.children() {
-        match child {
-            Node::Group(group) => collect_paths(group, opacity, fixed, paths),
-            Node::Path(path) if path.is_visible() => {
-                let t = path.abs_transform();
-                // Normalize uniform viewBox scales into viewport-space paths so
-                // paint rasterizes their coverage at the final CSS dimensions.
-                // A fixed stroke has the same width in there at any transform.
-                let fixed = path.stroke().is_some() && fixed.contains(path.id());
-                let uniform = t.kx == 0.0 && t.ky == 0.0 && t.sx == t.sy && t.sx > 0.0;
-                let stroke_scale = if uniform && !fixed { t.sx } else { 1.0 };
-                let commands = path
-                    .data()
-                    .segments()
-                    .map(|segment| {
-                        command(segment, |p| {
-                            if uniform || fixed {
-                                Point {
-                                    x: p.x * t.sx + p.y * t.kx + t.tx,
-                                    y: p.x * t.ky + p.y * t.sy + t.ty,
+struct PathReader {
+    fixed: HashSet<String>,
+    /// Around what is read, in the space of the SVG.
+    clips: Vec<Rc<[SvgShape]>>,
+    paths: Vec<SvgPath>,
+}
+
+impl PathReader {
+    fn group(&mut self, group: &Group, opacity: f32) {
+        let clips = self.clips.len();
+        self.clips.extend(clips_of(group));
+        let opacity = opacity * group.opacity().get();
+        for child in group.children() {
+            match child {
+                Node::Group(group) => self.group(group, opacity),
+                Node::Path(path) if path.is_visible() => {
+                    let t = path.abs_transform();
+                    // Normalize uniform viewBox scales into viewport-space paths so
+                    // paint rasterizes their coverage at the final CSS dimensions.
+                    // A fixed stroke has the same width in there at any transform.
+                    let fixed = path.stroke().is_some() && self.fixed.contains(path.id());
+                    let uniform = t.kx == 0.0 && t.ky == 0.0 && t.sx == t.sy && t.sx > 0.0;
+                    let stroke_scale = if uniform && !fixed { t.sx } else { 1.0 };
+                    let commands = path
+                        .data()
+                        .segments()
+                        .map(|segment| {
+                            command(segment, |p| {
+                                if uniform || fixed {
+                                    mapped_point(p.x, p.y, t)
+                                } else {
+                                    Point { x: p.x, y: p.y }
                                 }
-                            } else {
-                                Point { x: p.x, y: p.y }
-                            }
+                            })
                         })
-                    })
-                    .collect();
-                let fill = path.fill();
-                let fill_rule = match fill.map(|fill| fill.rule()) {
-                    Some(usvg::FillRule::EvenOdd) => FillRule::EvenOdd,
-                    _ => FillRule::NonZero,
-                };
-                let t = if uniform || fixed {
-                    Transform::identity()
-                } else {
-                    t
-                };
-                let mut shape = SvgPath {
-                    commands,
-                    fill: fill.and_then(|fill| paint(fill.paint(), opacity * fill.opacity().get())),
-                    fill_rule,
-                    stroke: path.stroke().and_then(|stroke| {
-                        Some(SvgStroke {
-                            paint: paint(stroke.paint(), opacity * stroke.opacity().get())?,
-                            width: stroke.width().get() * stroke_scale,
-                            dash_array: stroke
-                                .dasharray()
-                                .unwrap_or_default()
-                                .iter()
-                                .map(|dash| dash * stroke_scale)
-                                .collect(),
-                            dash_offset: stroke.dashoffset() * stroke_scale,
-                            line_cap: line_cap(stroke),
-                            line_join: line_join(stroke),
-                            miter_limit: stroke.miterlimit().get(),
-                        })
-                    }),
-                    transform: [
-                        [t.sx, t.ky, 0.0, 0.0],
-                        [t.kx, t.sy, 0.0, 0.0],
-                        [0.0, 0.0, 1.0, 0.0],
-                        [t.tx, t.ty, 0.0, 1.0],
-                    ],
-                    clip: None,
-                };
-                if shape.fill.is_some()
-                    && shape.stroke.is_some()
-                    && path.paint_order() == PaintOrder::StrokeAndFill
-                {
-                    paths.push(SvgPath {
-                        fill: None,
-                        ..shape.clone()
-                    });
-                    shape.stroke = None;
+                        .collect();
+                    let fill = path.fill();
+                    // From the space of the path to that of the commands.
+                    let (own, t) = if uniform || fixed {
+                        (t, Transform::identity())
+                    } else {
+                        (Transform::identity(), t)
+                    };
+                    let clips = self.clips.iter().map(|shapes| clip(shapes, t));
+                    let mut shape = SvgPath {
+                        commands,
+                        fill: fill.and_then(|fill| {
+                            paint(fill.paint(), opacity * fill.opacity().get(), own)
+                        }),
+                        fill_rule: fill_rule(path),
+                        stroke: path.stroke().and_then(|stroke| {
+                            Some(SvgStroke {
+                                paint: paint(
+                                    stroke.paint(),
+                                    opacity * stroke.opacity().get(),
+                                    own,
+                                )?,
+                                width: stroke.width().get() * stroke_scale,
+                                dash_array: stroke
+                                    .dasharray()
+                                    .unwrap_or_default()
+                                    .iter()
+                                    .map(|dash| dash * stroke_scale)
+                                    .collect(),
+                                dash_offset: stroke.dashoffset() * stroke_scale,
+                                line_cap: line_cap(stroke),
+                                line_join: line_join(stroke),
+                                miter_limit: stroke.miterlimit().get(),
+                            })
+                        }),
+                        transform: [
+                            [t.sx, t.ky, 0.0, 0.0],
+                            [t.kx, t.sy, 0.0, 0.0],
+                            [0.0, 0.0, 1.0, 0.0],
+                            [t.tx, t.ty, 0.0, 1.0],
+                        ],
+                        clips: clips.collect(),
+                    };
+                    if shape.fill.is_some()
+                        && shape.stroke.is_some()
+                        && path.paint_order() == PaintOrder::StrokeAndFill
+                    {
+                        self.paths.push(SvgPath {
+                            fill: None,
+                            ..shape.clone()
+                        });
+                        shape.stroke = None;
+                    }
+                    self.paths.push(shape);
                 }
-                paths.push(shape);
+                _ => {}
             }
-            _ => {}
         }
+        self.clips.truncate(clips);
     }
 }
 
@@ -161,6 +180,13 @@ fn command(segment: PathSegment, point: impl Fn(resvg::tiny_skia::Point) -> Poin
     }
 }
 
+fn fill_rule(path: &usvg::Path) -> FillRule {
+    match path.fill().map(|fill| fill.rule()) {
+        Some(usvg::FillRule::EvenOdd) => FillRule::EvenOdd,
+        _ => FillRule::NonZero,
+    }
+}
+
 fn line_cap(stroke: &usvg::Stroke) -> LineCap {
     match stroke.linecap() {
         usvg::LineCap::Butt => LineCap::Butt,
@@ -177,14 +203,194 @@ fn line_join(stroke: &usvg::Stroke) -> LineJoin {
     }
 }
 
-fn paint(paint: &Paint, alpha: f32) -> Option<SvgPaint> {
+/// A paint for a path whose coordinates `own` moves.
+fn paint(paint: &Paint, alpha: f32, own: Transform) -> Option<SvgPaint> {
     match paint {
-        Paint::Color(Color { red, green, blue }) => {
-            let [r, g, b] = [red, green, blue].map(|&channel| f32::from(channel) / 255.0);
-            Some(SvgPaint::Color(PaintColor::srgb(r, g, b, alpha)))
+        Paint::Color(color) => Some(SvgPaint::Color(paint_color(*color, alpha))),
+        Paint::LinearGradient(gradient) => {
+            let transform = own.pre_concat(gradient.transform());
+            // Lines of one color stay lines, but may no longer stand upright
+            // on the line of the gradient.
+            let inverse = transform.invert()?;
+            let (x, y) = (gradient.x2() - gradient.x1(), gradient.y2() - gradient.y1());
+            let length = x * x + y * y;
+            let along = Point {
+                x: (x * inverse.sx + y * inverse.ky) / length,
+                y: (x * inverse.kx + y * inverse.sy) / length,
+            };
+            let steep = along.x * along.x + along.y * along.y;
+            let start = mapped_point(gradient.x1(), gradient.y1(), transform);
+            let end = Point {
+                x: start.x + along.x / steep,
+                y: start.y + along.y / steep,
+            };
+            let (stops, reach) = stops(gradient, alpha);
+            let end = Point {
+                x: start.x + (end.x - start.x) * reach,
+                y: start.y + (end.y - start.y) * reach,
+            };
+            let is_line = end.x.is_finite() && end.y.is_finite();
+            is_line
+                .then(|| gradient_paint(GradientGeometry::Between { start, end }, gradient, stops))
         }
-        _ => None,
+        // Around its center only, and without a turn or skew of its circles.
+        Paint::RadialGradient(gradient) => {
+            let transform = own.pre_concat(gradient.transform());
+            let (stops, reach) = stops(gradient, alpha);
+            let radius = gradient.r().get() * reach;
+            let position = |x, y| {
+                let px = |px| LengthPercentage { px, fraction: 0.0 };
+                Position2D { x: px(x), y: px(y) }
+            };
+            let center = mapped_point(gradient.cx(), gradient.cy(), transform);
+            let geometry = GradientGeometry::Radial {
+                center: position(center.x, center.y),
+                extent: RadialExtent::Explicit(position(
+                    radius * transform.sx.hypot(transform.kx),
+                    radius * transform.sy.hypot(transform.ky),
+                )),
+                circle: false,
+            };
+            Some(gradient_paint(geometry, gradient, stops))
+        }
+        Paint::Pattern(_) => None,
     }
+}
+
+fn gradient_paint(
+    geometry: GradientGeometry,
+    gradient: &usvg::BaseGradient,
+    stops: Box<[GradientStop]>,
+) -> SvgPaint {
+    SvgPaint::Gradient(Arc::new(Gradient {
+        geometry,
+        space: ColorSpace::Srgb,
+        hue: HueInterpolation::Shorter,
+        stops,
+        repeating: gradient.spread_method() != usvg::SpreadMethod::Pad,
+    }))
+}
+
+/// How many steps stand for a change of both a color and its alpha, which SVG
+/// makes apart and CSS together.
+const ALPHA_STEPS: u8 = 8;
+
+/// The stops, and how far they reach in lengths of the gradient.
+fn stops(gradient: &usvg::BaseGradient, alpha: f32) -> (Box<[GradientStop]>, f32) {
+    let mut colors: Vec<(f32, [f32; 4])> = Vec::new();
+    for stop in gradient.stops() {
+        let color = stop.color();
+        let [r, g, b] = [color.red, color.green, color.blue].map(|c| f32::from(c) / 255.0);
+        let to = (stop.offset().get(), [r, g, b, stop.opacity().get() * alpha]);
+        if let Some(&(offset, from)) = colors.last()
+            && from[3] != to.1[3]
+            && from[..3] != to.1[..3]
+        {
+            for step in 1..ALPHA_STEPS {
+                let part = f32::from(step) / f32::from(ALPHA_STEPS);
+                let mix = |a: f32, b: f32| a + (b - a) * part;
+                let color = std::array::from_fn(|i| mix(from[i], to.1[i]));
+                colors.push((mix(offset, to.0), color));
+            }
+        }
+        colors.push(to);
+    }
+    if gradient.spread_method() != usvg::SpreadMethod::Pad {
+        // It repeats from 0 to 1, wherever its stops are.
+        if let Some(&(_, color)) = colors.first().filter(|first| first.0 > 0.0) {
+            colors.insert(0, (0.0, color));
+        }
+        if let Some(&(_, color)) = colors.last().filter(|last| last.0 < 1.0) {
+            colors.push((1.0, color));
+        }
+    }
+    let reflects = gradient.spread_method() == usvg::SpreadMethod::Reflect;
+    let reach = if reflects { 2.0 } else { 1.0 };
+    if reflects {
+        let back: Vec<_> = colors
+            .iter()
+            .rev()
+            .map(|&(at, color)| (2.0 - at, color))
+            .collect();
+        colors.extend(back);
+    }
+    let stop = |(at, [r, g, b, a]): (f32, [f32; 4])| GradientStop::Color {
+        position: Some(StopPosition::Length(LengthPercentage {
+            px: 0.0,
+            fraction: at / reach,
+        })),
+        color: PaintColor::srgb(r, g, b, a),
+    };
+    (colors.into_iter().map(stop).collect(), reach)
+}
+
+fn paint_color(color: Color, alpha: f32) -> PaintColor {
+    let [r, g, b] = [color.red, color.green, color.blue].map(|c| f32::from(c) / 255.0);
+    PaintColor::srgb(r, g, b, alpha)
+}
+
+fn mapped_point(x: f32, y: f32, t: Transform) -> Point {
+    Point {
+        x: x * t.sx + y * t.kx + t.tx,
+        y: x * t.ky + y * t.sy + t.ty,
+    }
+}
+
+/// The clip that lets the shapes through, in the space that `t` moves to that
+/// of the SVG.
+fn clip(shapes: &[SvgShape], t: Transform) -> Clip {
+    let back = t.invert().unwrap_or_default();
+    let mut commands = Vec::new();
+    for shape in shapes {
+        let [sx, ky, kx, sy, tx, ty] = shape.transform.map(|v| v as f32);
+        let all = back.pre_concat(Transform::from_row(sx, ky, kx, sy, tx, ty));
+        let point = |p: Point| mapped_point(p.x, p.y, all);
+        commands.extend(shape.commands.iter().map(|command| command.map(point)));
+    }
+    let shape = match upright(&commands) {
+        // A rect costs less than a path.
+        Some(rect) => {
+            let from_start = |px| LengthPercentage { px, fraction: 0.0 };
+            let from_end = |px: f32| LengthPercentage {
+                px: -px,
+                fraction: 1.0,
+            };
+            ClipShape::Inset {
+                edges: Edges {
+                    top: from_start(rect.origin.y),
+                    right: from_end(rect.max_x()),
+                    bottom: from_end(rect.max_y()),
+                    left: from_start(rect.origin.x),
+                },
+                radii: Default::default(),
+            }
+        }
+        None => ClipShape::Path {
+            commands: commands.into(),
+            fill_rule: match shapes {
+                [shape] => shape.fill_rule,
+                _ => FillRule::NonZero,
+            },
+        },
+    };
+    Clip {
+        reference_box: GeometryBox::Content,
+        shape,
+    }
+}
+
+/// The rect that the commands draw, if they do and it stands upright.
+fn upright(commands: &[PathCommand]) -> Option<Rect> {
+    use PathCommand::{Close, Line, Move};
+    let &[Move(a), Line(b), Line(c), Line(d), Close] = commands else {
+        return None;
+    };
+    let level = a.y == b.y && b.x == c.x && c.y == d.y && d.x == a.x;
+    let turned = a.x == b.x && b.y == c.y && c.x == d.x && d.y == a.y;
+    (level || turned).then(|| {
+        let (x, y) = (a.x.min(c.x), a.y.min(c.y));
+        Rect::new(x, y, a.x.max(c.x) - x, a.y.max(c.y) - y)
+    })
 }
 
 /// Where the elements of an SVG are, by their ids.
@@ -203,6 +409,7 @@ pub struct SvgShape {
     pub commands: Box<[PathCommand]>,
     /// From the coordinates of the commands to those of the outer SVG.
     pub transform: [f64; 6],
+    pub fill_rule: FillRule,
     pub stroke: Option<SvgShapeStroke>,
     /// Each of them has a shape at any point that shows.
     pub clips: Vec<Rc<[SvgShape]>>,
@@ -248,14 +455,7 @@ impl MapReader<'_> {
     /// Returns the box around the contents, in the coordinates of the group.
     fn group(&mut self, group: &Group) -> Option<Rect> {
         let clips = self.clips.len();
-        let mut clip = group.clip_path();
-        while let Some(path) = clip {
-            let mut shapes = Vec::new();
-            let around = group.abs_transform().pre_concat(path.transform());
-            clip_shapes(path.root(), around, &mut shapes);
-            self.clips.push(shapes.into());
-            clip = path.clip_path();
-        }
+        self.clips.extend(clips_of(group));
         let id = group.id();
         let uses = self.used.is_none() && (self.is_use)(id);
         if uses {
@@ -306,6 +506,20 @@ impl MapReader<'_> {
     }
 }
 
+/// The shapes of each clip on a group. What shows is in one of each.
+fn clips_of(group: &Group) -> impl Iterator<Item = Rc<[SvgShape]>> {
+    let around = group.abs_transform();
+    std::iter::successors(group.clip_path(), |path| path.clip_path()).map(move |path| {
+        let mut shapes = Vec::new();
+        clip_shapes(
+            path.root(),
+            around.pre_concat(path.transform()),
+            &mut shapes,
+        );
+        shapes.into()
+    })
+}
+
 fn clip_shapes(group: &Group, around: Transform, shapes: &mut Vec<SvgShape>) {
     for child in group.children() {
         match child {
@@ -325,6 +539,7 @@ fn shape(path: &usvg::Path, t: Transform, id: String) -> SvgShape {
         id,
         commands: path.data().segments().map(|s| command(s, point)).collect(),
         transform: [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from),
+        fill_rule: fill_rule(path),
         stroke: path.stroke().map(|stroke| SvgShapeStroke {
             width: stroke.width().get().into(),
             cap: line_cap(stroke),
@@ -419,5 +634,110 @@ mod tests {
             line.commands[1],
             PathCommand::Line(Point { x: 4.5, y: 0.0 })
         );
+    }
+    fn first_fill(gradient: &str) -> (GradientGeometry, Vec<f32>, bool) {
+        let xml = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><defs>{gradient}</defs>
+            <rect x="50" width="100" height="50" fill="url(#g)"/></svg>"#
+        );
+        let geometry = svg_geometry(&xml).unwrap();
+        let Some(SvgPaint::Gradient(gradient)) = &geometry.paths[0].fill else {
+            panic!("a gradient")
+        };
+        let offset = |stop: &GradientStop| match stop {
+            GradientStop::Color {
+                position: Some(StopPosition::Length(at)),
+                ..
+            } => at.fraction,
+            _ => panic!("a stop with a place"),
+        };
+        let offsets = gradient.stops.iter().map(offset).collect();
+        (gradient.geometry, offsets, gradient.repeating)
+    }
+
+    #[test]
+    fn gradients_lie_in_the_space_of_their_paths() {
+        let stops = r#"<stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>"#;
+        let (line, offsets, repeats) = first_fill(&format!(
+            r#"<linearGradient id="g">{stops}</linearGradient>"#
+        ));
+        let start = Point { x: 50.0, y: 0.0 };
+        let end = Point { x: 150.0, y: 0.0 };
+        assert_eq!(line, GradientGeometry::Between { start, end });
+        assert_eq!((offsets, repeats), (vec![0.0, 1.0], false));
+
+        // Stretched with its box, its lines of one color stay where they are
+        // on the edges, and the line across them turns.
+        let (line, ..) = first_fill(&format!(
+            r#"<linearGradient id="g" y2="1">{stops}</linearGradient>"#
+        ));
+        let GradientGeometry::Between { start, end } = line else {
+            panic!("a line")
+        };
+        assert_eq!(start, Point { x: 50.0, y: 0.0 });
+        assert!(
+            (end.x - 90.0).abs() < 0.001 && (end.y - 80.0).abs() < 0.001,
+            "{end:?}"
+        );
+
+        let (line, offsets, repeats) = first_fill(&format!(
+            r#"<linearGradient id="g" x2="0.25" spreadMethod="reflect">{stops}</linearGradient>"#
+        ));
+        let end = Point { x: 100.0, y: 0.0 };
+        assert_eq!(line, GradientGeometry::Between { start, end });
+        assert_eq!((offsets, repeats), (vec![0.0, 0.5, 0.5, 1.0], true));
+
+        let (circle, ..) = first_fill(&format!(
+            r#"<radialGradient id="g">{stops}</radialGradient>"#
+        ));
+        let px = |x, y| {
+            let px = |px| LengthPercentage { px, fraction: 0.0 };
+            Position2D { x: px(x), y: px(y) }
+        };
+        let expected = GradientGeometry::Radial {
+            center: px(100.0, 25.0),
+            extent: RadialExtent::Explicit(px(50.0, 25.0)),
+            circle: false,
+        };
+        assert_eq!(circle, expected);
+    }
+
+    #[test]
+    fn a_color_that_fades_as_it_changes_keeps_its_hue() {
+        let (_, offsets, _) = first_fill(
+            r#"<linearGradient id="g"><stop offset="0" stop-color="red"/>
+            <stop offset="1" stop-color="blue" stop-opacity="0"/></linearGradient>"#,
+        );
+        assert_eq!(offsets.len(), usize::from(ALPHA_STEPS) + 1);
+        assert_eq!(offsets[4], 0.5);
+    }
+
+    #[test]
+    fn clips_of_all_groups_apply_in_the_space_of_the_path() {
+        let geometry = svg_geometry(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>
+            <clipPath id="a"><rect x="10" y="20" width="30" height="40"/></clipPath>
+            <clipPath id="b"><circle cx="20" cy="20" r="5"/></clipPath>
+            <clipPath id="none"/></defs>
+            <g clip-path="url(#a)"><g transform="scale(2 1)" clip-path="url(#b)"><rect width="9" height="9"/></g></g>
+            <rect width="9" height="9"/>
+        </svg>"##,
+        )
+        .unwrap();
+        let [clipped, free] = &*geometry.paths else {
+            panic!("two shapes")
+        };
+        assert!(free.clips.is_empty());
+        let [
+            ClipShape::Inset { edges, .. },
+            ClipShape::Path { commands, .. },
+        ] = [&clipped.clips[0].shape, &clipped.clips[1].shape]
+        else {
+            panic!("a rect and a path: {:?}", clipped.clips)
+        };
+        // Half as far to the side, as the path is stretched to twice its width.
+        assert_eq!((edges.left.px, edges.top.px), (5.0, 20.0));
+        assert_eq!((edges.right.px, edges.bottom.px), (-20.0, -60.0));
+        assert_eq!(commands[0], PathCommand::Move(Point { x: 25.0, y: 20.0 }));
     }
 }

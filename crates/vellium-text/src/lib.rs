@@ -78,7 +78,7 @@ struct InstanceKey {
 const KEPT_OUTLINES: usize = 4096;
 
 /// A font, a glyph and the bits of a scale.
-type OutlineKey = (FontInstanceId, u32, u32);
+type OutlineKey = (FontInstanceId, u32, u32, bool);
 
 pub struct Fonts {
     pub context: LazyFontContext,
@@ -221,8 +221,12 @@ impl Fonts {
     /// The outline of a glyph from its place on the baseline, hinted as its
     /// bitmap is. It is empty for a glyph that has none.
     pub fn outline(&self, font: FontInstanceId, glyph: u32) -> Arc<[PathCommand]> {
+        self.outlined(font, glyph, true)
+    }
+
+    fn outlined(&self, font: FontInstanceId, glyph: u32, hinted: bool) -> Arc<[PathCommand]> {
         let scale = self.outline_scale;
-        let key = (font, glyph, scale.to_bits());
+        let key = (font, glyph, scale.to_bits(), hinted);
         let mut known = self.outlines.lock().expect("no panic with outlines");
         // Text whose size is animated has others in every frame.
         if known.len() == KEPT_OUTLINES && !known.contains_key(&key) {
@@ -230,7 +234,7 @@ impl Fonts {
         }
         let outline = known.entry(key).or_insert_with(|| {
             self.instance(font)
-                .and_then(|font| outline::outline(font, glyph, scale))
+                .and_then(|font| outline::outline(font, glyph, scale, hinted))
                 .unwrap_or_default()
         });
         outline.clone()

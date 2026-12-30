@@ -1056,7 +1056,7 @@ fn renders_all_gradient_geometries_and_vello_paths_through_nested_clips() {
             fill: Some(SvgPaint::Color(color(0.0, 0.0, 1.0))),
             fill_rule: FillRule::NonZero,
             stroke: None,
-            clip: None,
+            clips: Box::default(),
             transform: [
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],
@@ -1126,7 +1126,7 @@ fn svg_rect(rect: Rect, fill: PaintColor) -> FragmentContent {
             fill: Some(SvgPaint::Color(fill)),
             fill_rule: FillRule::NonZero,
             stroke: None,
-            clip: None,
+            clips: Box::default(),
             transform: [
                 [1.0, 0.0, 0.0, 0.0],
                 [0.0, 1.0, 0.0, 0.0],
