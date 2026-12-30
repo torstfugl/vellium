@@ -20,7 +20,11 @@ const CSS: &str = "
     body { margin: 0; font: 16px/1.5 sans-serif }
     .page { max-width: 720px; white-space: pre-wrap }
     .page > * { contain: layout style; margin: 4px 0; word-break: break-word }
-    .page code { font-family: monospace; padding: 1px 4px; border-radius: 4px; background: #8882 }";
+    .page code { font-family: monospace; padding: 1px 4px; border-radius: 4px; background: #8882 }
+    .label { vertical-align: middle; font-size: 13px }
+    .label b { display: inline-block; vertical-align: middle; width: 16px; height: 16px }
+    .label i { line-height: 1.7 }
+    .page table { height: 60px; width: 50% } .page tr { height: 30% }";
 
 /// A paragraph of two to three lines with five inline children.
 fn paragraph(edits: &mut Edits, page: u32, index: usize) -> u32 {
@@ -41,6 +45,30 @@ fn paragraph(edits: &mut Edits, page: u32, index: usize) -> u32 {
         block,
         &format!(" {} matrix gradient", sentence(index, 10 + index % 12)),
     );
+    text
+}
+
+/// A paragraph with a label in the middle of its lines and a block in an inline
+/// box, and a table whose rows have a part of its height.
+fn labels(edits: &mut Edits, page: u32, index: usize) -> u32 {
+    let block = edits.element(page, "div", &[]);
+    let label = edits.element(block, "span", &[("class", "label")]);
+    edits.element(label, "b", &[]);
+    let name = edits.element(label, "i", &[]);
+    let text = edits.text(name, &format!("b{index} "));
+    edits.text(block, &sentence(index, 10 + index % 12));
+    let around = edits.element(block, "span", &[("class", "label")]);
+    let inside = edits.element(around, "div", &[]);
+    edits.text(inside, "in a block");
+    let table = edits.element(page, "table", &[]);
+    let body = edits.element(table, "tbody", &[]);
+    for _ in 0..2 {
+        let row = edits.element(body, "tr", &[]);
+        for _ in 0..2 {
+            let cell = edits.element(row, "td", &[]);
+            edits.text(cell, "a cell");
+        }
+    }
     text
 }
 
@@ -72,7 +100,12 @@ impl Bench<'_> {
 }
 
 /// A page of `count` paragraphs, and the first text of the last one.
-fn page(pack: &vellium_assets::Pack, count: usize, load: usize) -> (Bench<'_>, u32, u32) {
+fn page(
+    pack: &vellium_assets::Pack,
+    count: usize,
+    load: usize,
+    paragraph: fn(&mut Edits, u32, usize) -> u32,
+) -> (Bench<'_>, u32, u32) {
     let (send, updates) = resource_channel();
     let url = "https://app.test/index.html".parse().unwrap();
     let mut frame = input();
@@ -108,7 +141,7 @@ fn size(width: f32) -> Size {
 #[ignore = "prints timings"]
 fn new_paragraphs() {
     let pack = Fixture::new(CSS).pack();
-    let (mut bench, page, _) = page(&pack, 10_000, 1);
+    let (mut bench, page, _) = page(&pack, 10_000, 1, paragraph);
     let mut next = 10_000;
     for count in [40, 1] {
         bench.time(&format!("new paragraphs: {count}"), 201, |_, bench| {
@@ -124,7 +157,7 @@ fn new_paragraphs() {
 #[ignore = "prints timings"]
 fn a_letter() {
     let pack = Fixture::new(CSS).pack();
-    let (mut bench, page, short) = page(&pack, 10_000, 1);
+    let (mut bench, page, short) = page(&pack, 10_000, 1, paragraph);
     bench.time("a letter, short paragraph", 101, |run, bench| {
         bench.edits.set_text(short, &format!("b9999 {run} "));
     });
@@ -140,8 +173,20 @@ fn a_letter() {
 #[ignore = "prints timings"]
 fn a_resize() {
     let pack = Fixture::new(CSS).pack();
-    let (mut bench, ..) = page(&pack, 10_000, 1);
+    let (mut bench, ..) = page(&pack, 10_000, 1, paragraph);
     bench.time("resize, 10,000 paragraphs", 5, |run, bench| {
         bench.frame.tick.viewport.css = size(600.0 + run as f32 * 10.0);
     });
+}
+
+#[test]
+#[ignore = "prints timings"]
+fn a_letter_in_a_label() {
+    let pack = Fixture::new(CSS).pack();
+    for count in [1000, 10_000] {
+        let (mut bench, _, text) = page(&pack, count, 1, labels);
+        bench.time("a letter", 101, |run, bench| {
+            bench.edits.set_text(text, &format!("b9999 {run} "));
+        });
+    }
 }
