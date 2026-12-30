@@ -220,7 +220,7 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// Gives an out-of-flow box what it needs to go by its anchors.
     fn place_beside_anchors(&mut self, id: Id) {
         let node = &self.tree[id];
-        let Some(css) = node.css.clone().filter(|css| is_anchored(css)) else {
+        let Some(css) = node.css.clone().filter(is_anchored) else {
             return;
         };
         let fallbacks = self

@@ -1153,13 +1153,16 @@ pub(crate) fn needs_used_value(property: &str) -> bool {
     }
 }
 
+/// The insets of a box beside an anchor, without those that are `auto`.
+pub(crate) type UsedInsets = taffy::Rect<Option<f32>>;
+
 pub(crate) fn computed_style(
     document: &Document,
     cascade: &vellium_style::Cascade<'_>,
     (geometry, part, anchored_insets): (
         Option<&Geometry<'_>>,
         Option<&Fragment>,
-        Option<taffy::Rect<Option<f32>>>,
+        Option<UsedInsets>,
     ),
     owner: NodeId,
     pseudo: Option<vellium_types::engine::Pseudo>,

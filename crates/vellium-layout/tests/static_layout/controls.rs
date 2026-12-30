@@ -2107,6 +2107,6 @@ fn an_input_has_its_text_again_when_there_is_room() {
         edits.inline_style(around, "width", width);
         edits.flush(&mut [&mut engine]);
         engine.update_layout(&frame()).unwrap();
-        assert_eq!(glyphs(&engine.snapshot().0, field).len(), shown, "{width}");
+        assert_eq!(glyphs(engine.snapshot().0, field).len(), shown, "{width}");
     }
 }

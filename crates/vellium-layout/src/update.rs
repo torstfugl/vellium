@@ -324,7 +324,7 @@ impl LayoutEngine {
 
     /// The insets that the box of an element has through its anchors, where they
     /// are not `auto`.
-    pub(crate) fn anchored_insets(&self, owner: NodeId) -> Option<taffy::Rect<Option<f32>>> {
+    pub(crate) fn anchored_insets(&self, owner: NodeId) -> Option<crate::query::UsedInsets> {
         let retained = self.retained.as_ref()?;
         let node = &retained.boxes[*retained.principals.get(&owner)?];
         node.anchored.as_ref().map(|anchored| anchored.insets)
