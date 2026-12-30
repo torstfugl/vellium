@@ -702,6 +702,7 @@ pub enum Pseudo {
     WebkitScrollbar,
     WebkitScrollbarThumb,
     WebkitScrollbarTrack,
+    WebkitScrollbarTrackPiece,
     WebkitScrollbarCorner,
     WebkitScrollbarButton,
 }

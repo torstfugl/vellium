@@ -328,6 +328,11 @@ impl Scrollbar {
                     part(button, rect);
                 }
                 if g.axis.length(g.thumb) > 0.0 {
+                    let before = g.axis.start(g.thumb) - g.axis.start(g.track)
+                        + g.axis.length(g.thumb) * 0.5;
+                    let after = g.axis.length(g.track) - before;
+                    part(Part::StartPiece, g.axis.slice(g.track, 0.0, before));
+                    part(Part::EndPiece, g.axis.slice(g.track, before, after));
                     part(Part::Thumb, g.thumb);
                 }
             } else {

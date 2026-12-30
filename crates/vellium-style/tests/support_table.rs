@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use vellium_style::support::{
     AtRuleSupport, Gap, PropertyKind, PropertySupport, Support, Values, at_rules, properties,
 };
-use vellium_style::{Consumer, support::DROPPED_SELECTORS, support::GAPS};
+use vellium_style::{Consumer, support::GAPS};
 
 fn consumer(consumer: Consumer) -> &'static str {
     match consumer {
@@ -108,10 +108,9 @@ fn table() -> String {
     unknown.sort_unstable();
     unknown.dedup();
     format!(
-        "{{\n  \"properties\": {},\n  \"atRules\": {},\n  \"droppedSelectors\": {},\n  \"unknownGapProperties\": {}\n}}\n",
+        "{{\n  \"properties\": {},\n  \"atRules\": {},\n  \"unknownGapProperties\": {}\n}}\n",
         lines(properties.iter().map(property)),
         lines(at_rules().iter().map(at_rule)),
-        json!(DROPPED_SELECTORS),
         json!(unknown),
     )
 }

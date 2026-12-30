@@ -1161,6 +1161,7 @@ pub(crate) fn computed_style(
         Pseudo::WebkitScrollbar => PseudoElement::WebkitScrollbar,
         Pseudo::WebkitScrollbarThumb => PseudoElement::WebkitScrollbarThumb,
         Pseudo::WebkitScrollbarTrack => PseudoElement::WebkitScrollbarTrack,
+        Pseudo::WebkitScrollbarTrackPiece => PseudoElement::WebkitScrollbarTrackPiece,
         Pseudo::WebkitScrollbarCorner => PseudoElement::WebkitScrollbarCorner,
         Pseudo::WebkitScrollbarButton => PseudoElement::WebkitScrollbarButton,
     });

@@ -196,14 +196,8 @@ function cssSection(css, chromium) {
     "",
     ...table(["At-rule", "Stylo", "Judged by"], css.atRules.map((rule) =>
       [code(rule.name), rule.kept ? "kept" : "dropped", code(rule.example)])),
-  )
-  out.push(
     "",
-    "### Selectors",
-    "",
-    ...css.droppedSelectors.map((selector) =>
-      `- A rule whose selector list contains ${code(selector)} is dropped whole, the other selectors in the list ` +
-        `included, because Stylo cannot parse ${code(selector)}. The development build warns about it.`),
+    "`@counter-style` styles the markers of lists only, as there are no other counters.",
     "",
   );
   return out;

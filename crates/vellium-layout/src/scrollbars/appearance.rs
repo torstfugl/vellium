@@ -65,9 +65,17 @@ pub(super) fn resolve(
                     if thickness[axis] == 0.0 {
                         return None;
                     }
-                    let (pseudo, button) = match part {
+                    let (pseudo, position) = match part {
                         Part::Base => (Pseudo::WebkitScrollbar, None),
                         Part::Track => (Pseudo::WebkitScrollbarTrack, None),
+                        Part::StartPiece => (
+                            Pseudo::WebkitScrollbarTrackPiece,
+                            Some([State::Start, State::Decrement]),
+                        ),
+                        Part::EndPiece => (
+                            Pseudo::WebkitScrollbarTrackPiece,
+                            Some([State::End, State::Increment]),
+                        ),
                         Part::Thumb => (Pseudo::WebkitScrollbarThumb, None),
                         Part::StartDecrement => (
                             Pseudo::WebkitScrollbarButton,
@@ -99,7 +107,7 @@ pub(super) fn resolve(
                             State::Disabled
                         },
                     ];
-                    if let Some(position) = button {
+                    if let Some(position) = position {
                         states.extend(position);
                         if matches!(part, Part::StartDecrement | Part::EndIncrement)
                             && theme == ScrollbarTheme::Fluent
@@ -133,7 +141,7 @@ pub(super) fn resolve(
                     }
                     let platform_button = theme == ScrollbarTheme::Fluent
                         && matches!(part, Part::StartDecrement | Part::EndIncrement);
-                    if button.is_some()
+                    if pseudo == Pseudo::WebkitScrollbarButton
                         && !platform_button
                         && css.get_display().outside()
                             != style::values::specified::box_::DisplayOutside::Block

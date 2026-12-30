@@ -573,6 +573,7 @@ fn prepare_query(
                     "first-line" => Pseudo::FirstLine,
                     "-webkit-scrollbar" => Pseudo::WebkitScrollbar,
                     "-webkit-scrollbar-track" => Pseudo::WebkitScrollbarTrack,
+                    "-webkit-scrollbar-track-piece" => Pseudo::WebkitScrollbarTrackPiece,
                     "-webkit-scrollbar-thumb" => Pseudo::WebkitScrollbarThumb,
                     "-webkit-scrollbar-button" => Pseudo::WebkitScrollbarButton,
                     "-webkit-scrollbar-corner" => Pseudo::WebkitScrollbarCorner,

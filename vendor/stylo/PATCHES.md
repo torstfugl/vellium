@@ -347,3 +347,9 @@ Upstream candidates, all found by random edits with `@scope`:
 In `stylesheets/rule_parser.rs`, the rule is no longer for Gecko alone.
 `CascadeData::counter_styles` in `stylist.rs` gives the embedding the rules of a
 shadow tree. The embedding writes the list markers.
+
+## Parse unknown `::-webkit-` pseudo-elements in Servo builds
+
+In `servo/selector_parser.rs`, a selector list with an unknown `::-webkit-`
+name keeps its other selectors, as in Gecko and Chromium. `@supports` does not
+know the name. `::-webkit-scrollbar-track-piece` is one of the scrollbar parts.

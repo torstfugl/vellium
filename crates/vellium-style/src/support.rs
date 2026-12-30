@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Source-located declarations whose effect the current consumers skip:
-//! ones Stylo drops because a preference keeps the property off, ones layout
-//! or paint ignore, and rules Stylo drops for a selector it cannot parse.
+//! ones Stylo drops because a preference keeps the property off, and ones
+//! layout or paint ignore.
 //!
 //! The same tables classify every property Stylo knows for the support
 //! table (`docs/support.md`), so the page and the warnings cannot disagree.
@@ -24,7 +24,7 @@ use vellium_types::NodeId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Consumer {
-    /// Stylo drops the declaration or rule while parsing, so it never
+    /// Stylo drops the declaration while parsing, so it never
     /// applies and `CSS.supports` reports it unsupported.
     Style,
     Layout,
@@ -49,9 +49,7 @@ pub struct CssWarning {
     pub style_attribute: bool,
     pub line: u32,
     pub column: u32,
-    /// The declaration's property, or the selector of a dropped rule.
     pub property: String,
-    /// The declaration's value, or empty for a dropped rule.
     pub value: String,
     pub consumer: Consumer,
 }
@@ -68,11 +66,7 @@ impl std::fmt::Display for CssWarning {
             write!(f, " {source} node {}", owner.raw())?;
         }
         write!(f, ":{}:{}: {} ", self.line, self.column, self.consumer)?;
-        if self.value.is_empty() {
-            write!(f, "drops the rule `{} {{ … }}`", self.property)
-        } else {
-            write!(f, "ignores `{}: {}`", self.property, self.value)
-        }
+        write!(f, "ignores `{}: {}`", self.property, self.value)
     }
 }
 
@@ -150,26 +144,7 @@ impl<'i> QualifiedRuleParser<'i> for Scan<'_> {
     type Error = ();
 
     fn parse_prelude(&mut self, input: &mut Parser<'i>) -> Result<(), ParseError<()>> {
-        let location = input.current_source_location();
-        let start = input.position();
         while input.next().is_ok() {}
-        let selector = input.slice_from(start).trim();
-        let lowercase = selector.to_ascii_lowercase();
-        if DROPPED_SELECTORS
-            .iter()
-            .any(|dropped| lowercase.contains(dropped))
-        {
-            self.warnings.push(CssWarning {
-                stylesheet: self.url.clone(),
-                inline_owner: self.inline_owner,
-                style_attribute: self.style_attribute,
-                line: location.line + 1,
-                column: location.column,
-                property: selector.to_owned(),
-                value: String::new(),
-                consumer: Consumer::Style,
-            });
-        }
         Ok(())
     }
 
@@ -222,10 +197,6 @@ impl RuleBodyItemParser<'_, (), ()> for Scan<'_> {
         true
     }
 }
-
-/// Selectors Stylo cannot parse. One drops the whole rule, the other
-/// selectors in its list included.
-pub const DROPPED_SELECTORS: &[&str] = &["::-webkit-scrollbar-track-piece"];
 
 /// The values of a property that a [`Gap`] covers, compared lowercased and
 /// without `!important`.
@@ -753,8 +724,7 @@ mod tests {
 p { clear: none; writing-mode: horizontal-tb; }
 .code { tab-size: 4; text-shadow: 0 1px red; contain: strict; scroll-behavior: auto; }
 .list { scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: red blue;
-  mask-image: url(fade.svg); overscroll-behavior: contain; }
-.list, .list::-webkit-scrollbar-track-piece { background: gray; }";
+  mask-image: url(fade.svg); overscroll-behavior: contain; }";
         let warnings = stylesheet(css, &url, None);
         let actual: Vec<_> = warnings
             .iter()
@@ -769,9 +739,8 @@ p { clear: none; writing-mode: horizontal-tb; }
                 )
             })
             .collect();
-        // Stylo drops the properties whose preference is off, and the whole
-        // rule for a selector it cannot parse. Text shadows paint, and
-        // containment lays out.
+        // Stylo drops the properties whose preference is off. Text shadows
+        // paint, and containment lays out.
         assert_eq!(
             actual,
             [
@@ -780,19 +749,11 @@ p { clear: none; writing-mode: horizontal-tb; }
                 ("tab-size", "4", 12, 9, Consumer::Layout),
                 ("scroll-behavior", "smooth", 13, 9, Consumer::Style),
                 ("mask-image", "url(fade.svg)", 14, 3, Consumer::Style),
-                (
-                    ".list, .list::-webkit-scrollbar-track-piece",
-                    "",
-                    15,
-                    1,
-                    Consumer::Style
-                ),
             ]
         );
         assert_eq!(
             warnings.last().unwrap().to_string(),
-            "https://example.test/css/limited.css:15:1: style drops the rule \
-             `.list, .list::-webkit-scrollbar-track-piece { … }`"
+            "https://example.test/css/limited.css:14:3: style ignores `mask-image: url(fade.svg)`"
         );
     }
 

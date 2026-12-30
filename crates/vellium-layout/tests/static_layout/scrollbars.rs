@@ -400,6 +400,8 @@ fn publishes_used_scrollbar_parts_and_their_interaction_styles() {
         .port::-webkit-scrollbar-thumb:active{background:yellow}
         .port::-webkit-scrollbar-button:vertical:start:increment{display:block;height:8px}
         .port::-webkit-scrollbar-button:horizontal{display:none}
+        .other, .port::-webkit-scrollbar-track-piece, .more::-webkit-nonsense{background:blue}
+        .port::-webkit-scrollbar-track-piece:end{background:lime}
         #standard{scrollbar-color:blue lime} #none{scrollbar-width:none}",
     );
     let custom = f.element(BODY, "div", &[("class", "port")]);
@@ -441,6 +443,14 @@ fn publishes_used_scrollbar_parts_and_their_interaction_styles() {
         8.
     );
     assert!(parts[0][Part::StartDecrement as usize][0].is_none());
+    for (part, color) in [
+        (Part::StartPiece, rgb(0., 0., 1.)),
+        (Part::EndPiece, rgb(0., 1., 0.)),
+    ] {
+        let style = parts[1][part as usize][0].as_ref().unwrap();
+        assert_eq!(style.background, color);
+    }
+    assert!(parts[1][Part::Track as usize][0].is_none());
     let standard = find(&tree, standard)
         .style
         .box_paint

@@ -113,9 +113,7 @@ then judged by the property tables above.
 | `@view-transition` | dropped | `@view-transition { navigation: auto }` |
 | `@custom-media` | dropped | `@custom-media --narrow (max-width: 30em);` |
 
-### Selectors
-
-- A rule whose selector list contains `::-webkit-scrollbar-track-piece` is dropped whole, the other selectors in the list included, because Stylo cannot parse `::-webkit-scrollbar-track-piece`. The development build warns about it.
+`@counter-style` styles the markers of lists only, as there are no other counters.
 
 ## Web APIs
 

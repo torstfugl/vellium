@@ -860,6 +860,9 @@ pub enum OverscrollBehavior {
 pub enum ScrollbarPart {
     Base,
     Track,
+    /// The track before the middle of the thumb, and after it.
+    StartPiece,
+    EndPiece,
     Thumb,
     StartDecrement,
     StartIncrement,
@@ -869,9 +872,11 @@ pub enum ScrollbarPart {
 }
 
 impl ScrollbarPart {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::Base,
         Self::Track,
+        Self::StartPiece,
+        Self::EndPiece,
         Self::Thumb,
         Self::StartDecrement,
         Self::StartIncrement,
@@ -899,7 +904,7 @@ pub struct ScrollbarPartStyle {
     pub length: f32,
 }
 
-pub type ScrollbarPartStyles = [[Option<ScrollbarPartStyle>; 3]; 8];
+pub type ScrollbarPartStyles = [[Option<ScrollbarPartStyle>; 3]; 10];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScrollbarAppearance {

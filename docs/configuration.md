@@ -374,8 +374,8 @@ bars on Linux and Windows reserve space in the scrollport. macOS follows the
 system scrollbar setting, including overlay bars that appear during scrolling
 and fade afterward. CSS can set `scrollbar-width`, `scrollbar-color`, and
 `scrollbar-gutter: stable` or `stable both-edges`. Overlay bars consume no
-gutter. Authored WebKit scrollbar, track, thumb, button and corner rules can
-set part dimensions and colors. The track-piece pseudo-element is unsupported.
+gutter. Authored WebKit scrollbar, track, track-piece, thumb, button and corner
+rules can set part dimensions and colors.
 
 Set `VELLIUM_VISIBLE_SCROLLBARS=0` to reproduce hidden-bar reference captures.
 Use the same setting for the runtime and the Chromium comparison process.

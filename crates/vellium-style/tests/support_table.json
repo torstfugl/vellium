@@ -523,6 +523,5 @@
     {"name":"@view-transition","kept":false,"example":"@view-transition { navigation: auto }"},
     {"name":"@custom-media","kept":false,"example":"@custom-media --narrow (max-width: 30em);"}
   ],
-  "droppedSelectors": ["::-webkit-scrollbar-track-piece"],
   "unknownGapProperties": ["-moz-tab-size","-webkit-line-clamp","column-fill","shape-image-threshold","shape-margin","shape-outside","transform-box"]
 }

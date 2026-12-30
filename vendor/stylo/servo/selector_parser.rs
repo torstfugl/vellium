@@ -74,6 +74,7 @@ pub enum PseudoElement {
     WebkitScrollbar,
     WebkitScrollbarThumb,
     WebkitScrollbarTrack,
+    WebkitScrollbarTrackPiece,
     WebkitScrollbarCorner,
     WebkitScrollbarButton,
 
@@ -103,10 +104,14 @@ pub enum PseudoElement {
     /// All custom highlights share an index, so whoever matches this pseudo
     /// has to compare the name.
     Highlight(HighlightName),
+
+    /// An unknown `::-webkit-*`, which a selector list can hold and which
+    /// matches nothing. Its name is interned like that of a highlight.
+    UnknownWebkit(HighlightName),
 }
 
 /// The count of all pseudo-elements.
-pub const PSEUDO_COUNT: usize = PseudoElement::Highlight(HighlightName(0)).index() + 1;
+pub const PSEUDO_COUNT: usize = PseudoElement::UnknownWebkit(HighlightName(0)).index() + 1;
 
 impl ToCss for PseudoElement {
     fn to_css<W>(&self, dest: &mut W) -> fmt::Result
@@ -115,6 +120,10 @@ impl ToCss for PseudoElement {
     {
         use self::PseudoElement::*;
         dest.write_str(match *self {
+            UnknownWebkit(name) => {
+                dest.write_str("::")?;
+                return cssparser::serialize_identifier(&HIGHLIGHT_NAMES.read()[name.0 as usize], dest);
+            },
             Highlight(name) => {
                 dest.write_str("::highlight(")?;
                 cssparser::serialize_identifier(&HIGHLIGHT_NAMES.read()[name.0 as usize], dest)?;
@@ -131,6 +140,7 @@ impl ToCss for PseudoElement {
             WebkitScrollbar => "::-webkit-scrollbar",
             WebkitScrollbarThumb => "::-webkit-scrollbar-thumb",
             WebkitScrollbarTrack => "::-webkit-scrollbar-track",
+            WebkitScrollbarTrackPiece => "::-webkit-scrollbar-track-piece",
             WebkitScrollbarCorner => "::-webkit-scrollbar-corner",
             WebkitScrollbarButton => "::-webkit-scrollbar-button",
             ColorSwatch => "::color-swatch",
@@ -173,6 +183,7 @@ impl PseudoElement {
             Self::WebkitScrollbar
                 | Self::WebkitScrollbarThumb
                 | Self::WebkitScrollbarTrack
+                | Self::WebkitScrollbarTrackPiece
                 | Self::WebkitScrollbarCorner
                 | Self::WebkitScrollbarButton
         )
@@ -222,7 +233,7 @@ impl PseudoElement {
     /// Whether this is an unknown ::-webkit- pseudo-element.
     #[inline]
     pub fn is_unknown_webkit_pseudo_element(&self) -> bool {
-        false
+        matches!(self, PseudoElement::UnknownWebkit(_))
     }
 
     /// Whether this pseudo-element is the ::marker pseudo.
@@ -317,6 +328,7 @@ impl PseudoElement {
             | PseudoElement::WebkitScrollbar
             | PseudoElement::WebkitScrollbarThumb
             | PseudoElement::WebkitScrollbarTrack
+            | PseudoElement::WebkitScrollbarTrackPiece
             | PseudoElement::WebkitScrollbarCorner
             | PseudoElement::WebkitScrollbarButton
             | PseudoElement::ColorSwatch
@@ -325,6 +337,7 @@ impl PseudoElement {
             | PseudoElement::Placeholder
             | PseudoElement::DetailsContent
             | PseudoElement::Highlight(_)
+            | PseudoElement::UnknownWebkit(_)
             | PseudoElement::SliderFill
             | PseudoElement::SliderThumb
             | PseudoElement::SliderTrack
@@ -847,6 +860,7 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
             "-webkit-scrollbar" => WebkitScrollbar,
             "-webkit-scrollbar-thumb" => WebkitScrollbarThumb,
             "-webkit-scrollbar-track" => WebkitScrollbarTrack,
+            "-webkit-scrollbar-track-piece" => WebkitScrollbarTrackPiece,
             "-webkit-scrollbar-corner" => WebkitScrollbarCorner,
             "-webkit-scrollbar-button" => WebkitScrollbarButton,
             "color-swatch" => ColorSwatch,
@@ -903,8 +917,17 @@ impl<'a, 'i> ::selectors::Parser<'i> for SelectorParser<'a> {
                 }
                 ServoTableWrapper
             },
-            _ => return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent))
-
+            // `@supports` tells an unknown name from a known one.
+            _ => {
+                if self.for_supports_rule
+                    || !name
+                        .get(..8)
+                        .is_some_and(|start| start.eq_ignore_ascii_case("-webkit-"))
+                {
+                    return Err(ParseError::custom(SelectorParseErrorKind::UnexpectedIdent));
+                }
+                UnknownWebkit(HighlightName::new(&name.to_ascii_lowercase()))
+            },
         };
 
         Ok(pseudo_element)

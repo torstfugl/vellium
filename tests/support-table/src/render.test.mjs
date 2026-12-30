@@ -23,7 +23,6 @@ const css = {
     { name: "@media", kept: true, example: "@media (min-width: 1px) { a { color: red } }" },
     { name: "@container", kept: false, example: "@container (min-width: 1px) { a { color: red } }" },
   ],
-  droppedSelectors: ["::-webkit-scrollbar"],
   unknownGapProperties: ["-webkit-line-clamp"],
 };
 
@@ -75,7 +74,6 @@ test("the summary counts classes, and CSS.supports says no to what is ignored", 
   assert.match(section(page, "### Not known to Stylo"), /`accent-color`/);
   assert.match(section(page, "### Not known to Stylo"), /still names `-webkit-line-clamp`/);
   assert.match(section(page, "### At-rules"), /\| `@container` \| dropped \|/);
-  assert.match(section(page, "### Selectors"), /`::-webkit-scrollbar` is dropped whole/);
 });
 
 test("web APIs are compared with Chromium per area", () => {
