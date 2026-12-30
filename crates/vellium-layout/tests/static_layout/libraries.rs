@@ -338,11 +338,8 @@ fn a_selection_is_as_high_as_its_lines_and_marks_their_ends() {
     };
     let space = 10.0;
     let blank = [10.0, 40.0, space, 30.0];
-    let start = [
-        [20.0, 10.0, 2.0 * space - 1.0, 30.0],
-        [39.0, 10.0, space, 30.0],
-        blank,
-    ];
+    // The mark widens the box of the text before it.
+    let start = [[20.0, 10.0, 3.0 * space - 1.0, 30.0], blank];
     // Where the selection ends the line is not marked.
     let two = painted(&mut edits, (first, 4));
     assert_eq!(
@@ -350,11 +347,7 @@ fn a_selection_is_as_high_as_its_lines_and_marks_their_ends() {
         [start.as_slice(), &[[10.0, 70.0, 29.0, 30.0]]].concat()
     );
     let both = painted(&mut edits, (end, 2));
-    let rest = [
-        [10.0, 70.0, 29.0, 30.0],
-        [39.0, 70.0, space, 30.0],
-        [10.0, 110.0, 19.0, 30.0],
-    ];
+    let rest = [[10.0, 70.0, 38.0, 30.0], [10.0, 110.0, 19.0, 30.0]];
     assert_eq!(both, [start.as_slice(), &rest].concat());
     assert_eq!(painted(&mut edits, (first, 4)), two);
 }
@@ -437,4 +430,52 @@ fn focus_scrolls_to_device_pixels() {
     let mut own = offsets.filter(|scroller| scroller.owner == NodeId::from_raw(port));
     let offset = own.next().expect("a scroll").offset.y;
     assert!(offset > 0.0 && offset.fract() == 0.0, "{offset}");
+}
+
+/// One edit among many boxes with limits by content is as much work as among few.
+#[test]
+fn edits_among_limited_boxes_do_the_same_work_on_a_long_page() {
+    let work = |blocks: usize| {
+        let pack = Fixture::new("body { margin: 0 } p { max-width: fit-content }").pack();
+        let (mut engine, _updates) = open(&pack);
+        let mut edits = Edits::new();
+        let all: Vec<_> = (0..blocks)
+            .map(|_| {
+                let block = edits.element(BODY, "p", &[]);
+                (block, edits.text(block, "some text"))
+            })
+            .collect();
+        edits.flush(&mut [&mut engine]);
+        let frame = input();
+        engine.update_layout(&frame).unwrap();
+        let middle = all[blocks / 2];
+        let mut done = Vec::new();
+        for step in 0..3 {
+            match step {
+                0 => edits.set_text(middle.1, "some other and longer text"),
+                1 => {
+                    let block = edits.create("p");
+                    let text = edits.create_text("new");
+                    edits.insert(block, text, 0);
+                    edits.insert(BODY, block, middle.0);
+                }
+                _ => edits.remove(BODY, all[blocks / 2 + 1].0),
+            }
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&frame).unwrap();
+            let counts = engine.layout_counts();
+            done.push([
+                counts.taffy_calls,
+                counts.layouts_recomputed,
+                counts.boxes_visited,
+            ]);
+        }
+        done
+    };
+    let (short, long) = (work(1000), work(10_000));
+    for (short, long) in short.iter().zip(&long) {
+        for (short, long) in short.iter().zip(long) {
+            assert!(*long <= short * 2, "{short} {long}");
+        }
+    }
 }

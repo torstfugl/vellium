@@ -65,7 +65,8 @@ impl Limits {
 impl BoxTree<'_> {
     /// Gives the children of a box the lengths of their limits.
     pub fn resolve_limits(&mut self, id: Id) {
-        if !self.boxes.has_limits {
+        // The segments of a stack each do that for the children they lay out.
+        if !self.boxes.has_limits || self[id].stack.is_some() {
             return;
         }
         for index in 0..self[id].children.len() {

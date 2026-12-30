@@ -155,6 +155,19 @@ struct Piece {
     layer: Layer,
 }
 
+impl Piece {
+    /// Whether a mark at the end of a line is right beside this and looks the same.
+    fn goes_on_in(&self, mark: &Self) -> bool {
+        let (text, mark_rect) = (self.rect, mark.rect);
+        let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+        self.order == mark.order
+            && self.layer == mark.layer
+            && near(text.origin.y, mark_rect.origin.y)
+            && near(text.size.height, mark_rect.size.height)
+            && (near(text.max_x(), mark_rect.origin.x) || near(mark_rect.max_x(), text.origin.x))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Band {
     start: f32,
@@ -451,6 +464,7 @@ impl Emitter<'_, '_> {
 
     /// Paints the custom highlights, and the document selection over them.
     pub(super) fn paint_highlights(&mut self, wanted: Wanted) {
+        let mut spaces = HashMap::new();
         for (id, spans) in wanted {
             let mut lines = BTreeMap::<FragmentId, Vec<Piece>>::new();
             for span in &spans {
@@ -468,8 +482,17 @@ impl Emitter<'_, '_> {
                         }
                     });
             }
-            for (line, piece) in self.selected_breaks(id, &spans) {
-                lines.entry(line).or_default().push(piece);
+            for (line, piece) in self.selected_breaks(id, &spans, &mut spaces) {
+                let pieces = lines.entry(line).or_default();
+                // It usually widens the box of the text before it.
+                let beside = pieces.iter_mut().find(|text| text.goes_on_in(&piece));
+                match beside {
+                    Some(text) => {
+                        text.rect.origin.x = text.rect.origin.x.min(piece.rect.origin.x);
+                        text.rect.size.width += piece.rect.size.width;
+                    }
+                    None => pieces.push(piece),
+                }
             }
             let mut extras = Vec::new();
             for (line, pieces) in lines {
@@ -482,7 +505,15 @@ impl Emitter<'_, '_> {
 
     /// The marks of the line breaks in a selection, which browsers draw as wide
     /// as a space.
-    fn selected_breaks(&mut self, id: FlowId, spans: &[Span]) -> Vec<(FragmentId, Piece)> {
+    ///
+    /// `spaces` keeps the widths by the fonts and text styles of the page, which
+    /// hold still while it is painted.
+    fn selected_breaks(
+        &mut self,
+        id: FlowId,
+        spans: &[Span],
+        spaces: &mut HashMap<[usize; 2], f32>,
+    ) -> Vec<(FragmentId, Piece)> {
         let mut selected = spans.iter().filter(|span| span.order == SELECTION);
         let Some(first) = selected.next() else {
             return Vec::new();
@@ -503,18 +534,21 @@ impl Emitter<'_, '_> {
         let Some(css) = document.computed_style(owner) else {
             return Vec::new();
         };
-        let space = self.tree.fonts.measure(
-            MeasureText {
+        let style = [
+            std::ptr::from_ref(css.get_font()).addr(),
+            std::ptr::from_ref(css.get_inherited_text()).addr(),
+        ];
+        let width = *spaces.entry(style).or_insert_with(|| {
+            let space = MeasureText {
                 font_css: "",
                 text: &[u16::from(b' ')],
                 direction: Direction::Ltr,
                 letter_spacing: "",
                 word_spacing: 0.0,
                 font_environment: Some(owner),
-            },
-            &css,
-        );
-        let width = space.width as f32;
+            };
+            self.tree.fonts.measure(space, &css).width as f32
+        });
         let marks = ends.into_iter().map(|(line, mut rect, rtl)| {
             rect.size.width = width;
             if rtl {
