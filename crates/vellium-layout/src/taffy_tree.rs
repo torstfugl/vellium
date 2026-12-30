@@ -168,7 +168,7 @@ impl LayoutPartialTree for BoxTree<'_> {
 }
 
 impl BoxTree<'_> {
-    fn compute(
+    pub(crate) fn compute(
         &mut self,
         id: Id,
         input: LayoutInput,
@@ -292,6 +292,7 @@ impl BoxTree<'_> {
         if display == Display::None || input.run_mode == taffy::RunMode::PerformHiddenLayout {
             return taffy::compute_hidden_layout(tree, id);
         }
+        tree.resolve_limits(id);
         if input.run_mode == taffy::RunMode::PerformLayout {
             // A fresh layout places the children unshifted.
             tree[id].content_offset = 0.0;

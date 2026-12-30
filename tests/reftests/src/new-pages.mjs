@@ -75,6 +75,7 @@ const KINDS = {
     if (r.chance(0.35)) out.push(`height: ${length(140)}`);
     if (r.chance(0.12)) out.push(`min-width: ${length(120)}`);
     if (r.chance(0.12)) out.push(`max-width: ${length(160)}`);
+    if (r.chance(0.1)) out.push(`${r.pick(["min", "max"])}-width: ${r.pick(["min", "max", "fit"])}-content`);
     if (r.chance(0.1)) out.push(`min-height: ${length(80)}`);
     if (r.chance(0.1)) out.push(`max-height: ${length(80)}`);
     if (r.chance(0.08)) out.push(`width: ${r.pick(["min-content", "max-content", "fit-content"])}`);

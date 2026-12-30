@@ -27,6 +27,7 @@ use crate::{
     foresight::Foresight,
     fragments::glyphs::Lists,
     inline::{Inline, LineCache},
+    limits::Limits,
     reach::{Reach, Transformed, scrolls},
     relative::Mover,
     results::{Question, Results},
@@ -77,6 +78,8 @@ pub(crate) struct Boxes {
     pub epoch: u32,
     /// The group fragments of segments removed since the last emission.
     pub dropped: Vec<FragmentId>,
+    /// Whether a box has had `limits`.
+    pub has_limits: bool,
 }
 
 #[derive(Debug)]
@@ -168,6 +171,8 @@ pub(crate) struct RareParts {
     pub last_shown: Option<Id>,
     /// The text of a list item's marker.
     pub label: Option<vellium_mirror::MarkerText>,
+    /// The widths it takes from its content as limits.
+    pub limits: Option<Limits>,
 }
 
 impl RareParts {
@@ -191,6 +196,7 @@ impl RareParts {
         clamps: None,
         last_shown: None,
         label: None,
+        limits: None,
     };
     const NONE: &Self = &Self::EMPTY;
 }
@@ -667,6 +673,8 @@ impl<'a> BoxTree<'a> {
             .as_ref()
             .filter(|_| matches!(content, Content::Container))
             .and_then(lines_shown);
+        let limits = css.as_ref().and_then(|css| Limits::of(css, &content));
+        self.boxes.has_limits |= limits.is_some();
         let epoch = self.boxes.epoch;
         self.boxes.insert(BoxNode {
             owner,
@@ -678,9 +686,10 @@ impl<'a> BoxTree<'a> {
             hoisted: Vec::new(),
             parent: None,
             segment: None,
-            rare: clamps.map(|lines| {
+            rare: (clamps.is_some() || limits.is_some()).then(|| {
                 Box::new(RareParts {
-                    clamps: Some(lines),
+                    clamps,
+                    limits,
                     ..RareParts::EMPTY
                 })
             }),

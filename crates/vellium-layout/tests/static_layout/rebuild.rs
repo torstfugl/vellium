@@ -99,7 +99,7 @@ const TAGS: [&str; 32] = [
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-const DECLARATIONS: [Declaration; 159] = [
+const DECLARATIONS: [Declaration; 163] = [
     ("border-collapse", "collapse"),
     ("border-collapse", "separate"),
     ("border", "3px double #0a0"),
@@ -152,6 +152,10 @@ const DECLARATIONS: [Declaration; 159] = [
     ("min-height", "25px"),
     ("max-height", "50px"),
     ("max-width", "70px"),
+    ("max-width", "fit-content"),
+    ("max-width", "min-content"),
+    ("min-width", "fit-content"),
+    ("min-width", "max-content"),
     ("box-sizing", "border-box"),
     ("margin", "8px"),
     ("margin", "0 auto"),

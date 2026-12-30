@@ -481,23 +481,48 @@ fn saturating_i16(value: i32) -> i16 {
     value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct Calcs(Vec<(stylo::LengthPercentage, f32)>);
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Calcs(Vec<Calc>);
+
+#[derive(Clone, Debug)]
+struct Calc {
+    length: stylo::LengthPercentage,
+    /// Comes off the length.
+    inset: f32,
+    /// Holds what is left between two widths.
+    within: Option<[f32; 2]>,
+}
 
 impl Calcs {
     fn insert(&mut self, value: &stylo::LengthPercentage) -> CalcHandle {
-        self.insert_adjusted(value, 0.0)
+        self.insert_adjusted(value, 0.0, None)
     }
 
-    fn insert_adjusted(&mut self, value: &stylo::LengthPercentage, gutter: f32) -> CalcHandle {
+    /// The space there is less `inset`, but no less than `least` and no more
+    /// than `most`.
+    pub(crate) fn fit(&mut self, least: f32, most: f32, inset: f32) -> LengthPercentage {
+        let space = stylo::LengthPercentage::new_percent(stylo::Percentage(1.0));
+        LengthPercentage::calc(self.insert_adjusted(&space, inset, Some([least, most])))
+    }
+
+    fn insert_adjusted(
+        &mut self,
+        value: &stylo::LengthPercentage,
+        inset: f32,
+        within: Option<[f32; 2]>,
+    ) -> CalcHandle {
         // Boxes keep their handles for as long as they live, so equal lengths
         // share an entry. A document has few different ones.
         let index = self
             .0
             .iter()
-            .position(|(length, inset)| *inset == gutter && length == value)
+            .position(|calc| calc.inset == inset && calc.within == within && calc.length == *value)
             .unwrap_or_else(|| {
-                self.0.push((value.clone(), gutter));
+                self.0.push(Calc {
+                    length: value.clone(),
+                    inset,
+                    within,
+                });
                 self.0.len() - 1
             });
         // CompactLength reserves the low three bits. This handle is a table
@@ -512,8 +537,12 @@ impl Calcs {
 
     pub(crate) fn resolve(&self, handle: CalcHandle, basis: f32) -> f32 {
         let index = (handle.to_bits() >> 3) as usize - 1;
-        let (length, gutter) = &self.0[index];
-        length.resolve(stylo::CSSPixelLength::new(basis)).px() - gutter
+        let calc = &self.0[index];
+        let length = calc.length.resolve(stylo::CSSPixelLength::new(basis)).px() - calc.inset;
+        match calc.within {
+            Some([least, most]) => length.min(most).max(least),
+            None => length,
+        }
     }
 
     /// A synthetic layout edge consumes part of a specified content-box size.
@@ -530,7 +559,7 @@ impl Calcs {
             stylo::UnpackedLengthPercentage::Length(px) => {
                 LengthPercentage::length(px.px() - gutter)
             }
-            _ => LengthPercentage::calc(self.insert_adjusted(value, gutter)),
+            _ => LengthPercentage::calc(self.insert_adjusted(value, gutter, None)),
         }
     }
 

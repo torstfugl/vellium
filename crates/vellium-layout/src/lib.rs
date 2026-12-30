@@ -47,6 +47,7 @@ mod foresight;
 mod fragments;
 mod inline;
 mod inline_paint;
+mod limits;
 mod motion;
 mod observers;
 mod paint;
