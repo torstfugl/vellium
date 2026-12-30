@@ -34,6 +34,15 @@ test("inline styles keep what paints backgrounds, borders and strokes of text", 
     "webkitTextStrokeColor", "webkitTextStrokeWidth"]) assert.ok(name in style, name);
 });
 
+test("inline styles keep masks by both of their names", () => {
+  const style = inline();
+  style.maskImage = "linear-gradient(#000, transparent)";
+  style.webkitMaskComposite = "xor";
+  assert.equal(style.cssText, "mask-image: linear-gradient(#000, transparent); -webkit-mask-composite: xor;");
+  for (const name of ["mask", "maskClip", "maskComposite", "maskMode", "maskOrigin", "maskPosition", "maskRepeat",
+    "maskSize", "webkitMask", "webkitMaskImage", "webkitMaskPositionX", "webkitMaskSize"]) assert.ok(name in style, name);
+});
+
 test("a property the engine does not know is not a style property", () => {
   const style = inline("column-count: 2; color: red;");
   assert.equal("columnCount" in style, false);

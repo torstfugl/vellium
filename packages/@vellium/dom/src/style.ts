@@ -50,7 +50,8 @@ const properties = new Set(`
   inset-inline inset-inline-end inset-inline-start isolation justify-content justify-items justify-self left
   letter-spacing line-break line-clamp line-height list-style list-style-image list-style-position
   list-style-type margin margin-block margin-block-end margin-block-start margin-bottom margin-inline
-  margin-inline-end margin-inline-start margin-left margin-right margin-top max-block-size max-height
+  margin-inline-end margin-inline-start margin-left margin-right margin-top mask mask-clip mask-composite
+  mask-image mask-mode mask-origin mask-position mask-repeat mask-size max-block-size max-height
   max-inline-size max-width min-block-size min-height min-inline-size min-width mix-blend-mode object-fit
   object-position opacity order outline outline-color outline-offset outline-style outline-width overlay overflow
   overflow-anchor overflow-block overflow-clip-margin overflow-inline overflow-wrap overflow-x overflow-y
@@ -75,7 +76,9 @@ const properties = new Set(`
   -webkit-border-top-left-radius -webkit-border-top-right-radius -webkit-box-orient -webkit-box-shadow
   -webkit-box-sizing -webkit-clip-path -webkit-filter -webkit-flex -webkit-flex-basis -webkit-flex-direction
   -webkit-flex-flow -webkit-flex-grow -webkit-flex-shrink -webkit-flex-wrap -webkit-font-feature-settings
-  -webkit-justify-content -webkit-line-clamp -webkit-order -webkit-perspective -webkit-perspective-origin
+  -webkit-justify-content -webkit-line-clamp -webkit-mask -webkit-mask-clip -webkit-mask-composite
+  -webkit-mask-image -webkit-mask-origin -webkit-mask-position -webkit-mask-position-x
+  -webkit-mask-position-y -webkit-mask-repeat -webkit-mask-size -webkit-order -webkit-perspective -webkit-perspective-origin
   -webkit-text-fill-color -webkit-text-stroke -webkit-text-stroke-color -webkit-text-stroke-width
   -webkit-transform -webkit-transform-origin -webkit-transform-style -webkit-transition
   -webkit-transition-delay -webkit-transition-duration -webkit-transition-property
