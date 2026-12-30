@@ -2091,3 +2091,22 @@ fn a_caret_is_as_tall_as_the_font_also_in_an_empty_field() {
         assert_eq!(inside(empty), (top, height));
     }
 }
+
+#[test]
+fn an_input_has_its_text_again_when_there_is_room() {
+    let pack = Fixture::new("input { padding: 0; border: 0; width: 100% }").pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = super::editor::Edits::new();
+    let around = edits.element(BODY, "div", &[]);
+    let field = edits.element(around, "input", &[]);
+    let value = edits.string("text");
+    edits.record(Opcode::SetValue, field, value, 0);
+    for (width, shown) in [("90px", 4), ("0", 0), ("90px", 4)] {
+        edits.inline_style(around, "width", width);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&frame()).unwrap();
+        assert_eq!(glyphs(&engine.snapshot().0, field).len(), shown, "{width}");
+    }
+}

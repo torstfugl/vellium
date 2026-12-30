@@ -157,6 +157,9 @@ impl Emitter<'_, '_> {
         let containing_rect = around.content;
         let owner = self.tree[node].owner;
         let Some(layout) = inline.layout.as_ref().map(Arc::clone) else {
+            if inline.edit.is_some() {
+                self.out.forget_field(owner);
+            }
             return;
         };
         // Everything is laid out from the paragraph's top, and `put` adds
