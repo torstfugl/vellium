@@ -854,6 +854,25 @@ fn a_relative_inline_box_around_a_long_stack_moves_it() {
     assert_eq!(heights, [still, still + 30, still + 30, still, still + 30]);
 }
 
+/// The padding of an inline box in percent is of the width of the block around
+/// it, also where that has many children.
+#[test]
+fn inline_boxes_with_padding_in_percent_in_a_long_stack() {
+    let pack = Fixture::new(PARAGRAPHS).pack();
+    let mut engines = Engines::new(&pack);
+    let mut edits = Edits::new();
+    let scroll = edits.element(super::BODY, "div", &[("id", "scroll")]);
+    for seed in 0..140 {
+        let inline = edits.element(scroll, "span", &[("style", "padding-top: 5%")]);
+        edits.text(inline, &sentence(seed, 2));
+        let block = edits.element(scroll, "div", &[]);
+        edits.text(block, &sentence(seed, 3));
+    }
+    engines.check(&mut edits, &[scroll], &[], &String::new);
+    let counts = engines.updated.layout_counts();
+    assert_ne!(counts.segments_built, 0, "{counts}");
+}
+
 /// A stack that falls back keeps its flat layout through edits that leave its
 /// children as they are, without being grouped again each time.
 #[test]

@@ -154,7 +154,7 @@ impl Emitter<'_, '_> {
         old_placed: usize,
     ) {
         let parent = around.fragment.expect("a box around the paragraph");
-        let containing_rect = around.content;
+        let containing_width = inline.basis.unwrap_or(0.0);
         let owner = self.tree[node].owner;
         let Some(layout) = inline.layout.as_ref().map(Arc::clone) else {
             if inline.edit.is_some() {
@@ -690,7 +690,7 @@ impl Emitter<'_, '_> {
                 let baseline = own.unwrap_or(baseline);
                 [baseline - ascent, baseline + descent]
             });
-            for slice in slices.finish(blank, containing_rect.size.width, |css, ends, sizes| {
+            for slice in slices.finish(blank, containing_width, |css, ends, sizes| {
                 (self.paints).slice(css, ends, sizes, self.resources, self.images)
             }) {
                 if paint::spans_lines(&slice.css, &slice.style) {
