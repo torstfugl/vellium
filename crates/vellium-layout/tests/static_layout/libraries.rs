@@ -418,3 +418,23 @@ fn a_limit_by_content_follows_text_that_comes_later() {
     edits.flush(&mut [&mut engine]);
     assert_eq!(width(&mut engine, after), limited);
 }
+
+#[test]
+fn focus_scrolls_to_device_pixels() {
+    let css = "body { margin: 0 } #port { overflow: auto; width: 100px; height: 100px }
+        .far { height: 150.4px }";
+    let pack = Fixture::new(css).pack();
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let port = edits.element(BODY, "div", &[("id", "port")]);
+    edits.element(port, "div", &[("class", "far")]);
+    let target = edits.element(port, "div", &[("tabindex", "0"), ("style", "height: 20px")]);
+    edits.element(port, "div", &[("class", "far")]);
+    edits.record(Opcode::Focus, target, 0, 0);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&input()).unwrap();
+    let offsets = engine.scroll_offsets().into_iter();
+    let mut own = offsets.filter(|scroller| scroller.owner == NodeId::from_raw(port));
+    let offset = own.next().expect("a scroll").offset.y;
+    assert!(offset > 0.0 && offset.fract() == 0.0, "{offset}");
+}

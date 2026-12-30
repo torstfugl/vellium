@@ -84,48 +84,6 @@ fn inner_table_paint(style: &mut PaintValues) {
     style.box_paint.outline = Default::default();
 }
 
-/// The content of a scroller, which ends where it scrolls to at most. As in
-/// Chromium that is a whole number of device pixels away, the difference of
-/// both sizes when each is rounded, so that `scrollTop` can reach
-/// `scrollHeight` less `clientHeight`.
-fn scrolled_content(port: Rect, content: Rect, scale: f32, is_field: bool) -> Rect {
-    // Sizes are whole 64ths of a pixel, but for noise in long sums.
-    let snap = |value: f32| ((value * 64.0).round() / 64.0 * scale + 0.5).floor() / scale;
-    let axis = |start: f32, end: f32, from: f32, to: f32| {
-        let (before, after) = ((start - from).max(0.0), (to - end).max(0.0));
-        if before + after < 0.001 {
-            return (from, to);
-        }
-        let all = (snap(before + (end - start) + after) - snap(end - start)).max(0.0);
-        let before = if after == 0.0 {
-            all
-        } else {
-            snap(before).min(all)
-        };
-        let from = if from < start { start - before } else { from };
-        let to = if to > end { end + all - before } else { to };
-        (from, to)
-    };
-    // The caret at the end of a field takes the last part of a pixel.
-    let (left, right) = if is_field {
-        (content.origin.x, content.max_x())
-    } else {
-        axis(
-            port.origin.x,
-            port.max_x(),
-            content.origin.x,
-            content.max_x(),
-        )
-    };
-    let (top, bottom) = axis(
-        port.origin.y,
-        port.max_y(),
-        content.origin.y,
-        content.max_y(),
-    );
-    Rect::new(left, top, right - left, bottom - top)
-}
-
 impl Emitter<'_, '_> {
     /// What an inline SVG draws in its box.
     fn drawing(&mut self, node: Id) -> Option<Arc<vellium_types::fragment::SvgGeometry>> {
@@ -278,7 +236,7 @@ impl Emitter<'_, '_> {
                 Overflow::Auto | Overflow::Scroll | Overflow::Hidden
             )
         };
-        let scale = self.tree.fonts.outline_scale;
+        let pixel = 1.0 / self.tree.fonts.outline_scale;
         let old = self.fragments.nodes.get(&id);
         let is_viewport = kind == FragmentKind::Viewport;
         let scroll_x = is_viewport || scrolling(overflow_x);
@@ -298,7 +256,9 @@ impl Emitter<'_, '_> {
                         generation: position.map_or(0, |scroll| scroll.generation),
                         moved: position.map_or(Point::default(), |scroll| scroll.moved),
                         scrollport,
-                        content: scrolled_content(scrollport, overflow, scale, editable),
+                        content: overflow,
+                        // The caret at the end of a field takes the last part of a pixel.
+                        pixel: [if editable { 0.0 } else { pixel }, pixel],
                         gutter,
                         scroll_x,
                         scroll_y,

@@ -1423,6 +1423,7 @@ fn retained_scroll_moves_sticky_content_and_the_classic_scrollbar() {
         moved: Default::default(),
         scrollport,
         content: Rect::new(5.0, 5.0, 40.0, 520.0),
+        pixel: [0.0; 2],
         gutter: Edges {
             right: 15.0,
             ..Default::default()
@@ -2233,6 +2234,7 @@ fn a_group_takes_no_texture_for_a_clip_on_whole_pixels() {
             owner: parent.owner,
             offset: Point::default(),
             generation: 0,
+            pixel: [0.0; 2],
             moved: Default::default(),
             scrollport: port,
             content: port,
@@ -2925,6 +2927,7 @@ fn a_hovered_scrollbar_shows_through_the_effects_around_it() {
         moved: Default::default(),
         scrollport: Rect::new(110.0, 20.0, 45.0, 200.0),
         content: Rect::new(110.0, 20.0, 45.0, 400.0),
+        pixel: [0.0; 2],
         gutter: Edges {
             right: 15.0,
             ..Default::default()
@@ -3140,6 +3143,7 @@ fn rectangular_static_scroll_reuses_tiles_above_the_exposed_strip() {
         moved: Default::default(),
         scrollport: root.border_box,
         content: Rect::new(0.0, 0.0, 1100.0, 800.0),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,
@@ -3218,6 +3222,7 @@ fn a_long_page_scrolled_by_device_pixels_shifts_its_tiles_at_a_fractional_scale(
         moved: Default::default(),
         scrollport: port,
         content: Rect::new(0.0, 0.0, port.size.width, 60000.0),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,
@@ -3969,6 +3974,7 @@ fn clip_box(scene: &mut Scene, parent: FragmentId, rect: Rect, style: PaintValue
         moved: Default::default(),
         scrollport: rect,
         content: rect,
+        pixel: [0.0; 2],
         gutter: Edges::default(),
         scroll_x: false,
         scroll_y: false,
@@ -4072,6 +4078,7 @@ fn custom_scrollbar_thumb_paints_the_chromium_interaction_colors() {
         moved: Default::default(),
         scrollport: Rect::new(0., 0., 97., 120.),
         content: Rect::new(0., 0., 97., 520.),
+        pixel: [0.0; 2],
         gutter: Edges {
             right: 23.,
             ..Default::default()
@@ -4133,6 +4140,7 @@ fn mac_legacy_scrollbars_inset_the_knob_and_respect_authored_track_colors() {
             moved: Default::default(),
             scrollport: Rect::new(0., 0., 105., 105.),
             content: Rect::new(0., 0., 105., 520.),
+            pixel: [0.0; 2],
             gutter: Edges {
                 right: 15.,
                 ..Default::default()
@@ -4435,6 +4443,7 @@ fn mac_overlay_knob_contrasts_with_its_owner_and_expands_over_content() {
             moved: Default::default(),
             scrollport: Rect::new(0., 0., 120., 120.),
             content: Rect::new(0., 0., 250., 520.),
+            pixel: [0.0; 2],
             gutter: Default::default(),
             scroll_x: true,
             scroll_y: true,
@@ -4501,6 +4510,7 @@ fn fluent_scrollbars_match_windows_chromium() {
                 moved: Default::default(),
                 scrollport: port,
                 content,
+                pixel: [0.0; 2],
                 gutter,
                 scroll_x: true,
                 scroll_y: true,
@@ -4920,6 +4930,7 @@ fn random_changes(gpu: &mut StaticRenderer, scale: f64) {
         moved: Default::default(),
         scrollport: root.border_box,
         content: Rect::new(0.0, 0.0, 1100.0, 1500.0),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,
@@ -5092,6 +5103,7 @@ fn text_beside_a_scrollport_keeps_its_pixels_while_the_port_scrolls() {
         moved: Default::default(),
         scrollport: port_box,
         content: Rect::new(200.0, 0.0, 900.0, 2000.0),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,
@@ -5169,6 +5181,7 @@ fn striped_scroller(scene: &mut Scene, parent: FragmentId, rect: Rect, content: 
         moved: Default::default(),
         scrollport: rect,
         content: Rect::new(rect.origin.x, rect.origin.y, rect.size.width, content),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,
@@ -5423,6 +5436,7 @@ fn scroll_in(node: &mut Fragment, content: f32, offset: f32) {
         moved: Default::default(),
         scrollport: rect,
         content: Rect::new(rect.origin.x, rect.origin.y, rect.size.width, content),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,

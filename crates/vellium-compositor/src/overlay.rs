@@ -447,6 +447,7 @@ mod tests {
                             offset: Point { x: 0.0, y: 30.0 },
                             generation: 1,
                             moved: Default::default(),
+                            pixel: [0.0; 2],
                             gutter: Default::default(),
                             scroll_x: false,
                             scroll_y: true,

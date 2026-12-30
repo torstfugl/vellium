@@ -629,7 +629,7 @@ fn project(
             Box::new(input::ScrollFrame {
                 owner: frame.owner,
                 scrollport: at(frame.scrollport),
-                content: at(frame.content),
+                content: at(frame.reachable()),
                 offset: frame.offset,
                 generation: frame.generation,
                 moved: frame.moved,

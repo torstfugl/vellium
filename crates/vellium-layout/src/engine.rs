@@ -1131,7 +1131,8 @@ impl<'pack> StaticDocument<'pack> {
                 }
                 ScrollCommand::Focus(node) => {
                     for (owner, offset) in self.geometry().focus_scroll(node) {
-                        self.scroll.scroll_to(&mut self.snapshot, owner, offset);
+                        self.scroll
+                            .scroll_to_pixel(&mut self.snapshot, owner, offset);
                     }
                 }
             }

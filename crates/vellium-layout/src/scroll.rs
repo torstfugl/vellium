@@ -336,7 +336,7 @@ pub(crate) fn clamp(frame: &ScrollFrame, point: Point) -> Point {
         }
     };
     let view = frame.scrollport;
-    let content = frame.content;
+    let content = frame.reachable();
     Point {
         x: axis(
             point.x,

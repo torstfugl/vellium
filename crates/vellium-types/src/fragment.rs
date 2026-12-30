@@ -555,11 +555,59 @@ pub struct ScrollFrame {
     pub moved: crate::Point,
     pub scrollport: Rect,
     pub content: Rect,
+    /// The size of a device pixel in each axis, or 0 where the content is
+    /// scrolled to its exact end. See [`Self::reachable`].
+    pub pixel: [f32; 2],
     pub gutter: Edges<f32>,
     pub scroll_x: bool,
     pub scroll_y: bool,
     pub clip_x: bool,
     pub clip_y: bool,
+}
+
+impl ScrollFrame {
+    /// The content as far as it can be scrolled to. As in Chromium the furthest
+    /// offset is a whole number of device pixels, the difference of the sizes of
+    /// the content and the scrollport when each is rounded, so that `scrollTop`
+    /// reaches `scrollHeight` less `clientHeight`.
+    pub fn reachable(&self) -> Rect {
+        let axis = |start: f32, end: f32, from: f32, to: f32, pixel: f32| {
+            let (before, after) = ((start - from).max(0.0), (to - end).max(0.0));
+            if pixel <= 0.0 || before + after == 0.0 {
+                return (from, to);
+            }
+            // Sizes are whole 64ths of a pixel, but for noise in long sums.
+            let snap = |value: f32| {
+                let pixels = (value * 64.0).round() / 64.0 / pixel;
+                (pixels + 0.5).floor() * pixel
+            };
+            let all = (snap(before + (end - start) + after) - snap(end - start)).max(0.0);
+            let before = if after == 0.0 {
+                all
+            } else {
+                snap(before).min(all)
+            };
+            let from = if from < start { start - before } else { from };
+            let to = if to > end { end + all - before } else { to };
+            (from, to)
+        };
+        let (port, content) = (self.scrollport, self.content);
+        let (left, right) = axis(
+            port.origin.x,
+            port.max_x(),
+            content.origin.x,
+            content.max_x(),
+            self.pixel[0],
+        );
+        let (top, bottom) = axis(
+            port.origin.y,
+            port.max_y(),
+            content.origin.y,
+            content.max_y(),
+            self.pixel[1],
+        );
+        Rect::new(left, top, right - left, bottom - top)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

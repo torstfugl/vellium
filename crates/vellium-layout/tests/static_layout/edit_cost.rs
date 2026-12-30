@@ -198,3 +198,12 @@ fn edit_cost_with_backgrounds() {
         );
     }
 }
+
+/// All of the paragraphs are as wide as their text at most.
+#[test]
+#[ignore = "prints timings"]
+fn edit_cost_with_limits() {
+    for blocks in [1000, 10000] {
+        measure(blocks, "p { max-width: fit-content }");
+    }
+}

@@ -452,6 +452,7 @@ fn wheel_presents_new_geometry_without_a_document_commit() {
         moved: Default::default(),
         scrollport: root.border_box,
         content: Rect::new(0.0, 0.0, 200.0, 400.0),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,
@@ -633,6 +634,7 @@ fn nested_wheel_hits_latch_and_echo_to_their_own_documents() {
         moved: Default::default(),
         scrollport: Rect::new(0., 0., size, size),
         content: Rect::new(0., 0., size, size + overflow_y),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,
@@ -728,6 +730,7 @@ fn scrollbar_capture_and_generations_belong_to_the_presented_document() {
             moved: Default::default(),
             scrollport: Rect::new(0., 0., size - 15., size),
             content: Rect::new(0., 0., size - 15., size + 400.),
+            pixel: [0.0; 2],
             gutter: vellium_types::fragment::Edges {
                 right: 15.,
                 ..Default::default()
@@ -1053,6 +1056,7 @@ fn scrolled(offset: f32, generation: u64, revision: u64) -> FragmentTree {
         moved: Point { x: 0.0, y: offset },
         scrollport: root.border_box,
         content: Rect::new(0.0, 0.0, 200.0, 400.0),
+        pixel: [0.0; 2],
         gutter: Default::default(),
         scroll_x: false,
         scroll_y: true,
