@@ -21,7 +21,7 @@ use super::{
     transform_overflow_tests::sizes,
 };
 
-const MONO: &[u8] = include_bytes!(
+pub(super) const MONO: &[u8] = include_bytes!(
     "../../../../tests/reftests/cases/r1/_assets/fonts/LiberationMono-Regular.woff2"
 );
 

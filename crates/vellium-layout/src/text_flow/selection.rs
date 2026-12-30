@@ -40,7 +40,9 @@ impl SelectionSpan<'_> {
     }
 
     pub(crate) fn pieces(&self, push: &mut impl FnMut(FragmentId, Rect)) {
-        self.flow.pieces(self.bytes.clone(), self.object, push);
+        let bytes = self.bytes.clone();
+        self.flow
+            .pieces(bytes, self.object, super::PieceHeight::Font, push);
     }
 }
 
@@ -205,6 +207,69 @@ impl Flows {
             paragraphs.extend(spans.iter().map(|span| span.paragraph));
         }
         (paragraphs.len() <= MAX).then_some(paragraphs)
+    }
+
+    /// The paragraph that a selection ends in, or the last one before its end.
+    pub(crate) fn last_paragraph(
+        &self,
+        document: &Document,
+        range: SelectionRange,
+    ) -> Option<FlowId> {
+        let (anchor, focus) = (range.anchor, range.focus);
+        let is_backward = path(document, anchor)? > path(document, focus)?;
+        let (mut node, offset) = if is_backward { anchor } else { focus };
+        let mut index = offset as usize;
+        if document.is_text(node) {
+            let mut runs = self.runs(node).iter().filter(|(id, run)| {
+                let first = self[*id].sources.get(run.start as usize);
+                first.is_some_and(|source| source.range.start_utf16 <= offset)
+            });
+            if let Some(&(id, _)) = runs.next_back() {
+                return Some(id);
+            }
+            index = 0;
+        } else if index == 0 {
+            // It is where the text in the element starts.
+            let children = document.children(node)?.iter().rev().copied();
+            if let Some(id) = self.outer_paragraph(document, children.collect(), false) {
+                return Some(id);
+            }
+        }
+        loop {
+            let before = document.children(node).and_then(|all| all.get(..index));
+            let before = before.unwrap_or_default().to_vec();
+            if let Some(id) = self.outer_paragraph(document, before, true) {
+                return Some(id);
+            }
+            let parent = document.parent(node)?;
+            let siblings = document.children(parent)?;
+            index = siblings.iter().position(|&child| child == node)?;
+            node = parent;
+        }
+    }
+
+    /// The paragraph of the first or last text in some nodes, of which the
+    /// first or last is at the end of the list.
+    fn outer_paragraph(
+        &self,
+        document: &Document,
+        mut pending: Vec<NodeId>,
+        is_last: bool,
+    ) -> Option<FlowId> {
+        while let Some(node) = pending.pop() {
+            let runs = self.runs(node);
+            let found = if is_last { runs.last() } else { runs.first() };
+            if let Some(&(id, _)) = found {
+                return Some(id);
+            }
+            let children = document.children(node).unwrap_or_default().iter().copied();
+            if is_last {
+                pending.extend(children);
+            } else {
+                pending.extend(children.rev());
+            }
+        }
+        None
     }
 
     /// The spans of a selection that are in the given paragraphs.

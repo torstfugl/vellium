@@ -15,6 +15,7 @@ use vellium_mirror::Document;
 use vellium_style::Cascade;
 use vellium_types::{
     NodeId, Rect,
+    engine::{Direction, MeasureText},
     fragment::{
         Clip, ClipShape, DecorationKind, DecorationStyle, Edges, Fragment, FragmentContent,
         FragmentId, FragmentKind, GeometryBox, LengthPercentage, PaintColor,
@@ -25,7 +26,7 @@ use super::{Emitter, text_line::Line};
 use crate::{
     paint,
     text_flow::{
-        FlowId,
+        FlowId, PieceHeight,
         selection::{SelectionRange, SelectionSpan},
     },
 };
@@ -144,6 +145,9 @@ struct Layer {
     line: Option<Line>,
 }
 
+/// The order of the selection, which is over all other highlights.
+const SELECTION: usize = usize::MAX;
+
 struct Piece {
     node: NodeId,
     rect: Rect,
@@ -165,7 +169,20 @@ pub(super) struct Span {
     bytes: Range<usize>,
     node: NodeId,
     object: bool,
+    /// It is of the selection, which goes on after the paragraph.
+    goes_on: bool,
     layer: Layer,
+}
+
+impl Span {
+    fn piece(&self, rect: Rect) -> Piece {
+        Piece {
+            node: self.node,
+            rect,
+            order: self.order,
+            layer: self.layer,
+        }
+    }
 }
 
 /// The highlights of each paragraph, sorted so that equal ones compare equal.
@@ -184,6 +201,8 @@ pub(super) struct Mark {
 pub(super) struct Painted {
     paragraphs: HashMap<FlowId, Mark>,
     selection: Option<SelectionRange>,
+    /// The paragraph that the selection ends in, which is not marked at its end.
+    last: Option<FlowId>,
 }
 
 fn collect(
@@ -203,9 +222,19 @@ fn collect(
             order,
             node: span.node,
             object: span.is_object(),
+            goes_on: false,
             layer: layer(owner),
             bytes: span.bytes,
         });
+    }
+}
+
+/// Notes in the spans of a selection which paragraphs it goes on after.
+fn note_breaks(wanted: &mut Wanted, last: Option<FlowId>) {
+    for (id, spans) in wanted {
+        for span in spans.iter_mut().filter(|span| span.order == SELECTION) {
+            span.goes_on = last != Some(*id);
+        }
     }
 }
 
@@ -294,7 +323,11 @@ impl Emitter<'_, '_> {
             .then(|| SelectionRange::new(self.document, sel.anchor, sel.focus))
     }
 
-    fn all_highlights(&mut self, selection: Option<SelectionRange>) -> Wanted {
+    fn all_highlights(
+        &mut self,
+        selection: Option<SelectionRange>,
+        last: Option<FlowId>,
+    ) -> Wanted {
         let mut wanted = Wanted::new();
         let document = self.document;
         let mut styles = HashMap::new();
@@ -327,10 +360,11 @@ impl Emitter<'_, '_> {
             collect(
                 document,
                 spans,
-                usize::MAX,
+                SELECTION,
                 selection_layer(document, self.cascade),
                 &mut wanted,
             );
+            note_breaks(&mut wanted, last);
         }
         sorted(wanted)
     }
@@ -357,6 +391,8 @@ impl Emitter<'_, '_> {
         let selection = self.highlighted_selection();
         let new = selection.filter(|_| document.highlights.is_empty());
         let old = std::mem::replace(&mut self.out.marks.painted.selection, new);
+        let last = selection.and_then(|sel| self.out.flows.last_paragraph(document, sel));
+        let old_last = std::mem::replace(&mut self.out.marks.painted.last, last);
         let between = match (old, new) {
             (Some(old), Some(new)) if stable => {
                 self.out.flows.paragraphs_between(document, old, new)
@@ -365,18 +401,20 @@ impl Emitter<'_, '_> {
         };
         let (mut wanted, affected) = if let (Some(mut between), Some(sel)) = (between, new) {
             between.extend(flows.emitted.iter().chain(&flows.moved).chain(&composed));
+            between.extend([old_last, last].into_iter().flatten());
             let spans = self.out.flows.selection_spans_in(document, sel, &between);
             let mut wanted = Wanted::new();
             collect(
                 document,
                 spans,
-                usize::MAX,
+                SELECTION,
                 selection_layer(document, self.cascade),
                 &mut wanted,
             );
+            note_breaks(&mut wanted, last);
             (sorted(wanted), between)
         } else {
-            let wanted = self.all_highlights(selection);
+            let wanted = self.all_highlights(selection, last);
             let painted = &self.out.marks.painted.paragraphs;
             let affected: BTreeSet<_> = painted.keys().chain(wanted.keys()).copied().collect();
             (wanted, affected)
@@ -416,18 +454,22 @@ impl Emitter<'_, '_> {
         for (id, spans) in wanted {
             let mut lines = BTreeMap::<FragmentId, Vec<Piece>>::new();
             for span in &spans {
+                let height = if span.order == SELECTION {
+                    PieceHeight::Line
+                } else {
+                    PieceHeight::Font
+                };
+                let bytes = span.bytes.clone();
                 self.out
                     .flows
-                    .pieces(id, span.bytes.clone(), span.object, &mut |line, rect| {
+                    .pieces(id, bytes, span.object, height, &mut |line, rect| {
                         if rect.size.width > 0. {
-                            lines.entry(line).or_default().push(Piece {
-                                node: span.node,
-                                rect,
-                                order: span.order,
-                                layer: span.layer,
-                            });
+                            lines.entry(line).or_default().push(span.piece(rect));
                         }
                     });
+            }
+            for (line, piece) in self.selected_breaks(id, &spans) {
+                lines.entry(line).or_default().push(piece);
             }
             let mut extras = Vec::new();
             for (line, pieces) in lines {
@@ -436,6 +478,51 @@ impl Emitter<'_, '_> {
             let mark = Mark { spans, extras };
             self.out.marks.painted.paragraphs.insert(id, mark);
         }
+    }
+
+    /// The marks of the line breaks in a selection, which browsers draw as wide
+    /// as a space.
+    fn selected_breaks(&mut self, id: FlowId, spans: &[Span]) -> Vec<(FragmentId, Piece)> {
+        let mut selected = spans.iter().filter(|span| span.order == SELECTION);
+        let Some(first) = selected.next() else {
+            return Vec::new();
+        };
+        let last = selected.next_back().unwrap_or(first);
+        let bytes = first.bytes.start..last.bytes.end;
+        let mut ends = Vec::new();
+        self.out
+            .flows
+            .selected_breaks(id, bytes, last.goes_on, &mut |line, rect, rtl| {
+                ends.push((line, rect, rtl));
+            });
+        if ends.is_empty() {
+            return Vec::new();
+        }
+        let document = self.document;
+        let owner = document.flat_parent(last.node).unwrap_or(last.node);
+        let Some(css) = document.computed_style(owner) else {
+            return Vec::new();
+        };
+        let space = self.tree.fonts.measure(
+            MeasureText {
+                font_css: "",
+                text: &[u16::from(b' ')],
+                direction: Direction::Ltr,
+                letter_spacing: "",
+                word_spacing: 0.0,
+                font_environment: Some(owner),
+            },
+            &css,
+        );
+        let width = space.width as f32;
+        let marks = ends.into_iter().map(|(line, mut rect, rtl)| {
+            rect.size.width = width;
+            if rtl {
+                rect.origin.x -= width;
+            }
+            (line, last.piece(rect))
+        });
+        marks.collect()
     }
 
     fn paint_line(

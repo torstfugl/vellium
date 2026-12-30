@@ -457,7 +457,8 @@ fn text_in_a_relative_inline_box_is_found_where_it_is_painted() {
         .values()
         .find(|fragment| matches!(fragment.content, FragmentContent::EditingRect(_)))
         .expect("a painted selection");
-    assert!(close(&[highlight.border_box], &[[68.0, 46.0, 6.67, 14.0]]));
+    // In Chromium it starts at the top of the line that the text moved from.
+    assert!(close(&[highlight.border_box], &[[68.0, 0.0, 6.67, 60.0]]));
     assert_eq!(tree.nodes[&highlight.parent.unwrap()].owner.raw(), sup);
 }
 

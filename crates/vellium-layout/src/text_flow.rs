@@ -194,10 +194,24 @@ impl Flows {
         id: FlowId,
         bytes: Range<usize>,
         object: bool,
+        height: PieceHeight,
         push: &mut impl FnMut(FragmentId, Rect),
     ) {
         if let Some(flow) = self.flows.get(id.into()) {
-            flow.pieces(bytes, object, push);
+            flow.pieces(bytes, object, height, push);
+        }
+    }
+
+    /// See [`Flow::selected_breaks`].
+    pub fn selected_breaks(
+        &self,
+        id: FlowId,
+        bytes: Range<usize>,
+        goes_on: bool,
+        push: &mut impl FnMut(FragmentId, Rect, bool),
+    ) {
+        if let Some(flow) = self.flows.get(id.into()) {
+            flow.selected_breaks(bytes, goes_on, push);
         }
     }
 
@@ -321,9 +335,14 @@ impl Flows {
             let end_byte = last.map_or(head.byte as usize, |source| flow.end_of(source));
             let before = rects.len();
             if start < end && start_byte < end_byte {
-                flow.pieces(start_byte..end_byte, false, &mut |_, rect| {
-                    rects.push((flow.fragment, rect));
-                });
+                flow.pieces(
+                    start_byte..end_byte,
+                    false,
+                    PieceHeight::Font,
+                    &mut |_, rect| {
+                        rects.push((flow.fragment, rect));
+                    },
+                );
             }
             if rects.len() == before {
                 // A collapsed position attaches to the next character, or to
@@ -375,6 +394,14 @@ impl Flows {
         }
         .at(hit)
     }
+}
+
+/// How high the boxes of highlighted text are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PieceHeight {
+    Font,
+    /// As high as the line too, as browsers paint a selection.
+    Line,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -488,9 +515,57 @@ impl Flow {
         stops
     }
 
-    fn pieces(&self, bytes: Range<usize>, object: bool, push: &mut impl FnMut(FragmentId, Rect)) {
+    /// The end of each line that a selection of `bytes` goes on after, which
+    /// Chromium marks with the width of a space: where it is, as a line down
+    /// the whole line, and whether the mark goes to the left. `goes_on` tells
+    /// that the selection goes on after the paragraph.
+    fn selected_breaks(
+        &self,
+        bytes: Range<usize>,
+        goes_on: bool,
+        push: &mut impl FnMut(FragmentId, Rect, bool),
+    ) {
+        let last = self.lines.len().saturating_sub(1);
+        let rtl = self.layout.is_rtl();
         for (index, (line, &id)) in self.painted_lines().zip(&self.lines).enumerate() {
-            let mut push = |inside: Option<FragmentId>, rect: Rect| {
+            let range = line.text_range();
+            let is_broken = index != last || self.text[range.clone()].ends_with('\n');
+            if range.end <= bytes.start || bytes.end < range.end || !is_broken && !goes_on {
+                continue;
+            }
+            let metrics = line.metrics();
+            let start = metrics.inline_min_coord + metrics.offset;
+            let stops = self.stops(index, &line).into_iter();
+            let mut shown =
+                stops.filter(|s| !matches!(s.kind, StopKind::Newline | StopKind::Empty));
+            let last = if rtl { shown.next() } else { shown.next_back() };
+            let (mut top, mut bottom) = (metrics.block_min_coord, metrics.block_max_coord);
+            let mut x = start;
+            if let Some(stop) = last {
+                x = if rtl { stop.x.start } else { stop.x.end };
+                let (text, height) = Vertical::new(&line).of(&stop);
+                (top, bottom) = (top.min(text), bottom.max(text + height));
+            }
+            let rect = Rect::new(x, top, 0.0, bottom - top);
+            push(id, self.place(rect), rtl);
+        }
+    }
+
+    fn pieces(
+        &self,
+        bytes: Range<usize>,
+        object: bool,
+        height: PieceHeight,
+        push: &mut impl FnMut(FragmentId, Rect),
+    ) {
+        for (index, (line, &id)) in self.painted_lines().zip(&self.lines).enumerate() {
+            let metrics = *line.metrics();
+            let mut push = |inside: Option<FragmentId>, mut rect: Rect| {
+                if height == PieceHeight::Line && !object {
+                    let bottom = rect.max_y().max(metrics.block_max_coord);
+                    rect.origin.y = rect.origin.y.min(metrics.block_min_coord);
+                    rect.size.height = bottom - rect.origin.y;
+                }
                 push(inside.unwrap_or(id), self.place(rect));
             };
             let range = line.text_range();

@@ -10,11 +10,12 @@ use vellium_types::{
     engine::{
         CssLength, DocumentEngine, FrameInput, IntersectionOptions, Query, QueryValue, ResizeBox,
     },
+    fragment::FragmentContent,
     journal::Opcode,
     render::{ResourceMessage, resource_channel},
 };
 
-use super::{BODY, Fixture, editor::Edits, query_tests::input};
+use super::{BODY, Fixture, editor::Edits, pages::MONO, query_tests::input};
 
 fn open(pack: &Pack) -> (StaticDocument<'_>, mpsc::Receiver<ResourceMessage>) {
     let (send, updates) = resource_channel();
@@ -303,4 +304,57 @@ fn a_line_with_only_a_break_is_as_high_as_one_with_text() {
     let mut height = |node| rect(&mut engine, &frame, node).size.height;
     assert_eq!([height(text), height(blank)], [19.59375; 2]);
     assert_eq!(height(kept), 39.1875);
+}
+
+/// Lexical and TipTap leave the selection of their text to the browser.
+#[test]
+fn a_selection_is_as_high_as_its_lines_and_marks_their_ends() {
+    let fixture = Fixture::new(
+        "@font-face { font-family: Mono; src: url(/mono.woff2) }
+         body { margin: 0; font: 16px/30px Mono } p { margin: 10px }",
+    );
+    let pack = fixture.pack_with_assets(&[("/mono.woff2", 5, MONO)]);
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let first = edits.element(BODY, "p", &[]);
+    let one = edits.text(first, "one");
+    edits.element(first, "br", &[]);
+    edits.element(first, "br", &[]);
+    edits.text(first, "two");
+    let second = edits.element(BODY, "p", &[]);
+    let end = edits.text(second, "three");
+    let mut painted = |edits: &mut Edits, end: (u32, u32)| {
+        edits.select((one, 1), end);
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&input()).unwrap();
+        let nodes = engine.snapshot().0.nodes.values();
+        let mut rects: Vec<_> = nodes
+            .filter(|fragment| matches!(fragment.content, FragmentContent::EditingRect(_)))
+            .map(|fragment| fragment.border_box)
+            .map(|r| [r.origin.x, r.origin.y, r.size.width, r.size.height].map(f32::round))
+            .collect();
+        rects.sort_by(|a, b| (a[1], a[0]).partial_cmp(&(b[1], b[0])).unwrap());
+        rects
+    };
+    let space = 10.0;
+    let blank = [10.0, 40.0, space, 30.0];
+    let start = [
+        [20.0, 10.0, 2.0 * space - 1.0, 30.0],
+        [39.0, 10.0, space, 30.0],
+        blank,
+    ];
+    // Where the selection ends the line is not marked.
+    let two = painted(&mut edits, (first, 4));
+    assert_eq!(
+        two,
+        [start.as_slice(), &[[10.0, 70.0, 29.0, 30.0]]].concat()
+    );
+    let both = painted(&mut edits, (end, 2));
+    let rest = [
+        [10.0, 70.0, 29.0, 30.0],
+        [39.0, 70.0, space, 30.0],
+        [10.0, 110.0, 19.0, 30.0],
+    ];
+    assert_eq!(both, [start.as_slice(), &rest].concat());
+    assert_eq!(painted(&mut edits, (first, 4)), two);
 }
