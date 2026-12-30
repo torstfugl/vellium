@@ -2219,6 +2219,55 @@ fn a_mask_also_cuts_the_backdrop() {
 }
 
 #[test]
+fn a_group_takes_no_texture_for_a_clip_on_whole_pixels() {
+    let Some(mut gpu) = gpu() else { return };
+    let mut draw = |port: Rect, radius: f32| {
+        let mut scene = Scene::new([256, 256], 1.0, PaintValues::default());
+        let mut style = PaintValues::default();
+        style.box_paint.radii = [Position2D {
+            x: length(radius),
+            y: length(radius),
+        }; 4];
+        let parent = scene.add(ROOT, port, style);
+        parent.scroll = Some(Box::new(ScrollFrame {
+            owner: parent.owner,
+            offset: Point::default(),
+            generation: 0,
+            moved: Default::default(),
+            scrollport: port,
+            content: port,
+            gutter: Default::default(),
+            scroll_x: false,
+            scroll_y: false,
+            clip_x: true,
+            clip_y: true,
+        }));
+        let parent = parent.id;
+        let mut style = solid(color(0.0, 0.0, 1.0));
+        style.properties.opacity = 0.5;
+        scene.add(parent, Rect::new(0.0, 0.0, 200.0, 200.0), style);
+        let pixels = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        pixels.near(100, 100, [128, 128, 255, 255], 1);
+        pixels.near(100, 51, [128, 128, 255, 255], 1);
+        assert_eq!(pixels.at(100, 48), WHITE);
+        assert_eq!(pixels.at(48, 100), WHITE);
+        assert_eq!(pixels.at(51, 51) == WHITE, radius > 0.0);
+        let report = gpu.device().generate_allocator_report()?;
+        let targets = report.allocations.iter();
+        Some(
+            targets
+                .filter(|a| a.name == "vellium static render target")
+                .count(),
+        )
+    };
+    let square = Rect::new(50.0, 50.0, 180.0, 180.0);
+    let on_pixels = draw(square, 0.0);
+    // The soft edges of round corners take one more.
+    assert_eq!(draw(square, 20.0), on_pixels.map(|targets| targets + 1));
+    assert_eq!(draw(square, 0.0), on_pixels);
+}
+
+#[test]
 fn a_small_effect_takes_small_textures() {
     let Some(mut gpu) = gpu() else { return };
     let mut scene = Scene::new([1600, 1200], 1.0, PaintValues::default());

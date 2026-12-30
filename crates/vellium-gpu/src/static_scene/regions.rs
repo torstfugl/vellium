@@ -20,7 +20,8 @@ pub(super) struct Regions {
     pub inside: Vec<Vec<PixelRect>>,
     /// What has to be right in the group around it once it is drawn there.
     pub outside: Vec<Vec<PixelRect>>,
-    /// The bounds of its clips up to those of the group around it.
+    /// The bounds of its clips up to those of the group around it. Nothing of
+    /// the group shows outside of them.
     pub clips: Vec<Option<PixelRect>>,
     /// Where its backdrop filter shows, inside its clips.
     pub backdrops: Vec<Option<PixelRect>>,

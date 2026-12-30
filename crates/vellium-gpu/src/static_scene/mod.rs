@@ -1024,7 +1024,7 @@ impl StaticRenderer {
             &self.queue,
             &self.resources,
             (frame, &visible, drawn),
-            (&paths, matrices),
+            (&paths, matrices, &regions.clips),
             &self.placeholder,
             &mut self.warned_3d,
         )

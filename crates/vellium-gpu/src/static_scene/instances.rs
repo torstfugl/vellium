@@ -7,10 +7,10 @@ use std::{
 
 use bytemuck::{Pod, Zeroable};
 use vellium_paint::{
-    BorderStyle, ClipId, ClipShape, CommittedFrame, DisplayItem, EffectId, GradientGeometry,
-    ImagePiece, ImageSource, InversePlane, Matrix, Primitive, PropertyRefs, PropertyTrees,
-    RoundedRect, SamplingMode, ScrollbarArrow, ScrollbarMark, pixel_aligned, project_bounds,
-    resolve_gradient,
+    BorderStyle, ClipId, ClipShape, CommittedFrame, DisplayItem, EffectId, Gradient,
+    GradientGeometry, ImagePiece, ImageSource, InversePlane, Matrix, Primitive, PropertyRefs,
+    PropertyTrees, RoundedRect, SamplingMode, ScrollbarArrow, ScrollbarMark, pixel_aligned,
+    project_bounds, resolve_gradient,
 };
 use vellium_types::{
     Point, Rect, Size,
@@ -281,7 +281,7 @@ impl Prepared {
         queue: &wgpu::Queue,
         resources: &Resources,
         (frame, visible, drawn): (&CommittedFrame, &[bool], PixelRect),
-        (paths, matrices): (&Paths, Vec<Matrix>),
+        (paths, matrices, effect_areas): (&Paths, Vec<Matrix>, &[Option<PixelRect>]),
         placeholder: &wgpu::TextureView,
         warned_3d: &mut HashSet<FragmentId>,
     ) -> Result<Self, Error> {
@@ -757,10 +757,15 @@ impl Prepared {
                 clip: effect.clip,
                 ..Default::default()
             };
-            let composite = (index != 0 && effect.clip != stop).then(|| {
+            // Most clips end on whole pixels, and only what is inside of them is
+            // brought into the group around this one.
+            let cut = effect_areas[index].map_or(stop, |area| {
+                scene.first_cut(effect.clip, stop, area, props, scale)
+            });
+            let composite = (index != 0 && cut != stop).then(|| {
                 scene.push_mask(
                     RoundedRect::new(viewport_rect, Default::default()),
-                    basic,
+                    PropertyRefs { clip: cut, ..basic },
                     stop,
                     scale,
                 )
@@ -1423,6 +1428,8 @@ impl Ramps {
     ) -> Result<Self, Error> {
         let mut rows = HashMap::new();
         let mut data = Vec::new();
+        // Many boxes can have the same gradient, such as those in a list.
+        let mut known: Vec<(Gradient, u32, [f32; 2])> = Vec::new();
         for (index, item) in list.iter().enumerate().filter(|(index, _)| visible[*index]) {
             let world = matrices[item.properties.transform.0 as usize];
             let (image, tile) = match &item.primitive {
@@ -1453,9 +1460,24 @@ impl Ramps {
                 tile.rect.origin = snap_box(tile.rect, world, scale).origin;
             }
             let gradient = resolve_gradient(value, tile.rect);
-            let row = (data.len() / (RAMP_WIDTH * 4)) as u32;
-            let (range, bytes) = gradient_ramp(&gradient);
-            data.extend(bytes);
+            let same = |(other, ..): &&(Gradient, u32, [f32; 2])| {
+                other.stops == gradient.stops
+                    && *other
+                        == Gradient {
+                            geometry: other.geometry,
+                            ..gradient.clone()
+                        }
+            };
+            let (row, range) = match known.iter().find(same) {
+                Some(&(_, row, range)) => (row, range),
+                None => {
+                    let row = (data.len() / (RAMP_WIDTH * 4)) as u32;
+                    let (range, bytes) = gradient_ramp(&gradient);
+                    data.extend(bytes);
+                    known.push((gradient.clone(), row, range));
+                    (row, range)
+                }
+            };
             rows.insert(
                 index,
                 Ramp {
