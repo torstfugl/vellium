@@ -184,6 +184,9 @@ impl Random {
                     "[type=text s]",
                     "[dir=rtl]",
                     "[dir=RTL]",
+                    "[style]",
+                    "[style*=width]",
+                    "[style='--a: 7px;']",
                     "[lang|=en]",
                     ":lang(en)",
                     ":lang(de)",
@@ -938,6 +941,44 @@ fn a_page_after_edits_of_each_kind_is_like_a_new_page() {
     ];
     let document = "@media (width > 500px) { div:hover * { width: var(--a, 2px) } }";
     assert_restyled([document, "span:empty { height: 5px }"], &edits);
+}
+
+/// Script sets declarations without writing the attribute, and a selector sees
+/// them all the same.
+#[test]
+fn rules_for_the_style_attribute_see_what_script_declares() {
+    let build = [
+        Edit::Insert(BODY, 100, None),
+        Edit::Insert(100, 101, None),
+        Edit::Insert(BODY, 104, None),
+        set(100, "class", "a"),
+        Edit::Update,
+    ];
+    let inline = |name, value: &str| Edit::Inline(100, name, value.to_owned(), false);
+    let edits = [
+        inline("width", "3px"),
+        inline("width", ""),
+        set(100, "style", "width: 9px"),
+        inline("width", "3px"),
+        Edit::Attr(100, "style", None),
+    ];
+    for rule in [
+        "[style] div { height: 5px }",
+        "[style] + div { height: 5px }",
+        "[style='width: 3px;'] > div { height: 5px }",
+        "[style=''] ~ div { height: 5px }",
+        "body:has([style*=width]) { height: 5px }",
+        "div:nth-child(1 of :not([style])) { height: 5px }",
+        ".a:not([style]) div { height: 5px }",
+    ] {
+        for count in 1..=edits.len() {
+            let mut steps = build.to_vec();
+            for edit in &edits[..count] {
+                steps.extend([edit.clone(), Edit::Update]);
+            }
+            assert_restyled([rule, ""], &steps);
+        }
+    }
 }
 
 /// What a slot takes is not in the tree of the rule that styles it.

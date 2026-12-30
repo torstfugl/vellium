@@ -1330,6 +1330,8 @@ class ElementStyle implements InlineStyle {
     if (oldValue === null) viewsOf(element).unsyncedStyle = true;
     const journal = journalFor(element);
     if (journal !== null) {
+      // Without a change to a property, only selectors see the new text.
+      if (changes.size === 0 && text !== oldValue) journal.record(Opcode.SetAttr, nodeId(element), journal.intern(AtomKind.Attribute, "style"), text);
       for (const [name, declaration] of changes) {
         const property = journal.intern(AtomKind.CssProperty, name);
         journal.record(Opcode.SetStyle, nodeId(element), property, declaration.value, declaration.important ? STYLE_IMPORTANT : 0);
@@ -1432,6 +1434,13 @@ export class Element extends ParentNode {
   }
 
   get outerHTML(): string { return documents.get(this.ownerDocument)!.html ? serializeHTML(this) : serializeXML(this); }
+  set outerHTML(value: string) {
+    const parent = this.parentNode;
+    if (parent === null) return;
+    if (implementsNode(parent, Document)) fail("NoModificationAllowedError", "The element's parent is the document");
+    const context = implementsNode(parent, Element) ? parent : this.ownerDocument.createElement("body");
+    mutate(parent, parseMarkup(context, value == null ? "" : String(value)), this, [this]);
+  }
 
   get id(): string { return this.getAttributeNS(null, "id") ?? ""; }
   set id(value: string) { reflectAttribute(this, "id", String(value)); }

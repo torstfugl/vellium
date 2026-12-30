@@ -446,14 +446,35 @@ fn element_state(element: &Element, inherited_disabled: bool) -> ElementState {
     state
 }
 
-fn snapshot(previous: &ElementSnapshot, new: &Element) -> ServoElementSnapshot {
+fn is_style(attr: &super::Attribute) -> bool {
+    attr.namespace == ns!() && attr.name == markup5ever::local_name!("style")
+}
+
+fn identifier(namespace: &Namespace, name: &LocalName) -> AttrIdentifier {
+    AttrIdentifier {
+        local_name: GenericAtomIdent(name.clone()),
+        name: GenericAtomIdent(name.clone()),
+        namespace: GenericAtomIdent(namespace.clone()),
+        prefix: None,
+    }
+}
+
+/// `sees_style` says that a rule depends on the `style` attribute.
+fn snapshot(
+    previous: &ElementSnapshot,
+    new: &Element,
+    sees_style: bool,
+    quirks: QuirksMode,
+) -> ServoElementSnapshot {
     let old = &previous.element;
     let mut result = ServoElementSnapshot::new();
     result.state = Some(element_state(old, previous.inherited_disabled));
-    if old.attrs != new.attrs {
+    let old_style = (sees_style && old.inline != new.inline).then(|| style_text(old, quirks));
+    if old.attrs != new.attrs || old_style.is_some() {
         result.attrs = Some(
             old.attrs
                 .iter()
+                .filter(|attr| old_style.is_none() || !is_style(attr))
                 .map(|attr| {
                     let value = match &*attr.name {
                         "id" => SnapshotAttr::from_atomic(attr.scalar.clone()),
@@ -462,18 +483,22 @@ fn snapshot(previous: &ElementSnapshot, new: &Element) -> ServoElementSnapshot {
                         }
                         _ => SnapshotAttr::String(attr.scalar.clone()),
                     };
-                    (
-                        AttrIdentifier {
-                            local_name: GenericAtomIdent(attr.name.clone()),
-                            name: GenericAtomIdent(attr.name.clone()),
-                            namespace: GenericAtomIdent(attr.namespace.clone()),
-                            prefix: None,
-                        },
-                        value,
-                    )
+                    (identifier(&attr.namespace, &attr.name), value)
                 })
+                .chain(old_style.iter().flatten().map(|text| {
+                    (
+                        identifier(&ns!(), &markup5ever::local_name!("style")),
+                        SnapshotAttr::String(text.clone().into_owned()),
+                    )
+                }))
                 .collect(),
         );
+        if old_style.is_some_and(|old| old != style_text(new, quirks)) {
+            result
+                .changed_attrs
+                .push(GenericAtomIdent(markup5ever::local_name!("style")));
+            result.other_attributes_changed = true;
+        }
         for attr in old.attrs.iter().chain(&new.attrs) {
             if old.attr(&attr.namespace, &attr.name) != new.attr(&attr.namespace, &attr.name)
                 && !result
@@ -630,6 +655,32 @@ fn inline_style(
     url: &UrlExtraData,
     quirks: QuirksMode,
 ) -> Option<Arc<Locked<PropertyDeclarationBlock>>> {
+    let block = declared_inline(element, url, quirks);
+    (!block.declarations().is_empty()).then(|| Arc::new(lock.wrap(block)))
+}
+
+/// The `style` attribute as a selector sees it. The declarations that script
+/// sets one by one do not write the attribute, so its text is made here.
+fn style_text(element: &Element, quirks: QuirksMode) -> Option<Cow<'_, str>> {
+    let attr = element.attr(&ns!(), &markup5ever::local_name!("style"));
+    if element.inline.is_empty() {
+        return attr.map(|attr| Cow::Borrowed(attr.scalar.as_str()));
+    }
+    // A URL goes into the text as it was written.
+    static BASE: std::sync::LazyLock<UrlExtraData> = std::sync::LazyLock::new(|| {
+        UrlExtraData::from(url::Url::parse("about:blank").expect("a valid URL"))
+    });
+    let mut text = String::new();
+    let block = declared_inline(element, &BASE, quirks);
+    let _ = block.to_css(&mut text);
+    Some(Cow::Owned(text))
+}
+
+fn declared_inline(
+    element: &Element,
+    url: &UrlExtraData,
+    quirks: QuirksMode,
+) -> PropertyDeclarationBlock {
     let parse = |input| parse_style_attribute(input, url, None, quirks, CssRuleType::Style);
     let mut block = element
         .attr(&ns!(), &markup5ever::local_name!("style"))
@@ -669,7 +720,7 @@ fn inline_style(
             block.extend(declarations.drain(), importance);
         }
     }
-    (!block.declarations().is_empty()).then(|| Arc::new(lock.wrap(block)))
+    block
 }
 
 impl PartialEq for NodeRef<'_> {
@@ -833,13 +884,25 @@ impl SelectorElement for NodeRef<'_> {
         name: &GenericAtomIdent<markup5ever::LocalNameStaticSet>,
         operation: &AttrSelectorOperation<&AtomString>,
     ) -> bool {
-        self.element().attrs.iter().any(|attr| {
+        let element = self.element();
+        element.attrs.iter().any(|attr| {
             let namespace_matches = match namespace {
                 NamespaceConstraint::Any => true,
                 NamespaceConstraint::Specific(ns) => attr.namespace == ns.0,
             };
-            namespace_matches && attr.name == name.0 && operation.eval_str(&attr.scalar)
-        })
+            namespace_matches
+                && attr.name == name.0
+                && (element.inline.is_empty() || !is_style(attr))
+                && operation.eval_str(&attr.scalar)
+        }) || !element.inline.is_empty()
+            && name.0 == markup5ever::local_name!("style")
+            && match namespace {
+                NamespaceConstraint::Any => true,
+                NamespaceConstraint::Specific(namespace) => namespace.0 == ns!(),
+            }
+            && (matches!(operation, AttrSelectorOperation::Exists)
+                || style_text(element, self.doc().quirks)
+                    .is_some_and(|text| operation.eval_str(&text)))
     }
 
     fn match_non_ts_pseudo_class(
@@ -987,8 +1050,12 @@ impl<'a> TElement for NodeRef<'a> {
     }
 
     fn each_attr_name<F: FnMut(&style::LocalName)>(&self, mut callback: F) {
-        for attr in &self.element().attrs {
+        let element = self.element();
+        for attr in &element.attrs {
             callback(GenericAtomIdent::cast(&attr.name));
+        }
+        if !element.inline.is_empty() && !element.attrs.iter().any(is_style) {
+            callback(GenericAtomIdent::cast(&markup5ever::local_name!("style")));
         }
     }
 
@@ -1821,6 +1888,11 @@ impl QueryFilter {
                     }
                     _ => continue,
                 };
+                // What script declares is no attribute of the node.
+                if matches!(&need, Need::Attribute(_, name) if *name == markup5ever::local_name!("style"))
+                {
+                    continue;
+                }
                 if best
                     .as_ref()
                     .is_none_or(|best| need.rank() < Need::rank(best))
@@ -2040,6 +2112,7 @@ impl Document {
 
             let mut snapshot_map = SnapshotMap::new();
             let mut reaches = FxHashMap::default();
+            let sees_style = self.sees_style(stylist);
             let sibling_rules = std::cell::LazyCell::new(|| self.sibling_rules(stylist));
             // What is in an element has its language, and so can `:has()`
             // anchors around it.
@@ -2064,7 +2137,7 @@ impl Document {
                     continue;
                 }
                 node.handled_snapshot.set(false);
-                let snapshot = snapshot(old, new);
+                let snapshot = snapshot(old, new, sees_style, quirks);
                 for attr in &snapshot.changed_attrs {
                     match &*attr.0 {
                         "part" => element.add_hint(RestyleHint::RESTYLE_SELF),
@@ -2458,9 +2531,19 @@ impl Document {
         document.chain(shadow.filter(move |&data| seen.insert(std::ptr::from_ref(data))))
     }
 
+    /// Whether a rule in effect depends on the `style` attribute.
+    fn sees_style(&self, stylist: &Stylist) -> bool {
+        let style = GenericAtomIdent(markup5ever::local_name!("style"));
+        !self.snapshots.is_empty()
+            && self
+                .rules_in_effect(stylist)
+                .any(|data| data.might_have_attribute_dependency(&style))
+    }
+
     /// What the rules in effect see of the siblings before an element.
     fn sibling_rules<'a>(&'a self, stylist: &'a Stylist) -> SiblingRules<'a> {
         let mut rules = SiblingRules::default();
+        let sees_style = self.sees_style(stylist);
         for data in self.rules_in_effect(stylist) {
             let reach = data.sibling_reach();
             rules.adjacent = rules.adjacent.max(reach.adjacent());
@@ -2482,11 +2565,14 @@ impl Document {
             note(&mut rules.changed);
             let lasting = |element: &Element| {
                 let attrs = element.attrs.iter();
-                let attrs = attrs.filter(|attr| attr.name != markup5ever::local_name!("style"));
+                let attrs = attrs.filter(|attr| sees_style || !is_style(attr));
                 attrs.cloned().collect::<Vec<_>>()
             };
             let new = node.element();
-            if new.is_none_or(|new| lasting(&old.element) != lasting(new)) {
+            if new.is_none_or(|new| {
+                lasting(&old.element) != lasting(new)
+                    || sees_style && old.element.inline != new.inline
+            }) {
                 note(&mut rules.attributes_changed);
             }
         }
