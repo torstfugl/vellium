@@ -271,10 +271,10 @@ pub struct Fragments {
 pub const KEPT_ROOM: usize = 4096;
 
 /// Gives back the room of a map that lost most of what it had, such as that of a
-/// long page after another took its place. Called for each removal, it costs
-/// nothing much.
+/// long page after another took its place. It is called for each removal, so it
+/// waits until few are left to move.
 pub fn shrink_emptied<K: Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, V>) {
-    if map.capacity() > KEPT_ROOM && map.len() < map.capacity() / 8 {
+    if map.capacity() > KEPT_ROOM && map.len() < map.capacity() / 64 {
         map.shrink_to(2 * map.len());
     }
 }

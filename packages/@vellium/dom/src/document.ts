@@ -161,7 +161,7 @@ const allocators = new WeakMap<Journal, Allocator>();
 type DormantTree = {
   tracker: NodeTracker;
   root: WeakRef<Node>;
-  /** The ids of its nodes, parents first. Empty while the tree is awake. */
+  /** The ids of its nodes, parents first, or last once it was collected. Empty while the tree is awake. */
   ids: number[];
   /** How many nodes it had when it last was dormant. */
   size: number;
@@ -208,6 +208,7 @@ function treeCollected(tree: DormantTree): void {
   const { tracker } = tree;
   const { collected, whenIdle } = tracker;
   if (tree.ids.length === 0) return;
+  tree.ids.reverse();
   collected.push(tree);
   if (whenIdle === undefined) releaseCollected(tracker, Infinity);
   else if (!tracker.releasing) releaseWhenIdle(tracker, whenIdle);
@@ -233,13 +234,13 @@ export function releaseNodesWhenIdle(document: Document, timing: { whenIdle: Whe
 function releaseCollected({ collected, journal, slots }: NodeTracker, limit: number): void {
   for (let tree = collected.at(-1); tree !== undefined && limit > 0; tree = collected.at(-1)) {
     // The mirror detaches the children of a node that it releases, so parents go first.
-    const ids = tree.ids.splice(0, limit);
-    limit -= ids.length;
-    if (tree.ids.length === 0) collected.pop();
-    for (const id of ids) {
+    const { ids } = tree;
+    for (; limit > 0 && ids.length !== 0; limit--) {
+      const id = ids.pop()!;
       journal.release(id);
       slots[id & MAX_SLOT] = undefined;
     }
+    if (ids.length === 0) collected.pop();
   }
 }
 
