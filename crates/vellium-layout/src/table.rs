@@ -8,6 +8,7 @@
 
 pub(crate) mod captioned;
 mod collapsed;
+mod heights;
 
 use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
@@ -23,6 +24,7 @@ use vellium_types::{
     fragment::{CellArea, CollapsedBorder, Edges, FragmentId},
 };
 
+use self::heights::Track;
 use crate::{
     Css, Id,
     paint::cell_area,
@@ -99,6 +101,8 @@ pub(crate) struct Cell {
     pub(crate) column: usize,
     pub(crate) rows: usize,
     pub(crate) columns: usize,
+    /// Its `colspan`. Fewer columns can be left of those that it spans.
+    pub(crate) span: usize,
     pub(crate) align: Align,
     pub(crate) size: Size<Dimension>,
     pub(crate) min_width: LengthPercentageAuto,
@@ -150,6 +154,8 @@ pub(crate) struct Part {
     pub(crate) owner: NodeId,
     pub(crate) rows: Range<usize>,
     pub(crate) is_group: bool,
+    /// Whether it is a row group that is neither a header nor a footer.
+    pub(crate) is_body: bool,
     /// The `height` of a group, a minimum for its rows together.
     pub(crate) height: Dimension,
 }
@@ -196,6 +202,45 @@ impl Table {
         let after = &self.parts[index + 1..];
         let count = after.iter().take_while(|part| part.rows.start < end);
         index + 1..index + 1 + count.count()
+    }
+
+    /// The row groups with rows in them. Rows without a group are in one of
+    /// their own, as in Chromium.
+    fn groups(&self, resolve: impl Fn(Dimension) -> Option<f32>) -> Vec<heights::Group> {
+        let open = |rows| heights::Group {
+            rows,
+            height: None,
+            percent: None,
+            is_body: true,
+        };
+        let mut groups = Vec::new();
+        let mut next = 0;
+        for part in self.parts.iter().filter(|part| part.is_group) {
+            if part.rows.is_empty() {
+                continue;
+            }
+            if next < part.rows.start {
+                groups.push(open(next..part.rows.start));
+            }
+            next = part.rows.end;
+            groups.push(heights::Group {
+                rows: part.rows.clone(),
+                height: resolve(part.height),
+                percent: percent_of(part.height),
+                is_body: part.is_body,
+            });
+        }
+        if next < self.rows.len() {
+            groups.push(open(next..self.rows.len()));
+        }
+        groups
+    }
+}
+
+fn percent_of(size: Dimension) -> Option<f32> {
+    match size.expand() {
+        ExpandedDimension::Percent(percent) => Some(percent.max(0.0)),
+        _ => None,
     }
 }
 
@@ -418,6 +463,7 @@ struct Measure {
     content: f32,
     /// The cell's `height` as a border-box minimum.
     specified: f32,
+    has_height: bool,
     /// The first baseline from the cell's top, or its content box bottom.
     baseline: f32,
     /// The cell's bottom padding and border.
@@ -677,7 +723,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     let widths = if fixed_layout {
         distribute_fixed(&columns, target)
     } else {
-        distribute_auto(&columns, target)
+        distribute_auto(&columns, target, true)
     };
     let mut lefts = Vec::with_capacity(column_count);
     if rtl {
@@ -709,14 +755,18 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     };
 
     // Row heights from the cells' content laid out at their widths.
-    let mut heights: Vec<f32> = table
+    let mut rows: Vec<Track> = table
         .rows
         .iter()
         .map(|row| {
-            row.height
-                .maybe_resolve(None, resolve)
-                .unwrap_or(0.0)
-                .max(0.0)
+            let height = row.height.maybe_resolve(None, resolve);
+            let percent = percent_of(row.height);
+            Track {
+                height: height.unwrap_or(0.0).max(0.0),
+                percent,
+                sized: height.is_some() || percent.is_some(),
+                starts_span: false,
+            }
         })
         .collect();
     let mut measures = Vec::with_capacity(table.cells.len());
@@ -767,6 +817,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         };
         // Chromium leaves out `min-height` and `max-height` of cells.
         let specified = cell.size.height.maybe_resolve(None, resolve);
+        let has_height = specified.is_some();
         let specified = specified.map_or(0.0, |height| (height + adjustment).max(0.0));
         let content = output.size.height;
         let end = padding.bottom + border.bottom;
@@ -784,6 +835,7 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         measures.push(Measure {
             content,
             specified,
+            has_height,
             baseline,
             end,
         });
@@ -804,9 +856,18 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
         content.max(measure.specified)
     };
     for (cell, measure) in table.cells.iter().zip(&measures) {
-        if cell.rows == 1 {
-            heights[cell.row] = heights[cell.row].max(needed(cell, measure));
+        let row = &mut rows[cell.row];
+        if cell.rows > 1 {
+            row.starts_span = true;
+            continue;
         }
+        row.height = row.height.max(needed(cell, measure));
+        let percent = percent_of(cell.size.height);
+        row.sized |= measure.has_height || percent.is_some();
+        row.percent = match (row.percent, percent) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
     }
     let mut spanning: Vec<usize> = (0..table.cells.len())
         .filter(|&index| table.cells[index].rows > 1)
@@ -815,40 +876,30 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
     for index in spanning {
         let cell = &table.cells[index];
         let range = cell.row..(cell.row + cell.rows).min(row_count);
-        let current = heights[range.clone()].iter().sum::<f32>()
-            + spacing.height * range.len().saturating_sub(1) as f32;
-        grow(
-            &mut heights[range],
-            needed(cell, &measures[index]) - current,
+        heights::hold_cell(
+            &mut rows[range],
+            needed(cell, &measures[index]),
+            spacing.height,
         );
     }
-    // The height of a row group goes to its rows, those without one first.
-    let mut sized = vec![false; row_count];
-    for part in table.parts.iter().filter(|part| part.is_group) {
-        let Some(height) = part.height.maybe_resolve(None, resolve) else {
-            continue;
-        };
-        let rows = part.rows.clone();
-        let current = heights[rows.clone()].iter().sum::<f32>()
-            + spacing.height * rows.len().saturating_sub(1) as f32;
-        let automatic: Vec<bool> = table.rows[rows.clone()]
-            .iter()
-            .map(|row| row.height == Dimension::AUTO)
-            .collect();
-        grow_among(&mut heights[rows.clone()], automatic, height - current);
-        sized[rows].fill(true);
-    }
-    let content_height = heights.iter().sum::<f32>() + block_spacing + inset.top + inset.bottom;
+    let groups = table.groups(|height| height.maybe_resolve(None, resolve));
+    heights::hold_groups(&mut rows, &groups, spacing.height);
+    let edges = inset.top + inset.bottom;
+    let content_height = rows.iter().map(|row| row.height).sum::<f32>() + block_spacing + edges;
     let height = input.known_dimensions.height.unwrap_or_else(|| {
         css_height
             .unwrap_or(content_height)
             .maybe_clamp(min_height, max_height)
-            .max(content_height)
     });
-    // A taller table gives the extra height to its rows, first to those in
-    // groups without a height.
-    let unsized_rows = sized.into_iter().map(|sized| !sized).collect();
-    grow_among(&mut heights, unsized_rows, height - content_height);
+    let height = height.max(content_height);
+    let around_groups = spacing.height * (groups.len() + 1) as f32;
+    heights::fill(
+        &mut rows,
+        &groups,
+        height - edges - around_groups,
+        spacing.height,
+    );
+    let heights: Vec<f32> = rows.iter().map(|row| row.height).collect();
 
     // A row with no baseline-aligned cell takes its baseline from the lowest
     // content box bottom among its cells.
@@ -1216,7 +1267,9 @@ fn column_constraints(
                 },
                 _ => match cell.size.width.maybe_resolve(None, resolve) {
                     Some(width) => {
-                        let width = (width + edges.adjustment).max(edges.sum) / span as f32;
+                        let width = (width + edges.adjustment).max(edges.sum);
+                        let inner = table.spacing.width * (span - 1) as f32;
+                        let width = (width - inner).max(0.0) / span as f32;
                         Column {
                             min: width,
                             max: width,
@@ -1237,92 +1290,60 @@ fn column_constraints(
         return columns;
     }
     let mut order: Vec<usize> = (0..table.cells.len()).collect();
-    order.sort_by_key(|&index| table.cells[index].columns);
+    order.sort_by_key(|&index| {
+        let cell = &table.cells[index];
+        (cell.span, if cell.span > 1 { cell.column } else { 0 })
+    });
     for index in order {
         let cell = &table.cells[index];
         let constraint = cell_constraint(tree, children[index], cell);
-        let span = cell.columns.min(table.columns - cell.column);
-        let spanned = &mut columns[cell.column..cell.column + span];
-        if let [column] = spanned {
-            column.encompass(constraint);
-            continue;
-        }
-        // A spanning cell widens its automatic columns in proportion to
-        // their maximums, or equally when they have none. Its minimum widens
-        // fixed and percentage columns when there are no automatic ones, but
-        // its maximum does not.
-        let inner = table.spacing.width * (span - 1) as f32;
-        let automatic: Vec<bool> = spanned
-            .iter()
-            .map(|column| !column.fixed && column.percent.is_none())
-            .collect();
-        let any_automatic = automatic.contains(&true);
-        let weights = |spanned: &[Column]| -> Vec<f32> {
-            spanned
-                .iter()
-                .zip(&automatic)
-                .map(|(column, &automatic)| {
-                    if automatic || !any_automatic {
-                        column.max
-                    } else {
-                        0.0
-                    }
-                })
-                .collect()
-        };
-        let candidates: Vec<bool> = automatic
-            .iter()
-            .map(|&automatic| automatic || !any_automatic)
-            .collect();
-        let mut mins: Vec<f32> = spanned.iter().map(|column| column.min).collect();
-        let total = mins.iter().sum::<f32>();
-        share_among(
-            &mut mins,
-            &weights(spanned),
-            &candidates,
-            constraint.min - inner - total,
-        );
-        for (column, min) in spanned.iter_mut().zip(mins) {
-            column.min = min;
-            column.max = column.max.max(min);
-        }
-        if any_automatic {
-            let mut maxes: Vec<f32> = spanned.iter().map(|column| column.max).collect();
-            let total = maxes.iter().sum::<f32>();
-            share_among(
-                &mut maxes,
-                &weights(spanned),
-                &automatic,
-                constraint.max - inner - total,
-            );
-            for (column, max) in spanned.iter_mut().zip(maxes) {
-                column.max = max;
-            }
+        let count = cell.columns.min(table.columns - cell.column);
+        let spanned = &mut columns[cell.column..cell.column + count];
+        match spanned {
+            [column] if cell.span == 1 => column.encompass(constraint),
+            _ => hold_span(spanned, constraint, table.spacing.width),
         }
     }
     columns
 }
 
-/// Adds `amount` to the `candidates` among `values` in proportion to their
-/// `weights`, or equally when their weights are all zero.
-fn share_among(values: &mut [f32], weights: &[f32], candidates: &[bool], amount: f32) {
-    let weights: Vec<f32> = if weights
-        .iter()
-        .zip(candidates)
-        .any(|(weight, &candidate)| candidate && *weight > 0.0)
-    {
-        weights
-            .iter()
-            .zip(candidates)
-            .map(|(&weight, &candidate)| if candidate { weight } else { 0.0 })
-            .collect()
-    } else {
-        candidates
-            .iter()
-            .map(|&candidate| f32::from(u8::from(candidate)))
-            .collect()
+/// Makes columns wide enough for a cell across them, as Chromium does. The cell
+/// gives them no fixed width, but what is left of its share in percent.
+fn hold_span(columns: &mut [Column], cell: Column, spacing: f32) {
+    let inner = spacing * columns.len().saturating_sub(1) as f32;
+    let share = |columns: &[Column], width: f32| {
+        distribute_auto(columns, (width - inner).max(0.0), cell.fixed)
     };
-    share(values, &weights, amount);
+    let mins = share(columns, cell.min);
+    for (column, min) in columns.iter_mut().zip(mins) {
+        column.min = column.min.max(min);
+        column.max = column.max.max(column.min);
+    }
+    let maxes = share(columns, cell.max);
+    for (column, max) in columns.iter_mut().zip(maxes) {
+        column.max = column.max.max(max);
+    }
+    let Some(percent) = cell.percent else {
+        return;
+    };
+    let left = percent
+        - columns
+            .iter()
+            .filter_map(|column| column.percent)
+            .sum::<f32>();
+    let open = || columns.iter().filter(|column| column.percent.is_none());
+    let count = open().count() as f32;
+    let total: f32 = open().map(|column| column.max).sum();
+    if left > 0.0 {
+        for column in columns.iter_mut().filter(|column| column.percent.is_none()) {
+            let share = if total > 0.0 {
+                column.max / total
+            } else {
+                1.0 / count
+            };
+            column.percent = Some(left * share);
+        }
+    }
 }
 
 struct HorizontalEdges {
@@ -1480,8 +1501,8 @@ fn distribute_fixed(columns: &[Column], target: f32) -> Vec<f32> {
 /// Automatic table layout (CSS Tables 3 § 3.9.3): the used widths
 /// interpolate between the min-content, percentage, specified and
 /// max-content guesses, and width beyond the max-content guess goes to
-/// automatic columns first.
-fn distribute_auto(columns: &[Column], target: f32) -> Vec<f32> {
+/// automatic columns first. Then fixed columns get it, if they may.
+fn distribute_auto(columns: &[Column], target: f32, grows_fixed: bool) -> Vec<f32> {
     let percent = |column: &Column| {
         column
             .percent
@@ -1535,14 +1556,18 @@ fn distribute_auto(columns: &[Column], target: f32) -> Vec<f32> {
     // percentage ones, in proportion to their widths.
     let candidates: Vec<bool> = if columns.iter().any(automatic) {
         columns.iter().map(automatic).collect()
-    } else if columns.iter().any(|column| column.percent.is_none()) {
+    } else if grows_fixed && columns.iter().any(|column| column.percent.is_none()) {
         columns
             .iter()
             .map(|column| column.percent.is_none())
             .collect()
     } else {
-        vec![true; columns.len()]
+        let in_percent = |column: &Column| column.percent.is_some();
+        columns.iter().map(in_percent).collect()
     };
+    if !candidates.contains(&true) {
+        return widths;
+    }
     let weights: Vec<f32> = columns
         .iter()
         .zip(&candidates)
@@ -1581,21 +1606,6 @@ fn share(values: &mut [f32], weights: &[f32], amount: f32) {
             *value += each;
         }
     }
-}
-
-/// Grows rows by `amount` in proportion to their heights.
-fn grow(heights: &mut [f32], amount: f32) {
-    let weights = heights.to_vec();
-    share(heights, &weights, amount);
-}
-
-/// Grows those rows that are `candidates`, or all of them if none is.
-fn grow_among(heights: &mut [f32], mut candidates: Vec<bool>, amount: f32) {
-    if !candidates.contains(&true) {
-        candidates.fill(true);
-    }
-    let weights = heights.to_vec();
-    share_among(heights, &weights, &candidates, amount);
 }
 
 fn pads_by_percent(style: &BoxStyle) -> bool {

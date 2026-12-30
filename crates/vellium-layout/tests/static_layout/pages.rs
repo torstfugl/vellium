@@ -294,8 +294,13 @@ fn captions_go_above_and_below_a_table() {
 }
 
 #[test]
-fn a_table_takes_its_width_from_a_keyword() {
+fn a_table_takes_its_width_from_keywords_and_cells() {
     check_cases(include_str!("tables.jsonl"));
+}
+
+#[test]
+fn rows_share_the_height_of_a_table() {
+    check_cases(include_str!("table_heights.jsonl"));
 }
 
 #[test]

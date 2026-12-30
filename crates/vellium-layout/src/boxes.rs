@@ -1219,6 +1219,7 @@ impl<'a, 'b> Builder<'a, 'b> {
                         owner: node,
                         rows: grid.rows.len()..grid.rows.len(),
                         is_group: true,
+                        is_body: Some(node) != header && Some(node) != footer,
                         height: self.projected(&group_css).size.height,
                     });
                     let around = grid.around(table);
@@ -1578,6 +1579,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             column,
             rows,
             columns,
+            span: columns,
             align,
             size: sizes.size,
             min_width: sizes.min_width,
@@ -1775,6 +1777,7 @@ impl TableGrid {
                 owner,
                 rows: index..index + 1,
                 is_group: false,
+                is_body: false,
                 height: Dimension::AUTO,
             });
         }
