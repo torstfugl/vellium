@@ -132,6 +132,8 @@ pub struct SpanMetrics {
     pub descent: f32,
     /// Typographic x-height of the span's first available font.
     pub x_height: f32,
+    /// Vellium: the font size of the span, which made small capitals are below.
+    pub font_size: f32,
 }
 
 impl IndentOptions {

@@ -1190,8 +1190,11 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.webkit-text-fill-color.enabled", true);
     // Text shaping sets the variation axes and the optical size.
     stylo_static_prefs::set_pref!("layout.css.font-variations.enabled", true);
-    // Glyph rasterization synthesizes bold and italic unless
-    // `font-synthesis` turns them off. Small caps and positions are never
+    // Text shaping asks the font for each kind of small capitals, and makes
+    // them from its capitals if it has none.
+    stylo_static_prefs::set_pref!("layout.css.font-variant-caps.all-values.enabled", true);
+    // Glyph rasterization synthesizes bold and italic, and shaping small
+    // capitals, unless `font-synthesis` turns them off. Positions are never
     // synthesized, so `none` holds for those too.
     stylo_static_prefs::set_pref!("layout.css.font-synthesis.enabled", true);
     // The line breaker indents by all keywords of `text-indent`.

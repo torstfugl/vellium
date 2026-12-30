@@ -304,6 +304,11 @@ fn kerning_and_first_letters_are_as_in_chromium() {
 }
 
 #[test]
+fn small_capitals_are_made_from_the_capitals_of_the_font() {
+    check_cases(include_str!("capitals.jsonl"));
+}
+
+#[test]
 fn inline_boxes_reach_over_justified_text() {
     check_cases(include_str!("justified.jsonl"));
 }

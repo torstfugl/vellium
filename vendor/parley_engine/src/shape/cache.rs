@@ -36,6 +36,23 @@ impl From<&Self> for ShapeDataKey {
     }
 }
 
+/// Vellium: a font and a script.
+#[derive(PartialEq, Copy, Clone)]
+pub(crate) struct CapsKey(ShapeDataKey, [u8; 4]);
+
+impl CapsKey {
+    pub(crate) const fn new(font: ShapeDataKey, script: [u8; 4]) -> Self {
+        Self(font, script)
+    }
+}
+
+impl Equivalent<Self> for CapsKey {
+    #[inline(always)]
+    fn equivalent(&self, key: &Self) -> bool {
+        self == key
+    }
+}
+
 pub(crate) struct ShapeInstanceId {
     /// The font collection's blob ID.
     font_blob_id: u64,

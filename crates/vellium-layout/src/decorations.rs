@@ -166,7 +166,8 @@ fn append(
     let scale = font_size.px() / run.font_size().max(f32::MIN_POSITIVE);
     let underline = thickness(css, Some(metrics.underline_size * scale));
     let through = thickness(css, Some(metrics.strikethrough_size * scale));
-    let ascent = glyphs.span_metrics().ascent * scale;
+    let span = glyphs.span_metrics();
+    let ascent = span.ascent * font_size.px() / span.font_size.max(f32::MIN_POSITIVE);
     for (flag, kind, offset, font_thickness) in [
         (
             TextDecorationLine::UNDERLINE,

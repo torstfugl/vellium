@@ -25,3 +25,5 @@ The source is from the crates.io release at Parley commit
   before all fonts if the text asks for one with U+FE0F.
 - `line_break.rs`: a line has room for 1/64 of a pixel more than its width in whole
   1/64, as in Chromium.
+- `TextStyle::caps` says which small capitals to make for a font without them, and
+  `SpanMetrics::font_size` the size of the text around those.

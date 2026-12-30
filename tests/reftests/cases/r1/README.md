@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: MIT -->
 # Reftest Suite R1 (Static HTML/CSS)
 
-182 static HTML/CSS cases (zero JavaScript, zero external network URLs) rendered
+183 static HTML/CSS cases (zero JavaScript, zero external network URLs) rendered
 against headless Chromium (`/usr/bin/chromium`) with bundled fonts under
 `_assets/fonts/` and deterministic images under `_assets/images/`.
 
@@ -15,7 +15,7 @@ against headless Chromium (`/usr/bin/chromium`) with bundled fonts under
 | `06-backgrounds/` | 16 | Solid hex/rgb/hsl/alpha, `background-clip` with `text`, `background-attachment`, `background-blend-mode`, the background of the root, linear/radial/conic/repeating gradients, multi-layer backgrounds, `repeat`/`position`/`size`, `oklch()`/`color-mix()`, `currentColor` |
 | `07-borders/` | 14 | Per-side borders & CSS triangles, `dashed`/`dotted`/`double`, `border-radius` (uniform, per-corner, elliptical, pill, thick borders, bg clip), `border-image`, `outline`/`outline-offset`, `box-shadow` (outset, spread rings, inset, layered elevation, rounded) |
 | `08-effects/` | 20 | Group vs per-child `opacity`, `visibility`, `filter` (`invert` + `hue-rotate`, `blur`, `brightness`, `contrast`, `drop-shadow`, `grayscale`, `sepia`), `mix-blend-mode`, 2D/3D `transform` & `transform-origin`, text below a scale, flat boxes and `preserve-3d`, `overflow: hidden` rect & rounded, `clip-path` with paths, shapes and boxes, `clip`, text strokes and fills, layered alpha compositing, `backdrop-filter` |
-| `09-content/` | 16 | Inline SVG shapes/paths/dashes/`viewBox`, `data:image/png;base64` & `data:image/svg+xml` URLs, `<img>` intrinsic sizing & `object-fit`, `@font-face` WOFF2 + TTF, `@font-face` faces matched by weight, style and `local()` and split by `unicode-range`, `::before`/`::after`, `:nth-child`/`:not`/`:is`/`:where`/`:has`, `@media`, `<link rel="stylesheet">` cascade, `appearance: none` controls, root full-height layout |
+| `09-content/` | 17 | Inline SVG shapes/paths/dashes/`viewBox`, `data:image/png;base64` & `data:image/svg+xml` URLs, `<img>` intrinsic sizing & `object-fit`, `@font-face` WOFF2 + TTF, `@font-face` faces matched by weight, style and `local()` and split by `unicode-range`, `::before`/`::after`, `:nth-child`/`:not`/`:is`/`:where`/`:has`, `@media`, `<link rel="stylesheet">` cascade, `appearance: none` controls, root full-height layout |
 | `10-excalidraw/` | 16 | Excalidraw v0.18.1 CSS patterns found by auditing its stylesheets: `:root`/`.theme--dark` CSS vars, dark-mode `invert(93%) hue-rotate(180deg)`, `.visually-hidden` legacy `clip: rect(1px,1px,1px,1px)`, `env(safe-area-inset-*)`, `.Island` floating toolbar, swatch grid, data-PNG checkerboard, data-SVG select chevron, modal backdrop, tooltip `::before` arrow, `[data-state]`/`[aria-selected]` selectors, `[dir="rtl"]`, SVG `stroke: currentColor`, Assistant WOFF2 UI typography, clipped sidebar, full workspace shell |
 | `11-avif/` | 8 | AVIF in `<img>` and `background-image`, `image-set()` selecting an AVIF at 2x, alpha over dark and light backdrops, `irot`/`imir` orientation, data-URI AVIF, an animated AVIF's first frame, monochrome and 12-bit AVIF, and 10-bit 4:2:2 |
 

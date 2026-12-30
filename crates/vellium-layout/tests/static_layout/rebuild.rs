@@ -99,7 +99,7 @@ const TAGS: [&str; 32] = [
 
 const CLASSES: [&str; 8] = ["a", "b", "c", "d", "e", "f", "g", "h"];
 
-const DECLARATIONS: [Declaration; 156] = [
+const DECLARATIONS: [Declaration; 159] = [
     ("border-collapse", "collapse"),
     ("border-collapse", "separate"),
     ("border", "3px double #0a0"),
@@ -222,6 +222,9 @@ const DECLARATIONS: [Declaration; 156] = [
     ("font-family", "monospace"),
     ("line-height", "2"),
     ("letter-spacing", "2px"),
+    ("font-variant-caps", "small-caps"),
+    ("font-variant-caps", "all-petite-caps"),
+    ("font-synthesis-small-caps", "none"),
     ("text-align", "center"),
     ("text-align", "right"),
     ("text-indent", "12px"),
@@ -434,7 +437,7 @@ const FLOATS: [Declaration; 45] = [
     ("text-indent", "20px"),
 ];
 /// How lines break and where they go.
-const TEXTS: [Declaration; 48] = [
+const TEXTS: [Declaration; 51] = [
     ("text-wrap", "balance"),
     ("text-wrap", "pretty"),
     ("display", "-webkit-box"),
@@ -462,6 +465,9 @@ const TEXTS: [Declaration; 48] = [
     ("text-align-last", "justify"),
     ("text-align-last", "end"),
     ("letter-spacing", "2px"),
+    ("font-variant-caps", "small-caps"),
+    ("font-variant-caps", "all-petite-caps"),
+    ("font-synthesis-small-caps", "none"),
     ("word-spacing", "5px"),
     ("overflow-wrap", "anywhere"),
     ("word-break", "break-all"),

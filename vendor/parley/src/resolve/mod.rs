@@ -217,6 +217,7 @@ impl ResolveContext {
             white_space_collapse: raw_style.white_space_collapse,
             collapsed_space: raw_style.collapsed_space,
             tab_size: raw_style.tab_size.scale(scale),
+            caps: raw_style.caps,
         }
     }
 
@@ -466,6 +467,8 @@ pub(crate) struct ResolvedStyle<B: Brush> {
     pub(crate) collapsed_space: CollapsedSpace,
     /// Vellium: how far apart the tab stops are.
     pub(crate) tab_size: TabSize,
+    /// Vellium: the small capitals to make if a font has none.
+    pub(crate) caps: crate::Caps,
 }
 
 impl<B: Brush> ResolvedStyle<B> {

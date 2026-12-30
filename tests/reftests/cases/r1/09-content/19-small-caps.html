@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":560,"height":270,"dpr":1,"maxChannelDelta":8,"maxDiffRatio":0.04} -->
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Small capitals made from the capitals of a font without them</title>
+<link rel="stylesheet" href="../_assets/r1.css">
+<style>body{margin:8px;background:#fff;color:#111827;font:24px/36px "TestSans"} p{margin:0;width:540px}</style>
+<p style="font-variant:small-caps">Small Caps with <u>Underlined text</u> and <s>Struck</s></p>
+<p style="font-variant-caps:all-small-caps">All Small Caps 123, <s>struck</s></p>
+<p style="font-variant-caps:unicase">Unicase Text, Straße</p>
+<p style="font-variant:small-caps;letter-spacing:3px;background:#fde68a">Letter Spaced Straße</p>
+<p style="font-variant:small-caps;text-align:justify">Justified and wraps over more than one line of the Box, as it should</p>
+<p style="font-variant:small-caps;font-synthesis:none">None are made</p>

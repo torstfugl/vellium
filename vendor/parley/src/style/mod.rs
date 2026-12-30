@@ -20,6 +20,7 @@ pub use font::{
     FontVariations, FontWeight, FontWidth, GenericFamily,
 };
 pub use fontique::Language;
+pub use parley_engine::{Caps, CapsKind};
 pub use parlance::{LineBreak, OverflowWrap, TextWrapMode, WordBreak};
 pub use styleset::StyleSet;
 
@@ -363,6 +364,8 @@ pub struct TextStyle<'family, 'settings, B: Brush> {
     pub collapsed_space: CollapsedSpace,
     /// Vellium: how far apart the tab stops are.
     pub tab_size: TabSize,
+    /// Vellium: the small capitals to make if a font has none.
+    pub caps: Caps,
     /// Vellium: whether lines can wrap at soft hyphens. Whoever overrides the opportunities
     /// for line breaks has to see to it.
     pub soft_hyphens: bool,
@@ -438,6 +441,7 @@ impl<B: Brush> Default for TextStyle<'static, 'static, B> {
             white_space_collapse: WhiteSpaceCollapse::default(),
             collapsed_space: CollapsedSpace::default(),
             tab_size: TabSize::default(),
+            caps: Caps::default(),
             soft_hyphens: true,
         }
     }

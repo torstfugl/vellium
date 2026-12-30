@@ -12,7 +12,10 @@ use crate::{
     Analysis, CharInfo, FontMetrics, ShapedText,
     itemize::{Item, Segment, TextRange},
     lru_cache::LruCache,
-    shape::{CharCluster, cache},
+    shape::{
+        CharCluster, cache,
+        caps::{self, Caps, CapsKind, Made, Source},
+    },
 };
 
 /// Shaping options for one item.
@@ -40,6 +43,8 @@ pub struct ShapeOptions<'a> {
     pub features: &'a [FontFeature],
     /// The font variations that are constant over an item.
     pub variations: &'a [FontVariation],
+    /// Vellium: the small capitals to make if the font has none.
+    pub caps: Caps,
 }
 
 /// The font instance to shape an item with.
@@ -96,6 +101,8 @@ pub struct Shaper {
     shape_plan_cache: LruCache<cache::ShapePlanId, harfrust::ShapePlan>,
     /// The units per em and the metrics of runs.
     metrics_cache: LruCache<cache::MetricsId, (f32, FontMetrics)>,
+    /// The features for small capitals that fonts have for a script.
+    caps_cache: LruCache<cache::CapsKey, Vec<[u8; 4]>>,
     /// What text is shaped into before it is copied without unused capacity.
     scratch: Option<ShapedText>,
     buffer: harfrust::Buffer,
@@ -111,6 +118,7 @@ impl Default for Shaper {
             shape_instance_cache: LruCache::new(MAX_ENTRIES),
             shape_plan_cache: LruCache::new(MAX_ENTRIES),
             metrics_cache: LruCache::new(MAX_ENTRIES),
+            caps_cache: LruCache::new(MAX_ENTRIES),
             scratch: None,
             buffer: harfrust::Buffer::new(),
             features: Vec::new(),
@@ -313,7 +321,7 @@ fn shape_segment(
         return Ok(()); // No clusters
     }
 
-    let char_cluster = &mut scx.char_cluster;
+    let mut char_cluster = core::mem::take(&mut scx.char_cluster);
 
     // Shaping inputs that are constant over the segment.
     let direction = if segment.bidi_level.is_rtl() {
@@ -335,8 +343,12 @@ fn shape_segment(
         )
     }));
 
-    // Shape a run of the segment with a single font, appending it to `shaped_text`.
-    let mut shape_run = |font: &FontInstance, range: TextRange| {
+    // Shape a part of a run with a single font and size, appending it to `shaped_text`.
+    let mut shape_part = |scx: &mut Shaper,
+                          font: &FontInstance,
+                          range: TextRange,
+                          options: &ShapeOptions<'_>,
+                          capitals: bool| {
         // Create harfrust font instance
         let base_font = scx.shape_data_cache.entry(
             cache::ShapeDataKey::new(font.font.data.id(), font.font.index),
@@ -407,7 +419,13 @@ fn shape_segment(
             //
             // A tab takes the glyph of a space, as fonts have none for it.
             let ch = if ch == '\t' { ' ' } else { ch };
-            buffer.push(ch.into(), i as u32);
+            if capitals {
+                for ch in ch.to_uppercase() {
+                    buffer.push(ch.into(), i as u32);
+                }
+            } else {
+                buffer.push(ch.into(), i as u32);
+            }
         }
 
         buffer.set_pre_context(&text[..range.byte_range.start]);
@@ -446,6 +464,70 @@ fn shape_segment(
             buffer,
             instance.normalized_coords(),
             *metrics,
+        );
+    };
+
+    // Shape a run of the segment with a single font.
+    let mut shape_run = |scx: &mut Shaper, font: &FontInstance, range: TextRange| {
+        if options.caps.kind == CapsKind::Normal
+            || char_info[range.char_range.start].is_inline_object()
+        {
+            return shape_part(scx, font, range, options, false);
+        }
+        let script = segment.script.to_bytes();
+        let key = cache::ShapeDataKey::new(font.font.data.id(), font.font.index);
+        let has = scx.caps_cache.entry(cache::CapsKey::new(key, script), || {
+            caps::features_of(font.font.data.as_ref(), font.font.index, script)
+        });
+        let made = match options.caps.source(|tag| has.contains(tag)) {
+            Source::Made(made) => made,
+            Source::Features(tags) => {
+                let count = scx.features.len();
+                scx.features.extend(
+                    tags.iter()
+                        .map(|tag| harfrust::Feature::new(harfrust::Tag::new(tag), 1, ..)),
+                );
+                shape_part(scx, font, range, options, false);
+                scx.features.truncate(count);
+                return;
+            }
+        };
+        let small = ShapeOptions {
+            font_size: caps::size(options.font_size),
+            point_size: caps::size(options.point_size),
+            ..*options
+        };
+        // Letters with a capital are apart from the rest, and marks stay with their letter.
+        let mut start = (range.byte_range.start, range.char_range.start);
+        let mut lower = None;
+        let mut part = |end: (usize, usize), lower: bool| {
+            let range = TextRange {
+                byte_range: start.0..end.0,
+                char_range: start.1..end.1,
+            };
+            start = end;
+            let is_small = match made {
+                Made::Lower => lower,
+                Made::All => true,
+                Made::Upper => !lower,
+            };
+            let options = if is_small { &small } else { options };
+            shape_part(scx, font, range, options, lower && made != Made::Upper);
+        };
+        let chars = text[range.byte_range.clone()].char_indices();
+        for ((byte, ch), char) in chars.zip(range.char_range.clone()) {
+            let changes = caps::has_capital(ch);
+            let differs = lower.is_some_and(|lower| lower != changes);
+            if differs && char_info[char].is_grapheme_start() {
+                part((range.byte_range.start + byte, char), !changes);
+                lower = Some(changes);
+            } else if lower.is_none() {
+                lower = Some(changes);
+            }
+        }
+        part(
+            (range.byte_range.end, range.char_range.end),
+            lower.unwrap_or(false),
         );
     };
 
@@ -500,7 +582,7 @@ fn shape_segment(
         // doesn't need a font of its own, so it takes the current run's.
         let is_inline_object = char_info[char_start].is_inline_object();
         if is_inline_object && let Some((run_font, run_range)) = run.take() {
-            shape_run(&run_font, run_range);
+            shape_run(scx, &run_font, run_range);
             run = Some((run_font, grapheme));
             run_is_inline_object = true;
             selected = (0, 0);
@@ -508,7 +590,7 @@ fn shape_segment(
         }
 
         let font = select_font
-            .select_font(segment, options, char_cluster)
+            .select_font(segment, options, &mut char_cluster)
             .ok_or(())?;
 
         if let Some((run_font, run_range)) = &mut run
@@ -524,7 +606,7 @@ fn shape_segment(
             selected = (style_index, 0);
             if let Some((run_font, run_range)) = run.take() {
                 // The font changed: shape the previous run.
-                shape_run(&run_font, run_range);
+                shape_run(scx, &run_font, run_range);
             }
             run = Some((font.into(), grapheme));
             run_is_inline_object = is_inline_object;
@@ -534,8 +616,9 @@ fn shape_segment(
         }
     }
     if let Some((run_font, run_range)) = run {
-        shape_run(&run_font, run_range);
+        shape_run(scx, &run_font, run_range);
     }
+    scx.char_cluster = char_cluster;
 
     Ok(())
 }

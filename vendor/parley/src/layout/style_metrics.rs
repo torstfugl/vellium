@@ -271,6 +271,7 @@ impl StyleMetrics {
             ascent: self.ascent,
             descent: self.descent,
             x_height: self.x_height,
+            font_size: self.font_size,
         }
     }
 

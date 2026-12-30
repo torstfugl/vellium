@@ -5,6 +5,7 @@
 
 pub(crate) mod atom;
 mod cache;
+pub(crate) mod caps;
 mod cluster;
 mod data;
 mod expandable;

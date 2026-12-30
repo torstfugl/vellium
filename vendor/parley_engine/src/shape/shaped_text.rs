@@ -986,6 +986,7 @@ mod tests {
                 language: None,
                 features: &[],
                 variations: &[],
+                caps: Default::default(),
             },
         }];
         shaper.shape_text(
@@ -1168,6 +1169,7 @@ mod tests {
                     language: None,
                     features: &[],
                     variations: &[],
+                    caps: Default::default(),
                 },
             },
             Item {
@@ -1178,6 +1180,7 @@ mod tests {
                     language: None,
                     features: &[],
                     variations: &[],
+                    caps: Default::default(),
                 },
             },
         ];

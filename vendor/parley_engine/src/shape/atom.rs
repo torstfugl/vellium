@@ -1028,6 +1028,7 @@ mod tests {
                 language: None,
                 features: &[],
                 variations: &[],
+                caps: Default::default(),
             },
         }];
         shaper.shape_text(

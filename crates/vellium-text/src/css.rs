@@ -31,6 +31,7 @@ pub(crate) mod stylo {
     pub(crate) use style::values::computed::font::FontFeatureSettings;
     pub(crate) use style::values::computed::font::FontOpticalSizing;
     pub(crate) use style::values::computed::font::FontStyle;
+    pub(crate) use style::values::computed::font::FontSynthesis;
     pub(crate) use style::values::computed::font::FontVariantEastAsian;
     pub(crate) use style::values::computed::font::FontVariantLigatures;
     pub(crate) use style::values::computed::font::FontVariantNumeric;
@@ -189,6 +190,24 @@ fn font_variant_caps(input: stylo::FontVariantCaps, out: &mut Vec<parley::FontFe
         }
         stylo::FontVariantCaps::Unicase => out.push(feature(b"unic", 1)),
         stylo::FontVariantCaps::TitlingCaps => out.push(feature(b"titl", 1)),
+    }
+}
+
+/// The small capitals to make for a font that has none.
+fn caps(font: &stylo::Font) -> parley::Caps {
+    use parley::CapsKind;
+    parley::Caps {
+        kind: match font.font_variant_caps {
+            stylo::FontVariantCaps::Normal | stylo::FontVariantCaps::TitlingCaps => {
+                CapsKind::Normal
+            }
+            stylo::FontVariantCaps::SmallCaps => CapsKind::Small,
+            stylo::FontVariantCaps::AllSmallCaps => CapsKind::AllSmall,
+            stylo::FontVariantCaps::PetiteCaps => CapsKind::Petite,
+            stylo::FontVariantCaps::AllPetiteCaps => CapsKind::AllPetite,
+            stylo::FontVariantCaps::Unicase => CapsKind::Unicase,
+        },
+        synthesize: font.font_synthesis_small_caps == stylo::FontSynthesis::Auto,
     }
 }
 
@@ -552,6 +571,7 @@ pub fn style(
             parley::CollapsedSpace::Space
         },
         tab_size,
+        caps: caps(font_styles),
         soft_hyphens: itext_styles.hyphens != stylo::Hyphens::None,
         overflow_wrap,
         word_break,
@@ -615,6 +635,7 @@ pub fn borrowed<'a>(
         text_wrap_mode: style.text_wrap_mode,
         white_space_collapse: style.white_space_collapse,
         tab_size: style.tab_size,
+        caps: style.caps,
         soft_hyphens: style.soft_hyphens,
         collapsed_space: style.collapsed_space,
         has_underline: style.has_underline,

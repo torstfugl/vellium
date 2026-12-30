@@ -204,6 +204,7 @@ const KINDS = {
     if (r.chance(0.3)) out.push(`text-align: ${r.pick(["center", "right", "end", "justify", "justify"])}`);
     if (r.chance(0.15)) out.push(`text-align-last: ${r.pick(["center", "right", "justify", "start"])}`);
     if (r.chance(0.12)) out.push(`letter-spacing: ${r.pick(["1px", "2.5px", "-0.5px", "0.1em"])}`);
+    if (r.chance(0.1)) out.push(`font-variant-caps: ${r.pick(["small-caps", "small-caps", "all-small-caps", "unicase"])}`);
     if (r.chance(0.12)) out.push(`word-spacing: ${r.pick(["3px", "7.5px", "-1px"])}`);
     if (r.chance(0.1)) out.push(`font-family: ${r.pick(["Liberation Mono", "Liberation Serif", "DejaVu Sans"])}`);
     return out;
