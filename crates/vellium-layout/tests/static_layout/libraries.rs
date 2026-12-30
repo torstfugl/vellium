@@ -7,7 +7,10 @@ use vellium_assets::Pack;
 use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId, Rect,
-    engine::{DocumentEngine, FrameInput, Query, QueryValue, ResizeBox},
+    engine::{
+        CssLength, DocumentEngine, FrameInput, IntersectionOptions, Query, QueryValue, ResizeBox,
+    },
+    journal::Opcode,
     render::{ResourceMessage, resource_channel},
 };
 
@@ -48,6 +51,51 @@ fn style(
         panic!("a style")
     };
     value
+}
+
+/// TanStack Virtual measures the rows of a table as they come.
+#[test]
+fn observers_see_table_rows_that_paint_nothing() {
+    let pack =
+        Fixture::new("body, td { margin: 0; padding: 0 } td { width: 50px; height: 20px }").pack();
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let table = edits.element(BODY, "table", &[("style", "border-spacing: 0")]);
+    let group = edits.element(table, "tbody", &[]);
+    let row = edits.element(group, "tr", &[]);
+    edits.element(row, "td", &[]);
+    edits.element(row, "td", &[]);
+    edits.flush(&mut [&mut engine]);
+    engine.observe_resize(1, NodeId::from_raw(row), ResizeBox::BorderBox);
+    let options = IntersectionOptions {
+        root: None,
+        root_margin: [CssLength::Px(0.0); 4],
+        thresholds: vec![0.0],
+    };
+    engine.observe_intersection(2, NodeId::from_raw(row), options);
+    let frame = input();
+    engine.update_layout(&frame).unwrap();
+    let sizes = engine.resize_entries(0).entries;
+    assert_eq!(sizes.len(), 1);
+    assert_eq!(sizes[0].content_rect, Rect::new(0.0, 0.0, 100.0, 20.0));
+    assert_eq!(
+        (
+            sizes[0].border_box[0].inline_size,
+            sizes[0].border_box[0].block_size
+        ),
+        (100.0, 20.0)
+    );
+    let seen = engine.intersection_entries(frame.tick.vsync);
+    assert!(seen[0].is_intersecting);
+    assert_eq!(seen[0].bounds, Rect::new(0.0, 0.0, 100.0, 20.0));
+    // A row that goes has no size.
+    edits.remove(group, row);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&frame).unwrap();
+    assert_eq!(
+        engine.resize_entries(0).entries[0].border_box[0].block_size,
+        0.0
+    );
 }
 
 /// Base UI puts the arrow of a popover in a box that scaled up as it opened.
@@ -108,4 +156,97 @@ fn an_animation_that_fills_keeps_a_transform_that_does_nothing() {
     assert_eq!(transform(both), "matrix(1, 0, 0, 1, 0, 0)");
     assert_eq!(transform(late), "matrix(1, 0, 0, 1, 0, 0)");
     assert_eq!(transform(steps), "matrix(0.5, 0, 0, 0.5, 0, 0)");
+}
+
+/// Radix puts the grip of a scroll area where the offset it set says.
+#[test]
+fn script_scrolls_to_device_pixels() {
+    let pack = Fixture::new("body { margin: 0 }").pack();
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let port = edits.element(
+        BODY,
+        "div",
+        &[("style", "width: 100px; height: 100px; overflow: hidden")],
+    );
+    let inner = edits.element(port, "div", &[("style", "width: 185.4px; height: 300px")]);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&input()).unwrap();
+    for (scale, x, y, expected) in [
+        (1.0, 0.4, 0.5, [0.0, 1.0]),
+        (1.0, 1.49, 10.2, [1.0, 10.0]),
+        (1.0, 500.0, 500.0, [85.0, 200.0]),
+        (2.0, 0.4, 10.2, [0.5, 10.0]),
+    ] {
+        let mut frame = input();
+        frame.tick.viewport.scale = scale;
+        edits.record(Opcode::ScrollTo, port, f32::to_bits(x), f32::to_bits(y));
+        edits.flush(&mut [&mut engine]);
+        let at = rect(&mut engine, &frame, inner).origin;
+        assert_eq!([-at.x, -at.y], expected, "{x} {y} at {scale}");
+    }
+}
+
+/// The checkboxes of a table whose first columns stay.
+#[test]
+fn focus_scrolls_nothing_to_a_sticky_box_in_view() {
+    let pack = Fixture::new("body { margin: 0 }").pack();
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let port = edits.element(
+        BODY,
+        "div",
+        &[(
+            "style",
+            "width: 200px; height: 60px; overflow: hidden; display: flex",
+        )],
+    );
+    let column = edits.element(
+        port,
+        "div",
+        &[(
+            "style",
+            "position: sticky; left: 0; flex: none; width: 60px",
+        )],
+    );
+    let first = edits.element(
+        column,
+        "div",
+        &[("tabindex", "0"), ("style", "height: 20px")],
+    );
+    let wide = edits.element(port, "div", &[("style", "flex: none; width: 600px")]);
+    let last = edits.element(
+        wide,
+        "div",
+        &[("tabindex", "0"), ("style", "width: 20px; height: 20px")],
+    );
+    edits.record(Opcode::ScrollTo, port, f32::to_bits(150.0), 0);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&input()).unwrap();
+    edits.record(Opcode::Focus, first, 0, 0);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&input()).unwrap();
+    assert_eq!(rect(&mut engine, &input(), wide).origin.x, 60.0 - 150.0);
+    // One that is out of view still comes in.
+    edits.record(Opcode::Focus, last, 0, 0);
+    edits.flush(&mut [&mut engine]);
+    engine.update_layout(&input()).unwrap();
+    assert!(rect(&mut engine, &input(), last).origin.x >= 0.0);
+}
+
+#[test]
+fn an_automatic_least_size_is_zero_outside_of_flex_and_grid_boxes() {
+    let pack = Fixture::new("").pack();
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let plain = edits.element(BODY, "div", &[]);
+    let row = edits.element(BODY, "div", &[("style", "display: flex")]);
+    let item = edits.element(row, "div", &[]);
+    let set = edits.element(item, "div", &[("style", "min-width: 7px")]);
+    edits.flush(&mut [&mut engine]);
+    let mut least = |node, property| style(&mut engine, &input(), node, property);
+    assert_eq!(least(plain, "min-width"), "0px");
+    assert_eq!(least(plain, "min-height"), "0px");
+    assert_eq!(least(item, "min-width"), "auto");
+    assert_eq!(least(set, "min-width"), "7px");
 }

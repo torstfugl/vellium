@@ -86,7 +86,9 @@ const properties = new Set(`
 `.trim().split(/\s+/));
 
 /** Properties the engine does not have, with the value it lays every page out by. Libraries read them unasked. */
-const fixedValues: Readonly<Record<string, string>> = { "text-orientation": "mixed", "writing-mode": "horizontal-tb", zoom: "1" };
+const fixedValues: Readonly<Record<string, string>> = {
+  "scroll-behavior": "auto", "text-orientation": "mixed", "writing-mode": "horizontal-tb", zoom: "1",
+};
 
 function canonical(name: string): string {
   return name.startsWith("--") ? name : name.toLowerCase();

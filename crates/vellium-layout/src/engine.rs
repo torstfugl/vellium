@@ -386,20 +386,9 @@ impl<'pack> StaticDocument<'pack> {
             self.cascade.resources(),
         );
     }
-    /// What the box of a table row or row group without one would be.
+
     fn part_fragment(&self, owner: NodeId) -> Option<Fragment> {
-        let &(around, rect) = self.layout.out.table_parts.get(&owner)?;
-        let mut style = PaintValues::default();
-        style.stacking.display = DisplayKind::Block;
-        Some(crate::fragments::simple_fragment(
-            around,
-            owner,
-            FragmentKind::Box,
-            around,
-            rect,
-            0.0,
-            style.into(),
-        ))
+        part_fragment(&self.layout.out.table_parts, owner)
     }
 
     fn geometry(&self) -> Geometry<'_> {
@@ -1033,6 +1022,7 @@ impl<'pack> StaticDocument<'pack> {
     /// Applies scroll offsets, caret reveals and scroll commands to the
     /// tree, and tells whether any of them changed it.
     fn apply_scroll_commands(&mut self, input: &FrameInput<'_>, new_layout: bool) -> bool {
+        self.scroll.scale = input.tick.viewport.scale;
         let mut changed = self
             .scroll
             .apply_compositor(&mut self.snapshot, input.scroll.offsets);
@@ -1092,7 +1082,8 @@ impl<'pack> StaticDocument<'pack> {
                     {
                         owner = self.document.root();
                     }
-                    self.scroll.scroll_to(&mut self.snapshot, owner, offset);
+                    self.scroll
+                        .scroll_to_pixel(&mut self.snapshot, owner, offset);
                 }
                 ScrollCommand::Focus(node) => {
                     for (owner, offset) in self.geometry().focus_scroll(node) {
@@ -1480,7 +1471,11 @@ impl DocumentEngine for StaticDocument<'_> {
         let scale = self
             .layout_input
             .map_or(1.0, |(viewport, _)| viewport.scale);
-        self.observers.resize_entries(&geometry, scale, deeper_than)
+        let parts = &self.layout.out.table_parts;
+        self.observers
+            .resize_entries(&geometry, scale, deeper_than, |owner| {
+                part_fragment(parts, owner)
+            })
     }
 
     fn intersection_embedding(&self, owner: NodeId) -> Option<IntersectionEmbedding> {
@@ -1506,8 +1501,11 @@ impl DocumentEngine for StaticDocument<'_> {
             tree: &self.snapshot,
             index: &self.boxes,
         };
+        let parts = &self.layout.out.table_parts;
         self.observers
-            .intersection_entries(&geometry, time_origin, now, ancestors)
+            .intersection_entries(&geometry, time_origin, now, ancestors, |owner| {
+                part_fragment(parts, owner)
+            })
     }
 
     fn observe_resize(&mut self, observer: u32, target: NodeId, kind: ResizeBox) {
@@ -2127,4 +2125,20 @@ fn viewport_media(viewport: &Viewport, state: &MediaState) -> MediaData {
             .insert(PointerCapabilities::HOVER);
     }
     media
+}
+
+/// What the box of a table row or row group without one would be.
+fn part_fragment(parts: &crate::table::Parts, owner: NodeId) -> Option<Fragment> {
+    let &(around, rect) = parts.get(&owner)?;
+    let mut style = PaintValues::default();
+    style.stacking.display = DisplayKind::Block;
+    Some(crate::fragments::simple_fragment(
+        around,
+        owner,
+        FragmentKind::Box,
+        around,
+        rect,
+        0.0,
+        style.into(),
+    ))
 }

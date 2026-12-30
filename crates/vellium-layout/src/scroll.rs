@@ -27,6 +27,8 @@ pub(crate) struct ScrollState {
     positions: BTreeMap<NodeId, Position>,
     fragments: BTreeMap<NodeId, FragmentId>,
     changed: bool,
+    /// Device pixels in one of the page's.
+    pub scale: f64,
 }
 
 fn is_generated(fragment: &Fragment) -> bool {
@@ -220,7 +222,21 @@ impl ScrollState {
     /// a document edit and must also reach a compositor holding old bounds.
     pub fn restore_offsets(&mut self, tree: &mut FragmentTree) {
         for &owner in self.fragments.keys() {
-            publish(tree, &self.fragments, &mut self.positions, owner);
+            publish(
+                tree,
+                &self.fragments,
+                &mut self.positions,
+                owner,
+                self.scale,
+            );
+        }
+    }
+
+    /// Scrolls a box to where script asks for, which is at a device pixel as in Chromium.
+    pub fn scroll_to_pixel(&mut self, tree: &mut FragmentTree, owner: NodeId, request: Point) {
+        if let Some(frame) = frame_mut(tree, &self.fragments, owner) {
+            let offset = snap(frame, clamp(frame, request), self.scale);
+            self.scroll_to(tree, owner, offset);
         }
     }
 
@@ -243,7 +259,13 @@ impl ScrollState {
     }
 
     pub(crate) fn publish(&mut self, tree: &mut FragmentTree, owner: NodeId) {
-        publish(tree, &self.fragments, &mut self.positions, owner);
+        publish(
+            tree,
+            &self.fragments,
+            &mut self.positions,
+            owner,
+            self.scale,
+        );
     }
 }
 
@@ -252,6 +274,7 @@ fn publish(
     fragments: &BTreeMap<NodeId, FragmentId>,
     positions: &mut BTreeMap<NodeId, Position>,
     owner: NodeId,
+    scale: f64,
 ) {
     let Some(position) = positions.get_mut(&owner) else {
         return;
@@ -262,8 +285,9 @@ fn publish(
     else {
         return;
     };
-    let offset = clamp(frame, position.offset);
+    let mut offset = clamp(frame, position.offset);
     if position.offset != offset {
+        offset = snap(frame, offset, scale);
         position.offset = offset;
         position.generation = position.generation.saturating_add(1);
     }
@@ -287,6 +311,19 @@ fn frame_mut<'a>(
         .get_mut(fragments.get(&owner)?)?
         .scroll
         .as_deref_mut()
+}
+
+/// Rounds an offset to device pixels where the content reaches that far.
+fn snap(frame: &ScrollFrame, point: Point, scale: f64) -> Point {
+    let axis = |value: f32| ((f64::from(value) * scale + 0.5).floor() / scale) as f32;
+    let snapped = clamp(
+        frame,
+        Point {
+            x: axis(point.x),
+            y: axis(point.y),
+        },
+    );
+    if scale > 0.0 { snapped } else { point }
 }
 
 pub(crate) fn clamp(frame: &ScrollFrame, point: Point) -> Point {

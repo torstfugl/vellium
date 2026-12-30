@@ -93,6 +93,7 @@ impl Observers {
         geometry: &Geometry<'_>,
         scale: f64,
         deeper_than: u32,
+        part: impl Fn(NodeId) -> Option<Fragment>,
     ) -> ResizeDelivery {
         let mut delivery = ResizeDelivery {
             next_depth: u32::MAX,
@@ -121,9 +122,11 @@ impl Observers {
                     block_size: f64::from(block_size),
                 }
             };
+            let part = part(target);
             let fragment = geometry
                 .boxes(target)
-                .find(|f| f.kind.is_replaced() || f.style.stacking.display != DisplayKind::Inline);
+                .find(|f| f.kind.is_replaced() || f.style.stacking.display != DisplayKind::Inline)
+                .or(part.as_ref());
             let content = fragment.map_or_else(Rect::default, |f| {
                 let inner = inset(inset(f.border_box, f.border), f.padding);
                 f.scroll
@@ -186,12 +189,14 @@ impl Observers {
         origin: Instant,
         now: Instant,
         ancestors: &[IntersectionEmbedding],
+        part: impl Fn(NodeId) -> Option<Fragment>,
     ) -> Vec<IntersectionEntry> {
         let time = now.saturating_duration_since(origin);
         self.intersection
             .iter_mut()
             .filter_map(|observation| {
-                let entry = intersect(geometry, observation, time, ancestors);
+                let part = part(observation.target);
+                let entry = intersect(geometry, observation, time, ancestors, part.as_ref());
                 let index = observation
                     .options
                     .thresholds
@@ -215,6 +220,7 @@ fn intersect(
     observation: &IntersectionObservation,
     time: Duration,
     ancestors: &[IntersectionEmbedding],
+    part: Option<&Fragment>,
 ) -> IntersectionEntry {
     let target = observation.target;
     let root = explicit_root(geometry, observation.options.root);
@@ -245,6 +251,7 @@ fn intersect(
         let targets: Vec<_> = geometry
             .areas(target)
             .into_iter()
+            .chain(part.map(|part| (part, part.border_box)))
             .filter(eligible)
             .collect();
         bounds = bounding(

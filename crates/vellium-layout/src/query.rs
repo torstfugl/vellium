@@ -977,6 +977,8 @@ impl<'a> Geometry<'a> {
         };
         let mut target = bounding(boxes.map(|f| self.tree.resolve(f.id, f.border_box)));
         let mut offsets = Vec::new();
+        // Sticky boxes show the target where they are now, which can be in view.
+        target.origin = target.origin.offset(self.sticky(first));
         let mut child = first;
         for ancestor in self.ancestors(first) {
             if child.style.stacking.position == PositionKind::Fixed
@@ -986,6 +988,7 @@ impl<'a> Geometry<'a> {
             }
             child = ancestor;
             let Some(frame) = ancestor.scroll.as_deref() else {
+                target.origin = target.origin.offset(self.sticky(ancestor));
                 continue;
             };
             let old = frame.offset;
@@ -1034,6 +1037,7 @@ impl<'a> Geometry<'a> {
             offsets.push((frame.owner, offset));
             target.origin.x -= offset.x;
             target.origin.y -= offset.y;
+            target.origin = target.origin.offset(self.sticky(ancestor));
         }
         offsets
     }
@@ -1215,8 +1219,20 @@ pub(crate) fn computed_style(
             geometry.boxes(owner).next().or(part)
         }
     });
+    // An automatic least size means something for the items of these alone.
+    let is_item = || {
+        let parent = document.flat_parent(owner);
+        parent
+            .and_then(|parent| cascade.computed_style(document, parent, None))
+            .is_some_and(|css| {
+                use style::values::specified::box_::DisplayInside;
+                let inside = css.get_display().inside();
+                matches!(inside, DisplayInside::Flex | DisplayInside::Grid)
+            })
+    };
     let resolve = |longhand: LonghandId| {
         let physical = longhand.to_physical(css.writing_mode);
+        let least = matches!(physical, LonghandId::MinWidth | LonghandId::MinHeight);
         first
             .zip(geometry)
             .and_then(|(fragment, geometry)| used_value(geometry, &css, physical, fragment))
@@ -1224,10 +1240,11 @@ pub(crate) fn computed_style(
                 if longhand == LonghandId::FontFamily {
                     return chromium_font_family(&css.get_font().font_family);
                 }
-                chromium_spelling(
-                    longhand,
-                    css.computed_value_to_string(PropertyDeclarationId::Longhand(longhand)),
-                )
+                let value = css.computed_value_to_string(PropertyDeclarationId::Longhand(longhand));
+                if least && value == "auto" && !is_item() {
+                    return "0px".into();
+                }
+                chromium_spelling(longhand, value)
             })
     };
     match id.as_shorthand() {
