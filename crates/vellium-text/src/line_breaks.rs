@@ -225,9 +225,11 @@ mod tests {
                     _ => text.push(['a', 'Z', '7'][random(3) as usize]),
                 }
             }
-            let mut style = TextStyle::<[u8; 4]>::default();
-            style.line_break = [LineBreak::Strict, LineBreak::Loose][random(2) as usize];
-            style.word_break = [WordBreak::Normal, WordBreak::BreakAll][random(2) as usize];
+            let style = TextStyle::<[u8; 4]> {
+                line_break: [LineBreak::Strict, LineBreak::Loose][random(2) as usize],
+                word_break: [WordBreak::Normal, WordBreak::BreakAll][random(2) as usize],
+                ..TextStyle::default()
+            };
             let spans = vec![(0..text.len(), &style)];
             if let Some(wraps) = wraps_beside_words(&text, &edges, &spans) {
                 plain += usize::from(!edges.is_empty());

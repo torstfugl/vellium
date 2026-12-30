@@ -338,8 +338,8 @@ impl Emitter<'_, '_> {
                             lister.list(line_index, &item, &inline.sources, show)
                         });
                         for glyph in glyphs.iter_mut().chain(&mut selected_glyphs) {
-                            glyph.position.x = origin.x + glyph.position.x;
-                            glyph.position.y = origin.y + glyph.position.y;
+                            glyph.position.x += origin.x;
+                            glyph.position.y += origin.y;
                         }
                         if ranges.is_empty() {
                             continue;
