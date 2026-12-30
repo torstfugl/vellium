@@ -10,6 +10,7 @@ use vellium_types::{
         AnimatedValue, DisplayKind, Fragment, FragmentContent, FragmentId, FragmentTree,
         PositionKind, PropertyValues, Transform,
     },
+    pages::IdSet,
     render::FontInstanceId,
 };
 
@@ -251,7 +252,7 @@ pub(crate) struct TextScales {
 
 /// What [`TextScales::update`] looks at.
 pub(crate) struct Changed<'a> {
-    pub made: &'a FxHashSet<FragmentId>,
+    pub made: &'a IdSet,
     /// Fragments that have or had an animation on the compositor.
     pub animated: &'a [FragmentId],
     pub removed: &'a mut dyn Iterator<Item = FragmentId>,
@@ -267,7 +268,11 @@ impl TextScales {
             self.perspectives.remove(&id);
         }
         let mut other_spaces = stale;
-        for id in changed.made.iter().chain(changed.animated) {
+        let made = changed.made.iter().map(FragmentId);
+        for id in &made
+            .chain(changed.animated.iter().copied())
+            .collect::<Vec<_>>()
+        {
             let fragment = tree.nodes.get(id);
             let change = fragment.and_then(Change::of);
             if fragment.is_some_and(|f| f.style.properties.perspective.is_some()) {

@@ -19,7 +19,7 @@ use vellium_mirror::{ChildChanges, ContainerSize, Document, LayoutChanges, conta
 use vellium_style::Cascade;
 use vellium_types::{
     NodeId, Size,
-    fragment::{FragmentKind, FragmentTree},
+    fragment::{FragmentId, FragmentKind, FragmentTree},
 };
 
 use crate::{
@@ -320,7 +320,7 @@ impl LayoutEngine {
         if !only_new && !all {
             containers.extend(
                 made.iter()
-                    .filter_map(|id| Some(fragments.nodes.get(id)?.owner))
+                    .filter_map(|id| Some(fragments.nodes.get(&FragmentId(id))?.owner))
                     .filter(|&owner| document.is_container(owner)),
             );
         }

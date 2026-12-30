@@ -13,6 +13,7 @@ use std::sync::{
 use rustc_hash::FxHashMap;
 
 use crate::journal::{ElementState, ListenerFlags};
+use crate::pages::Pages;
 use crate::render::{FontInstanceId, ImageKey};
 use crate::{NodeId, Point, Rect, Size};
 
@@ -207,6 +208,10 @@ impl FragmentTree {
             return *origin;
         }
         let mut origin = self.origin_among(around, known);
+        // There are many lines, with few fragments on each.
+        if around.kind == FragmentKind::Line {
+            return origin;
+        }
         if around.kind == FragmentKind::Group {
             origin = Self::inside(origin, around);
         }
@@ -249,7 +254,7 @@ impl FragmentTree {
 /// Layout and paint look fragments up all the time and seldom go through all.
 #[derive(Debug)]
 pub struct Fragments {
-    nodes: FxHashMap<FragmentId, Arc<Fragment>>,
+    nodes: Pages<Arc<Fragment>>,
     /// The latest ids to change, oldest first. An id can be here twice.
     changed: Vec<FragmentId>,
     /// How many changes came before those.
@@ -271,7 +276,7 @@ pub struct FragmentsSeen {
 
 impl Default for Fragments {
     fn default() -> Self {
-        FxHashMap::default().into()
+        Pages::default().into()
     }
 }
 
@@ -281,8 +286,8 @@ impl Clone for Fragments {
     }
 }
 
-impl From<FxHashMap<FragmentId, Arc<Fragment>>> for Fragments {
-    fn from(nodes: FxHashMap<FragmentId, Arc<Fragment>>) -> Self {
+impl From<Pages<Arc<Fragment>>> for Fragments {
+    fn from(nodes: Pages<Arc<Fragment>>) -> Self {
         Self {
             nodes,
             changed: Vec::new(),
@@ -333,30 +338,30 @@ impl Fragments {
     }
 
     pub fn contains_key(&self, id: &FragmentId) -> bool {
-        self.nodes.contains_key(id)
+        self.nodes.get(id.0).is_some()
     }
 
     pub fn get(&self, id: &FragmentId) -> Option<&Fragment> {
-        self.nodes.get(id).map(Arc::as_ref)
+        self.nodes.get(id.0).map(Arc::as_ref)
     }
 
     pub fn get_shared(&self, id: &FragmentId) -> Option<&Arc<Fragment>> {
-        self.nodes.get(id)
+        self.nodes.get(id.0)
     }
 
     pub fn get_mut(&mut self, id: &FragmentId) -> Option<&mut Fragment> {
         self.change(*id);
-        self.nodes.get_mut(id).map(Arc::make_mut)
+        self.nodes.get_mut(id.0).map(Arc::make_mut)
     }
 
     pub fn insert(&mut self, id: FragmentId, fragment: Fragment) {
         self.change(id);
-        self.nodes.insert(id, Arc::new(fragment));
+        self.nodes.insert(id.0, Arc::new(fragment));
     }
 
     pub fn remove(&mut self, id: &FragmentId) -> Option<Arc<Fragment>> {
         self.change(*id);
-        self.nodes.remove(id)
+        self.nodes.remove(id.0)
     }
 
     /// The fragments in the order of their ids.
@@ -366,26 +371,24 @@ impl Fragments {
 
     /// The fragments in the order of their ids.
     pub fn iter_shared(&self) -> impl Iterator<Item = (FragmentId, &Arc<Fragment>)> {
-        let mut nodes: Vec<_> = self.nodes.iter().map(|(&id, node)| (id, node)).collect();
-        nodes.sort_unstable_by_key(|&(id, _)| id);
-        nodes.into_iter()
+        self.nodes.iter().map(|(id, node)| (FragmentId(id), node))
     }
 }
 
 impl std::ops::Index<&FragmentId> for Fragments {
     type Output = Fragment;
     fn index(&self, id: &FragmentId) -> &Fragment {
-        &self.nodes[id]
+        self.get(id).expect("a known fragment")
     }
 }
 
 impl FromIterator<(FragmentId, Fragment)> for Fragments {
     fn from_iter<T: IntoIterator<Item = (FragmentId, Fragment)>>(fragments: T) -> Self {
-        fragments
-            .into_iter()
-            .map(|(id, fragment)| (id, Arc::new(fragment)))
-            .collect::<FxHashMap<_, _>>()
-            .into()
+        let mut nodes = Pages::default();
+        for (id, fragment) in fragments {
+            nodes.insert(id.0, Arc::new(fragment));
+        }
+        nodes.into()
     }
 }
 

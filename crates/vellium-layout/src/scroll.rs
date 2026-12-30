@@ -45,8 +45,8 @@ impl ScrollState {
                 self.fragments.remove(&scroll.owner);
             }
         }
-        for id in &changes.made {
-            let Some(fragment) = tree.nodes.get(id) else {
+        for id in changes.made.iter().map(FragmentId) {
+            let Some(fragment) = tree.nodes.get(&id) else {
                 continue;
             };
             // A box that only clips is not a scroll container: it stays out of
@@ -67,7 +67,7 @@ impl ScrollState {
                 if self.fragments.insert(scroll.owner, fragment.id).is_none() {
                     self.renumber(scroll.owner);
                 }
-            } else if self.fragments.get(&fragment.owner) == Some(id) {
+            } else if self.fragments.get(&fragment.owner) == Some(&id) {
                 self.fragments.remove(&fragment.owner);
                 self.renumber(fragment.owner);
             }

@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use style::{properties::ComputedValues, values::specified::box_::Contain};
 use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
@@ -18,6 +18,7 @@ use vellium_types::{
         Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, InsertionCaret,
         PaintColor, PaintValues, PointerEvents, PropertyValues, SvgGeometry,
     },
+    pages::IdSet,
 };
 
 use crate::{
@@ -122,7 +123,7 @@ pub(crate) struct Output {
     pass: u32,
     /// Fragments made since the last `take_changes`, without those that only
     /// moved.
-    made: FxHashSet<FragmentId>,
+    made: IdSet,
     removed: Vec<Arc<Fragment>>,
     /// Groups that moved across since the last `take_changes`.
     shifted: Vec<FragmentId>,
@@ -141,7 +142,7 @@ struct Marks {
 
 #[derive(Debug, Default)]
 pub(crate) struct Changes {
-    pub made: FxHashSet<FragmentId>,
+    pub made: IdSet,
     pub removed: Vec<Arc<Fragment>>,
     /// Groups that moved across, which moves the device phase of the
     /// glyphs below them.
@@ -158,7 +159,7 @@ impl Output {
     }
 
     /// The fragments made since the last `take_changes`.
-    pub fn made(&self) -> &FxHashSet<FragmentId> {
+    pub fn made(&self) -> &IdSet {
         &self.made
     }
 
@@ -321,7 +322,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         // A group's id is never given to another segment, whose items would
         // otherwise keep their place in the old one's space.
         for id in std::mem::take(&mut self.tree.boxes.dropped) {
-            self.out.made.remove(&id);
+            self.out.made.remove(id.0);
             if let Some(fragment) = self.fragments.nodes.remove(&id) {
                 self.out.removed.push(fragment);
             }
@@ -345,7 +346,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.fragments.caret = self.out.field_caret;
         self.out.document_caret = self.paint_document_caret();
         for id in self.out.ids.unclaimed() {
-            self.out.made.remove(&id);
+            self.out.made.remove(id.0);
             if let Some(fragment) = self.fragments.nodes.remove(&id) {
                 self.out.removed.push(fragment);
             }
@@ -353,7 +354,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn insert(&mut self, fragment: Fragment) {
-        self.out.made.insert(fragment.id);
+        self.out.made.insert(fragment.id.0);
         self.fragments.nodes.insert(fragment.id, fragment);
     }
 

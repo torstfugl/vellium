@@ -139,7 +139,7 @@ impl Emitter<'_, '_> {
             {
                 fragment.border_box.size.width = width;
                 fragment.scrollable_overflow = fragment.border_box;
-                self.out.made.insert(*id);
+                self.out.made.insert(id.0);
             }
         }
         self.out.flows.set_layout(id, Arc::clone(layout));

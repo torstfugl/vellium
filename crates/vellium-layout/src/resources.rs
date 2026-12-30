@@ -19,6 +19,7 @@ use vellium_types::{
         BackgroundImage, BackgroundLayer, Fragment, FragmentContent, FragmentId, FragmentTree,
         PaintValues, PositionedRun,
     },
+    pages::IdSet,
     render::{
         Bitmap, BitmapFormat, FontInstanceId, FrameDemand, GlyphKey, ImageKey, ResourceKey,
         ResourceSender, ResourceUpdate,
@@ -111,6 +112,7 @@ pub(crate) struct Uploads {
     sent: FxHashSet<ResourceKey>,
     sent_fonts: FxHashSet<FontInstanceId>,
     font_bytes: FxHashMap<u64, Arc<[u8]>>,
+    unscaled: Unscaled,
     /// The SVG images that each fragment draws, with their scales in it.
     vectors: FxHashMap<FragmentId, Vec<(ImageKey, [f32; 2])>>,
     /// The scales by transforms that the SVG images were last sized for.
@@ -123,6 +125,45 @@ pub(crate) struct Uploads {
     enlarging: Option<mpsc::Receiver<DrawnImage>>,
     /// Asks for a frame to show them in.
     pub demand: FrameDemand,
+}
+
+/// The glyphs of unscaled text that are sent. A page has the same few in all of
+/// its text, and looking them up here is much cheaper than in a hash table.
+#[derive(Default)]
+struct Unscaled {
+    scale: u32,
+    fonts: FxHashMap<FontInstanceId, KnownGlyphs>,
+}
+
+impl Unscaled {
+    fn use_scale(&mut self, scale: u32) {
+        if self.scale != scale {
+            self.fonts.clear();
+            self.scale = scale;
+        }
+    }
+}
+
+/// A bit for each phase of each glyph.
+#[derive(Default)]
+struct KnownGlyphs(Vec<u64>);
+
+impl KnownGlyphs {
+    /// Returns whether the glyph is new.
+    fn insert(&mut self, key: &GlyphKey) -> bool {
+        // Fonts have no more glyphs than fit in 16 bits.
+        let Ok(id) = u16::try_from(key.glyph_id) else {
+            return true;
+        };
+        let bit = usize::from(id) * 4 + usize::from(key.phase[0]);
+        let word = bit / 64;
+        if self.0.len() <= word {
+            self.0.resize(word + 1, 0);
+        }
+        let new = self.0[word] & (1 << (bit % 64)) == 0;
+        self.0[word] |= 1 << (bit % 64);
+        new
+    }
 }
 
 type DrawnImage = (ImageKey, PageImage, Option<Bitmap>);
@@ -140,6 +181,7 @@ impl Uploads {
             sent: FxHashSet::default(),
             sent_fonts: FxHashSet::default(),
             font_bytes: FxHashMap::default(),
+            unscaled: Unscaled::default(),
             vectors: FxHashMap::default(),
             image_scales: FxHashMap::default(),
             zoomed: None,
@@ -187,6 +229,7 @@ impl Uploads {
         }
         let sent = std::mem::take(&mut self.sent);
         self.sent_fonts.clear();
+        self.unscaled = Unscaled::default();
         self.scaled.clear();
         self.scaled_bytes = 0;
         self.fitted = None;
@@ -483,7 +526,7 @@ impl Uploads {
     pub fn refit(
         &mut self,
         changes: &mut NearChanges,
-        made: &FxHashSet<FragmentId>,
+        made: &IdSet,
         tree: &FragmentTree,
         fonts: &Fonts,
         dpr: f64,
@@ -500,7 +543,7 @@ impl Uploads {
         }
         // The text around these stayed as it was.
         let known: FxHashSet<_> = changes.added.iter().map(|near| near.id).collect();
-        for &id in made.iter().filter(|id| !known.contains(id)) {
+        for id in made.iter().map(FragmentId).filter(|id| !known.contains(id)) {
             if let Some(&Counted { origin, scale, .. }) = counts.texts.get(&id) {
                 changes.added.push(Near { id, origin, scale });
             }
@@ -619,6 +662,9 @@ impl Uploads {
         }
         let catalog = layout.images();
         let unscaled = GlyphKey::units(dpr);
+        // After an error nothing counts as sent but what is in `sent`.
+        let mut known = std::mem::take(&mut self.unscaled);
+        known.use_scale(unscaled);
         let mut add_glyph = |key: GlyphKey| {
             let font = layout.fonts().instance(key.font);
             let font =
@@ -663,11 +709,16 @@ impl Uploads {
                     }
                 }
                 FragmentContent::Text(runs) => {
-                    let runs = runs.iter().filter(|run| has_own_size(run, dpr));
-                    for key in runs.flat_map(|run| glyphs(run, origin, unscaled)) {
-                        let resource = ResourceKey::Glyph(key);
-                        if !self.sent.contains(&resource) && pending.insert(resource) {
-                            add_glyph(key)?;
+                    for run in runs.iter().filter(|run| has_own_size(run, dpr)) {
+                        let known = known.fonts.entry(run.font).or_default();
+                        for key in glyphs(run, origin, unscaled) {
+                            let resource = ResourceKey::Glyph(key);
+                            if known.insert(&key)
+                                && !self.sent.contains(&resource)
+                                && pending.insert(resource)
+                            {
+                                add_glyph(key)?;
+                            }
                         }
                     }
                 }
@@ -741,6 +792,7 @@ impl Uploads {
         }
         let resized = other_vectors && self.size_images(layout.images_mut(), &new_images, dpr)?;
         self.counts = counts;
+        self.unscaled = known;
         Ok(resized)
     }
 }

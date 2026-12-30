@@ -83,8 +83,9 @@ impl BoxIndex {
         let left = changes
             .made
             .iter()
+            .map(FragmentId)
             .filter(|id| anonymous.contains(id))
-            .filter_map(|id| tree.nodes.get(id));
+            .filter_map(|id| tree.nodes.get(&id));
         for fragment in changes.removed.iter().map(AsRef::as_ref).chain(left) {
             if let Some(boxes) = self.boxes.get_mut(&fragment.owner) {
                 boxes.retain(|&id| id != fragment.id);
@@ -94,16 +95,16 @@ impl BoxIndex {
             }
         }
         let mut reordered = BTreeSet::new();
-        for id in &changes.made {
-            let Some(fragment) = tree.nodes.get(id) else {
+        for id in changes.made.iter().map(FragmentId) {
+            let Some(fragment) = tree.nodes.get(&id) else {
                 continue;
             };
-            if !is_box(fragment.kind) || anonymous.contains(id) {
+            if !is_box(fragment.kind) || anonymous.contains(&id) {
                 continue;
             }
             let boxes = self.boxes.entry(fragment.owner).or_default();
-            if !boxes.contains(id) {
-                boxes.push(*id);
+            if !boxes.contains(&id) {
+                boxes.push(id);
             }
             if boxes.len() > 1 {
                 reordered.insert(fragment.owner);

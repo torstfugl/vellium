@@ -136,7 +136,7 @@ impl Emitter<'_, '_> {
             .get_mut(&id)
             .expect("a fragment that stays")
             .style = paint;
-        self.out.made.insert(id);
+        self.out.made.insert(id.0);
     }
 
     pub(super) fn inline_paints(&self, inline: &Inline) -> InlinePaints {

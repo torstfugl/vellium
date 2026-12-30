@@ -588,6 +588,10 @@ impl<'pack> StaticDocument<'pack> {
         }
         self.apply_scroll_commands(input, true);
         self.publish_resources_of(&changes, &animated, input.tick.viewport.scale)?;
+        // Freeing those of a long page takes a while.
+        if changes.removed.len() > 1000 {
+            rayon::spawn(move || drop(changes.removed));
+        }
         Ok(())
     }
 
@@ -620,10 +624,11 @@ impl<'pack> StaticDocument<'pack> {
         let fragments = changes
             .made
             .iter()
-            .chain(&below)
-            .chain(&rescaled)
+            .map(FragmentId)
+            .chain(below)
+            .chain(rescaled.iter().copied())
             .filter_map(|id| {
-                let fragment = snapshot.nodes.get(id)?;
+                let fragment = snapshot.nodes.get(&id)?;
                 // Only the bitmaps of glyphs depend on where their space starts.
                 let origin = match fragment.content {
                     FragmentContent::Text(_) => snapshot.origin_among(fragment, &mut origins),
@@ -675,7 +680,7 @@ impl<'pack> StaticDocument<'pack> {
                         .text_scales
                         .near()
                         .iter()
-                        .any(|text| changes.made.contains(&text.id))
+                        .any(|text| changes.made.contains(text.id.0))
         };
         if near.is_empty() && !self.resend && same() {
             return Ok(Vec::new());
