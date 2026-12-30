@@ -71,9 +71,17 @@ pub(super) fn clip(css: &ClipPath, sizes: BoxSizes) -> Option<Clip> {
             (GeometryBox::Border, border)
         }
     };
-    let shape = match shape {
-        None => ClipShape::Box,
-        Some(BasicShape::Rect(inset)) => ClipShape::Inset {
+    let shape = shape.map_or(ClipShape::Box, |shape| basic_shape(shape, size));
+    Some(Clip {
+        reference_box,
+        shape,
+    })
+}
+
+/// A shape in a reference box of this size.
+pub(crate) fn basic_shape(shape: &BasicShape, size: Size) -> ClipShape {
+    match shape {
+        BasicShape::Rect(inset) => ClipShape::Inset {
             edges: Edges {
                 top: length_percentage(&inset.rect.0),
                 right: length_percentage(&inset.rect.1),
@@ -87,7 +95,7 @@ pub(super) fn clip(css: &ClipPath, sizes: BoxSizes) -> Option<Clip> {
                 radius(&inset.round.bottom_left),
             ],
         },
-        Some(BasicShape::Circle(circle)) => {
+        BasicShape::Circle(circle) => {
             let center = center(&circle.position);
             let [x, y] = distances(center, size);
             let extent = match circle.radius {
@@ -109,7 +117,7 @@ pub(super) fn clip(css: &ClipPath, sizes: BoxSizes) -> Option<Clip> {
                 },
             }
         }
-        Some(BasicShape::Ellipse(ellipse)) => {
+        BasicShape::Ellipse(ellipse) => {
             let center = center(&ellipse.position);
             let [x, y] = distances(center, size);
             let axis = |radius: &ShapeRadius, [near, far]: [f32; 2]| match radius {
@@ -131,7 +139,7 @@ pub(super) fn clip(css: &ClipPath, sizes: BoxSizes) -> Option<Clip> {
                 },
             }
         }
-        Some(BasicShape::Polygon(polygon)) => ClipShape::Polygon {
+        BasicShape::Polygon(polygon) => ClipShape::Polygon {
             fill_rule: fill_rule(polygon.fill),
             points: polygon
                 .coordinates
@@ -142,19 +150,15 @@ pub(super) fn clip(css: &ClipPath, sizes: BoxSizes) -> Option<Clip> {
                 })
                 .collect(),
         },
-        Some(BasicShape::PathOrShape(PathOrShapeFunction::Path(path))) => ClipShape::Path {
+        BasicShape::PathOrShape(PathOrShapeFunction::Path(path)) => ClipShape::Path {
             commands: outline(path.path.commands(), &Numbers),
             fill_rule: fill_rule(path.fill),
         },
-        Some(BasicShape::PathOrShape(PathOrShapeFunction::Shape(shape))) => ClipShape::Path {
+        BasicShape::PathOrShape(PathOrShapeFunction::Shape(shape)) => ClipShape::Path {
             commands: outline(shape.commands(), &Lengths(size)),
             fill_rule: fill_rule(shape.fill),
         },
-    };
-    Some(Clip {
-        reference_box,
-        shape,
-    })
+    }
 }
 
 fn fill_rule(rule: CssFillRule) -> FillRule {
@@ -421,7 +425,7 @@ fn outline<M: Measure>(commands: &[CommandOf<M>], measure: &M) -> Arc<[PathComma
     path.into()
 }
 
-fn resolve(value: LengthPercentage, basis: f32) -> f32 {
+pub(crate) fn resolve(value: LengthPercentage, basis: f32) -> f32 {
     value.px + value.fraction * basis
 }
 

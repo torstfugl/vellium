@@ -246,8 +246,6 @@ const fn gap(properties: &'static [&'static str], values: Values, consumer: Cons
 pub const GAPS: &[Gap] = &[
     gap(
         &[
-            "shape-outside",
-            "shape-margin",
             "shape-image-threshold",
             "column-width",
             "column-count",
@@ -259,6 +257,12 @@ pub const GAPS: &[Gap] = &[
         Consumer::Layout,
     ),
     gap(&["writing-mode"], Values::All, Consumer::Layout),
+    // A shape does not come from the pixels of an image.
+    gap(
+        &["shape-outside"],
+        Values::Containing(&["url(", "gradient(", "image-set("]),
+        Consumer::Layout,
+    ),
     // There are no dictionaries, so only soft hyphens show.
     gap(&["hyphens"], Values::Keywords(&["auto"]), Consumer::Layout),
     gap(
@@ -298,7 +302,6 @@ const NO_OPS: &[(&[&str], &[&str])] = &[
     (&["writing-mode"], &["horizontal-tb"]),
     (&["text-orientation"], &["mixed"]),
     (&["zoom"], &["1", "100%"]),
-    (&["shape-outside"], &["none", "normal"]),
     (&["mask", "mask-image"], &["none"]),
 ];
 

@@ -2,7 +2,7 @@
 pub(crate) mod effects;
 pub(crate) use effects::{animated_value, groups_inline};
 mod masks;
-mod shapes;
+pub(crate) mod shapes;
 
 use std::sync::Arc;
 
@@ -479,7 +479,7 @@ fn color_space(space: CssSpace) -> ColorSpace {
     }
 }
 
-fn length_percentage(value: &CssLength) -> LengthPercentage {
+pub(crate) fn length_percentage(value: &CssLength) -> LengthPercentage {
     let px = value.resolve(CSSPixelLength::new(0.0)).px();
     let fraction = (value.resolve(CSSPixelLength::new(100.0)).px() - px) / 100.0;
     LengthPercentage { px, fraction }

@@ -21,14 +21,14 @@ use super::{
 fn work(kind: &str, blocks: usize) -> [LayoutCounts; 4] {
     let css = "body { margin: 0; font: 15px/20px sans-serif } #all { width: 400px }
         p { margin: 10px 0 } i { float: left; width: 50px; height: 34px } .cleared p { clear: left }
-        .end { float: right; height: 25px }";
+        .end { float: right; height: 25px } .shapes i, .tall i { shape-outside: ellipse(); shape-margin: 4px }";
     let pack = Fixture::new(css).pack();
     let (send, _updates) = resource_channel();
     let url = "https://app.test/index.html".parse().unwrap();
     let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
     let mut edits = Edits::new();
     let all = edits.element(BODY, "div", &[("id", "all"), ("class", kind)]);
-    if kind == "sidebar" {
+    if matches!(kind, "sidebar" | "tall") {
         let height = format!("height: {}px", blocks * 50);
         edits.element(all, "i", &[("style", &height)]);
     } else {
@@ -40,7 +40,7 @@ fn work(kind: &str, blocks: usize) -> [LayoutCounts; 4] {
     }
     let mut texts = Vec::new();
     for block in 0..blocks {
-        if matches!(kind, "between" | "cleared") {
+        if matches!(kind, "between" | "cleared" | "shapes") {
             edits.element(all, "i", &[]);
         }
         let paragraph = edits.element(all, "p", &[]);
@@ -70,10 +70,12 @@ fn work(kind: &str, blocks: usize) -> [LayoutCounts; 4] {
 #[test]
 fn an_edit_among_floats_costs_the_same_in_a_long_page() {
     for kind in [
-        "first", "wrapped", "between", "cleared", "inside", "sidebar",
+        "first", "wrapped", "between", "cleared", "inside", "sidebar", "shapes", "tall",
     ] {
         let [short, long] = [1000, 10_000].map(|blocks| work(kind, blocks));
-        for (at, (short, long)) in short.iter().zip(&long).enumerate() {
+        // A new line puts all below it beside another part of a tall shape.
+        let changes = if kind == "tall" { 2 } else { 4 };
+        for (at, (short, long)) in short.iter().zip(&long).enumerate().take(changes) {
             let work = |counts: &LayoutCounts| {
                 [
                     counts.taffy_calls,
@@ -289,4 +291,32 @@ fn a_float_moves_with_its_inline_box_when_text_comes_beside_it() {
         let relative = float.style.stacking.position == PositionKind::Relative;
         assert_eq!(relative, step % 2 == 0, "{step}");
     }
+}
+
+#[test]
+fn lines_follow_the_shape_of_a_float() {
+    let css = "body { margin: 0; font: 13px/20px sans-serif } i { float: left; width: 100px; height: 60px }
+        b { display: inline-block; width: 30px; height: 20px }";
+    let pack = Fixture::new(css).pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let float = edits.element(BODY, "i", &[]);
+    let paragraph = edits.element(BODY, "p", &[]);
+    let first = edits.element(paragraph, "b", &[]);
+    let mut left = |property, value| {
+        edits.inline_style(float, property, value);
+        edits.flush(&mut [&mut engine]);
+        let query = Query::BoundingRect(NodeId::from_raw(first));
+        let QueryValue::Rect(rect) = engine.query(&input(), query).unwrap() else {
+            panic!("a rect");
+        };
+        rect.origin.x
+    };
+    assert_eq!(left("shape-outside", "none"), 100.0);
+    assert_eq!(left("shape-outside", "inset(0 40px 0 0)"), 60.0);
+    assert_eq!(left("shape-margin", "7px"), 67.0);
+    assert_eq!(left("shape-outside", "inset(50px 40px 0 0)"), 0.0);
+    assert_eq!(left("shape-outside", "margin-box"), 100.0);
 }

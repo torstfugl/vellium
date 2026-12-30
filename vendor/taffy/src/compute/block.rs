@@ -24,6 +24,7 @@ use super::float::{
     BfcSlot, FIT_TOLERANCE, FloatContext, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, FloatsAround, Group,
     LineSlot, Strut,
 };
+use super::float_shape::FloatShape;
 use crate::{Clear, Float, FloatDirection};
 use ::alloc::rc::Rc;
 
@@ -277,12 +278,13 @@ impl<'bfc> BlockContext<'bfc> {
         direction: FloatDirection,
         clear: Clear,
         adjoins_unresolved_strut: bool,
+        shape: Option<Rc<FloatShape>>,
     ) -> Point<f32> {
         if adjoins_unresolved_strut {
             self.adjoining_floats[direction as usize] = true;
         }
         let edges = self.edges();
-        self.floats.place(floated_box, min_y, edges, direction, clear)
+        self.floats.place(floated_box, min_y, edges, direction, clear, shape)
     }
 
     /// Whether a float with this `clear` can start at `y`, for all floats before it
@@ -294,6 +296,11 @@ impl<'bfc> BlockContext<'bfc> {
     pub fn find_line_slot(&mut self, y: f32, height: f32) -> LineSlot {
         let edges = self.edges();
         self.floats.find_line_slot(y, height, edges)
+    }
+
+    /// The width for a line of the given height without the floats since `mark`
+    pub fn width_before(&self, mark: &FloatMark, y: f32, height: f32) -> f32 {
+        self.floats.width_before(mark, y, height, self.edges())
     }
 
     /// Notes that a part of the block goes by the floats beside it
@@ -1500,12 +1507,15 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     committed_y_offset + active_collapsible_margin_set.resolve()
                 };
 
+                let shape =
+                    tree.float_shape(item.node_id, item_layout.size, item_non_auto_margin, container_inner_width);
                 let mut location = block_ctx.place_floated_box(
                     margin_box,
                     y_offset_for_float,
                     float_direction,
                     item.clear,
                     adjoins_unresolved_strut,
+                    shape,
                 );
 
                 // Ensure that content that appears after a float does not get positioned before/above the float

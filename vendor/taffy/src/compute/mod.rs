@@ -30,6 +30,8 @@ pub(crate) mod block;
 
 #[cfg(feature = "float_layout")]
 pub(crate) mod float;
+#[cfg(feature = "float_layout")]
+pub(crate) mod float_shape;
 
 #[cfg(feature = "flexbox")]
 pub(crate) mod flexbox;
@@ -53,6 +55,8 @@ pub use self::grid::{Subgrid, SubgridLineNames, SubgridTemplate, compute_grid_la
 
 #[cfg(feature = "float_layout")]
 pub use self::block::BlockPlace;
+#[cfg(feature = "float_layout")]
+pub use self::float_shape::FloatShape;
 #[cfg(feature = "float_layout")]
 pub use self::float::{BfcSlot, FloatIntrinsicWidthCalculator, FloatMark, FloatRecord, LineSlot};
 

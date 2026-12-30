@@ -68,7 +68,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -201,6 +201,32 @@ const KINDS = {
     if (r.chance(0.3)) out.push(`float: ${r.pick(["left", "left", "right", "inline-start", "inline-end"])}`);
     if (r.chance(0.1)) out.push(`clear: ${r.pick(["left", "right", "both", "inline-start"])}`);
     if (r.chance(0.08)) out.push("display: flow-root");
+    return out;
+  },
+  /** Floats that lines go around, with what gives their shape its size. */
+  shape(r) {
+    const length = (max) => r.pick([`${r.int(0, max)}px`, `${r.int(0, max)}px`, `${r.int(0, 90)}%`]);
+    const point = () => `${r.pick([length(90), length(90), "left", "center", "right"])} ${r.pick([length(90), length(90), "top", "center", "bottom"])}`;
+    const radius = () => r.pick([length(60), length(60), "closest-side", "farthest-side"]);
+    const at = () => (r.chance(0.5) ? ` at ${point()}` : "");
+    const round = () => (r.chance(0.5) ? ` round ${length(30)}${r.pick(["", ` ${length(50)}`, ` / ${length(20)}`])}` : "");
+    const shapes = [
+      () => `circle(${r.pick(["", radius()])}${at()})`,
+      () => `ellipse(${r.pick(["", `${radius()} ${radius()}`])}${at()})`,
+      () => `inset(${length(40)} ${length(40)}${round()})`,
+      () => `xywh(${length(20)} ${length(20)} ${length(90)} ${length(90)}${round()})`,
+      () => `polygon(${r.pick(["", "evenodd, "])}${Array.from({ length: r.int(1, 6) }, () => `${length(110)} ${length(110)}`).join(", ")})`,
+    ];
+    const out = [];
+    if (r.chance(0.35)) {
+      out.push(`float: ${r.pick(["left", "left", "right"])}`);
+      const box = r.pick(["margin-box", "border-box", "padding-box", "content-box"]);
+      const shape = r.pick(shapes)();
+      out.push(`shape-outside: ${r.pick([shape, shape, shape, `${shape} ${box}`, box])}`);
+      if (r.chance(0.4)) out.push(`shape-margin: ${length(20)}`);
+      if (r.chance(0.35)) out.push(`border-radius: ${length(60)}${r.pick(["", ` ${length(60)}`, ` / ${length(40)}`])}`);
+      if (r.chance(0.7)) out.push(`width: ${r.int(20, 120)}px`, `height: ${r.int(20, 120)}px`);
+    }
     return out;
   },
   position(r) {

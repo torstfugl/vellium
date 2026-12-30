@@ -6,14 +6,15 @@ use taffy::prelude::*;
 use taffy::{
     BlockContainerStyle, BlockContext, BoxGenerationMode, BoxSizing, CacheTree, CalcHandle,
     Contain, ContainingBlockClaims, CoreStyle, DetailedLayoutInfo, FlexboxContainerStyle,
-    FloatRecord, GridContainerStyle, Layout, LayoutBlockContainer, LayoutContainingBlock,
-    LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput, LayoutPartialTree,
-    MaybeResolve, Overflow, ResolveOrZero, TraversePartialTree,
+    FloatRecord, FloatShape, GridContainerStyle, Layout, LayoutBlockContainer,
+    LayoutContainingBlock, LayoutFlexboxContainer, LayoutGridContainer, LayoutInput, LayoutOutput,
+    LayoutPartialTree, MaybeResolve, Overflow, ResolveOrZero, TraversePartialTree,
 };
 use vellium_types::fragment::FragmentKind;
 
 use crate::{
     clamp::{Clamp, Used},
+    float_shapes::{FloatBox, float_shape, has_shape},
     results::{Answer, Question, Subgrid},
     tree::{BoxTree, Content},
 };
@@ -841,6 +842,27 @@ impl LayoutBlockContainer for BoxTree<'_> {
     }
     fn is_group(&self, id: Id) -> bool {
         self.is_segment(id)
+    }
+    fn float_shape(
+        &self,
+        id: Id,
+        size: Size<f32>,
+        margin: Rect<f32>,
+        width: f32,
+    ) -> Option<Rc<FloatShape>> {
+        let node = &self[id];
+        let css = node.css.as_ref().filter(|css| has_shape(css))?;
+        let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+        float_shape(
+            css,
+            &FloatBox {
+                size,
+                margin,
+                border: node.style.border.resolve_or_zero(Some(width), resolve),
+                padding: node.style.padding.resolve_or_zero(Some(width), resolve),
+                around: width,
+            },
+        )
     }
 }
 

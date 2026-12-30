@@ -131,7 +131,7 @@ use super::{OofCandidate, OofPositioningArea};
 use crate::CheapCloneStr;
 use crate::compute::AnchoredPlace;
 use crate::debug::debug_log;
-use crate::geometry::{AbsoluteAxis, Line, Point, Size};
+use crate::geometry::{AbsoluteAxis, Line, Point, Rect, Size};
 use crate::style::{Direction, Overflow};
 use crate::style::CalcHandle;
 use crate::style::{AvailableSpace, CoreStyle, OofItemStyle};
@@ -470,6 +470,20 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
     fn lets_out_floats(&self, node_id: NodeId) -> bool {
         let _ = node_id;
         true
+    }
+
+    /// Vellium: what the lines beside a float go around instead of its margin box. `size` is that of
+    /// its border box, and `width` what percentages in its padding are of.
+    #[cfg(feature = "float_layout")]
+    fn float_shape(
+        &self,
+        node_id: NodeId,
+        size: Size<f32>,
+        margin: Rect<f32>,
+        width: f32,
+    ) -> Option<alloc::rc::Rc<crate::compute::FloatShape>> {
+        let _ = (node_id, size, margin, width);
+        None
     }
 
     /// Vellium: whether a block only groups some children of the one around it, which has to look as

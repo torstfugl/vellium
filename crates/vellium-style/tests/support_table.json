@@ -431,6 +431,8 @@
     {"name":"scrollbar-color","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"scrollbar-gutter","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"scrollbar-width","kind":"longhand","support":"supported","cssSupports":true},
+    {"name":"shape-margin","kind":"longhand","support":"supported","cssSupports":true},
+    {"name":"shape-outside","kind":"longhand","support":"exceptions","gaps":[{"consumer":"layout","values":"containing","list":["url(","gradient(","image-set("]}],"cssSupports":true},
     {"name":"stroke","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"stroke-dasharray","kind":"longhand","support":"supported","cssSupports":true},
     {"name":"stroke-dashoffset","kind":"longhand","support":"supported","cssSupports":true},
@@ -524,5 +526,5 @@
     {"name":"@view-transition","kept":false,"example":"@view-transition { navigation: auto }"},
     {"name":"@custom-media","kept":false,"example":"@custom-media --narrow (max-width: 30em);"}
   ],
-  "unknownGapProperties": ["column-fill","shape-image-threshold","shape-margin","shape-outside","transform-box"]
+  "unknownGapProperties": ["column-fill","shape-image-threshold","transform-box"]
 }

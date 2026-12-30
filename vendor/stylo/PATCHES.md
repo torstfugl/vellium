@@ -398,3 +398,9 @@ and reads all else of anchor positioning from the computed values. A flip of a
 A flip leaves percentages as they are but for those that are a side in `anchor()`,
 as the specification and Chromium have it. `position-visibility` has the keywords of
 Chromium 159, `anchor-valid` and `anchor-visible`, and still takes `anchors-visible`.
+
+## Shapes of floats in Servo builds
+
+In `properties/longhands.toml`, `shape-outside` and `shape-margin` are longhands of
+Servo builds as well. In `values/specified/basic_shape.rs`, `shape-outside` takes no
+images there, since the embedding layout engine makes no shape of them.

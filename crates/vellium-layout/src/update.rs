@@ -27,6 +27,7 @@ use crate::{
     anchored::{Anchors, Shifted},
     boxes::{Builder, Principals, viewport_size},
     css::{Calcs, containing_block_claims, is_size_container},
+    float_shapes::has_shape,
     foresight::{self, Foresight},
     fragments::Emitter,
     reach::Transformed,
@@ -959,9 +960,14 @@ impl Update<'_> {
             // A line aligns the boxes in it by their computed style.
             let on_line =
                 parent.is_some_and(|parent| matches!(tree[parent].content, Content::Inline(_)));
-            // The place of an anchored box is up to its container.
-            let restyled =
-                on_line || tree[new].style != tree[id].style || tree[id].anchored.is_some();
+            let has_shape = |id: Id| tree[id].css.as_ref().is_some_and(has_shape);
+            // The place of an anchored box is up to its container, and so are the
+            // lines beside a shape.
+            let restyled = on_line
+                || tree[new].style != tree[id].style
+                || tree[id].anchored.is_some()
+                || has_shape(new)
+                || has_shape(id);
             let old = &mut tree[new];
             let emission = crate::tree::Emission {
                 fragment: old.emission.fragment.take(),

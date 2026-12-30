@@ -76,6 +76,10 @@ with `Vellium:` marks it. The tests are in
   the grid.
 - `grid_item.rs`: the automatic minimum size of a scroll container is its padding and
   border.
+- `float_shape.rs` is new: what the lines beside a float go around instead of its
+  margin box. `float_shape` in `traits.rs` asks the tree for it, `float.rs` keeps it with
+  the float, and `find_line_slot` goes by it. As in Chromium, a line beside a shape that
+  has no room moves down one pixel at a time.
 - `subgrid.rs` is new, and the rest of the grid algorithm calls it: `subgrid` for
   the columns, the rows or both. `compute_grid_layout` now sets the grid up in
   `set_up_grid` and sizes its tracks in `size_columns` and `size_rows`. A grid takes

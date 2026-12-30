@@ -34,6 +34,7 @@ use core::ops::{Index, IndexMut};
 
 use alloc::rc::Rc;
 
+use super::float_shape::FloatShape;
 use crate::tree::CollapsibleMarginSet;
 use crate::{AvailableSpace, Clear, Direction, FloatDirection, FloatInsets, Point, Size, sys::Vec};
 
@@ -84,6 +85,10 @@ pub struct LineSlot {
     pub x: f32,
     /// The width, which is not negative
     pub width: f32,
+    /// The width that a float has there, for which the shapes of others do not count
+    pub room: f32,
+    /// Whether a float beside it has a shape
+    pub has_shape: bool,
     /// Whether a float makes it narrower
     pub beside: bool,
     /// The end of the first float to end below the top of the line
@@ -91,7 +96,7 @@ pub struct LineSlot {
 }
 
 /// The margin box of a float that is not empty across, in the space of some block
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Exclusion {
     /// The left edge
     left: f32,
@@ -103,18 +108,38 @@ struct Exclusion {
     bottom: f32,
     /// The side it is floated to
     side: FloatDirection,
+    /// What lines go around instead of the box, and where the corner of the box was when nothing of
+    /// it was left out
+    shape: Option<(Rc<FloatShape>, Point<f32>)>,
 }
 
 impl Exclusion {
     /// The same float in the space around the one that is `at` a place in it
-    fn moved(self, at: Point<f32>) -> Self {
+    fn moved(&self, at: Point<f32>) -> Self {
         Self {
             left: self.left + at.x,
             right: self.right + at.x,
             top: self.top + at.y,
             bottom: self.bottom + at.y,
             side: self.side,
+            shape: self.shape.as_ref().map(|(shape, corner)| (Rc::clone(shape), *corner + at)),
         }
+    }
+
+    /// The edge that is beside the lines between two heights, if anything is there
+    fn edge(&self, top: f32, bottom: f32) -> Option<f32> {
+        let edge = match self.side {
+            FloatDirection::Left => self.right,
+            FloatDirection::Right => self.left,
+        };
+        let Some((shape, corner)) = &self.shape else {
+            return Some(edge);
+        };
+        let [left, right] = shape.between(top - corner.y, bottom - corner.y)?;
+        Some(match self.side {
+            FloatDirection::Left => (right + corner.x).clamp(self.left, edge),
+            FloatDirection::Right => (left + corner.x).clamp(edge, self.right),
+        })
     }
 }
 
@@ -343,7 +368,7 @@ impl FloatRecord {
         };
         let Asked { top, bottom, ends } = self.asked;
         let near = |around: Option<&FloatsAround>| {
-            let floats = around.map_or(&[][..], |around| &around.floats).to_vec();
+            let floats = around.map_or_else(Vec::new, |around| around.floats.clone());
             floats
                 .into_iter()
                 .filter(move |float| float.bottom > top && float.top <= bottom)
@@ -374,6 +399,14 @@ impl Beside {
             FloatDirection::Left => self.left.is_none_or(|left| float.right > left),
             FloatDirection::Right => self.right.is_none_or(|right| float.left < right),
         }
+    }
+
+    /// The left and right end of what is left between two edges
+    fn between(&self, edges: [f32; 2]) -> [f32; 2] {
+        [
+            self.left.map_or(edges[0], |left| left.max(edges[0])),
+            self.right.map_or(edges[1], |right| right.min(edges[1])),
+        ]
     }
 }
 
@@ -489,7 +522,7 @@ impl FloatContext {
         let mut near = Vec::new();
         collect(&self.placed, Point::ZERO, y, &mut near);
         if let Some(around) = &self.around {
-            near.extend(around.floats.iter().rev().filter(|float| float.bottom > y));
+            near.extend(around.floats.iter().rev().filter(|float| float.bottom > y).cloned());
         }
         near.reverse();
         near
@@ -544,6 +577,7 @@ impl FloatContext {
                     right: snap(float.right),
                     top: snap(float.top),
                     bottom: snap(float.bottom),
+                    shape: float.shape.map(|(shape, at)| (shape, Point { x: snap(at.x), y: snap(at.y) })),
                     side: float.side,
                 }
             })
@@ -633,6 +667,7 @@ impl FloatContext {
         edges: [f32; 2],
         direction: FloatDirection,
         clear: Clear,
+        shape: Option<Rc<FloatShape>>,
     ) -> Point<f32> {
         self.asked.ends = true;
         let mut y = min_y.max(self.lowest_top()).max(self.end_of(clear));
@@ -643,8 +678,7 @@ impl FloatContext {
         }
         let (left, right) = loop {
             let beside = self.beside(y, 0.0);
-            let left = beside.left.map_or(edges[0], |left| left.max(edges[0]));
-            let right = beside.right.map_or(edges[1], |right| right.min(edges[1]));
+            let [left, right] = beside.between(edges);
             // One can stick out where no other float reaches between the edges.
             if !narrows([left, right], edges) || size.width <= (right - left).max(0.0) + FIT_TOLERANCE {
                 break (left, right.max(left));
@@ -664,8 +698,9 @@ impl FloatContext {
         self.cleared[side] = self.cleared[side].max(bottom);
         self.ceiling = self.ceiling.max(y);
         if size.width > 0.0 {
+            let shape = shape.map(|shape| (shape, Point { x, y }));
             self.push(
-                Entry::Float(Exclusion { left: x, right: x + size.width, top: y, bottom, side: direction }),
+                Entry::Float(Exclusion { left: x, right: x + size.width, top: y, bottom, side: direction, shape }),
                 bottom,
             );
         }
@@ -749,19 +784,54 @@ impl FloatContext {
         }
     }
 
+    /// The width for a line of some height without the floats since `mark`, which are all in the
+    /// block itself
+    pub fn width_before(&self, mark: &FloatMark, y: f32, height: f32, edges: [f32; 2]) -> f32 {
+        let is_new = |float: &Exclusion| {
+            let placed = &self.placed[mark.placed..];
+            placed.iter().any(|placed| matches!(&placed.entry, Entry::Float(own) if own == float))
+        };
+        let [left, right] = self.beside_shapes(y, height, is_new).between(edges);
+        (right - left).max(0.0)
+    }
+
     /// The space for a line of some height between two edges
     pub fn find_line_slot(&mut self, y: f32, height: f32, edges: [f32; 2]) -> LineSlot {
         self.reach(y);
         self.asked.add(y, y + height);
-        let beside = self.beside(y, height);
-        let left = beside.left.map_or(edges[0], |left| left.max(edges[0]));
-        let right = beside.right.map_or(edges[1], |right| right.min(edges[1]));
+        let is_near = |float: &Exclusion| float.bottom > y && (float.top <= y || float.top < y + height);
+        let boxes = self.beside(y, height);
+        let has_shape = self.near.iter().any(|float| float.shape.is_some() && is_near(float))
+            && narrows(boxes.between(edges), edges);
+        let beside = if has_shape { self.beside_shapes(y, height, |_| false) } else { boxes };
+        let width = |[left, right]: [f32; 2]| (right - left).max(0.0);
+        let [left, right] = beside.between(edges);
         LineSlot {
             x: left,
-            width: (right - left).max(0.0),
-            beside: narrows([left, right], edges),
-            next: self.next_end(y),
+            width: width([left, right]),
+            room: width(boxes.between(edges)),
+            has_shape,
+            beside: has_shape || narrows([left, right], edges),
+            // Beside a shape there can be more room anywhere. As in Chromium, each pixel is tried.
+            next: if has_shape { Some(y + 1.0) } else { self.next_end(y) },
         }
+    }
+
+    /// The edges of the floats beside a line where some have a shape. As in Chromium, one that is
+    /// empty goes by none that start there.
+    fn beside_shapes(&self, y: f32, height: f32, is_left_out: impl Fn(&Exclusion) -> bool) -> Beside {
+        let mut beside = Beside { left: None, right: None };
+        for float in &self.near {
+            if float.bottom <= y || float.top >= y + height || is_left_out(float) {
+                continue;
+            }
+            let edge = float.edge(y, y + height);
+            match float.side {
+                FloatDirection::Left => beside.left = beside.left.into_iter().chain(edge).reduce(f32::max),
+                FloatDirection::Right => beside.right = beside.right.into_iter().chain(edge).reduce(f32::min),
+            }
+        }
+        beside
     }
 
     /// Search for a space suitable for laying out a box that establishes an independent

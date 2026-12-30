@@ -10,8 +10,8 @@ use parley::{AlignmentOptions, InlineBox, InlineBoxKind, Layout as TextLayout, V
 use style::values::{computed::TextTransform, generics::text::GenericTextIndent};
 use taffy::prelude::TaffyAuto;
 use taffy::{
-    AvailableSpace, Baselines, BlockContext, BlockPlace, Layout, LayoutInput, LayoutOutput,
-    LayoutPartialTree, OofCandidates, Rect, ResolveOrZero, RunMode, Size,
+    AvailableSpace, Baselines, BlockContext, BlockPlace, Layout, LayoutBlockContainer, LayoutInput,
+    LayoutOutput, LayoutPartialTree, OofCandidates, Rect, ResolveOrZero, RunMode, Size,
 };
 use vellium_text::{EditText, Fonts, TextBrush, TextPositions, WrapStyle};
 use vellium_types::{NodeId, fragment::TextRange};
@@ -2107,6 +2107,7 @@ impl BoxTree<'_> {
                     side: style.float.float_direction().expect("a float"),
                     space: 0.0,
                     clear: style.clear,
+                    shape: self.float_shape(child, computed.size, margin, basis.unwrap_or(0.0)),
                 });
                 objects.push((
                     InlineBox {

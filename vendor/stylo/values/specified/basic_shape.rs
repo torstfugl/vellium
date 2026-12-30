@@ -271,7 +271,10 @@ impl Parse for ShapeOutside {
             return Ok(ShapeOutside::None);
         }
 
-        if let Ok(image) = input.try_parse(|i| Image::parse_with_cors_anonymous(context, i)) {
+        // The embedding layout engine takes no shapes from images.
+        if cfg!(feature = "gecko")
+            && let Ok(image) = input.try_parse(|i| Image::parse_with_cors_anonymous(context, i))
+        {
             debug_assert_ne!(image, Image::None);
             return Ok(ShapeOutside::Image(image));
         }

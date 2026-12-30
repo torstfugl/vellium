@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Breaks the lines of a paragraph beside floats, and places the floats in it.
+use std::rc::Rc;
+
 use parley::{BreakLines, BreakReason, Layout as TextLayout, YieldData};
-use taffy::{BlockContext, Clear, FloatDirection, Point, Size};
+use taffy::{BlockContext, Clear, FloatDirection, FloatShape, Point, Size};
 use vellium_text::TextBrush;
 
 /// A float among the text.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Float {
     pub id: u64,
     /// The size of its margin box.
@@ -15,6 +17,15 @@ pub(crate) struct Float {
     /// float on the line.
     pub space: f32,
     pub clear: Clear,
+    pub shape: Option<Rc<FloatShape>>,
+}
+
+impl Float {
+    /// Puts it no higher than `top`, and returns the corner of its margin box.
+    fn place(&self, block: &mut BlockContext<'_>, top: f32) -> Point<f32> {
+        let shape = self.shape.clone();
+        block.place_floated_box(self.size, top, self.side, self.clear, false, shape)
+    }
 }
 
 /// `text-indent`, resolved.
@@ -131,17 +142,16 @@ pub(crate) fn break_lines(
                     waiting.push(index);
                     continue;
                 }
-                let float = floats[index];
+                let float = &floats[index];
                 let leads = met.advance == 0.0;
                 let fits = line_indent + met.advance - float.space + float.size.width
-                    <= slot.width + EPSILON
+                    <= slot.room + EPSILON
                     && block.lets_float_start_at(top, float.clear);
                 if !waiting.is_empty() || !leads && !fits {
                     waiting.push(index);
                     continue;
                 }
-                places[index] =
-                    Some(block.place_floated_box(float.size, top, float.side, float.clear, false));
+                places[index] = Some(float.place(block, top));
                 if leads {
                     // It stays there when the line goes further down.
                     before = (block.mark_floats(), places.clone());
@@ -179,8 +189,15 @@ pub(crate) fn break_lines(
                 Some((next, 0.0))
             } else {
                 let whole = block.find_line_slot(top, metrics.line_height);
-                (whole.width < slot.width && metrics.line_height > height)
-                    .then_some((top, metrics.line_height))
+                let is_narrower = if above.has_shape || whole.has_shape {
+                    // As in Chromium, a line does not go around the shape of a float
+                    // on it, and an empty one goes around none.
+                    let before = || block.width_before(&before.0, top, metrics.line_height);
+                    above.has_shape && metrics.advance > 0.0 && before() < above.width
+                } else {
+                    whole.width < slot.width
+                };
+                (is_narrower && metrics.line_height > height).then_some((top, metrics.line_height))
             };
             let Some(retry) = retry else {
                 last = Some(line.reason);
@@ -212,9 +229,7 @@ pub(crate) fn break_lines(
         }
         ends.push(end);
         for index in waiting {
-            let float = floats[index];
-            places[index] =
-                Some(block.place_floated_box(float.size, end, float.side, float.clear, false));
+            places[index] = Some(floats[index].place(block, end));
         }
     }
     drop(lines);

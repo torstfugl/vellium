@@ -11,6 +11,7 @@ mod clamp;
 mod controls;
 mod counts;
 mod engine;
+mod float_shapes;
 mod font_loads;
 mod highlights;
 mod html_fragment;

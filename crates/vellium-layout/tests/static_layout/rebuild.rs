@@ -484,7 +484,7 @@ const ANCHORS: [Declaration; 73] = [
 ];
 
 /// Floats, and what decides where they go and what is beside them.
-const FLOATS: [Declaration; 45] = [
+const FLOATS: [Declaration; 55] = [
     ("float", "left"),
     ("float", "left"),
     ("float", "left"),
@@ -530,7 +530,18 @@ const FLOATS: [Declaration; 45] = [
     ("white-space", "nowrap"),
     ("text-align", "right"),
     ("text-indent", "20px"),
+    ("shape-outside", "circle()"),
+    ("shape-outside", "ellipse(30% 40px at 10px 20px)"),
+    ("shape-outside", "inset(10% 20px round 12px)"),
+    ("shape-outside", "polygon(0 0, 100% 30px, 20px 100%)"),
+    ("shape-outside", "border-box"),
+    ("shape-outside", "none"),
+    ("shape-margin", "9px"),
+    ("shape-margin", "5%"),
+    ("shape-margin", "0"),
+    ("border-radius", "30px"),
 ];
+
 /// Grids in each other, with the tracks of the outer ones.
 const GRIDS: [Declaration; 69] = [
     ("display", "grid"),
