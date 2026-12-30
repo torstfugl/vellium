@@ -380,6 +380,12 @@ pub trait LayoutBlockContainer: LayoutPartialTree {
     /// Interpreted in the container's axes (see [`LayoutPartialTree::get_core_container_style`]).
     fn get_block_child_style(&self, child_node_id: NodeId) -> Self::BlockItemStyle<'_>;
 
+    /// Vellium: whether a block is at least as high as the floats in it, if it has a context of its own.
+    #[inline(always)]
+    fn grows_with_floats(&self, _node: NodeId) -> bool {
+        true
+    }
+
     /// Vellium: the child that the content of a block ends with, where those after it add no height
     #[inline(always)]
     fn last_block_child_with_height(&self, _node_id: NodeId) -> Option<NodeId> {

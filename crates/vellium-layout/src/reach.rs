@@ -328,8 +328,16 @@ impl BoxTree<'_> {
         } else {
             end.pass(node, at.y)
         };
+        // Beside blocks, text after the last line that a clamped box shows is
+        // only as high as its first line.
+        let is_alone = || {
+            let mut others = self.layout_children(around).iter();
+            !self.is_segment(around)
+                && others.all(|&other| other == id || self[other].style.float.is_floated())
+        };
         if let Content::Inline(inline) = &node.content
             && let Some(height) = inline.full_height
+            && is_alone()
         {
             bottom = bottom.max(at.y + height);
         }

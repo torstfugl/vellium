@@ -58,3 +58,5 @@ with `Vellium:` marks it. The tests are in
   it say.
 - `block.rs`: a block with a known size that is only measured still says which
   margin goes out of it at the top, if there can be one.
+- `block.rs`, `traits.rs`: `grows_with_floats` can keep the floats in a block
+  from making it higher, as `-webkit-line-clamp` does.

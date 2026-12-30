@@ -32,7 +32,7 @@ pub(crate) struct Lines {
 pub(crate) struct Used {
     pub left: u32,
     /// Whether the box ends early, with the last line that counts or, after
-    /// that one, with its own first line.
+    /// that one, with its own first line or box.
     pub ends: bool,
     /// Whether it has more after the last line that counts.
     pub more: bool,
@@ -92,6 +92,11 @@ impl Clamp {
             return;
         }
         self.used.overrun |= self.used.left == 0 && self.given.count > 0;
+        // Without any lines left, a box ends with the first thing in it.
+        if self.given.count == 0 {
+            self.end = Some(id);
+            self.used.ends = true;
+        }
         let Some(used) = used else {
             return;
         };

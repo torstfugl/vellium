@@ -821,7 +821,7 @@ fn compute_inner(
 
     // Root BFCs contain floats: the content height extends to the bottom margin edge of any
     // floated descendant, and the container's bottom padding and border sit below that
-    if block_ctx.is_bfc_root() || establishes_new_bfc {
+    if (block_ctx.is_bfc_root() || establishes_new_bfc) && tree.grows_with_floats(node_id) {
         intrinsic_outer_height = intrinsic_outer_height
             .max(block_ctx.floated_content_height_contribution() + resolved_content_box_inset.bottom);
     }
