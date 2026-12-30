@@ -682,9 +682,13 @@ impl<'a, 'b> Builder<'a, 'b> {
     /// The direction of the box around it gives the side of a box that floats
     /// to the start or end. In a flex or grid box nothing floats.
     fn float_in(&mut self, child: Id, parent: Id) {
-        let around = &self.tree[parent].style;
+        let around = &self.tree[parent];
+        let css = around.css.as_ref();
+        let has_lines =
+            css.is_some_and(|css| css.get_display().inside() == DisplayInside::WebkitBox);
+        let around = &around.style;
         let rtl = around.direction.is_rtl();
-        let floats = !matches!(around.display, Display::Flex | Display::Grid);
+        let floats = has_lines || !matches!(around.display, Display::Flex | Display::Grid);
         let node = &mut self.tree[child];
         let Some(css) = &node.css else {
             return;
