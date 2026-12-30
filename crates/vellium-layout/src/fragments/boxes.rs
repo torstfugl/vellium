@@ -183,24 +183,18 @@ impl Emitter<'_, '_> {
                     && let Some(layout) = &inline.layout
                 {
                     let location = self.tree[child].layout.location;
-                    overflow = editing::overflow(
-                        layout,
-                        Point {
-                            x: origin.x + location.x,
-                            y: origin.y + location.y,
-                        },
-                        content_box,
-                        !multiline,
-                    );
+                    let origin = Point {
+                        x: origin.x + location.x,
+                        y: origin.y + location.y,
+                    };
+                    overflow = if multiline {
+                        editing::textarea_overflow(layout, origin, content_box, padding)
+                    } else {
+                        editing::overflow(layout, origin, content_box, true)
+                    };
                 }
             }
             if multiline {
-                overflow = Rect::new(
-                    overflow.origin.x - padding.left,
-                    overflow.origin.y - padding.top,
-                    overflow.size.width + padding.left + padding.right,
-                    overflow.size.height + padding.top + padding.bottom,
-                );
                 if overflow_x == Overflow::Visible {
                     overflow_x = Overflow::Auto;
                 }

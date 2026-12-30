@@ -761,6 +761,8 @@ impl Emitter<'_, '_> {
                 font: edit_style
                     .as_ref()
                     .and_then(|css| self.tree.fonts.empty_line_caret(css)),
+                room: (self.document.html_element(owner) == Some("textarea"))
+                    .then(|| self.tree[node].layout.size.width),
             };
             self.out.forget_field(owner);
             if focused

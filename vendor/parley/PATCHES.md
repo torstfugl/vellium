@@ -23,3 +23,5 @@ The source is from the crates.io release at Parley commit
   and `Layout::set_text_justify` changes where.
 - `shape/mod.rs`: an emoji takes the emoji font before the generic families, and
   before all fonts if the text asks for one with U+FE0F.
+- `line_break.rs`: a line has room for 1/64 of a pixel more than its width in whole
+  1/64, as in Chromium.

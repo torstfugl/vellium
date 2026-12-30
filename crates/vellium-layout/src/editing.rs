@@ -7,7 +7,7 @@ use vellium_text::{LineCaret, LineMove, TextBrush, TextPositions, ValueCaret, fi
 use vellium_types::{
     NodeId, Point, Rect,
     engine::{Affinity, CaretDirection, CaretGranularity, CaretMove, CaretPosition, MovedCaret},
-    fragment::FragmentId,
+    fragment::{Edges, FragmentId},
 };
 
 use crate::EditingPlatform;
@@ -21,6 +21,8 @@ pub(crate) struct Field {
     pub positions: TextPositions,
     pub layout: Arc<Layout<TextBrush>>,
     pub font: Option<LineCaret>,
+    /// How far a textarea has room for its text.
+    pub room: Option<f32>,
 }
 
 impl Field {
@@ -35,7 +37,15 @@ impl Field {
     /// A place on a line of the field, as tall as the font.
     pub fn fit(&self, caret: Rect) -> Rect {
         let fitted = self.font.map(|font| fit_caret(&self.layout, caret, font));
-        place(self.origin, fitted.unwrap_or(caret))
+        let mut caret = fitted.unwrap_or(caret);
+        if let Some(room) = self.room.filter(|room| caret.max_x() > *room) {
+            // As in Chromium, one at the end of the longest line is in the line,
+            // since nothing scrolls past that.
+            let ends = self.layout.lines().map(|line| line_end(&line));
+            let end = ends.fold(room, f32::max);
+            caret.origin.x = caret.origin.x.min(end - caret.size.width);
+        }
+        place(self.origin, caret)
     }
 
     /// The caret nearest to a point. Past the first or last line it is at the
@@ -99,6 +109,37 @@ pub(crate) fn place(origin: Point, rect: Rect) -> Rect {
     )
 }
 
+/// Where a line from the left ends, without the space that hangs there.
+fn line_end(line: &parley::Line<'_, TextBrush>) -> f32 {
+    let metrics = line.metrics();
+    let start = metrics.inline_min_coord + metrics.offset;
+    crate::inline::in_64ths(start + line.justified_advance() - metrics.hanging_advance)
+}
+
+/// How far a textarea scrolls. As in Chromium, text that needs more than the
+/// width of the box gets no padding beside it.
+pub(crate) fn textarea_overflow(
+    layout: &Layout<TextBrush>,
+    origin: Point,
+    port: Rect,
+    padding: Edges<f32>,
+) -> Rect {
+    let text = overflow(layout, origin, port, false);
+    let start = text.origin.x.min(port.origin.x - padding.left);
+    let end = text.max_x().max(port.max_x() + padding.right);
+    let top = port.origin.y - padding.top;
+    // Boxes that no text and no padding gives a width do not count.
+    let bottom = if end > start {
+        text.max_y() + padding.bottom
+    } else {
+        port.max_y()
+    };
+    Rect::new(start, top, end - start, bottom - top)
+}
+
+/// As in Chromium, text that is this much too wide fits.
+const LEAST: f32 = 1.0 / 64.0;
+
 pub(crate) fn overflow(
     layout: &Layout<TextBrush>,
     origin: Point,
@@ -132,19 +173,21 @@ pub(crate) fn overflow(
             } else {
                 metrics.hanging_advance
             };
-            (x + hanging, x + line.justified_advance())
+            let end = x + line.justified_advance();
+            let width = end - x - hanging;
+            (end - crate::inline::in_64ths(width), end)
         } else {
-            (x, x + line.justified_advance() - metrics.hanging_advance)
+            (x, origin.x + line_end(&line))
         };
-        start = start.min(line_start);
-        // A multiline caret must not create horizontal scrolling for a line
-        // that already fits. Keep space for the caret on overflowing lines.
-        let caret_width = if single_line || line_end > port.max_x() {
-            1.0
-        } else {
-            0.0
-        };
-        end = end.max(line_end + caret_width);
+        if single_line || line_start < port.origin.x - LEAST {
+            start = start.min(line_start);
+        }
+        if single_line {
+            // A caret at the end needs room.
+            end = end.max(line_end + 1.0);
+        } else if line_end > port.max_x() + LEAST {
+            end = end.max(line_end);
+        }
         top = top.min(origin.y + metrics.content_block_min_coord);
         bottom = bottom.max(origin.y + metrics.content_block_max_coord);
     }

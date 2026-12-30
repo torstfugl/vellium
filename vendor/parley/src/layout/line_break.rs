@@ -1153,6 +1153,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         let line_indent = self.resolve_indent();
 
         let max_advance = self.state.line_max_advance - line_indent;
+        // Vellium: Chromium has the room in whole 1/64 of a pixel, and what is no more
+        // than another one too wide fits.
+        let room = ((max_advance * 64.).floor() + 1.) / 64.;
 
         // Iterate over remaining runs in the Layout
         let item_count = self.layout.data.items.len();
@@ -1265,7 +1268,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             // Vellium: a hyphen that does not fit leaves the line to the opportunity
                             // before it.
                             let hyphen_fits = !SPECIAL || self.state.line.hyphen.is_none_or(|(_, hyphen)| {
-                                self.state.line.x + hyphen.1 <= max_advance
+                                self.state.line.x + hyphen.1 <= room
                                     || self.state.prev_boundary.is_none()
                             });
                             if self.state.line.x != 0.0 && hyphen_fits {
@@ -1306,7 +1309,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         // If the content fits (the x position does NOT exceed max_advance)
                         //
                         // We simply append the atom to the current line
-                        if next_x <= max_advance {
+                        if next_x <= room {
                             if max_height_exceeded {
                                 return self.max_height_break_data(line_height);
                             }
@@ -1338,7 +1341,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                                     item.bidi_level.is_rtl(),
                                 )
                             };
-                            if all_hang || next_x - hanging <= max_advance {
+                            if all_hang || next_x - hanging <= room {
                                 if max_height_exceeded {
                                     return self.max_height_break_data(line_height);
                                 }

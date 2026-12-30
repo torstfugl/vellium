@@ -168,7 +168,7 @@ pub(crate) fn break_lines(
                 }
             }
             let retry = if !stays {
-                ends_at = Some(line_indent + width.max(0.0) + EPSILON);
+                ends_at = Some(line_indent + width.max(0.0));
                 Some((top, height))
             } else if text.drops
                 && width > 0.0

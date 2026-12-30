@@ -1196,6 +1196,8 @@ pub(crate) fn enable_preferences() {
     stylo_static_prefs::set_pref!("layout.css.font-synthesis.enabled", true);
     // The line breaker indents by all keywords of `text-indent`.
     stylo_static_prefs::set_pref!("layout.css.text-indent-keywords.enabled", true);
+    // The line breaker takes it for `overflow-wrap: anywhere`.
+    stylo_static_prefs::set_pref!("layout.css.word-break.break-word.enabled", true);
     // The line breaker balances lines and avoids a last word on its own.
     stylo_static_prefs::set_pref!("layout.css.text-wrap-style.balance.enabled", true);
     stylo_static_prefs::set_pref!("layout.css.text-wrap-style.pretty.enabled", true);

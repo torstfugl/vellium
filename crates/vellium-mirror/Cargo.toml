@@ -22,7 +22,5 @@ stylo_traits.workspace = true
 stylo_dom = "=0.24.0"
 url = "2.5"
 
-[dev-dependencies]
-
 [lints]
 workspace = true

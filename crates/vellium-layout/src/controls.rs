@@ -637,12 +637,22 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
                 y: padding.top,
             };
             let port = vellium_types::Rect::new(origin.x, origin.y, width, height);
-            let content = crate::editing::overflow(layout, origin, port, false);
+            let content = crate::editing::textarea_overflow(
+                layout,
+                origin,
+                port,
+                vellium_types::fragment::Edges {
+                    top: padding.top,
+                    right: padding.right,
+                    bottom: padding.bottom,
+                    left: padding.left,
+                },
+            );
             let rect = taffy::Rect {
-                left: (content.origin.x - padding.left).min(0.0),
+                left: content.origin.x.min(0.0),
                 top: 0.0,
-                right: content.max_x() + padding.right,
-                bottom: content.max_y() + padding.bottom,
+                right: content.max_x(),
+                bottom: content.max_y(),
             };
             output.scrollable_overflow_rect =
                 taffy::ScrollableOverflow::new(rect, output.scrollable_overflow_rect.is_reversed());

@@ -344,7 +344,7 @@ pub(crate) fn shape_marker(
 
 /// Rounds up to what Chromium keeps widths in. The other words can take all of the
 /// width that the widest word has this way.
-fn in_64ths(width: f32) -> f32 {
+pub(crate) fn in_64ths(width: f32) -> f32 {
     (width * 64.0 - 0.001).ceil() / 64.0
 }
 
@@ -2081,6 +2081,10 @@ impl BoxTree<'_> {
             reach = Some(boxes_reach.rect);
         }
         let mut measured_width = Inline::width(&layout, f32::NEG_INFINITY);
+        if matches!(available.width, AvailableSpace::Definite(width) if measured_width > width) {
+            // How far a box scrolls to text that sticks out of it.
+            measured_width = in_64ths(measured_width);
+        }
         if let Some(width) = float_width {
             measured_width = width;
         } else if open
