@@ -685,18 +685,38 @@ fn layout(tree: &mut BoxTree<'_>, id: Id, table: &mut Table, input: LayoutInput)
             left -= *percent;
         }
     }
-    // Chromium has the spacing around no columns when a keyword sets the width.
-    let inline_spacing = match keyword {
-        Some(_) if column_count == 0 => 2.0 * spacing.width,
-        _ => inline_spacing,
+    let intrinsic = !matches!(input.available_space.width, AvailableSpace::Definite(_));
+    // Chromium has the spacing around no columns when a keyword sets the width
+    // or the box around is sized by its content.
+    let inline_spacing = if column_count == 0 && (keyword.is_some() || intrinsic) {
+        2.0 * spacing.width
+    } else {
+        inline_spacing
     };
     let extras = inline_spacing + inset.left + inset.right;
     let min_sum: f32 = columns.iter().map(|column| column.min).sum();
     let table_min = (min_sum + extras).max(table.least_width);
     // The share that columns want of the table does not widen what a flex or
     // grid box or a cell around it gets for its content.
-    let intrinsic = !matches!(input.available_space.width, AvailableSpace::Definite(_));
-    let content_max = if keyword.is_some() || intrinsic && in_flex_grid_or_cell(tree, id) {
+    let content_max = if fixed_layout && keyword == Some(Dimension::fit_content()) {
+        // The content of the first row counts for how wide the table can be.
+        let mut max = 0.0;
+        for (cell, &child) in table.cells.iter().zip(&children) {
+            if cell.row == 0 {
+                let inner = spacing.width * (cell.columns - 1) as f32;
+                let set: f32 = columns[cell.column..cell.column + cell.columns]
+                    .iter()
+                    .map(|column| column.max)
+                    .sum();
+                let constraint = cell_constraint(tree, child, cell);
+                max += match constraint.fixed {
+                    true => set,
+                    false => (constraint.max - inner).max(0.0),
+                };
+            }
+        }
+        max
+    } else if keyword.is_some() || intrinsic && in_flex_grid_or_cell(tree, id) {
         columns.iter().map(|column| column.max).sum()
     } else {
         max_content(&columns)
@@ -1340,15 +1360,15 @@ fn hold_span(columns: &mut [Column], cell: Column, spacing: f32) {
         }
     }
     let inner = spacing * columns.len().saturating_sub(1) as f32;
-    let share = |columns: &[Column], width: f32| {
-        distribute_auto(columns, (width - inner).max(0.0), cell.fixed)
+    let share = |columns: &[Column], width: f32, grows_fixed| {
+        distribute_auto(columns, (width - inner).max(0.0), grows_fixed)
     };
-    let mins = share(columns, cell.min);
+    let mins = share(columns, cell.min, true);
     for (column, min) in columns.iter_mut().zip(mins) {
         column.min = column.min.max(min);
         column.max = column.max.max(column.min);
     }
-    let maxes = share(columns, cell.max);
+    let maxes = share(columns, cell.max, cell.fixed);
     for (column, max) in columns.iter_mut().zip(maxes) {
         column.max = column.max.max(max);
     }
