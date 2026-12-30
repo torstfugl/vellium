@@ -724,3 +724,17 @@ impl IndexMut<Id> for BoxTree<'_> {
         &mut self.boxes[id]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page has several of them for each paragraph. A part that few boxes have
+    /// goes into [`RareParts`].
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    fn a_box_stays_within_its_size_budget() {
+        let size = std::mem::size_of::<BoxNode>();
+        assert!(size <= 480, "BoxNode is {size} bytes; the budget is 480");
+    }
+}

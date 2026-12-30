@@ -1218,3 +1218,12 @@ impl vellium_types::fragment::MirrorRead for Document {
             .expect("validated window listeners")
     }
 }
+
+/// A page has one for each text and element. A part that few of them have goes
+/// into a [`Rare`].
+#[cfg(all(test, target_pointer_width = "64"))]
+#[test]
+fn a_node_stays_within_its_size_budget() {
+    let size = std::mem::size_of::<Node>();
+    assert!(size <= 144, "Node is {size} bytes; the budget is 144");
+}
