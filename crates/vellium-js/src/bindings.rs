@@ -99,20 +99,35 @@ impl FrameState {
 }
 
 impl Bridge<'_> {
+    /// What the painter knows as one box can be an SVG, whose parts the engine finds.
+    fn svg_hits(&mut self, hit: NodeId, point: Point) -> Result<Vec<NodeId>, DocumentError> {
+        match self.query(Query::SvgHits(hit, point))? {
+            QueryValue::Nodes(nodes) => Ok(nodes),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     pub fn query(&mut self, query: Query<'_>) -> Result<QueryValue, DocumentError> {
         if let Query::ElementFromPoint(point) = query {
             self.layout()?;
             let (fragments, mirror) = self.engine.snapshot();
             let hit = self.painter.hit_test(fragments, mirror, point);
+            let inside = hit.map(|hit| self.svg_hits(hit, point)).transpose()?;
             self.shutdown.check()?;
-            return Ok(QueryValue::Node(hit));
+            let inside = inside.and_then(|inside| inside.first().copied());
+            return Ok(QueryValue::Node(inside.or(hit)));
         }
         if let Query::ElementsFromPoint(point) = query {
             self.layout()?;
             let (fragments, mirror) = self.engine.snapshot();
             let hits = self.painter.hit_test_all(fragments, mirror, point);
+            let mut all = Vec::with_capacity(hits.len());
+            for hit in hits {
+                all.extend(self.svg_hits(hit, point)?);
+                all.push(hit);
+            }
             self.shutdown.check()?;
-            return Ok(QueryValue::Nodes(hits));
+            return Ok(QueryValue::Nodes(all));
         }
         if let Query::CaretFromPoint(point) = query {
             // The painter finds the element under the point and the engine
@@ -605,7 +620,7 @@ fn prepare_query(
             id: unsigned(arg)?,
         },
         24 => return Some(Request::Highlights(id, string(scope, arg)?)),
-        6 | 12 | 20 | 21 | 26 => {
+        6 | 12 | 20 | 21 | 26 | 27 => {
             let arg = Local::<v8::Object>::try_from(arg).ok()?;
             let x = Local::<v8::Number>::try_from(get(scope, arg, "x")?)
                 .ok()?
@@ -624,6 +639,8 @@ fn prepare_query(
                 Query::CaretInField(id, point)
             } else if kind == 26 {
                 Query::ResizeGrip(id, point)
+            } else if kind == 27 {
+                Query::SvgHits(id, point)
             } else {
                 use vellium_types::engine::PointerUnit;
                 let unit = match unsigned(get(scope, arg, "clickCount")?)? {

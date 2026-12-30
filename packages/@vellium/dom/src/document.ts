@@ -399,7 +399,7 @@ type DocumentState = {
   loadScript?: (script: HTMLScriptElement) => void;
   platform?: PlatformActions;
   navigateLink?: (url: string, target: string, rel: string) => void;
-  active: HTMLElement | null;
+  active: FocusTarget | null;
   /** Where Tab goes on from while nothing has the focus: what had it last or was pressed since. */
   tabStart: Node | null;
   focusChain: Element[];
@@ -2012,7 +2012,7 @@ function updateEditability(root: Node, inherited: boolean): void {
 const isLink = (element: Element): boolean =>
   (element.localName === "a" || element.localName === "area") && element.hasAttribute("href");
 
-function naturalTabIndex(element: HTMLElement): number {
+function naturalTabIndex(element: FocusTarget): number {
   return formControl(element) || implementsNode(element, HTMLIFrameElement) || detailsForSummary(element) !== null ||
     isLink(element) ? 0 : -1;
 }
@@ -2064,7 +2064,14 @@ function stillDisplayed(element: Element): boolean {
   return true;
 }
 
-export function focusable(element: HTMLElement, known = new Map<Element, boolean>()): boolean {
+/** The elements that a script, a press or Tab can focus. */
+export type FocusTarget = HTMLElement | SVGElement;
+
+function focusTarget(node: Node | null): node is FocusTarget {
+  return implementsNode(node, HTMLElement) || implementsNode(node, SVGElement);
+}
+
+export function focusable(element: FocusTarget, known = new Map<Element, boolean>()): boolean {
   if (!element.isConnected || disabledControl(element) || implementsNode(element, HTMLInputElement) && element.type === "hidden") return false;
   const modal = documents.find(element.ownerDocument)?.modalDialogs?.at(-1);
   if (modal && !flatTreeContains(modal, element)) return false;
@@ -2080,7 +2087,7 @@ export function accessibilityDisabled(element: Element): boolean {
   for (let current: Element | null = element; current; current = flatParentElement(current)) {
     const state = current.getAttribute("aria-disabled")?.toLowerCase();
     if (state === "false") return false;
-    if (state === "true") return current === element || implementsNode(element, HTMLElement) && focusable(element);
+    if (state === "true") return current === element || focusTarget(element) && focusable(element);
   }
   return false;
 }
@@ -2107,14 +2114,14 @@ function delegatesFocus(element: Element): boolean {
 }
 
 /** HTML's focus delegate of a shadow host that delegates focus. */
-function focusDelegate(host: Element, known = new Map<Element, boolean>()): HTMLElement | null {
+function focusDelegate(host: Element, known = new Map<Element, boolean>()): FocusTarget | null {
   const shadow = nodeState(host).shadow;
   if (shadow === undefined || !shadowState(shadow).delegatesFocus) return null;
   for (const node of descendants(shadow)) {
-    if (implementsNode(node, HTMLElement) && node.hasAttribute("autofocus") && focusable(node, known)) return node;
+    if (focusTarget(node) && node.hasAttribute("autofocus") && focusable(node, known)) return node;
   }
   for (const node of descendants(shadow)) {
-    if (implementsNode(node, HTMLElement) && focusable(node, known) && !delegatesFocus(node)) return node;
+    if (focusTarget(node) && focusable(node, known) && !delegatesFocus(node)) return node;
     if (implementsNode(node, Element) && delegatesFocus(node)) {
       const inner = focusDelegate(node, known);
       if (inner !== null) return inner;
@@ -2158,7 +2165,7 @@ export function focusedFrameDocument(document: Document): Document {
   return document;
 }
 
-export function focus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number): void {
+export function focus(document: Document, next: FocusTarget | null, preventScroll: boolean, time?: number): void {
   if (next !== null && !focusable(next)) return;
   const state = documents.get(document)!;
   if (!state.frames) {
@@ -2249,11 +2256,11 @@ function focusWindow(document: Document): void {
 /** What script asked of the focus ring of the element it is focusing. */
 const askedFocusVisible = new WeakMap<Element, boolean>();
 
-function setLocalFocus(document: Document, next: HTMLElement | null, preventScroll: boolean, time?: number,
+function setLocalFocus(document: Document, next: FocusTarget | null, preventScroll: boolean, time?: number,
                        silentBlur = false, silentFocus = false, anyElement = false): void {
   const state = documents.get(document)!;
   const previous = state.active;
-  const allowed = (element: HTMLElement) => anyElement || focusable(element);
+  const allowed = (element: FocusTarget) => anyElement || focusable(element);
   if (previous === next || next !== null && !allowed(next)) return;
   const revision = ++state.focusRevision;
   if (previous !== null) {
@@ -2391,9 +2398,9 @@ export function focusSelectedHost(document: Document, host: HTMLElement): void {
 /** A press focuses what is already under the pointer, so nothing scrolls. */
 export function focusFromPointer(document: Document, target: Element | null, time: number, preventScroll = true, at?: { x: number; y: number }): void {
   const path = elementChain(target);
-  let next: HTMLElement | null = null;
+  let next: FocusTarget | null = null;
   for (const node of path) {
-    if (!implementsNode(node, HTMLElement)) continue;
+    if (!focusTarget(node)) continue;
     if (delegatesFocus(node)) {
       // A click in a host that delegates focus keeps focus inside it, or
       // moves focus to its focus delegate.
@@ -2539,14 +2546,14 @@ function tabindexAttribute(element: Element): number | null {
  * HTML's flattened tabindex-ordered focus navigation scope: each scope is
  * ordered by tabindex on its own, and a scope owner's scope follows it.
  */
-function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement[] {
-  const candidates: { element: HTMLElement; index: number; stop: boolean; owns: boolean }[] = [];
+function navigationOrder(owner: Node, known: Map<Element, boolean>): FocusTarget[] {
+  const candidates: { element: FocusTarget; index: number; stop: boolean; owns: boolean }[] = [];
   const pending = [...flatChildren(owner)].reverse();
   while (pending.length !== 0) {
     const node = pending.pop()!;
     if (!implementsNode(node, Element)) continue;
     const owns = scopeOwner(node);
-    if (implementsNode(node, HTMLElement)) {
+    if (focusTarget(node)) {
       const attribute = tabindexAttribute(node);
       const stop = (!implementsNode(node, HTMLDialogElement) || attribute !== null) && (attribute === null || attribute >= 0) && !delegatesFocus(node) && focusable(node, known);
       if ((stop || owns) && (attribute === null || attribute >= 0)) {
@@ -2558,7 +2565,7 @@ function navigationOrder(owner: Node, known: Map<Element, boolean>): HTMLElement
     for (let index = children.length - 1; index >= 0; index--) pending.push(children[index]);
   }
   candidates.sort((a, b) => (a.index || Infinity) - (b.index || Infinity));
-  const order: HTMLElement[] = [];
+  const order: FocusTarget[] = [];
   for (const { element, stop, owns } of candidates) {
     if (stop) {
       const child = childDocument(element);
@@ -2592,8 +2599,8 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   const stops = order.filter(node => !implementsNode(node, HTMLInputElement) || node.type !== "radio" ||
     node.name === "" || radioGroups.get(node.name)!.get(node.form ?? node.ownerDocument) === node);
   const step = backwards ? -1 : 1;
-  const index = previous === null ? -1 : stops.indexOf(previous as HTMLElement);
-  let next: HTMLElement | null;
+  const index = previous === null ? -1 : stops.indexOf(previous as FocusTarget);
+  let next: FocusTarget | null;
   if (index < 0 && previous !== null) {
     const traversal = flatTreeOrder(root);
     const position = traversal.indexOf(previous);
@@ -2609,7 +2616,7 @@ export function moveTabFocus(document: Document, backwards: boolean, time: numbe
   enter(destination, next, time);
 }
 
-function tabFocus(document: Document, next: HTMLElement | null, time: number): void {
+function tabFocus(document: Document, next: FocusTarget | null, time: number): void {
   // Tab selects what an input holds. A textarea gets its caret back.
   const field = next !== null && implementsNode(next, HTMLInputElement) && textControl(next) ? next : null;
   const selected = field !== null && placeSelection(field, 0, textOf(field).length);
@@ -2674,7 +2681,43 @@ const watchedAttributes = new Set(["popover", "popovertarget", "contenteditable"
 /** The controls that can have a constraint, by the names of their elements. */
 const constrainable = new Set(["input", "textarea", "select"]);
 
+/** The members that HTML and SVG elements share, each on both prototypes as in browsers. */
+const focusMembers: ThisType<FocusTarget> = {
+  get tabIndex(): number {
+    const attribute = this.getAttribute("tabindex")?.trim();
+    if (attribute && /^[+-]?\d/.test(attribute)) return Number.parseInt(attribute, 10) | 0;
+    return naturalTabIndex(this);
+  },
+
+  set tabIndex(value: number) { this.setAttribute("tabindex", String(value | 0)); },
+
+  focus(options?: { preventScroll?: boolean; focusVisible?: boolean }): void {
+    let target: FocusTarget | null = this;
+    if (delegatesFocus(this)) {
+      const active = documents.get(this.ownerDocument)!.active;
+      if (active !== null && shadowIncludingContains(this, active)) return;
+      target = focusDelegate(this);
+      if (target === null) return;
+    }
+    const visible = options?.focusVisible;
+    if (visible !== undefined) askedFocusVisible.set(target, Boolean(visible));
+    try {
+      focus(this.ownerDocument, target, Boolean(options?.preventScroll));
+    } finally {
+      askedFocusVisible.delete(target);
+    }
+  },
+
+  blur(): void {
+    const active = documents.get(this.ownerDocument)!.active;
+    if (active !== null && retarget(active, this) === this) focus(this.ownerDocument, null, false);
+  },
+};
+
 export class HTMLElement extends Element {
+  declare tabIndex: number;
+  declare focus: (options?: { preventScroll?: boolean; focusVisible?: boolean }) => void;
+  declare blur: () => void;
   declare onclick: Handler;
   declare oninput: Handler;
   declare title: string;
@@ -2723,14 +2766,6 @@ export class HTMLElement extends Element {
     this.replaceChildren(...children);
   }
 
-  get tabIndex(): number {
-    const attribute = this.getAttribute("tabindex")?.trim();
-    if (attribute && /^[+-]?\d/.test(attribute)) return Number.parseInt(attribute, 10) | 0;
-    return naturalTabIndex(this);
-  }
-
-  set tabIndex(value: number) { this.setAttribute("tabindex", String(value | 0)); }
-
   get draggable(): boolean {
     const value = lowerAscii(this.getAttribute("draggable") ?? "");
     if (value === "true" || value === "false") return value === "true";
@@ -2738,28 +2773,6 @@ export class HTMLElement extends Element {
   }
 
   set draggable(value: boolean) { this.setAttribute("draggable", String(Boolean(value))); }
-
-  focus(options?: { preventScroll?: boolean; focusVisible?: boolean }): void {
-    let target: HTMLElement | null = this;
-    if (delegatesFocus(this)) {
-      const active = documents.get(this.ownerDocument)!.active;
-      if (active !== null && shadowIncludingContains(this, active)) return;
-      target = focusDelegate(this);
-      if (target === null) return;
-    }
-    const visible = options?.focusVisible;
-    if (visible !== undefined) askedFocusVisible.set(target, Boolean(visible));
-    try {
-      focus(this.ownerDocument, target, Boolean(options?.preventScroll));
-    } finally {
-      askedFocusVisible.delete(target);
-    }
-  }
-
-  blur(): void {
-    const active = documents.get(this.ownerDocument)!.active;
-    if (active !== null && retarget(active, this) === this) focus(this.ownerDocument, null, false);
-  }
 
   click(): void {
     if (disabledControl(this) || clicking.has(this)) return;
@@ -4779,7 +4792,7 @@ type FrameList = {
   global: Record<PropertyKey, unknown>;
   attach: (id: number, element: HTMLIFrameElement, base: string, url: string, quirks: QuirksMode, opaque: boolean, reuse: boolean) => FrameContent;
   children: Map<HTMLIFrameElement, Document>;
-  setFocus(next: HTMLElement | null, preventScroll: boolean, time?: number, silentBlur?: boolean, silentFocus?: boolean,
+  setFocus(next: FocusTarget | null, preventScroll: boolean, time?: number, silentBlur?: boolean, silentFocus?: boolean,
     anyElement?: boolean): void;
   tabFocus: typeof tabFocus;
   menuEdit: typeof menuEdit;
@@ -5602,6 +5615,10 @@ type TemplateElement = HTMLTemplateElement;
 const TemplateElement = HTMLTemplateElement;
 
 export class SVGElement extends Element {
+  declare tabIndex: number;
+  declare focus: HTMLElement["focus"];
+  declare blur: () => void;
+
   /** The nearest `<svg>` above this element. Chromium also looks past HTML in a foreignObject. */
   get ownerSVGElement(): SVGSVGElement | null {
     for (let node = this.parentElement; node !== null; node = node.parentElement) {
@@ -6341,6 +6358,11 @@ ceReactions(CharacterData.prototype, ["before", "after", "replaceWith", "remove"
 ceReactions(DocumentType.prototype, ["remove"]);
 ceReactions(Element.prototype, ["before", "after", "replaceWith", "remove", "innerHTML", "insertAdjacentElement", "insertAdjacentText",
   "insertAdjacentHTML", "id", "className", "setAttribute", "setAttributeNS", "removeAttribute", "removeAttributeNS", "toggleAttribute"]);
+for (const { prototype } of [HTMLElement, SVGElement]) {
+  for (const [name, member] of Object.entries(Object.getOwnPropertyDescriptors(focusMembers))) {
+    Object.defineProperty(prototype, name, { ...member, enumerable: true });
+  }
+}
 ceReactions(HTMLElement.prototype, ["innerText", "tabIndex"]);
 ceReactions(Document.prototype, ["createElement", "createElementNS", "importNode", "adoptNode", "title"]);
 ceReactions(CSSStyleDeclaration.prototype, ["cssText", "setProperty", "removeProperty"]);
@@ -7837,6 +7859,14 @@ export function connectedInputTarget(document: Document, id: number): Node | nul
   if (node === null) return null;
   const modal = documents.find(document)?.modalDialogs?.at(-1);
   return modal && !flatTreeContains(modal, node) ? modal : node;
+}
+
+/** The node under the pointer. What draws knows an SVG as one box, so the engine tells which part of it is there. */
+export function pointedAt(document: Document, id: number, { x, y }: { x: number; y: number }): Node | null {
+  const node = connectedInputTarget(document, id);
+  if (!implementsNode(node, SVGSVGElement) || !hasLayout(node)) return node;
+  const [part] = nativeRead(node, 27, { x, y }) as number[];
+  return (part === undefined ? null : connectedInputTarget(document, part)) ?? node;
 }
 
 export function onInputDetach(document: Document, handler: (node: Node) => void): void {

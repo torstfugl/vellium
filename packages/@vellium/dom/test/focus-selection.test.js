@@ -278,3 +278,25 @@ test("Tab goes on from what was pressed or had the focus last, and a press on a 
   press(off);
   assert.equal(document.activeElement, body);
 });
+
+test("elements of an SVG take the focus when they have a tabindex or are links", () => {
+  const document = installDOM({});
+  const svg = document.body.appendChild(document.createElementNS("http://www.w3.org/2000/svg", "svg"));
+  const add = (name, attribute) => {
+    const element = svg.appendChild(document.createElementNS("http://www.w3.org/2000/svg", name));
+    if (attribute) element.setAttribute(...attribute);
+    return element;
+  };
+  const plain = add("rect"), bar = add("rect", ["tabindex", "0"]), link = add("a", ["href", "#x"]);
+  assert.deepEqual([plain.tabIndex, bar.tabIndex, link.tabIndex], [-1, 0, 0]);
+  const seen = [];
+  svg.addEventListener("focusin", event => seen.push(event.target));
+  plain.focus();
+  assert.equal(document.activeElement, document.body);
+  bar.focus();
+  assert.equal(document.activeElement, bar);
+  link.focus();
+  link.blur();
+  assert.equal(document.activeElement, document.body);
+  assert.deepEqual(seen, [bar, link]);
+});

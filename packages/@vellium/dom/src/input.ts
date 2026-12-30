@@ -20,10 +20,10 @@ import type { GripDrag } from "./resize.js";
 import { documentSelection, moveDocumentSelection, selectionMoves } from "./selection.js";
 import type { DragHost } from "./drag.js";
 import {
-  beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains, hasLayout, nativeRead,
+  beginPointerSelection, changeStateChain, connectedInputTarget, dismissModal, disabledControl, Document, documentJournal, Element, elementChain, flatTreeContains, hasLayout, nativeRead, pointedAt,
   flushDocument, focusedElement, focusFromPointer, implementsNode, inputComposition, isComposing, keyboardDefault, nodeId, noteKeyboardModality,
   textControl,
-  onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, updatePointerSelection, endPointerSelection,
+  onInputDetach, onInputWindowBlur, popoverHooks, shadowIncludingContains, pressedOnSelection, spaceActivates, SVGElement, updatePointerSelection, endPointerSelection,
 } from "./document.js";
 import type { ImeKind, PointerSelection } from "./document.js";
 import {
@@ -67,6 +67,8 @@ type Pointer = {
   hover: Element[];
   /** What the pointer was on is gone, and `hover` starts with its parent. */
   hoverRemoved: boolean;
+  /** Of its last event. */
+  fields: PointerFields | null;
   active: Element[];
   down: Element | null;
   clickPress: ClickPress | null;
@@ -126,6 +128,7 @@ class InputController {
         if (pointer.hover[0] !== undefined && contains(pointer.hover[0])) {
           pointer.hover = pointer.hover.filter(node => !contains(node));
           pointer.hoverRemoved = true;
+          if (implementsNode(pointer.hover[0], SVGElement)) this.hoverAgain(pointer);
         }
         if (pointer.down !== null && contains(pointer.down)) {
           pointer.down = null;
@@ -198,6 +201,23 @@ class InputController {
     }
   }
 
+  /**
+   * Finds what is under a pointer that rests where a part of an SVG went. The
+   * window sees the SVG as one box, so it does not tell of another part there.
+   */
+  hoverAgain(pointer: Pointer): void {
+    const { fields } = pointer;
+    if (fields === null) return;
+    const job = (time: number) => {
+      frameJobs.delete(job);
+      // It moved since, or something else happened to it.
+      if (pointer.fields !== fields || this.pointers.get(fields.pointerId) !== pointer) return;
+      const target = this.under(fields);
+      if (target !== null) this.hover(pointer, target, fields, time);
+    };
+    frameJobs.add(job);
+  }
+
   capture(pointer: Pointer, fields: PointerFields, time: number): void {
     const before = pointer.capture;
     const next = pointer.pendingCapture?.isConnected ? pointer.pendingCapture : null;
@@ -258,10 +278,11 @@ class InputController {
     if (pointer === undefined) {
       if (stale || type === "pointercancel" || type === "pointerup") return false;
       pointer = { hover: [], hoverRemoved: false, active: [], down: null, clickPress: null, auxPress: null, selection: null, slider: null, grip: null, buttons: 0,
-        onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, scrolls: null, last: null };
+        onSelection: false, suppressMouse: false, scrollbar: false, capture: null, pendingCapture: null, scrolls: null, last: null, fields: null };
       this.pointers.set(id, pointer);
     }
     if (stale && type !== "pointerup" && type !== "pointercancel") return false;
+    pointer.fields = fields;
 
     if (fields.boundaryUpdate) {
       this.capture(pointer, fields, time);
@@ -458,7 +479,9 @@ class InputController {
       pointer.scrollbar = false;
       pointer.clickPress = null;
       pointer.suppressMouse = false;
-      this.hover(pointer, touch || type === "pointercancel" ? null : hit?.isConnected ? hit : null, fields, time);
+      if (touch || type === "pointercancel") this.hover(pointer, null, fields, time);
+      // What the click took away leaves the pointer in what was around it, until the next frame finds what is there.
+      else this.hover(pointer, hit === null || hit.isConnected ? hit : pointer.hover[0] ?? null, fields, time);
     }
     if (pointer.hover.length === 0 && pointer.buttons === 0 && pointer.pendingCapture === null) this.pointers.delete(id);
     return canceled;
@@ -521,7 +544,7 @@ class InputController {
     if (activates(message)) noteUserActivation(this.document);
     switch (message.type) {
       case "pointerdown": case "pointerup": case "pointermove": case "pointercancel": {
-        const hit = connectedInputTarget(this.document, message.target);
+        const hit = pointedAt(this.document, message.target, message.fields);
         // Where nothing is, the root is. A pointer that leaves the window has no target either, but stays where it was.
         const { x, y, buttons, pointerId } = message.fields;
         const last = this.pointers.get(pointerId)?.last;
@@ -534,7 +557,7 @@ class InputController {
           implementsNode(previous, Element) && previous !== target ? previous : null, message.fields, time);
       }
       case "wheel": {
-        const target = connectedInputTarget(this.document, message.target);
+        const target = pointedAt(this.document, message.target, message.fields);
         if (target === null) return false;
         const { x, y, ...init } = message.fields;
         return !dispatchTrustedEvent(target, new WheelEvent("wheel", {
@@ -547,7 +570,7 @@ class InputController {
       case "ime":
         return inputComposition(this.document, message.target, message.fields.kind, message.fields.text, message.fields.selection, time);
       case "drop": {
-        const hit = connectedInputTarget(this.document, message.target);
+        const hit = pointedAt(this.document, message.target, message.fields);
         const target = implementsNode(hit, Element) ? hit : hit?.parentElement ?? null;
         const { kind, x, y, altKey, ctrlKey, metaKey, shiftKey, mimes, files } = message.fields;
         const init: MouseInit = {
