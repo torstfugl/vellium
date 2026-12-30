@@ -210,3 +210,22 @@ test("PerformanceObserver tells of marks, measures and long tasks", () => {
   run();
   assert.deepEqual(seen, [["m a", 0]]);
 });
+
+test("the runtime's own idle work goes on without a pause, and the page's waits for the next period", () => {
+  const { clock, global, loop } = timing(100);
+  const seen = [];
+  const again = (name, request) => {
+    const run = () => { seen.push([name, clock.now]); clock.now += 5; if (clock.now < 180) request(run, { timeout: 1000 }); };
+    request(run, { timeout: 1000 });
+  };
+  again("own", loop.whenIdle);
+  again("page", global.requestIdleCallback);
+  while (clock.now < 170) {
+    assert(loop.idleWakeup() <= clock.now, "the next period can start");
+    loop.beginIdle(clock.now + 50);
+    for (let callback = loop.nextIdle(); callback !== undefined; callback = loop.nextIdle()) callback();
+  }
+  assert.deepEqual(seen.filter(([name]) => name === "page"), [["page", 105], ["page", 150]]);
+  assert.deepEqual(seen.filter(([name]) => name === "own").map(([, at]) => at),
+    [100, 110, 115, 120, 125, 130, 135, 140, 145, 155, 160, 165]);
+});

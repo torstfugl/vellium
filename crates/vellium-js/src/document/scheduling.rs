@@ -112,6 +112,17 @@ impl<'engine> DocumentRunner<'engine> {
         })
     }
 
+    /// Whether idle callbacks wait for an idle period.
+    pub(super) fn wants_idle(&mut self) -> bool {
+        std::iter::once(&mut self.realm)
+            .chain(&mut self.children)
+            .any(|realm| {
+                self.isolate
+                    .enter(realm, |scope, realm| realm.tasks.idle_wakeup(scope))
+                    .is_some()
+            })
+    }
+
     /// Whether V8 had posted a task that could run.
     pub(super) fn pump_idle_v8(&mut self) -> Result<bool, DocumentError> {
         self.shutdown.check()?;
@@ -315,14 +326,7 @@ impl<'engine> DocumentRunner<'engine> {
         }
         let now = (self.realm.clock)();
         if self.idle_pause(now).is_some() {
-            let wanted = std::iter::once(&mut self.realm)
-                .chain(&mut self.children)
-                .any(|realm| {
-                    self.isolate
-                        .enter(realm, |scope, realm| realm.tasks.idle_wakeup(scope))
-                        .is_some()
-                });
-            if wanted {
+            if self.wants_idle() {
                 self.schedule.idle_deferred(now);
             }
             return Ok(());

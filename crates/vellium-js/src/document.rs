@@ -394,6 +394,10 @@ pub struct DocumentRunner<'engine> {
     schedule: Schedule,
     next_turn: usize,
     wake_sender: Option<Sender<DocumentTask>>,
+    /// Gives the memory back that a collection in a pause made free.
+    release_memory: Option<fn()>,
+    /// There was such a collection, and what it found may still be there.
+    collected: bool,
     shutdown: DocumentShutdown,
     // Realm handles drop before their isolate.
     isolate: DocumentIsolate<'engine>,
@@ -550,6 +554,8 @@ impl<'engine> DocumentRunner<'engine> {
             schedule: Schedule::new(),
             next_turn: 0,
             wake_sender: None,
+            release_memory: None,
+            collected: false,
             realm,
             shutdown,
             isolate,
@@ -567,6 +573,12 @@ impl<'engine> DocumentRunner<'engine> {
                 realm.set_wakers(scope, &sender, Some(ChildDocumentId(realm.key)))
             });
         }
+    }
+
+    /// Called in a long pause, once garbage is collected and the engine has let
+    /// go of the nodes among it.
+    pub fn set_memory_release(&mut self, release: fn()) {
+        self.release_memory = Some(release);
     }
 
     /// Receive frame ticks and test-control work on the document thread. A
@@ -889,10 +901,22 @@ impl<'engine> DocumentRunner<'engine> {
                                 self.with_realm(|scope, _| loader::cache_used_code(scope, module));
                             self.schedule.cached_code(grew);
                         }
-                        Maintenance::CollectGarbage => self.isolate.collect_garbage(),
+                        Maintenance::CollectGarbage => {
+                            self.isolate.collect_garbage();
+                            // V8 posts the finalizers of what it found, which
+                            // have the engine let go of its part of the nodes.
+                            self.schedule.pumped_v8(true);
+                            self.collected = true;
+                        }
                         Maintenance::PumpV8 => {
                             let ran_task = self.pump_idle_v8()?;
                             self.schedule.pumped_v8(ran_task);
+                            if self.collected && !ran_task && !self.wants_idle() {
+                                self.collected = false;
+                                if let Some(release) = self.release_memory {
+                                    release();
+                                }
+                            }
                         }
                     }
                 }

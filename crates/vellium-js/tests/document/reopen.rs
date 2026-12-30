@@ -132,3 +132,45 @@ fn collected_nodes_are_released_in_parts() {
     }
     assert!(parts >= 8);
 }
+
+/// What a page drops is collected in a long pause, and the engine lets go of it
+/// in the same pause, though nothing else happens.
+#[test]
+fn a_long_pause_releases_the_nodes_it_collects() {
+    use std::sync::atomic::AtomicBool;
+    static DONE: AtomicBool = AtomicBool::new(false);
+    support::initialize_v8();
+    let trace = Trace::default();
+    let engine = Engine::new(trace.clone());
+    let journal = engine.journal.clone();
+    let origin = Instant::now();
+    let mut runner = DocumentRunner::new(
+        options(origin, true),
+        &fixture(&[]),
+        sources(|_| None),
+        Box::new(engine),
+        Box::new(Paint(trace)),
+        Instant::now,
+    )
+    .unwrap();
+    runner.eval(PAGE).unwrap();
+    let settled = live(&journal);
+    runner
+        .eval("for (let i = 0; i < 10; i++) cycle(false)")
+        .unwrap();
+    runner.frame(tick(origin, 1, 16)).unwrap();
+    assert_eq!(live(&journal) - settled, 10 * (1 + 200 * 4));
+    runner.set_memory_release(|| DONE.store(true, Ordering::Release));
+    let (send, receive) = mpsc::channel();
+    let watch = std::thread::spawn(move || {
+        while !DONE.load(Ordering::Acquire) && origin.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = send.send(DocumentTask::Shutdown);
+    });
+    runner.run(receive, |_| {}).unwrap();
+    watch.join().unwrap();
+    assert!(DONE.load(Ordering::Acquire), "no memory was given back");
+    let left = live(&journal) - settled;
+    assert!(left <= 200, "{left} nodes left");
+}

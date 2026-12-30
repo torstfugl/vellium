@@ -93,7 +93,7 @@ type TimingCallbacks = {
   nextIdle(): (() => void) | undefined;
   /** Tells of a task that took 50 ms or more. */
   longTask(startTime: number, duration: number, name: string): void;
-  /** The original requestIdleCallback, whatever the page puts in its place. */
+  /** For the runtime's own work, which goes on in the next idle period without a pause. */
   whenIdle(callback: IdleCallback, options: { timeout: number }): number;
 };
 
@@ -274,11 +274,14 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   // requestIdleCallback: callbacks requested during an idle period wait for
   // the next one, which starts no earlier than the current one's deadline.
-  type IdleRequest = { callback: IdleCallback; timeout: number | null; latest: number };
+  // The runtime's own come next as soon as the period has nothing left to run.
+  type IdleRequest = { callback: IdleCallback; timeout: number | null; latest: number; own?: boolean };
   let nextIdle = 1;
   const idleRequests = new Map<number, IdleRequest>();
   const runnableIdle = new Map<number, IdleRequest>();
   let idleDeadline = 0;
+  /** When the callbacks of the page that wait may run. */
+  let pageIdleStart = 0;
   const deadlineToken = Symbol("IdleDeadline constructor");
 
   class IdleDeadline {
@@ -323,8 +326,17 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   function cancelIdleCallback(id: number): void { takeIdle(id >>> 0); }
 
+  function whenIdle(callback: IdleCallback, options: { timeout: number }): number {
+    const id = requestIdleCallback(callback, options);
+    idleRequests.get(id)!.own = true;
+    return id;
+  }
+
   function idleWakeup(): number | null {
-    return idleRequests.size === 0 && runnableIdle.size === 0 ? null : idleDeadline;
+    if (runnableIdle.size !== 0) return idleDeadline;
+    if (idleRequests.size === 0) return null;
+    for (const { own } of idleRequests.values()) if (own) return Math.min(pageIdleStart, host.now());
+    return pageIdleStart;
   }
 
   /** When the first callback has to run, idle or not. */
@@ -336,9 +348,14 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
 
   // Start an idle period: callbacks left from the last one keep their place.
   function beginIdle(deadline: number): void {
+    const page = host.now() >= pageIdleStart;
+    pageIdleStart = page ? deadline : Math.min(pageIdleStart, deadline);
     idleDeadline = deadline;
-    for (const [id, request] of idleRequests) runnableIdle.set(id, request);
-    idleRequests.clear();
+    for (const [id, request] of idleRequests) {
+      if (!page && !request.own) continue;
+      idleRequests.delete(id);
+      runnableIdle.set(id, request);
+    }
   }
 
   function nextIdleCallback(): (() => void) | undefined {
@@ -473,7 +490,7 @@ export function installTiming(global: Record<PropertyKey, unknown>, host: Timing
     idleTimeout,
     beginIdle,
     nextIdle: nextIdleCallback,
-    whenIdle: requestIdleCallback,
+    whenIdle,
     longTask,
   };
 }
