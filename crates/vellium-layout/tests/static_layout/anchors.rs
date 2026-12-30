@@ -169,3 +169,27 @@ fn a_box_only_shows_with_its_anchor_if_it_says_so() {
     page.place();
     assert!(page.is_hidden());
 }
+
+#[test]
+fn the_last_of_the_anchors_with_a_name_counts() {
+    // What comes after the content of a box comes after all that is in it.
+    for (css, place) in [
+        (
+            "body::after { content: 'x'; anchor-name: --a }",
+            [0.0, 100.0],
+        ),
+        (
+            ".port::before { content: 'x'; anchor-name: --a }",
+            [0.0, 80.0],
+        ),
+        (
+            ".anchor::after, .anchor::before { content: 'x'; display: block; anchor-name: --a }",
+            [0.0, 80.0],
+        ),
+    ] {
+        let pack = Fixture::new(&format!("{CSS} body {{ line-height: 20px }} {css}")).pack();
+        let style = "position-anchor: auto; left: anchor(--a left); top: anchor(--a top)";
+        let mut page = Page::new(&pack, style);
+        assert_eq!(page.place(), place, "{css}");
+    }
+}

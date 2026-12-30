@@ -238,14 +238,35 @@ struct Named {
     /// Its box, or the paragraph that an inline one is in.
     id: Id,
     owner: NodeId,
-    /// Whether it is the `::before` or `::after` of that.
-    is_generated: bool,
+    part: Part,
+}
+
+/// Which box of an element is an anchor.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Part {
+    Itself,
+    Before,
+    After,
 }
 
 impl Named {
     /// Whether both are parts of one element.
     fn is_same(self, other: Self) -> bool {
-        self.owner == other.owner && self.is_generated == other.is_generated
+        self.owner == other.owner && self.part == other.part
+    }
+
+    /// Comparing those of two in one tree gives their order.
+    fn place(self, document: &Document) -> Vec<u32> {
+        let mut path = document.tree_path(self.owner);
+        for place in &mut path {
+            *place += 1;
+        }
+        match self.part {
+            Part::Itself => {}
+            Part::Before => path.push(0),
+            Part::After => path.push(u32::MAX),
+        }
+        path
     }
 }
 
@@ -465,12 +486,12 @@ impl Anchors {
             .chain(inline)
             .filter(|(css, _)| is_noted(css))
             .map(move |(css, owner)| {
-                let is_generated = is_generated(node) && owner == node.owner;
-                let named = Named {
-                    id,
-                    owner,
-                    is_generated,
+                let part = match node.kind {
+                    FragmentKind::Before if owner == node.owner => Part::Before,
+                    FragmentKind::After if owner == node.owner => Part::After,
+                    _ => Part::Itself,
                 };
+                let named = Named { id, owner, part };
                 (css, named)
             })
     }
@@ -762,7 +783,7 @@ impl Anchors {
                 Some(Named {
                     id: *principals.get(&owner)?,
                     owner,
-                    is_generated: false,
+                    part: Part::Itself,
                 })
             });
             if let Some(anchored) = &mut boxes[user].anchored
@@ -821,7 +842,7 @@ impl Bearers {
     ) {
         /// More than that are faster to sort than to put in one by one.
         const FEW: usize = 8;
-        let order = |named: &Named| (document.tree_path(named.owner), named.is_generated);
+        let order = |named: &Named| named.place(document);
         let is_all = all_again || self.added.len() + self.gone.len() > FEW;
         if is_all {
             for named in self.gone.drain() {
