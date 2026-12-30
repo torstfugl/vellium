@@ -494,7 +494,7 @@ impl Emitter<'_, '_> {
             .iter()
             .filter(|piece| {
                 runs.iter()
-                    .any(|r| r.source_ranges.iter().any(|s| s.node == piece.node))
+                    .any(|run| run.source_ranges.nodes().any(|node| node == piece.node))
             })
             .collect();
         let bands = bands(&pieces, text.border_box);

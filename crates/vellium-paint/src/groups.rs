@@ -276,7 +276,7 @@ mod tests {
                     position: Point { x: 12.0, y: 25.0 },
                     cluster: 0,
                 }]),
-                source_ranges: Box::default(),
+                source_ranges: Default::default(),
                 decoration_spans: Box::default(),
                 outlines: None,
             }]));

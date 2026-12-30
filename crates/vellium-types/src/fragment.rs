@@ -267,6 +267,18 @@ pub struct Fragments {
     pub event_paths: Option<u64>,
 }
 
+/// How many values a list or a map keeps room for though it has less.
+pub const KEPT_ROOM: usize = 4096;
+
+/// Gives back the room of a map that lost most of what it had, such as that of a
+/// long page after another took its place. Called for each removal, it costs
+/// nothing much.
+pub fn shrink_emptied<K: Eq + std::hash::Hash, V>(map: &mut FxHashMap<K, V>) {
+    if map.capacity() > KEPT_ROOM && map.len() < map.capacity() / 8 {
+        map.shrink_to(2 * map.len());
+    }
+}
+
 /// How far a reader of [`Fragments`] has followed the changes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FragmentsSeen {
@@ -311,6 +323,9 @@ impl Fragments {
             let older = self.changed.len().div_ceil(2);
             self.changed.drain(..older);
             self.dropped += older;
+            if self.changed.capacity() > 4 * self.changed.len() + 256 {
+                self.changed.shrink_to(2 * self.changed.len());
+            }
         }
         self.changed.push(id);
     }
@@ -606,6 +621,88 @@ pub struct TextRange {
     pub end_utf16: u32,
 }
 
+/// The DOM text behind each cluster of a run, in the order of the glyphs. Text
+/// mostly goes from one unit to the next, so what is kept is where it does not.
+#[derive(Clone, Default, PartialEq)]
+pub struct SourceRanges(Box<[Stretch]>);
+
+/// Ranges of the same length with the same distance from each to the next.
+#[derive(Clone, Copy, PartialEq)]
+struct Stretch {
+    first: TextRange,
+    count: u32,
+    /// It wraps around in text that goes backward.
+    step: u32,
+}
+
+impl Stretch {
+    fn at(&self, place: u32) -> TextRange {
+        let moved = place.wrapping_mul(self.step);
+        TextRange {
+            node: self.first.node,
+            start_utf16: self.first.start_utf16.wrapping_add(moved),
+            end_utf16: self.first.end_utf16.wrapping_add(moved),
+        }
+    }
+
+    fn add(&mut self, range: TextRange) -> bool {
+        let step = if self.count == 1 {
+            range.start_utf16.wrapping_sub(self.first.start_utf16)
+        } else {
+            self.step
+        };
+        let longer = Self { step, ..*self };
+        let fits = longer.at(self.count) == range;
+        if fits {
+            *self = longer;
+            self.count += 1;
+        }
+        fits
+    }
+}
+
+impl From<&[TextRange]> for SourceRanges {
+    fn from(ranges: &[TextRange]) -> Self {
+        let mut stretches: Vec<Stretch> = Vec::new();
+        for &first in ranges {
+            if !stretches.last_mut().is_some_and(|last| last.add(first)) {
+                stretches.reserve_exact(1);
+                stretches.push(Stretch {
+                    first,
+                    count: 1,
+                    step: 0,
+                });
+            }
+        }
+        Self(stretches.into())
+    }
+}
+
+impl SourceRanges {
+    pub fn len(&self) -> usize {
+        self.0.iter().map(|stretch| stretch.count as usize).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = TextRange> + '_ {
+        (self.0.iter()).flat_map(|stretch| (0..stretch.count).map(|place| stretch.at(place)))
+    }
+
+    /// The nodes the text is from. One can come more than once.
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.0.iter().map(|stretch| stretch.first.node)
+    }
+}
+
+impl std::fmt::Debug for SourceRanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.iter()).finish()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PositionedRun {
     pub font: FontInstanceId,
@@ -616,7 +713,7 @@ pub struct PositionedRun {
     pub baseline: f32,
     pub bidi_level: u8,
     pub glyphs: Box<[PositionedGlyph]>,
-    pub source_ranges: Box<[TextRange]>,
+    pub source_ranges: SourceRanges,
     pub decoration_spans: Box<[DecorationSpan]>,
     /// The outline of each glyph from its position, where
     /// `-webkit-text-stroke` draws along them.
@@ -1813,6 +1910,91 @@ mod tests {
             tree.resolve(FragmentId(2), rect).origin.x.to_bits(),
             (-0.0_f32).to_bits()
         );
+    }
+
+    #[test]
+    fn a_page_that_goes_takes_its_room_along() {
+        let mut nodes = Fragments::default();
+        let fragment = |id| Fragment {
+            id: FragmentId(id),
+            owner: NodeId::NONE,
+            kind: FragmentKind::Line,
+            parent: None,
+            containing_block: None,
+            children: Box::default(),
+            border_box: Rect::default(),
+            padding: Edges::default(),
+            border: Edges::default(),
+            margin: Edges::default(),
+            first_baseline: None,
+            last_baseline: None,
+            scrollable_overflow: Rect::default(),
+            scroll: None,
+            sticky: None,
+            content: FragmentContent::None,
+            style: Arc::default(),
+        };
+        for id in 0..50_000 {
+            nodes.insert(FragmentId(id), fragment(id));
+        }
+        for id in 20..50_000 {
+            nodes.remove(&FragmentId(id));
+        }
+        assert!(nodes.values().map(|node| node.id.0).eq(0..20));
+        assert_eq!(nodes.nodes.pages(), 1);
+        assert!(nodes.changed.capacity() <= 2 * KEPT_ROOM);
+    }
+
+    #[test]
+    fn source_ranges_give_every_cluster_its_own() {
+        let mut state = 7u32;
+        let mut random = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % below
+        };
+        for _ in 0..2000 {
+            let mut ranges: Vec<TextRange> = Vec::new();
+            let (mut node, mut start, mut length, mut backward) = (1, 0u32, 1, false);
+            for _ in 0..random(40) {
+                match random(14) {
+                    0 => (node, start) = (random(3) + 1, random(50)),
+                    1 => length = random(3),
+                    2 => start += random(5),
+                    3 => backward = !backward,
+                    _ => {}
+                }
+                if backward {
+                    start = start.saturating_sub(length);
+                }
+                ranges.push(TextRange {
+                    node: NodeId::from_raw(node),
+                    start_utf16: start,
+                    end_utf16: start + length,
+                });
+                if !backward {
+                    start += length;
+                }
+            }
+            let kept = SourceRanges::from(&*ranges);
+            assert_eq!(kept.iter().collect::<Vec<_>>(), ranges);
+            assert_eq!(kept.len(), ranges.len());
+            assert_eq!(kept.is_empty(), ranges.is_empty());
+            let mut nodes: Vec<_> = kept.nodes().collect();
+            nodes.dedup();
+            let mut expected: Vec<_> = ranges.iter().map(|range| range.node).collect();
+            expected.dedup();
+            assert_eq!(nodes, expected);
+        }
+        let word: Vec<_> = (0..500)
+            .map(|unit| TextRange {
+                node: NodeId::from_raw(1),
+                start_utf16: unit,
+                end_utf16: unit + 1,
+            })
+            .collect();
+        assert_eq!(SourceRanges::from(&*word).0.len(), 1);
     }
 
     /// Every fragment of a page is one of these, and the paint input holds

@@ -472,7 +472,7 @@ fn resources_carry_atlas_pixels_and_glyph_bearings_across_frames() {
         scale: 1.0,
         baseline: 8.0,
         bidi_level: 0,
-        source_ranges: Box::new([]),
+        source_ranges: Default::default(),
         decoration_spans: Box::new([]),
         glyphs: [11, 12, 13]
             .into_iter()
@@ -704,7 +704,7 @@ fn glyph_coverage_correction_depends_on_text_color() {
             scale: 1.0,
             baseline: 2.0,
             bidi_level: 0,
-            source_ranges: Box::new([]),
+            source_ranges: Default::default(),
             decoration_spans: Box::new([]),
             glyphs: Box::new([PositionedGlyph {
                 glyph_id: 1,
@@ -780,7 +780,7 @@ fn glyphs_and_pattern_tiles_stay_on_whole_pixels_in_a_moved_space() {
             scale: 1.0,
             baseline: 2.0,
             bidi_level: 0,
-            source_ranges: Box::new([]),
+            source_ranges: Default::default(),
             decoration_spans: Box::new([]),
             glyphs: Box::new([PositionedGlyph {
                 glyph_id: 1,
@@ -3596,7 +3596,7 @@ fn text_shadows_use_glyph_coverage_and_draw_the_first_shadow_on_top() {
         scale: 1.0,
         baseline: 8.0,
         bidi_level: 0,
-        source_ranges: Box::new([]),
+        source_ranges: Default::default(),
         decoration_spans: Box::new([]),
         glyphs: Box::new([PositionedGlyph {
             glyph_id: 1,
@@ -3645,7 +3645,7 @@ fn glyphs_made_for_a_transform_land_on_whole_pixels_and_can_be_sent_again() {
             scale,
             baseline: at.y,
             bidi_level: 0,
-            source_ranges: Box::new([]),
+            source_ranges: Default::default(),
             decoration_spans: Box::new([]),
             glyphs: Box::new([PositionedGlyph {
                 glyph_id: 1,
@@ -3782,7 +3782,7 @@ fn letters_of_scaled_text_keep_their_places_to_each_other_while_it_pans() {
             scale,
             baseline: 7.0,
             bidi_level: 0,
-            source_ranges: Box::new([]),
+            source_ranges: Default::default(),
             decoration_spans: Box::new([]),
             glyphs: places
                 .map(|position| PositionedGlyph {
@@ -3844,7 +3844,7 @@ fn scaled_text_between_two_pixels_goes_to_the_lower_one() {
                 scale,
                 baseline,
                 bidi_level: 0,
-                source_ranges: Box::new([]),
+                source_ranges: Default::default(),
                 decoration_spans: Box::new([]),
                 glyphs: Box::new([PositionedGlyph {
                     glyph_id: 1,
@@ -4650,7 +4650,7 @@ fn changed_text_and_icons_redraw_only_the_tiles_around_them() {
                         scale: 1.0,
                         baseline: y + 12.0,
                         bidi_level: 0,
-                        source_ranges: Box::new([]),
+                        source_ranges: Default::default(),
                         decoration_spans: Box::new([]),
                         glyphs: Box::new([PositionedGlyph {
                             glyph_id: 11,
@@ -5019,7 +5019,7 @@ fn random_changes(gpu: &mut StaticRenderer, scale: f64) {
                         scale: 1.0,
                         baseline: at.y + 12.0,
                         bidi_level: 0,
-                        source_ranges: Box::new([]),
+                        source_ranges: Default::default(),
                         decoration_spans: Box::new([]),
                         glyphs,
                     }]);
@@ -5619,7 +5619,7 @@ fn random_rows_that_come_and_go_while_a_page_scrolls_match_a_full_draw() {
                             scale: 1.0,
                             baseline,
                             bidi_level: 0,
-                            source_ranges: Box::new([]),
+                            source_ranges: Default::default(),
                             decoration_spans: Box::new([]),
                             glyphs,
                         }]));

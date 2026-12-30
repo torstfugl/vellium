@@ -368,7 +368,7 @@ impl Emitter<'_, '_> {
                             continue;
                         }
                         let style_owner = inline.style_owner(item.style().brush.0, owner);
-                        let text_owner = ranges.first().map_or(style_owner, |range| range.node);
+                        let text_owner = ranges.nodes().next().unwrap_or(style_owner);
                         let css = first_byte.and_then(|byte| inline.style_at(byte));
                         let font = self.fonts.of(run, css, self.tree.fonts);
                         let baseline = origin.y + item.baseline();
@@ -581,11 +581,13 @@ impl Emitter<'_, '_> {
                         baseline,
                         bidi_level: u8::from(run.is_rtl()),
                         glyphs,
-                        source_ranges: Box::new([TextRange {
+                        source_ranges: [TextRange {
                             node: owner,
                             start_utf16: 0,
                             end_utf16: 0,
-                        }]),
+                        }]
+                        .as_slice()
+                        .into(),
                         decoration_spans: Box::default(),
                     };
                     let id = self.out.ids.next(owner, FragmentKind::Text);

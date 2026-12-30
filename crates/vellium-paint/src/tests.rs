@@ -1917,7 +1917,7 @@ mod groups {
                 position: point(at.x + 2.3125, at.y + 12.890625),
                 cluster: 0,
             }]),
-            source_ranges: std::boxed::Box::default(),
+            source_ranges: Default::default(),
             decoration_spans: std::boxed::Box::default(),
         }]));
         let mut nodes = vec![
@@ -2474,7 +2474,7 @@ mod groups {
                     cluster: i as u32,
                 })
                 .collect(),
-            source_ranges: std::boxed::Box::default(),
+            source_ranges: Default::default(),
             decoration_spans: std::boxed::Box::default(),
         }]))
     }

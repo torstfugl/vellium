@@ -11,7 +11,7 @@ use rustc_hash::FxHashMap;
 use vellium_text::TextBrush;
 use vellium_types::{
     Point,
-    fragment::{PositionedGlyph, TextRange},
+    fragment::{PositionedGlyph, SourceRanges, TextRange},
 };
 
 use super::{Output, lines::only_widened};
@@ -34,7 +34,7 @@ const PART: usize = 12_000;
 pub(crate) struct RunGlyphs {
     pub glyphs: Box<[PositionedGlyph]>,
     pub selected: Box<[PositionedGlyph]>,
-    pub ranges: Box<[TextRange]>,
+    pub ranges: SourceRanges,
     pub first_byte: Option<usize>,
 }
 

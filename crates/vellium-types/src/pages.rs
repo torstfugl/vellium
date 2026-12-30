@@ -41,6 +41,11 @@ impl<T> Pages<T> {
         self.len == 0
     }
 
+    #[cfg(test)]
+    pub(crate) fn pages(&self) -> usize {
+        self.pages.len()
+    }
+
     pub fn get(&self, id: u64) -> Option<&T> {
         let (page, slot) = split(id);
         self.pages.get(&page)?.slots[slot].as_ref()

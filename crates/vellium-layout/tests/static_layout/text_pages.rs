@@ -360,9 +360,10 @@ fn paragraphs_with_the_same_text_keep_their_own_nodes() {
         let fragments = engine.snapshot().0.nodes.values();
         let mut shown: Vec<_> = fragments
             .filter_map(|fragment| match &fragment.content {
-                FragmentContent::Text(runs) => {
-                    Some((fragment.owner, runs[0].source_ranges[0].node))
-                }
+                FragmentContent::Text(runs) => Some((
+                    fragment.owner,
+                    runs[0].source_ranges.nodes().next().unwrap(),
+                )),
                 _ => None,
             })
             .collect();
