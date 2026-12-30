@@ -1499,6 +1499,14 @@ impl BoxTree<'_> {
                 let max = self.compute_child_layout(child, constraints).size.width;
                 constraints.known_dimensions.width = Some(width.min(max).max(min));
             }
+            use taffy::style::ExpandedDimension::{Auto, Length as Fixed};
+            if !matches!(style.size.width.expand(), Fixed(_) | Auto)
+                && !matches!(available.width, AvailableSpace::Definite(_))
+            {
+                // Its content counts here but not once the line has a width.
+                // That layout replaces this one, and this size stays known.
+                self.compute_child_layout(child, constraints);
+            }
             let visible_overflow = matches!(self[child].content, Content::Control(_))
                 || (style.overflow.x == taffy::Overflow::Visible
                     && style.overflow.y == taffy::Overflow::Visible);

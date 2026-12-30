@@ -961,6 +961,35 @@ fn table_cells_stay_on_their_baseline_when_something_beside_the_table_changes() 
     assert_eq!(new_empty_y - new_table_y, empty_y - table_y);
 }
 
+/// Its content sets the width of the table, but not that of the box once the
+/// cell has one.
+#[test]
+fn a_table_follows_the_content_of_a_box_that_takes_all_of_a_cell() {
+    let pack = Fixture::new("body { margin: 0; font: 15px/20px sans-serif }").pack();
+    for width in ["100%", "calc(50% + 1px)"] {
+        for tag in ["td", "tbody"] {
+            let mut run = Run::new(&pack, 0);
+            let edits = &mut run.edits;
+            let table = edits.element(super::BODY, "table", &[]);
+            let cell = edits.element(table, tag, &[]);
+            let style = format!("display: inline-block; width: {width}");
+            let filling = edits.element(cell, "div", &[("style", &style)]);
+            let inner = edits.element(filling, "div", &[("style", "display: inline-block")]);
+            let text = edits.text(inner, "some words");
+            run.update();
+            for value in ["a", "more words than before"] {
+                run.edits.set_text(text, value);
+                run.update();
+                assert_eq!(
+                    dump(run.updated.snapshot().0),
+                    dump(run.reference.snapshot().0),
+                    "{width} in a {tag}"
+                );
+            }
+        }
+    }
+}
+
 /// A button measures what is in it for a baseline and lays it out for that.
 /// When two boxes are built again, laying out the first can leave the second
 /// at such a width.
