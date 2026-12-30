@@ -28,3 +28,10 @@ Limits
 made the way Tiptap apps are. `key-latency/run.mjs` types in it through the
 control interface and prints how long each kind of key takes until its frame is
 submitted. It runs headless on any system, and says at its top how to start it.
+
+## Loading a long page
+
+`page-load/run.mjs` times pages of 100, 1,000 and 10,000 paragraphs of text from
+their HTML to the frame that shows them, and a new width for the window. It takes
+several runtimes, and Chromium to compare with, and has them take turns. It runs
+headless on any system, and says at its top what each number is.

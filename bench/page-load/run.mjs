@@ -7,10 +7,11 @@
 // for the browser that the comparisons use. Build the `vellium` CLI first, it packs the pages.
 //
 //   packed   from the start of the document to the end of its first frame
-//   parse    setting innerHTML in a page that is there
+//   parse    setting innerHTML in a page that is there already
 //   layout   reading a height right after that
 //   shown    from innerHTML to the end of the frame, with nothing read before
-//   resize   another width for the window, from the event to the end of the frame
+//   resize   another width for a frame with such a page, up to the end of the next frame,
+//            as headless windows keep their size
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";

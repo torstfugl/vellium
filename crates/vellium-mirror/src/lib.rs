@@ -744,6 +744,9 @@ impl Document {
     /// The slot a slottable is assigned to: a slot in its parent's shadow
     /// tree whose assigned nodes list it.
     pub fn assigned_slot(&self, id: NodeId) -> Option<NodeId> {
+        if !self.has_shadow_roots {
+            return None;
+        }
         let node = self.node(id)?;
         let slot = node.assigned_slot?;
         let host = self.shadow_host(self.containing_shadow_root(slot)?)?;
@@ -772,6 +775,9 @@ impl Document {
     /// Children in the flat tree: a host's shadow root's children, a slot's
     /// assigned nodes or else its own children, and otherwise the children.
     pub fn flat_children(&self, id: NodeId) -> Cow<'_, [NodeId]> {
+        if !self.has_shadow_roots {
+            return Cow::Borrowed(self.children(id).unwrap_or_default());
+        }
         if let Some(root) = self.shadow_root(id) {
             return Cow::Borrowed(self.children(root).unwrap_or_default());
         }
@@ -787,6 +793,9 @@ impl Document {
     /// The parent in the flat tree: a slotted node's slot, a shadow root
     /// child's host, and otherwise the parent.
     pub fn flat_parent(&self, id: NodeId) -> Option<NodeId> {
+        if !self.has_shadow_roots {
+            return self.parent(id);
+        }
         if let Some(slot) = self.assigned_slot(id) {
             return Some(slot);
         }

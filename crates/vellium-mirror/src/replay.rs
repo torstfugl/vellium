@@ -111,6 +111,8 @@ struct Changes<'a> {
     document: &'a Document,
     slots: Staged,
     atoms: BTreeMap<u32, Atom>,
+    /// The names of the elements made so far, by their atoms.
+    elements: FxHashMap<(u32, u32), (LocalName, Namespace)>,
     sheets: BTreeMap<u32, Vec<Box<[u16]>>>,
     listeners: u8,
     focused: Option<NodeId>,
@@ -170,6 +172,7 @@ impl Document {
             document: self,
             slots: Staged::default(),
             atoms: BTreeMap::new(),
+            elements: FxHashMap::default(),
             sheets: BTreeMap::new(),
             listeners: self.window_listeners,
             focused: self.focused,
@@ -666,11 +669,19 @@ impl Changes<'_> {
         match op {
             Opcode::DefineAtom => self.define_atom(a, c, string(b)?),
             Opcode::CreateElement => {
-                let name = LocalName::from(utf8(&self.atom(b, &[1])?.value));
-                let namespace = if c == 0 {
-                    ns!()
-                } else {
-                    Namespace::from(utf8(&self.atom(c, &[4])?.value))
+                let (name, namespace) = match self.elements.get(&(b, c)) {
+                    Some(names) => names.clone(),
+                    None => {
+                        let name = LocalName::from(utf8(&self.atom(b, &[1])?.value));
+                        let namespace = if c == 0 {
+                            ns!()
+                        } else {
+                            Namespace::from(utf8(&self.atom(c, &[4])?.value))
+                        };
+                        let names = (name, namespace);
+                        self.elements.insert((b, c), names.clone());
+                        names
+                    }
                 };
                 self.create(
                     id,
