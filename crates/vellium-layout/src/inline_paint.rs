@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+use std::sync::Arc;
+
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 use style::values::computed::CSSPixelLength;
-use vellium_assets::{ImageCatalog, Resources};
 use vellium_mirror::Document;
 use vellium_types::{
     NodeId, Rect,
@@ -44,7 +45,7 @@ pub(crate) struct PaintedSlice {
     pub border: Edges<f32>,
     pub padding: Edges<f32>,
     pub css: Css,
-    pub style: PaintValues,
+    pub style: Arc<PaintValues>,
 }
 
 impl<'a> Slices<'a> {
@@ -251,13 +252,13 @@ impl<'a> Slices<'a> {
         outer
     }
 
-    /// `blank` says that there is no line, and then nothing has a height.
+    /// `blank` says that there is no line, and then nothing has a height. `style`
+    /// gets which ends of the box a slice has.
     pub fn finish(
         self,
         blank: bool,
         containing_width: f32,
-        resources: Resources<'_>,
-        images: &mut ImageCatalog,
+        mut style: impl FnMut(&Css, [bool; 2], paint::BoxSizes) -> Arc<PaintValues>,
     ) -> Vec<PaintedSlice> {
         let outer = self.outer_heights(containing_width);
         self.list
@@ -331,26 +332,13 @@ impl<'a> Slices<'a> {
                 let padding_size = crate::fragments::inset(rect, border).size;
                 let content_size =
                     crate::fragments::inset(crate::fragments::inset(rect, border), padding).size;
-                let mut style = paint::project(
-                    css,
-                    resources,
-                    images,
-                    paint::BoxSizes {
-                        margin: rect.size,
-                        border: rect.size,
-                        padding: padding_size,
-                        content: content_size,
-                    },
-                );
-                crate::fragments::untransformed(&mut style.properties);
-                if !left {
-                    style.box_paint.radii[0] = Default::default();
-                    style.box_paint.radii[3] = Default::default();
-                }
-                if !right {
-                    style.box_paint.radii[1] = Default::default();
-                    style.box_paint.radii[2] = Default::default();
-                }
+                let sizes = paint::BoxSizes {
+                    margin: rect.size,
+                    border: rect.size,
+                    padding: padding_size,
+                    content: content_size,
+                };
+                let style = style(css, slice.edges, sizes);
                 PaintedSlice {
                     owner: slice.owner,
                     rect,

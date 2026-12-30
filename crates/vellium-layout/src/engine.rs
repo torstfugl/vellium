@@ -657,7 +657,7 @@ impl<'pack> StaticDocument<'pack> {
         self.text_scales.update(
             &self.snapshot,
             crate::text_scale::Changed {
-                made: &changes.made,
+                made: &changes.made_boxes,
                 animated,
                 removed: &mut changes.removed.iter().map(|fragment| fragment.id),
             },

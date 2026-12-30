@@ -82,6 +82,27 @@ impl Sources {
         });
     }
 
+    /// Adds `count` sources from `first` on, each one byte and one unit after
+    /// the one before.
+    pub fn push_plain(&mut self, first: Source, count: u32) {
+        let steps = Run {
+            index: 0,
+            first,
+            bytes: 1,
+            units: 1,
+        };
+        for place in 0..count {
+            // Once there are two in a run, the others go the same way.
+            let goes_on = place > 1
+                && (self.runs.last()).is_some_and(|last| (last.bytes, last.units) == (1, 1));
+            if goes_on {
+                self.len += count - place;
+                return;
+            }
+            self.push(steps.at(place));
+        }
+    }
+
     pub fn shrink_to_fit(&mut self) {
         self.runs.shrink_to_fit();
     }
@@ -266,6 +287,18 @@ mod tests {
             for &source in &list {
                 runs.push(source);
             }
+            let mut at_once = Sources::default();
+            for steps in list.chunk_by(|a, b| {
+                let range = TextRange {
+                    start_utf16: a.range.start_utf16 + 1,
+                    end_utf16: a.range.end_utf16 + 1,
+                    ..a.range
+                };
+                b.byte == a.byte + 1 && b.range == range
+            }) {
+                at_once.push_plain(steps[0], steps.len() as u32);
+            }
+            assert_eq!(format!("{at_once:?}"), format!("{runs:?}"));
             assert_eq!(runs.len(), list.len());
             assert_eq!(runs.is_empty(), list.is_empty());
             assert_eq!(runs.iter().collect::<Vec<_>>(), list);

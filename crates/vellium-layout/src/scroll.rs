@@ -45,7 +45,7 @@ impl ScrollState {
                 self.fragments.remove(&scroll.owner);
             }
         }
-        for id in changes.made.iter().map(FragmentId) {
+        for id in changes.made_boxes.iter().map(FragmentId) {
             let Some(fragment) = tree.nodes.get(&id) else {
                 continue;
             };

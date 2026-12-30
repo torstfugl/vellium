@@ -827,6 +827,13 @@ pub(crate) fn spans_lines(css: &ComputedValues, style: &PaintValues) -> bool {
         && css.get_border().box_decoration_break == BoxDecorationBreak::Slice
 }
 
+/// Whether the size of a box decides on what clips it.
+pub(crate) fn clips_by_size(css: &ComputedValues) -> bool {
+    use style::values::computed::basic_shape::ClipPath;
+    !matches!(css.get_clip_path(), ClipPath::None)
+        || css.get_box().position.is_absolutely_positioned()
+}
+
 pub(crate) fn has_background(css: &ComputedValues) -> bool {
     let background = css.get_background();
     let color = background

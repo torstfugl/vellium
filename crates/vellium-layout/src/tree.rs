@@ -24,6 +24,7 @@ use crate::{
     controls, css,
     css::Calcs,
     css::stylo::Overflow,
+    foresight::Foresight,
     fragments::glyphs::Lists,
     inline::{Inline, LineCache},
     reach::{Reach, Transformed, scrolls},
@@ -55,6 +56,7 @@ pub(crate) struct BoxTree<'a> {
     pub counts: LayoutCounts,
     /// `None` to shape all text on this thread.
     pub ahead: Option<shaping::Ahead>,
+    pub foresight: Option<Foresight>,
     /// `None` to list all glyphs on this thread.
     pub lists: Option<Lists>,
     styles: Styles,
@@ -457,6 +459,7 @@ impl<'a> BoxTree<'a> {
             clamp: None,
             counts: LayoutCounts::default(),
             ahead: None,
+            foresight: None,
             lists: None,
             styles: Styles::default(),
         }

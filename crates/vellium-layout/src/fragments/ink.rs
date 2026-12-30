@@ -175,11 +175,16 @@ fn paints(fragment: &Fragment, add: &mut impl FnMut(Rect)) -> Option<()> {
             // Glyphs can leave their box; paint allows them the same margin.
             let (mut left, mut top) = (border.origin.x, border.origin.y);
             let (mut right, mut bottom) = (border.max_x(), border.max_y());
-            for glyph in runs.iter().flat_map(|run| &run.glyphs) {
-                left = left.min(glyph.position.x);
-                right = right.max(glyph.position.x);
-                top = top.min(glyph.position.y);
-                bottom = bottom.max(glyph.position.y);
+            // This is all glyphs of a new page, and `f32::min` looks for NaN.
+            let least = |a: f32, b: f32| if b < a { b } else { a };
+            let most = |a: f32, b: f32| if b > a { b } else { a };
+            for run in runs {
+                for glyph in &run.glyphs {
+                    left = least(left, glyph.position.x);
+                    right = most(right, glyph.position.x);
+                    top = least(top, glyph.position.y);
+                    bottom = most(bottom, glyph.position.y);
+                }
             }
             let text = Rect::new(left, top, right - left, bottom - top);
             let text = grow(text, 4.0 * border.size.height.max(16.0));

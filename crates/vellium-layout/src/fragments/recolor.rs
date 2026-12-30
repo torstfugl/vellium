@@ -131,12 +131,10 @@ impl Emitter<'_, '_> {
         if Arc::ptr_eq(old, &paint) || **old == *paint {
             return;
         }
-        self.fragments
-            .nodes
-            .get_mut(&id)
-            .expect("a fragment that stays")
-            .style = paint;
-        self.out.made.insert(id.0);
+        let nodes = &mut self.fragments.nodes;
+        let fragment = nodes.get_mut(&id).expect("a fragment that stays");
+        fragment.style = paint;
+        self.out.make(id, fragment.kind);
     }
 
     pub(super) fn inline_paints(&self, inline: &Inline) -> InlinePaints {

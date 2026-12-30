@@ -302,6 +302,14 @@ impl Ahead {
         self.queue.get_or_insert_with(Queue::new).push(part, help);
     }
 
+    /// The shaped paragraph with this ticket, if it is there.
+    pub fn take_ready(&mut self, ticket: Ticket) -> Option<(Paragraph, TextLayout<TextBrush>)> {
+        while let Some(part) = self.queue.as_mut().and_then(Queue::ready) {
+            store(&mut self.shaped, part);
+        }
+        self.shaped.remove(&ticket)
+    }
+
     /// The shaped paragraph with this ticket. Without one the caller has to
     /// shape it.
     pub fn take(

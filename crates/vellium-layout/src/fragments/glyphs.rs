@@ -40,7 +40,7 @@ pub(crate) struct RunGlyphs {
 
 /// What to do with a glyph.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Shown {
+pub(crate) enum Shown {
     Plain,
     Selected,
     /// There is no room for it on the line.
@@ -49,7 +49,7 @@ pub(super) enum Shown {
 
 /// Lists the glyphs of the runs on lines, in their order.
 #[derive(Default)]
-pub(super) struct Lister {
+pub(crate) struct Lister {
     /// The run on a line that `sources` is of, and how many of its glyphs are
     /// listed.
     run: Option<[usize; 2]>,
@@ -131,6 +131,40 @@ pub(crate) enum Listed {
     End,
 }
 
+/// The same without the glyphs.
+pub(crate) enum LineItem {
+    Text(GlyphRunPlace),
+    Box(PositionedInlineBox),
+    End,
+}
+
+/// What is on each line of a paragraph.
+pub(crate) fn items_of(layout: &TextLayout<TextBrush>) -> Vec<LineItem> {
+    let mut items = Vec::new();
+    for line in layout.lines() {
+        items.extend(line.items().map(|item| match item {
+            PositionedLayoutItem::GlyphRun(item) => LineItem::Text(item.place()),
+            PositionedLayoutItem::InlineBox(item) => LineItem::Box(item),
+        }));
+        items.push(LineItem::End);
+    }
+    items
+}
+
+impl LineItem {
+    /// The item back on its `line`.
+    pub fn on<'a>(
+        &self,
+        line: &parley::Line<'a, TextBrush>,
+    ) -> Option<PositionedLayoutItem<'a, TextBrush>> {
+        match self {
+            Self::Text(place) => line.glyph_run(place).map(PositionedLayoutItem::GlyphRun),
+            Self::Box(item) => Some(PositionedLayoutItem::InlineBox(item.clone())),
+            Self::End => None,
+        }
+    }
+}
+
 /// Some lines of a paragraph.
 struct Lines {
     layout: Arc<TextLayout<TextBrush>>,
@@ -193,9 +227,9 @@ struct Pieces {
 }
 
 impl Lists {
-    /// Forgets what is not taken, as the layout starts again.
-    pub fn restart(&mut self) {
-        *self = Self::default();
+    /// Forgets the lines of a layout that has made room for another.
+    pub fn forget(&mut self, layout: &Arc<TextLayout<TextBrush>>) {
+        self.waiting.remove(&Arc::as_ptr(layout));
     }
 
     /// Adds a paragraph. A thread gets about `each` bytes of text at once.
@@ -258,7 +292,12 @@ impl Lists {
                 },
             };
             for (lines, listed) in done {
-                if let Some(pieces) = self.waiting.get_mut(&Arc::as_ptr(&lines.layout)) {
+                // A paragraph that got other lines and then these again has the
+                // same pieces twice.
+                let start = lines.range.start;
+                if let Some(pieces) = self.waiting.get_mut(&Arc::as_ptr(&lines.layout))
+                    && (pieces.done.iter()).all(|(lines, _)| lines.range.start != start)
+                {
                     pieces.missing -= 1;
                     pieces.done.push((lines, listed));
                 }

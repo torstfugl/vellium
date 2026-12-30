@@ -252,6 +252,7 @@ pub(crate) struct TextScales {
 
 /// What [`TextScales::update`] looks at.
 pub(crate) struct Changed<'a> {
+    /// The new fragments but for lines and text.
     pub made: &'a IdSet,
     /// Fragments that have or had an animation on the compositor.
     pub animated: &'a [FragmentId],

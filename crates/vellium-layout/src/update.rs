@@ -26,6 +26,7 @@ use crate::{
     Css, Id, LayoutEngine,
     boxes::{Builder, Principals, viewport_size},
     css::{Calcs, containing_block_claims, is_size_container},
+    foresight::{self, Foresight},
     fragments::Emitter,
     reach::Transformed,
     relative::Mover,
@@ -215,6 +216,11 @@ impl LayoutEngine {
         tree.update_stacks(&fresh, &rebuilt, spliced, !self.flat_stacks);
         let boxes_done = timer();
         tree.shape_ahead(&fresh);
+        let is_long = tree.ahead.as_ref().is_some_and(Ahead::is_on);
+        if is_long || resized && !self.one_text_thread {
+            let least = self.text_part.unwrap_or(foresight::LEAST);
+            tree.foresight = Foresight::new(&tree, root, least);
+        }
         if full || resized || parts_moved || !answering.is_empty() {
             scrollbars::layout(
                 &mut tree,

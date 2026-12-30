@@ -738,9 +738,9 @@ pub(crate) fn layout(
     let mut again = false;
     loop {
         if std::mem::replace(&mut again, true)
-            && let Some(lists) = &mut tree.lists
+            && let Some(foresight) = &mut tree.foresight
         {
-            lists.restart();
+            foresight.restart();
         }
         layout_root(tree);
         if remaining == 0 {

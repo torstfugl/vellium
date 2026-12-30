@@ -78,13 +78,14 @@ impl Emitter<'_, '_> {
         let widened = stale && same_place && !outdated && self.widen_lines(&inline);
         if stale && !widened || recolored && !self.recolor_line(node, &inline, around) {
             let old = recolored.then(|| self.inline_paints(&inline));
-            for placed in std::mem::take(&mut inline.placed) {
+            let old_placed = std::mem::take(&mut inline.placed);
+            for placed in &old_placed {
                 if let Some(fragment) = self.fragments.nodes.get(&placed.id) {
                     self.out.ids.retire(fragment);
                 }
             }
             inline.tops = Box::default();
-            self.emit_lines(node, &mut inline, origin, around);
+            self.emit_lines(node, &mut inline, origin, around, old_placed.len());
             if let Some(old) = old {
                 self.note_inline_paints(&inline, old);
             }
@@ -146,7 +147,14 @@ impl Emitter<'_, '_> {
         true
     }
 
-    fn emit_lines(&mut self, node: Id, inline: &mut Inline, place: Point, around: Around) {
+    fn emit_lines(
+        &mut self,
+        node: Id,
+        inline: &mut Inline,
+        place: Point,
+        around: Around,
+        old_placed: usize,
+    ) {
         let parent = around.fragment.expect("a box around the paragraph");
         let containing_rect = around.content;
         let owner = self.tree[node].owner;
@@ -162,8 +170,10 @@ impl Emitter<'_, '_> {
             origin: place,
             ..around
         };
-        let mut placed = Vec::new();
-        let mut fragments = Vec::new();
+        // It mostly has as many as before, or a line and two for each run.
+        let runs = inline.text_runs() + 1;
+        let mut placed = Vec::with_capacity(old_placed.max(runs * 2 + layout.len()));
+        let mut fragments = Vec::with_capacity(layout.len());
         let text_positions = inline.text_positions();
         let edit_style = self.tree[node].css.clone();
         let focused = self.document.focused() == Some(owner)
@@ -637,12 +647,9 @@ impl Emitter<'_, '_> {
                 let baseline = own.unwrap_or(baseline);
                 [baseline - ascent, baseline + descent]
             });
-            for slice in slices.finish(
-                blank,
-                containing_rect.size.width,
-                self.resources,
-                self.images,
-            ) {
+            for slice in slices.finish(blank, containing_rect.size.width, |css, ends, sizes| {
+                (self.paints).slice(css, ends, sizes, self.resources, self.images)
+            }) {
                 if paint::spans_lines(&slice.css, &slice.style) {
                     let rtl = slice.css.get_inherited_box().direction == Direction::Rtl;
                     strips.push((slice.owner, rtl, slice.rect.size.width));
@@ -848,7 +855,7 @@ impl Emitter<'_, '_> {
             parent,
             slice.rect,
             baseline,
-            self.paints.boxed(&slice.css, slice.style),
+            slice.style,
         );
         fragment.padding = slice.padding;
         fragment.border = slice.border;

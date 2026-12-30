@@ -126,6 +126,8 @@ pub(crate) struct Output {
     /// Fragments made since the last `take_changes`, without those that only
     /// moved.
     made: IdSet,
+    /// Those of them that are neither lines nor text.
+    made_boxes: IdSet,
     removed: Vec<Arc<Fragment>>,
     /// Groups that moved across since the last `take_changes`.
     shifted: Vec<FragmentId>,
@@ -145,6 +147,8 @@ struct Marks {
 #[derive(Debug, Default)]
 pub(crate) struct Changes {
     pub made: IdSet,
+    /// Those of them that are neither lines nor text, which are most.
+    pub made_boxes: IdSet,
     pub removed: Vec<Arc<Fragment>>,
     /// Groups that moved across, which moves the device phase of the
     /// glyphs below them.
@@ -155,9 +159,22 @@ impl Output {
     pub fn take_changes(&mut self) -> Changes {
         Changes {
             made: std::mem::take(&mut self.made),
+            made_boxes: std::mem::take(&mut self.made_boxes),
             removed: std::mem::take(&mut self.removed),
             shifted: std::mem::take(&mut self.shifted),
         }
+    }
+
+    fn make(&mut self, id: FragmentId, kind: FragmentKind) {
+        self.made.insert(id.0);
+        if !matches!(kind, FragmentKind::Line | FragmentKind::Text) {
+            self.made_boxes.insert(id.0);
+        }
+    }
+
+    fn unmake(&mut self, id: FragmentId) {
+        self.made.remove(id.0);
+        self.made_boxes.remove(id.0);
     }
 
     /// The fragments made since the last `take_changes`.
@@ -241,6 +258,9 @@ struct Paints {
     text: FxHashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
     /// What the last box of each style paints with.
     boxes: FxHashMap<*const ComputedValues, (Css, Arc<PaintValues>)>,
+    /// The values of the parts of inline boxes on a line, by which ends of the box
+    /// they have.
+    slices: FxHashMap<(*const ComputedValues, [bool; 2]), (Css, Arc<PaintValues>)>,
 }
 
 impl Paints {
@@ -248,6 +268,39 @@ impl Paints {
         let shared = self.text.entry(&raw const **css);
         let (_, shared) = shared.or_insert_with(|| (css.clone(), Arc::new(paint::text(css))));
         Arc::clone(shared)
+    }
+
+    /// The values of a part of an inline box, with these `ends` of the box.
+    fn slice(
+        &mut self,
+        css: &Css,
+        ends: [bool; 2],
+        sizes: paint::BoxSizes,
+        resources: Resources<'_>,
+        images: &mut ImageCatalog,
+    ) -> Arc<PaintValues> {
+        let key = (&raw const **css, ends);
+        if let Some((_, values)) = self.slices.get(&key) {
+            return Arc::clone(values);
+        }
+        let mut values = paint::project(css, resources, images, sizes);
+        untransformed(&mut values.properties);
+        let [left, right] = ends;
+        if !left {
+            values.box_paint.radii[0] = Default::default();
+            values.box_paint.radii[3] = Default::default();
+        }
+        if !right {
+            values.box_paint.radii[1] = Default::default();
+            values.box_paint.radii[2] = Default::default();
+        }
+        let values = Arc::new(values);
+        // All others go by the style alone.
+        if !paint::clips_by_size(css) {
+            let entry = (css.clone(), Arc::clone(&values));
+            self.slices.insert(key, entry);
+        }
+        values
     }
 
     /// The size and the place of a box can also decide its values.
@@ -361,7 +414,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         // A group's id is never given to another segment, whose items would
         // otherwise keep their place in the old one's space.
         for id in std::mem::take(&mut self.tree.boxes.dropped) {
-            self.out.made.remove(id.0);
+            self.out.unmake(id);
             if let Some(fragment) = self.fragments.nodes.remove(&id) {
                 self.out.removed.push(fragment);
             }
@@ -385,7 +438,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.fragments.caret = self.out.field_caret;
         self.out.document_caret = self.paint_document_caret();
         for id in self.out.ids.unclaimed() {
-            self.out.made.remove(id.0);
+            self.out.unmake(id);
             if let Some(fragment) = self.fragments.nodes.remove(&id) {
                 self.out.removed.push(fragment);
             }
@@ -393,7 +446,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn insert(&mut self, fragment: Fragment) {
-        self.out.made.insert(fragment.id.0);
+        self.out.make(fragment.id, fragment.kind);
         self.fragments.nodes.insert(fragment.id, fragment);
     }
 

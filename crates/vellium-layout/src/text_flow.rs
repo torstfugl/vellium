@@ -203,9 +203,16 @@ impl Flows {
             self.last = self.last.wrapping_add(1);
             self.last
         });
-        self.remove(id);
-        for (node, sources) in flow.sources.nodes() {
-            self.texts.entry(node).or_default().push((id, sources));
+        let same = |old: &Flow| Arc::ptr_eq(&old.sources, &flow.sources);
+        if self.get(id).is_some_and(same) {
+            // Only its lines are others.
+            self.touch(id);
+            self.remove_lines(id);
+        } else {
+            self.remove(id);
+            for (node, sources) in flow.sources.nodes() {
+                self.texts.entry(node).or_default().push((id, sources));
+            }
         }
         for line in &flow.lines {
             self.lines.insert(line.0, id);
@@ -227,18 +234,25 @@ impl Flows {
         }
     }
 
-    pub fn remove(&mut self, id: FlowId) {
-        self.touch(id);
-        let Some(flow) = self.flows.remove(id.into()) else {
+    fn remove_lines(&mut self, id: FlowId) {
+        let Some(flow) = self.flows.get(id.into()) else {
             return;
         };
-        self.changes.emitted.remove(&id);
-        self.changes.removed.insert(id);
         for line in &flow.lines {
             if self.lines.get(line.0) == Some(&id) {
                 self.lines.remove(line.0);
             }
         }
+    }
+
+    pub fn remove(&mut self, id: FlowId) {
+        self.touch(id);
+        self.remove_lines(id);
+        let Some(flow) = self.flows.remove(id.into()) else {
+            return;
+        };
+        self.changes.emitted.remove(&id);
+        self.changes.removed.insert(id);
         for node in flow.texts() {
             if let Some(runs) = self.texts.get_mut(&node) {
                 runs.retain(|run| run.0 != id);

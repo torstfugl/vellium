@@ -345,7 +345,11 @@ impl GlyphKey {
     /// from [`Self::units`].
     pub fn at_unsnapped(font: FontInstanceId, glyph_id: u32, point: Point, scale: u32) -> Self {
         let quarters = f64::from(point.x) * f64::from(scale) / 256.0;
-        let phase = ((quarters + 0.5).floor() as i64 & 3) as u8;
+        // `floor` is a call for processors without an instruction for it, and
+        // this is for each glyph of a page.
+        let nearest = quarters + 0.5;
+        let whole = nearest as i64;
+        let phase = (whole.wrapping_sub(i64::from(nearest < whole as f64)) & 3) as u8;
         Self {
             font,
             glyph_id,

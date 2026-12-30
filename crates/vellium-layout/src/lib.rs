@@ -43,6 +43,7 @@ pub use worker_pool::configure_worker_pool;
 mod css;
 mod decorations;
 mod editing;
+mod foresight;
 mod fragments;
 mod inline;
 mod inline_paint;

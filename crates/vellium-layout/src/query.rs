@@ -81,7 +81,7 @@ impl BoxIndex {
         };
         // An id can pass from an element's box to an anonymous one.
         let left = changes
-            .made
+            .made_boxes
             .iter()
             .map(FragmentId)
             .filter(|id| anonymous.contains(id))
@@ -95,7 +95,7 @@ impl BoxIndex {
             }
         }
         let mut reordered = BTreeSet::new();
-        for id in changes.made.iter().map(FragmentId) {
+        for id in changes.made_boxes.iter().map(FragmentId) {
             let Some(fragment) = tree.nodes.get(&id) else {
                 continue;
             };
