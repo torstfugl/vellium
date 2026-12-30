@@ -105,6 +105,8 @@ pub(crate) struct Projection {
     roles: HashMap<FragmentId, (Role, Option<FragmentId>)>,
     /// Where the space in each group starts.
     groups: HashMap<FragmentId, Point>,
+    /// The boxes right in a group, with that.
+    grouped: HashMap<FragmentId, FragmentId>,
     /// The rows and row groups, whose bounds are in their table.
     table_parts: BTreeSet<NodeId>,
     unsteady: BTreeSet<Part>,
@@ -186,6 +188,12 @@ fn is_box(kind: FragmentKind) -> bool {
     )
 }
 
+/// The group that a fragment is right in.
+fn group_around(tree: &FragmentTree, fragment: &Fragment) -> Option<FragmentId> {
+    let parent = fragment.parent?;
+    (tree.nodes[&parent].kind == FragmentKind::Group).then_some(parent)
+}
+
 fn is_field(node: &ax::Node) -> bool {
     node.text_selection().is_some()
 }
@@ -212,6 +220,7 @@ impl Projection {
             numbered: attached.numbered,
             roles: HashMap::new(),
             groups: HashMap::new(),
+            grouped: HashMap::new(),
             table_parts: layout.out.table_parts.keys().copied().collect(),
             unsteady: BTreeSet::new(),
             over_blocks: HashSet::new(),
@@ -243,6 +252,11 @@ impl Projection {
                     generated.push(Generated { fragment: id, node });
                 }
                 _ => {}
+            }
+            if is_box(fragment.kind)
+                && let Some(group) = group_around(geometry.tree, fragment)
+            {
+                projection.grouped.insert(id, group);
             }
             let role = Role::of(fragment);
             if role != Role::default() {
@@ -386,6 +400,7 @@ impl Projection {
         for &&id in &changed {
             let Some(fragment) = tree.nodes.get(&id) else {
                 self.groups.remove(&id);
+                self.grouped.remove(&id);
                 let (owner, _) = *self.removed.get(&id)?;
                 // What is in a box that was not built again keeps its place.
                 if self.roles.remove(&id).is_some() && !rebuilt.contains(&owner) {
@@ -429,6 +444,18 @@ impl Projection {
                 self.roles.insert(id, (role, fragment.parent));
                 below.push_front((id, true));
             }
+            if is_box(fragment.kind) {
+                // It can have the same place in another group, or outside of
+                // one. What is in it has then moved, but has not changed.
+                let group = group_around(tree, fragment);
+                let before = match group {
+                    Some(group) => self.grouped.insert(id, group),
+                    None => self.grouped.remove(&id),
+                };
+                if before != group {
+                    below.push_front((id, true));
+                }
+            }
             if fragment.kind == FragmentKind::Group {
                 let start = FragmentTree::inside(tree.origin(id), fragment);
                 if self.groups.insert(id, start) != Some(start) {
@@ -446,9 +473,12 @@ impl Projection {
                 if fragment.kind == FragmentKind::Group {
                     let start = FragmentTree::inside(tree.origin(child), fragment);
                     let stays = self.groups.insert(child, start) == Some(start);
-                    if stays && !reparented || !swept.insert(child) {
+                    if stays && !reparented {
                         continue;
                     }
+                }
+                if (reparented || fragment.kind == FragmentKind::Group) && !swept.insert(child) {
+                    continue;
                 }
                 moved.note(fragment, geometry, layout, &mut self.covers);
                 below.push_front((child, reparented));

@@ -562,6 +562,36 @@ fn a_scroll_sends_the_scroll_container_and_the_edges_of_the_view() {
     }
 }
 
+/// A long list is laid out in groups, and a block can have the same place in one
+/// as it has in the list once this has none.
+#[test]
+fn blocks_that_leave_their_group_move_with_what_is_in_them() {
+    let css = "body { margin: 0 } div { height: 20px }";
+    let pack = Fixture::new(css).pack();
+    for up in [17, 37, 48, 58] {
+        let mut engine = engine(&pack);
+        let mut edits = Edits::new();
+        let first = edits.element(super::BODY, "div", &[]);
+        let mut last = first;
+        for _ in 0..200 {
+            last = edits.element(super::BODY, "div", &[]);
+            edits.text(last, "a");
+        }
+        let mut client = Client::new();
+        for step in 0..2 {
+            if step == 1 {
+                edits.inline_style(first, "margin-top", &format!("-{}px", up * 20));
+                edits.inline_style(last, "height", "10%");
+            }
+            edits.flush(&mut [&mut engine]);
+            engine.update_layout(&input()).unwrap();
+            client.update(&mut engine);
+            client.check(&mut engine, &edits);
+        }
+        assert_eq!(client.patches, 1);
+    }
+}
+
 /// Typing gives the client the text and its run. A new line also gives it
 /// the bounds of what is below, and an edit of a heading its name.
 #[test]
