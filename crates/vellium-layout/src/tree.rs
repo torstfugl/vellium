@@ -93,41 +93,24 @@ pub(crate) struct BoxNode {
     pub parent: Option<Id>,
     /// The segment box that lays this one out, when that is not its parent.
     pub segment: Option<Id>,
-    /// The segments of a long stack, which Taffy lays out in place of its
-    /// children.
-    pub stack: Option<Box<Stack>>,
-    pub held: Option<Box<Held>>,
+    /// What few boxes have. Read it through the box itself.
+    pub rare: Option<Box<RareParts>>,
     pub escapes: Escapes,
     /// The box that placed this one, when that is not its parent.
     pub containing: Option<Id>,
-    /// The fragment of the relative inline box that `containing`, a
-    /// paragraph, placed this one against.
-    pub containing_inline: Option<FragmentId>,
-    /// The relative inline boxes around a block-level box, outer ones first.
-    /// They move it after layout.
-    pub movers: Box<[Mover]>,
     /// Whether one of the children has any.
     pub moves_children: bool,
     pub layout: Layout,
     /// How far the margin boxes in a scroll container reach, with its padding.
     pub flow: taffy::Rect<f32>,
-    /// What the box scrolls with the transforms in it, where that is not the
-    /// overflow in `layout`.
-    pub reach: Option<Box<Reach>>,
-    /// The area the box adds to the one around it, where transforms change it.
-    pub shown: Option<taffy::Rect<f32>>,
-    pub scrollbars: Option<std::sync::Arc<ScrollbarAppearance>>,
-    pub used_overflow: Option<[Overflow; 2]>,
-    pub gutter: Edges<f32>,
     pub cache: Results,
     /// What the parent asked when it last placed this box.
-    pub asked: Option<Question>,
+    pub asked: Option<Rc<Question>>,
     pub baselines: Baselines,
     /// Laid out at a height that comes from what is in it, or from its limits.
     pub open_height: bool,
     /// Being measured as if it had no `aspect-ratio`.
     pub without_ratio: bool,
-    pub details: DetailedLayoutInfo<style::Atom>,
     pub claims: ContainingBlockClaims,
     /// A fixed box in the top layer, which only the viewport can contain.
     pub in_top_layer: bool,
@@ -142,17 +125,8 @@ pub(crate) struct BoxNode {
     pub in_inline: bool,
     /// Built again with a style that the box around it lays it out by.
     pub restyled: bool,
-    /// The sizes a table took over from its cell.
-    pub cell: Option<Box<table::CellSizes>>,
     /// Whether the marker of a list item around it went to a line in here.
     pub hangs_marker: bool,
-    /// How many lines it shows, with `-webkit-line-clamp`.
-    pub clamps: Option<u32>,
-    /// The child with the last line shown, if there is more after that line or
-    /// it is in a box where there is.
-    pub last_shown: Option<Id>,
-    /// The text of a list item's marker.
-    pub label: Option<vellium_mirror::MarkerText>,
     /// The update that built this box or last kept it in a rebuilt parent.
     pub epoch: u32,
     /// The update that built it.
@@ -160,6 +134,78 @@ pub(crate) struct BoxNode {
     /// Built, but not yet linked to its parent.
     pub fresh: bool,
     pub emission: Emission,
+}
+
+/// The parts of a [`BoxNode`] that few boxes have. To write one of them, even if
+/// it is empty, makes room for all.
+#[derive(Debug)]
+pub(crate) struct RareParts {
+    /// The segments of a long stack, which Taffy lays out in place of its
+    /// children.
+    pub stack: Option<Box<Stack>>,
+    pub held: Option<Box<Held>>,
+    /// The fragment of the relative inline box that `containing`, a
+    /// paragraph, placed this one against.
+    pub containing_inline: Option<FragmentId>,
+    /// The relative inline boxes around a block-level box, outer ones first.
+    /// They move it after layout.
+    pub movers: Vec<Mover>,
+    /// What the box scrolls with the transforms in it, where that is not the
+    /// overflow in `layout`.
+    pub reach: Option<Box<Reach>>,
+    /// The area the box adds to the one around it, where transforms change it.
+    pub shown: Option<taffy::Rect<f32>>,
+    pub scrollbars: Option<std::sync::Arc<ScrollbarAppearance>>,
+    pub used_overflow: Option<[Overflow; 2]>,
+    pub gutter: Edges<f32>,
+    pub details: DetailedLayoutInfo<style::Atom>,
+    /// The sizes a table took over from its cell.
+    pub cell: Option<Box<table::CellSizes>>,
+    /// How many lines it shows, with `-webkit-line-clamp`.
+    pub clamps: Option<u32>,
+    /// The child with the last line shown, if there is more after that line or
+    /// it is in a box where there is.
+    pub last_shown: Option<Id>,
+    /// The text of a list item's marker.
+    pub label: Option<vellium_mirror::MarkerText>,
+}
+
+impl RareParts {
+    pub const EMPTY: Self = Self {
+        stack: None,
+        held: None,
+        containing_inline: None,
+        movers: Vec::new(),
+        reach: None,
+        shown: None,
+        scrollbars: None,
+        used_overflow: None,
+        gutter: Edges {
+            top: 0.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 0.0,
+        },
+        details: DetailedLayoutInfo::None,
+        cell: None,
+        clamps: None,
+        last_shown: None,
+        label: None,
+    };
+    const NONE: &Self = &Self::EMPTY;
+}
+
+impl std::ops::Deref for BoxNode {
+    type Target = RareParts;
+    fn deref(&self) -> &RareParts {
+        self.rare.as_deref().unwrap_or(RareParts::NONE)
+    }
+}
+
+impl std::ops::DerefMut for BoxNode {
+    fn deref_mut(&mut self) -> &mut RareParts {
+        self.rare.get_or_insert_with(|| Box::new(RareParts::EMPTY))
+    }
 }
 
 /// What the fragments of a box were last made from.
@@ -631,26 +677,22 @@ impl<'a> BoxTree<'a> {
             hoisted: Vec::new(),
             parent: None,
             segment: None,
-            stack: None,
-            held: None,
+            rare: clamps.map(|lines| {
+                Box::new(RareParts {
+                    clamps: Some(lines),
+                    ..RareParts::EMPTY
+                })
+            }),
             escapes: Escapes::default(),
             containing: None,
-            containing_inline: None,
-            movers: Box::default(),
             moves_children: false,
             layout: Layout::new(),
             flow: taffy::Rect::ZERO,
-            reach: None,
-            shown: None,
-            used_overflow: None,
-            scrollbars: None,
-            gutter: Default::default(),
             cache: Results::default(),
             asked: None,
             baselines: Baselines::NONE,
             open_height: false,
             without_ratio: false,
-            details: DetailedLayoutInfo::None,
             claims,
             in_top_layer: false,
             marker_outside: false,
@@ -658,11 +700,7 @@ impl<'a> BoxTree<'a> {
             anonymous: false,
             in_inline: false,
             restyled: false,
-            cell: None,
             hangs_marker: false,
-            clamps,
-            last_shown: None,
-            label: None,
             epoch,
             built: epoch,
             fresh: true,

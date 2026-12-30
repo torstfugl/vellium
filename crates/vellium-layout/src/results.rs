@@ -29,7 +29,8 @@ pub(crate) struct Results {
 /// A question the parent asked, and what the box answered.
 #[derive(Clone, Debug)]
 pub(crate) struct Answer {
-    pub question: Question,
+    /// The box has the last one that placed it too.
+    pub question: Rc<Question>,
     pub output: LayoutOutput,
     /// What it had from the floats around it, and the floats in it.
     pub floats: Option<Rc<FloatRecord>>,

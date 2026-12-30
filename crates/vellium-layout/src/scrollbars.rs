@@ -462,7 +462,9 @@ impl Candidate {
             )
         });
         let node = &mut tree.boxes[self.id];
-        node.gutter = edges;
+        if node.gutter != edges {
+            node.gutter = edges;
+        }
         let style = Rc::make_mut(&mut node.style);
         let add = |border: LengthPercentage, gutter| {
             let ExpandedLengthPercentage::Length(px) = border.expand() else {

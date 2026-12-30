@@ -34,7 +34,7 @@ use crate::{
     shaping::Ahead,
     splice::{self, Splice, SpliceFallback},
     stacks::Spliced,
-    tree::{BoxNode, BoxTree, Boxes, Content, Replacement},
+    tree::{BoxNode, BoxTree, Boxes, Content, RareParts, Replacement},
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -918,14 +918,19 @@ impl Update<'_> {
                 ..std::mem::take(&mut old.emission)
             };
             let used_overflow = old.used_overflow;
-            let (segment, stack, escapes) = (old.segment, old.stack.take(), old.escapes);
-            let held = old.held.take();
+            let (segment, escapes) = (old.segment, old.escapes);
             // Until it is laid out, the box stands for the old one.
             let cache = std::mem::take(&mut old.cache);
             let (layout, baselines, containing) = (old.layout, old.baselines, old.containing);
-            let containing_inline = old.containing_inline;
-            let movers = std::mem::take(&mut old.movers);
-            let (reach, shown) = (old.reach.take(), old.shown);
+            let rare = old.rare.as_mut().map(|rare| RareParts {
+                stack: rare.stack.take(),
+                held: rare.held.take(),
+                containing_inline: rare.containing_inline,
+                movers: std::mem::take(&mut rare.movers),
+                reach: rare.reach.take(),
+                shown: rare.shown,
+                ..RareParts::EMPTY
+            });
             let open_height = old.open_height;
             let viewport_source =
                 matches!(self.document.html_element(owner), Some("html" | "body"));
@@ -936,23 +941,25 @@ impl Update<'_> {
             node.emission = emission;
             node.cache = cache;
             node.layout = layout;
-            node.reach = reach;
-            node.shown = shown;
             node.baselines = baselines;
             node.open_height = open_height;
             node.containing = containing;
-            node.containing_inline = containing_inline;
             node.segment = segment;
-            node.stack = stack;
-            node.held = held;
             node.escapes = escapes;
+            if let Some(rare) = rare {
+                node.reach = rare.reach;
+                node.shown = rare.shown;
+                node.containing_inline = rare.containing_inline;
+                node.stack = rare.stack;
+                node.held = rare.held;
+                if !rare.movers.is_empty() {
+                    node.claims.absolute |= rare.movers.iter().any(Mover::is_relative);
+                    node.movers = rare.movers;
+                }
+            }
             if viewport_source && used_overflow.is_some() {
                 node.used_overflow = used_overflow;
                 Rc::make_mut(&mut node.style).overflow = overflow;
-            }
-            if !movers.is_empty() {
-                node.claims.absolute |= movers.iter().any(Mover::is_relative);
-                node.movers = movers;
             }
             self.adopt(tree, id);
             self.discard(tree, new);
@@ -1241,7 +1248,7 @@ impl Update<'_> {
                     .gone
                     .insert((node.owner, node.kind as u8), axes);
             }
-            if let Some(stack) = node.stack {
+            if let Some(stack) = node.rare.and_then(|rare| rare.stack) {
                 tree.remove_segments(id, stack.top);
             }
             self.bars.remove(id);

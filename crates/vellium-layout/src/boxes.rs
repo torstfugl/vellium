@@ -305,7 +305,9 @@ impl<'a, 'b> Builder<'a, 'b> {
                     let marker = self.marker(owner, &css, label);
                     tokens.push(Token::plain_box(marker));
                 }
-                self.tree[id].label = label;
+                if label.is_some() {
+                    self.tree[id].label = label;
+                }
             }
             self.append_pseudo(id, owner, PseudoElement::Before, &mut tokens, flex_or_grid);
             self.collect_children(owner, &css, flex_or_grid, &mut tokens, id, false);
@@ -1565,14 +1567,12 @@ impl<'a, 'b> Builder<'a, 'b> {
         grid.column = end;
         grid.columns = grid.columns.max(end);
         let node = &mut self.tree[child];
-        let style = &node.style;
-        let sizes = **node.cell.get_or_insert_with(|| {
-            Box::new(crate::table::CellSizes {
-                size: style.size,
-                min_width: style.min_size.width,
-                max_width: style.max_size.width,
-            })
-        });
+        let sizes = crate::table::CellSizes {
+            size: node.style.size,
+            min_width: node.style.min_size.width,
+            max_width: node.style.max_size.width,
+        };
+        let sizes = **node.cell.get_or_insert_with(|| Box::new(sizes));
         grid.cells.push(crate::table::Cell {
             row,
             column,
@@ -1590,9 +1590,9 @@ impl<'a, 'b> Builder<'a, 'b> {
             aspect_ratio: None,
             // Table cells have no margins.
             margin: taffy::Rect::<taffy::LengthPercentageAuto>::ZERO,
-            ..Style::clone(style)
+            ..Style::clone(&node.style)
         };
-        if **style != own {
+        if *node.style != own {
             node.style = Rc::new(own);
         }
         let shared = self.tree.shares_borders(&self.tree[child]);

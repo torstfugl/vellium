@@ -208,7 +208,9 @@ impl Emitter<'_, '_> {
         let mut moved = Vec::new();
         for relative in &inline.relatives {
             for &child in &relative.placed {
-                self.tree[child].containing_inline = None;
+                if self.tree[child].containing_inline.is_some() {
+                    self.tree[child].containing_inline = None;
+                }
             }
         }
         let mut carried = Vec::new();

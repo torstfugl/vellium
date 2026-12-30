@@ -348,7 +348,8 @@ impl BoxTree<'_> {
 
     /// Lays a stack's children out flat again.
     fn flatten(&mut self, id: Id, reason: StackFallback) {
-        let Some(stack) = self[id].stack.take() else {
+        let rare = self[id].rare.as_mut();
+        let Some(stack) = rare.and_then(|rare| rare.stack.take()) else {
             return;
         };
         self.counts.stacks_rejected[reason as usize] += 1;

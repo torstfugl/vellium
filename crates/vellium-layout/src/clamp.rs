@@ -213,7 +213,9 @@ impl BoxTree<'_> {
         let clamp = self.clamp.as_ref();
         let end = clamp.and_then(|clamp| clamp.end);
         let more = clamp.is_some_and(|clamp| clamp.used.more);
-        self[id].last_shown = end;
+        if self[id].last_shown != end {
+            self[id].last_shown = end;
+        }
         more
     }
 

@@ -188,14 +188,14 @@ impl BoxTree<'_> {
             input.known_dimensions_are_definite.height = false;
         }
         let lines = self.lines_for(id, &input);
-        let question = Question {
+        let question = Rc::new(Question {
             input,
             in_block: block.as_ref().map(|block| block.place()),
             lines,
-        };
+        });
         let full = input.run_mode == taffy::RunMode::PerformLayout;
         if full && self.placing {
-            self[id].asked = Some(question.clone());
+            self[id].asked = Some(Rc::clone(&question));
         }
         self.counts.taffy_calls += 1;
         if let Some(answer) = self[id].cache.get(&input, lines, block.as_deref_mut()) {
@@ -703,7 +703,7 @@ impl CacheTree for BoxTree<'_> {
             lines: None,
         };
         self[id].cache.store(Answer {
-            question,
+            question: Rc::new(question),
             output,
             floats: None,
             used: None,
@@ -736,7 +736,9 @@ impl LayoutContainingBlock for BoxTree<'_> {
     fn add_hoisted_children(&mut self, id: Id, children: &[Id]) {
         for &child in children {
             self[child].containing = Some(id);
-            self[child].containing_inline = None;
+            if self[child].containing_inline.is_some() {
+                self[child].containing_inline = None;
+            }
         }
         self[id].hoisted.extend_from_slice(children);
     }

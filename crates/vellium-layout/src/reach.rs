@@ -394,13 +394,15 @@ impl BoxTree<'_> {
         if changed_in.is_none() && !stale {
             return;
         }
-        let old = self[id].reach.take();
+        let old = self[id].rare.as_mut().and_then(|rare| rare.reach.take());
         let old_rect = old.as_ref().map(|old| old.rect);
         let known = old.filter(|_| !stale && changed_in == Some(false));
         let reach = self.reach_with_transforms(id, known);
         let node = &mut self[id];
         node.emission.reached |= reach.as_ref().map(|reach| reach.rect) != old_rect;
-        node.reach = reach;
+        if reach.is_some() {
+            node.reach = reach;
+        }
         let shown = self.shown(id);
         let node = &mut self[id];
         if node.shown != shown {
