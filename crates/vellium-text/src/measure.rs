@@ -652,8 +652,7 @@ impl Fonts {
                     x: glyph.x,
                     y: glyph.y - baseline,
                 };
-                // Browsers do not hint text in an SVG.
-                let outline = self.outlined(font, glyph.id, false);
+                let outline = self.outline(font, glyph.id);
                 commands.extend(
                     outline
                         .iter()
