@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 import { indexed } from "./collections.js";
+import { escapeIdentifier } from "./css-identifier.js";
 import type { Element } from "./document.js";
 import { DOMException } from "./events.js";
 import { CSSStyleDeclaration } from "./style.js";
@@ -9,13 +10,21 @@ const internal = Symbol("CSSOM constructor");
 const sheets = new WeakMap<CSSStyleSheet, SheetState>();
 const ruleOwners = new WeakMap<CSSRule, CSSStyleSheet | null>();
 /** The rule around a rule, and null once it was taken out of it. */
-const ruleParents = new WeakMap<CSSRule, CSSGroupingRule | null>();
+const ruleParents = new WeakMap<CSSRule, CSSRule | null>();
+/** The rules in the block of a rule, once script read them. */
+const blocks = new WeakMap<CSSRule, { rules: CSSRule[]; list: CSSRuleList }>();
 
 export type SheetSource = {
   read(): readonly string[];
   parse(rule: string): string | null;
   insert(index: number, rule: string): void;
   remove(index: number): void;
+  /** Loads what the sheet imports, after it got another import. */
+  load?(): void;
+  /** What an address in the sheet is relative to. */
+  base?(): string;
+  /** The rules of a sheet that this one imports, and null if it did not load. */
+  imported?(url: string): readonly string[] | null;
 };
 
 type SheetState = {
@@ -26,6 +35,8 @@ type SheetState = {
   list?: CSSRuleList;
   disabled: boolean;
   constructed?: Constructed;
+  /** The rule that imports the sheet. */
+  importer?: CSSImportRule;
 };
 
 /** A constructed stylesheet's document-side hooks. */
@@ -71,7 +82,7 @@ export class CSSRule {
   #text: string;
   static { setText = (rule, text) => { rule.#text = text; }; }
 
-  constructor(token?: symbol, owner?: CSSStyleSheet | CSSGroupingRule, text = "") {
+  constructor(token?: symbol, owner?: CSSStyleSheet | CSSRule, text = "") {
     if (token !== internal || owner === undefined) throw new TypeError("Illegal CSSRule constructor");
     this.#text = text;
     if (owner instanceof CSSRule) ruleParents.set(this, owner);
@@ -83,6 +94,8 @@ export class CSSRule {
   get parentStyleSheet(): CSSStyleSheet | null { return this.parentRule?.parentStyleSheet ?? ruleOwners.get(this) ?? null; }
   get parentRule(): CSSRule | null { return ruleParents.get(this) ?? null; }
   get type(): number {
+    if (this instanceof CSSNestedDeclarations) return 0;
+    if (this instanceof CSSKeyframeRule) return CSSRule.KEYFRAME_RULE;
     // Stylo supplies serialized, validated text. Only identify the at-rule
     // name here to expose the CSSOM's legacy numeric constants.
     const atRule = /^@([\w-]+)/.exec(this.#text)?.[1];
@@ -95,6 +108,19 @@ function blockStart(text: string): number {
   return /^(?:\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|[^{"'\\])*/.exec(text)![0].length;
 }
 
+/** What stands in the block of a rule that the engine serialized. */
+function blockText(text: string): string {
+  return text.slice(blockStart(text) + 1, text.lastIndexOf("}")).trim();
+}
+
+/** The declarations at the start of a style rule's block, before the rules nested in it. */
+function ownDeclarations(rule: CSSStyleRule): string {
+  const block = blockText(rule.cssText);
+  if (!block.includes("{")) return block;
+  const [first] = blockItems(block);
+  return first !== undefined && !first.isRule ? first.text : "";
+}
+
 export class CSSStyleRule extends CSSRule {
   #style: CSSStyleDeclaration | undefined;
 
@@ -102,8 +128,35 @@ export class CSSStyleRule extends CSSRule {
   set selectorText(value: string) { replaceRule(this, `${String(value)} ${this.cssText.slice(blockStart(this.cssText))}`); }
   get style(): CSSStyleDeclaration {
     return this.#style ??= new CSSStyleDeclaration({
-      read: () => this.cssText.slice(blockStart(this.cssText) + 1, this.cssText.lastIndexOf("}")),
-      commit: text => replaceRule(this, `${this.selectorText} { ${text} }`),
+      read: () => ownDeclarations(this),
+      commit: text => replaceRule(this, `${this.selectorText} { ${withChildren(this, text)} }`),
+    });
+  }
+  set style(value: string) { this.style.cssText = String(value); }
+  get cssRules(): CSSRuleList { return block(this).list; }
+  insertRule(rule: string, index = 0): number {
+    if (arguments.length === 0) throw new TypeError("insertRule requires a rule");
+    return insertInBlock(this, rule, index);
+  }
+  deleteRule(index: number): void {
+    if (arguments.length === 0) throw new TypeError("deleteRule requires an index");
+    deleteFromBlock(this, index);
+  }
+}
+
+/** Declarations that follow a nested rule, or that stand alone in the block of an at-rule. */
+export class CSSNestedDeclarations extends CSSRule {
+  #style: CSSStyleDeclaration | undefined;
+
+  get style(): CSSStyleDeclaration {
+    return this.#style ??= new CSSStyleDeclaration({
+      read: () => this.cssText,
+      commit: text => {
+        const parsed = editableSource(this).parse(`a { ${text} }`);
+        if (parsed === null) return;
+        setText(this, blockText(parsed));
+        rebuildBlock(this.parentRule!);
+      },
     });
   }
   set style(value: string) { this.style.cssText = String(value); }
@@ -125,55 +178,85 @@ export class CSSFontFaceRule extends CSSRule {
   set style(value: string) { this.style.cssText = String(value); }
 }
 
-/** The rules in the block of a rule that the engine serialized. */
-function nestedRules(text: string): string[] {
-  const body = text.slice(blockStart(text) + 1, text.lastIndexOf("}"));
-  const found: string[] = [];
+type BlockItem = { text: string; isRule: boolean };
+
+/** The rules in a block that the engine serialized, and the declarations between them. */
+function blockItems(body: string): BlockItem[] {
+  const found: BlockItem[] = [];
   let depth = 0, start = 0;
   for (const { 0: token, index } of body.matchAll(/\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|[{}()[\];]/g)) {
     if (token === "{" || token === "(" || token === "[") depth++;
     else if (token === "}" || token === ")" || token === "]") depth--;
     if (depth !== 0 || token !== "}" && token !== ";") continue;
-    found.push(body.slice(start, index + 1).trim());
+    const text = body.slice(start, index + 1).trim();
+    // The value of a custom property can have braces of its own.
+    if (token === "}" && /^--[\w-]*:/.test(text)) continue;
+    const isRule = token === "}" || text.startsWith("@");
+    const last = found.at(-1);
+    if (!isRule && last !== undefined && !last.isRule) last.text += ` ${text}`;
+    else found.push({ text, isRule });
     start = index + 1;
   }
   return found;
 }
 
+/** The rules in the block of a rule, as objects that stay the same. */
+function block(rule: CSSRule): { rules: CSSRule[]; list: CSSRuleList } {
+  let found = blocks.get(rule);
+  if (found === undefined) {
+    let items = blockItems(blockText(rule.cssText));
+    if (rule instanceof CSSStyleRule && items[0]?.isRule === false) items = items.slice(1);
+    const rules = items.map(({ text, isRule }) => isRule
+      ? rule instanceof CSSKeyframesRule ? new CSSKeyframeRule(internal, rule, text) : createRule(rule, text)
+      : new CSSNestedDeclarations(internal, rule, text));
+    blocks.set(rule, found = { rules, list: new CSSRuleList(internal, () => rules) });
+  }
+  return found;
+}
+
+/** The text of a block: the rules in it after the declarations of the rule itself. */
+function withChildren(rule: CSSRule, declarations: string): string {
+  const rules = block(rule).rules.map(child => child.cssText);
+  return (declarations === "" ? rules : [declarations, ...rules]).join(" ");
+}
+
+function insertInBlock(parent: CSSRule, rule: string, index: number): number {
+  const text = String(rule);
+  const offset = index >>> 0;
+  const { rules } = block(parent);
+  if (offset > rules.length) throw new DOMException("Rule index is out of bounds", "IndexSizeError");
+  if (/^\s*@(import|namespace)\b/i.test(text)) {
+    throw new DOMException("This rule cannot be in another", "HierarchyRequestError");
+  }
+  const serialized = editableSource(parent).parse(text);
+  if (serialized === null) throw new DOMException("Expected one CSS rule", "SyntaxError");
+  rules.splice(offset, 0, createRule(parent, serialized));
+  rebuildBlock(parent);
+  return offset;
+}
+
+function deleteFromBlock(parent: CSSRule, index: number): void {
+  const offset = index >>> 0;
+  const { rules } = block(parent);
+  if (offset >= rules.length) throw new DOMException("Rule index is out of bounds", "IndexSizeError");
+  editableSource(parent);
+  const [removed] = rules.splice(offset, 1);
+  ruleParents.set(removed, null);
+  rebuildBlock(parent);
+}
+
 /** A rule with other rules in its block. An edit gives the rules around it new text as well. */
 export class CSSGroupingRule extends CSSRule {
-  #rules: CSSRule[] | undefined;
-  #list: CSSRuleList | undefined;
-
-  #children(): CSSRule[] { return this.#rules ??= nestedRules(this.cssText).map(text => createRule(this, text)); }
-
-  get cssRules(): CSSRuleList { return this.#list ??= new CSSRuleList(internal, () => this.#children()); }
+  get cssRules(): CSSRuleList { return block(this).list; }
 
   insertRule(rule: string, index = 0): number {
     if (arguments.length === 0) throw new TypeError("insertRule requires a rule");
-    const text = String(rule);
-    const offset = index >>> 0;
-    const children = this.#children();
-    if (offset > children.length) throw new DOMException("Rule index is out of bounds", "IndexSizeError");
-    if (/^\s*@(import|namespace)\b/i.test(text)) {
-      throw new DOMException("This rule cannot be in another", "HierarchyRequestError");
-    }
-    const serialized = editableSource(this).parse(text);
-    if (serialized === null) throw new DOMException("Expected one CSS rule", "SyntaxError");
-    children.splice(offset, 0, createRule(this, serialized));
-    rebuildGroup(this);
-    return offset;
+    return insertInBlock(this, rule, index);
   }
 
   deleteRule(index: number): void {
     if (arguments.length === 0) throw new TypeError("deleteRule requires an index");
-    const offset = index >>> 0;
-    const children = this.#children();
-    if (offset >= children.length) throw new DOMException("Rule index is out of bounds", "IndexSizeError");
-    editableSource(this);
-    const [removed] = children.splice(offset, 1);
-    ruleParents.set(removed, null);
-    rebuildGroup(this);
+    deleteFromBlock(this, index);
   }
 }
 
@@ -228,42 +311,272 @@ export class CSSContainerRule extends CSSConditionRule {
   get containerQuery(): string { return this.conditions.length === 1 ? this.conditions[0].query : ""; }
 }
 
+export class CSSStartingStyleRule extends CSSGroupingRule {}
+
+/** Reads a text in parentheses at the start of another, and what follows it. */
+function parenthesized(text: string): [inner: string, rest: string] | null {
+  if (!text.startsWith("(")) return null;
+  let depth = 0;
+  for (const { 0: token, index } of text.matchAll(/\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|[()]/g)) {
+    if (token === "(") depth++;
+    else if (token === ")" && --depth === 0) return [text.slice(1, index).trim(), text.slice(index + 1).trim()];
+  }
+  return null;
+}
+
+export class CSSScopeRule extends CSSGroupingRule {
+  get start(): string | null { return parenthesized(prelude(this))?.[0] ?? null; }
+  get end(): string | null {
+    const rest = parenthesized(prelude(this))?.[1] ?? prelude(this);
+    return parenthesized(rest.replace(/^to\s*/, ""))?.[0] ?? null;
+  }
+}
+
+/** The text that an identifier or a string stands for. */
+function unescaped(text: string): string {
+  const quoted = /^(["'])([^]*)\1$/.exec(text);
+  return (quoted?.[2] ?? text).replace(/\\(?:([\da-fA-F]{1,6})\s?|([^]))/g, (_, code?: string, char?: string) =>
+    code === undefined ? char! : String.fromCodePoint(parseInt(code, 16)));
+}
+
+/** The descriptors in the block of an at-rule. */
+function descriptors(text: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const { 1: name, 2: value } of blockText(text)
+    .matchAll(/([\w-]+)\s*:\s*((?:\\[^]|"(?:\\[^]|[^"\\])*"|'(?:\\[^]|[^'\\])*'|\{[^}]*\}|[^;"'\\{])*)(?:;|$)/g)) found.set(name, value.trim());
+  return found;
+}
+
+export class CSSNamespaceRule extends CSSRule {
+  get prefix(): string { return unescaped(prelude(this).replace(/(?:url\()?"[^]*$/, "").trim()); }
+  get namespaceURI(): string { return unescaped(/"(?:\\[^]|[^"\\])*"/.exec(prelude(this))?.[0] ?? ""); }
+}
+
+export class CSSPropertyRule extends CSSRule {
+  get name(): string { return unescaped(prelude(this)); }
+  get syntax(): string { return unescaped(descriptors(this.cssText).get("syntax") ?? ""); }
+  get inherits(): boolean { return descriptors(this.cssText).get("inherits") === "true"; }
+  get initialValue(): string | null { return descriptors(this.cssText).get("initial-value") ?? null; }
+}
+
+const counterStyleDescriptors = ["system", "symbols", "additive-symbols", "negative", "prefix", "suffix", "range", "pad",
+  "speak-as", "fallback"] as const;
+const counterStyleText = (name: string, set: ReadonlyMap<string, string>) =>
+  `@counter-style ${name} { ${Array.from(set, ([key, value]) => `${key}: ${value};`).join(" ")} }`;
+
+export class CSSCounterStyleRule extends CSSRule {
+  declare system: string;
+  declare symbols: string;
+  declare additiveSymbols: string;
+  declare negative: string;
+  declare prefix: string;
+  declare suffix: string;
+  declare range: string;
+  declare pad: string;
+  declare speakAs: string;
+  declare fallback: string;
+
+  get name(): string { return unescaped(prelude(this)); }
+  set name(value: string) { replaceRule(this, counterStyleText(escapeIdentifier(String(value)), descriptors(this.cssText))); }
+
+  static {
+    for (const name of counterStyleDescriptors) {
+      Object.defineProperty(this.prototype, name.replace(/-(\w)/, (_, letter: string) => letter.toUpperCase()), {
+        configurable: true,
+        enumerable: true,
+        get(this: CSSCounterStyleRule) { return descriptors(this.cssText).get(name) ?? ""; },
+        set(this: CSSCounterStyleRule, value: unknown) {
+          const all = descriptors(this.cssText);
+          const text = String(value);
+          // The algorithm of the rule stays, and only what it is given changes.
+          if (name === "system" && text.trim().split(/\s/)[0].toLowerCase() !== (all.get(name) ?? "symbolic").split(" ")[0]) return;
+          const parsed = editableSource(this).parse(counterStyleText(prelude(this), all.set(name, text)));
+          if (parsed !== null && descriptors(parsed).has(name)) replaceRule(this, parsed);
+        },
+      });
+    }
+  }
+}
+
+export class CSSKeyframeRule extends CSSRule {
+  #style: CSSStyleDeclaration | undefined;
+
+  get keyText(): string { return this.cssText.slice(0, blockStart(this.cssText)).trim(); }
+  set keyText(value: string) {
+    if (!this.#replace(`${String(value)} ${this.cssText.slice(blockStart(this.cssText))}`)) {
+      throw new DOMException("The key is invalid", "SyntaxError");
+    }
+  }
+  get style(): CSSStyleDeclaration {
+    return this.#style ??= new CSSStyleDeclaration({
+      read: () => blockText(this.cssText),
+      commit: text => void this.#replace(`${this.keyText} { ${text} }`),
+    });
+  }
+  set style(value: string) { this.style.cssText = String(value); }
+
+  #replace(text: string): boolean {
+    const frame = parsedKeyframe(this, text);
+    if (frame === null) return false;
+    setText(this, frame);
+    if (this.parentRule !== null) rebuildBlock(this.parentRule);
+    return true;
+  }
+}
+
+/** One keyframe as the engine serializes it, or null if the text is not one. */
+function parsedKeyframe(rule: CSSRule, text: string): string | null {
+  const parsed = editableSource(rule).parse(`@keyframes a { ${text} }`);
+  const frames = parsed === null ? [] : blockItems(blockText(parsed));
+  return frames.length === 1 ? frames[0].text : null;
+}
+
+/** A keyframe selector in the form that the engine writes it. */
+function keyText(text: string): string {
+  return text.split(",").map(key => key.trim().toLowerCase().replace(/^from$/, "0%").replace(/^to$/, "100%")).join(", ");
+}
+
+export class CSSKeyframesRule extends CSSRule {
+  readonly [index: number]: CSSKeyframeRule;
+
+  get name(): string { return unescaped(prelude(this)); }
+  set name(value: string) {
+    const name = String(value);
+    // A name that is a keyword can only be a string.
+    const written = /^(?:none|initial|inherit|unset|revert|revert-layer|default|)$/i.test(name) ? `"${name}"` : escapeIdentifier(name);
+    replaceRule(this, `${/^@[\w-]+/.exec(this.cssText)![0]} ${written} ${this.cssText.slice(blockStart(this.cssText))}`);
+  }
+  get cssRules(): CSSRuleList { return block(this).list; }
+  get length(): number { return block(this).rules.length; }
+
+  appendRule(rule: string): void {
+    if (arguments.length === 0) throw new TypeError("appendRule requires a rule");
+    const frame = parsedKeyframe(this, String(rule));
+    if (frame === null) return;
+    block(this).rules.push(new CSSKeyframeRule(internal, this, frame));
+    rebuildBlock(this);
+  }
+
+  deleteRule(select: string): void {
+    if (arguments.length === 0) throw new TypeError("deleteRule requires a selector");
+    const rule = this.findRule(select);
+    if (rule === null) return;
+    editableSource(this);
+    const { rules } = block(this);
+    rules.splice(rules.indexOf(rule), 1);
+    ruleParents.set(rule, null);
+    rebuildBlock(this);
+  }
+
+  findRule(select: string): CSSKeyframeRule | null {
+    if (arguments.length === 0) throw new TypeError("findRule requires a selector");
+    const key = keyText(String(select));
+    // The last of several that say the same applies.
+    return (block(this).rules as CSSKeyframeRule[]).findLast(rule => rule.keyText === key) ?? null;
+  }
+
+  static {
+    // The keyframes by index, which an object of its own class cannot look up.
+    Object.setPrototypeOf(this.prototype, new Proxy(Object.create(CSSRule.prototype), {
+      get(target, key, receiver) {
+        const index = typeof key === "string" && /^\d+$/.test(key) ? Number(key) : -1;
+        return index < 0 ? Reflect.get(target, key, receiver) : block(receiver as CSSKeyframesRule).rules[index];
+      },
+    }));
+  }
+}
+
+type Import = { href: string; layer: string | null; supports: string | null; media: string };
+
+function parsedImport(rule: CSSRule): Import {
+  const [, url, after] = /^@import url\(("(?:\\[^]|[^"\\])*")\)\s*([^]*?);?\s*$/.exec(rule.cssText)!;
+  let rest = after, layer: string | null = null, supports: string | null = null;
+  const named = /^layer(?=\(|\s|$)/.exec(rest);
+  if (named !== null) {
+    rest = rest.slice(5);
+    [layer, rest] = parenthesized(rest) ?? ["", rest.trim()];
+  }
+  if (rest.startsWith("supports(")) [supports, rest] = parenthesized(rest.slice(8))!;
+  return { href: unescaped(url), layer, supports, media: rest };
+}
+
+export class CSSImportRule extends CSSRule {
+  #media: MediaList | undefined;
+  #sheet: CSSStyleSheet | undefined;
+
+  get href(): string { return parsedImport(this).href; }
+  get layerName(): string | null { return parsedImport(this).layer; }
+  get supportsText(): string | null { return parsedImport(this).supports; }
+  get media(): MediaList {
+    return this.#media ??= new MediaList(internal, {
+      read: () => parsedImport(this).media,
+      write: text => replaceRule(this, `${this.cssText.slice(0, this.cssText.length - 1 - parsedImport(this).media.length)} ${text};`),
+      rule: this,
+    });
+  }
+  set media(value: string) { this.media.mediaText = String(value); }
+
+  /** The imported sheet, or null while there is none. Its rules cannot be edited. */
+  get styleSheet(): CSSStyleSheet | null {
+    if (this.#sheet !== undefined) return this.#sheet;
+    const parent = this.parentStyleSheet;
+    const source = parent === null ? null : sheets.get(parent)!.source;
+    const base = source?.base?.();
+    if (parent === null || base === undefined) return null;
+    const { URL } = globalThis as unknown as { URL: new (url: string, base: string) => { href: string } };
+    let href: string;
+    try { href = new URL(this.href, base).href; } catch { return null; }
+    // A sheet that imports one around it does not load it again.
+    for (let sheet: CSSStyleSheet | null = parent; sheet !== null; sheet = sheet.parentStyleSheet) {
+      if (sheets.get(sheet)!.source?.base?.() === href) return null;
+    }
+    const rules = source!.imported!(href);
+    const locked = () => { throw new DOMException("The rules of an imported stylesheet cannot be changed", "NotAllowedError"); };
+    const imported = new CSSStyleSheet(internal as unknown as SheetInit, {
+      owner: null, href, disabled: false, importer: this,
+      source: { read: () => rules ?? [], parse: locked, insert: locked, remove: locked, base: () => href, imported: source!.imported },
+    });
+    // One that did not load is empty, and can still load.
+    if (rules !== null) this.#sheet = imported;
+    return imported;
+  }
+}
+
 /** The queries in a media query list that the engine serialized. */
 function mediaQueries(text: string): string[] {
   return text === "" ? [] : text.split(/,(?![^(]*\))/).map(query => query.trim());
 }
 
 /** The one media query in a text, as the engine serializes it. */
-function mediaQuery(rule: CSSMediaRule, medium: string): string | null {
+function mediaQuery(rule: CSSRule, medium: string): string | null {
   const text = editableSource(rule).parse(`@media ${String(medium)} {}`);
   const queries = text === null ? [] : mediaQueries(text.slice(0, blockStart(text)).replace(/^@media/, "").trim());
   return queries.length === 1 ? queries[0] : null;
 }
 
-const mediaRules = new WeakMap<MediaList, CSSMediaRule>();
+/** The rule that a list of media queries is part of. */
+type MediaHost = { read(): string; write(text: string): void; rule: CSSRule };
+const mediaHosts = new WeakMap<MediaList, MediaHost>();
 
 export class MediaList implements Iterable<string> {
   readonly [index: number]: string;
-  constructor(token?: symbol, rule?: CSSMediaRule) {
-    if (token !== internal || rule === undefined) throw new TypeError("Illegal MediaList constructor");
-    const list = indexed(this, () => mediaQueries(prelude(rule)));
-    mediaRules.set(list, rule);
+  constructor(token?: symbol, host?: MediaHost) {
+    if (token !== internal || host === undefined) throw new TypeError("Illegal MediaList constructor");
+    const list = indexed(this, () => mediaQueries(host.read()));
+    mediaHosts.set(list, host);
     return list;
   }
-  get mediaText(): string { return prelude(mediaRules.get(this)!); }
-  set mediaText(value: string) {
-    const rule = mediaRules.get(this)!;
-    replaceRule(rule, `@media ${value === null ? "" : String(value)} ${rule.cssText.slice(blockStart(rule.cssText))}`);
-  }
+  get mediaText(): string { return mediaHosts.get(this)!.read(); }
+  set mediaText(value: string) { mediaHosts.get(this)!.write(value === null ? "" : String(value)); }
   get length(): number { return mediaQueries(this.mediaText).length; }
   item(index: number): string | null { return this[index >>> 0] ?? null; }
   appendMedium(medium: string): void {
-    const query = mediaQuery(mediaRules.get(this)!, medium);
+    const query = mediaQuery(mediaHosts.get(this)!.rule, medium);
     const queries = mediaQueries(this.mediaText);
     if (query !== null && !queries.includes(query)) this.mediaText = [...queries, query].join(", ");
   }
   deleteMedium(medium: string): void {
-    const query = mediaQuery(mediaRules.get(this)!, medium);
+    const query = mediaQuery(mediaHosts.get(this)!.rule, medium);
     const queries = mediaQueries(this.mediaText);
     if (query === null || !queries.includes(query)) throw new DOMException("There is no such media query", "NotFoundError");
     this.mediaText = queries.filter(other => other !== query).join(", ");
@@ -274,11 +587,17 @@ export class MediaList implements Iterable<string> {
 
 export class CSSMediaRule extends CSSConditionRule {
   #media: MediaList | undefined;
-  get media(): MediaList { return this.#media ??= new MediaList(internal, this); }
+  get media(): MediaList {
+    return this.#media ??= new MediaList(internal, {
+      read: () => prelude(this),
+      write: text => replaceRule(this, `@media ${text} ${this.cssText.slice(blockStart(this.cssText))}`),
+      rule: this,
+    });
+  }
   set media(value: string) { this.media.mediaText = String(value); }
 }
 
-function createRule(owner: CSSStyleSheet | CSSGroupingRule, text: string): CSSRule {
+function createRule(owner: CSSStyleSheet | CSSRule, text: string): CSSRule {
   const name = /^@([\w-]+)/.exec(text)?.[1];
   const Rule = name === undefined ? CSSStyleRule : name === "layer" && isLayerStatement(text) ? CSSLayerStatementRule :
     atRules.get(name) ?? CSSRule;
@@ -288,6 +607,9 @@ function createRule(owner: CSSStyleSheet | CSSGroupingRule, text: string): CSSRu
 const atRules = new Map<string, typeof CSSRule>([
   ["font-face", CSSFontFaceRule], ["layer", CSSLayerBlockRule], ["media", CSSMediaRule], ["supports", CSSSupportsRule],
   ["container", CSSContainerRule],
+  ["import", CSSImportRule], ["keyframes", CSSKeyframesRule], ["-webkit-keyframes", CSSKeyframesRule],
+  ["namespace", CSSNamespaceRule], ["property", CSSPropertyRule], ["scope", CSSScopeRule],
+  ["starting-style", CSSStartingStyleRule], ["counter-style", CSSCounterStyleRule],
 ]);
 
 /** The source of the stylesheet that a rule is in. */
@@ -298,14 +620,14 @@ function editableSource(rule: CSSRule): SheetSource {
   return state.source;
 }
 
-/** Writes a group again from the rules in it. */
-function rebuildGroup(group: CSSGroupingRule): void {
-  const children = Array.from(group.cssRules, rule => rule.cssText);
-  replaceRule(group, `${group.cssText.slice(0, blockStart(group.cssText))}{ ${children.join(" ")} }`);
+/** Writes a rule again from the rules in its block. */
+function rebuildBlock(rule: CSSRule): void {
+  const own = rule instanceof CSSStyleRule ? ownDeclarations(rule) : "";
+  replaceRule(rule, `${rule.cssText.slice(0, blockStart(rule.cssText))}{ ${withChildren(rule, own)} }`);
 }
 
 /** Gives a rule new text in its place, unless the text is not one valid rule of its kind. */
-function replaceRule(rule: CSSStyleRule | CSSFontFaceRule | CSSGroupingRule, text: string): void {
+function replaceRule(rule: CSSRule, text: string): void {
   const sheet = rule.parentStyleSheet;
   const source = sheet === null ? null : sheets.get(sheet)!.source;
   const serialized = source?.parse(text) ?? null;
@@ -314,7 +636,7 @@ function replaceRule(rule: CSSStyleRule | CSSFontFaceRule | CSSGroupingRule, tex
   const group = ruleParents.get(rule);
   if (group) {
     setText(rule, serialized);
-    rebuildGroup(group);
+    rebuildBlock(group);
     return;
   }
   const index = rules(sheet).indexOf(rule);
@@ -399,8 +721,8 @@ export class CSSStyleSheet {
   get type(): string { return "text/css"; }
   get href(): string | null { return sheets.get(this)!.href; }
   get ownerNode(): Element | null { return sheets.get(this)!.owner; }
-  get parentStyleSheet(): null { return null; }
-  get ownerRule(): null { return null; }
+  get parentStyleSheet(): CSSStyleSheet | null { return this.ownerRule?.parentStyleSheet ?? null; }
+  get ownerRule(): CSSImportRule | null { return sheets.get(this)!.importer ?? null; }
   get title(): string | null { return this.ownerNode?.getAttribute("title") ?? null; }
   get disabled(): boolean { return sheets.get(this)!.disabled; }
   set disabled(value: boolean) {
@@ -466,6 +788,9 @@ export class CSSStyleSheet {
     const serialized = source.parse(text);
     if (serialized === null) throw new DOMException("Expected one CSS rule", "SyntaxError");
     const entry = createRule(this, serialized);
+    if (entry.type === CSSRule.NAMESPACE_RULE && current.some(rule => ruleOrder(rule) === 3)) {
+      throw new DOMException("A namespace rule has to come before other rules", "InvalidStateError");
+    }
     // The rules are in order, so the next ones on both sides that have a place in it decide.
     const order = ruleOrder(entry);
     let before = offset - 1, after = offset;
@@ -477,6 +802,7 @@ export class CSSStyleSheet {
     }
     source.insert(offset, serialized);
     current.splice(offset, 0, entry);
+    if (entry instanceof CSSImportRule) source.load?.();
     return offset;
   }
 

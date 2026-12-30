@@ -56,7 +56,9 @@ import { createRenderProbe, installRenderSignal } from "./render-hook.js";
 import type { CustomElementDefinition } from "./custom-elements.js";
 
 import {
-  createSheet, CSSConditionRule, CSSContainerRule, CSSFontFaceRule, CSSGroupingRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSRule, CSSRuleList,
+  createSheet, CSSConditionRule, CSSContainerRule, CSSCounterStyleRule, CSSFontFaceRule, CSSGroupingRule, CSSImportRule, CSSKeyframeRule, CSSKeyframesRule,
+  CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSNamespaceRule, CSSNestedDeclarations, CSSPropertyRule, CSSRule, CSSRuleList,
+  CSSScopeRule, CSSStartingStyleRule,
   CSSStyleRule, CSSStyleSheet, CSSSupportsRule, detachSheet, installConstructedSheets, isConstructed, MediaList, styleSheetList,
   StyleSheetList,
 } from "./stylesheet.js";
@@ -4572,6 +4574,15 @@ function attachedSheet(owner: SheetOwner): CSSStyleSheet | null {
     },
     insert: (index, rule) => insertSheetRule(owner, state, index, rule),
     remove: index => removeSheetRule(owner, state, index),
+    load: () => queueSheetLoad(owner, state),
+    base: () => state.href ?? owner.ownerDocument.URL,
+    imported: url => {
+      const document = owner.ownerDocument;
+      const host = documents.get(document)!.cssom;
+      flushDocument(document);
+      host?.query(13, nodeId(owner));
+      return host?.cssImportedRules?.(url) ?? null;
+    },
   });
 }
 
@@ -6972,6 +6983,8 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     Document, XMLDocument, DOMParser, XMLSerializer, DocumentType, Attr, NamedNodeMap, EventTarget, Event, UIEvent, CompositionEvent, CustomEvent, FocusEvent, MouseEvent, KeyboardEvent,
     PointerEvent, WheelEvent, InputEvent, SubmitEvent, ToggleEvent, ErrorEvent, PromiseRejectionEvent, ProgressEvent,
     CSSStyleSheet, CSSRule, CSSGroupingRule, CSSConditionRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule, CSSMediaRule, CSSSupportsRule, MediaList,
+    CSSCounterStyleRule, CSSImportRule, CSSKeyframeRule, CSSKeyframesRule, CSSNamespaceRule, CSSNestedDeclarations, CSSPropertyRule,
+    CSSScopeRule, CSSStartingStyleRule,
     CSSFontFaceRule, CSSStyleRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
     SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,
