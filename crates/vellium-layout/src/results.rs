@@ -24,6 +24,9 @@ pub(crate) struct Results {
     /// Whether an older size made room for a newer one. The parent can still
     /// go by it, so equal answers do not show that nothing changed.
     pub forgot: bool,
+    /// The least and the greatest width of the content of a box that has a limit
+    /// by content, without its limits.
+    pub content: [Option<f32>; 2],
 }
 
 /// A question the parent asked, and what the box answered.

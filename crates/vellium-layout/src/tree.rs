@@ -604,7 +604,9 @@ impl<'a> BoxTree<'a> {
             // A table moves the contents of its cells after laying them out.
             // A box that takes a percentage of the height was also laid out
             // without that height, to measure it, and only the last is kept.
+            // A limit by content follows the content before the box lays it out.
             let mut same = !std::mem::take(&mut node.restyled)
+                && node.limits.is_none()
                 && !node.escapes.percent
                 && !old.forgot
                 && old.full.is_some()

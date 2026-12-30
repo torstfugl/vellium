@@ -2,9 +2,9 @@
 //! `min-width` and `max-width` by content: `min-content`, `max-content` and
 //! `fit-content`. Taffy takes lengths there. Before a box lays out or measures
 //! its children, those with such a limit are measured, and their style gets the
-//! length. The answers are kept as all others are, so that content which stays
-//! is not measured again, and content that changes has the box around it lay out
-//! again.
+//! length. The widths are kept with the answers of the box, so that content which
+//! stays is not measured again. Content that changes always has the box around
+//! such a one lay out again.
 use std::rc::Rc;
 
 use taffy::{
@@ -112,7 +112,9 @@ impl BoxTree<'_> {
                 LengthPercentageAuto::AUTO,
             ),
         );
-        let mut widths = [None; 2];
+        // Those answers are not for the parent, which asks about the box as it is.
+        let kept = std::mem::take(&mut self[id].cache);
+        let mut widths = kept.content;
         let mut width = |tree: &mut Self, space: AvailableSpace| {
             let slot = &mut widths[usize::from(space == AvailableSpace::MaxContent)];
             *slot.get_or_insert_with(|| (tree.content_width(id, space) - edges).max(0.0))
@@ -138,9 +140,9 @@ impl BoxTree<'_> {
         });
         let new = (own.0, min.unwrap_or(own.1), max.unwrap_or(own.2));
         self.set_widths(id, new);
-        if new != own {
-            self[id].cache.clear();
-        }
+        let cache = &mut self[id].cache;
+        *cache = if new == own { kept } else { Default::default() };
+        cache.content = widths;
     }
 
     fn set_widths(

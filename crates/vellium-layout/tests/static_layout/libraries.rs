@@ -394,3 +394,27 @@ fn a_scroller_reaches_the_end_of_its_scroll_height() {
         assert_eq!(offset as i32 + metrics.client_height, metrics.scroll_height);
     }
 }
+
+#[test]
+fn a_limit_by_content_follows_text_that_comes_later() {
+    let pack = Fixture::new("body { margin: 0; font: 16px monospace }").pack();
+    let (mut engine, _updates) = open(&pack);
+    let mut edits = Edits::new();
+    let limited = edits.element(BODY, "div", &[("style", "max-width: fit-content")]);
+    let inner = edits.element(limited, "div", &[]);
+    let after = edits.element(BODY, "div", &[("style", "max-width: fit-content")]);
+    edits.flush(&mut [&mut engine]);
+    let frame = input();
+    let width = |engine: &mut StaticDocument<'_>, node| rect(engine, &frame, node).size.width;
+    assert_eq!(
+        [limited, after].map(|node| width(&mut engine, node)),
+        [0.0; 2]
+    );
+    edits.text(inner, "text");
+    edits.flush(&mut [&mut engine]);
+    let limited = width(&mut engine, limited);
+    assert!(limited > 30.0, "{limited}");
+    edits.text(after, "text");
+    edits.flush(&mut [&mut engine]);
+    assert_eq!(width(&mut engine, after), limited);
+}
