@@ -92,6 +92,14 @@ impl CanvasVersion {
 /// submission.
 const BELT_CHUNK: u64 = 1024 * 1024;
 
+/// How much one submission uploads. More goes in several, so that the staging
+/// memory of the first ones is free before the last are ready.
+const UPLOAD_BATCH: u64 = 16 * 1024 * 1024;
+
+/// The most that one submission leaves in the belt for the next ones. The
+/// chunks of a larger one go once the GPU has copied them.
+const BELT_KEPT: u64 = 2 * BELT_CHUNK;
+
 pub(super) struct Resources {
     watermark: ResourceSeq,
     /// The last update applied that changes frames already drawn, other than
@@ -113,6 +121,9 @@ pub(super) struct Resources {
     canvas_states: FxHashMap<(DocumentId, NodeId), vellium_canvas::Context>,
     pages: Vec<Option<Page>>,
     belt: StagingBelt,
+    /// The bytes staged for the next submission, and those of them in the belt.
+    staged: u64,
+    belted: u64,
 }
 
 /// One atlas page as the atlas overlay shows it.
@@ -161,6 +172,8 @@ impl Resources {
             canvas_states: FxHashMap::default(),
             pages: Vec::new(),
             belt: StagingBelt::new(device.clone(), BELT_CHUNK),
+            staged: 0,
+            belted: 0,
         }
     }
 
@@ -403,18 +416,31 @@ impl Resources {
                 } else if changes {
                     self.changed = self.watermark;
                 }
+                if self.staged >= UPLOAD_BATCH {
+                    self.flush_uploads(device, queue, &mut encoder);
+                }
             }
             Ok::<_, Error>(())
         })();
-        self.flush_uploads(queue, &mut encoder);
+        self.flush_uploads(device, queue, &mut encoder);
         result.map(|()| self.watermark)
     }
 
-    fn flush_uploads(&mut self, queue: &wgpu::Queue, encoder: &mut Option<wgpu::CommandEncoder>) {
+    fn flush_uploads(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut Option<wgpu::CommandEncoder>,
+    ) {
         if let Some(encoder) = encoder.take() {
             self.belt.finish();
             queue.submit([encoder.finish()]);
-            self.belt.recall();
+            self.staged = 0;
+            if std::mem::take(&mut self.belted) > BELT_KEPT {
+                self.belt = StagingBelt::new(device.clone(), BELT_CHUNK);
+            } else {
+                self.belt.recall();
+            }
         }
     }
 
@@ -434,7 +460,7 @@ impl Resources {
         } = message;
         if update == ResourceUpdate::Restart {
             // What is uploaded so far goes to pages that this drops.
-            self.flush_uploads(queue, encoder);
+            self.flush_uploads(device, queue, encoder);
             self.restart(canvas, seq);
             return Ok(());
         }
@@ -550,7 +576,7 @@ impl Resources {
             ResourceUpdate::SubmitCanvas { id, stream } => {
                 // Images uploaded earlier in the prefix must reach the GPU
                 // before the canvas samples them.
-                self.flush_uploads(queue, encoder);
+                self.flush_uploads(device, queue, encoder);
                 let seq = ResourceSeq(seq.0 + following.len() as u64);
                 let streams =
                     std::iter::once(stream.as_ref()).chain(following.iter().map(AsRef::as_ref));
@@ -799,6 +825,7 @@ impl Resources {
             return Err("bitmap exceeds the GPU staging buffer limit".into());
         }
         let [x, y, ..] = placement.rect;
+        self.staged += length;
         if !fits_belt(length) {
             // The data is queued ahead of the next submission, which is also
             // where the encoder's own copies run; no placement overlaps another.
@@ -819,6 +846,7 @@ impl Resources {
             );
             return Ok(placement);
         }
+        self.belted += length;
         let slice = self.belt.allocate(
             wgpu::BufferSize::new(length).expect("non-empty bitmap"),
             wgpu::BufferSize::new(u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)).unwrap(),
@@ -1274,6 +1302,42 @@ mod tests {
         gpu.retire_resources(prefix).unwrap();
         assert_eq!(gpu.resources.texture_bytes(), 0);
         assert!(gpu.resources.pages.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn many_images_leave_little_staging_memory() {
+        if std::env::var("VELLIUM_GPU_TESTS").as_deref() != Ok("1") {
+            return;
+        }
+        let mut gpu = pollster::block_on(StaticRenderer::headless()).unwrap();
+        let (sender, receiver) = vellium_types::render::resource_channel();
+        let side = 800;
+        let pixels: Arc<[u8]> = vec![90u8; (side * side * 4) as usize].into();
+        for key in 1..=30 {
+            sender
+                .send(ResourceUpdate::PutImage {
+                    key: ImageKey(key),
+                    bitmap: Bitmap {
+                        size: [side, side],
+                        stride: side * 4,
+                        format: BitmapFormat::Rgba8SrgbPremultiplied,
+                        pixels: pixels.clone(),
+                    },
+                })
+                .unwrap();
+        }
+        gpu.drain_resources(&receiver).unwrap();
+        gpu.device()
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let Some(report) = gpu.device().generate_allocator_report() else {
+            return;
+        };
+        let staging: u64 = (report.allocations.iter())
+            .filter(|allocation| allocation.name.contains("taging"))
+            .map(|allocation| allocation.size)
+            .sum();
+        assert!(staging <= BELT_KEPT + BELT_CHUNK, "{staging} bytes");
     }
 
     #[test]
