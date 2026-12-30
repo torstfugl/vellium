@@ -3007,6 +3007,7 @@ impl Document {
     /// - `::placeholder` of text fields,
     /// - `::-webkit-scrollbar` and its parts of scroll containers and list
     ///   boxes, and of the root and body elements for the viewport,
+    /// - `::backdrop` of an element in the top layer,
     /// - `::highlight()` of any element, which it resolves in every update,
     /// - `::selection` around selected text, noted as an overlay.
     ///
@@ -3016,6 +3017,7 @@ impl Document {
             self.html_element(id),
             Some("input" | "textarea" | "select" | "body")
         ) || self.parent(id) == Some(self.root)
+            || self.top_layer_order(id).is_some()
             || css.get_overflow_x().is_scrollable()
             || css.get_overflow_y().is_scrollable()
     }

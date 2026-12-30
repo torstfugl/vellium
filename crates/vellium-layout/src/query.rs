@@ -1169,6 +1169,7 @@ pub(crate) fn computed_style(
         Pseudo::Before => PseudoElement::Before,
         Pseudo::After => PseudoElement::After,
         Pseudo::Marker => PseudoElement::Marker,
+        Pseudo::Backdrop => PseudoElement::Backdrop,
         Pseudo::Placeholder => PseudoElement::Placeholder,
         Pseudo::FirstLetter => PseudoElement::FirstLetter,
         Pseudo::FirstLine => PseudoElement::FirstLine,
@@ -1196,6 +1197,7 @@ pub(crate) fn computed_style(
                 Pseudo::Before => Some(FragmentKind::Before),
                 Pseudo::After => Some(FragmentKind::After),
                 Pseudo::Marker => Some(FragmentKind::Marker),
+                Pseudo::Backdrop => Some(FragmentKind::Backdrop),
                 _ => None,
             };
             kind.and_then(|kind| {

@@ -143,6 +143,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         let id = self
             .kept(owner, &css)
             .unwrap_or_else(|| self.new_box(owner, css));
+        self.tree[id].in_top_layer = self.document.top_layer_order(owner).is_some()
+            && self.tree[id].style.position == taffy::Position::Fixed;
         self.principals.insert(owner, id);
         self.note_inline(id, false);
         id
@@ -320,8 +322,46 @@ impl<'a, 'b> Builder<'a, 'b> {
                 });
                 self.tree[id].children = children;
             }
+            self.append_backdrop(id, owner);
         }
         id
+    }
+
+    /// An element in the top layer has its backdrop in its own box, which comes
+    /// and goes with it. Layout and paint take it out to the viewport.
+    fn append_backdrop(&mut self, id: Id, owner: NodeId) {
+        if self.document.top_layer_order(owner).is_none() {
+            return;
+        }
+        let backdrop = PseudoElement::Backdrop;
+        let css = self
+            .cascade
+            .computed_style(self.document, owner, Some(&backdrop));
+        let Some(css) = css.filter(|css| !css.get_display().is_none()) else {
+            return;
+        };
+        let mut style = Rc::get_mut(&mut self.tree.calcs)
+            .expect("projection precedes layout")
+            .style(&css);
+        // Nothing in the top layer is in the flow, or scrolls the page.
+        style.position = taffy::Position::Fixed;
+        // Without insets it is in the corner of the viewport.
+        let zero = taffy::LengthPercentageAuto::length(0.0);
+        if style.inset.left.is_auto() && style.inset.right.is_auto() {
+            style.inset.left = zero;
+        }
+        if style.inset.top.is_auto() && style.inset.bottom.is_auto() {
+            style.inset.top = zero;
+        }
+        let child = self.tree.add(
+            owner,
+            FragmentKind::Backdrop,
+            Some(css),
+            style,
+            Content::Container,
+        );
+        self.tree[child].in_top_layer = true;
+        self.tree[id].children.push(child);
     }
 
     /// Collects a node's children into `parent`. Table rows, row groups and

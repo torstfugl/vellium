@@ -135,6 +135,9 @@ pub enum FragmentKind {
     Before,
     After,
     Marker,
+    /// The `::backdrop` of an element in the top layer, which is right below it
+    /// there but in its fragment here.
+    Backdrop,
     Replaced,
     EmbeddedDocument,
     /// A run of the children of a long block stack, owned by the stack's

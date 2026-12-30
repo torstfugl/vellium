@@ -500,6 +500,7 @@ impl<'c> Dirty<'_, 'c> {
             let is_body = self.document.html_element(node) == Some("body");
             if (is_top || is_body)
                 && changes.alike_but_parts.contains(&node)
+                && self.document.top_layer_order(node).is_none()
                 && self.keeps_bars(node)
                 && self.recolors(node) == Some(node)
             {

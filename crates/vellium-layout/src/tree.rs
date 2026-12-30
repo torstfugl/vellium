@@ -122,6 +122,8 @@ pub(crate) struct BoxNode {
     pub without_ratio: bool,
     pub details: DetailedLayoutInfo<style::Atom>,
     pub claims: ContainingBlockClaims,
+    /// A fixed box in the top layer, which only the viewport can contain.
+    pub in_top_layer: bool,
     pub marker_outside: bool,
     /// How far a table cell's layout moved its in-flow children down for
     /// `vertical-align` since they were last laid out.
@@ -640,6 +642,7 @@ impl<'a> BoxTree<'a> {
             without_ratio: false,
             details: DetailedLayoutInfo::None,
             claims,
+            in_top_layer: false,
             marker_outside: false,
             content_offset: 0.0,
             anonymous: false,

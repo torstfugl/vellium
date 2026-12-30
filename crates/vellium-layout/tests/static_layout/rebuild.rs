@@ -2129,6 +2129,7 @@ struct Author<'a> {
     floats: bool,
     /// Whether most of the page is text with styles from `TEXTS`.
     texts: bool,
+    top_layer: bool,
 }
 
 /// What the pages and the edits have the most of.
@@ -2140,6 +2141,7 @@ enum Most {
     Containers,
     Floats,
     Texts,
+    TopLayer,
 }
 
 impl Author<'_> {
@@ -2375,6 +2377,61 @@ impl Author<'_> {
         self.push(Op::Frame(true, true));
     }
 
+    /// Puts an element in the top layer in place of the one there, takes that
+    /// out, or changes the styles of backdrops.
+    fn top_layer_edit(&mut self, element: u32) {
+        let open = ElementState::POPOVER_OPEN;
+        let kind = self.random.below(5);
+        if kind < 3 {
+            let nodes = self.model.nodes.iter();
+            let shown = nodes.filter(|(_, node)| node.state & open.bits() != 0);
+            for name in shown.map(|(&name, _)| name).collect::<Vec<_>>() {
+                self.push(Op::State(name, false, open));
+            }
+        }
+        match kind {
+            0 | 1 => {
+                if self.random.below(4) != 0 {
+                    let value = Some("manual".to_owned());
+                    self.push(Op::Attribute(element, "popover", value));
+                }
+                self.push(Op::State(element, true, open));
+            }
+            2 => {}
+            3 => {
+                let selector = ["", ".a", ".b", "div", ".c >"];
+                let selector = format!("{}::backdrop", self.random.pick(&selector));
+                let declarations = [
+                    ("background-color", "rgba(0, 0, 200, 0.5)"),
+                    ("background-color", "currentcolor"),
+                    ("inset", "10px 20% auto 5px"),
+                    ("inset", "auto"),
+                    ("width", "50%"),
+                    ("height", "40px"),
+                    ("display", "none"),
+                    ("position", "absolute"),
+                    ("border", "2px solid"),
+                    ("opacity", "0.5"),
+                ];
+                let declarations = vec![self.random.pick(&declarations)];
+                let index = self.random.below(self.model.sheets[0].len() + 1);
+                self.push(Op::Rule(0, index, "", selector, declarations));
+            }
+            _ => {
+                let style = [
+                    ("transform", "scale(0.5)"),
+                    ("transform", "none"),
+                    ("overflow", "hidden"),
+                    ("position", "relative"),
+                    ("contain", "paint"),
+                    ("color", "red"),
+                ];
+                let (property, value) = self.random.pick(&style);
+                self.push(Op::Style(element, property, value));
+            }
+        }
+    }
+
     /// An edit that reaches far, or one that meets what other edits keep.
     fn mixed_edit(&mut self) {
         let element = self.element();
@@ -2443,6 +2500,10 @@ impl Author<'_> {
             return;
         }
         let element = self.element();
+        if self.top_layer && self.random.below(4) == 0 {
+            self.top_layer_edit(element);
+            return;
+        }
         match self.random.below(40) {
             0..=4 => {
                 let (node, parent) = (self.create(), self.parent());
@@ -2647,6 +2708,7 @@ fn write(pack: &Pack, seed: u64, most: Most) -> Vec<Op> {
         containers: most == Most::Containers,
         floats: most == Most::Floats,
         texts: most == Most::Texts,
+        top_layer: most == Most::TopLayer,
     };
     author.page(seed.is_multiple_of(3), seed % 8 == 6);
     for _ in 0..STEPS {
@@ -2849,6 +2911,12 @@ fn float_edits_give_what_a_new_document_gives() {
 #[test]
 fn text_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_TEXT_SEEDS", "0..6", Most::Texts, false);
+}
+
+/// The viewport contains the boxes of the top layer, wherever they are.
+#[test]
+fn top_layer_edits_give_what_a_new_document_gives() {
+    run_seeds("VELLIUM_TOP_LAYER_SEEDS", "0..8", Most::TopLayer, false);
 }
 
 /// On macOS a scrollbar can come and go without a layout.

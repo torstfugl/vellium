@@ -568,6 +568,7 @@ fn prepare_query(
                     "before" => Pseudo::Before,
                     "after" => Pseudo::After,
                     "marker" => Pseudo::Marker,
+                    "backdrop" => Pseudo::Backdrop,
                     "placeholder" => Pseudo::Placeholder,
                     "first-letter" => Pseudo::FirstLetter,
                     "first-line" => Pseudo::FirstLine,

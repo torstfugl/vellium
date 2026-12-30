@@ -177,7 +177,9 @@ pub(crate) fn paint_order(
             if id != root
                 && let Some(order) = style.top_layer
             {
-                top_layer.push((order, inner));
+                // The backdrop of an element is below it.
+                let above = fragment.kind != FragmentKind::Backdrop;
+                top_layer.push(((order, above), inner));
             }
             (inner, inner)
         } else if positioned

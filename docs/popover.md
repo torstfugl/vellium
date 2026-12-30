@@ -41,6 +41,9 @@ is not, and how it was checked.
 - **The top layer.** Showing popovers and modal dialogs share one top layer,
   ordered by when each joined: a popover shown over a modal is above it. Paint
   and hit testing follow that order, above any `z-index`.
+- **Backdrops.** `::backdrop` of modal dialogs and showing popovers, below its
+  element in the top layer, with the styles and clicks of Chromium's. The
+  viewport contains it and the element, also inside of transformed boxes.
 - **Dialogs.** Opening a dialog with `show()` or `showModal()` closes the `auto`
   and `hint` popovers it is not inside; `manual` ones stay. A dialog that is
   showing as a popover cannot also open as a modal, and a modal dialog cannot be
@@ -65,10 +68,13 @@ These are not implemented, and each has an entry in
   build their shadow trees that way cannot run.
 - **Element fullscreen.** `requestFullscreen()` works for the document element
   only, so fullscreen elements are not in the top layer.
-- **`::backdrop`**, and making the rest of the document inert behind a modal
-  dialog (hit testing and focus). A modal dialog is in the top layer and
-  centered, but the page behind it stays interactive, and `elementsFromPoint`
-  still lists what is behind it.
+- **The page behind a modal dialog is not inert** (hit testing and focus). Its
+  backdrop takes the clicks as long as it covers the page, but the keyboard
+  still gets to the page, and `elementsFromPoint` lists what is behind the
+  dialog.
+- **Transitions and animations of `::backdrop`.** It takes its final style at
+  once. A backdrop of an element with `display: table`, or of a form control or
+  image that is a popover, is not drawn.
 - **Inertness on the way out.** In Chromium nothing in an element that fades
   out can be clicked or focused. Here it can until it is gone.
 - **CSS anchor positioning** (`anchor-name`, `position-anchor`, `anchor()`).

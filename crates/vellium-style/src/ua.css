@@ -36,6 +36,11 @@ dialog:-moz-topmost-modal {
   position: fixed; inset-block: 0; overflow: auto;
   max-width: calc(100% - 6px - 2em); max-height: calc(100% - 6px - 2em);
 }
+/* Layout gives only what is in the top layer a backdrop. */
+::backdrop { position: absolute; display: block; }
+:popover-open::backdrop, dialog:-moz-topmost-modal::backdrop { position: fixed; inset: 0; }
+dialog:-moz-topmost-modal::backdrop { background: rgb(0 0 0 / 10%); }
+:popover-open::backdrop { pointer-events: none !important; background-color: transparent; }
 
 body { margin: 8px; }
 blockquote, figure { margin: 1em 40px; }

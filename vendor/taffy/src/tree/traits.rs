@@ -222,6 +222,12 @@ pub trait LayoutContainingBlock: LayoutPartialTree {
     /// Interpreted in the containing block's axes (see [`LayoutPartialTree::get_core_container_style`]).
     fn get_oof_item_style(&self, node_id: NodeId) -> Self::OofItemStyle<'_>;
 
+    /// Vellium: whether an out-of-flow box goes past a containing block that it would have by its
+    /// position, to one further out, as a box in the top layer of the page does.
+    fn passes(&self, _node_id: NodeId, _containing_block: NodeId) -> bool {
+        false
+    }
+
     /// Clear the list of out-of-flow (absolute/fixed) boxes whose containing block is `node_id`.
     ///
     /// This is called (exactly once) for each node laid out with `RunMode::PerformLayout`, before

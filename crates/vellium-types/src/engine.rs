@@ -696,6 +696,7 @@ pub enum Pseudo {
     Before,
     After,
     Marker,
+    Backdrop,
     Placeholder,
     FirstLetter,
     FirstLine,

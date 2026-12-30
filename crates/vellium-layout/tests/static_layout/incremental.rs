@@ -543,6 +543,11 @@ fn dump_as(tree: &FragmentTree, resolved: bool) -> String {
         if let Some(scroll) = &mut fragment.scroll {
             scroll.generation = 0;
         }
+        if resolved && fragment.style.stacking.top_layer_order.is_some() {
+            // Another document counts from its own start.
+            let style = std::sync::Arc::make_mut(&mut fragment.style);
+            style.stacking.top_layer_order = Some(0);
+        }
         write!(
             out,
             "{} {:?} in {:?} by {:?} at {:?} pad {:?} border {:?} margin {:?} base {:?} {:?} over {:?} {:?} {:?} ",

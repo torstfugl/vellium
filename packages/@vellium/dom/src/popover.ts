@@ -11,9 +11,8 @@
 // its user agent styles and puts it in the top layer after the popovers shown
 // before it.
 //
-// Known limits, documented in docs/support.md: no `::backdrop` for popovers
-// (the default is transparent), no `anchor` positioning, no `command` and
-// `commandfor` invokers, no `popover` on SVG elements.
+// Known limits, documented in docs/popover.md: no `anchor` positioning, no
+// `command` and `commandfor` invokers, no `popover` on SVG elements.
 
 import {
   Document, Element, flatTreeParent, focus, focusable, focusedElement, HTMLButtonElement, HTMLDialogElement, HTMLElement, HTMLInputElement, implementsNode, isModalDialog,

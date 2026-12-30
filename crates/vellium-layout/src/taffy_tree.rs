@@ -723,6 +723,9 @@ impl LayoutContainingBlock for BoxTree<'_> {
     fn get_oof_item_style(&self, id: Id) -> &CssStyle {
         &self[id].style
     }
+    fn passes(&self, id: Id, containing_block: Id) -> bool {
+        self[id].in_top_layer && self[containing_block].kind != FragmentKind::Viewport
+    }
     fn clear_hoisted_children(&mut self, id: Id) {
         for child in std::mem::take(&mut self[id].hoisted) {
             if self.boxes.get(child).is_some() && self[child].containing == Some(id) {

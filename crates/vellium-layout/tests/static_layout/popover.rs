@@ -2,7 +2,10 @@
 //! Popovers: the user agent stylesheet hides a closed popover and centers an
 //! open one, and the top layer puts open popovers above everything else.
 
-use vellium_types::journal::{ElementState, Opcode};
+use vellium_types::{
+    fragment::FragmentKind,
+    journal::{ElementState, Opcode},
+};
 
 use super::{BODY, Fixture, layout};
 
@@ -206,4 +209,33 @@ fn a_dialog_that_is_a_showing_popover_is_rendered_without_the_open_attribute() {
     );
     assert!(!rendered(hidden), "one that is not showing has none");
     assert!(!rendered(plain), "a closed dialog has none");
+}
+
+#[test]
+fn the_viewport_contains_the_top_layer_inside_of_a_transformed_box() {
+    let mut fixture = Fixture::new(
+        "body { margin: 0 } #around { margin: 50px; width: 200px; transform: scale(0.5) }
+         dialog { width: 100px; height: 60px; padding: 0; border: 0; transform: rotate(3deg) }",
+    );
+    let around = fixture.element(BODY, "div", &[("id", "around")]);
+    let modal = fixture.element(around, "dialog", &[("open", "")]);
+    let plain = fixture.element(around, "dialog", &[("open", "")]);
+    set_modal(&mut fixture, modal, true);
+    let tree = layout(&fixture.pack());
+    let viewport = super::VIEWPORT;
+    let rect = super::find(&tree, modal).border_box;
+    let middle = [viewport.width / 2.0 - 50.0, viewport.height / 2.0 - 30.0];
+    assert!((rect.origin.x - middle[0]).abs() < 1.0, "{rect:?}");
+    assert!((rect.origin.y - middle[1]).abs() < 1.0, "{rect:?}");
+    let backdrops: Vec<_> = tree
+        .nodes
+        .values()
+        .filter(|fragment| fragment.kind == FragmentKind::Backdrop)
+        .collect();
+    let [backdrop] = backdrops[..] else {
+        panic!("{} backdrops, {plain} has none", backdrops.len());
+    };
+    assert_eq!(backdrop.owner.raw(), modal);
+    assert_eq!(backdrop.border_box.origin, Default::default());
+    assert_eq!(backdrop.border_box.size, viewport);
 }

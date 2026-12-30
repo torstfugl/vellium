@@ -127,6 +127,8 @@ pub(crate) struct Escapes {
     /// position in a segment's space would move with the segment.
     placed_absolute: bool,
     placed_fixed: bool,
+    /// A box that the viewport places, whatever is around it.
+    top_layer: bool,
     /// The height around the box can decide its height or place, or those of
     /// a box on one of its lines.
     pub percent: bool,
@@ -959,7 +961,7 @@ fn child_fallback(tree: &BoxTree<'_>, id: Id) -> Option<StackFallback> {
     if escapes.absolute || escapes.fixed {
         return Some(StackFallback::SubtreeStaticPosition);
     }
-    if escapes.placed_absolute || escapes.placed_fixed {
+    if escapes.placed_absolute || escapes.placed_fixed || escapes.top_layer {
         return Some(StackFallback::SubtreeOutOfFlow);
     }
     None
@@ -980,6 +982,7 @@ pub(crate) fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
         inner.placed_fixed |= child.placed_fixed;
         inner.floats |= child.floats;
         inner.floating |= child.floating;
+        inner.top_layer |= child.top_layer;
     }
     let out_of_flow = style.position.is_out_of_flow();
     inner.absolute &= !node.claims.absolute;
@@ -995,6 +998,7 @@ pub(crate) fn escapes(tree: &BoxTree<'_>, id: Id) -> Escapes {
         fixed: inner.fixed || at_static_position && fixed,
         placed_absolute: inner.placed_absolute || out_of_flow && !fixed,
         placed_fixed: inner.placed_fixed || fixed,
+        top_layer: inner.top_layer || node.in_top_layer,
         percent: match node.content {
             Content::Inline(ref inline) => {
                 node.children.iter().any(|&id| tree[id].escapes.percent)
