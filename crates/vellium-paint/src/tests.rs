@@ -3347,3 +3347,22 @@ mod groups {
         );
     }
 }
+
+#[test]
+fn a_spread_leaves_square_corners_square_and_grows_small_radii_less() {
+    let shape = |radius| {
+        let radius = Size {
+            width: radius,
+            height: radius,
+        };
+        RoundedRect::new(Rect::new(0.0, 0.0, 40.0, 40.0), [radius; 4])
+    };
+    let radius = |of: f32, spread| shape(of).spread(spread).radii[0].width;
+    assert_eq!(
+        shape(0.0).spread(8.0).rect,
+        Rect::new(-8.0, -8.0, 56.0, 56.0)
+    );
+    assert_eq!([radius(0.0, 8.0), radius(12.0, 8.0)], [0.0, 20.0]);
+    assert!((radius(2.0, 8.0) - 6.628).abs() < 0.001);
+    assert_eq!([radius(12.0, -5.0), radius(3.0, -5.0)], [7.0, 0.0]);
+}

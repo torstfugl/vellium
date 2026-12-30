@@ -23,6 +23,7 @@ use vellium_types::{
 
 const ROOT: FragmentId = FragmentId(1);
 const WHITE: [u8; 4] = [255; 4];
+const BLACK: [u8; 4] = [0, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const RED: [u8; 4] = [255, 0, 0, 255];
 const GREEN: [u8; 4] = [0, 255, 0, 255];
@@ -355,6 +356,36 @@ fn a_blurred_box_shadow_accounts_for_the_finite_width_and_height() {
     // A single-edge falloff would make the shadow much darker.
     rgba.near(8, 10, [247, 247, 247, 255], 2);
     assert_eq!(rgba.at(10, 10), WHITE);
+}
+
+#[test]
+fn a_spread_shadow_has_square_corners_and_whole_pixels_like_its_box() {
+    let Some(mut gpu) = gpu() else { return };
+    let black = color(0.0, 0.0, 0.0);
+    // Between two pixels, as a centered box can be, both snap to the next.
+    for (at, inset) in [(10.0, false), (9.5, false), (9.5, true)] {
+        let mut scene = Scene::new([40, 40], 1.0, PaintValues::default());
+        let mut style = PaintValues::default();
+        style.art.box_shadows = Box::new([Shadow {
+            offset: point(0.0, 0.0),
+            blur: 0.0,
+            spread: 5.0,
+            color: black,
+            inset,
+        }]);
+        scene.add(ROOT, Rect::new(at, at, 20.0, 20.0), style);
+        let rgba = scene.render(&mut gpu, ResourceSeq(0)).unwrap();
+        let ([from, to], [inner, end]) = match inset {
+            false => ([5, 34], [10, 29]),
+            true => ([10, 29], [15, 24]),
+        };
+        for (x, y) in [(from, from), (to, from), (from, to), (to, to)] {
+            assert_eq!(rgba.at(x, y), BLACK, "{x}, {y} of {at}, {inset}");
+        }
+        for (x, y) in [(from - 1, 20), (to + 1, 20), (inner, inner), (end, end)] {
+            assert_eq!(rgba.at(x, y), WHITE, "{x}, {y} of {at}, {inset}");
+        }
+    }
 }
 
 #[test]

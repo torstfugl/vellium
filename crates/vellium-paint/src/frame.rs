@@ -140,6 +140,38 @@ impl RoundedRect {
     }
 }
 
+impl RoundedRect {
+    /// The shape of a shadow that is wider by `spread` on each side, or
+    /// narrower. A square corner stays square, and one with a radius below the
+    /// spread gets less of it (CSS Borders 4, "outset-adjusted border radius").
+    pub fn spread(self, spread: f32) -> Self {
+        let shape = self.inset([-spread; 4]);
+        if spread <= 0.0 {
+            return shape;
+        }
+        let size = self.rect.size;
+        let radii = self.radii.map(|radius| {
+            let coverage = 2.0 * (radius.width / size.width).min(radius.height / size.height);
+            let grown = |radius: f32| {
+                if radius > spread || coverage > 1.0 {
+                    return radius + spread;
+                }
+                let ratio = radius / spread;
+                radius + spread * (1.0 - (1.0 - ratio).powi(3) * (1.0 - coverage.powi(3)))
+            };
+            if radius == Size::default() {
+                radius
+            } else {
+                Size {
+                    width: grown(radius.width),
+                    height: grown(radius.height),
+                }
+            }
+        });
+        Self::new(shape.rect, radii)
+    }
+}
+
 /// Straight alpha. Components are in the color space named by the value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaintColor {

@@ -461,14 +461,13 @@ impl Prepared {
                     let world = scene.matrices[props.transform.0 as usize];
                     draw.flags[2] = 2;
                     draw.flags[3] = shadow.inset as u32;
-                    draw.inner(*shape);
-                    let mut shifted = shape.inset(
-                        [if shadow.inset {
-                            shadow.spread
-                        } else {
-                            -shadow.spread
-                        }; 4],
-                    );
+                    let shape = snap_shape(*shape, world, scale);
+                    draw.inner(shape);
+                    let mut shifted = shape.spread(if shadow.inset {
+                        -shadow.spread
+                    } else {
+                        shadow.spread
+                    });
                     shifted.rect.origin.x += shadow.offset.x;
                     shifted.rect.origin.y += shadow.offset.y;
                     draw.shape(shifted);
