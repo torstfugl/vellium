@@ -559,6 +559,8 @@ impl DocumentEngine for Engine {
                 offset_width: RECT.size.width as i32,
                 ..Default::default()
             })),
+            // It has no SVG either.
+            Query::SvgHits(..) => Ok(QueryValue::Nodes(Vec::new())),
             _ => Err(EngineError::Unsupported("fixture query")),
         }
     }
