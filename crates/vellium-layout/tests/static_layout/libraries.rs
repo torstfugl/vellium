@@ -358,3 +358,39 @@ fn a_selection_is_as_high_as_its_lines_and_marks_their_ends() {
     assert_eq!(both, [start.as_slice(), &rest].concat());
     assert_eq!(painted(&mut edits, (first, 4)), two);
 }
+
+/// Lists that stay at their end compare `scrollTop + clientHeight` with
+/// `scrollHeight`.
+#[test]
+fn a_scroller_reaches_the_end_of_its_scroll_height() {
+    for (port, content, max) in [
+        (50.3, 89.54, 40.0),
+        (50.3, 89.1, 39.0),
+        (50.0, 89.54, 40.0),
+        (50.9, 89.1, 38.0),
+        (50.0, 50.3, 0.0),
+    ] {
+        let pack = Fixture::new("body { margin: 0 } #port { overflow: auto; width: 100px }").pack();
+        let (mut engine, _updates) = open(&pack);
+        let mut edits = Edits::new();
+        let height = |height: f32| format!("height: {height}px");
+        let scroller = edits.element(BODY, "div", &[("id", "port"), ("style", &height(port))]);
+        edits.element(scroller, "div", &[("style", &height(content))]);
+        edits.flush(&mut [&mut engine]);
+        let frame = input();
+        engine.update_layout(&frame).unwrap();
+        let node = NodeId::from_raw(scroller);
+        edits.record(Opcode::ScrollTo, scroller, 0, f32::to_bits(1e4));
+        edits.flush(&mut [&mut engine]);
+        engine.update_layout(&frame).unwrap();
+        let query = Query::BoxMetrics(node);
+        let QueryValue::BoxMetrics(metrics) = engine.query(&frame, query).unwrap() else {
+            panic!("metrics")
+        };
+        let offsets = engine.scroll_offsets().into_iter();
+        let mut own = offsets.filter(|scroller| scroller.owner == node);
+        let offset = own.next().map_or(0.0, |scroller| scroller.offset.y);
+        assert_eq!(offset, max, "{port} {content}");
+        assert_eq!(offset as i32 + metrics.client_height, metrics.scroll_height);
+    }
+}

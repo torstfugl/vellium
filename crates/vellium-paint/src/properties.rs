@@ -450,14 +450,15 @@ impl ScrollNode {
     }
 
     pub fn offset_limits(&self) -> [[f32; 2]; 2] {
+        use vellium_types::scroll::reach;
         [
             [
-                (self.overflow.origin.x - self.scrollport.origin.x).min(0.0),
-                (self.overflow.max_x() - self.scrollport.max_x()).max(0.0),
+                reach(self.overflow.origin.x, self.scrollport.origin.x).min(0.0),
+                reach(self.overflow.max_x(), self.scrollport.max_x()).max(0.0),
             ],
             [
-                (self.overflow.origin.y - self.scrollport.origin.y).min(0.0),
-                (self.overflow.max_y() - self.scrollport.max_y()).max(0.0),
+                reach(self.overflow.origin.y, self.scrollport.origin.y).min(0.0),
+                reach(self.overflow.max_y(), self.scrollport.max_y()).max(0.0),
             ],
         ]
     }

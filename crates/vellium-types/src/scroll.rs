@@ -23,6 +23,12 @@ impl ScrollOffset {
     }
 }
 
+/// How far a scroller reaches past an edge, from the places of its content and
+/// its own edge, without the noise of their difference.
+pub fn reach(content: f32, edge: f32) -> f32 {
+    ((content - edge) * 1024.0).round() / 1024.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

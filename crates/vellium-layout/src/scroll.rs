@@ -11,6 +11,7 @@ use vellium_types::{
     NodeId, Point, ScrollOffset,
     engine::ScrollerOffset,
     fragment::{Fragment, FragmentId, FragmentKind, FragmentTree, ScrollFrame},
+    scroll::reach,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -339,14 +340,14 @@ pub(crate) fn clamp(frame: &ScrollFrame, point: Point) -> Point {
     Point {
         x: axis(
             point.x,
-            content.origin.x - view.origin.x,
-            content.max_x() - view.max_x(),
+            reach(content.origin.x, view.origin.x),
+            reach(content.max_x(), view.max_x()),
             frame.scroll_x,
         ),
         y: axis(
             point.y,
-            content.origin.y - view.origin.y,
-            content.max_y() - view.max_y(),
+            reach(content.origin.y, view.origin.y),
+            reach(content.max_y(), view.max_y()),
             frame.scroll_y,
         ),
     }
