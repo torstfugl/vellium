@@ -229,10 +229,6 @@ impl Resources {
             .collect()
     }
 
-    pub fn floor(&self) -> ResourceSeq {
-        self.floor
-    }
-
     pub fn texture_bytes(&self) -> u64 {
         let atlases: u64 = self
             .pages
