@@ -511,9 +511,13 @@ impl<'a, 'b> Builder<'a, 'b> {
             let block = was_block(&style);
             let id = self.make_box(owner, style);
             tokens.push(Token::Positioned { id, block });
-        } else if !flex_grid && style.get_box().float.is_floating() {
+        } else if !flex_grid
+            && style.get_box().float.is_floating()
+            && (inline || self.lets_float(parent))
+        {
             let id = self.make_box(owner, style);
             self.fit_into(id, parent);
+            self.float_in(id, parent, true);
             tokens.push(Token::Float(id));
         } else if flex_grid || display.outside() != DisplayOutside::Inline {
             let in_flow = !matches!(
@@ -698,19 +702,20 @@ impl<'a, 'b> Builder<'a, 'b> {
             let stretches = self.tree[parent].style.display == taffy::Display::Grid;
             Rc::make_mut(&mut self.tree[child].style).item_is_replaced = !stretches;
         }
-        self.float_in(child, parent);
+        self.float_in(child, parent, self.lets_float(parent));
+    }
+
+    /// Whether what is right in a box can float. An inline box in it can have floats
+    /// all the same, which only a `-webkit-box` has on its lines.
+    fn lets_float(&self, id: Id) -> bool {
+        !matches!(self.tree[id].style.display, Display::Flex | Display::Grid)
     }
 
     /// The direction of the box around it gives the side of a box that floats
     /// to the start or end. In a flex or grid box nothing floats.
-    fn float_in(&mut self, child: Id, parent: Id) {
-        let around = &self.tree[parent];
-        let css = around.css.as_ref();
-        let has_lines =
-            css.is_some_and(|css| css.get_display().inside() == DisplayInside::WebkitBox);
-        let around = &around.style;
+    fn float_in(&mut self, child: Id, parent: Id, floats: bool) {
+        let around = &self.tree[parent].style;
         let rtl = around.direction.is_rtl();
-        let floats = has_lines || !matches!(around.display, Display::Flex | Display::Grid);
         let node = &mut self.tree[child];
         let Some(css) = &node.css else {
             return;
@@ -1009,7 +1014,8 @@ impl<'a, 'b> Builder<'a, 'b> {
         };
         let child = self.generated_box(owner, kind, &css, &text);
         self.place_beside_anchors(child);
-        self.float_in(child, parent);
+        let floats = !blockified && (self.tree[parent].owner != owner || self.lets_float(parent));
+        self.float_in(child, parent, floats);
         self.note_inline(child, true);
         if !blockified
             && css.get_box().position.is_absolutely_positioned()
@@ -1017,7 +1023,7 @@ impl<'a, 'b> Builder<'a, 'b> {
         {
             let block = was_block(&css);
             tokens.push(Token::Positioned { id: child, block });
-        } else if !blockified && css.get_box().float.is_floating() {
+        } else if floats && css.get_box().float.is_floating() {
             tokens.push(Token::Float(child));
         } else if blockified || css.get_display().outside() != DisplayOutside::Inline {
             self.flush_parent_inline(parent, tokens);
@@ -1204,6 +1210,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             self.tree.move_with(id, &movers);
             self.tree[parent].moves_children |= !movers.is_empty();
             self.tree[parent].children.push(id);
+            self.float_in(id, parent, self.lets_float(parent));
         }
     }
 
