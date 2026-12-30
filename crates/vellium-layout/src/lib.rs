@@ -29,6 +29,7 @@ mod sources;
 mod splice;
 mod stacks;
 mod svg;
+mod svg_map;
 mod svg_text;
 mod worker_pool;
 pub use counts::LayoutCounts;

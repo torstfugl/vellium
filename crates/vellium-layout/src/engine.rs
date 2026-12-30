@@ -7,6 +7,7 @@ use std::{
     time::Instant,
 };
 
+use rustc_hash::FxHashMap;
 use style::{
     device::servo::MediaData, queries::values::PrefersColorScheme,
     servo::media_features::PointerCapabilities,
@@ -39,6 +40,7 @@ use crate::{
     image_loads::ImageLoads,
     query::{self, Geometry},
     resources::Uploads,
+    svg_map::SvgMap,
 };
 
 /// How often an update goes back to the styles in containers whose size keeps
@@ -71,6 +73,8 @@ pub struct StaticDocument<'pack> {
     reveal_caret: BTreeSet<NodeId>,
     editing_platform: crate::EditingPlatform,
     observers: crate::observers::Observers,
+    /// By outer SVG, for the page as it is laid out now.
+    svg_maps: FxHashMap<NodeId, SvgMap>,
     time_origin: Option<Instant>,
     measure_timings: bool,
     full_layout: bool,
@@ -206,6 +210,7 @@ impl<'pack> StaticDocument<'pack> {
             reveal_caret: BTreeSet::new(),
             editing_platform: Default::default(),
             observers: Default::default(),
+            svg_maps: Default::default(),
             time_origin: None,
             measure_timings,
             full_layout: std::env::var_os("VELLIUM_FULL_LAYOUT").is_some_and(|value| value == "1"),
@@ -512,32 +517,53 @@ impl<'pack> StaticDocument<'pack> {
             .enclosing_unit(&geometry, caret, unit, host, self.full_layout)
     }
 
-    fn svg_bounds(&mut self, target: NodeId) -> Option<(Rect, Rect, NodeId)> {
+    /// The outer SVG around an element, with a map of what is in it.
+    fn svg_map(&mut self, target: NodeId) -> Option<(NodeId, Rect, &SvgMap)> {
         let root = std::iter::successors(Some(target), |id| self.document.parent(*id))
             .filter(|&id| self.document.is_svg_root(id))
             .last()?;
         let geometry = self.geometry();
-        let border = geometry.boxes(root).next().map(|f| {
-            crate::fragments::inset(crate::fragments::inset(f.border_box, f.border), f.padding)
+        let content = geometry
+            .boxes(root)
+            .next()
+            .map_or(Rect::new(0.0, 0.0, 300.0, 150.0), |f| {
+                crate::fragments::inset(crate::fragments::inset(f.border_box, f.border), f.padding)
+            });
+        let map = self.svg_maps.entry(root).or_insert_with(|| {
+            SvgMap::new(&self.document, &mut self.layout.fonts, root, content.size)
         });
-        let size = border.map_or(
-            vellium_types::Size {
-                width: 300.0,
-                height: 150.0,
-            },
-            |r| r.size,
-        );
-        let (local, viewport) =
-            crate::svg::bounds(&self.document, &mut self.layout.fonts, root, target, size)?;
-        let origin = border.map_or(Point::default(), |r| r.origin);
-        let viewport = Rect {
-            origin: Point {
-                x: viewport.origin.x + origin.x,
-                y: viewport.origin.y + origin.y,
-            },
-            ..viewport
+        Some((root, content, map))
+    }
+
+    /// The box of an element in an SVG in its own coordinates, and in the box
+    /// of the outer SVG.
+    fn svg_bounds(&mut self, target: NodeId) -> Option<(Rect, Rect, NodeId)> {
+        let (root, content, map) = self.svg_map(target)?;
+        let (own, mut outer) = map.bounds(target)?;
+        outer.origin = outer.origin.offset(content.origin);
+        Some((own, outer, root))
+    }
+
+    /// The elements in an SVG at a point of the viewport, topmost first.
+    fn svg_hits(&mut self, root: NodeId, point: Point) -> Vec<NodeId> {
+        if !self.document.is_svg_root(root) {
+            return Vec::new();
+        }
+        let geometry = self.geometry();
+        let Some(local) = geometry
+            .boxes(root)
+            .next()
+            .and_then(|fragment| geometry.document_point(fragment, point))
+        else {
+            return Vec::new();
         };
-        Some((local, viewport, root))
+        let Some((_, content, map)) = self.svg_map(root) else {
+            return Vec::new();
+        };
+        map.hits(Point {
+            x: local.x - content.origin.x,
+            y: local.y - content.origin.y,
+        })
     }
 
     /// Passes the fragments that the last layout changed on to everything
@@ -1245,6 +1271,7 @@ impl DocumentEngine for StaticDocument<'_> {
             }
             return Ok(());
         }
+        self.svg_maps.clear();
         let media = viewport_media(&viewport, &input.media);
         let style_start = self.measure_timings.then(Instant::now);
         self.document
@@ -1554,6 +1581,7 @@ impl DocumentEngine for StaticDocument<'_> {
             | Query::ClientRects(id)
             | Query::Scrollport(id)
             | Query::BoxMetrics(id)
+            | Query::SvgHits(id, _)
             | Query::SvgBBox(id)
             | Query::SvgComputedTextLength(id)
             | Query::FocusScroll(id)
@@ -1701,13 +1729,17 @@ impl DocumentEngine for StaticDocument<'_> {
                 pseudo,
                 property,
             )),
+            Query::SvgHits(_, point) => QueryValue::Nodes(self.svg_hits(node, point)),
             Query::SvgBBox(_) => QueryValue::Rect(
                 self.svg_bounds(node)
                     .map_or(Rect::default(), |(local, _, _)| local),
             ),
-            Query::SvgComputedTextLength(_) => QueryValue::Number(
-                crate::svg_text::measure(&mut self.layout.fonts, &self.document, node).length,
-            ),
+            Query::SvgComputedTextLength(_) => QueryValue::Number({
+                let runs = crate::svg_text::runs(&mut self.layout.fonts, &self.document, node);
+                crate::svg_text::within(&self.document, &runs, node)
+                    .map(|run| run.length)
+                    .sum()
+            }),
             Query::FocusScroll(_) => QueryValue::Void,
             Query::RevealCaret { host, focus } => {
                 let changed = self.reveal_document_caret(host, focus);

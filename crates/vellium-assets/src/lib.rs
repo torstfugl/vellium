@@ -70,4 +70,4 @@ pub use images::{
     Resource, Resources, SizedImage, premultiply_rgba, svg_intrinsic,
 };
 pub use remote_images::RemoteResources;
-pub use svg::{svg_bounds, svg_geometry};
+pub use svg::{SvgMap, SvgShape, svg_geometry, svg_map};

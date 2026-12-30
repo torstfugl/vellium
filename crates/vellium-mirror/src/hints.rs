@@ -38,12 +38,18 @@ fn attributes(element: &Element) -> &'static [&'static str] {
     if element.namespace == ns!(svg) {
         return &[
             "color",
+            "cursor",
             "display",
             "fill",
             "fill-opacity",
             "fill-rule",
+            "font-family",
+            "font-size",
+            "font-style",
+            "font-weight",
             "opacity",
             "paint-order",
+            "pointer-events",
             "stroke",
             "stroke-dasharray",
             "stroke-dashoffset",
@@ -203,6 +209,10 @@ struct Declarations<'a> {
 
 impl Declarations<'_> {
     fn add(&mut self, property: &str, value: &str) {
+        self.add_as(property, value, style_traits::ParsingMode::DEFAULT);
+    }
+
+    fn add_as(&mut self, property: &str, value: &str, mode: style_traits::ParsingMode) {
         let Ok(id) = PropertyId::parse_enabled_for_all_content(property) else {
             return;
         };
@@ -214,7 +224,7 @@ impl Declarations<'_> {
             Origin::Author,
             self.url,
             None,
-            style_traits::ParsingMode::DEFAULT,
+            mode,
             QuirksMode::NoQuirks,
             CssRuleType::Style,
         )
@@ -316,7 +326,12 @@ fn table_border(element: &Element) -> i32 {
 fn svg(out: &mut Declarations<'_>, element: &Element) {
     for name in attributes(element) {
         if let Some(value) = value(element, name) {
-            out.add(name, value);
+            // Lengths are in user units there.
+            out.add_as(
+                name,
+                value,
+                style_traits::ParsingMode::ALLOW_UNITLESS_LENGTH,
+            );
         }
     }
 }

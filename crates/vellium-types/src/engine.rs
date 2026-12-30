@@ -616,6 +616,8 @@ pub enum Query<'a> {
     ElementFromPoint(Point),
     /// Every element under the point, topmost first (`elementsFromPoint`).
     ElementsFromPoint(Point),
+    /// The elements of an SVG under a point of the viewport, topmost first.
+    SvgHits(NodeId, Point),
     SvgBBox(NodeId),
     SvgComputedTextLength(NodeId),
     FocusScroll(NodeId),

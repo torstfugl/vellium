@@ -9,8 +9,9 @@ use style::{
 };
 use style_traits::ToCss;
 use vellium_mirror::Document;
-use vellium_text::Fonts;
 use vellium_types::{NodeId, Rect, Size, fragment::MirrorRead};
+
+use crate::svg_map::Names;
 
 /// What an inline SVG draws at a size, as a document of its own. Empty when the
 /// size is.
@@ -20,51 +21,6 @@ pub(crate) fn markup(document: &Document, root: NodeId, size: Size) -> String {
         write_node(document, root, Some(size), None, &mut xml);
     }
     xml
-}
-
-pub(crate) fn bounds(
-    document: &Document,
-    fonts: &mut Fonts,
-    root: NodeId,
-    target: NodeId,
-    size: Size,
-) -> Option<(vellium_types::Rect, vellium_types::Rect)> {
-    let mut name = if document.is_svg_root(target) {
-        None
-    } else {
-        document.attribute(target, "id")
-    }
-    .map(String::from_utf16_lossy)
-    .filter(|name| !name.is_empty())
-    .unwrap_or_default();
-    if name.is_empty() {
-        name = format!("vellium-query-{}", target.raw());
-        while svg_id_exists(document, root, &name) {
-            name.push('_');
-        }
-    }
-    let mut xml = String::new();
-    let mut query = BoundsQuery {
-        target,
-        name: &name,
-        fonts,
-    };
-    write_node(document, root, Some(size), Some(&mut query), &mut xml);
-    vellium_assets::svg_bounds(&xml, &name)
-}
-
-fn svg_id_exists(document: &Document, root: NodeId, name: &str) -> bool {
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        if document
-            .attribute(node, "id")
-            .is_some_and(|id| id.iter().copied().eq(name.encode_utf16()))
-        {
-            return true;
-        }
-        pending.extend(document.children(node).unwrap_or_default());
-    }
-    false
 }
 
 pub(crate) fn element_name(document: &Document, id: NodeId) -> Option<String> {
@@ -77,45 +33,60 @@ pub(crate) fn element_name(document: &Document, id: NodeId) -> Option<String> {
         .then(|| String::from_utf16_lossy(document.atom(name.local).unwrap_or_default()))
 }
 
-struct BoundsQuery<'a> {
-    target: NodeId,
-    name: &'a str,
-    fonts: &'a mut Fonts,
-}
-
-impl BoundsQuery<'_> {
-    fn write_text_bbox(&mut self, document: &Document, text: NodeId, xml: &mut String) {
-        let is_target = std::iter::successors(Some(self.target), |&id| document.parent(id))
-            .any(|id| id == text);
-        let target = if is_target { self.target } else { text };
-        let Some(bounds) = crate::svg_text::measure(self.fonts, document, target).bounds else {
-            return;
-        };
-        let Rect { origin, size } = bounds;
+/// Writes the boxes of a text and of the elements in it.
+fn write_text_boxes(document: &Document, text: NodeId, names: &mut Names<'_>, xml: &mut String) {
+    let name = names.name(document, text, "text");
+    let _ = write!(xml, "<g id=\"{}\"", escaped(&name));
+    if let Some(transform) = document.attribute(text, "transform") {
+        xml.push_str(" transform=\"");
+        escape(transform, xml);
+        xml.push('"');
+    }
+    xml.push('>');
+    let runs = crate::svg_text::runs(names.fonts, document, text);
+    let mut pending = vec![text];
+    while let Some(node) = pending.pop() {
+        let children = document.children(node).unwrap_or_default().iter().rev();
+        pending.extend(children.copied().filter(|&child| {
+            let kind = element_name(document, child);
+            matches!(kind.as_deref(), Some("tspan" | "textPath" | "a"))
+        }));
+        let rects = crate::svg_text::within(document, &runs, node).map(|run| run.rect);
+        let Rect { origin, size } = crate::query::bounding(rects);
+        let name = names.name(document, node, "tspan");
         let _ = write!(
             xml,
-            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"",
-            origin.x, origin.y, size.width, size.height
+            "<rect id=\"{}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>",
+            escaped(&name),
+            origin.x,
+            origin.y,
+            size.width,
+            size.height
         );
-        if is_target {
-            xml.push_str(" id=\"");
-            escape(&self.name.encode_utf16().collect::<Vec<_>>(), xml);
-            xml.push('"');
-        }
-        if let Some(transform) = document.attribute(text, "transform") {
-            xml.push_str(" transform=\"");
-            escape(transform, xml);
-            xml.push('"');
-        }
-        xml.push_str("/>");
     }
+    xml.push_str("</g>");
 }
 
-fn write_node(
+/// Whether nothing in an element has a box.
+fn is_empty(document: &Document, node: NodeId) -> bool {
+    document
+        .children(node)
+        .unwrap_or_default()
+        .iter()
+        .all(|&child| match element_name(document, child).as_deref() {
+            Some("g" | "a") => is_empty(document, child),
+            Some("title" | "desc" | "defs" | "clipPath" | "mask" | "style") | None => true,
+            _ => false,
+        })
+}
+
+/// Writes an element and what is in it. With `names` it is written to be
+/// mapped: each element with an id, and all shapes painted.
+pub(crate) fn write_node(
     document: &Document,
     id: NodeId,
     root_size: Option<Size>,
-    mut query: Option<&mut BoundsQuery<'_>>,
+    mut names: Option<&mut Names<'_>>,
     xml: &mut String,
 ) {
     let Some(node) = MirrorRead::node(document, id) else {
@@ -143,16 +114,22 @@ fn write_node(
         return;
     }
     if name == "text"
-        && let Some(query) = query.as_deref_mut()
+        && let Some(names) = names.as_deref_mut()
     {
-        query.write_text_bbox(document, id, xml);
+        write_text_boxes(document, id, names, xml);
         return;
     }
-    let query_name = query
-        .as_deref()
-        .filter(|query| query.target == id)
-        .map(|query| query.name);
-    let query_group = name == "svg" && query_name.is_some();
+    let own_name = names
+        .as_deref_mut()
+        .map(|names| names.name(document, id, &name));
+    // An image counts as its box, whatever is in it.
+    let name = if names.is_some() && name == "image" {
+        "rect".to_owned()
+    } else {
+        name
+    };
+    // The root has a group for all in it, which its own attributes do not move.
+    let has_group = root_size.is_some() && own_name.is_some();
     let _ = write!(xml, "<{name}");
     if let Some(size) = root_size {
         let _ = write!(
@@ -161,7 +138,8 @@ fn write_node(
             size.width, size.height
         );
     }
-    let projected = write_paints(document, id, root_size.is_some(), xml);
+    let is_mapped = names.is_some();
+    let projected = write_paints(document, id, root_size.is_some(), is_mapped, xml);
     for attr in node.attrs {
         let Some(name) = document.atom(attr.name) else {
             continue;
@@ -173,7 +151,7 @@ fn write_node(
             || name.starts_with("xmlns:")
             || (projected && matches!(name, "style" | "vector-effect"))
             || (root_size.is_some() && matches!(name, "width" | "height"))
-            || (query_name.is_some() && !query_group && name == "id")
+            || (is_mapped && matches!(name, "id" | "mask" | "filter"))
         {
             continue;
         }
@@ -181,25 +159,37 @@ fn write_node(
         escape(attr.value, xml);
         xml.push('"');
     }
-    if let Some(name) = query_name.filter(|_| !query_group) {
-        xml.push_str(" id=\"");
-        escape(&name.encode_utf16().collect::<Vec<_>>(), xml);
-        xml.push('"');
+    if let Some(name) = own_name.as_deref().filter(|_| !has_group) {
+        let _ = write!(xml, " id=\"{}\"", escaped(name));
     }
     xml.push('>');
-    if let Some(name) = query_name.filter(|_| query_group) {
-        let _ = write!(xml, "<g id=\"{name}\">");
+    if let Some(name) = own_name.as_deref().filter(|_| has_group) {
+        let _ = write!(xml, "<g id=\"{}\">", escaped(name));
+    }
+    if let (Some(names), Some(own_name)) = (names.as_deref_mut(), &own_name)
+        && matches!(&*name, "g" | "a")
+        && is_empty(document, id)
+    {
+        // Something that shows where the coordinates of the group start.
+        names.mark_empty(own_name);
+        xml.push_str("<path d=\"M0 0H1V1H0Z\"/>");
     }
     for &child in document.children(id).unwrap_or_default() {
-        write_node(document, child, None, query.as_deref_mut(), xml);
+        write_node(document, child, None, names.as_deref_mut(), xml);
     }
-    if query_group {
+    if has_group {
         xml.push_str("</g>");
     }
     let _ = write!(xml, "</{name}>");
 }
 
-fn write_paints(document: &Document, id: NodeId, root: bool, xml: &mut String) -> bool {
+fn write_paints(
+    document: &Document,
+    id: NodeId,
+    root: bool,
+    is_mapped: bool,
+    xml: &mut String,
+) -> bool {
     let Some(css) = document.computed_style(id) else {
         return false;
     };
@@ -241,6 +231,13 @@ fn write_paints(document: &Document, id: NodeId, root: bool, xml: &mut String) -
     write_shape(document, id, &css, parent.as_deref(), root, xml);
     if let Some(original) = original {
         escape(original, xml);
+    }
+    if is_mapped {
+        // The pointer hits some shapes that do not show, and all have boxes.
+        xml.push_str(
+            ";fill:#000!important;fill-opacity:1!important;stroke:#000!important;\
+             stroke-opacity:1!important;visibility:visible!important;opacity:1!important",
+        );
     }
     xml.push('"');
     if css.get_svg().vector_effect != VectorEffect::none() {
@@ -330,6 +327,12 @@ fn is_xml_name(value: &str) -> bool {
     let mut chars = value.chars();
     chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
         && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
+}
+
+fn escaped(value: &str) -> String {
+    let mut out = String::new();
+    escape(&value.encode_utf16().collect::<Vec<_>>(), &mut out);
+    out
 }
 
 fn escape(value: &[u16], xml: &mut String) {

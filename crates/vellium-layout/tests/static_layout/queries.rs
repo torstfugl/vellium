@@ -1093,18 +1093,18 @@ fn parses_detached_html_in_context_and_round_trips_utf16() {
     assert_eq!(svg_attrs[1].0.local, "xlink");
 }
 
+fn use_svg_namespace(f: &mut Fixture) {
+    let namespace: Vec<_> = "http://www.w3.org/2000/svg".encode_utf16().collect();
+    f.ns = f
+        .journal
+        .intern(vellium_types::journal::AtomKind::Namespace, &namespace)
+        .unwrap();
+}
+
 #[test]
 fn measures_svg_objects_and_shapes_canvas_text_with_font_environment() {
     let mut f = Fixture::new("body { margin: 0; font-size: 20px } text { font: 20px monospace }");
-    f.ns = f
-        .journal
-        .intern(
-            vellium_types::journal::AtomKind::Namespace,
-            &"http://www.w3.org/2000/svg"
-                .encode_utf16()
-                .collect::<Vec<_>>(),
-        )
-        .unwrap();
+    use_svg_namespace(&mut f);
     let svg = f.element(
         BODY,
         "svg",
@@ -1205,6 +1205,128 @@ fn measures_svg_objects_and_shapes_canvas_text_with_font_environment() {
     assert_eq!(empty.width, 0.0);
     assert_eq!(empty.actual_ascent, 0.0);
     assert_eq!(empty.font_ascent, result.font_ascent);
+}
+
+/// The numbers are Chromium's. tests/compat/src/svg-pointing.test.mjs compares
+/// a whole drawing with it.
+#[test]
+fn points_reach_the_shapes_of_an_svg() {
+    let mut f = Fixture::new(
+        "body { margin: 0 } svg { display: block; margin: 10px } .none { pointer-events: none }",
+    );
+    use_svg_namespace(&mut f);
+    let svg = f.element(
+        BODY,
+        "svg",
+        &[
+            ("width", "200"),
+            ("height", "200"),
+            ("viewBox", "0 0 100 100"),
+        ],
+    );
+    let clip = f.element(svg, "clipPath", &[("id", "clip")]);
+    f.element(clip, "rect", &[("width", "50"), ("height", "10")]);
+    let shape =
+        |f: &mut Fixture, name, attributes: &[(&str, &str)]| f.element(svg, name, attributes);
+    let square = [("width", "20"), ("height", "20")];
+    let back = shape(&mut f, "rect", &square);
+    let front = shape(&mut f, "circle", &[("cx", "20"), ("cy", "20"), ("r", "10")]);
+    shape(
+        &mut f,
+        "rect",
+        &[square[0], square[1], ("pointer-events", "none")],
+    );
+    let ring = [
+        ("d", "M60 10H90V40H60Z"),
+        ("fill", "none"),
+        ("stroke", "red"),
+        ("stroke-width", "4"),
+    ];
+    let ring = shape(&mut f, "path", &ring);
+    let cut = [
+        ("x", "30"),
+        ("width", "20"),
+        ("height", "40"),
+        ("clip-path", "url(#clip)"),
+    ];
+    let cut = shape(&mut f, "rect", &cut);
+    let quiet = shape(
+        &mut f,
+        "g",
+        &[("class", "none"), ("transform", "translate(0 50)")],
+    );
+    f.element(quiet, "rect", &square);
+    let loud = [
+        square[0],
+        square[1],
+        ("x", "20"),
+        ("pointer-events", "all"),
+        ("fill", "none"),
+    ];
+    let loud = f.element(quiet, "rect", &loud);
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let frame = input();
+    let mut hits = |x: f32, y: f32| {
+        let point = Point {
+            x: 10.0 + 2.0 * x,
+            y: 10.0 + 2.0 * y,
+        };
+        let QueryValue::Nodes(nodes) = engine
+            .query(&frame, Query::SvgHits(id(svg), point))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        nodes.iter().map(|node| node.raw()).collect::<Vec<_>>()
+    };
+    assert_eq!(hits(5.0, 5.0), [back]);
+    assert_eq!(hits(15.0, 15.0), [front, back]);
+    // The corner of the square is on its edge.
+    assert_eq!(hits(20.0, 20.0), [front, back]);
+    assert_eq!(hits(27.0, 27.0), [front]);
+    assert!(hits(29.0, 29.0).is_empty());
+    assert_eq!(hits(61.0, 20.0), [ring]);
+    assert!(hits(75.0, 25.0).is_empty());
+    assert_eq!(hits(40.0, 5.0), [cut]);
+    assert!(hits(40.0, 15.0).is_empty());
+    assert!(hits(10.0, 60.0).is_empty());
+    assert_eq!(hits(30.0, 60.0), [loud]);
+}
+
+/// Recharts moves its labels down by `dy="0.71em"`.
+#[test]
+fn text_in_an_svg_moves_by_its_font_size_and_its_anchor() {
+    let mut f = Fixture::new("body { margin: 0 } svg { display: block }");
+    use_svg_namespace(&mut f);
+    let svg = f.element(BODY, "svg", &[("width", "200"), ("height", "200")]);
+    let group = f.element(svg, "g", &[("text-anchor", "end"), ("font-size", "20")]);
+    let text = f.element(group, "text", &[("x", "100"), ("y", "50")]);
+    let first = f.element(text, "tspan", &[]);
+    f.text(first, "word");
+    let second = f.element(text, "tspan", &[("x", "150"), ("dy", "1.5em")]);
+    f.text(second, "word");
+    let pack = f.pack();
+    let (send, _updates) = resource_channel();
+    let mut engine =
+        StaticDocument::from_pack(&pack, "https://app.test/index.html".parse().unwrap(), send)
+            .unwrap();
+    let frame = input();
+    let mut rect = |node| {
+        let QueryValue::Rect(rect) = engine.query(&frame, Query::SvgBBox(id(node))).unwrap() else {
+            unreachable!()
+        };
+        rect
+    };
+    let (first, second, all) = (rect(first), rect(second), rect(text));
+    assert!((first.max_x() - 100.0).abs() < 0.01, "{first:?}");
+    assert!((second.max_x() - 150.0).abs() < 0.01, "{second:?}");
+    assert_eq!(second.origin.y - first.origin.y, 30.0);
+    assert_eq!(second.size, first.size);
+    assert_eq!((all.origin, all.max_y()), (first.origin, second.max_y()));
 }
 
 #[cfg(target_os = "macos")]
