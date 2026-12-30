@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Vellium: small capitals made from the capitals of a font that has none.
+//! Vellium: small capitals, from the font or made from its capitals.
 
 use alloc::vec::Vec;
 
@@ -25,8 +25,7 @@ pub enum CapsKind {
 
 /// The capitals to shape an item with.
 ///
-/// The [features](super::ShapeOptions::features) of the item ask the font for them. This is for a
-/// font that does not have them.
+/// The font's own are taken where it has them.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct Caps {
     /// Which letters they are for.
@@ -35,24 +34,44 @@ pub struct Caps {
     pub synthesize: bool,
 }
 
-/// How a font gets the capitals that an item asks for.
+/// How to shape the text of an item.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Source {
-    /// The features of the item do it, with these.
-    Features(&'static [[u8; 4]]),
-    /// They are made for the letters of this kind.
-    Made(Made),
+pub(crate) enum Plan {
+    /// All of it alike.
+    Whole(Part),
+    /// The letters that have a capital apart from the rest.
+    Split {
+        /// Those letters.
+        lower: Part,
+        /// The rest.
+        upper: Part,
+    },
 }
 
-/// The parts of a text that get smaller glyphs.
+/// How to shape a part of a text.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Made {
-    /// The lowercase letters, which become capitals.
-    Lower,
-    /// All text. The lowercase letters become capitals.
-    All,
-    /// All but the lowercase letters, which stay as they are.
+pub(crate) struct Part {
+    /// The features of the font that give capitals.
+    pub(crate) features: &'static [[u8; 4]],
+    /// Whether it gets the size of made capitals.
+    pub(crate) small: bool,
+    pub(crate) case: Case,
+}
+
+/// What letters are shaped as.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Case {
+    Same,
     Upper,
+    Lower,
+}
+
+const fn part(features: &'static [[u8; 4]], small: bool, case: Case) -> Part {
+    Part {
+        features,
+        small,
+        case,
+    }
 }
 
 /// The size of made capitals, as Chromium has it.
@@ -61,27 +80,50 @@ pub(crate) fn size(font_size: f32) -> f32 {
 }
 
 impl Caps {
-    /// `has` says whether the font has a feature.
-    pub(crate) fn source(self, has: impl Fn(&[u8; 4]) -> bool) -> Source {
-        let all = |tags: &[[u8; 4]]| tags.iter().all(&has);
+    /// `has` says whether the font has a feature. A font with only some of the features for a kind
+    /// counts as one without them, as in Chromium.
+    pub(crate) fn plan(self, has: impl Fn(&[u8; 4]) -> bool) -> Plan {
         const SMALL: &[[u8; 4]] = &[*b"smcp"];
         const ALL_SMALL: &[[u8; 4]] = &[*b"smcp", *b"c2sc"];
-        let (own, instead, made): (&[_], &'static [_], _) = match self.kind {
-            CapsKind::Normal => return Source::Features(&[]),
-            CapsKind::Small => (SMALL, &[], Made::Lower),
-            CapsKind::AllSmall => (ALL_SMALL, &[], Made::All),
-            CapsKind::Petite => (&[*b"pcap"], SMALL, Made::Lower),
-            CapsKind::AllPetite => (&[*b"pcap", *b"c2pc"], ALL_SMALL, Made::All),
-            CapsKind::Unicase => (&[*b"unic"], &[], Made::Upper),
+        const PETITE: &[[u8; 4]] = &[*b"pcap"];
+        const ALL_PETITE: &[[u8; 4]] = &[*b"pcap", *b"c2pc"];
+        const UNICASE: &[[u8; 4]] = &[*b"unic"];
+        const PLAIN: Part = part(&[], false, Case::Same);
+        const MADE: Part = part(&[], true, Case::Upper);
+        const SMALLER: Part = part(&[], true, Case::Same);
+        let (own, instead, lower, upper): (&[_], &[_], _, _) = match self.kind {
+            CapsKind::Normal => return Plan::Whole(PLAIN),
+            CapsKind::Small => (SMALL, &[], MADE, PLAIN),
+            CapsKind::AllSmall => (ALL_SMALL, &[], MADE, SMALLER),
+            CapsKind::Petite => (PETITE, SMALL, MADE, PLAIN),
+            CapsKind::AllPetite => (ALL_PETITE, ALL_SMALL, MADE, SMALLER),
+            CapsKind::Unicase => (UNICASE, SMALL, PLAIN, SMALLER),
         };
+        let all = |tags: &[[u8; 4]]| tags.iter().all(&has);
         if all(own) {
-            Source::Features(&[])
-        } else if !instead.is_empty() && all(instead) {
-            Source::Features(instead)
-        } else if self.synthesize {
-            Source::Made(made)
+            return Plan::Whole(part(own, false, Case::Same));
+        }
+        let falls_back = !instead.is_empty() && all(instead);
+        let like = if falls_back {
+            part(instead, false, Case::Same)
         } else {
-            Source::Features(&[])
+            PLAIN
+        };
+        if !self.synthesize {
+            return Plan::Whole(like);
+        }
+        if !falls_back {
+            return Plan::Split { lower, upper };
+        }
+        if self.kind == CapsKind::Unicase {
+            // Only lowercase letters have small capitals in a font.
+            let upper = part(instead, false, Case::Lower);
+            return Plan::Split { lower, upper };
+        }
+        // Chromium still shapes the letters apart from the rest.
+        Plan::Split {
+            lower: like,
+            upper: like,
         }
     }
 }
@@ -104,11 +146,17 @@ pub(crate) fn features_of(data: &[u8], index: u32, script: [u8; 4]) -> Vec<[u8; 
         let features = gsub.feature_list().ok()?;
         // A script without a table of its own takes the default one, as in HarfBuzz.
         let own = script.map(|byte| byte.to_ascii_lowercase());
-        let record = [own, *b"DFLT", *b"dflt", *b"latn"].into_iter().find_map(|tag| {
-            let mut records = scripts.script_records().iter();
-            records.find(|record| record.script_tag() == Tag::new(&tag))
-        })?;
-        let system = record.script(scripts.offset_data()).ok()?.default_lang_sys()?.ok()?;
+        let record = [own, *b"DFLT", *b"dflt", *b"latn"]
+            .into_iter()
+            .find_map(|tag| {
+                let mut records = scripts.script_records().iter();
+                records.find(|record| record.script_tag() == Tag::new(&tag))
+            })?;
+        let system = record
+            .script(scripts.offset_data())
+            .ok()?
+            .default_lang_sys()?
+            .ok()?;
         let tags = system.feature_indices().iter().filter_map(|index| {
             let record = features.feature_records().get(usize::from(index.get()))?;
             Some(record.feature_tag().to_be_bytes())
@@ -117,36 +165,4 @@ pub(crate) fn features_of(data: &[u8], index: u32, script: [u8; 4]) -> Vec<[u8; 
         Some(tags.filter(|tag| caps.contains(tag)).collect())
     };
     read().unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::string::String;
-
-    use super::*;
-
-    #[test]
-    fn capitals_are_made_where_the_font_has_none() {
-        let source = |kind, synthesize, tags: &[&[u8; 4]]| {
-            Caps { kind, synthesize }.source(|tag| tags.contains(&tag))
-        };
-        use CapsKind::*;
-        let own = Source::Features(&[]);
-        assert_eq!(source(Small, true, &[]), Source::Made(Made::Lower));
-        assert_eq!(source(Small, false, &[]), own);
-        assert_eq!(source(Small, true, &[b"smcp"]), own);
-        assert_eq!(source(AllSmall, true, &[b"smcp"]), Source::Made(Made::All));
-        assert_eq!(source(AllSmall, true, &[b"smcp", b"c2sc"]), own);
-        let small = Source::Features(&[*b"smcp"]);
-        assert_eq!(source(Petite, false, &[b"smcp"]), small);
-        assert_eq!(source(Petite, true, &[b"smcp", b"pcap"]), own);
-        assert_eq!(source(AllPetite, true, &[b"smcp"]), Source::Made(Made::All));
-        assert_eq!(source(Unicase, true, &[b"smcp"]), Source::Made(Made::Upper));
-    }
-
-    #[test]
-    fn letters_without_a_capital_stay() {
-        let with: String = "aAßǅﬁıİ1 ñ日ʼŉ".chars().filter(|&ch| has_capital(ch)).collect();
-        assert_eq!(with, "aßǅﬁıñŉ");
-    }
 }

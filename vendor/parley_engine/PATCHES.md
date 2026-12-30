@@ -37,6 +37,7 @@ languages that Chromium has them for with `line-break: auto` and `loose`.
 found by laying each one out in Chromium 159. `ShapedCluster::is_expandable_after`
 tells the clusters beside one.
 
-`caps.rs` is new. Where a font has no small capitals, a run is split into the
-letters that get them and the rest, and the letters are shaped as capitals of a
-smaller size, by `ShapeOptions::caps`. `ShapedRun::font_size` has that size.
+`caps.rs` is new. `ShapeOptions::caps` asks for small capitals, which come from
+the features of the font or, where it has none, are made: a run is split into
+the letters that get them and the rest, and the letters are shaped as capitals
+of a smaller size. `ShapedRun::font_size` has that size.

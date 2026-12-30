@@ -14,7 +14,7 @@ use crate::{
     lru_cache::LruCache,
     shape::{
         CharCluster, cache,
-        caps::{self, Caps, CapsKind, Made, Source},
+        caps::{self, Caps, CapsKind, Case, Part, Plan},
     },
 };
 
@@ -43,7 +43,7 @@ pub struct ShapeOptions<'a> {
     pub features: &'a [FontFeature],
     /// The font variations that are constant over an item.
     pub variations: &'a [FontVariation],
-    /// Vellium: the small capitals to make if the font has none.
+    /// Vellium: the small capitals to shape an item with.
     pub caps: Caps,
 }
 
@@ -348,7 +348,7 @@ fn shape_segment(
                           font: &FontInstance,
                           range: TextRange,
                           options: &ShapeOptions<'_>,
-                          capitals: bool| {
+                          case: Case| {
         // Create harfrust font instance
         let base_font = scx.shape_data_cache.entry(
             cache::ShapeDataKey::new(font.font.data.id(), font.font.index),
@@ -419,12 +419,14 @@ fn shape_segment(
             //
             // A tab takes the glyph of a space, as fonts have none for it.
             let ch = if ch == '\t' { ' ' } else { ch };
-            if capitals {
-                for ch in ch.to_uppercase() {
-                    buffer.push(ch.into(), i as u32);
-                }
-            } else {
-                buffer.push(ch.into(), i as u32);
+            match case {
+                Case::Same => buffer.push(ch.into(), i as u32),
+                Case::Upper => ch
+                    .to_uppercase()
+                    .for_each(|ch| buffer.push(ch.into(), i as u32)),
+                Case::Lower => ch
+                    .to_lowercase()
+                    .for_each(|ch| buffer.push(ch.into(), i as u32)),
             }
         }
 
@@ -472,30 +474,32 @@ fn shape_segment(
         if options.caps.kind == CapsKind::Normal
             || char_info[range.char_range.start].is_inline_object()
         {
-            return shape_part(scx, font, range, options, false);
+            return shape_part(scx, font, range, options, Case::Same);
         }
         let script = segment.script.to_bytes();
         let key = cache::ShapeDataKey::new(font.font.data.id(), font.font.index);
         let has = scx.caps_cache.entry(cache::CapsKey::new(key, script), || {
             caps::features_of(font.font.data.as_ref(), font.font.index, script)
         });
-        let made = match options.caps.source(|tag| has.contains(tag)) {
-            Source::Made(made) => made,
-            Source::Features(tags) => {
-                let count = scx.features.len();
-                scx.features.extend(
-                    tags.iter()
-                        .map(|tag| harfrust::Feature::new(harfrust::Tag::new(tag), 1, ..)),
-                );
-                shape_part(scx, font, range, options, false);
-                scx.features.truncate(count);
-                return;
-            }
-        };
+        let plan = options.caps.plan(|tag| has.contains(tag));
         let small = ShapeOptions {
             font_size: caps::size(options.font_size),
             point_size: caps::size(options.point_size),
             ..*options
+        };
+        let mut shape = |range: TextRange, part: Part| {
+            // Features that the item asks for by name come later and win.
+            let count = part.features.len();
+            let own = part.features.iter();
+            let own = own.map(|tag| harfrust::Feature::new(harfrust::Tag::new(tag), 1, ..));
+            scx.features.splice(..0, own);
+            let options = if part.small { &small } else { options };
+            shape_part(scx, font, range, options, part.case);
+            scx.features.drain(..count);
+        };
+        let (lower_part, upper_part) = match plan {
+            Plan::Whole(part) => return shape(range, part),
+            Plan::Split { lower, upper } => (lower, upper),
         };
         // Letters with a capital are apart from the rest, and marks stay with their letter.
         let mut start = (range.byte_range.start, range.char_range.start);
@@ -506,13 +510,7 @@ fn shape_segment(
                 char_range: start.1..end.1,
             };
             start = end;
-            let is_small = match made {
-                Made::Lower => lower,
-                Made::All => true,
-                Made::Upper => !lower,
-            };
-            let options = if is_small { &small } else { options };
-            shape_part(scx, font, range, options, lower && made != Made::Upper);
+            shape(range, if lower { lower_part } else { upper_part });
         };
         let chars = text[range.byte_range.clone()].char_indices();
         for ((byte, ch), char) in chars.zip(range.char_range.clone()) {

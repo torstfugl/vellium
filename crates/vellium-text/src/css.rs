@@ -174,26 +174,7 @@ fn font_variant_ligatures(input: stylo::FontVariantLigatures, out: &mut Vec<parl
     }
 }
 
-/// Map the `font-variant-caps` property to OpenType features.
-fn font_variant_caps(input: stylo::FontVariantCaps, out: &mut Vec<parley::FontFeature>) {
-    match input {
-        stylo::FontVariantCaps::Normal => {}
-        stylo::FontVariantCaps::SmallCaps => out.push(feature(b"smcp", 1)),
-        stylo::FontVariantCaps::AllSmallCaps => {
-            out.push(feature(b"smcp", 1));
-            out.push(feature(b"c2sc", 1));
-        }
-        stylo::FontVariantCaps::PetiteCaps => out.push(feature(b"pcap", 1)),
-        stylo::FontVariantCaps::AllPetiteCaps => {
-            out.push(feature(b"pcap", 1));
-            out.push(feature(b"c2pc", 1));
-        }
-        stylo::FontVariantCaps::Unicase => out.push(feature(b"unic", 1)),
-        stylo::FontVariantCaps::TitlingCaps => out.push(feature(b"titl", 1)),
-    }
-}
-
-/// The small capitals to make for a font that has none.
+/// The small capitals that `font-variant-caps` asks for.
 fn caps(font: &stylo::Font) -> parley::Caps {
     use parley::CapsKind;
     parley::Caps {
@@ -294,7 +275,9 @@ fn font_features(font_styles: &stylo::Font) -> Vec<parley::FontFeature> {
     let mut features = Vec::new();
 
     self::font_variant_ligatures(font_styles.font_variant_ligatures, &mut features);
-    self::font_variant_caps(font_styles.font_variant_caps, &mut features);
+    if font_styles.font_variant_caps == stylo::FontVariantCaps::TitlingCaps {
+        features.push(feature(b"titl", 1));
+    }
     self::font_variant_numeric(font_styles.font_variant_numeric, &mut features);
     self::font_variant_east_asian(font_styles.font_variant_east_asian, &mut features);
     self::font_variant_position(font_styles.font_variant_position, &mut features);
