@@ -429,7 +429,7 @@ impl Spawn {
                 Ok(mut realm) => {
                     realm.run(&mut isolate, &inbox);
                     if let Some(inspector) = &inspector {
-                        v8::scope!(let scope, &mut isolate);
+                        v8::scope!(let scope, &mut *isolate);
                         let context = Local::new(scope, &realm.context);
                         let scope = &mut v8::ContextScope::new(scope, context);
                         inspector.context_destroyed(scope, context);

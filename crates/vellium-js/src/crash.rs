@@ -2,6 +2,8 @@
 use std::{ffi::CStr, process};
 use vellium_native::crash;
 
+use crate::context_slots::KeyedIsolate;
+
 /// Register process-wide V8 CHECK failures during platform initialization.
 pub fn install_fatal_handler() {
     v8::V8::set_fatal_error_handler(|file: &str, line, message: &str| {
@@ -13,10 +15,10 @@ pub fn install_fatal_handler() {
     });
 }
 
-pub(crate) fn new_isolate(params: v8::CreateParams) -> v8::OwnedIsolate {
+pub(crate) fn new_isolate(params: v8::CreateParams) -> KeyedIsolate {
     let mut isolate = v8::Isolate::new(params);
     isolate.set_oom_error_handler(oom);
-    isolate
+    KeyedIsolate::new(isolate)
 }
 
 extern "C" fn oom(location: *const std::ffi::c_char, details: &v8::OomDetails) {
@@ -56,7 +58,7 @@ mod tests {
             ));
             crate::initialize_test_v8();
             let mut isolate = new_isolate(v8::CreateParams::default().heap_limits(0, 16 << 20));
-            v8::scope!(let scope,&mut isolate);
+            v8::scope!(let scope, &mut *isolate);
             let context = v8::Context::new(scope, Default::default());
             let scope = &mut v8::ContextScope::new(scope, context);
             let source = v8::String::new(

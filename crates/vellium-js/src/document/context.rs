@@ -71,7 +71,7 @@ extern "C" fn fully_collected(
 pub(super) struct DocumentIsolate<'engine> {
     pub(super) frames: Option<Box<super::frames::FrameTree<'engine>>>,
     pub(super) inspector: Option<Rc<crate::inspector::InspectorSession>>,
-    v8: v8::OwnedIsolate,
+    v8: crate::context_slots::KeyedIsolate,
     // Context bindings point into these allocations. Drop the isolate first.
     bridges: BTreeMap<ContextKey, Pin<Box<RefCell<Bridge<'engine>>>>>,
 }
@@ -145,7 +145,7 @@ impl<'engine> DocumentIsolate<'engine> {
         realm: &mut Realm,
         run: impl FnOnce(&mut PinScope<'_, '_>, &mut Realm) -> T,
     ) -> T {
-        v8::scope!(let scope, &mut self.v8);
+        v8::scope!(let scope, &mut *self.v8);
         let context = Local::new(scope, &realm.context);
         let scope = &mut v8::ContextScope::new(scope, context);
         run(scope, realm)
@@ -170,7 +170,7 @@ impl<'engine> DocumentIsolate<'engine> {
         init: RealmInit<'_, 'engine>,
         child: bool,
     ) -> Result<Realm, DocumentError> {
-        v8::scope!(let scope, &mut self.v8);
+        v8::scope!(let scope, &mut *self.v8);
         let context = v8::Context::new(scope, Default::default());
         let scope = &mut v8::ContextScope::new(scope, context);
         if !child && let Some(inspector) = &self.inspector {
