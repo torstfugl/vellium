@@ -78,6 +78,9 @@ struct LineState {
     /// being triggered on the cluster after the linebreak.
     text_wrap_mode: TextWrapMode,
 
+    /// Vellium: the same for overflow-wrap, as Chromium goes by the text before a break.
+    overflow_wrap: OverflowWrap,
+
     /// The number of word separators appended to the line so far.
     ///
     /// These are the line's justification opportunities, before subtracting those that end up in
@@ -1290,6 +1293,8 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         // Lag text_wrap_mode style by one atom
                         let text_wrap_mode = self.state.line.text_wrap_mode;
                         self.state.line.text_wrap_mode = style.text_wrap_mode;
+                        let overflow_wrap = self.state.line.overflow_wrap;
+                        self.state.line.overflow_wrap = style.overflow_wrap;
 
                         // Take mandatory line breaks before checking for line wrapping.
                         if is_newline {
@@ -1329,7 +1334,7 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             }
                         } else if
                         // This text can contribute "emergency" line breaks.
-                        style.overflow_wrap != OverflowWrap::Normal
+                        overflow_wrap != OverflowWrap::Normal
                         && text_wrap_mode == TextWrapMode::Wrap
                         // If we're at the start of the line, this particular atom will never fit, so it's not a valid emergency break opportunity.
                         && self.state.line.x != 0.0

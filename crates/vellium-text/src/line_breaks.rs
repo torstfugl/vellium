@@ -58,7 +58,7 @@ impl LineBreaks {
         let mut styles = Vec::new();
         for (range, style) in spans {
             if style.word_break == WordBreak::BreakAll || style.line_break == LineBreak::Anywhere {
-                breaks.anywhere.push(range.clone());
+                breaks.anywhere.push(breaks_after(text, &range));
             }
             if !style.soft_hyphens {
                 breaks.unhyphenated.push(range.clone());
@@ -107,6 +107,22 @@ impl LineBreaks {
     }
 }
 
+/// Where the breaks are that go by the style of the text in `range`. As in
+/// Chromium, that is the text before a break, whatever edges are between.
+fn breaks_after(text: &str, range: &Range<usize>) -> Range<usize> {
+    let next = |at: usize| {
+        let mut chars = text[at..].char_indices();
+        let after = chars.find(|&(_, char)| char != MARK && char != OBJECT);
+        after.map_or(text.len(), |(offset, char)| at + offset + char.len_utf8())
+    };
+    let start = if range.start == 0 {
+        0
+    } else {
+        next(range.start)
+    };
+    start..next(range.end)
+}
+
 /// Whether a line can wrap at each byte offset next to an edge of an inline
 /// box. Like Chromium, this looks at the text without the edges, and wraps
 /// after the ones that end a box and ahead of the ones that start one.
@@ -132,7 +148,10 @@ fn wraps_at_edges<B: Brush>(
         if style.white_space_collapse == WhiteSpaceCollapse::BreakSpaces {
             break_spaces.push(range.clone());
         }
-        configs.push((range, config(style)));
+        let range = breaks_after(&plain, &range);
+        if !range.is_empty() {
+            configs.push((range, config(style)));
+        }
     }
     let (breaks, around) = (breaks.clone(), plain.clone());
     let in_text = move |mut context: LineBreakContext| {

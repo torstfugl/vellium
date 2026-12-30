@@ -456,6 +456,8 @@ struct ContentWidthsMeasurer {
     hangs_conditionally: bool,
 
     text_wrap_mode: TextWrapMode,
+    /// Vellium: that of the text before, which is what Chromium goes by.
+    overflow_wrap: OverflowWrap,
 
     /// Vellium: the advance of the hyphen that a line shows if it wraps here.
     hyphen: f32,
@@ -477,6 +479,7 @@ impl ContentWidthsMeasurer {
             running_hanging_whitespace: 0.,
             hangs_conditionally: false,
             text_wrap_mode: TextWrapMode::Wrap,
+            overflow_wrap: OverflowWrap::Normal,
             soft_indent: indent_options.indent_following_soft_wrap_break(indent_amount),
             hard_indent: indent_options.indent_following_forced_line_break(indent_amount),
             line_has_content: false,
@@ -620,9 +623,11 @@ impl ContentWidthsMeasurer {
                 skip_atom = false;
                 let prev_text_wrap_mode = self.text_wrap_mode;
                 self.text_wrap_mode = style.text_wrap_mode;
+                let overflow_wrap = self.overflow_wrap;
+                self.overflow_wrap = style.overflow_wrap;
                 if prev_text_wrap_mode == TextWrapMode::Wrap
                     && (cluster.is_soft_wrap_opportunity_before()
-                        || style.overflow_wrap == OverflowWrap::Anywhere)
+                        || overflow_wrap == OverflowWrap::Anywhere)
                 {
                     self.soft_break(i != empty_at);
                 }

@@ -35,3 +35,6 @@ The source is from the crates.io release at Parley commit
 - `inline_box.rs`, `line_break.rs`: an out-of-flow box with a height makes its
   line as high as a box without any width does. With `InlineBox::opens` it goes
   to the next line where the text wraps between it and the text after it.
+- `analysis.rs`, `line_break.rs`, `data.rs`: `word-break`, `line-break` and
+  `overflow-wrap` of the text before a break decide about it, not those of the
+  text after it.

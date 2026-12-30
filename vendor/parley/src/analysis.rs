@@ -49,6 +49,15 @@ pub(crate) fn analyze_text<B: Brush>(
         }
     }
 
+    // Vellium: a break goes by the text before it, as in Chromium.
+    let after_next = |at: usize| match at {
+        0 => 0,
+        _ => at + text[at..].chars().next().map_or(0, char::len_utf8),
+    };
+    for (range, _) in &mut lcx.line_break {
+        *range = after_next(range.start)..after_next(range.end);
+    }
+
     let options = AnalysisOptions {
         base_direction,
         line_break: &lcx.line_break,
