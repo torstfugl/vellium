@@ -188,8 +188,11 @@ pub(crate) fn overflow(
         } else if line_end > port.max_x() + LEAST {
             end = end.max(line_end);
         }
-        top = top.min(origin.y + metrics.content_block_min_coord);
-        bottom = bottom.max(origin.y + metrics.content_block_max_coord);
+        // Glyphs that reach past a small line height scroll no text area.
+        if single_line {
+            top = top.min(origin.y + metrics.content_block_min_coord);
+            bottom = bottom.max(origin.y + metrics.content_block_max_coord);
+        }
     }
     Rect::new(
         start,
