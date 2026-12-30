@@ -51,6 +51,11 @@ pub trait FlexboxContainerStyle: CoreStyle {
 
 /// The set of styles required for a Flexbox item (child of a Flexbox container)
 pub trait FlexboxItemStyle: CoreStyle {
+    /// Vellium: whether the item is a table, which is never smaller than its content.
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        false
+    }
     /// Sets the initial main axis size of the item
     #[inline(always)]
     fn flex_basis(&self) -> Dimension {

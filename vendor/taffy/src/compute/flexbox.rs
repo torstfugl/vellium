@@ -26,11 +26,15 @@ use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
 use super::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+use super::common::table::{hold_table_height, hold_table_width};
 
 /// The intermediate results of a flexbox calculation for a single item
 struct FlexItem {
     /// The identifier for the associated node
     node: NodeId,
+
+    /// Vellium: whether the item is a table
+    is_table: bool,
 
     /// The order of the node relative to it's siblings
     order: u32,
@@ -871,6 +875,7 @@ fn generate_anonymous_flex_items(
             };
             FlexItem {
                 node: child,
+                is_table: child_style.is_table(),
                 order: index as u32,
                 size: child_style
                     .size()
@@ -1013,6 +1018,9 @@ fn determine_flex_base_size(
     let dir = constants.dir;
 
     for child in flex_items.iter_mut() {
+        if child.is_table {
+            hold_table_width(tree, child.node, constants.node_inner_size, &mut child.min_size);
+        }
         let child_style = tree.get_flexbox_child_style(child.node);
 
         // Parent size for child sizing
@@ -1231,6 +1239,17 @@ fn determine_flex_base_size(
         child.inner_flex_basis = child.flex_basis - padding_border_sum;
 
         let padding_border_axes_sums = (child.padding + child.border).sum_axes().map(Some);
+
+        if child.is_table && constants.is_column {
+            hold_table_height(
+                tree,
+                child.node,
+                child_known_dimensions.width,
+                cross_axis_available_space,
+                child_parent_size,
+                &mut child.min_size,
+            );
+        }
 
         // Note that it is important that the `parent_size` parameter in the main axis is not set for this
         // function call as it used for resolving percentages, and percentage size in an axis should not contribute
@@ -2038,6 +2057,17 @@ fn determine_hypothetical_cross_size(
 
     for child in line.items.iter_mut() {
         let padding_border_sum = (child.padding + child.border).cross_axis_sum(constants.dir);
+
+        if child.is_table && constants.is_row {
+            hold_table_height(
+                tree,
+                child.node,
+                Some(child.target_size.width),
+                child.target_size.width.into(),
+                item_parent_size(constants),
+                &mut child.min_size,
+            );
+        }
 
         // An item that will be stretched to a line whose cross size is already known is not measured: its
         // hypothetical cross size would be used neither for the line nor for the item

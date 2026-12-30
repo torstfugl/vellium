@@ -24,6 +24,7 @@ use super::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution, finalize_scrollable_overflow,
 };
 use super::common::sizing_keyword::resolve_absolute_sizing_keywords;
+use super::common::table::{hold_table_height, hold_table_width};
 
 /// Resolve the final static offset of an out-of-flow box from its static position, given the
 /// box's final size and resolved margins.
@@ -681,6 +682,15 @@ pub(crate) fn layout_oof_box<Tree: LayoutContainingBlock>(
             known_dimensions =
                 known_dimensions.maybe_apply_aspect_ratio(stretch_aspect_ratio).maybe_clamp(min_size, max_size);
         }
+    }
+
+    if is_table {
+        let parent_size = area_size.map(Some);
+        hold_table_width(tree, candidate.node, parent_size, &mut min_size);
+        known_dimensions = known_dimensions.maybe_clamp(min_size, max_size);
+        let width = known_dimensions.width;
+        hold_table_height(tree, candidate.node, width, available_space.width, parent_size, &mut min_size);
+        known_dimensions = known_dimensions.maybe_clamp(min_size, max_size);
     }
 
     let final_size = match (known_dimensions.width, known_dimensions.height) {

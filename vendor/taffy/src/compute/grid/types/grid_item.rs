@@ -1,6 +1,7 @@
 //! Contains GridItem used to represent a single grid item during layout
 use super::GridTrack;
 use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+use crate::compute::common::table::{hold_table_height, hold_table_width};
 use crate::compute::grid::OriginZeroLine;
 use crate::geometry::AbstractAxis;
 use crate::geometry::{Line, Point, Rect, Size};
@@ -42,6 +43,8 @@ pub(in super::super) struct GridItem {
     pub is_compressible_replaced: bool,
     /// Whether the item is a replaced element. Such items are not stretched by `normal` alignment.
     pub is_replaced: bool,
+    /// Vellium: whether the item is a table
+    pub is_table: bool,
     /// The item's overflow style
     pub overflow: Point<Overflow>,
     /// The item's box_sizing style
@@ -128,6 +131,7 @@ impl GridItem {
             column: UNPLACED,
             is_compressible_replaced: style.is_compressible_replaced(),
             is_replaced: style.is_replaced(),
+            is_table: style.is_table(),
             overflow: style.overflow(),
             box_sizing: style.box_sizing(),
             size: style.size(),
@@ -350,7 +354,7 @@ impl GridItem {
             .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
             .maybe_apply_aspect_ratio(aspect_ratio)
             .maybe_add(box_sizing_adjustment);
-        let min_size = self
+        let mut min_size = self
             .min_size
             .maybe_resolve(grid_area_size, |val, basis| tree.calc(val, basis))
             .maybe_apply_aspect_ratio(aspect_ratio)
@@ -430,6 +434,15 @@ impl GridItem {
         let Size { width, height } = Size { width, height }.maybe_apply_aspect_ratio(aspect_ratio);
 
         // Clamp size by min and max width/height
+        if self.is_table {
+            hold_table_width(tree, self.node, grid_area_size, &mut min_size);
+            let width = width.maybe_clamp(min_size.width, max_size.width);
+            if height.is_some() {
+                let available_width =
+                    grid_area_minus_item_margins_size.width.map_or(AvailableSpace::MaxContent, Into::into);
+                hold_table_height(tree, self.node, width, available_width, grid_area_size, &mut min_size);
+            }
+        }
         let Size { width, height } = Size { width, height }.maybe_clamp(min_size, max_size);
 
         Size { width, height }
@@ -706,6 +719,9 @@ impl GridItem {
         grid_area_size: Size<Option<f32>>,
         inner_node_size: Size<Option<f32>>,
     ) -> f32 {
+        if self.is_table {
+            return self.min_content_contribution_cached(axis, tree, grid_area_size, grid_area_size);
+        }
         let padding = self.padding.resolve_or_zero(grid_area_size.width, |val, basis| tree.calc(val, basis));
         let border = self.border.resolve_or_zero(grid_area_size.width, |val, basis| tree.calc(val, basis));
         let padding_border_size = (padding + border).sum_axes();

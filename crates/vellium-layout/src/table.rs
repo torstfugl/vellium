@@ -14,10 +14,11 @@ use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
 use rustc_hash::FxHashMap;
 use taffy::{
-    AvailableSpace, Baselines, BoxSizing, Dimension, Layout, LayoutInput, LayoutOutput,
-    LayoutPartialTree, LengthPercentage, LengthPercentageAuto, Line, MaybeMath, MaybeResolve,
-    OofCandidates, OofPositioningArea, Overflow, Point, Rect, RequestedAxis, ResolveOrZero,
-    RunMode, ScrollableOverflow, Size, SizingMode, prelude::TaffyAuto, style::ExpandedDimension,
+    AvailableSpace, Baselines, BoxSizing, Dimension, Display, FlexDirection, Layout, LayoutInput,
+    LayoutOutput, LayoutPartialTree, LengthPercentage, LengthPercentageAuto, Line, MaybeMath,
+    MaybeResolve, OofCandidates, OofPositioningArea, Overflow, Point, Rect, RequestedAxis,
+    ResolveOrZero, RunMode, ScrollableOverflow, Size, SizingMode, prelude::TaffyAuto,
+    style::ExpandedDimension,
 };
 use vellium_types::{
     NodeId, Point as CssPoint, Rect as CssRect,

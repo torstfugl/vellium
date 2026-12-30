@@ -277,6 +277,11 @@ pub trait GridContainerStyle: CoreStyle {
 
 /// The set of styles required for a CSS Grid item (child of a CSS Grid container)
 pub trait GridItemStyle: CoreStyle {
+    /// Vellium: whether the item is a table, which is never smaller than its content.
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        false
+    }
     /// Defines which row in the grid the item should start and end at
     #[inline(always)]
     fn grid_row(&self) -> Line<GridPlacement<Self::CustomIdent>> {

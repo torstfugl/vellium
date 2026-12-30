@@ -1345,6 +1345,10 @@ impl<T: FlexboxContainerStyle> FlexboxContainerStyle for &'_ T {
 #[cfg(feature = "flexbox")]
 impl<S: CheapCloneStr> FlexboxItemStyle for Style<S> {
     #[inline(always)]
+    fn is_table(&self) -> bool {
+        self.item_is_table
+    }
+    #[inline(always)]
     fn flex_basis(&self) -> Dimension {
         self.flex_basis
     }
@@ -1364,6 +1368,10 @@ impl<S: CheapCloneStr> FlexboxItemStyle for Style<S> {
 
 #[cfg(feature = "flexbox")]
 impl<T: FlexboxItemStyle> FlexboxItemStyle for &'_ T {
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        (*self).is_table()
+    }
     #[inline(always)]
     fn flex_basis(&self) -> Dimension {
         (*self).flex_basis()
@@ -1580,6 +1588,10 @@ impl<T: GridContainerStyle> GridContainerStyle for &'_ T {
 #[cfg(feature = "grid")]
 impl<S: CheapCloneStr> GridItemStyle for Style<S> {
     #[inline(always)]
+    fn is_table(&self) -> bool {
+        self.item_is_table
+    }
+    #[inline(always)]
     fn grid_row(&self) -> Line<GridPlacement<S>> {
         // TODO: Investigate eliminating clone
         self.grid_row.clone()
@@ -1601,6 +1613,10 @@ impl<S: CheapCloneStr> GridItemStyle for Style<S> {
 
 #[cfg(feature = "grid")]
 impl<T: GridItemStyle> GridItemStyle for &'_ T {
+    #[inline(always)]
+    fn is_table(&self) -> bool {
+        (*self).is_table()
+    }
     #[inline(always)]
     fn grid_row(&self) -> Line<GridPlacement<Self::CustomIdent>> {
         (*self).grid_row()

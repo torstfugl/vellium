@@ -17,6 +17,7 @@ use crate::compute::common::scrollable_overflow::{
     ScrollableOverflowContainer, compute_scrollable_overflow_contribution,
 };
 use crate::compute::common::sizing_keyword::{SizingKeywordResolution, resolve_sizing_keyword};
+use crate::compute::common::table::{hold_table_height, hold_table_width};
 use crate::{AbsoluteAxis, BoxSizing, Direction, LayoutGridContainer};
 
 /// Align the grid tracks within the grid according to the align-content (rows) or
@@ -111,6 +112,7 @@ pub(super) fn align_and_position_item(
     let scrollbar_width = style.scrollbar_width();
     let aspect_ratio = style.aspect_ratio();
     let is_replaced = style.is_replaced();
+    let is_table = style.is_table();
     // Fall back to the container's justify-items/align-items if unset (`None`), and then resolve
     // writing-mode-relative self-start/self-end keywords against the item's own direction.
     // The horizontal axis is the inline axis (Taffy only supports horizontal-tb); the vertical
@@ -152,7 +154,7 @@ pub(super) fn align_and_position_item(
         .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
         .maybe_apply_aspect_ratio(aspect_ratio)
         .maybe_add(box_sizing_adjustment);
-    let min_size = style
+    let mut min_size = style
         .min_size()
         .maybe_resolve(containing_block_size, |val, basis| tree.calc(val, basis))
         .maybe_add(box_sizing_adjustment)
@@ -346,6 +348,13 @@ pub(super) fn align_and_position_item(
     let Size { width, height } = Size { width, height }.maybe_apply_aspect_ratio(aspect_ratio);
 
     // Clamp size by min and max width/height
+    if is_table {
+        let parent_size = containing_block_size.map(Some);
+        hold_table_width(tree, node, parent_size, &mut min_size);
+        let width = width.maybe_clamp(min_size.width, max_size.width);
+        let available_width = grid_area_minus_item_margins_size.width.into();
+        hold_table_height(tree, node, width, available_width, parent_size, &mut min_size);
+    }
     let Size { width, height } = Size { width, height }.maybe_clamp(min_size, max_size);
 
     // Layout node
@@ -373,7 +382,8 @@ pub(super) fn align_and_position_item(
     );
 
     // Resolve final size
-    let Size { width, height } = size.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size);
+    let Size { width, height } =
+        if is_table { layout_output.size } else { size.unwrap_or(layout_output.size).maybe_clamp(min_size, max_size) };
 
     let (x, x_margin) = align_item_within_area(
         Line { start: grid_area.left, end: grid_area.right },

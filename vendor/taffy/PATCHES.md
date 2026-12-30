@@ -52,3 +52,7 @@ with `Vellium:` marks it. The tests are in
   does.
 - `flexbox.rs`, `grid/alignment.rs`: an item with an auto margin that is larger
   than its line or area reaches out of it at the end.
+- `common/table.rs`, `flexbox.rs`, `grid/alignment.rs`, `grid/types/grid_item.rs`,
+  `oof.rs`, `style/flex.rs`, `style/grid.rs`, `style/mod.rs`: a table is never
+  smaller than its content, whatever its size, its maximum size or the box around
+  it say.

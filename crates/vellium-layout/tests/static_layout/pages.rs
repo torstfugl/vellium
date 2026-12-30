@@ -304,6 +304,11 @@ fn rows_share_the_height_of_a_table() {
 }
 
 #[test]
+fn a_table_is_no_smaller_than_its_content_as_an_item() {
+    check_cases(include_str!("table_items.jsonl"));
+}
+
+#[test]
 fn an_item_larger_than_its_place_reaches_out_at_the_end() {
     check_cases(include_str!("margins.jsonl"));
 }

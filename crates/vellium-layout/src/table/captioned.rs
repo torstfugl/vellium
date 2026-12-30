@@ -62,16 +62,39 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     let mut grid_input = input;
     grid_input.known_dimensions.width = Some(width);
     grid_input.known_dimensions_are_definite.width = true;
-    // A height of its own is for the rows, and any other is for the captions too.
-    grid_input.sizing_mode = SizingMode::InherentSize;
+    // A height of its own is for the rows, and any other is for the captions
+    // too. A box around that asks for the least height wants it without.
+    if input.available_space.height != AvailableSpace::MinContent {
+        grid_input.sizing_mode = SizingMode::InherentSize;
+    }
     let resolve = |handle, basis| calcs.resolve(handle, basis);
-    let own_height = tree[grid].style.size.height;
-    let own_height = own_height.maybe_resolve(input.parent_size.height, resolve);
-    grid_input.known_dimensions.height = input
-        .known_dimensions
-        .height
-        .filter(|_| own_height.is_none())
-        .map(|height| (height - caption_height).max(0.0));
+    let style = &tree[grid].style;
+    let parent = input.parent_size;
+    let own_height = style.size.height.maybe_resolve(parent.height, resolve);
+    // A column makes it higher or lower than that, but nothing stretches it.
+    let in_column = tree[id].parent.is_some_and(|around| {
+        let around = &tree[around].style;
+        around.display == Display::Flex
+            && matches!(
+                around.flex_direction,
+                FlexDirection::Column | FlexDirection::ColumnReverse
+            )
+    });
+    let known = input.known_dimensions.height;
+    let known = known.filter(|_| own_height.is_none() || in_column);
+    grid_input.known_dimensions.height = known.map(|height| {
+        let max = style.max_size.height.maybe_resolve(parent.height, resolve);
+        let around = match style.box_sizing {
+            BoxSizing::ContentBox => {
+                let padding = style.padding.resolve_or_zero(parent.width, resolve);
+                let border = style.border.resolve_or_zero(parent.width, resolve);
+                (padding + border).vertical_axis_sum()
+            }
+            BoxSizing::BorderBox => 0.0,
+        };
+        let max = max.map(|max: f32| max + around);
+        (height - caption_height).max(0.0).maybe_min(max)
+    });
     let grid_output = tree.compute_child_layout(grid, grid_input);
     let size = Size {
         width,
