@@ -145,7 +145,10 @@ export function implementsNode<T>(value: unknown, type: Function & { prototype: 
 
 const noChildren: readonly Node[] = [];
 
-/** What some page of these realms has made, so that others skip its bookkeeping. */
+/**
+ * What some page of these realms has made, so that others skip its bookkeeping.
+ * The hidden shadow trees of controls do not count: no script reaches their slots.
+ */
 const made = shared("document.made", () => ({ selects: false, shadows: false }));
 
 type Allocator = { nextSlot: number };
@@ -1132,7 +1135,6 @@ function shadowState(root: ShadowRoot): ShadowRootState { return shadowStates.ge
 export class ShadowRoot extends DocumentFragment {
   constructor(token: symbol, host: Element, init: ShadowRootInit) {
     if (token !== shadowToken) throw new TypeError("Illegal constructor");
-    made.shadows = true;
     const owner = host.ownerDocument;
     const id = allocate(owner);
     super(owner, id);
@@ -1237,6 +1239,7 @@ export function controlShadow(element: Element, slotNameOf?: (child: Node) => st
   shadowState(root).slotNameOf = slotNameOf;
   return root;
 }
+  made.shadows = true;
 /** Puts the children in the slots that are theirs now, after the slots or their names changed. */
 export { assignSlottablesForTree as assignSlots };
 
@@ -5140,7 +5143,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
   }
   const reacts = customElementsActive.enabled || nodeState(child).reacts;
   if (inserted) {
-    if (made.shadows) insertedIntoSlots(parent, child);
+    if (feedsSlots(nodeState(parent))) insertedIntoSlots(parent, child);
     // A framework builds its tree from the leaves up, so each node would be
     // visited again for every one above it.
     if (!reacts) return;
@@ -5178,7 +5181,7 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
     if (modals?.length) {
       for (const dialog of [...modals]) if (shadowIncludingContains(child, dialog)) leaveModal(dialog);
     }
-    if (made.shadows) removedFromSlots(parent, child);
+    if (feedsSlots(nodeState(parent))) removedFromSlots(parent, child);
     const parentConnected = customElementsActive.enabled && parent.isConnected;
     if (implementsNode(child, HTMLIFrameElement)) disconnectFrame(child);
     if (isSheetOwner(child)) removeSheet(child);
@@ -5212,6 +5215,9 @@ function treeChanged(parent: Node, child: Node, inserted: boolean): void {
 // assigned nodes to the engine whenever they change.
 
 type SlotState = { assigned: Node[]; manual: Node[] };
+/** Whether an edit of the node's children can change what a slot has. */
+function feedsSlots(state: NodeState): boolean { return made.shadows || state.shadow !== undefined; }
+
 const slotStates = shared("document.slotStates", () => new WeakMap<Element, SlotState>());
 const noSlotState: SlotState = { assigned: [], manual: [] };
 
@@ -6323,7 +6329,7 @@ function cloneChildren(source: Node, clone: Node, targetDoc: Document, upgrade: 
   for (const child of childrenOf(source)) {
     const item = cloneNodeInto(child, targetDoc, true, upgrade);
     // A new node in a new one needs nothing but the link, unless `treeChanged` has something to do.
-    if (type === NodeType.Document || state.reacts || nodeState(item).reacts || made.selects || made.shadows ||
+    if (type === NodeType.Document || state.reacts || nodeState(item).reacts || made.selects || feedsSlots(state) ||
         customElementsActive.enabled) {
       clone.appendChild(item);
       continue;
@@ -6494,7 +6500,8 @@ function newChildState(parent: Node, child: Node): NodeState | undefined {
 function replaceWithNew(parent: Node, child: Node, old: Node): boolean {
   const state = newChildState(parent, child);
   const oldState = nodeState(old);
-  if (state === undefined || oldState.reacts || made.selects || made.shadows || customElementsActive.enabled) return false;
+  if (state === undefined || oldState.reacts || made.selects || feedsSlots(nodeState(parent)) ||
+      customElementsActive.enabled) return false;
   const document = ownerOf(parent);
   const { active } = documents.get(document)!;
   if (active !== null && shadowIncludingContains(old, active) || selectionAtControl(document)) return false;
@@ -6581,7 +6588,7 @@ function insertFragment(parent: Node, fragment: Node, before: Node | null): bool
   if (state?.type !== NodeType.DocumentFragment || state.host !== undefined || state.reacts || !state.children?.length ||
       parentState.type !== ELEMENT || parentState.reacts && implementsNode(parent, HTMLStyleElement) ||
       state.owner !== parentState.owner || before !== null && nodes.find(before)?.parent !== parent ||
-      made.selects || made.shadows || customElementsActive.enabled || observing.started || hasNodeIterators() ||
+      made.selects || feedsSlots(parentState) || customElementsActive.enabled || observing.started || hasNodeIterators() ||
       shadowIncludingContains(fragment, parent)) return false;
   const journal = journalFor(parent);
   const tracker = journal?.nodes;
