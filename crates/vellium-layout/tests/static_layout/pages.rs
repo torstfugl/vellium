@@ -349,6 +349,11 @@ fn widths_by_content_limit_boxes_as_in_chromium() {
 }
 
 #[test]
+fn controls_and_boxes_stand_on_lines_as_in_chromium() {
+    check_cases(include_str!("controls.jsonl"));
+}
+
+#[test]
 fn a_line_follows_the_alignment_of_a_box_on_it() {
     let pack = Fixture::new("body { margin: 0; font: 15px/20px sans-serif }").pack();
     let (send, _updates) = resource_channel();

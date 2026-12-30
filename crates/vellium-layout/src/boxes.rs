@@ -315,6 +315,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             Content::Container,
         );
         self.tree[id].hangs_marker = !self.markers.is_empty();
+        self.tree[id].button = self.document.html_element(owner) == Some("button");
         if css.get_display().inside() == DisplayInside::Table {
             let children = self.table_children(owner);
             self.make_table(id, owner, children);

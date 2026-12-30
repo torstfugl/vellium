@@ -2058,6 +2058,7 @@ impl BoxTree<'_> {
                 self.compute_child_layout(child, constraints);
             }
             let visible_overflow = matches!(self[child].content, Content::Control(_))
+                || self[child].button
                 || (style.overflow.x == taffy::Overflow::Visible
                     && style.overflow.y == taffy::Overflow::Visible);
             // A size-only Taffy pass can omit an inline block's natural
@@ -2133,6 +2134,13 @@ impl BoxTree<'_> {
                 .filter(|_| visible_overflow)
                 .map(|baseline| baseline + margin.top);
             let height = (computed.size.height + margin.top + margin.bottom).max(0.0);
+            let resolve = |calc, basis| self.calcs.resolve(calc, basis);
+            if baseline.is_none() && self[child].button {
+                // One with an icon that is a block, for example.
+                let below = style.padding.bottom.resolve_or_zero(basis, resolve)
+                    + style.border.bottom.resolve_or_zero(basis, resolve);
+                baseline = Some(margin.top + computed.size.height - below);
+            }
             let css = self[child].css.clone().expect("atomic inline style");
             let around = object.around.as_ref();
             let vertical_align = around.map_or(VerticalAlign::BASELINE, |around| {

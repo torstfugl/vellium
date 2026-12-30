@@ -130,6 +130,8 @@ pub(crate) struct BoxNode {
     pub restyled: bool,
     /// Whether the marker of a list item around it went to a line in here.
     pub hangs_marker: bool,
+    /// A button, which stands on the line with its content box if it has no text.
+    pub button: bool,
     /// The update that built this box or last kept it in a rebuilt parent.
     pub epoch: u32,
     /// The update that built it.
@@ -711,6 +713,7 @@ impl<'a> BoxTree<'a> {
             in_inline: false,
             restyled: false,
             hangs_marker: false,
+            button: false,
             epoch,
             built: epoch,
             fresh: true,

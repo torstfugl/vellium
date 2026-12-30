@@ -499,8 +499,14 @@ pub fn style(
     let font_size = font_styles.font_size.used_size.0.px();
     let line_height = match font_styles.line_height {
         stylo::LineHeight::Normal => parley::LineHeight::NORMAL,
-        stylo::LineHeight::Number(num) => parley::LineHeight::FontSizeRelative(num.0),
-        stylo::LineHeight::Length(value) => parley::LineHeight::Absolute(value.0.px()),
+        // Chromium's lines are whole 64ths of a pixel high. It cuts off what a number
+        // gives and rounds a length, which adds up over a long text.
+        stylo::LineHeight::Number(num) => {
+            parley::LineHeight::Absolute((font_size * num.0 * 64.0 + 0.001).floor() / 64.0)
+        }
+        stylo::LineHeight::Length(value) => {
+            parley::LineHeight::Absolute((value.0.px() * 64.0).round() / 64.0)
+        }
     };
     let vertical_align = self::vertical_align(style);
 

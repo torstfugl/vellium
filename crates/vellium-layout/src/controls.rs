@@ -546,6 +546,13 @@ pub(crate) fn compute(tree: &mut BoxTree<'_>, id: Id, input: LayoutInput) -> Lay
     let style = &*tree[id].style;
     let mut output = taffy::compute_leaf_layout(input, style, resolve, |_, _| intrinsic);
     let Some(metrics) = metrics else {
+        // A checkbox stands on the line with its border box, not with its margin.
+        if native {
+            output.baselines = Baselines {
+                first: Some(output.size.height),
+                last: Some(output.size.height),
+            };
+        }
         return output;
     };
     let padding = style
