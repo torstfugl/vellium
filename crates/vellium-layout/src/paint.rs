@@ -880,6 +880,18 @@ pub(crate) fn has_own_height(css: &ComputedValues) -> bool {
         || !css.get_outline().outline_style.none_or_hidden()
 }
 
+pub(crate) fn has_margin(css: &ComputedValues) -> bool {
+    use style::Zero;
+    let margin = css.get_margin();
+    let sides = [
+        &margin.margin_top,
+        &margin.margin_right,
+        &margin.margin_bottom,
+        &margin.margin_left,
+    ];
+    sides.iter().any(|side| !side.is_zero())
+}
+
 /// Whether text of two styles, the second one in the first, needs lines of
 /// the same height.
 pub(crate) fn shares_lines(outer: &ComputedValues, inner: &ComputedValues) -> bool {

@@ -555,6 +555,10 @@ impl<'a, 'b> Builder<'a, 'b> {
                 self.align = around;
                 tokens.push(Token::Align(around));
             }
+            // Without an edge on a line, nothing else says how far it reaches.
+            let is_padded_above = edge_style
+                .as_ref()
+                .is_some_and(|style| has_edges(style, false) && !has_edges(style, true));
             // A block in it ends the line, and the tokens start again.
             let inside = &tokens[before.0.min(tokens.len())..];
             let added = &self.tree[parent].children[before.1..];
@@ -574,9 +578,12 @@ impl<'a, 'b> Builder<'a, 'b> {
                 };
                 let id = self.inline_mark(owner, &style, mark);
                 tokens.push(Token::Mark { id, opened });
-            } else if mark.is_strut
+            } else if (mark.is_strut || is_padded_above)
                 && matches!(tokens.get(open), Some(Token::Open(node)) if *node == owner)
             {
+                // The last line of the box needs the same as the first one.
+                let id = self.inline_mark(owner, &style, mark);
+                tokens.push(Token::Mark { id, opened: false });
                 let id = self.inline_mark(owner, &style, mark);
                 tokens.insert(start, Token::Strut(id));
             }
@@ -1972,6 +1979,18 @@ pub(crate) fn ordinals(document: &Document, list: NodeId) -> HashMap<NodeId, i32
         next = ordinal.saturating_add(1);
     }
     ordinals
+}
+
+/// Whether an inline box has padding or borders at its sides, or above or below.
+fn has_edges(style: &Style<style::Atom>, sides: bool) -> bool {
+    let (padding, border, margin) = (style.padding, style.border, style.margin);
+    let none = taffy::LengthPercentage::ZERO;
+    if sides {
+        [padding.left, padding.right, border.left, border.right] != [none; 4]
+            || [margin.left, margin.right] != [taffy::LengthPercentageAuto::ZERO; 2]
+    } else {
+        [padding.top, padding.bottom, border.top, border.bottom] != [none; 4]
+    }
 }
 
 /// Whether a node is a text node of collapsible whitespace only.

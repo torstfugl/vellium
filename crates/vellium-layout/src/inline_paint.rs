@@ -35,7 +35,7 @@ struct Slice {
     /// The place in the list of the inline box around this one.
     around: Option<usize>,
     /// Whether the box is as high as its font, whatever is in it. Without a
-    /// background, edges or another font in it, Chromium makes no box, and it
+    /// background, edges, another font or a box with a margin in it, Chromium makes no box, and it
     /// covers what the ones in it cover.
     own_height: bool,
 }
@@ -236,7 +236,8 @@ impl<'a> Slices<'a> {
         let mut around: Option<usize> = None;
         for (owner, css, aligned) in ancestors.into_iter().rev() {
             if let Some(around) = around.map(|around| &mut self.list[around]) {
-                around.own_height |= !paint::shares_lines(&around.css, &css);
+                around.own_height |=
+                    !paint::shares_lines(&around.css, &css) || paint::has_margin(&css);
             }
             let index = self
                 .list

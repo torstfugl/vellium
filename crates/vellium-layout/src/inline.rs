@@ -2355,11 +2355,13 @@ impl BoxTree<'_> {
                             {
                                 let baseline = self.marked_baseline(child, line.metrics(), &css);
                                 let [ascent, descent] = self.strut(&own).extent;
+                                let [above, below] =
+                                    crate::paint::vertical_edges(&own, basis.unwrap_or(0.0));
                                 boxes_reach.add(Rect {
                                     left: item.x,
                                     right: item.x,
-                                    top: baseline - ascent,
-                                    bottom: baseline + descent,
+                                    top: baseline - ascent - above,
+                                    bottom: baseline + descent + below,
                                 });
                             }
                             continue;
