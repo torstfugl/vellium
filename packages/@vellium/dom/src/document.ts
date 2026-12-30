@@ -7089,8 +7089,10 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
       const log = (willNotify: boolean) => {
         const text = typeof details?.stack === "string" ? `Uncaught ${details.stack}` : message;
         host?.logError?.(text);
-        if (willNotify && host?.mirrorReportedError) host.mirrorReportedError(error);
-        else (global.console as { error(error: unknown): void } | undefined)?.error(error);
+        // Without anything thrown there is only the message.
+        const shown = error === null && !message.startsWith("Uncaught ") ? message : error;
+        if (willNotify && host?.mirrorReportedError) host.mirrorReportedError(shown);
+        else (global.console as { error(error: unknown): void } | undefined)?.error(shown);
       };
       const notify = (prevented: boolean) => {
         try { host?.notifyScriptError?.(error, filename, lineno, colno, message, prevented); } catch { /* a retired frame has no host */ }

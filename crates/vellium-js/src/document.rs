@@ -2223,10 +2223,7 @@ impl Realm {
         if delivered.skipped {
             // The next frame delivers them, also on a page with nothing else to do.
             self.demand.request(FrameRequest::Observer);
-            report_message(
-                scope,
-                "ResizeObserver loop completed with undelivered notifications.",
-            );
+            report_resize_loop(scope);
             self.tasks.checkpoint_after_startup(scope);
         }
         Ok(delivered)
@@ -2274,6 +2271,7 @@ fn execute_script(
     pending
 }
 
+/// Reports a failure of the runtime's own.
 fn report_message(scope: &mut PinScope<'_, '_>, message: &str) {
     if scope.is_execution_terminating() {
         return;
@@ -2283,17 +2281,40 @@ fn report_message(scope: &mut PinScope<'_, '_>, message: &str) {
         return;
     };
     let error = v8::Exception::error(scope, text);
+    report_text(scope, error, empty, text);
+}
+
+/// The message of the Resize Observer specification. No script threw it, so
+/// there is no error object, and its file is the document.
+fn report_resize_loop(scope: &mut PinScope<'_, '_>) {
+    let global = scope.get_current_context().global(scope);
+    let url = get(scope, global, "location")
+        .and_then(|location| location.to_string(scope))
+        .unwrap_or_else(|| v8::String::empty(scope));
+    let message = "ResizeObserver loop completed with undelivered notifications.";
+    if let Some(text) = v8::String::new(scope, message) {
+        let null = v8::null(scope);
+        report_text(scope, null.into(), url, text);
+    }
+}
+
+/// Fires an `error` event of which `text` is the whole message.
+fn report_text<'s>(
+    scope: &mut PinScope<'s, '_>,
+    error: Local<'s, Value>,
+    file: Local<'s, v8::String>,
+    text: Local<'s, v8::String>,
+) {
     let zero = v8::Integer::new_from_unsigned(scope, 0);
     let global = scope.get_current_context().global(scope);
     if let Some(host) =
         get(scope, global, "__vellium").and_then(|host| Local::<Object>::try_from(host).ok())
         && let Ok(report) = function(scope, host, "reportScriptError")
     {
-        // A failure of the runtime's own: `message` is its whole text.
         crate::errors::call_reporting(
             scope,
             report,
-            &[error, empty.into(), zero.into(), zero.into(), text.into()],
+            &[error, file.into(), zero.into(), zero.into(), text.into()],
         );
     }
 }

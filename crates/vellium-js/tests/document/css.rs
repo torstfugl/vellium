@@ -346,7 +346,7 @@ fn observer_registrations_resize_relayout_and_queued_intersection_delivery() {
           events.push(["intersection", self === io, entry.target.id, entry.time, entry.isIntersecting,
             entry.intersectionRatio, entry.rootBounds.width, entry.intersectionRect.width]);
         }, { root: document, rootMargin: "4px 2%", threshold: [1, 0, 0.5] });
-        addEventListener("error", event => { events.push(["error", event.message]); event.preventDefault(); });
+        addEventListener("error", event => { events.push(["error", event.message, event.error, event.filename === location.href]); event.preventDefault(); });
         ro.observe(document.body, { box: "border-box" });
         ro.observe(document.body, { box: "border-box" });
         io.observe(document.body);
@@ -375,7 +375,7 @@ fn observer_registrations_resize_relayout_and_queued_intersection_delivery() {
         ]));
     assert_eq!(
         runner.eval("events").unwrap(),
-        r#"[["resize",true,true,true,100,200],["error","ResizeObserver loop completed with undelivered notifications."]]"#
+        r#"[["resize",true,true,true,100,200],["error","ResizeObserver loop completed with undelivered notifications.",null,true]]"#
     );
     runner.run_ready().unwrap();
     assert_eq!(

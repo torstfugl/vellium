@@ -397,6 +397,22 @@ fn observer_geometry_retries_shallow_resizes_and_reports_intersection_thresholds
     assert_eq!(first[1].ratio, 1.0);
     assert!(engine.intersection_entries(frame.tick.vsync).is_empty());
 
+    // Chromium lays out in 1/64 of a pixel, so this is the same height.
+    let property: Vec<_> = "height".encode_utf16().collect();
+    let height: Vec<_> = "100.005px".encode_utf16().collect();
+    engine
+        .flush(DecodedBatch {
+            records: &[
+                record(Opcode::DefineAtom, 999, 0, 3),
+                record(Opcode::SetStyle, port, 999, 1),
+            ],
+            strings: &[&property, &height],
+            staged_bytes: &[],
+        })
+        .unwrap();
+    engine.update_layout(&frame).unwrap();
+    assert!(engine.resize_entries(0).entries.is_empty());
+
     let property: Vec<_> = "height".encode_utf16().collect();
     let height: Vec<_> = "82px".encode_utf16().collect();
     engine

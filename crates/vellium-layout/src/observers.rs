@@ -143,14 +143,18 @@ impl Observers {
                 ResizeBox::BorderBox => border_size,
                 ResizeBox::DevicePixelContentBox => device_size,
             };
-            if observation.last == Some(size) {
+            let seen = LogicalSize {
+                inline_size: layout_units(size.inline_size),
+                block_size: layout_units(size.block_size),
+            };
+            if observation.last == Some(seen) {
                 continue;
             }
             if depth <= deeper_than {
                 delivery.skipped = true;
                 continue;
             }
-            observation.last = Some(size);
+            observation.last = Some(seen);
             delivery.next_depth = delivery.next_depth.min(depth);
             let content_rect = fragment.map_or_else(Rect::default, |f| {
                 Rect::new(
@@ -197,6 +201,13 @@ impl Observers {
             })
             .collect()
     }
+}
+
+/// A length in the 1/64 of a pixel that Chromium lays out in. A smaller change
+/// is none for an observer.
+fn layout_units(length: f64) -> f64 {
+    // What rounding took from a whole number of them is given back.
+    (length * 64.0 + 0.02).floor()
 }
 
 fn intersect(
