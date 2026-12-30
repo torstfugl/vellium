@@ -62,6 +62,12 @@ const BOXES = `[...document.querySelectorAll("svg [id]")].map(node => {
   return [node.id, ...[x, y, width, height].map(Math.round)];
 })`;
 
+/** Of straight lines, as Skia measures curves a little too short. */
+const LENGTHS = `["rect", "hollow", "star"].map(id => {
+  const node = document.getElementById(id), { x, y } = node.getPointAtLength(50);
+  return [node.getTotalLength(), x, y].map(value => Math.round(value * 10));
+})`;
+
 /** Moves and clicks, and reads what the page heard of each. */
 async function point(driver) {
   const seen = [];
@@ -116,6 +122,8 @@ test("the parts of an SVG are found, hovered and focused as in Chromium", {
     const both = async (read) => Promise.all(drivers.map(read));
     const [boxes, expectedBoxes] = await both((driver) => driver.eval(BOXES));
     assert.deepEqual(boxes, expectedBoxes);
+    const [lengths, expectedLengths] = await both((driver) => driver.eval(LENGTHS));
+    assert.deepEqual(lengths, expectedLengths);
     const [hits, expectedHits] = await both((driver) => driver.eval(HITS));
     assert.deepEqual(hits, expectedHits);
     const [seen, expected] = await both(point);

@@ -4,7 +4,7 @@ import { AttributeList } from "./attribute-list.js";
 import { createRecords } from "./records.js";
 import { shared, sharedSymbol } from "./related-realms.js";
 
-import { DOMMatrix, DOMRect, DOMRectList, installGeometry, rectList } from "./geometry.js";
+import { DOMMatrix, DOMPoint, DOMRect, DOMRectList, installGeometry, rectList } from "./geometry.js";
 import type { Rect } from "./geometry.js";
 import { canvasContext, canvasDataURL, canvasToBlob, resizeCanvas } from "./canvas.js";
 import type { CanvasRenderingContext2D } from "./canvas.js";
@@ -5635,6 +5635,15 @@ export class SVGGraphicsElement extends SVGElement {
   }
 }
 
+export class SVGGeometryElement extends SVGGraphicsElement {
+  getTotalLength(): number { return nativeRead(this, 28) as number; }
+
+  getPointAtLength(distance: number): DOMPoint {
+    const { x, y } = nativeRead(this, 29, Number(distance)) as Rect;
+    return new DOMPoint(x, y);
+  }
+}
+
 export class SVGSVGElement extends SVGGraphicsElement {}
 
 export class SVGTextContentElement extends SVGGraphicsElement {
@@ -5643,14 +5652,15 @@ export class SVGTextContentElement extends SVGGraphicsElement {
   }
 }
 
-const svgGraphics = new Set("a circle defs ellipse foreignObject g image line path polygon polyline rect marker pattern switch symbol use".split(" "));
+const svgGraphics = new Set("a defs foreignObject g image marker pattern switch symbol use".split(" "));
+const svgGeometry = new Set("circle ellipse line path polygon polyline rect".split(" "));
 const svgText = new Set(["text", "textPath", "tspan"]);
 
 function createElementObject(name: string, namespace: string | null, id: number, owner: Document, prefix: string | null = null,
                              override?: typeof HTMLElement): Element {
   if (namespace === SVG_NAMESPACE) {
     const type = name === "svg" ? SVGSVGElement : svgText.has(name) ? SVGTextContentElement :
-      svgGraphics.has(name) ? SVGGraphicsElement : SVGElement;
+      svgGeometry.has(name) ? SVGGeometryElement : svgGraphics.has(name) ? SVGGraphicsElement : SVGElement;
     return new type(name, namespace, id, owner, prefix);
   }
   const Type = override ?? (namespace === HTML_NAMESPACE ? (name === "template" ? TemplateElement : htmlElementTypes.get(name) ??
@@ -7189,7 +7199,7 @@ export function installDOM(global: Record<PropertyKey, unknown>, supplied?: Docu
     CSSCounterStyleRule, CSSImportRule, CSSKeyframeRule, CSSKeyframesRule, CSSNamespaceRule, CSSNestedDeclarations, CSSPropertyRule,
     CSSScopeRule, CSSStartingStyleRule,
     CSSFontFaceRule, CSSStyleRule, CSSRuleList, StyleSheetList, HTMLStyleElement, HTMLLinkElement,
-    SVGElement, SVGGraphicsElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
+    SVGElement, SVGGraphicsElement, SVGGeometryElement, SVGSVGElement, SVGTextContentElement, NodeFilter, TreeWalker, NodeIterator, DOMImplementation, Selection,
     AbstractRange, NodeRange, StaticRange, Range,
     AbortController, AbortSignal, DOMException, NodeList, HTMLCollection, DOMTokenList, MutationObserver, MutationRecord, CSSStyleDeclaration,
     HTMLElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLOptionElement, HTMLBRElement,

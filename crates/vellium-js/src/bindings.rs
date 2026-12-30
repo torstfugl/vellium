@@ -662,6 +662,11 @@ fn prepare_query(
         7 => Query::SvgBBox(id),
         8 => Query::SvgComputedTextLength(id),
         9 => Query::FocusScroll(id),
+        28 => Query::SvgLength(id),
+        29 => {
+            let length = Local::<v8::Number>::try_from(arg).ok()?.value();
+            Query::SvgPointAt(id, length)
+        }
         10 => Query::SheetRules(id),
         11 => Query::CaretRect(id, unsigned(arg)?),
         13 => Query::SheetLoaded(id),
