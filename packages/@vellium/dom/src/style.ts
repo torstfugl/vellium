@@ -60,7 +60,7 @@ const properties = new Set(`
   padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top paint-order perspective
   perspective-origin place-content place-items place-self pointer-events position position-anchor position-area
   position-try position-try-fallbacks position-try-order position-visibility quotes r resize right
-  rotate row-gap rx ry scale scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width stop-color
+  rotate row-gap rx ry scale scroll-behavior scrollbar-color scrollbar-gutter scrollbar-width shape-margin shape-outside stop-color
   stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit
   stroke-opacity stroke-width tab-size table-layout text-align text-align-last text-decoration
   text-decoration-color text-decoration-line text-decoration-skip-ink text-decoration-style text-decoration-thickness text-indent
