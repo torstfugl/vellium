@@ -872,7 +872,7 @@ impl Document {
                 && matches!(css.get_list_style_type().0, CounterStyle::Name(_))
         });
         if let Some(tracking) = &mut self.accessibility {
-            tracking.changes.restyled.extend(&counting);
+            tracking.changes.markers.extend(&counting);
         }
         self.layout_changes.styles.extend(counting);
     }

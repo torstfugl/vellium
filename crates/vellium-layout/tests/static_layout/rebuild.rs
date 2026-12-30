@@ -3630,6 +3630,27 @@ fn edits_with_overlay_scrollbars_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_MIXED_SEEDS", "3..7", Most::Mixed, true);
 }
 
+/// The marker of a list item has another text once the rule for its counter
+/// style changes.
+#[test]
+fn a_marker_reads_as_the_new_rule_for_its_counter_style_says() {
+    let mut ops = Vec::from(block(100, "li", super::BODY, "a"));
+    let rule = |symbols| {
+        let name = "@counter-style own".to_owned();
+        Op::Rule(0, 0, "", name, vec![("symbols", symbols)])
+    };
+    ops.extend([
+        Op::Style(100, "list-style-type", "own"),
+        Op::Frame(true, true),
+        rule("x yy"),
+        Op::Frame(true, true),
+        Op::DropRule(0, 0),
+        rule("z"),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
 /// What positions an inline element can have a transition of its `display`, which
 /// then takes longer to follow.
 #[test]

@@ -96,6 +96,11 @@ impl ProjectionCache {
             self.children.entry(parent).or_default().extend(change);
         }
         self.restyled.extend(changes.restyled);
+        for id in changes.markers {
+            // The style names the same counter style as before.
+            self.styles.remove(&id);
+            self.restyled.insert(id);
+        }
         for &id in &changes.released {
             self.styles.remove(&id);
             self.restyled.remove(&id);

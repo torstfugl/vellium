@@ -248,6 +248,9 @@ pub struct AccessibilityChanges {
     /// Nodes whose child list changed.
     pub children: BTreeMap<NodeId, ChildChanges>,
     pub restyled: BTreeSet<NodeId>,
+    /// List items whose markers can read differently, as a rule for counter
+    /// styles changed.
+    pub markers: BTreeSet<NodeId>,
     pub released: BTreeSet<NodeId>,
     pub rebuild_scope: bool,
     pub pending: bool,
@@ -263,6 +266,7 @@ impl AccessibilityChanges {
             self.children.entry(parent).or_default().extend(change);
         }
         self.restyled.extend(later.restyled);
+        self.markers.extend(later.markers);
         self.released.extend(later.released);
         self.rebuild_scope |= later.rebuild_scope;
         self.pending |= later.pending;
