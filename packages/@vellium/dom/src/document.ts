@@ -175,6 +175,8 @@ export type NodeTracker = {
   cleanup: FinalizationRegistry<DormantTree>;
   /** Trees that were collected, for the engine to release. */
   collected: DormantTree[];
+  /** Whether an idle callback is to release them. */
+  releasing: boolean;
   /** Nodes that may be the root of a tree that is awake. Each such root is in here. */
   roots: Node[];
   settling: boolean;
@@ -183,7 +185,7 @@ export type NodeTracker = {
 };
 
 function createTracker(journal: Journal, documentId: number): NodeTracker {
-  return { journal, documentId, slots: [], cleanup: new FinalizationRegistry(treeCollected), collected: [], roots: [], settling: false };
+  return { journal, documentId, slots: [], cleanup: new FinalizationRegistry(treeCollected), collected: [], releasing: false, roots: [], settling: false };
 }
 
 /** Runs a callback in an idle period, or once the timeout has passed. */
@@ -205,11 +207,13 @@ function treeCollected(tree: DormantTree): void {
   if (tree.ids.length === 0) return;
   collected.push(tree);
   if (whenIdle === undefined) releaseCollected(tracker, Infinity);
-  else if (collected.length === 1) releaseWhenIdle(tracker, whenIdle);
+  else if (!tracker.releasing) releaseWhenIdle(tracker, whenIdle);
 }
 
 function releaseWhenIdle(tracker: NodeTracker, whenIdle: WhenIdle): void {
+  tracker.releasing = true;
   whenIdle(() => {
+    tracker.releasing = false;
     try {
       releaseCollected(tracker, RELEASED_AT_ONCE);
       tracker.journal.flush();
@@ -516,7 +520,13 @@ function upperAscii(name: string): string {
 function allocate(document: Document): number {
   const { allocator, journal } = documents.get(document)!;
   if (journal === null || allocator === null) return 0;
-  const recycled = journal.takeRecycledNodeId();
+  let recycled = journal.takeRecycledNodeId();
+  if (recycled === undefined && journal.nodes?.whenIdle !== undefined && journal.nodes.collected.length !== 0) {
+    // Work without a pause would else take new slots for as long as it goes on.
+    releaseCollected(journal.nodes, RELEASED_AT_ONCE);
+    journal.flush();
+    recycled = journal.takeRecycledNodeId();
+  }
   if (recycled !== undefined) return recycled;
   if (allocator.nextSlot > MAX_SLOT) throw new RangeError("The document ran out of node slots");
   return allocator.nextSlot++;

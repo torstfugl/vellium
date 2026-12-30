@@ -6,7 +6,7 @@ import v8 from "node:v8";
 import vm from "node:vm";
 import { bootstrapDocument, installDOM } from "@vellium/dom";
 import { ElementState, Journal, Opcode, RECORD_BYTES } from "@vellium/dom/journal";
-import { installScriptLoader, journalFor, mutate, nodeId } from "../dist/document.js";
+import { installScriptLoader, journalFor, mutate, nodeId, releaseNodesWhenIdle } from "../dist/document.js";
 
 const names = ["div", "span", "input", "select", "option", "style", "label", "p", "svg", "x-late"];
 
@@ -375,6 +375,31 @@ test("a collected tree is released from its root down", async () => {
     journal.flush();
   }
   assert.deepEqual(released, ids);
+});
+
+test("new nodes take the ids of collected ones when no idle period comes", async () => {
+  v8.setFlagsFromString("--expose-gc");
+  const gc = vm.runInNewContext("gc");
+  const journal = new Journal((buffer, length) => new DataView(buffer, 0, length).getUint32(0, true) / RECORD_BYTES);
+  const document = bootstrapDocument(journal, 1, 0, []);
+  const waiting = [];
+  releaseNodesWhenIdle(document, { whenIdle: callback => waiting.push(callback) });
+  const slot = node => nodeId(node) & 0xff_ffff;
+  const page = () => {
+    const root = document.createElement("div");
+    for (let i = 0; i < 3000; i++) root.appendChild(document.createElement("p"));
+    return slot(root.lastChild);
+  };
+  const first = page();
+  for (let round = 0; round < 5; round++) {
+    for (let turn = 0; turn < 20 && journal.nodes.collected.length === 0; turn++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+      gc();
+    }
+    page();
+    assert.ok(slot(document.createElement("p")) <= first + 2, `round ${round}`);
+  }
+  assert.equal(waiting.length, 1, "one callback is enough");
 });
 
 test("nodes put in before the last child don't search the whole list", () => {
