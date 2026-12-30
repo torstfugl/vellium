@@ -43,6 +43,9 @@ with `Vellium:` marks it. The tests are in
   they would without the group. An empty block with `clear` asks how far
   down the floats reach in the block around the group, and the group is laid out
   again only if that answer changes.
+- `block.rs`: a box with a context of its own is aligned by `-webkit-center` or
+  `-webkit-right` in the space beside a float, and `clear` moves it below a float
+  with no width.
 - `block.rs`: a table in a box sized by its content counts with the width that it
   gets, not with its `width`.
 - `block.rs`, `traits.rs`: `last_block_child_with_height` can end the content of

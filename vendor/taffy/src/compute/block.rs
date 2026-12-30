@@ -1665,7 +1665,10 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                     // In addition to the running flag, check the float context directly:
                     // floats placed by the subtree of a preceding in-flow sibling (in the same
                     // BFC) are not reflected in the flag
-                    if has_active_floats || block_ctx.has_active_floats(min_y) {
+                    //
+                    // Vellium: a float with no width takes no space, but `clear` goes below it too.
+                    let clears = block_ctx.cleared_threshold(item.clear).is_some_and(|end| end > min_y);
+                    if has_active_floats || clears || block_ctx.has_active_floats(min_y) {
                         let x_margins = FloatInsets::new(item_non_auto_margin.left, item_non_auto_margin.right);
                         // An auto width resolves to at least the negation of the margin sum
                         // (so that the margin box width is non-negative, per CSS2 §10.3.3)
@@ -2006,8 +2009,16 @@ fn perform_final_layout_on_in_flow_children<Tree: LayoutBlockContainer>(
                         Some(_) => 0.0,
                     };
                     location.x = container_start + resolved_margin.left + inset_offset.x + offset;
-                } else if non_stretch_justify_self.is_none() && item_outer_width < container_inner_width {
-                    let free_x_space = container_inner_width - item_outer_width;
+                } else if non_stretch_justify_self.is_none() {
+                    // Vellium: here too an item next to a float aligns within the space left over.
+                    let free_x_space = if item_avoids_floats {
+                        let auto_margins =
+                            resolved_margin.horizontal_axis_sum() - item_non_auto_margin.horizontal_axis_sum();
+                        float_avoiding_width - item_layout.size.width - auto_margins
+                    } else {
+                        container_inner_width - item_outer_width
+                    }
+                    .max(0.0);
                     match (text_align, direction) {
                         (TextAlign::Auto, _) => {
                             // Do nothing
