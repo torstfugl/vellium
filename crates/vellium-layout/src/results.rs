@@ -26,7 +26,7 @@ pub(crate) struct Results {
     pub forgot: bool,
     /// The least and the greatest width of the content of a box that has a limit
     /// by content, without its limits.
-    pub content: [Option<f32>; 2],
+    pub content: Option<Box<[Option<f32>; 2]>>,
 }
 
 /// A question the parent asked, and what the box answered.

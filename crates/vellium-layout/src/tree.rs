@@ -269,7 +269,7 @@ pub(crate) enum Content {
     InlineEdge(bool),
     /// The place on the line of an inline box with nothing in it, or where one
     /// starts that has no text of its own.
-    InlineMark(crate::inline::Mark),
+    InlineMark(Box<crate::inline::Mark>),
     Inline(Box<Inline>),
     Replaced(Box<(IntrinsicSize, Replacement)>),
     Control(Box<controls::Control>),

@@ -115,7 +115,7 @@ impl BoxTree<'_> {
         );
         // Those answers are not for the parent, which asks about the box as it is.
         let kept = std::mem::take(&mut self[id].cache);
-        let mut widths = kept.content;
+        let mut widths = kept.content.as_deref().copied().unwrap_or_default();
         let mut width = |tree: &mut Self, space: AvailableSpace| {
             let slot = &mut widths[usize::from(space == AvailableSpace::MaxContent)];
             *slot.get_or_insert_with(|| (tree.content_width(id, space) - edges).max(0.0))
@@ -143,7 +143,7 @@ impl BoxTree<'_> {
         self.set_widths(id, new);
         let cache = &mut self[id].cache;
         *cache = if new == own { kept } else { Default::default() };
-        cache.content = widths;
+        cache.content = Some(Box::new(widths));
     }
 
     fn set_widths(

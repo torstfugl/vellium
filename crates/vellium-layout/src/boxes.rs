@@ -934,7 +934,7 @@ impl<'a, 'b> Builder<'a, 'b> {
             FragmentKind::Box,
             Some(css.clone()),
             Style::default(),
-            Content::InlineMark(content),
+            Content::InlineMark(Box::new(content)),
         );
         self.tree[mark].claims = taffy::ContainingBlockClaims::NONE;
         mark

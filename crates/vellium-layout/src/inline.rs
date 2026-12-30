@@ -1768,11 +1768,14 @@ impl BoxTree<'_> {
         opens: Option<parley::Opens>,
     ) -> Option<InlineBox> {
         let node = &self[id];
-        let Content::InlineMark(Mark {
+        let Content::InlineMark(mark) = &node.content else {
+            return None;
+        };
+        let Mark {
             align,
             is_strut: true,
             ..
-        }) = node.content
+        } = **mark
         else {
             return None;
         };
@@ -2507,7 +2510,7 @@ impl BoxTree<'_> {
                     if item.kind == InlineBoxKind::OutOfFlow {
                         use taffy::{AxisStaticEdge, AxisStaticPosition, OofCandidate};
                         let child = Id::from(item.id as usize);
-                        if let Content::InlineMark(mark) = self[child].content {
+                        if let Content::InlineMark(mark) = &self[child].content {
                             // Chromium scrolls to a box with something in it.
                             if !mark.empty
                                 && line.metrics().line_height > 0.0
