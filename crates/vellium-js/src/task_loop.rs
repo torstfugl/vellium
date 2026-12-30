@@ -202,8 +202,10 @@ impl TaskOrder {
             due,
             id: 0,
         });
-        let scheduled = line.scheduled.keys().next().copied();
-        usual.into_iter().chain(scheduled).min()
+        match line.scheduled.keys().next() {
+            Some(scheduled) => usual.into_iter().chain([*scheduled]).min(),
+            None => usual,
+        }
     }
 
     /// The place of the first posted task or timer, and the deadline if it is a timer.
@@ -549,7 +551,7 @@ fn throw_type_error(scope: &mut PinScope<'_, '_>, message: &str) {
 }
 
 /// A task that takes this long is one for the Long Tasks API.
-const LONG_TASK_MS: f64 = 50.0;
+pub(crate) const LONG_TASK: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The longest idle period, as the requestIdleCallback standard bounds it.
 pub const MAX_IDLE_PERIOD_MS: f64 = 50.0;
@@ -695,7 +697,9 @@ impl TaskLoop {
     /// Tells PerformanceObserver of a task from `start` until now, if it was long.
     pub(crate) fn report_if_long(&self, scope: &mut PinScope<'_, '_>, start: f64, source: &str) {
         let took = (scope.context_slot::<Queue>().unwrap().clock)() - start;
-        if took < LONG_TASK_MS || scope.get_current_context().get_microtask_queue().is_none() {
+        if took < LONG_TASK.as_secs_f64() * 1000.0
+            || scope.get_current_context().get_microtask_queue().is_none()
+        {
             return;
         }
         let report = Local::new(scope, &self.long_task);

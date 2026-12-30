@@ -6,7 +6,7 @@ use super::{
     RealmInit, ScriptSources, Sender, TASK_BUDGET, call, js_error, millis, native, network,
     report_message, wasm, worker,
 };
-use crate::task_loop::report_failures;
+use crate::task_loop::{LONG_TASK, report_failures};
 use std::sync::Arc;
 
 /// The window's own document, and its frames after it.
@@ -187,12 +187,13 @@ impl<'engine> DocumentRunner<'engine> {
     ) -> Result<(), DocumentError> {
         // Documents that were removed, whose tasks never run.
         let mut removed = Vec::new();
+        let clock = self.realm.clock.clone();
+        let mut start = clock();
         for _ in 0..MAX_TASKS {
-            let now = (self.realm.clock)();
-            if now >= deadline {
+            if start >= deadline {
                 break;
             }
-            let now = millis(now, self.realm.origin);
+            let now = millis(start, self.realm.origin);
             let mut order = self.realm.tasks.order.borrow_mut();
             let Some(turn) = order.turn(now, |id| !removed.contains(&id)) else {
                 break;
@@ -206,7 +207,9 @@ impl<'engine> DocumentRunner<'engine> {
                         let mut invoke = report_failures();
                         let ran =
                             realm.is_active(scope) && realm.tasks.run_one(scope, now, &mut invoke);
-                        if ran {
+                        // One look at the clock ends this task and starts the next.
+                        let task = std::mem::replace(&mut start, clock());
+                        if ran && start - task >= LONG_TASK {
                             realm.tasks.report_if_long(scope, now, "self");
                         }
                         ran
