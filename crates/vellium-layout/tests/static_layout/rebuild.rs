@@ -3007,15 +3007,13 @@ fn line_edits_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_LINE_SEEDS", "0..6", Most::Lines, false);
 }
 
-/// Seeds of random edits that failed before.
+/// This seed once left a line out.
 #[test]
 fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
     let pack = Fixture::new("").pack();
-    for seed in [60056] {
-        let ops = write(&pack, seed, Most::Usual);
-        let failure = outcome(&pack, &ops, 0, &mut Paths::default());
-        assert!(failure.is_none(), "seed {seed}");
-    }
+    let ops = write(&pack, 60056, Most::Usual);
+    let failure = outcome(&pack, &ops, 0, &mut Paths::default());
+    assert!(failure.is_none());
 }
 
 /// On macOS a scrollbar can come and go without a layout.

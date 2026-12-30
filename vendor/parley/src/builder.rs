@@ -518,6 +518,12 @@ fn build_into_layout<B: Brush>(
         &mut layout.data.style_metrics,
     );
 
+    // Vellium: only such text needs a look at each letter.
+    layout.data.breaks_words = lcx
+        .style_table
+        .iter()
+        .any(|style| style.overflow_wrap != crate::OverflowWrap::Normal);
+
     if text.as_bytes().contains(&b'\t') {
         layout.data.tab_stops.space =
             crate::layout::style_metrics::root_space_advance(&lcx.rcx, fcx, &lcx.style_table);

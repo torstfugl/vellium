@@ -94,8 +94,6 @@ struct LineState {
 
     /// Vellium: whether the line can wrap before the boxes right before the next text.
     opened: bool,
-    /// Vellium: whether the last atom is an inline box.
-    after_box: bool,
 }
 
 impl LineState {
@@ -106,7 +104,6 @@ impl LineState {
         self.num_word_separators = 0;
         self.hyphen = None;
         self.opened = false;
-        self.after_box = false;
     }
 }
 
@@ -1150,7 +1147,9 @@ impl<'a, B: Brush> BreakLines<'a, B> {
     pub fn break_next(&mut self) -> Option<YieldData> {
         // Vellium: most text has nothing that needs more than the source had.
         let data = &self.layout.data;
-        if data.shaped_text.is_special() || data.justify != TextJustify::Auto {
+        if data.shaped_text.is_special()
+            || data.breaks_words
+            || data.justify != TextJustify::Auto {
             self.break_next_of::<true>()
         } else {
             self.break_next_of::<false>()
@@ -1292,12 +1291,15 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                         // Lag text_wrap_mode style by one atom
                         let text_wrap_mode = self.state.line.text_wrap_mode;
                         self.state.line.text_wrap_mode = style.text_wrap_mode;
-                        let overflow_wrap = self.state.line.overflow_wrap;
-                        self.state.line.overflow_wrap = style.overflow_wrap;
-                        let after_box = std::mem::replace(
-                            &mut self.state.line.after_box,
-                            first_cluster.is_inline_object(),
-                        );
+                        // Vellium: and that of overflow_wrap.
+                        let overflow_wrap = if SPECIAL {
+                            std::mem::replace(
+                                &mut self.state.line.overflow_wrap,
+                                style.overflow_wrap,
+                            )
+                        } else {
+                            OverflowWrap::Normal
+                        };
 
                         // Take mandatory line breaks before checking for line wrapping.
                         if is_newline {
@@ -1332,7 +1334,14 @@ impl<'a, B: Brush> BreakLines<'a, B> {
                             // Vellium: a box before it can have taken the opportunity.
                             let opened = std::mem::take(&mut self.state.line.opened);
                             // One after a box without a width is one too.
-                            let has_before = self.state.line.x != 0.0 || after_box;
+                            let is_after_box = || {
+                                let index = atom.shaped_clusters_range().start;
+                                index > self.state.line.clusters.start
+                                    && self.layout.data.shaped_text.shaped_clusters()
+                                        [index as usize - 1]
+                                        .is_inline_object()
+                            };
+                            let has_before = self.state.line.x != 0.0 || is_after_box();
                             if has_before && hyphen_fits && !opened {
                                 self.state.mark_line_break_opportunity();
                                 // break_opportunity = true;
@@ -1758,7 +1767,11 @@ impl<'a, B: Brush> BreakLines<'a, B> {
         }
 
         // Vellium: lines can start between two pixels, at a 64th of one as in Chromium.
-        let in_64ths = |value: f32| (value * 64. + 0.001).floor() / 64.;
+        let in_64ths = |value: f32| {
+            let scaled = value * 64. + 0.001;
+            let whole = scaled as i32 as f32;
+            (if whole > scaled { whole - 1. } else { whole }) / 64.
+        };
         let height = in_64ths(line_box_extents.over + line_box_extents.under);
         line_box_extents.over = in_64ths(line_box_extents.over);
         line_box_extents.under = height - line_box_extents.over;

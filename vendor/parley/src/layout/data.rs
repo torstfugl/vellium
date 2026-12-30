@@ -219,6 +219,8 @@ pub(crate) struct LayoutData<B: Brush> {
     pub(crate) tab_stops: TabStops,
     /// Vellium: where justified lines get wider.
     pub(crate) justify: TextJustify,
+    /// Vellium: whether some text can break between any letters.
+    pub(crate) breaks_words: bool,
     /// Vellium: by id.
     pub(crate) aligned_groups: Arc<[AlignedGroup]>,
 
@@ -273,6 +275,7 @@ impl<B: Brush> Default for LayoutData<B> {
             indent_options: IndentOptions::default(),
             tab_stops: TabStops::default(),
             justify: TextJustify::default(),
+            breaks_words: false,
             aligned_groups: Arc::default(),
         }
     }
@@ -292,6 +295,7 @@ impl<B: Brush> LayoutData<B> {
         self.indent_options = IndentOptions::default();
         self.tab_stops = TabStops::default();
         self.justify = TextJustify::default();
+        self.breaks_words = false;
         self.aligned_groups = Arc::default();
         self.styles.clear();
         self.style_metrics.clear();
@@ -463,6 +467,7 @@ struct ContentWidthsMeasurer {
     text_wrap_mode: TextWrapMode,
     /// Vellium: that of the text before, which is what Chromium goes by.
     overflow_wrap: OverflowWrap,
+    breaks_words: bool,
 
     /// Vellium: the advance of the hyphen that a line shows if it wraps here.
     hyphen: f32,
@@ -485,6 +490,7 @@ impl ContentWidthsMeasurer {
             hangs_conditionally: false,
             text_wrap_mode: TextWrapMode::Wrap,
             overflow_wrap: OverflowWrap::Normal,
+            breaks_words: false,
             soft_indent: indent_options.indent_following_soft_wrap_break(indent_amount),
             hard_indent: indent_options.indent_following_forced_line_break(indent_amount),
             line_has_content: false,
@@ -532,6 +538,7 @@ impl ContentWidthsMeasurer {
 
     #[inline(always)]
     fn measure<B: Brush>(mut self, layout_data: &LayoutData<B>) -> ContentWidths {
+        self.breaks_words = layout_data.breaks_words;
         for item in &layout_data.items {
             match item.kind {
                 LayoutItemKind::TextRun => {
@@ -628,11 +635,12 @@ impl ContentWidthsMeasurer {
                 skip_atom = false;
                 let prev_text_wrap_mode = self.text_wrap_mode;
                 self.text_wrap_mode = style.text_wrap_mode;
-                let overflow_wrap = self.overflow_wrap;
-                self.overflow_wrap = style.overflow_wrap;
+                // Vellium: as in Chromium, the text before a break decides about it.
+                let is_anywhere = self.breaks_words
+                    && std::mem::replace(&mut self.overflow_wrap, style.overflow_wrap)
+                        == OverflowWrap::Anywhere;
                 if prev_text_wrap_mode == TextWrapMode::Wrap
-                    && (cluster.is_soft_wrap_opportunity_before()
-                        || overflow_wrap == OverflowWrap::Anywhere)
+                    && (cluster.is_soft_wrap_opportunity_before() || is_anywhere)
                 {
                     self.soft_break(i != empty_at);
                 }

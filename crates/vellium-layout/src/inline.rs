@@ -1120,6 +1120,7 @@ impl Inline {
 
     /// Adds a collapsed space. The last `ahead` objects, positioned boxes
     /// that came after it in the document, move behind it.
+    #[inline(always)]
     fn push_space(&mut self, ahead: usize, space: Space) {
         let from = self.objects.len() - ahead;
         let align = std::mem::replace(&mut self.align, space.align);
@@ -2305,7 +2306,9 @@ impl BoxTree<'_> {
                 let shaped = unbroken.take().expect("shaped text");
                 let mut layout = Arc::unwrap_or_clone(shaped.layout);
                 boxes_around = Some(shaped.boxes);
-                layout.set_aligned_groups(groups.into());
+                if !groups.is_empty() {
+                    layout.set_aligned_groups(groups.into());
+                }
                 let (indent, options) = inline.setting().apply(&mut layout, &css, basis);
                 if beside_floats {
                     let width = match (available.width, open) {

@@ -902,8 +902,10 @@ impl<'a, 'b> Builder<'a, 'b> {
 
     /// Finishes a line that a block ends.
     fn stand_all_on_line(&mut self, tokens: &mut Vec<Token>) {
+        if self.struts.open.is_empty() && self.struts.placed.is_empty() {
+            return;
+        }
         let struts = std::mem::take(&mut self.struts.open);
-        let groups = std::mem::take(&mut self.groups);
         let makes_line = tokens.iter().any(Token::makes_line);
         if makes_line {
             for strut in &struts {
@@ -911,7 +913,6 @@ impl<'a, 'b> Builder<'a, 'b> {
             }
         }
         self.struts.open = struts;
-        self.groups = groups;
         let placed = std::mem::take(&mut self.struts.placed);
         if !makes_line && !placed.is_empty() {
             tokens.retain(|token| match token {
