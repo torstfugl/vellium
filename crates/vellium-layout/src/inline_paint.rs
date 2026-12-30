@@ -14,7 +14,8 @@ use vellium_types::{
 use crate::{Css, paint, relative::Piece};
 
 pub(crate) struct Slices<'a> {
-    list: Vec<Slice>,
+    /// Few lines have parts of more.
+    list: SmallVec<[Slice; 4]>,
     with_blocks: &'a mut WithBlocks,
 }
 
@@ -51,7 +52,7 @@ pub(crate) struct PaintedSlice {
 impl<'a> Slices<'a> {
     pub fn new(with_blocks: &'a mut WithBlocks) -> Self {
         Self {
-            list: Vec::new(),
+            list: SmallVec::new(),
             with_blocks,
         }
     }
@@ -229,8 +230,8 @@ impl<'a> Slices<'a> {
 
     /// The top and bottom edges of the boxes that others can cover, if there
     /// are any with their own height.
-    fn outer_heights(&self, containing_width: f32) -> Vec<Option<[f32; 2]>> {
-        let mut outer: Vec<_> = self.list.iter().map(|slice| slice.y).collect();
+    fn outer_heights(&self, containing_width: f32) -> SmallVec<[Option<[f32; 2]>; 4]> {
+        let mut outer: SmallVec<_> = self.list.iter().map(|slice| slice.y).collect();
         if self.list.iter().all(|slice| slice.around.is_none()) {
             return outer;
         }
@@ -259,7 +260,7 @@ impl<'a> Slices<'a> {
         blank: bool,
         containing_width: f32,
         mut style: impl FnMut(&Css, [bool; 2], paint::BoxSizes) -> Arc<PaintValues>,
-    ) -> Vec<PaintedSlice> {
+    ) -> SmallVec<[PaintedSlice; 4]> {
         let outer = self.outer_heights(containing_width);
         self.list
             .into_iter()

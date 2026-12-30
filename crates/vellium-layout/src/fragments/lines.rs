@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use parley::{Alignment, Glyph, InlineBoxKind, LineMetrics, PositionedLayoutItem};
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 use style::computed_values::direction::T as Direction;
 use vellium_types::{
     NodeId, Point, Rect,
@@ -79,13 +80,10 @@ impl Emitter<'_, '_> {
         if stale && !widened || recolored && !self.recolor_line(node, &inline, around) {
             let old = recolored.then(|| self.inline_paints(&inline));
             let old_placed = std::mem::take(&mut inline.placed);
-            for placed in &old_placed {
-                if let Some(fragment) = self.fragments.nodes.get(&placed.id) {
-                    self.out.ids.retire(fragment);
-                }
-            }
+            (self.out.ids).retire_own(&self.fragments.nodes, &old_placed);
             inline.tops = Box::default();
             self.emit_lines(node, &mut inline, origin, around, old_placed.len());
+            self.out.ids.release_own();
             if let Some(old) = old {
                 self.note_inline_paints(&inline, old);
             }
@@ -957,9 +955,9 @@ struct Parts {
 struct Part {
     id: FragmentId,
     /// The inline boxes painted below the rest.
-    slices: Vec<FragmentId>,
+    slices: SmallVec<[FragmentId; 8]>,
     /// The rest, each with its place in the text.
-    rest: Vec<(usize, FragmentId)>,
+    rest: SmallVec<[(usize, FragmentId); 8]>,
 }
 
 impl Parts {
@@ -990,8 +988,8 @@ impl Part {
     fn new(id: FragmentId) -> Self {
         Self {
             id,
-            slices: Vec::new(),
-            rest: Vec::new(),
+            slices: SmallVec::new(),
+            rest: SmallVec::new(),
         }
     }
 
@@ -1003,7 +1001,8 @@ impl Part {
             self.rest.sort_by_key(|&(place, _)| place);
         }
         let place = self.rest.first().map_or(0, |&(place, _)| place);
-        let mut ids = self.slices;
+        let mut ids = Vec::with_capacity(self.slices.len() + self.rest.len());
+        ids.extend(self.slices);
         ids.extend(self.rest.into_iter().map(|(_, id)| id));
         (place, ids.into_boxed_slice())
     }

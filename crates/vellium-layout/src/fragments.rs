@@ -16,8 +16,8 @@ use vellium_text::{Fonts, TextBrush};
 use vellium_types::{
     NodeId, Point, Rect, Size,
     fragment::{
-        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, InsertionCaret,
-        PaintColor, PaintValues, PointerEvents, PropertyValues, SvgGeometry,
+        Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, Fragments,
+        InsertionCaret, PaintColor, PaintValues, PointerEvents, PropertyValues, SvgGeometry,
     },
     pages::IdSet,
     render::FontInstanceId,
@@ -52,8 +52,14 @@ const CARET: u8 = u8::MAX;
 #[derive(Debug, Default)]
 pub(crate) struct FragmentIds {
     retired: FxHashMap<IdKey, Retired>,
+    /// Those of the paragraph whose fragments are made again now, which come
+    /// after the others. It mostly takes all of them back.
+    own: Vec<Option<(IdKey, FragmentId)>>,
     last: u64,
 }
+
+/// A paragraph with more fragments finds their ids by element.
+const FEW: usize = 64;
 
 /// Ids in the order they came. Most elements have one of each kind.
 #[derive(Debug, Default)]
@@ -85,12 +91,41 @@ impl FragmentIds {
         self.retired.entry(key).or_default().push(id);
     }
 
+    /// Retires the fragments of a paragraph that is about to get others.
+    fn retire_own(&mut self, nodes: &Fragments, placed: &[Placed]) {
+        self.release_own();
+        let fragments = placed.iter().filter_map(|placed| nodes.get(&placed.id));
+        for fragment in fragments {
+            if placed.len() > FEW {
+                self.retire(fragment);
+            } else {
+                let key = (fragment.owner, fragment.kind as u8);
+                self.own.push(Some((key, fragment.id)));
+            }
+        }
+    }
+
+    /// Leaves what the paragraph did not take back to others.
+    fn release_own(&mut self) {
+        let mut own = std::mem::take(&mut self.own);
+        for (key, id) in own.drain(..).flatten() {
+            self.retire_as(key, id);
+        }
+        self.own = own;
+    }
+
     fn next(&mut self, owner: NodeId, kind: FragmentKind) -> FragmentId {
         self.next_as((owner, kind as u8))
     }
 
     fn next_as(&mut self, key: IdKey) -> FragmentId {
-        if let Some(id) = self.retired.get_mut(&key).and_then(Retired::pop) {
+        if !self.retired.is_empty()
+            && let Some(id) = self.retired.get_mut(&key).and_then(Retired::pop)
+        {
+            return id;
+        }
+        let is_known = |own: &&mut Option<_>| own.is_some_and(|(known, _)| known == key);
+        if let Some((_, id)) = self.own.iter_mut().find(is_known).and_then(Option::take) {
             return id;
         }
         self.last = self
@@ -101,6 +136,7 @@ impl FragmentIds {
     }
 
     fn unclaimed(&mut self) -> Vec<FragmentId> {
+        self.release_own();
         let ids = self.retired.drain().map(|(_, ids)| ids);
         ids.flat_map(|ids| ids.first.into_iter().chain(ids.rest))
             .collect()

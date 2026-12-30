@@ -690,11 +690,19 @@ impl Inline {
     }
 
     fn build(tokens: Vec<Token>, single_line: bool, is_control: bool) -> Self {
+        let (mut bytes, mut texts, mut edges) = (0, 0, 0);
+        for token in &tokens {
+            match token {
+                Token::Text { units, .. } => (bytes, texts) = (bytes + units.len(), texts + 1),
+                Token::Edge { .. } => (bytes, edges) = (bytes + '\u{fffc}'.len_utf8(), edges + 1),
+                _ => {}
+            }
+        }
         let mut result = Self {
-            text: Arc::default(),
-            segments: Rc::default(),
+            text: Arc::new(String::with_capacity(bytes)),
+            segments: Rc::new(Vec::with_capacity(texts)),
             sources: Arc::default(),
-            objects: Vec::new(),
+            objects: Vec::with_capacity(edges),
             block_positioned: Vec::new(),
             relatives: Vec::new(),
             clears: Box::default(),

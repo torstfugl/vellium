@@ -86,7 +86,9 @@ impl BoxIndex {
             .map(FragmentId)
             .filter(|id| anonymous.contains(id))
             .filter_map(|id| tree.nodes.get(&id));
-        for fragment in changes.removed.iter().map(AsRef::as_ref).chain(left) {
+        let removed = changes.removed.iter().map(AsRef::as_ref);
+        let removed = removed.filter(|fragment: &&Fragment| is_box(fragment.kind));
+        for fragment in removed.chain(left) {
             if let Some(boxes) = self.boxes.get_mut(&fragment.owner) {
                 boxes.retain(|&id| id != fragment.id);
                 if boxes.is_empty() {

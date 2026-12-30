@@ -152,10 +152,10 @@ struct Lines {
 impl Lines {
     fn list(&self, lister: &mut Lister) -> Vec<Listed> {
         let mut listed = Vec::new();
-        for (index, line) in self
+        for line in self
             .range
             .clone()
-            .zip(self.layout.lines().skip(self.range.start))
+            .filter_map(|index| self.layout.get(index))
         {
             listed.extend(line.items().map(|item| match item {
                 PositionedLayoutItem::GlyphRun(item) => {

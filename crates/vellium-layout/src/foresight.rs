@@ -21,7 +21,7 @@ use crate::{
 pub(crate) const LEAST: usize = 30_000;
 
 /// How much text goes to a worker at once, and how much is on its way.
-const PART: usize = 4_000;
+const PART: usize = 6_000;
 const WINDOW: usize = 12 * PART;
 
 /// After this many wrong guesses the boxes with the same styles differ.
@@ -206,6 +206,10 @@ impl BoxTree<'_> {
     }
 
     fn send_next(&mut self, foresight: &mut Foresight, group: usize, width: f32) {
+        // Threads that stay awake need not be woken for each part.
+        if foresight.out_bytes > WINDOW / 2 {
+            return;
+        }
         while foresight.out_bytes < WINDOW {
             let alike = &mut foresight.alike[group];
             let mut part = Vec::new();

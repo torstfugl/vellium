@@ -356,7 +356,13 @@ impl Fragments {
 
     pub fn insert(&mut self, id: FragmentId, fragment: Fragment) {
         self.change(id);
-        self.nodes.insert(id.0, Arc::new(fragment));
+        // One that nobody else has makes room for the new one.
+        match self.nodes.get_mut(id.0).and_then(Arc::get_mut) {
+            Some(old) => *old = fragment,
+            None => {
+                self.nodes.insert(id.0, Arc::new(fragment));
+            }
+        }
     }
 
     pub fn remove(&mut self, id: &FragmentId) -> Option<Arc<Fragment>> {
