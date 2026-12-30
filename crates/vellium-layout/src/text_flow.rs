@@ -19,7 +19,9 @@ use vellium_mirror::Document;
 use vellium_text::TextBrush;
 use vellium_types::{
     NodeId, Point, Rect,
-    fragment::{DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind},
+    fragment::{
+        DisplayKind, Fragment, FragmentId, FragmentKind, FragmentTree, PositionKind, shrink_emptied,
+    },
     pages::Pages,
 };
 
@@ -263,6 +265,7 @@ impl Flows {
                 }
             }
         }
+        shrink_emptied(&mut self.texts);
     }
 
     /// Forgets the navigation order, which also follows the document's

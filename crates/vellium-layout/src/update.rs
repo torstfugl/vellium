@@ -19,7 +19,7 @@ use vellium_mirror::{ChildChanges, ContainerSize, Document, LayoutChanges, conta
 use vellium_style::Cascade;
 use vellium_types::{
     NodeId, Size,
-    fragment::{FragmentId, FragmentKind, FragmentTree},
+    fragment::{FragmentId, FragmentKind, FragmentTree, shrink_emptied},
 };
 
 use crate::{
@@ -1257,6 +1257,7 @@ impl Update<'_> {
             tree.transformed.forget(id);
             if self.principals.get(&node.owner) == Some(&id) {
                 self.principals.remove(&node.owner);
+                shrink_emptied(&mut self.principals);
             }
             // Retire fragments in tree order, so that they go to the
             // elements' new fragments in that order.

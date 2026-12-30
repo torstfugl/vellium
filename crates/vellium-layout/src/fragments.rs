@@ -17,7 +17,8 @@ use vellium_types::{
     NodeId, Point, Rect, Size,
     fragment::{
         Edges, Fragment, FragmentContent, FragmentId, FragmentKind, FragmentTree, Fragments,
-        InsertionCaret, PaintColor, PaintValues, PointerEvents, PropertyValues, SvgGeometry,
+        InsertionCaret, KEPT_ROOM, PaintColor, PaintValues, PointerEvents, PropertyValues,
+        SvgGeometry,
     },
     pages::IdSet,
     render::FontInstanceId,
@@ -138,8 +139,13 @@ impl FragmentIds {
     fn unclaimed(&mut self) -> Vec<FragmentId> {
         self.release_own();
         let ids = self.retired.drain().map(|(_, ids)| ids);
-        ids.flat_map(|ids| ids.first.into_iter().chain(ids.rest))
-            .collect()
+        let ids = ids
+            .flat_map(|ids| ids.first.into_iter().chain(ids.rest))
+            .collect();
+        if self.retired.capacity() > KEPT_ROOM {
+            self.retired = FxHashMap::default();
+        }
+        ids
     }
 }
 
