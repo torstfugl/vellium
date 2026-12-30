@@ -258,6 +258,10 @@ impl Random {
         target
     }
 
+    fn unit(&mut self) -> &'static str {
+        self.pick(&["px", "px", "px", "vw", "vmax", "cqw", "rem"])
+    }
+
     fn declarations(&mut self) -> String {
         let number = 1 + self.below(90);
         let length = self.pick(&LENGTHS).0;
@@ -265,7 +269,7 @@ impl Random {
             0 => format!("--a: {number}px"),
             1 => "--a: var(--b)".into(),
             2 => "--b: var(--a, 5px)".into(),
-            3 => format!("--b: {number}px"),
+            3 => format!("--b: {number}{}", self.unit()),
             4 => format!("--r: {number}px"),
             5 => "--r: var(--a, 2px)".into(),
             6 => format!("{length}: var(--a, {number}px)"),
@@ -274,7 +278,7 @@ impl Random {
                 let display = self.pick(&["none", "none", "none", "contents", "inline"]);
                 format!("display: {display}")
             }
-            9 => format!("font-size: {number}px"),
+            9 => format!("font-size: {number}{}", self.unit()),
             10 => format!("{length}: 2em"),
             11 => self
                 .pick(&["direction: rtl", "color: red", "visibility: hidden"])
@@ -284,7 +288,7 @@ impl Random {
                 format!("{length}: {keyword}")
             }
             13 => format!("margin-inline-start: {number}px"),
-            _ => format!("{length}: {number}px"),
+            _ => format!("{length}: {number}{}", self.unit()),
         };
         if self.one_in(8) {
             text += " !important";
@@ -521,7 +525,7 @@ impl Cast {
                     Edit::DeleteRule(self.sheet(random), random.below(5) as usize)
                 }
                 18 if self.edits_rules && random.one_in(2) => self.adoption(random),
-                18 if self.edits_rules => Edit::Resize(random.pick(&[400.0, 800.0])),
+                18 if self.edits_rules => Edit::Resize(random.pick(&[400.0, 450.0, 800.0, 900.0])),
                 19 if self.edits_rules && random.one_in(4) => Edit::Text(CSS, random.rule(false)),
                 20.. => random.class(node),
                 _ => {
@@ -1070,6 +1074,19 @@ fn a_language_reaches_what_is_in_the_element() {
         let edits = [&language[..], &class("a"), &[Edit::Update], &class("b")].concat();
         assert_restyled(rules.each_ref().map(String::as_str), &edits);
     }
+}
+
+/// A media query changes too, so that every style is computed again.
+#[test]
+fn the_font_size_of_the_root_outlives_a_resize() {
+    let rules = [
+        "html { font-size: 10px }",
+        "span { width: 2rem }",
+        "@media (width < 500px) { span { height: 1px } }",
+    ];
+    let edits = rules.map(|rule| Edit::AddRule(SHEETS[0], 0, rule.to_owned()));
+    let resize = [Edit::Update, Edit::Resize(400.0), Edit::Update];
+    assert_restyled(["", ""], &[&edits[..], &resize].concat());
 }
 
 #[test]

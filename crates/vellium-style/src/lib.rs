@@ -457,9 +457,11 @@ impl<'a> Cascade<'a> {
             author: &guard,
             ua_or_user: &guard,
         };
-        let affected = self
-            .stylist
-            .set_device(device(media.clone(), self.font_metrics.clone()), &guards);
+        // Another device would not know the font size of the root element, which
+        // stays as it is.
+        self.stylist.device_mut().set_media_data(media.clone());
+        let device = self.stylist.device();
+        let affected = (self.stylist).media_features_change_changed_style(&guards, device);
         self.stylist.force_stylesheet_origins_dirty(affected);
         self.media = media;
         self.device_changed = true;
