@@ -27,7 +27,7 @@ the packed native runtime only (the pages need layout, input and focus). It leav
 files Chromium itself does not pass at the pinned build. What does not pass in Vellium has an entry
 in [expected-failures.json](expected-failures.json) with the reason: `command` and
 `commandfor` invokers, `interestfor`, declarative shadow DOM, element fullscreen,
-CSS anchor positioning, touch input and `document.currentScript` are not
+multi-column layout, touch input and `document.currentScript` are not
 implemented. The rest are open failures with the symptom; each fix removes its entries.
 
 The `editing-host` subset runs contenteditable reflection in Node and focus-selection and
