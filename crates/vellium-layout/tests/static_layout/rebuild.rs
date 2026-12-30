@@ -3804,6 +3804,39 @@ fn text_from_the_right_is_read_in_the_order_of_the_line() {
     ]);
 }
 
+/// A float that ends in the box after its parent is still beside that box after an
+/// edit made it as much taller as only the end of its parent shows.
+#[test]
+fn a_float_that_grows_past_its_parent_is_beside_the_next_box() {
+    check_edits(&[
+        Op::Rule(0, 1, "", ":has(.b)".into(), vec![("float", "right")]),
+        Op::Rule(
+            1,
+            1,
+            "",
+            ":not(.a)".into(),
+            vec![("white-space", "pre-wrap"), ("width", "70px")],
+        ),
+        Op::Element(102, "div"),
+        Op::Insert(5, 102, 0),
+        Op::Element(103, "div"),
+        Op::Text(104, " ".into()),
+        Op::Insert(103, 104, 0),
+        Op::Insert(5, 103, 0),
+        Op::Element(107, "div"),
+        Op::Attribute(107, "class", Some("b".into())),
+        Op::Text(108, "a".into()),
+        Op::Insert(107, 108, 0),
+        Op::Insert(102, 107, 0),
+        Op::Element(109, "span"),
+        Op::Insert(103, 109, 0),
+        Op::Frame(false, true),
+        Op::SetText(108, "layout\nblock\na\nlayout\nlayout".into()),
+        Op::Style(109, "display", "-webkit-box"),
+        Op::Frame(true, true),
+    ]);
+}
+
 /// A transition to `none` ends with that, not with a transform, filter or shadow
 /// that does nothing. Those would still hold the fixed boxes in the element.
 #[test]

@@ -372,7 +372,12 @@ impl FloatRecord {
             floats
                 .into_iter()
                 .filter(move |float| float.bottom > top && float.top <= bottom)
-                .map(move |float| Exclusion { top: float.top.max(top), bottom: float.bottom.min(bottom), ..float })
+                .map(move |float| Exclusion {
+                    top: float.top.max(top),
+                    // One that goes on is beside a box that starts where the block ends.
+                    bottom: if float.bottom > bottom { f32::INFINITY } else { float.bottom },
+                    ..float
+                })
         };
         let adjoining = |around: Option<&FloatsAround>| around.map_or([false; 2], |around| around.adjoining);
         let ends_of = |around: Option<&FloatsAround>| {
