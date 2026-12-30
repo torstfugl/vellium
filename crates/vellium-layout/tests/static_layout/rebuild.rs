@@ -2868,7 +2868,9 @@ impl Author<'_> {
         let node = &self.model.nodes[&details];
         let open = node.attribute("open").is_some();
         let shadow = node.shadow.map(|shadow| &self.model.nodes[&shadow]);
-        let content = shadow.and_then(|shadow| shadow.children.last().copied());
+        let mut slots = shadow.into_iter().flat_map(|shadow| &shadow.children);
+        let is_content = |name: &&u32| self.model.nodes[*name].attribute("part").is_some();
+        let content = slots.find(is_content).copied();
         self.push(Op::Attribute(details, "open", (!open).then(String::new)));
         if let Some(content) = content {
             self.push(Op::Attribute(content, "hidden", open.then(String::new)));
@@ -3575,6 +3577,72 @@ fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
 #[test]
 fn edits_among_everything_give_what_a_new_document_gives() {
     run_seeds("VELLIUM_JOINED_SEEDS", "0..6", Most::Joined, false);
+}
+
+/// Writes random pages with some of everything to the file `VELLIUM_PAGES`, one in
+/// each line, with the rects that all elements have, for
+/// `tests/reftests/src/joined-pages.mjs`. `VELLIUM_JOINED_SEEDS` says which.
+#[test]
+#[ignore = "writes pages to compare with chromium"]
+fn writes_pages_with_some_of_everything() {
+    let path = std::env::var("VELLIUM_PAGES").expect("VELLIUM_PAGES");
+    let seeds = std::env::var("VELLIUM_JOINED_SEEDS").expect("VELLIUM_JOINED_SEEDS");
+    let (from, to) = seeds.split_once("..").expect("a range of seeds");
+    // `joined-pages.mjs` has the same rule.
+    let pack = Fixture::new("html { font: 15px/20px Liberation Sans }").pack();
+    let mut lines = String::new();
+    for seed in from.parse::<u64>().unwrap()..to.parse().unwrap() {
+        let mut model = Model::new();
+        let mut side = Side::new(&pack);
+        for op in write(&pack, seed, Most::Joined) {
+            // The other page has no pointer, focus or typed values.
+            if !matches!(
+                op,
+                Op::State(..) | Op::Focus(..) | Op::Value(..) | Op::Scroll(..)
+            ) {
+                model.apply(&op, &mut side);
+            }
+        }
+        model.assign();
+        let mut side = Side::new(&pack);
+        model.build(&mut side);
+        side.flush();
+        let frame = settle(&mut side.engine, &model.input());
+        let nodes: Vec<_> = model
+            .all()
+            .into_iter()
+            .map(|name| {
+                let node = &model.nodes[&name];
+                let (kind, text) = match &node.kind {
+                    Kind::Element(tag) => ("element", *tag),
+                    Kind::Text(text) => ("text", text.as_str()),
+                    Kind::Shadow(_) => ("shadow", ""),
+                };
+                let rect = (kind == "element").then(|| {
+                    let query = Query::BoundingRect(side.id(name));
+                    let QueryValue::Rect(rect) = side.engine.query(&frame, query).unwrap() else {
+                        panic!("a rect")
+                    };
+                    let Rect { origin, size } = rect;
+                    [origin.x, origin.y, size.width, size.height]
+                });
+                let host = match node.kind {
+                    Kind::Shadow(host) => Some(host),
+                    _ => node.parent,
+                };
+                serde_json::json!({
+                    "name": name, "kind": kind, "text": text, "parent": host, "rect": rect,
+                    "attributes": node.attributes, "style": node.style, "adopted": node.adopted,
+                })
+            })
+            .collect();
+        let page = serde_json::json!({
+            "seed": seed, "size": [model.size.width, model.size.height], "dark": model.dark,
+            "sheets": model.sheets, "adopted": model.nodes[&DOCUMENT].adopted, "nodes": nodes,
+        });
+        writeln!(lines, "{page}").unwrap();
+    }
+    std::fs::write(path, lines).unwrap();
 }
 
 /// Runs edits that a random page was reduced to.
