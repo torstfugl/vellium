@@ -289,6 +289,8 @@ impl Emitter<'_, '_> {
             }
             // The spaces where the line wraps can be far from the text before them.
             let mut hanging = Vec::new();
+            // What the last text on the line is in, unless a box comes after it.
+            let mut last_text = None;
             let mut items = listed.is_none().then(|| line.items());
             let mut next = || match (&mut listed, &mut items) {
                 (Some(listed), _) => match listed.next()? {
@@ -305,6 +307,9 @@ impl Emitter<'_, '_> {
                 match item {
                     PositionedLayoutItem::InlineBox(item) => {
                         let child = Id::from(item.id as usize);
+                        if item.kind == InlineBoxKind::InFlow && !layout.is_rtl() {
+                            last_text = None;
+                        }
                         if item.kind == InlineBoxKind::OutOfFlow
                             && line_index + 1 < line_count
                             && inline.starts_next_line(&line, child)
@@ -393,6 +398,10 @@ impl Emitter<'_, '_> {
                             hanging.push((style_owner, inside, baseline));
                         } else {
                             slices.text(self.document, style_owner, owner, inside, baseline);
+                            // At the end of a line from the right it is on the left.
+                            if last_text.is_none() || !layout.is_rtl() {
+                                last_text = Some(style_owner);
+                            }
                         }
                         let paint = match css {
                             Some(css) => self.paints.text(css),
@@ -528,6 +537,18 @@ impl Emitter<'_, '_> {
             for (inside, space, baseline) in hanging {
                 if !slices.has(inside) {
                     slices.text(self.document, inside, owner, space, baseline);
+                }
+            }
+            if let (Some((_, marker)), Some(x)) = (last_shown, marker_x) {
+                // A `<br>` counts as the last text.
+                let end = line.text_range().end.saturating_sub(1);
+                let source = inline.sources.at_byte(end);
+                let end = source.map(|(_, source)| source.range.node);
+                let end = end.filter(|&node| self.document.html_element(node) == Some("br"));
+                let inside = end.map_or(last_text, |node| self.document.flat_parent(node));
+                if let Some(inside) = inside {
+                    let place = [x, marker.layout.width()];
+                    slices.mark(self.document, inside, owner, place);
                 }
             }
             if line_index + 1 == line_count {

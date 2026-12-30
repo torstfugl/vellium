@@ -120,6 +120,32 @@ impl<'a> Slices<'a> {
         });
     }
 
+    /// Adds the ellipsis after the last text of a clamped box, which is in the
+    /// inline box `owner`. It is right in the paragraph, but Chromium makes no
+    /// box for an inline box without a height of its own and takes the ellipsis
+    /// for a part of the text in it.
+    pub fn mark(
+        &mut self,
+        document: &Document,
+        mut owner: NodeId,
+        container: NodeId,
+        [x, width]: [f32; 2],
+    ) {
+        while owner != container
+            && let Some(css) = document.computed_style(owner)
+            && !paint::has_own_height(&css)
+        {
+            let slice = self.list.iter_mut().find(|slice| slice.owner == owner);
+            if let Some(slice) = slice {
+                slice.extend_x(x, width);
+            }
+            let Some(parent) = document.flat_parent(owner) else {
+                break;
+            };
+            owner = parent;
+        }
+    }
+
     /// Gives the inline boxes with no text of their own a height.
     /// `height` gets the baseline of text in them, if that is theirs too.
     pub fn set_heights(&mut self, mut height: impl FnMut(&Css, Option<f32>) -> [f32; 2]) {
