@@ -1,0 +1,56 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<meta charset="utf-8">
+<title>At-rules</title>
+<style>
+  body { margin: 0; font: 16px sans-serif }
+
+  /* As component libraries write a popover and a dialog that fade. */
+  .pop {
+    width: 100px; height: 40px; border: 0; padding: 0; background: #08f;
+    opacity: 0; transform: scale(.5);
+    transition: opacity .3s linear, transform .3s linear, overlay .3s allow-discrete, display .3s allow-discrete;
+  }
+  .pop:popover-open { opacity: 1; transform: scale(1) }
+  @starting-style { .pop:popover-open { opacity: 0; transform: scale(.5) } }
+  .dlg {
+    width: 100px; height: 50px; border: 0; padding: 0; background: #f80; opacity: 0;
+    transition: opacity .3s linear, display .3s allow-discrete, overlay .3s allow-discrete;
+  }
+  .dlg[open] { opacity: 1; @starting-style { opacity: 0 } }
+
+  /* As Tailwind 4 writes "opacity-0 open:opacity-100 starting:open:opacity-0 transition-all transition-discrete". */
+  @layer theme, base, components, utilities;
+  @layer utilities {
+    .opacity-0 { opacity: 0% }
+    .transition-all { transition-property: all; transition-duration: .3s; transition-timing-function: linear }
+    .transition-discrete { transition-behavior: allow-discrete }
+    .open\:opacity-100 { &:is([open], :popover-open, :open) { opacity: 100% } }
+    .starting\:open\:opacity-0 { @starting-style { &:is([open], :popover-open, :open) { opacity: 0% } } }
+    .starting\:translate-y-4 { @starting-style { transform: translateY(16px) } }
+    .hidden { display: none }
+    .w-25 { width: 100px; height: 40px; border: 0; padding: 0 }
+  }
+
+  .pseudo::before { content: "x"; color: rgb(200, 0, 0); transition: color .3s linear }
+  @starting-style { .pseudo::before { color: rgb(0, 0, 0) } }
+  .child { color: rgb(100, 0, 0); transition: color .3s linear; @starting-style { color: rgb(0, 0, 0) } }
+  @layer weak { @starting-style { .weak { opacity: .5 } } }
+  .weak { opacity: 1; transition: opacity .3s linear }
+  @media (min-width: 1px) { @starting-style { .media { opacity: .4 !important } } }
+  .media { opacity: 1; transition: opacity .3s linear }
+  .none { opacity: 1; transition: opacity .3s linear; @starting-style { display: none; opacity: 0 } }
+  @property --share { syntax: "<number>"; inherits: false; initial-value: 0 }
+  .custom { --share: 1; opacity: var(--share); transition: --share .3s linear; @starting-style { --share: 0 } }
+  .short { opacity: 1; transition: opacity .9s linear, display .1s allow-discrete }
+  .short.hidden { opacity: 0 }
+  .keyframes { animation: leave .3s linear forwards }
+  @keyframes leave { to { opacity: 0; display: none } }
+
+  ol { margin: 0 }
+</style>
+<div id="popover" popover class="pop">popover</div>
+<dialog id="dialog" class="dlg">dialog</dialog>
+<div id="tailwind" popover class="w-25 opacity-0 open:opacity-100 starting:open:opacity-0 transition-all transition-discrete">tailwind</div>
+<div id="host"></div>
+<script src="page.js"></script>
