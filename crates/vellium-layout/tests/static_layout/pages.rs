@@ -319,6 +319,11 @@ fn inline_boxes_without_text_make_their_line_higher() {
 }
 
 #[test]
+fn text_in_a_flex_box_keeps_its_line_breaks() {
+    check_cases(include_str!("flex_text.jsonl"));
+}
+
+#[test]
 fn kerning_and_first_letters_are_as_in_chromium() {
     check_cases(include_str!("characters.jsonl"));
 }
