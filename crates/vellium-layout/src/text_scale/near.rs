@@ -79,7 +79,7 @@ pub(super) enum Found {
 /// Whether a box draws an image, itself or behind its content.
 fn draws_image(fragment: &Fragment) -> bool {
     matches!(fragment.content, FragmentContent::Image { .. })
-        || (fragment.style.box_paint.backgrounds.iter())
+        || crate::resources::image_layers(&fragment.style)
             .any(|layer| matches!(layer.image, BackgroundImage::Image(_)))
         || (fragment.style.box_paint.border_image.iter())
             .any(|border| matches!(border.image, BackgroundImage::Image(_)))

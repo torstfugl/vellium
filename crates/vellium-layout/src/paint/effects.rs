@@ -5,8 +5,8 @@ use style::{
     computed_values::{mix_blend_mode::T as CssBlend, position::T as Position},
     properties::{ComputedValues, animated_properties::AnimationValue},
     values::computed::{
-        Angle, CSSPixelLength, ClipRectOrAuto, LengthPercentage as CssLengthPercentage, Overflow,
-        Perspective, Rotate, Scale, Translate,
+        Angle, CSSPixelLength, ClipRectOrAuto, Image, LengthPercentage as CssLengthPercentage,
+        Overflow, Perspective, Rotate, Scale, Translate,
         basic_shape::ClipPath,
         effects::{Filter as CssFilter, SimpleShadow},
         transform::{Transform as CssTransform, TransformOperation as Op, TransformStyle},
@@ -165,6 +165,12 @@ fn hides_backface(css: &ComputedValues) -> bool {
     css.get_box().backface_visibility == style::computed_values::backface_visibility::T::Hidden
 }
 
+/// Whether the group of a box has a mask.
+fn is_masked(css: &ComputedValues) -> bool {
+    let mut images = css.get_svg().mask_image.0.iter();
+    images.any(|image| !matches!(image, Image::None))
+}
+
 /// Whether a transform, an effect or a clip applies to a box with this style,
 /// or an animation or transition can give it one.
 pub(super) fn shows(css: &ComputedValues) -> bool {
@@ -188,6 +194,7 @@ pub(super) fn shows(css: &ComputedValues) -> bool {
         || !effects.backdrop_filter.0.is_empty()
         || effects.mix_blend_mode != CssBlend::Normal
         || !matches!(css.get_clip_path(), ClipPath::None)
+        || is_masked(css)
         || ui
             .animation_name_iter()
             .any(|name| name.as_atom().is_some())
@@ -215,6 +222,7 @@ pub(crate) fn groups_inline(css: &ComputedValues) -> bool {
         || !effects.backdrop_filter.0.is_empty()
         || effects.mix_blend_mode != CssBlend::Normal
         || !matches!(css.get_clip_path(), ClipPath::None)
+        || is_masked(css)
         || geometry.isolation == style::computed_values::isolation::T::Isolate
         // The second is that of the filters.
         || geometry
@@ -239,6 +247,7 @@ fn grouped(css: &ComputedValues) -> bool {
         || !effects.backdrop_filter.0.is_empty()
         || effects.mix_blend_mode != CssBlend::Normal
         || !matches!(css.get_clip_path(), ClipPath::None)
+        || is_masked(css)
         || matches!(geometry.position, Position::Absolute | Position::Fixed)
             && !matches!(effects.clip, ClipRectOrAuto::Auto)
         || geometry.isolation == Isolation::Isolate

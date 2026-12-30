@@ -621,6 +621,63 @@ pub enum MaskComposite {
     Subtract,
     Intersect,
     Exclude,
+    // The old syntax, which only `-webkit-mask-composite` takes.
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    Clear,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    Copy,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    SourceOver,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    SourceIn,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    SourceOut,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    SourceAtop,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    DestinationOver,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    DestinationIn,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    DestinationOut,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    DestinationAtop,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    Xor,
+    #[cfg(feature = "servo")]
+    #[value_info(skip)]
+    PlusLighter,
+}
+
+impl MaskComposite {
+    /// Parses a value of `mask-composite`, or with its old name one of the old
+    /// syntax.
+    pub fn parse_for_mask(context: &ParserContext, input: &mut Parser) -> Result<Self, ParseError> {
+        let value = Self::parse(input)?;
+        #[cfg(feature = "servo")]
+        {
+            let standard = matches!(
+                value,
+                Self::Add | Self::Subtract | Self::Intersect | Self::Exclude
+            );
+            if standard == context.is_for_property("-webkit-mask-composite") {
+                return Err(ParseError::custom(StyleParseErrorKind::UnspecifiedError));
+            }
+        }
+        let _ = context;
+        Ok(value)
+    }
 }
 
 /// https://svgwg.org/svg2-draft/painting.html#ColorInterpolationProperty

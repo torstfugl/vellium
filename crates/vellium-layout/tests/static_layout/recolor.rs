@@ -28,18 +28,19 @@ const CSS: &str = "
     .under { text-decoration: underline } .move { position: relative; top: 2px }
     .flex { display: flex } .block { display: inline-block } .through { display: contents }
     .shade { box-shadow: 1px 1px; background: linear-gradient(currentcolor, red) }
+    .veil { mask: linear-gradient(currentcolor, #0004) var(--at, 0 0) }
     .cut { width: 60px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
     .gen::before { content: 'x'; display: flex; color: var(--ink); outline: 1px solid }
     .gen::after { content: 'after'; border: 1px solid }
     .item { display: list-item; margin-left: 20px } .item::marker { color: var(--ink) }
     .paint { fill: currentcolor; stroke: var(--ink) }";
 
-const CLASSES: [&str; 16] = [
+const CLASSES: [&str; 17] = [
     "", "", "line", "own", "ink", "under", "move", "flex", "block", "through", "shade", "cut",
-    "gen", "item", "paint", "own line",
+    "gen", "item", "paint", "own line", "veil",
 ];
 
-const VALUES: [(&str, &[&str]); 5] = [
+const VALUES: [(&str, &[&str]); 7] = [
     (
         "color",
         &["red", "blue", "rgb(1 2 3 / 40%)", "var(--ink)", "inherit"],
@@ -48,6 +49,11 @@ const VALUES: [(&str, &[&str]); 5] = [
     ("caret-color", &["red", "currentcolor", "auto"]),
     ("--ink", &["purple", "orange"]),
     ("--mark", &["pink", "currentcolor"]),
+    ("--at", &["3px 4px", "center / 50% no-repeat"]),
+    (
+        "mask-image",
+        &["none", "conic-gradient(currentcolor, red)", "unset"],
+    ),
 ];
 
 fn run(pack: &vellium_assets::Pack, seed: u64) -> Result<(), String> {

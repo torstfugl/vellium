@@ -367,3 +367,15 @@ in Gecko builds. The embedding layout engine does the rest.
 
 In `properties/longhands.toml`, `hyphens` no longer needs a preference, which
 `hyphenate-character` and `hyphenate-limit-chars` have too.
+
+## Parse the values of masks that Chromium takes in Servo builds
+
+In `values/specified/background.rs`, the boxes of SVG and `no-clip` are no longer
+for Gecko alone, `-webkit-mask-clip` also takes `text`, and that and
+`-webkit-mask-origin` take the old names of the boxes. In
+`values/specified/svg.rs`, `-webkit-mask-composite` takes the old keywords, such
+as `xor` and `source-in`, and only those. `ParserContext::is_for_property` in
+`parser.rs` tells the name that a declaration uses. In
+`properties/longhands.toml`, `mask-origin` and `mask-composite` are parsed that
+way. In `properties/shorthands.rs`, `mask` writes `no-clip` as Gecko builds do.
+The embedding turns the preference `layout.css.masking.enabled` on.

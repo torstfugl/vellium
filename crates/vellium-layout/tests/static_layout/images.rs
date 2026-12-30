@@ -11,7 +11,7 @@ use vellium_layout::StaticDocument;
 use vellium_types::{
     NodeId, Size,
     engine::{DecodedBatch, DocumentEngine, FrameInput},
-    fragment::{BackgroundImage, FragmentContent},
+    fragment::{BackgroundImage, FragmentContent, ImageSize, LengthPercentage},
     journal::{Opcode, Record},
     render::{FrameDemand, FrameTick, ResourceUpdate, Viewport, resource_channel},
 };
@@ -483,6 +483,39 @@ fn background_image(engine: &StaticDocument<'_>, owner: u32) -> Option<Backgroun
         .backgrounds
         .first()
         .map(|layer| layer.image.clone())
+}
+
+#[test]
+fn an_svg_background_without_a_size_of_its_own_fits_its_box() {
+    let svg = |attrs: &str| {
+        format!("url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' {attrs}/%3E\")")
+    };
+    let whole = Some(LengthPercentage {
+        px: 0.0,
+        fraction: 1.0,
+    });
+    let auto = ImageSize::Explicit([None; 2]);
+    for (attrs, declared, expected) in [
+        ("viewBox='0 0 24 12'", "auto", ImageSize::Contain),
+        ("viewBox='0 0 24 12'", "cover", ImageSize::Cover),
+        ("", "auto", ImageSize::Explicit([whole; 2])),
+        ("width='24' height='12'", "auto", auto),
+        ("width='24' viewBox='0 0 24 12'", "auto", auto),
+    ] {
+        let mut fixture = Fixture::new("");
+        let image = svg(attrs);
+        let style = format!("background: {image} 0 0 / {declared}; mask: {image} 0 0 / {declared}");
+        let owner = fixture.element(BODY, "div", &[("style", &style)]);
+        let pack = fixture.pack();
+        let (send, _updates) = resource_channel();
+        let url = "https://app.test/index.html".parse().unwrap();
+        let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+        engine.update_layout(&frame()).unwrap();
+        let style = &find(engine.snapshot().0, owner).style;
+        assert_eq!(style.box_paint.backgrounds[0].size, expected, "{attrs}");
+        let mask = style.properties.mask.as_ref().unwrap();
+        assert_eq!(mask[0].image.as_ref().unwrap().size, expected, "{attrs}");
+    }
 }
 
 #[test]

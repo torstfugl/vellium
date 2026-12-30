@@ -186,6 +186,15 @@ impl<'a> ParserContext<'a> {
         }
     }
 
+    /// Whether the declaration has a property by this name, which can be the one
+    /// of an alias.
+    pub fn is_for_property(&self, name: &str) -> bool {
+        matches!(
+            self.property_declaration_context.property_id,
+            Some(PropertyIdRef::NonCustom(id)) if id.name() == name
+        )
+    }
+
     /// Constructs a temporary ParserContext with the given property ID, passes it to the
     /// callback and returns its result.
     pub fn with_property_id<'b, R>(

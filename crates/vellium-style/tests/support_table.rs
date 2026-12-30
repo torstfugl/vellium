@@ -149,8 +149,10 @@ fn table_is_valid_json() {
     assert_eq!(support("float")["cssSupports"], true);
     assert_eq!(support("tab-size")["support"], "supported");
     assert_eq!(support("color")["cssSupports"], true);
-    assert_eq!(support("mask-image")["support"], "dropped");
-    assert_eq!(support("mask-image")["cssSupports"], false);
+    assert_eq!(support("column-count")["support"], "dropped");
+    assert_eq!(support("column-count")["cssSupports"], false);
+    assert_eq!(support("mask-size")["support"], "supported");
+    assert_eq!(support("mask-image")["cssSupports"], true);
     let display = support("display");
     assert_eq!(display["support"], "exceptions");
     assert_eq!(display["gaps"][0]["values"], "containing");

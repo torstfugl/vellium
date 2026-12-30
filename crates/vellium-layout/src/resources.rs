@@ -16,7 +16,8 @@ use vellium_types::{
     NodeId, Point,
     engine::EngineError,
     fragment::{
-        BackgroundImage, Fragment, FragmentContent, FragmentId, FragmentTree, PositionedRun,
+        BackgroundImage, BackgroundLayer, Fragment, FragmentContent, FragmentId, FragmentTree,
+        PaintValues, PositionedRun,
     },
     render::{
         Bitmap, BitmapFormat, FontInstanceId, FrameDemand, GlyphKey, ImageKey, ResourceKey,
@@ -636,7 +637,7 @@ impl Uploads {
         };
         for (fragment, origin) in fragments {
             let mut vectors = Vec::new();
-            for layer in &fragment.style.box_paint.backgrounds {
+            for layer in image_layers(&fragment.style) {
                 if let BackgroundImage::Image(key) = layer.image {
                     add_image(key, &mut pending);
                     if let Some(natural) = catalog.vector_size(key) {
@@ -750,6 +751,13 @@ pub(crate) struct ImagesNear<'a> {
     /// where that is not 1.
     pub scales: &'a FxHashMap<FragmentId, f32>,
     pub removed: &'a mut dyn Iterator<Item = FragmentId>,
+}
+
+/// The images that the backgrounds and the mask of a box can have.
+pub(crate) fn image_layers(style: &PaintValues) -> impl Iterator<Item = &BackgroundLayer> {
+    let mask = style.properties.mask.iter().flat_map(|mask| mask.iter());
+    let masks = mask.filter_map(|layer| layer.image.as_ref());
+    style.box_paint.backgrounds.iter().chain(masks)
 }
 
 fn transparent_image() -> Bitmap {

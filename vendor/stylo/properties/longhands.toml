@@ -4134,6 +4134,7 @@ extra_prefixes = ["webkit"]
 [mask-origin]
 type = "BackgroundOrigin"
 initial = "computed::BackgroundOrigin::BorderBox"
+parse_method = "parse_for_mask"
 struct = "svg"
 servo_pref = "layout.css.masking.enabled"
 spec = "https://drafts.fxtf.org/css-masking-1/#propdef-mask-origin"
@@ -4152,6 +4153,7 @@ vector = {}
 extra_prefixes = ["webkit"]
 type = "MaskComposite"
 initial = "computed::MaskComposite::Add"
+parse_method = "parse_for_mask"
 
 [table-layout]
 struct = "table"

@@ -27,7 +27,7 @@ use style::invalidation::element::restyle_hints::RestyleHint;
 use style::invalidation::element::sibling_reach::SiblingReach;
 use style::properties::{
     ComputedValues, PropertyDeclarationBlock, PropertyId, parse_style_attribute,
-    style_structs::{Background, Border, InheritedText, InheritedUI, Outline, Text},
+    style_structs::{Background, Border, InheritedText, InheritedUI, Outline, SVG, Text},
 };
 use style::rule_tree::{CascadeLevel, CascadeOrigin, StyleSourceBorrow};
 use style::selector_parser::{
@@ -1397,8 +1397,9 @@ enum Difference {
     /// Only custom properties, or rules that come to the same. What takes a
     /// value from one differs itself.
     Unseen,
-    /// The cursor, a gradient, or the color of the text, its lines, the
-    /// background, the borders or the outline, which no size or place depends on.
+    /// The cursor, a gradient, the place of a mask, or the color of the text, its
+    /// lines, the background, the borders or the outline, which no size or place
+    /// depends on.
     Paint,
     Boxes,
 }
@@ -1418,6 +1419,7 @@ impl Difference {
             "background",
             "border",
             "outline",
+            "svg",
             "text",
         ];
         // Some boxes are there only if they have a background to show.
@@ -1452,7 +1454,11 @@ impl Difference {
             color_scheme: new_ui.color_scheme.clone(),
             ..ui.clone()
         };
-        if same_colors && same(text, new_text) && same_but_caret(&ui, new_ui) {
+        let same_mask = same(a.get_svg(), b.get_svg());
+        if !same_mask && !masks_alike(a, b) {
+            return Self::Boxes;
+        }
+        if same_colors && same_mask && same(text, new_text) && same_but_caret(&ui, new_ui) {
             return visited.max(Self::Unseen);
         }
         let text = InheritedText {
@@ -1493,10 +1499,9 @@ fn compare_colors(a: &ComputedValues, b: &ComputedValues) -> Option<bool> {
         &a.get_background().background_image.0,
         &new.0.background_image.0,
     );
-    let alike = |(a, b): (&Image, &Image)| {
-        matches!((a, b), (Image::Gradient(_), Image::Gradient(_))) || a == b
-    };
-    if images.len() != new_images.len() || !images.iter().zip(new_images.iter()).all(alike) {
+    if images.len() != new_images.len()
+        || !images.iter().zip(new_images.iter()).all(one_for_another)
+    {
         return None;
     }
     let background = Background {
@@ -1520,6 +1525,33 @@ fn compare_colors(a: &ComputedValues, b: &ComputedValues) -> Option<bool> {
         ..a.get_text().clone()
     };
     ((&background, &border, &outline, &text) == new).then_some(false)
+}
+
+/// Whether two styles that differ in the properties of SVG do so only in how
+/// their masks draw the same images, or gradients in place of others.
+fn masks_alike(a: &ComputedValues, b: &ComputedValues) -> bool {
+    let (old, new) = (a.get_svg(), b.get_svg());
+    let (images, new_images) = (&old.mask_image.0, &new.mask_image.0);
+    let mask = SVG {
+        mask_image: new.mask_image.clone(),
+        mask_mode: new.mask_mode.clone(),
+        mask_position_x: new.mask_position_x.clone(),
+        mask_position_y: new.mask_position_y.clone(),
+        mask_size: new.mask_size.clone(),
+        mask_repeat: new.mask_repeat.clone(),
+        mask_origin: new.mask_origin.clone(),
+        mask_clip: new.mask_clip.clone(),
+        mask_composite: new.mask_composite.clone(),
+        ..old.clone()
+    };
+    images.len() == new_images.len()
+        && images.iter().zip(new_images.iter()).all(one_for_another)
+        && mask == *new
+}
+
+/// Whether two images are the same, or both gradients.
+fn one_for_another((a, b): (&Image, &Image)) -> bool {
+    matches!((a, b), (Image::Gradient(_), Image::Gradient(_))) || a == b
 }
 
 impl Comparison {

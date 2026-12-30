@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pub(crate) mod effects;
 pub(crate) use effects::{animated_value, groups_inline};
+mod masks;
 mod shapes;
 
 use std::sync::Arc;
@@ -30,7 +31,7 @@ use style::{
         },
     },
 };
-use vellium_assets::{ImageCatalog, Resources};
+use vellium_assets::{ImageCatalog, IntrinsicSize, Resources};
 use vellium_types::fragment::{
     ArtValues, Attachment, BackgroundClip, BackgroundImage, BackgroundLayer, BorderImage,
     BorderSide, BorderStyle, BoxPaintValues, CellArea, CollapsedSide, ColorSpace, Containment,
@@ -38,7 +39,7 @@ use vellium_types::fragment::{
     HueInterpolation, ImageOutset, ImageRendering, ImageSideWidth, ImageSize, ImageSlice,
     ImageTiling, InteractionValues, LengthPercentage, ObjectFit, Outline, Overflow,
     OverscrollBehavior, PaintColor, PaintValues, PointerEvents, Position2D, PositionKind,
-    RadialExtent, Repeat, StackingValues, StopPosition, TextStroke, Visibility,
+    PropertyValues, RadialExtent, Repeat, StackingValues, StopPosition, TextStroke, Visibility,
 };
 
 /// The sizes of the boxes of a fragment, one in the other.
@@ -65,7 +66,7 @@ fn project_background_image(
             .and_then(|url| images.find(resources, url))
             .map(|image| BackgroundImage::Image(image.key)),
         Image::Gradient(gradient) => Some(BackgroundImage::Gradient(Arc::new(project_gradient(
-            gradient, current,
+            gradient, current, color,
         )))),
         Image::ImageSet(set) => set
             .items
@@ -90,34 +91,18 @@ pub(crate) fn project(
         let Some(image) = project_background_image(image, current, resources, images) else {
             continue;
         };
-        let origin =
-            match background.background_origin.0[index % background.background_origin.0.len()] {
-                BackgroundOrigin::BorderBox => GeometryBox::Border,
-                BackgroundOrigin::PaddingBox => GeometryBox::Padding,
-                BackgroundOrigin::ContentBox => GeometryBox::Content,
-            };
+        let origins = &background.background_origin.0;
+        let origin = origin(origins[index % origins.len()]);
         let clip = clip(background.background_clip.0[index % background.background_clip.0.len()]);
-        let size = match &background.background_size.0[index % background.background_size.0.len()] {
-            BackgroundSize::Contain => ImageSize::Contain,
-            BackgroundSize::Cover => ImageSize::Cover,
-            BackgroundSize::ExplicitSize { width, height } => {
-                let value = |length: &LengthPercentageOrAuto<
-                    style::values::computed::NonNegativeLengthPercentage,
-                >| match length {
-                    LengthPercentageOrAuto::Auto => None,
-                    LengthPercentageOrAuto::LengthPercentage(px) => Some(length_percentage(&px.0)),
-                };
-                ImageSize::Explicit([value(width), value(height)])
-            }
-        };
+        let size = &background.background_size.0[index % background.background_size.0.len()];
         let x = &background.background_position_x.0;
         let y = &background.background_position_y.0;
         let repeat = &background.background_repeat.0[index % background.background_repeat.0.len()];
         backgrounds.push(BackgroundLayer {
-            image,
             origin,
             clip,
-            size,
+            size: image_size(size, &image, images),
+            image,
             position: Position2D {
                 x: length_percentage(&x[index % x.len()]),
                 y: length_percentage(&y[index % y.len()]),
@@ -239,7 +224,10 @@ pub(crate) fn project(
             object_position: position2d(&position.object_position),
             ..Default::default()
         },
-        properties: effects::project(css, sizes),
+        properties: PropertyValues {
+            mask: masks::project(css, resources, images),
+            ..effects::project(css, sizes)
+        },
         interaction: interaction(css),
     }
 }
@@ -392,10 +380,55 @@ fn radii(border: &style::properties::style_structs::Border) -> [Position2D; 4] {
 
 fn clip(value: Clip) -> BackgroundClip {
     match value {
-        Clip::ContentBox => BackgroundClip::Content,
+        Clip::ContentBox | Clip::FillBox => BackgroundClip::Content,
         Clip::PaddingBox => BackgroundClip::Padding,
         Clip::Text => BackgroundClip::Text,
         _ => BackgroundClip::Border,
+    }
+}
+
+fn image_size(size: &BackgroundSize, image: &BackgroundImage, images: &ImageCatalog) -> ImageSize {
+    let size = match size {
+        BackgroundSize::Contain => ImageSize::Contain,
+        BackgroundSize::Cover => ImageSize::Cover,
+        BackgroundSize::ExplicitSize { width, height } => {
+            let value = |length: &LengthPercentageOrAuto<
+                style::values::computed::NonNegativeLengthPercentage,
+            >| match length {
+                LengthPercentageOrAuto::Auto => None,
+                LengthPercentageOrAuto::LengthPercentage(px) => Some(length_percentage(&px.0)),
+            };
+            ImageSize::Explicit([value(width), value(height)])
+        }
+    };
+    let (ImageSize::Explicit([None, None]), BackgroundImage::Image(key)) = (size, image) else {
+        return size;
+    };
+    // An SVG image without a size of its own is as large as fits.
+    match images.intrinsic(*key) {
+        Some(IntrinsicSize {
+            width: None,
+            height: None,
+            ratio,
+        }) => match ratio {
+            Some(_) => ImageSize::Contain,
+            None => ImageSize::Explicit(
+                [Some(LengthPercentage {
+                    px: 0.0,
+                    fraction: 1.0,
+                }); 2],
+            ),
+        },
+        _ => size,
+    }
+}
+
+fn origin(value: BackgroundOrigin) -> GeometryBox {
+    match value {
+        BackgroundOrigin::PaddingBox => GeometryBox::Padding,
+        // The boxes of SVG stand for others in HTML.
+        BackgroundOrigin::ContentBox | BackgroundOrigin::FillBox => GeometryBox::Content,
+        _ => GeometryBox::Border,
     }
 }
 
@@ -452,10 +485,15 @@ fn length_percentage(value: &CssLength) -> LengthPercentage {
     LengthPercentage { px, fraction }
 }
 
-fn project_gradient(gradient: &CssGradient, current: &AbsoluteColor) -> Gradient {
+/// `color` makes the color of a stop.
+fn project_gradient(
+    gradient: &CssGradient,
+    current: &AbsoluteColor,
+    color: fn(&AbsoluteColor) -> PaintColor,
+) -> Gradient {
     fn stops<T>(
         items: &[GradientItem<Color, T>],
-        current: &AbsoluteColor,
+        (current, color): (&AbsoluteColor, fn(&AbsoluteColor) -> PaintColor),
         position: impl Fn(&T) -> StopPosition,
     ) -> Box<[GradientStop]> {
         items
@@ -477,6 +515,7 @@ fn project_gradient(gradient: &CssGradient, current: &AbsoluteColor) -> Gradient
             .collect()
     }
 
+    let colors = (current, color);
     let length = |value: &CssLength| StopPosition::Length(length_percentage(value));
     let (geometry, items, method, repeating) = match gradient {
         CssGradient::Linear {
@@ -516,7 +555,7 @@ fn project_gradient(gradient: &CssGradient, current: &AbsoluteColor) -> Gradient
             };
             (
                 geometry,
-                stops(items, current, length),
+                stops(items, colors, length),
                 color_interpolation_method,
                 flags.bits() & 1 != 0,
             )
@@ -567,7 +606,7 @@ fn project_gradient(gradient: &CssGradient, current: &AbsoluteColor) -> Gradient
                     extent,
                     circle,
                 },
-                stops(items, current, length),
+                stops(items, colors, length),
                 color_interpolation_method,
                 flags.bits() & 1 != 0,
             )
@@ -594,7 +633,7 @@ fn project_gradient(gradient: &CssGradient, current: &AbsoluteColor) -> Gradient
                     center,
                     from_radians: angle.radians(),
                 },
-                stops(items, current, angular),
+                stops(items, colors, angular),
                 color_interpolation_method,
                 flags.bits() & 1 != 0,
             )
@@ -782,7 +821,9 @@ fn object_fit(value: style::values::specified::position::ObjectFit) -> ObjectFit
 pub(crate) fn spans_lines(css: &ComputedValues, style: &PaintValues) -> bool {
     use style::values::computed::BoxDecorationBreak;
     let paint = &style.box_paint;
-    (!paint.backgrounds.is_empty() || paint.border_image.is_some())
+    (!paint.backgrounds.is_empty()
+        || paint.border_image.is_some()
+        || style.properties.mask.is_some())
         && css.get_border().box_decoration_break == BoxDecorationBreak::Slice
 }
 

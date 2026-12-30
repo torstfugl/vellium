@@ -18,7 +18,7 @@ test("a page the code no longer matches fails the check", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "support-table-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const stale = join(dir, "support.md");
-  writeFileSync(stale, readFileSync(PAGE, "utf8").replace("`mask-image`", "`color`"));
+  writeFileSync(stale, readFileSync(PAGE, "utf8").replace("`column-count`", "`color`"));
   assert.match(await checkPage(stale), /support\.md is out of date with the code\. Run npm run generate/);
   assert.match(await checkPage(join(dir, "missing.md")), /out of date/);
 });
@@ -29,7 +29,8 @@ test("the page shows the classes the code gives known properties", () => {
   for (const name of ["color", "float", "clear", "tab-size", "scrollbar-width", "scrollbar-color", "scrollbar-gutter"]) {
     assert.equal(support(name).support, "supported", name);
   }
-  assert.equal(support("mask-image").support, "dropped");
+  assert.equal(support("column-count").support, "dropped");
+  assert.equal(support("mask-image").support, "exceptions");
   assert.ok(support("display").gaps.some((gap) => gap.list.includes("ruby") && gap.consumer === "layout"));
 
   const page = readFileSync(PAGE, "utf8");
@@ -38,7 +39,7 @@ test("the page shows the classes the code gives known properties", () => {
     assert.notEqual(start, -1, heading);
     return page.slice(start, page.indexOf("\n### ", start + 1));
   };
-  assert.match(section("### Dropped by style"), /`mask-image` \(`-webkit-mask-image`\)/);
+  assert.match(section("### Dropped by style"), /`column-count`/);
   assert.match(section("### Supported"), /`color`/);
   assert.match(section("### Supported with exceptions"), /\| `display` \| any value containing `ruby`/);
   // A name that is not defined would have no row.

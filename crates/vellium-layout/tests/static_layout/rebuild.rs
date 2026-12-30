@@ -494,7 +494,7 @@ const TEXTS: [Declaration; 51] = [
 const TEXT_TAGS: [&str; 7] = ["div", "div", "span", "span", "span", "p", "br"];
 
 /// What boxes take without another layout, with what paints by it.
-const COLORS: [Declaration; 29] = [
+const COLORS: [Declaration; 36] = [
     ("color", "green"),
     ("color", "rgb(9 8 200 / 50%)"),
     ("color", "transparent"),
@@ -522,6 +522,16 @@ const COLORS: [Declaration; 29] = [
     ("text-decoration", "underline"),
     ("filter", "drop-shadow(2px 2px)"),
     ("scrollbar-color", "currentcolor var(--x)"),
+    ("mask", "linear-gradient(currentcolor, transparent)"),
+    (
+        "mask",
+        "linear-gradient(var(--x), #0004) content-box exclude, linear-gradient(#000 0 0) luminance",
+    ),
+    ("mask-image", "none"),
+    ("mask-image", "radial-gradient(#000, transparent)"),
+    ("mask-position", "3px 40%"),
+    ("mask-size", "50% 20px"),
+    ("mask-clip", "content-box"),
     ("overflow", "auto"),
     ("display", "table-cell"),
 ];

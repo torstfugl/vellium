@@ -278,15 +278,14 @@ pub const GAPS: &[Gap] = &[
         Values::Containing(&["subgrid"]),
         Consumer::Layout,
     ),
+    // A mask can be an image, but not an element of the page.
     gap(
-        &[
-            "mask",
-            "mask-image",
-            "mask-position",
-            "mask-repeat",
-            "mask-size",
-            "transform-box",
-        ],
+        &["mask", "mask-image"],
+        Values::Containing(&["url(#", "url(\"#", "url('#"]),
+        Consumer::Paint,
+    ),
+    gap(
+        &["mask-type", "transform-box"],
         Values::All,
         Consumer::Paint,
     ),
@@ -705,7 +704,8 @@ mod tests {
 p { clear: none; writing-mode: horizontal-tb; }
 .code { tab-size: 4; text-shadow: 0 1px red; contain: strict; scroll-behavior: auto; }
 .list { scroll-behavior: smooth; scrollbar-width: thin; scrollbar-color: red blue;
-  mask-image: url(fade.svg); overscroll-behavior: contain; }";
+  mask-image: url(fade.svg); overscroll-behavior: contain; column-count: 2; }
+.icon { mask: url('#shape') center }";
         let warnings = stylesheet(css, &url, None);
         let actual: Vec<_> = warnings
             .iter()
@@ -728,12 +728,13 @@ p { clear: none; writing-mode: horizontal-tb; }
                 ("clip-path", "url(#round)", 6, 5, Consumer::Paint),
                 ("writing-mode", "vertical-rl", 8, 13, Consumer::Style),
                 ("scroll-behavior", "smooth", 13, 9, Consumer::Style),
-                ("mask-image", "url(fade.svg)", 14, 3, Consumer::Style),
+                ("column-count", "2", 14, 60, Consumer::Style),
+                ("mask", "url('#shape') center", 15, 9, Consumer::Paint),
             ]
         );
         assert_eq!(
             warnings.last().unwrap().to_string(),
-            "https://example.test/css/limited.css:14:3: style ignores `mask-image: url(fade.svg)`"
+            "https://example.test/css/limited.css:15:9: paint ignores `mask: url('#shape') center`"
         );
     }
 
@@ -762,15 +763,18 @@ p { clear: none; writing-mode: horizontal-tb; }
             assert_eq!(ignored(name, "left"), None);
         }
 
-        // Stylo keeps masking behind a preference, so the cascade never
-        // sees it and `CSS.supports` says no.
-        let mask = property("mask-image");
-        assert_eq!(mask.support, Support::Dropped);
-        assert!(!mask.css_supports);
-        assert_eq!(
-            ignored("mask-image", "url(fade.svg)"),
-            Some(Consumer::Style)
-        );
+        // Stylo keeps columns behind a preference, so the cascade never
+        // sees them and `CSS.supports` says no.
+        let columns = property("column-count");
+        assert_eq!(columns.support, Support::Dropped);
+        assert!(!columns.css_supports);
+        assert_eq!(ignored("column-count", "2"), Some(Consumer::Style));
+        assert_eq!(ignored("column-count", "auto"), None);
+
+        assert_eq!(property("mask-size").support, Support::Supported);
+        assert_eq!(ignored("-webkit-mask-image", "url(fade.svg)"), None);
+        let element = ignored("mask-image", "url(\"#fade\")");
+        assert_eq!(element, Some(Consumer::Paint));
         assert_eq!(ignored("mask-image", "none"), None);
 
         let color = property("color");

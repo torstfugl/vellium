@@ -281,6 +281,8 @@ struct Vector {
     sizes: Vec<SizedImage>,
     /// The one that pages draw it from.
     page: Option<SizedImage>,
+    /// See [`ImageCatalog::luminance`].
+    bright: bool,
 }
 
 impl Vector {
@@ -290,6 +292,7 @@ impl Vector {
             natural_size,
             sizes: Vec::new(),
             page: None,
+            bright: false,
         }
     }
 
@@ -298,6 +301,7 @@ impl Vector {
             svg: self.svg.clone(),
             natural: self.natural_size,
             scale,
+            bright: self.bright,
         }
     }
 
@@ -321,10 +325,20 @@ pub struct PageImage {
     svg: Arc<[u8]>,
     natural: [u32; 2],
     scale: [f64; 2],
+    bright: bool,
 }
 
 impl PageImage {
     pub fn draw(&self) -> Option<Bitmap> {
+        let bitmap = self.rasterize()?;
+        Some(if self.bright {
+            luminance(&bitmap)
+        } else {
+            bitmap
+        })
+    }
+
+    fn rasterize(&self) -> Option<Bitmap> {
         let [x, y] = self.scale;
         let size = [
             f64::from(self.natural[0]) * x,
@@ -374,6 +388,20 @@ impl DecodedImage {
     }
 }
 
+/// Black that covers as much as each pixel is bright.
+fn luminance(bitmap: &Bitmap) -> Bitmap {
+    let mut pixels = bitmap.pixels.to_vec();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let [r, g, b, _] = pixel.map(f32::from);
+        let light = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        *pixel = [0, 0, 0, light.round() as u8];
+    }
+    Bitmap {
+        pixels: pixels.into(),
+        ..bitmap.clone()
+    }
+}
+
 fn natural_size(intrinsic: IntrinsicSize) -> [u32; 2] {
     let size = intrinsic.default_object_size();
     size.map(|side| side.round() as u32)
@@ -409,6 +437,9 @@ pub struct ImageCatalog {
     elements: HashMap<Url, ElementImage>,
     bitmaps: HashMap<ImageKey, Bitmap>,
     vectors: HashMap<ImageKey, Vector>,
+    /// The images that others give in [`Self::luminance`], and back.
+    bright: HashMap<ImageKey, ImageKey>,
+    bright_of: HashMap<ImageKey, ImageKey>,
     /// The files of blob images, whose URLs are often revoked once they load.
     blobs: HashMap<Url, (Arc<[u8]>, String)>,
 }
@@ -453,8 +484,27 @@ impl ImageCatalog {
 
     /// The natural size of an image that [`Self::find`] gave.
     pub fn intrinsic(&self, key: ImageKey) -> Option<IntrinsicSize> {
+        let key = self.bright_of.get(&key).copied().unwrap_or(key);
         let image = self.images.get(self.url(key)?)?;
         image.map(|image| image.intrinsic)
+    }
+
+    /// An image that covers as much as this one is bright.
+    pub fn luminance(&mut self, key: ImageKey) -> ImageKey {
+        if let Some(&bright) = self.bright.get(&key) {
+            return bright;
+        }
+        let bright = sized_key(&mut self.urls);
+        if let Some(vector) = self.vectors.get(&key) {
+            let vector = Vector {
+                bright: true,
+                ..Vector::new(vector.svg.clone(), vector.natural_size)
+            };
+            self.vectors.insert(bright, vector);
+        }
+        self.bright.insert(key, bright);
+        self.bright_of.insert(bright, key);
+        bright
     }
 
     pub fn url(&self, key: ImageKey) -> Option<&Url> {
@@ -516,6 +566,9 @@ impl ImageCatalog {
     /// The bitmap of an image, decoded again if it is uploaded already.
     /// Nothing for one that takes another request.
     pub fn bitmap(&self, key: ImageKey, resources: Resources<'_>) -> Option<Bitmap> {
+        if let Some(&source) = self.bright_of.get(&key) {
+            return Some(luminance(&self.bitmap(source, resources)?));
+        }
         if let Some(bitmap) = self.bitmaps.get(&key) {
             return Some(bitmap.clone());
         }
@@ -756,6 +809,37 @@ mod tests {
 mod bitmap_tests {
     use super::*;
     use image::ImageEncoder;
+
+    #[test]
+    fn an_image_can_cover_as_much_as_it_is_bright() {
+        let url = Url::parse("https://app.test/index.html").unwrap();
+        let resources = Resources {
+            pack: None,
+            blob_resolver: None,
+            document_url: &url,
+        };
+        let svg = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='2'%3E\
+                   %3Crect width='2' height='2' fill='red'/%3E\
+                   %3Crect x='2' width='2' height='2' fill='white' opacity='.5'/%3E%3C/svg%3E";
+        let svg = resources.resolve(svg).unwrap();
+        let mut images = ImageCatalog::default();
+        let own = images.find(resources, &svg).unwrap();
+        let bright = images.luminance(own.key);
+        assert_ne!(bright, own.key);
+        assert_eq!(images.luminance(own.key), bright);
+        assert_eq!(images.intrinsic(bright), Some(own.intrinsic));
+        let covers = |bitmap: Bitmap, x: usize| {
+            let pixel = bitmap.pixels.as_chunks::<4>().0[x];
+            assert_eq!(pixel[..3], [0; 3]);
+            pixel[3]
+        };
+        let bitmap = images.bitmap(bright, resources).unwrap();
+        assert_eq!(covers(bitmap.clone(), 0), 54);
+        assert!(covers(bitmap, 3).abs_diff(128) <= 1);
+        let large = images.page_image(bright, [2.0; 2], false).unwrap();
+        let bitmap = large.draw().unwrap();
+        assert_eq!((bitmap.size, covers(bitmap, 1)), ([8, 4], 54));
+    }
 
     #[test]
     fn decodes_first_png_frame_to_premultiplied_srgb() {
