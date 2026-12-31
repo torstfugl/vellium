@@ -92,7 +92,9 @@ with `Vellium:` marks it. The tests are in
   `set_up_grid` and sizes its tracks in `size_columns` and `size_rows`. A grid takes
   the items of its subgrids into the sizes of its tracks, and hands the tracks down
   with `set_subgrid` in `traits.rs`. The layout of a subgrid depends on those, so
-  a tree that keeps layouts has to compare them as well. `Style::subgrid` has the
+  a tree that keeps layouts has to compare them as well. The outer grid only measures
+  the items of a subgrid for their baselines (`measure_baseline`), so the subgrid can
+  keep the places that they have. `Style::subgrid` has the
   line names. A grid that asks for tracks and has no grid around it gets narrow
   ones, as in Chromium.
 - `oof.rs`: `perform_oof_layout` asks the tree for the place of each box just before

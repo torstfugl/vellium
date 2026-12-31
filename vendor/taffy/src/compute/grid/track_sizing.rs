@@ -487,12 +487,14 @@ fn initialize_track_sizes(
 
 /// 11.5.1 Shim baseline-aligned items so their intrinsic size contributions reflect their baseline alignment.
 ///
-/// Vellium: gives back the baseline of each row that has a shared one.
+/// Vellium: gives back the baseline of each row that has a shared one. With `measures`, another grid asks, and
+/// the one of the items can keep the layout that they have.
 pub(super) fn resolve_item_baselines(
     tree: &mut impl LayoutGridContainer,
     axis: AbstractAxis,
     items: &mut [GridItem],
     inner_node_size: Size<Option<f32>>,
+    measures: bool,
 ) -> Vec<(OriginZeroLine, f32)> {
     let mut shared = Vec::new();
     // Sort items by track in the other axis (row) start position so that we can iterate items in groups which
@@ -539,7 +541,7 @@ pub(super) fn resolve_item_baselines(
                 continue;
             }
 
-            if item.nested.is_some() {
+            if measures || item.nested.is_some() {
                 item.measure_baseline(tree, inner_node_size);
                 continue;
             }

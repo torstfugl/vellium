@@ -190,6 +190,10 @@ impl BoxTree<'_> {
         let measured = (!known).then_some(input.available_space.width);
         for index in 0..self[id].children.len() {
             let child = self[id].children[index];
+            // The grid measures the boxes in its subgrids before those do.
+            if self[child].style.subgrid.is_some() {
+                self.resolve_limits(child, input);
+            }
             let Some(limits) = self[child].limits else {
                 continue;
             };
@@ -261,6 +265,8 @@ impl BoxTree<'_> {
         );
         // Those answers are not for the parent, which asks about the box as it is.
         let kept = std::mem::take(&mut self[id].cache);
+        // Neither do they go by the tracks that a subgrid had until now.
+        let subgrid = std::mem::take(&mut self[id].subgrid);
         let mut widths = kept.content.as_deref().copied().unwrap_or_default();
         let mut width = |tree: &mut Self, space: AvailableSpace| {
             let slot = &mut widths[usize::from(space == AvailableSpace::MaxContent)];
@@ -307,6 +313,7 @@ impl BoxTree<'_> {
         });
         let new = (own.0, min, max);
         self.set_widths(id, new);
+        self[id].subgrid = subgrid;
         let cache = &mut self[id].cache;
         *cache = if new == own { kept } else { Default::default() };
         cache.content = Some(Box::new(widths));

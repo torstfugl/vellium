@@ -600,7 +600,7 @@ fn items_of_subgrid<Tree: LayoutGridContainer>(
         share_tracks(tree, &grid, InBothAbsAxis { horizontal: false, vertical: false }, inner_node_size);
         nested_items(tree, &grid, axis, inner_node_size)
     } else {
-        size_columns(tree, &mut grid, &constants, inner_node_size, false);
+        size_columns(tree, &mut grid, &constants, inner_node_size, false, true);
         inner_node_size.width = Some(place_columns(&mut grid, &constants));
         share_tracks(tree, &grid, InBothAbsAxis { horizontal: true, vertical: false }, inner_node_size);
         nested_items(tree, &grid, axis, inner_node_size)
@@ -658,7 +658,7 @@ pub(super) fn share_baselines(
     }
     let own = grid.items.len();
     grid.items.append(nested);
-    let lines = resolve_item_baselines(tree, AbstractAxis::Inline, &mut grid.items, inner_node_size);
+    let lines = resolve_item_baselines(tree, AbstractAxis::Inline, &mut grid.items, inner_node_size, false);
     grid.row_baselines.clear();
     grid.row_baselines.resize(grid.row_counts.len(), None);
     for (line, baseline) in lines {

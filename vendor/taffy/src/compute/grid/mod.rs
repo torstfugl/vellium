@@ -512,13 +512,15 @@ fn set_up_grid<Tree: LayoutGridContainer>(
     }
 }
 
-/// Runs the track sizing algorithm for the columns, with the items of subgrids in them
+/// Runs the track sizing algorithm for the columns, with the items of subgrids in them. `measures` is for the grid
+/// around a subgrid.
 fn size_columns<Tree: LayoutGridContainer>(
     tree: &mut Tree,
     grid: &mut GridSetUp<Tree::CustomIdent>,
     constants: &GridContainerConstants,
     inner_node_size: Size<Option<f32>>,
     has_row_sizes: bool,
+    measures: bool,
 ) {
     if !grid.inner.is_empty() {
         // What they had from before could be for other places.
@@ -542,7 +544,7 @@ fn size_columns<Tree: LayoutGridContainer>(
         }
     };
     if has_baseline_aligned_item {
-        resolve_item_baselines(tree, AbstractAxis::Inline, &mut grid.items[..own], inner_node_size);
+        resolve_item_baselines(tree, AbstractAxis::Inline, &mut grid.items[..own], inner_node_size, measures);
     }
     track_sizing_algorithm(
         tree,
@@ -697,7 +699,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
     follow_baselines(tree, &mut grid, inner_node_size);
 
     // Run track sizing algorithm for Inline axis
-    size_columns(tree, &mut grid, &constants, inner_node_size, false);
+    size_columns(tree, &mut grid, &constants, inner_node_size, false, false);
     let initial_column_sum = grid.columns.iter().map(|track| track.base_size).sum::<f32>();
     inner_node_size.width = inner_node_size.width.or_else(|| initial_column_sum.into());
 
@@ -831,7 +833,7 @@ pub fn compute_grid_layout<Tree: LayoutGridContainer>(
 
     if rerun_column_sizing {
         // Re-run track sizing algorithm for Inline axis
-        size_columns(tree, &mut grid, &constants, inner_node_size, true);
+        size_columns(tree, &mut grid, &constants, inner_node_size, true, false);
 
         // The column widths may have changed, so the items' intrinsic height contributions need to be recomputed
         // (unless row sizing is being re-run anyway, in which case the caches have already been cleared).

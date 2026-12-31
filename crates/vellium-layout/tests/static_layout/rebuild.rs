@@ -4480,3 +4480,63 @@ fn a_table_row_that_becomes_an_anchor_gets_its_boxes() {
     ]);
     check_edits(&ops);
 }
+
+#[test]
+fn a_subgrid_with_baselines_keeps_its_lines_through_an_edit_around_it() {
+    let mut ops = Vec::new();
+    let mut put = |parent, name, style: &[Declaration]| {
+        ops.extend([Op::Element(name, "div"), Op::Insert(parent, name, 0)]);
+        let style = style.iter();
+        ops.extend(style.map(|&(property, value)| Op::Style(name, property, value)));
+    };
+    put(super::BODY, 101, &[]);
+    put(101, 102, &[]);
+    put(102, 129, &[]);
+    put(129, 131, &[]);
+    put(129, 133, &[("position", "fixed")]);
+    put(131, 138, &[("display", "grid")]);
+    let rows = [("display", "grid"), ("grid-template-rows", "subgrid")];
+    put(138, 139, &rows);
+    put(139, 140, &[]);
+    put(139, 142, &[]);
+    put(138, 144, &[]);
+    put(144, 145, &[("overflow", "hidden")]);
+    let baseline = vec![("align-items", "baseline")];
+    let rule = Op::Rule(0, 0, "", ":nth-last-child(2)".into(), baseline);
+    ops.insert(0, rule);
+    ops.extend([
+        Op::Text(141, "a".into()),
+        Op::Insert(140, 141, 0),
+        Op::Frame(true, true),
+        Op::Element(151, "div"),
+        Op::Insert(101, 151, 0),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
+
+/// Its columns and its ratio give it another width than its text does.
+#[test]
+fn a_limit_by_content_leaves_out_the_tracks_of_a_subgrid() {
+    let mut ops = block(101, "div", super::BODY, "").to_vec();
+    ops.push(Op::Style(101, "display", "grid"));
+    ops.push(Op::Style(101, "grid-template-columns", "auto auto"));
+    ops.extend(block(103, "div", 101, ""));
+    let subgrid = [
+        ("display", "grid"),
+        ("aspect-ratio", "2"),
+        ("max-width", "max-content"),
+        ("grid-template-columns", "subgrid"),
+        ("grid-column", "span 2"),
+    ];
+    let subgrid = subgrid.into_iter();
+    ops.extend(subgrid.map(|(property, value)| Op::Style(103, property, value)));
+    ops.extend(block(105, "div", 103, &"every block in order ".repeat(6)));
+    ops.extend(block(107, "div", 103, "every"));
+    ops.extend([
+        Op::Frame(true, true),
+        Op::SetText(108, "every other".into()),
+        Op::Frame(true, true),
+    ]);
+    check_edits(&ops);
+}
