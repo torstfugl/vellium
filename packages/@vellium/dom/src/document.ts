@@ -6945,7 +6945,9 @@ function detach(parent: Node, child: Node): void {
   const tracker = journalFor(parent)?.nodes;
   if (tracker !== undefined) wake(tracker, state, child);
   matchVersion++;
-  siblings.splice(index, 1);
+  // Emptying a list goes from its start, where a splice would move all that is left.
+  if (index === 0) siblings.shift();
+  else siblings.splice(index, 1);
   childListChanged(parentState);
   state.parent = null;
   if (tracker !== undefined) noteRoot(tracker, state, child);
