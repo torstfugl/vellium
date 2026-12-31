@@ -88,8 +88,13 @@ impl<'a> Anchoring<'a> {
             x: -frame.offset.x,
             y: -frame.offset.y,
         });
-        self.focused_editor(&mut search)
-            .or_else(|| self.inside(&mut search, scroller, Some(base)))
+        let found = self
+            .focused_editor(&mut search)
+            .or_else(|| self.inside(&mut search, scroller, Some(base)))?;
+        Some(Anchor {
+            top: found.top - search.visible.origin.y,
+            ..found
+        })
     }
 
     /// How far a layout moved the anchor. Both places are rounded first, as
@@ -101,7 +106,11 @@ impl<'a> Anchoring<'a> {
             return None;
         }
         let round = |top: f32| (top + 0.5).floor();
-        Some(round(self.shown(scroller, fragment).origin.y) - round(anchor.top))
+        // The scroller itself can have moved too.
+        let port = scroller.scroll.as_deref()?.scrollport;
+        let start = self.geometry.tree.resolve(scroller.id, port).origin.y;
+        let top = self.shown(scroller, fragment).origin.y - start;
+        Some(round(top) - round(anchor.top))
     }
 
     /// Whether the size or place of a box from the anchor to the scroller has

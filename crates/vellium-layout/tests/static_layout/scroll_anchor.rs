@@ -133,6 +133,22 @@ fn a_box_around_one_that_scrolls_along_stays() {
 /// The compositor scrolled further since the last layout, so the box holds on
 /// to what it shows now.
 #[test]
+fn a_box_stays_when_what_is_above_it_changes() {
+    let mut page = Page::new("box", 20);
+    page.scroll_to(90.0);
+    let above = page.edits.create("div");
+    page.edits.attribute(above, "class", "a");
+    page.edits.insert(BODY, above, page.scroller);
+    page.update();
+    assert_eq!(page.offset(), 90.0);
+    // Only what moved in the box counts, when both change at once.
+    page.edits.attribute(above, "class", "b");
+    page.insert(0, "a");
+    page.update();
+    assert_eq!(page.offset(), 110.0);
+}
+
+#[test]
 fn a_scroll_by_the_user_gives_another_anchor() {
     let mut page = Page::new("box", 40);
     page.scroll_to(200.0);
