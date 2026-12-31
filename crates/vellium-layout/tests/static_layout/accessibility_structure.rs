@@ -1167,3 +1167,64 @@ fn an_inline_box_is_as_wide_as_the_box_around_its_blocks() {
         }
     }
 }
+
+/// One in a `select` is not laid out, so its value does not come from there.
+#[test]
+fn a_textarea_without_a_box_follows_the_text_in_it() {
+    let pack = Fixture::new(CSS).pack();
+    let mut text = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        let select = edits.element(super::BODY, "select", &[]);
+        let area = edits.element(select, "textarea", &[]);
+        edits.text(area, "one");
+        text = edits.text(area, "two");
+    });
+    for value in ["", "three", " "] {
+        scene.edits.set_text(text, value);
+        scene.update();
+    }
+}
+
+/// A modal dialog hides who reads the text, and the name is kept from before.
+#[test]
+fn a_name_follows_the_text_that_changed_behind_a_dialog() {
+    let pack = Fixture::new(CSS).pack();
+    let [mut text, mut dialog] = [0; 2];
+    let mut scene = Scene::new(&pack, |edits| {
+        let label = edits.element(super::BODY, "p", &[("id", "a")]);
+        text = edits.text(label, "one");
+        edits.element(super::BODY, "button", &[("aria-labelledby", "a")]);
+        dialog = edits.element(super::BODY, "dialog", &[("open", "")]);
+        edits.text(dialog, "block");
+    });
+    let topmost = ElementState::TOPMOST_MODAL.bits();
+    scene
+        .edits
+        .record(Opcode::SetState, dialog, topmost, topmost);
+    scene.update();
+    scene.edits.set_text(text, "two");
+    scene.update();
+    scene.edits.record(Opcode::SetState, dialog, 0, topmost);
+    scene.update();
+}
+
+/// An owner that a modal dialog hides owns nothing.
+#[test]
+fn a_name_loses_what_is_owned_behind_a_dialog() {
+    let pack = Fixture::new(CSS).pack();
+    let mut dialog = 0;
+    let mut scene = Scene::new(&pack, |edits| {
+        let owned = edits.element(super::BODY, "p", &[("id", "a")]);
+        edits.text(owned, "one");
+        let label = edits.element(super::BODY, "div", &[("id", "b")]);
+        let owner = edits.element(label, "div", &[("aria-owns", "a"), ("role", "group")]);
+        edits.text(owner, "of");
+        dialog = edits.element(super::BODY, "dialog", &[("open", "")]);
+        edits.element(dialog, "button", &[("aria-labelledby", "b")]);
+    });
+    let topmost = ElementState::TOPMOST_MODAL.bits();
+    for state in [topmost, 0] {
+        scene.edits.record(Opcode::SetState, dialog, state, topmost);
+        scene.update();
+    }
+}

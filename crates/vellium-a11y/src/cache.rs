@@ -203,6 +203,11 @@ impl ProjectionCache {
         if self.dirty.iter().any(names_file) {
             return Ok(None);
         }
+        // The text in a textarea is its value until someone types in it.
+        let areas = self.dirty.iter().filter(|&&id| doc.is_text(id));
+        let areas = areas.filter_map(|&id| doc.parent(id));
+        let areas = areas.filter(|&id| doc.html_element(id) == Some("textarea"));
+        self.dirty.extend(areas.collect::<Vec<_>>());
         // A text gets a node or loses it, as one that is put in or taken out.
         let turned = self.dirty.iter().copied().filter(|&id| {
             doc.is_text(id)
@@ -259,6 +264,10 @@ impl ProjectionCache {
         let mut dropped = Vec::new();
         let names = Names::new(doc, &self.index, Cow::Borrowed(&self.owned));
         for id in reached {
+            if self.tree.id(id).is_none() {
+                // It is named again once it is back.
+                self.properties.remove(&id);
+            }
             let Some(node) = self.properties.get_mut(&id) else {
                 continue;
             };

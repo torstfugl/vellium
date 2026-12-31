@@ -23,7 +23,7 @@ use crate::{
 };
 
 /// What `aria-owns` moves.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Owned {
     /// The nodes that each owner takes, in order.
     pub children: BTreeMap<NodeId, Vec<NodeId>>,

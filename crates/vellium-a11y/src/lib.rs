@@ -33,6 +33,7 @@ use vellium_types::{
     a11y::{
         A11yNode, A11yNodeIds, AccessibleDocument,
         accesskit::{self as ax, Action, Node, Role, Toggled},
+        set_name,
     },
     engine::EngineError,
     journal::ElementState,
@@ -580,8 +581,9 @@ pub fn build(
         .enumerate()
         .flat_map(|(index, (_, node))| node.children().iter().map(move |&child| (child, index)))
         .collect();
-    if cache.is_some() {
-        index.note_all_reads(doc, exposed.keys().copied());
+    if let Some(cache) = cache.as_deref() {
+        // What a modal dialog hides keeps its name, and reads the same.
+        index.note_all_reads(doc, cache.properties.keys().copied());
     }
     let mut names = Names::new(doc, &index, Default::default());
     let mut claimed = std::collections::BTreeSet::new();
@@ -643,27 +645,21 @@ pub fn build(
             .collect::<Vec<_>>();
         parent.set_children(children);
     }
+    if let Some(cache) = cache.as_deref()
+        && cache.owned != *names.owned
+    {
+        // Any name can have the text of what was moved in it.
+        let kept = |(_, id): &(_, NodeId)| cache.properties.contains_key(id);
+        name_updates = order.iter().copied().filter(kept).collect();
+    }
     for (index, id) in name_updates {
         let node = &mut nodes[index].1;
         let (name, used_title) = names.name(id, node.role());
         let description = names.description(id, used_title);
-        if !name.is_empty() {
-            node.set_label(name.as_str());
-        }
-        if !description.is_empty() {
-            node.set_description(description.as_str());
-        }
+        set_name(node, &name, &description);
         if let Some(cache) = cache.as_deref_mut() {
-            let cached = cache
-                .properties
-                .get_mut(&id)
-                .expect("newly projected element");
-            if !name.is_empty() {
-                cached.set_label(name);
-            }
-            if !description.is_empty() {
-                cached.set_description(description);
-            }
+            let cached = cache.properties.get_mut(&id).expect("a kept element");
+            set_name(cached, &name, &description);
         }
     }
     // Native selects expose their displayed option label, including the
