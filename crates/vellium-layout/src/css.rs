@@ -717,6 +717,7 @@ impl Calcs {
         let index = (handle.to_bits() >> 3) as usize - 1;
         let calc = &self.0[index];
         let length = calc.length.resolve(stylo::CSSPixelLength::new(basis)).px() - calc.inset;
+        let length = taffy::in_64ths(length);
         match calc.within {
             Some([least, most]) => length.min(most).max(least),
             None => length,
@@ -743,7 +744,9 @@ impl Calcs {
 
     fn length(&mut self, value: &stylo::LengthPercentage) -> LengthPercentage {
         match value.unpack() {
-            stylo::UnpackedLengthPercentage::Length(px) => LengthPercentage::length(px.px()),
+            stylo::UnpackedLengthPercentage::Length(px) => {
+                LengthPercentage::length(taffy::in_64ths(px.px()))
+            }
             stylo::UnpackedLengthPercentage::Percentage(fraction) => {
                 LengthPercentage::percent(fraction.0)
             }

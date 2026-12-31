@@ -26,13 +26,20 @@ pub trait ResolveOrZero<TContext, TOutput: TaffyZero> {
     fn resolve_or_zero(self, context: TContext, calc: impl Fn(CalcHandle, f32) -> f32) -> TOutput;
 }
 
+/// Vellium: a length as Chromium keeps it, in whole 64ths of a pixel towards zero. A product that is one of
+/// them but for the error of the multiplication counts as that one.
+#[inline(always)]
+pub fn in_64ths(length: f32) -> f32 {
+    (length * 64.0 + (1.0 / 512.0_f32).copysign(length)) as i32 as f32 / 64.0
+}
+
 impl MaybeResolve<Option<f32>, Option<f32>> for LengthPercentage {
     /// Converts the given [`LengthPercentage`] into an absolute length
     /// Can return `None`
     fn maybe_resolve(self, context: Option<f32>, calc: impl Fn(CalcHandle, f32) -> f32) -> Option<f32> {
         match self.0.tag() {
             CompactLength::LENGTH_TAG => Some(self.0.value()),
-            CompactLength::PERCENT_TAG => context.map(|dim| dim * self.0.value()),
+            CompactLength::PERCENT_TAG => context.map(|dim| in_64ths(dim * self.0.value())),
             #[cfg(feature = "calc")]
             _ if self.0.is_plain_calc() => context.map(|dim| calc(self.0.calc_value(), dim)),
             _ => unreachable!(),
@@ -47,7 +54,7 @@ impl MaybeResolve<Option<f32>, Option<f32>> for LengthPercentageAuto {
         match self.0.tag() {
             CompactLength::AUTO_TAG => None,
             CompactLength::LENGTH_TAG => Some(self.0.value()),
-            CompactLength::PERCENT_TAG => context.map(|dim| dim * self.0.value()),
+            CompactLength::PERCENT_TAG => context.map(|dim| in_64ths(dim * self.0.value())),
             #[cfg(feature = "calc")]
             _ if self.0.is_plain_calc() => context.map(|dim| calc(self.0.calc_value(), dim)),
             _ => unreachable!(),
@@ -65,7 +72,7 @@ impl MaybeResolve<Option<f32>, Option<f32>> for Dimension {
             // The content keyword is only valid for flex-basis. In any other context it behaves as auto.
             CompactLength::CONTENT_TAG => None,
             CompactLength::LENGTH_TAG => Some(self.0.value()),
-            CompactLength::PERCENT_TAG => context.map(|dim| dim * self.0.value()),
+            CompactLength::PERCENT_TAG => context.map(|dim| in_64ths(dim * self.0.value())),
             #[cfg(feature = "calc")]
             _ if self.0.is_plain_calc() => context.map(|dim| calc(self.0.calc_value(), dim)),
             // Intrinsic sizing keywords cannot be resolved to a definite size out of context.

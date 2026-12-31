@@ -118,3 +118,5 @@ with `Vellium:` marks it. The tests are in
   it.
 - `block.rs`, `flexbox.rs`, `leaf.rs`, `oof.rs`, `grid/`: a box is never smaller than its
   padding and border, but it can be smaller than its scrollbars (`scrollbars_in_border`).
+- `util/resolve.rs`: lengths from percentages, `calc()` and `aspect-ratio` are whole 64ths
+  of a pixel (`in_64ths`), as Chromium keeps them.

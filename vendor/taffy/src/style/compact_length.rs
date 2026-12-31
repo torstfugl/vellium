@@ -598,7 +598,7 @@ impl CompactLength {
         calc_resolver: impl Fn(CalcHandle, f32) -> f32,
     ) -> Option<f32> {
         match self.tag() {
-            CompactLength::PERCENT_TAG => Some(self.value() * parent_size),
+            CompactLength::PERCENT_TAG => Some(crate::util::in_64ths(self.value() * parent_size)),
             #[cfg(feature = "calc")]
             _ if self.is_plain_calc() => Some(calc_resolver(self.0.calc_handle(), parent_size)),
             _ => None,

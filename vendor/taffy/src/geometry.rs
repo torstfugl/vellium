@@ -1,5 +1,6 @@
 //! Geometric primitives useful for layout
 
+use crate::util::in_64ths;
 use crate::CompactLength;
 use crate::util::sys::f32_max;
 use crate::{style::Dimension, util::sys::f32_min};
@@ -627,8 +628,8 @@ impl Size<Option<f32>> {
     pub fn maybe_apply_aspect_ratio(self, aspect_ratio: Option<f32>) -> Size<Option<f32>> {
         match aspect_ratio {
             Some(ratio) => match (self.width, self.height) {
-                (Some(width), None) => Size { width: Some(width), height: Some(width / ratio) },
-                (None, Some(height)) => Size { width: Some(height * ratio), height: Some(height) },
+                (Some(width), None) => Size { width: Some(width), height: Some(in_64ths(width / ratio)) },
+                (None, Some(height)) => Size { width: Some(in_64ths(height * ratio)), height: Some(height) },
                 _ => self,
             },
             None => self,

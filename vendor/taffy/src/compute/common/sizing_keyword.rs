@@ -4,6 +4,7 @@ use crate::geometry::{AbsoluteAxis, Line, Rect, Size};
 use crate::style::AvailableSpace;
 use crate::style::CalcHandle;
 use crate::tree::{LayoutPartialTree, LayoutPartialTreeExt, NodeId, SizingMode};
+use crate::util::in_64ths;
 use crate::util::sys::f32_max;
 use crate::{CompactLength, Dimension};
 
@@ -41,7 +42,7 @@ pub(crate) fn resolve_sizing_keyword(
             Some(SizingKeywordResolution::Measure(AvailableSpace::Definite(style.value())))
         }
         CompactLength::FIT_CONTENT_PERCENT_TAG => percent_resolution_basis
-            .map(|basis| SizingKeywordResolution::Measure(AvailableSpace::Definite(basis * style.value()))),
+            .map(|basis| SizingKeywordResolution::Measure(AvailableSpace::Definite(in_64ths(basis * style.value())))),
         CompactLength::FIT_CONTENT_KEYWORD_TAG => {
             stretch_size.map(|size| SizingKeywordResolution::Measure(AvailableSpace::Definite(size)))
         }

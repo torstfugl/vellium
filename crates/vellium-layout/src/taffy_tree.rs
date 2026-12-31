@@ -706,7 +706,7 @@ impl BoxTree<'_> {
         let basis = input.parent_size.height;
         let max = limit(style.max_size.height, basis, outside.height);
         let height = clamp(
-            (width - outside.width).max(0.0) / ratio + outside.height,
+            taffy::in_64ths((width - outside.width).max(0.0) / ratio) + outside.height,
             limit(style.min_size.height, basis, outside.height),
             max,
         )

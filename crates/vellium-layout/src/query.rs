@@ -1443,6 +1443,11 @@ fn used_value(
         (padding_box, inset(padding_box, containing.padding))
     };
     let content_width = CSSPixelLength::new(content_box.size.width);
+    // Only what a percentage gives is rounded as layout does.
+    let used = |length: &crate::css::stylo::LengthPercentage, basis| match length.to_length() {
+        Some(length) => length.px(),
+        None => taffy::in_64ths(length.resolve(basis).px()),
+    };
     let value = match property {
         Transform => {
             let transform = css.get_transform();
@@ -1506,44 +1511,27 @@ fn used_value(
                 size.height
             }
         }
-        PaddingTop => css.get_padding().padding_top.0.resolve(content_width).px(),
-        PaddingRight => css
-            .get_padding()
-            .padding_right
-            .0
-            .resolve(content_width)
-            .px(),
-        PaddingBottom => css
-            .get_padding()
-            .padding_bottom
-            .0
-            .resolve(content_width)
-            .px(),
-        PaddingLeft => css.get_padding().padding_left.0.resolve(content_width).px(),
+        PaddingTop => used(&css.get_padding().padding_top.0, content_width),
+        PaddingRight => used(&css.get_padding().padding_right.0, content_width),
+        PaddingBottom => used(&css.get_padding().padding_bottom.0, content_width),
+        PaddingLeft => used(&css.get_padding().padding_left.0, content_width),
         MarginTop | MarginRight | MarginBottom | MarginLeft => {
-            let margin = fragment.margin;
-            if !is_inline_slice(fragment) {
-                match property {
-                    MarginTop => margin.top,
-                    MarginRight => margin.right,
-                    MarginBottom => margin.bottom,
-                    _ => margin.left,
+            let (margin, own) = (css.get_margin(), fragment.margin);
+            let (side, own) = match property {
+                MarginTop => (&margin.margin_top, own.top),
+                MarginRight => (&margin.margin_right, own.right),
+                MarginBottom => (&margin.margin_bottom, own.bottom),
+                _ => (&margin.margin_left, own.left),
+            };
+            match side {
+                crate::css::stylo::MarginVal::LengthPercentage(length)
+                    if is_inline_slice(fragment) || length.to_length().is_some() =>
+                {
+                    used(length, content_width)
                 }
-            } else {
-                let margin = css.get_margin();
-                let side = match property {
-                    MarginTop => &margin.margin_top,
-                    MarginRight => &margin.margin_right,
-                    MarginBottom => &margin.margin_bottom,
-                    _ => &margin.margin_left,
-                };
-                match side {
-                    crate::css::stylo::MarginVal::LengthPercentage(length) => {
-                        length.resolve(content_width).px()
-                    }
-                    crate::css::stylo::MarginVal::Auto => 0.0,
-                    _ => return None,
-                }
+                _ if !is_inline_slice(fragment) => own,
+                crate::css::stylo::MarginVal::Auto => 0.0,
+                _ => return None,
             }
         }
         Top | Right | Bottom | Left
@@ -1570,8 +1558,8 @@ fn used_value(
             };
             let basis = CSSPixelLength::new(basis);
             match (length_of_inset(side), length_of_inset(opposite)) {
-                (Some(length), _) => length.resolve(basis).px(),
-                (_, Some(length)) => -length.resolve(basis).px(),
+                (Some(length), _) => used(&length, basis),
+                (_, Some(length)) => -used(&length, basis),
                 _ => 0.0,
             }
         }

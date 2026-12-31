@@ -437,6 +437,39 @@ fn sizes_by_content_limit_boxes_as_in_chromium() {
     check_cases(include_str!("limits.jsonl"));
 }
 
+/// As in Chromium, whose numbers these are.
+#[test]
+fn lengths_are_whole_64ths_of_a_pixel() {
+    let pack = Fixture::new("body { margin: 0 } div { height: 9px; clear: both }").pack();
+    let (send, _updates) = resource_channel();
+    let url = "https://app.test/index.html".parse().unwrap();
+    let mut engine = StaticDocument::from_pack(&pack, url, send).unwrap();
+    let mut edits = Edits::new();
+    let cases = [
+        ("width: 33.3%", 0.0, 99.890625),
+        ("width: 57%", 0.0, 171.0),
+        ("margin-left: 33.3%", 99.890625, 12807.0 / 64.0),
+        ("margin-left: -3.33%", -9.984375, 19839.0 / 64.0),
+        ("position: relative; left: 3.33%", 9.984375, 300.0),
+        ("width: calc(33.3% - 1.1px)", 0.0, 98.796875),
+        ("width: 100.3px", 0.0, 100.296875),
+        ("width: auto; max-width: 33.3%", 0.0, 99.890625),
+        ("float: left; padding-left: 33.3%", 0.0, 99.890625),
+        (
+            "height: 100.3px; width: auto; aspect-ratio: 1.7; float: left",
+            0.0,
+            170.5,
+        ),
+    ];
+    let around = edits.element(BODY, "div", &[("style", "width: 300px")]);
+    let boxes = cases.map(|(style, ..)| edits.element(around, "div", &[("style", style)]));
+    edits.flush(&mut [&mut engine]);
+    for (node, (style, x, width)) in boxes.into_iter().zip(cases) {
+        let (rect, _) = measure_element(&mut engine, node);
+        assert_eq!((rect[0], rect[2]), (x, width), "{style}");
+    }
+}
+
 #[test]
 fn legends_stand_on_the_border_of_a_fieldset() {
     check_cases(include_str!("fieldsets.jsonl"));

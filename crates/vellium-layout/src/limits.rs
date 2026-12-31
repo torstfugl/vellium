@@ -425,7 +425,7 @@ impl BoxTree<'_> {
         };
         let content = match (style.aspect_ratio, width) {
             (Some(ratio), Some(width)) if replaced.is_none() => {
-                (width - outside.width) / ratio + outside.height
+                taffy::in_64ths((width - outside.width) / ratio) + outside.height
             }
             (Some(_), None) if replaced.is_none() => height,
             _ => {
