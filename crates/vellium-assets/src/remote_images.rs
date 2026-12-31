@@ -94,6 +94,7 @@ impl<T: Send + 'static> RemoteResources<T> {
                 body: None,
                 redirect: Redirect::Follow,
                 credentials: true,
+                progress: false,
             },
         );
         true

@@ -13,5 +13,9 @@
   "dependencies": {
     "playwright-core": "1.65.1",
     "pngjs": "7.0.0"
+  },
+  "devDependencies": {
+    "axios": "1.23.0",
+    "jquery": "4.1.0"
   }
 }

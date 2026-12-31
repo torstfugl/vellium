@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT
 
-import { connectedInputTarget, Document, HTMLScriptElement, installScriptLoader, installFrameNetwork, nodeId } from "./document.js";
+import { connectedInputTarget, Document, DOMParser, HTMLScriptElement, installScriptLoader, installFrameNetwork, nodeId } from "./document.js";
 import { dispatchTrustedEvent, DOMException, Event } from "./events.js";
 import { installTransport } from "./transport.js";
 import { reflectedEvent } from "./handlers.js";
 import type { TransportHost } from "./transport.js";
+import { serializeXML } from "./xml-serializer.js";
 
 type Host = TransportHost & {
   postTask(callback: () => void): void;
@@ -117,7 +118,8 @@ function createStorage(host: Host, document: Document) {
 }
 
 export function installNetworking(global: Record<PropertyKey, unknown>, document: Document, bindings: Host) {
-  const { host, fetch, fetchSameOrigin, dispatch, fetchModule } = installTransport(global, bindings, () => document.baseURI);
+  const { host, fetch, fetchSameOrigin, dispatch, fetchModule } = installTransport(global, bindings, () => document.baseURI,
+    { Document, DOMParser, serializeXML });
   Object.assign(global, createStorage(host, document));
   reflectedEvent(global, "storage");
 

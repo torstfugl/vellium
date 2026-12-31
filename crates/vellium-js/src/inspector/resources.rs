@@ -172,6 +172,7 @@ async fn serve(
             body: None,
             redirect: Redirect::SameOrigin,
             credentials: true,
+            progress: false,
         },
     );
     let Some(Event::Headers(response)) = next(&mut events, &ready).await else {

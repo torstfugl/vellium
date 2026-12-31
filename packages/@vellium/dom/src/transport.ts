@@ -9,8 +9,10 @@ import { blobBytes, blobData, createFetch, Headers, token } from "./fetch.js";
 import type { BodyInit, Fetch, FetchHost, NetworkBlob, NetworkPacket, Receiver } from "./fetch.js";
 import { reflectedEvent } from "./handlers.js";
 import { MessageEvent } from "./timing.js";
+import { createXMLHttpRequest } from "./xhr.js";
+import type { DocumentTypes, XHRHost } from "./xhr.js";
 
-export type TransportHost = FetchHost & {
+export type TransportHost = XHRHost & {
   socketOpen(id: number, url: string, protocols: string[]): void;
   socketSend(id: number, data: string | Uint8Array): void;
   socketClose(id: number, code: number, reason: string): void;
@@ -316,10 +318,12 @@ function createEventSource(host: Host, fetch: Fetch, timers: Timers) {
 }
 
 /**
- * Installs fetch, Headers, Request, Response, Blob, File, WebSocket, CloseEvent
- * and EventSource. Relative URLs resolve against `base()`.
+ * Installs fetch, Headers, Request, Response, Blob, File, XMLHttpRequest, WebSocket,
+ * CloseEvent and EventSource. Relative URLs resolve against `base()`. A realm with a
+ * document passes the `types` that requests read and write documents with.
  */
-export function installTransport<T extends TransportHost>(global: Record<PropertyKey, unknown>, bindings: T, base: () => string) {
+export function installTransport<T extends TransportHost>(global: Record<PropertyKey, unknown>, bindings: T, base: () => string,
+    types?: DocumentTypes) {
   const host: T = {
     ...bindings,
     parseURL: (input: string, url?: string | null) => bindings.parseURL(input, url === null ? undefined : url ?? base()),
@@ -336,7 +340,8 @@ export function installTransport<T extends TransportHost>(global: Record<Propert
   const { Request, Response, Blob, File, fetch, fetchSameOrigin } = createFetch(host, subscribe, release, global);
   const WebSocket = createWebSocket(host, Blob, subscribe, release);
   const EventSource = createEventSource(host, fetch, global as unknown as Timers);
-  Object.assign(global, { fetch, Headers, Request, Response, Blob, File, WebSocket, CloseEvent, EventSource });
+  Object.assign(global, { fetch, Headers, Request, Response, Blob, File, WebSocket, CloseEvent, EventSource,
+    ...createXMLHttpRequest(global, host, subscribe, release, types) });
   return {
     host,
     fetch, fetchSameOrigin,

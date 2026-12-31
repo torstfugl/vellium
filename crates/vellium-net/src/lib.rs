@@ -19,7 +19,7 @@ use std::{
 pub use backend::{
     Backend, BackendGuard, BackendRequest, Exchange, ExchangeError, Listener, serve,
 };
-pub use blocking::fetch_blocking;
+pub use blocking::{Blocked, fetch_blocking, request_blocking};
 pub use files::Listed;
 pub use reqwest::{Method, header::HeaderMap};
 
@@ -139,6 +139,8 @@ pub struct Request {
     pub redirect: Redirect,
     /// Whether the served origin's cookies are sent and stored.
     pub credentials: bool,
+    /// Whether [`Event::Uploaded`] tells how much of the body has left.
+    pub progress: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -166,6 +168,8 @@ pub enum Data {
 
 #[derive(Debug)]
 pub enum Event {
+    /// So many bytes of the request's body have gone to the connection.
+    Uploaded(u64),
     Headers(Response),
     Chunk(Vec<u8>),
     End,
@@ -405,12 +409,14 @@ impl Answer {
 
 async fn fetch(
     policy: Allowlist,
-    mut request: Request,
+    request: Request,
     events: &Events,
     id: u32,
     mut commands: mpsc::UnboundedReceiver<Command>,
 ) -> Result<(), ()> {
     let mut method = Method::from_bytes(request.method.as_bytes()).map_err(|_| ())?;
+    let mut body = request.body;
+    let mut url = request.url;
     let mut headers = header::HeaderMap::new();
     for (name, value) in request.headers {
         let name = header::HeaderName::from_bytes(name.as_bytes()).map_err(|_| ())?;
@@ -437,46 +443,48 @@ async fn fetch(
         );
     }
     for hop in 0..=MAX_REDIRECTS {
-        if !matches!(request.url.scheme(), "http" | "https") || !policy.permits(&request.url) {
+        if !matches!(url.scheme(), "http" | "https") || !policy.permits(&url) {
             return Err(());
         }
-        request.url.set_fragment(None);
+        url.set_fragment(None);
         let mut sent = headers.clone();
-        let jar = policy.cookies(&request.url).filter(|_| request.credentials);
-        if let Some(cookies) = jar.and_then(|jar| jar.cookies(&request.url)) {
+        let jar = policy.cookies(&url).filter(|_| request.credentials);
+        if let Some(cookies) = jar.and_then(|jar| jar.cookies(&url)) {
             sent.insert(header::COOKIE, cookies);
         }
-        let backend = policy
-            .serves(&request.url)
-            .then(|| backend::find(&request.url))
-            .flatten();
+        let backend = policy.serves(&url).then(|| backend::find(&url)).flatten();
         let mut response = if let Some(call) = backend {
             sent.entry(header::ACCEPT)
                 .or_insert(header::HeaderValue::from_static("*/*"));
             // The app's own code gets a body whole.
-            let body = match &request.body {
+            let whole = match &body {
                 Some(data) => files::whole(data.clone()).await.map_err(|_| ())?,
                 None => Default::default(),
             };
             let answer = call.send(BackendRequest {
                 method: &method,
-                url: &request.url,
+                url: &url,
                 headers: &sent,
-                body: &body,
+                body: &whole,
             });
+            if request.progress && body.is_some() {
+                let sent = Event::Uploaded(whole.len() as u64);
+                events.send((id, sent)).map_err(|_| ())?;
+            }
             Answer::Backend(answer.await?)
         } else {
-            let mut outgoing = client(request.url.scheme() != "http")?
-                .request(method.clone(), request.url.clone())
+            let mut outgoing = client(url.scheme() != "http")?
+                .request(method.clone(), url.clone())
                 .headers(sent);
-            if let Some(body) = &request.body {
-                outgoing = outgoing.body(files::upload(body.clone()));
+            if let Some(body) = &body {
+                let follower = request.progress.then(|| (events.clone(), id));
+                outgoing = outgoing.body(files::upload(body.clone(), follower));
             }
             Answer::Network(outgoing.send().await.map_err(|_| ())?)
         };
         if let Some(jar) = jar {
             let mut received = response.headers().get_all(header::SET_COOKIE).iter();
-            jar.set_cookies(&mut received, &request.url);
+            jar.set_cookies(&mut received, &url);
         }
         let status = response.status();
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
@@ -501,11 +509,10 @@ async fn fetch(
                 }
                 Redirect::Follow | Redirect::SameOrigin => {}
             }
-            let next = request
-                .url
+            let next = url
                 .join(location.to_str().map_err(|_| ())?)
                 .map_err(|_| ())?;
-            if next.origin() != request.url.origin() {
+            if next.origin() != url.origin() {
                 if request.redirect == Redirect::SameOrigin {
                     return Err(());
                 }
@@ -516,7 +523,7 @@ async fn fetch(
                 || (status.as_u16() == 303 && !matches!(method, Method::GET | Method::HEAD))
             {
                 method = Method::GET;
-                request.body = None;
+                body = None;
                 for name in [
                     header::CONTENT_TYPE,
                     header::CONTENT_ENCODING,
@@ -526,7 +533,7 @@ async fn fetch(
                     headers.remove(name);
                 }
             }
-            request.url = next;
+            url = next;
             response.discard();
             continue;
         }
@@ -545,7 +552,7 @@ async fn fetch(
             .send((
                 id,
                 Event::Headers(Response {
-                    url: request.url.to_string(),
+                    url: url.to_string(),
                     status: status.as_u16(),
                     status_text: status.canonical_reason().unwrap_or_default().to_owned(),
                     headers,

@@ -17,14 +17,20 @@ const built = (name) => path.join(root, "target/debug", name + (process.platform
 /** What a test that starts both needs. */
 export const gated = { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000 };
 
-async function withPage(html, use) {
+async function withPage(html, use, { allow } = {}) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "same-page-"));
   try {
     const distDir = path.join(work, "dist");
     fs.mkdirSync(distDir);
     fs.writeFileSync(path.join(distDir, "index.html"), html);
     const pack = path.join(work, "page.velpak");
-    execFileSync(process.env.VELLIUM_BIN ?? built("vellium"), ["pack", distDir, "--out", pack], { timeout: 15_000 });
+    if (allow === undefined) execFileSync(process.env.VELLIUM_BIN ?? built("vellium"), ["pack", distDir, "--out", pack], { timeout: 15_000 });
+    else {
+      // Only a build takes the hosts that the page may reach.
+      fs.writeFileSync(path.join(work, "vellium.config.json"), JSON.stringify({ name: "page", network: { allow } }));
+      execFileSync(process.env.VELLIUM_BIN ?? built("vellium"), ["build", work, "--dist", distDir, "--skip-app-build", "--no-installer",
+        "--runtime", process.env.VELLIUM_RUNTIME_BIN ?? built("vellium-runtime"), "--velpak-out", pack], { timeout: 30_000 });
+    }
     return await use(distDir, pack);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
@@ -37,15 +43,19 @@ async function run(driver, use) {
     await driver.close();
   }
 }
-const launch = (pack, size) => VelliumDriver.launch({
+const launch = (pack, { width, height }) => VelliumDriver.launch({
   binaryPath: process.env.VELLIUM_RUNTIME_BIN ?? built("vellium-runtime"),
-  args: [pack], ...size, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER,
+  args: [pack], width, height, gpuAdapter: process.env.VELLIUM_GPU_ADAPTER,
 });
 
-/** Runs `use` with a driver of each on the page, Chromium first, and gives what it returned for each. */
-export function inBoth(html, use, size = { width: 640, height: 480 }) {
+/**
+ * Runs `use` with a driver of each on the page, Chromium first, and gives what it returned for each.
+ * With `allow` in the options the page may reach those hosts.
+ */
+export function inBoth(html, use, { allow, ...size } = {}) {
+  size = { width: 640, height: 480, ...size };
   return withPage(html, async (distDir, pack) =>
-    [await run(await ChromiumDriver.launch({ distDir, ...size }), use), await run(await launch(pack, size), use)]);
+    [await run(await ChromiumDriver.launch({ distDir, ...size }), use), await run(await launch(pack, size), use)], { allow });
 }
 
 /** The same with Vellium alone, for what Chromium does outside the page. */

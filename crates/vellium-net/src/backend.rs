@@ -403,6 +403,7 @@ mod tests {
             body: body.map(|body| body.as_bytes().to_vec().into()),
             redirect: Redirect::Follow,
             credentials: true,
+            progress: false,
         }
     }
 

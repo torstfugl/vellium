@@ -150,9 +150,11 @@ export type FetchHost = DiskHost & {
   parseURL(input: string, base?: string | null): ParsedURL | undefined;
   utf8Encode(input: string): Uint8Array<ArrayBuffer>;
   utf8Decode(input: Uint8Array): string;
+  base64Encode?(bytes: Uint8Array, url: boolean): string;
   markBlob?(object: object, ...metadata: BlobMetadata): void;
   blobMetadata?(object: object): BlobMetadata | undefined;
-  fetchStart(id: number, url: string, method: string, headers: HeaderPairs, body: BlobData | undefined, redirect: RedirectMode | "same-origin", credentials: boolean): void;
+  fetchStart(id: number, url: string, method: string, headers: HeaderPairs, body: BlobData | undefined, redirect: RedirectMode | "same-origin", credentials: boolean,
+    progress: boolean): void;
   fetchCredit(id: number, bytes: number): void;
   fetchCancel(id: number): void;
 };
@@ -161,7 +163,7 @@ type ByteStream = ReadableStream<Bytes>;
 type ByteSource = { start?(): void; pull?(): unknown; cancel?(reason: unknown): unknown };
 
 /** How much of a body is read ahead of the page, which lets small unread responses finish. */
-const READ_AHEAD = 64 * 1024;
+export const READ_AHEAD = 64 * 1024;
 
 function byteStream(source: ByteSource, limit = READ_AHEAD): Readable<Bytes> {
   return new Readable<Bytes>(source, { limit, size: chunk => (chunk as Bytes).byteLength }).start();
@@ -280,6 +282,11 @@ function createBlob(host: FetchHost) {
   return { Blob, File };
 }
 
+/** The address of a request, which carries no user name or password. */
+export function networkURL(url: ParsedURL): string {
+  return url.username || url.password ? url.href.replace(/^([^:]*:\/\/)[^@/?#]*@/, "$1") : url.href;
+}
+
 type Extracted = { data: BlobData; type: string };
 
 function formBoundary(): string {
@@ -328,7 +335,7 @@ function takeBody(body: ByteStream): ByteStream {
  * it implies. FormData is the global's own class, looked up when a body is
  * built, so fetch and FormData can be installed in either order.
  */
-function extract(host: FetchHost, value: BodyInit | null | undefined, global: Record<PropertyKey, unknown>): Extracted | null {
+export function extractBody(host: FetchHost, value: BodyInit | null | undefined, global: Record<PropertyKey, unknown>): Extracted | null {
   if (value == null) return null;
   if (value instanceof URLSearchParams) {
     return { data: host.utf8Encode(value.toString()), type: "application/x-www-form-urlencoded;charset=UTF-8" };
@@ -407,7 +414,7 @@ type RequestInit = {
   redirect?: RedirectMode; credentials?: "omit" | "same-origin" | "include";
 };
 type ResponseInit = { status?: number; statusText?: string; headers?: HeadersInit };
-type ResponseData = {
+export type ResponseData = {
   url: string; status: number; statusText: string; headers: HeaderPairs; redirected: boolean;
 };
 type Packet = [number, string, unknown];
@@ -514,7 +521,7 @@ export function createFetch(
       if (source != null && (method === "GET" || method === "HEAD")) throw new TypeError("GET and HEAD cannot have a body");
       let stream = inherited ? undefined : ownStream(source);
       if (stream !== undefined && init.duplex !== "half") throw new TypeError("A stream body needs duplex: 'half'");
-      const extracted = inherited || stream !== undefined ? null : extract(host, init.body as BodyInit | null | undefined, global);
+      const extracted = inherited || stream !== undefined ? null : extractBody(host, init.body as BodyInit | null | undefined, global);
       const data = inherited ? requests.get(original)! : extracted?.data ?? null;
       const redirect = init.redirect ?? original?.redirect ?? "follow";
       if (!["follow", "manual", "error"].includes(redirect)) throw new TypeError("Invalid redirect mode");
@@ -557,7 +564,7 @@ export function createFetch(
       } else {
         const options = init as ResponseInit;
         const stream = ownStream(value);
-        const extracted = stream === undefined ? extract(host, value as BodyInit | null | undefined, global) : null;
+        const extracted = stream === undefined ? extractBody(host, value as BodyInit | null | undefined, global) : null;
         const body = extracted === null ? stream ?? null
           : extracted.data instanceof Uint8Array && blobData(value) === undefined ? buffered(extracted.data) : dataStream(extracted.data);
         const status = Math.trunc(Number(options.status ?? 200));
@@ -669,7 +676,7 @@ export function createFetch(
       // An abort after the last byte still fails a body that has not been read.
       signal.addEventListener("abort", () => fail(signal.reason), { once: true });
       host.fetchStart(id, request.url, request.method, [...request.headers], data, frame ? "same-origin" : request.redirect,
-        request.credentials !== "omit");
+        request.credentials !== "omit", false);
     });
   }
 

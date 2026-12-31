@@ -10,7 +10,10 @@ use std::{
 use serde::Deserialize;
 use url::Url;
 use v8::{Function, FunctionCallbackArguments, Local, Object, PinScope, ReturnValue, Value};
-use vellium_net::{Allowlist, Data, Event, Headers, Redirect, Request, Response, Transport};
+use vellium_net::{
+    Allowlist, Blocked, Data, Event, Headers, Redirect, Request, Response, Transport,
+};
+use vellium_types::file::BlobData;
 
 use crate::{
     DocumentShutdown,
@@ -265,6 +268,7 @@ pub(crate) fn next<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>>
             ("listed", files.into())
         }
         Event::Unreadable(error) => ("unreadable", v8::String::new(scope, error.name())?.into()),
+        Event::Uploaded(bytes) => ("uploaded", v8::Number::new(scope, bytes as f64).into()),
         Event::End => ("end", v8::null(scope).into()),
         Event::Error => ("error", v8::null(scope).into()),
     };
@@ -352,6 +356,7 @@ fn request(scope: &mut PinScope<'_, '_>, args: &FunctionCallbackArguments<'_>) -
         body: crate::files::blob_data(scope, args.get(4)),
         redirect,
         credentials: args.get(6).is_true(),
+        progress: args.get(7).is_true(),
     })
 }
 
@@ -363,51 +368,88 @@ fn fetch_start(
     let Some(id) = unsigned(args.get(0)) else {
         return;
     };
-    let Some(mut request) = request(scope, &args) else {
-        network(scope).local.push_back((id, Event::Error));
-        return;
+    let source = request(scope, &args).map(|request| source(scope, request));
+    let net = network(scope);
+    match source {
+        Some(Source::Network(request)) => net.transport.fetch(id, request),
+        Some(Source::Local(response, body)) => local_response(net, id, response, body),
+        Some(Source::Disk(response, data)) => net.transport.answer(id, response, data),
+        Some(Source::None) | None => net.local.push_back((id, Event::Error)),
+    }
+}
+
+/// Sends a worker's synchronous request, which takes the arguments of
+/// `fetchStart` from the URL on, but for `timeout` in milliseconds at the end.
+pub(crate) fn fetch_sync(
+    scope: &mut PinScope<'_, '_>,
+    args: &FunctionCallbackArguments<'_>,
+    result: &mut ReturnValue<'_>,
+    cancelled: &dyn Fn() -> bool,
+) -> Option<()> {
+    let timeout = unsigned(args.get(8)).filter(|&timeout| timeout != 0);
+    let request = request(scope, args)?;
+    let (response, body) = match source(scope, request) {
+        Source::Network(request) => {
+            let timeout = timeout.map_or(Duration::MAX, |ms| Duration::from_millis(ms.into()));
+            let policy = network(scope).policy.clone();
+            match vellium_net::request_blocking(policy, request, timeout, cancelled) {
+                Blocked::Done(response, body) => (response, body),
+                Blocked::Failed => return None,
+                Blocked::TimedOut => {
+                    result.set(v8::String::new(scope, "timeout")?.into());
+                    return None;
+                }
+            }
+        }
+        Source::Local(response, body) => (response, body),
+        Source::Disk(response, data) => (response, data.read_all().ok()?.to_vec()),
+        Source::None => return None,
     };
+    let response = response_value(scope, response)?;
+    let body = bytes_value(scope, body)?;
+    result.set(v8::Array::new_with_elements(scope, &[response, body]).into());
+    Some(())
+}
+
+/// Where the answer to a request comes from.
+enum Source {
+    Network(Request),
+    Local(Response, Vec<u8>),
+    /// A `Blob` with files that are read as they are sent.
+    Disk(Response, BlobData),
+    None,
+}
+
+fn source(scope: &mut PinScope<'_, '_>, mut request: Request) -> Source {
     request.url.set_fragment(None);
     if request.url.scheme() == "data" {
-        let response = data_response(&request);
-        let net = network(scope);
-        if let Some((response, body)) = response {
-            local_response(net, id, response, body);
-        } else {
-            net.local.push_back((id, Event::Error));
-        }
-        return;
+        return data_response(&request).map_or(Source::None, |(response, body)| {
+            Source::Local(response, body)
+        });
     }
     let entry = if request.url.scheme() == "blob" {
         if request.method != "GET" {
-            network(scope).local.push_back((id, Event::Error));
-            return;
+            return Source::None;
         }
         let Some(blob) = crate::data::registry(scope).resolve(request.url.as_str()) else {
-            network(scope).local.push_back((id, Event::Error));
-            return;
+            return Source::None;
         };
         if !blob.data.in_memory() {
             let head = found(&request, blob.mime, blob.data.len());
-            network(scope).transport.answer(id, head, blob.data);
-            return;
+            return Source::Disk(head, blob.data);
         }
         let Ok(bytes) = blob.data.read_all() else {
-            return;
+            return Source::None;
         };
         Some((blob.mime, bytes.to_vec()))
     } else {
         let net = network(scope);
         let (served, own) = (net.served, request.url.origin() == net.document.origin());
         if !own || (served && !served_locally(scope, &request)) {
-            network(scope).transport.fetch(id, request);
-            return;
+            return Source::Network(request);
         }
-        let net = network(scope);
         if !matches!(request.method.as_str(), "GET" | "HEAD") {
-            local_response(
-                net,
-                id,
+            return Source::Local(
                 Response {
                     url: request.url.to_string(),
                     status: 405,
@@ -417,10 +459,10 @@ fn fetch_start(
                 },
                 Vec::new(),
             );
-            return;
         }
         let path = if request.url.path() == "/" {
-            net.entry_html
+            network(scope)
+                .entry_html
                 .clone()
                 .or_else(|| Some("/index.html".into()))
         } else {
@@ -433,34 +475,26 @@ fn fetch_start(
             Ok(entry) => entry
                 .flatten()
                 .map(|(mime, bytes)| (mime, Vec::from(bytes))),
-            Err(_) => {
-                network(scope).local.push_back((id, Event::Error));
-                return;
-            }
+            Err(_) => return Source::None,
         }
     };
-    let net = network(scope);
-    let (response, body) = match entry {
-        Some((mime, bytes)) => (
-            found(&request, mime, bytes.len() as u64),
-            if request.method == "GET" {
-                bytes
-            } else {
-                Vec::new()
-            },
-        ),
-        None => {
-            let response = Response {
+    match entry {
+        Some((mime, bytes)) => {
+            let head = found(&request, mime, bytes.len() as u64);
+            let sends = request.method == "GET";
+            Source::Local(head, if sends { bytes } else { Vec::new() })
+        }
+        None => Source::Local(
+            Response {
                 url: request.url.to_string(),
                 status: 404,
                 status_text: "Not Found".into(),
                 headers: Vec::new(),
                 redirected: false,
-            };
-            (response, Vec::new())
-        }
-    };
-    local_response(net, id, response, body);
+            },
+            Vec::new(),
+        ),
+    }
 }
 
 /// The head of an answer from the pack or a `Blob`.

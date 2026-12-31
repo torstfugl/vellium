@@ -123,7 +123,7 @@ block inside. The background, border and shadow of a letter only show when it fl
 
 ## Web APIs
 
-vellium-dom defines 305 of the 1,015 interfaces, functions and
+vellium-dom defines 308 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -145,12 +145,12 @@ and the full list follows it.
 | [CSSOM](#cssom) | 79 | 37 | 42 |
 | [Geometry](#geometry) | 22 | 22 | 0 |
 | [Timing](#timing) | 71 | 37 | 34 |
-| [Network, storage](#network-storage) | 107 | 49 | 58 |
+| [Network, storage](#network-storage) | 107 | 52 | 55 |
 | [Graphics, media](#graphics-media) | 325 | 20 | 305 |
 | [Forms, editing](#forms-editing) | 30 | 23 | 7 |
 | [Window and navigation](#window-and-navigation) | 51 | 11 | 40 |
 | [Device and platform](#device-and-platform) | 192 | 5 | 187 |
-| **All** | **1,015** | **305** | **710** |
+| **All** | **1,015** | **308** | **707** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -220,13 +220,13 @@ with the GlobalShortcuts portal.
 
 ### Network, storage
 
-**Defined (49):** `atob()`, `Blob`, `btoa()`, `ByteLengthQueuingStrategy`, `CloseEvent`, `CompressionStream`, `CountQueuingStrategy`, `Crypto`, `crypto`, `CryptoKey`, `DecompressionStream`, `EventSource`, `fetch()`, `File`, `FileList`, `FileReader`, `Headers`, `IDBCursor`, `IDBCursorWithValue`, `IDBDatabase`, `IDBFactory`, `IDBObjectStore`, `IDBOpenDBRequest`, `IDBRequest`, `IDBTransaction`, `IDBVersionChangeEvent`, `indexedDB`, `localStorage`, `ReadableStream`, `ReadableStreamDefaultController`, `ReadableStreamDefaultReader`, `Request`, `Response`, `sessionStorage`, `Storage`, `StorageEvent`, `SubtleCrypto`, `TextDecoder`, `TextDecoderStream`, `TextEncoder`, `TextEncoderStream`, `TransformStream`, `TransformStreamDefaultController`, `URL`, `URLSearchParams`, `WebSocket`, `WritableStream`, `WritableStreamDefaultController`, `WritableStreamDefaultWriter`.
+**Defined (52):** `atob()`, `Blob`, `btoa()`, `ByteLengthQueuingStrategy`, `CloseEvent`, `CompressionStream`, `CountQueuingStrategy`, `Crypto`, `crypto`, `CryptoKey`, `DecompressionStream`, `EventSource`, `fetch()`, `File`, `FileList`, `FileReader`, `Headers`, `IDBCursor`, `IDBCursorWithValue`, `IDBDatabase`, `IDBFactory`, `IDBObjectStore`, `IDBOpenDBRequest`, `IDBRequest`, `IDBTransaction`, `IDBVersionChangeEvent`, `indexedDB`, `localStorage`, `ReadableStream`, `ReadableStreamDefaultController`, `ReadableStreamDefaultReader`, `Request`, `Response`, `sessionStorage`, `Storage`, `StorageEvent`, `SubtleCrypto`, `TextDecoder`, `TextDecoderStream`, `TextEncoder`, `TextEncoderStream`, `TransformStream`, `TransformStreamDefaultController`, `URL`, `URLSearchParams`, `WebSocket`, `WritableStream`, `WritableStreamDefaultController`, `WritableStreamDefaultWriter`, `XMLHttpRequest`, `XMLHttpRequestEventTarget`, `XMLHttpRequestUpload`.
 
-**Not defined (58):** `BackgroundFetchManager`, `BackgroundFetchRecord`, `BackgroundFetchRegistration`, `Cache`, `caches`, `CacheStorage`, `CookieChangeEvent`, `CookieStore`, `cookieStore`, `CookieStoreManager`, `fetchLater()`, `FetchLaterResult`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`, `FileSystemHandle`, `FileSystemObserver`, `FileSystemWritableFileStream`, `IDBIndex`, `IDBKeyRange`, `IDBRecord`, `Lock`, `LockManager`, `NavigationPreloadManager`, `PeriodicSyncManager`, `PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `QuotaExceededError`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration`, `showDirectoryPicker()`, `showOpenFilePicker()`, `showSaveFilePicker()`, `StorageBucket`, `StorageBucketManager`, `StorageManager`, `SyncManager`, `URLPattern`, `webkitRequestFileSystem()`, `webkitResolveLocalFileSystemURL()`, `webkitURL`, `WebSocketError`, `WebSocketStream`, `WebTransport…` (7), `WebTransport`, `XMLHttpRequest`, `XMLHttpRequestEventTarget`, `XMLHttpRequestUpload`.
+**Not defined (55):** `BackgroundFetchManager`, `BackgroundFetchRecord`, `BackgroundFetchRegistration`, `Cache`, `caches`, `CacheStorage`, `CookieChangeEvent`, `CookieStore`, `cookieStore`, `CookieStoreManager`, `fetchLater()`, `FetchLaterResult`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`, `FileSystemHandle`, `FileSystemObserver`, `FileSystemWritableFileStream`, `IDBIndex`, `IDBKeyRange`, `IDBRecord`, `Lock`, `LockManager`, `NavigationPreloadManager`, `PeriodicSyncManager`, `PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `QuotaExceededError`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration`, `showDirectoryPicker()`, `showOpenFilePicker()`, `showSaveFilePicker()`, `StorageBucket`, `StorageBucketManager`, `StorageManager`, `SyncManager`, `URLPattern`, `webkitRequestFileSystem()`, `webkitResolveLocalFileSystemURL()`, `webkitURL`, `WebSocketError`, `WebSocketStream`, `WebTransport…` (7), `WebTransport`.
 
 <details><summary>Every name not defined in Network, storage</summary>
 
-`BackgroundFetchManager`, `BackgroundFetchRecord`, `BackgroundFetchRegistration`, `Cache`, `caches`, `CacheStorage`, `CookieChangeEvent`, `CookieStore`, `cookieStore`, `CookieStoreManager`, `fetchLater()`, `FetchLaterResult`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`, `FileSystemHandle`, `FileSystemObserver`, `FileSystemWritableFileStream`, `IDBIndex`, `IDBKeyRange`, `IDBRecord`, `Lock`, `LockManager`, `NavigationPreloadManager`, `PeriodicSyncManager`, `PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `QuotaExceededError`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration`, `showDirectoryPicker()`, `showOpenFilePicker()`, `showSaveFilePicker()`, `StorageBucket`, `StorageBucketManager`, `StorageManager`, `SyncManager`, `URLPattern`, `webkitRequestFileSystem()`, `webkitResolveLocalFileSystemURL()`, `webkitURL`, `WebSocketError`, `WebSocketStream`, `WebTransport`, `WebTransportBidirectionalStream`, `WebTransportDatagramDuplexStream`, `WebTransportDatagramsWritable`, `WebTransportError`, `WebTransportReceiveStream`, `WebTransportSendGroup`, `WebTransportSendStream`, `XMLHttpRequest`, `XMLHttpRequestEventTarget`, `XMLHttpRequestUpload`
+`BackgroundFetchManager`, `BackgroundFetchRecord`, `BackgroundFetchRegistration`, `Cache`, `caches`, `CacheStorage`, `CookieChangeEvent`, `CookieStore`, `cookieStore`, `CookieStoreManager`, `fetchLater()`, `FetchLaterResult`, `FileSystemDirectoryHandle`, `FileSystemFileHandle`, `FileSystemHandle`, `FileSystemObserver`, `FileSystemWritableFileStream`, `IDBIndex`, `IDBKeyRange`, `IDBRecord`, `Lock`, `LockManager`, `NavigationPreloadManager`, `PeriodicSyncManager`, `PushManager`, `PushSubscription`, `PushSubscriptionOptions`, `QuotaExceededError`, `ReadableByteStreamController`, `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest`, `ServiceWorker`, `ServiceWorkerContainer`, `ServiceWorkerRegistration`, `showDirectoryPicker()`, `showOpenFilePicker()`, `showSaveFilePicker()`, `StorageBucket`, `StorageBucketManager`, `StorageManager`, `SyncManager`, `URLPattern`, `webkitRequestFileSystem()`, `webkitResolveLocalFileSystemURL()`, `webkitURL`, `WebSocketError`, `WebSocketStream`, `WebTransport`, `WebTransportBidirectionalStream`, `WebTransportDatagramDuplexStream`, `WebTransportDatagramsWritable`, `WebTransportError`, `WebTransportReceiveStream`, `WebTransportSendGroup`, `WebTransportSendStream`
 
 </details>
 

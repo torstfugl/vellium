@@ -12,10 +12,12 @@ use http_body::{Frame, SizeHint};
 use tokio::sync::{Semaphore, mpsc};
 use vellium_types::file::{BlobData, BlobPart, BlobReader, DiskFile, FileError};
 
-use crate::{Command, Event, Response, Transport};
+use crate::{Command, Event, Events, Response, Transport};
 
 /// How much of a file an upload holds in memory at once, twice.
 const UPLOAD_CHUNK: u64 = 256 * 1024;
+/// The same where a page shows how the upload goes.
+const FOLLOWED_CHUNK: u64 = 64 * 1024;
 /// How many files of a folder come in one event.
 const LISTED: usize = 512;
 /// How many reads run at once. A page may ask for thousands of files.
@@ -50,23 +52,58 @@ pub(crate) async fn whole(data: BlobData) -> Result<Arc<[u8]>, FileError> {
 /// A request body that reads its files while it is sent.
 struct Upload {
     chunks: mpsc::Receiver<Result<Vec<u8>, FileError>>,
+    size: u64,
     left: u64,
+    /// Who hears how much of it has gone to the connection.
+    follower: Option<(Events, u32)>,
+    told: u64,
 }
 
-pub(crate) fn upload(data: BlobData) -> reqwest::Body {
-    if let [BlobPart::Bytes(bytes)] = &data.0[..] {
+pub(crate) fn upload(data: BlobData, follower: Option<(Events, u32)>) -> reqwest::Body {
+    if let ([BlobPart::Bytes(bytes)], None) = (&data.0[..], &follower) {
         return Bytes::from_owner(bytes.clone()).into();
     }
-    let left = data.len();
+    let size = data.len();
+    let chunk = match follower {
+        Some(_) => FOLLOWED_CHUNK,
+        None => UPLOAD_CHUNK,
+    };
     let (sender, chunks) = mpsc::channel(1);
     tokio::task::spawn_blocking(move || {
-        for chunk in BlobReader::new(data, UPLOAD_CHUNK) {
+        for chunk in BlobReader::new(data, chunk) {
             if sender.blocking_send(chunk).is_err() {
                 break;
             }
         }
     });
-    reqwest::Body::wrap(Upload { chunks, left })
+    reqwest::Body::wrap(Upload {
+        chunks,
+        size,
+        left: size,
+        follower,
+        told: 0,
+    })
+}
+
+impl Upload {
+    fn tell(&mut self) {
+        let sent = self.size - self.left;
+        if let Some((events, id)) = &self.follower
+            && sent > self.told
+        {
+            self.told = sent;
+            let _ = events.send((*id, Event::Uploaded(sent)));
+        }
+    }
+}
+
+/// The connection drops a body once it has written all of it.
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if self.left == 0 {
+            self.tell();
+        }
+    }
 }
 
 impl http_body::Body for Upload {
@@ -77,6 +114,10 @@ impl http_body::Body for Upload {
         mut self: Pin<&mut Self>,
         context: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        // The connection asks for a part when it has room, so all before it left.
+        if self.left != 0 {
+            self.tell();
+        }
         self.chunks.poll_recv(context).map(|chunk| {
             Some(match chunk? {
                 Ok(chunk) => {
@@ -200,7 +241,7 @@ impl Transport {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, path::PathBuf, sync::mpsc, time::Duration};
+    use std::{fs, io::Read, path::PathBuf, sync::mpsc, time::Duration};
 
     use url::Url;
 
@@ -298,7 +339,7 @@ mod tests {
 
     /// Takes one request and gives back its head and body.
     fn receiver() -> (Url, std::thread::JoinHandle<(String, Vec<u8>)>) {
-        use std::io::{BufRead, BufReader, Read, Write};
+        use std::io::{BufRead, BufReader, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
         let server = std::thread::spawn(move || {
@@ -335,7 +376,7 @@ mod tests {
                 end: contents.len() as u64,
             },
         ]);
-        let send = |url: &Url, data: BlobData| {
+        let send = |url: &Url, data: BlobData, progress| {
             let (sender, events) = mpsc::channel();
             let mut transport = Transport::new(Allowlist::new(&[], Some(url.clone())), sender);
             let request = Request {
@@ -345,20 +386,86 @@ mod tests {
                 body: Some(data),
                 redirect: Redirect::Follow,
                 credentials: false,
+                progress,
             };
             transport.fetch(1, request);
-            next(&events)
+            let mut sent = Vec::new();
+            loop {
+                match next(&events) {
+                    Event::Uploaded(bytes) => sent.push(bytes),
+                    event => return (event, sent),
+                }
+            }
         };
-        let (url, server) = receiver();
-        assert!(matches!(send(&url, data.clone()), Event::Headers(_)));
-        let (head, body) = server.join().unwrap();
-        assert!(head.contains("content-length: 700005\r\n"), "{head}");
-        assert_eq!(body, [b"start", &contents[..]].concat());
+        for progress in [false, true] {
+            let (url, server) = receiver();
+            let (event, sent) = send(&url, data.clone(), progress);
+            assert!(matches!(event, Event::Headers(_)));
+            assert_eq!(sent.last(), progress.then_some(&700_005));
+            assert!(sent.is_sorted_by(|a, b| a < b), "{sent:?}");
+            let (head, body) = server.join().unwrap();
+            assert!(head.contains("content-length: 700005\r\n"), "{head}");
+            assert_eq!(body, [b"start", &contents[..]].concat());
+        }
 
         fs::remove_file(&path).unwrap();
         let (url, server) = receiver();
-        assert!(matches!(send(&url, data), Event::Error));
+        assert!(matches!(send(&url, data, true).0, Event::Error));
         server.join().unwrap();
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_page_hears_how_much_of_a_body_has_left() {
+        const SIZE: usize = 3 * 1024 * 1024;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = Url::parse(&format!("http://{}/", server.local_addr().unwrap())).unwrap();
+        let reader = std::thread::spawn(move || {
+            let (mut stream, _) = server.accept().unwrap();
+            let mut received = Vec::new();
+            let mut part = vec![0; 64 * 1024];
+            loop {
+                let count = stream.read(&mut part).unwrap();
+                received.extend_from_slice(&part[..count]);
+                let head = received.windows(4).position(|end| end == b"\r\n\r\n");
+                if head.is_some_and(|head| received.len() == head + 4 + SIZE) {
+                    let head = String::from_utf8_lossy(&received[..head.unwrap()]).to_lowercase();
+                    std::io::Write::write_all(&mut stream, b"HTTP/1.1 204 No Content\r\n\r\n")
+                        .unwrap();
+                    return head;
+                }
+            }
+        });
+        let (sender, events) = mpsc::channel();
+        let mut transport = Transport::new(Allowlist::new(&[], Some(url.clone())), sender);
+        transport.fetch(
+            1,
+            Request {
+                url,
+                method: "POST".into(),
+                headers: Vec::new(),
+                body: Some(BlobData(vec![BlobPart::Bytes(vec![7; SIZE].into())])),
+                redirect: Redirect::Follow,
+                credentials: true,
+                progress: true,
+            },
+        );
+        let mut sent = Vec::new();
+        let status = loop {
+            match events.recv_timeout(Duration::from_secs(10)).unwrap().1 {
+                Event::Uploaded(bytes) => sent.push(bytes),
+                Event::Headers(response) => break response.status,
+                event => panic!("{event:?}"),
+            }
+        };
+        assert_eq!(status, 204);
+        assert!(
+            sent.len() > 10 && sent.is_sorted_by(|a, b| a < b),
+            "{sent:?}"
+        );
+        assert_eq!(sent.last(), Some(&(SIZE as u64)));
+        // The size is known, so servers that refuse chunked bodies take it.
+        let head = reader.join().unwrap();
+        assert!(head.contains(&format!("content-length: {SIZE}")), "{head}");
     }
 }

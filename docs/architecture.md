@@ -204,7 +204,7 @@ IO pool
 
 vellium-net
 
-Backs fetch, WebSocket and EventSource.
+Backs fetch, XMLHttpRequest, WebSocket and EventSource.
 
 - **Does:** Streaming `fetch` with `AbortController`, `WebSocket`, `EventSource`, and file reads for native modules once they exist (§13). Requests are checked against the host allowlist, `network.allow` in `vellium.config.ts`. Completions are queued as tasks on the document thread.
 
@@ -494,7 +494,7 @@ vellium-dom implements what React and popular libraries actually call, in tiers.
 | CSSOM | `element.style`, `CSSStyleSheet` (constructable, with `replace` and `replaceSync`), `adoptedStyleSheets`, `document.styleSheets`, `getComputedStyle`, `CSS.supports`, `matchMedia`, the Custom Highlight API (`CSS.highlights`, `::highlight()`) | Typed OM |  |
 | Geometry | Rects, offset, client and scroll metrics, `scrollTo`, `scrollIntoView`, ResizeObserver, IntersectionObserver, `elementFromPoint`, `DOMPoint`, `DOMQuad`, `DOMMatrix`, `screen`, `visualViewport` |  |  |
 | Timing | `setTimeout`, `setInterval`, `queueMicrotask`, `MessageChannel`, rAF, `performance.now`, `performance.mark` and `measure`, PerformanceObserver (marks, measures and long tasks), `requestIdleCallback`, `scheduler.postTask` and `scheduler.yield`, `isInputPending`, dedicated Web Workers (module and classic), the Web Animations API (`Element.animate`, `getAnimations`) | Scroll and view timelines, shared workers, MessagePorts sent to workers |  |
-| Network, storage | `fetch`, Headers, Request, Response with stream bodies, ReadableStream, WritableStream, TransformStream, AbortController, WebSocket, EventSource, URL, TextEncoder, TextDecoder (streaming, every WHATWG encoding) and their streams, CompressionStream and DecompressionStream, file-backed `localStorage`, IndexedDB, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (SHA digests and AES-GCM) | Byte streams, uploads sent while they are produced | Service workers, cookies, CORS |
+| Network, storage | `fetch`, Headers, Request, Response with stream bodies, `XMLHttpRequest` (synchronous only in workers), ReadableStream, WritableStream, TransformStream, AbortController, WebSocket, EventSource, URL, TextEncoder, TextDecoder (streaming, every WHATWG encoding) and their streams, CompressionStream and DecompressionStream, file-backed `localStorage`, IndexedDB, `crypto.getRandomValues`, `crypto.randomUUID`, `crypto.subtle` (SHA digests and AES-GCM) | Byte streams, uploads sent while they are produced | Service workers, cookies, CORS |
 | Graphics, media | `<img>`, inline SVG (shapes, paths, text, gradients, patterns, markers, `clipPath`, `mask`, `filter`, `use`), Canvas 2D on Vello | `<video>` and `<audio>` through platform decoders, `navigator.gpu` over wgpu | WebGL |
 | Forms, editing | Text, number, password, checkbox, radio and range inputs; `textarea`, `select`, `button`, `label`, form `submit` events; constraint validation with its messages, `:valid` and `:user-invalid`; `details`, `progress`, `meter`, `output` and `fieldset`; the Selection API and `selectionchange`; `caretPositionFromPoint`; text editing, undo and IME in `contenteditable` hosts | Formatting commands in `contenteditable` hosts |  |
 | Navigation | History API (in memory), `location`, `<a href>` routed to the app or the system browser |  | Cross-origin document navigation, joint back/forward history across frames |

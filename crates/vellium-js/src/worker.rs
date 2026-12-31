@@ -822,6 +822,7 @@ fn install_host(
             Function::new(scope, crate::rejections::set_dispatcher),
         ),
         ("loadScript", Function::new(scope, load_script)),
+        ("fetchSync", Function::new(scope, fetch_sync)),
     ] {
         set(scope, host, name, callback?.into())?;
     }
@@ -984,6 +985,15 @@ fn load_script(
         }
         Err(ScriptLoadError::Unavailable) => {}
     }
+}
+
+fn fetch_sync(
+    scope: &mut PinScope<'_, '_>,
+    args: FunctionCallbackArguments<'_>,
+    mut result: ReturnValue<'_>,
+) {
+    let control = state(scope).control.clone();
+    network::fetch_sync(scope, &args, &mut result, &|| control.is_closed());
 }
 
 enum ScriptLoadError {
