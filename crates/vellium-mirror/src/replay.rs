@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use markup5ever::{LocalName, Namespace, ns};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use vellium_journal::{BatchDecoder, DecodedBatch, JournalError};
 use vellium_types::journal::{
     DocumentSelection, ElementState, FOCUS_BLUR, FOCUS_PREVENT_SCROLL, NO_STRING, Opcode, Record,
@@ -129,6 +129,9 @@ struct Changes<'a> {
     /// Where the last search for a child ended. The next is often for one
     /// beside it, and going through a long list each time is slow.
     last_index: usize,
+    /// Nodes that are marked for what is below them, with all that are around
+    /// them. A node that goes elsewhere has those around its new place marked.
+    marked: FxHashSet<NodeId>,
 }
 
 impl Document {
@@ -186,6 +189,7 @@ impl Document {
             child_lists: BTreeMap::new(),
             children: BTreeMap::new(),
             last_index: 0,
+            marked: FxHashSet::default(),
             relocated: BTreeSet::new(),
         };
         let applied = records.len() as u32;
@@ -1223,6 +1227,10 @@ impl Changes<'_> {
             if id == child {
                 return Err(ReplayError::InvalidInsert);
             }
+            // Nothing is in a node without children.
+            if child_node.children.is_empty() {
+                break;
+            }
             ancestor = self.node(id)?.parent;
         }
         let index = if before.is_none() {
@@ -1418,15 +1426,15 @@ impl Changes<'_> {
         let node = self.node_mut(id)?;
         node.dirty |= ALL_DIRTY;
         let mut ancestor = node.parent.or_else(|| shadow_host(node));
-        // The host of a shadow root can be released first.
         while let Some(id) = ancestor
-            && let Ok(node) = self.node(id)
+            && self.marked.insert(id)
         {
+            let Ok(node) = self.node_mut(id) else {
+                // The host of a shadow root can be released first.
+                break;
+            };
+            node.descendants |= ALL_DIRTY;
             ancestor = node.parent.or_else(|| shadow_host(node));
-            // Most have the mark, and one that is written to is copied.
-            if node.descendants != ALL_DIRTY {
-                self.node_mut(id)?.descendants = ALL_DIRTY;
-            }
         }
         Ok(())
     }
