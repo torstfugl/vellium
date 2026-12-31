@@ -733,6 +733,10 @@ fn resolved_output(path: &Path) -> Result<PathBuf, CliError> {
             resolved.pop();
         } else {
             resolved.push(component);
+            // A drive without its root is not a folder.
+            if matches!(component, std::path::Component::Prefix(_)) {
+                continue;
+            }
             match fs::canonicalize(&resolved) {
                 Ok(path) => resolved = path,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -783,6 +787,20 @@ fn align_up_u64(value: u64, align: u64) -> Option<u64> {
     debug_assert!(align.is_power_of_two());
     let mask = align - 1;
     value.checked_add(mask).map(|v| v & !mask)
+}
+
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    /// On Windows the start of a canonical path is a drive that is no folder.
+    #[test]
+    fn an_output_in_a_new_folder_resolves_from_the_drive_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = fs::canonicalize(dir.path()).unwrap();
+        let resolved = resolved_output(&dir.join("new/../out/page.velpak")).unwrap();
+        assert_eq!(resolved, dir.join("out").join("page.velpak"));
+    }
 }
 
 #[cfg(test)]
