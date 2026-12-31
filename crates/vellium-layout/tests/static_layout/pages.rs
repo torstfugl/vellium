@@ -502,6 +502,13 @@ fn boxes_stretch_and_fields_fit_their_text() {
     check_cases(include_str!("fits.jsonl"));
 }
 
+/// What is in a box can make it larger than its ratio, and takes percentages of its
+/// height without that.
+#[test]
+fn boxes_with_a_ratio_grow_with_their_content() {
+    check_cases(include_str!("ratios.jsonl"));
+}
+
 #[test]
 fn controls_and_boxes_stand_on_lines_as_in_chromium() {
     check_cases(include_str!("controls.jsonl"));

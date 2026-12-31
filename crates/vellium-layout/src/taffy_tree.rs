@@ -374,7 +374,7 @@ impl BoxTree<'_> {
             // A fresh layout places the children unshifted.
             tree[id].content_offset = 0.0;
         }
-        let limited = tree.limit_height(id, &mut input, block.as_deref());
+        let mut limited = tree.limit_height(id, &mut input, block.as_deref());
         let mut contained_height = None;
         if let Some(known) = tree.size_contained(id, &input) {
             if input.run_mode == taffy::RunMode::ComputeSize
@@ -413,6 +413,7 @@ impl BoxTree<'_> {
         if let Some(height) = tree.height_by_ratio(id, &input) {
             input.known_dimensions.height = Some(height);
             input.known_dimensions_are_definite.height = true;
+            limited = true;
         }
         let mut output = match &tree[id].content {
             Content::Inline(_) => {
@@ -646,20 +647,9 @@ impl BoxTree<'_> {
             })
     }
 
-    /// Whether a box in the flow of `id` has a height in percent. Chromium
-    /// takes it of the height that `aspect-ratio` gives, so an image that is
-    /// to fill the box does not make it grow.
-    fn has_percent_heights(&self, id: Id) -> bool {
-        self[id].children.iter().any(|&child| {
-            let style = &self[child].style;
-            crate::stacks::has_percent_height(style) && !style.position.is_out_of_flow()
-                || matches!(self[child].content, Content::Inline(_))
-                    && self.has_percent_heights(child)
-        })
-    }
-
     /// The height that `aspect-ratio` gives a container, which grows with what
     /// is in it unless it scrolls or has a `min-height` (CSS Sizing 4 § 4.3).
+    /// Percentages in it are of the height before it grows.
     fn height_by_ratio(&mut self, id: Id, input: &LayoutInput) -> Option<f32> {
         use taffy::{RequestedAxis, RunMode, SizingMode};
 
@@ -734,12 +724,12 @@ impl BoxTree<'_> {
             || !style.size.height.is_auto()
             || !style.min_size.height.is_auto()
             || self[id].limits.is_some_and(|limits| limits.height.min)
-            || self.has_percent_heights(id)
             || self.fills_with_items(id)
         {
             return Some(height);
         }
         self[id].without_ratio = true;
+        self[id].percentage_height = Some(height);
         // The lines that count are for the layout after this.
         let lines = self.clamp;
         let question = LayoutInput {
@@ -761,7 +751,9 @@ impl BoxTree<'_> {
             content
         };
         self[id].without_ratio = false;
-        Some(height.max(clamp(content.size.height, None, max)))
+        let grown = height.max(clamp(content.size.height, None, max));
+        self[id].percentage_height = (grown != height).then_some(height);
+        Some(grown)
     }
 
     /// The `fit-content` width of a container whose parent leaves the width

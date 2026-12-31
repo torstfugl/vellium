@@ -7,6 +7,7 @@
 //! with the answers of the box, so that content which stays is not measured again.
 //! Content that changes always has the box around such a one lay out again.
 //! `stretch` is a length by the size of the container, so nothing is measured.
+//! A width that comes from `aspect-ratio` has the width of its content as a minimum.
 //!
 //! The height of the content depends on the width and on the height that the box
 //! would have without those limits. So the box holds that height between them
@@ -18,12 +19,17 @@ use taffy::{
     LengthPercentageAuto, Line, MaybeResolve, MinMax, RequestedAxis, ResolveOrZero, RunMode, Size,
     SizingMode,
     prelude::TaffyAuto,
-    style::{AlignContentKeyword, ExpandedLengthPercentage, ExpandedLengthPercentageAuto},
+    style::{
+        AlignContentKeyword, ExpandedDimension, ExpandedLengthPercentage,
+        ExpandedLengthPercentageAuto,
+    },
 };
 
 use crate::{
     Id,
-    css::stylo::{ComputedValues, DisplayInside, MaxSize, Size as CssSize},
+    css::stylo::{
+        ComputedValues, DisplayInside, MaxSize, Overflow, PreferredRatio, Size as CssSize,
+    },
     tree::{BoxNode, BoxTree, Content},
 };
 
@@ -41,6 +47,9 @@ pub(crate) struct Limits {
     width: MinMax<Option<Keyword>, Option<Keyword>>,
     /// Whether they are the height of the content. All keywords are alike there.
     pub height: MinMax<bool, bool>,
+    /// Whether the width comes from the height by `aspect-ratio`. It is not less than
+    /// `min-content` then, unless the box scrolls.
+    grows_from_ratio: bool,
     /// Which of them are the space in the container.
     pub stretches: MinMax<Size<bool>, Size<bool>>,
 }
@@ -82,7 +91,15 @@ impl Limits {
             |size: &MaxSize| matches!(size, MaxSize::Stretch | MaxSize::WebkitFillAvailable);
         // A table is as high as its content at least, and has no maximum.
         let is_table = css.get_display().inside() == DisplayInside::Table;
+        let has_ratio = matches!(position.aspect_ratio.ratio, PreferredRatio::Ratio(_));
         let limits = Self {
+            grows_from_ratio: has_ratio
+                && matches!(content, Content::Container)
+                && !css.get_box().position.is_absolutely_positioned()
+                && matches!(position.width, CssSize::Auto)
+                && matches!(position.min_width, CssSize::Auto)
+                && !matches!(position.height, CssSize::Auto)
+                && matches!(css.get_overflow_x(), Overflow::Visible | Overflow::Clip),
             width: MinMax {
                 min: min(&position.min_width),
                 max: max(&position.max_width),
@@ -118,7 +135,7 @@ impl Limits {
 
 impl Limits {
     fn takes_width_of_content(self) -> bool {
-        self.width.min.is_some() || self.width.max.is_some()
+        self.width.min.is_some() || self.width.max.is_some() || self.grows_from_ratio
     }
 
     fn stretches(self) -> bool {
@@ -166,13 +183,18 @@ impl BoxTree<'_> {
             return;
         }
         let mut around = None;
+        // The items of those have an automatic minimum by other rules.
+        let has_items = matches!(self[id].content, Content::Container)
+            && matches!(self[id].style.display, Display::Flex | Display::Grid);
+        let known = input.known_dimensions.width.is_some();
+        let measured = (!known).then_some(input.available_space.width);
         for index in 0..self[id].children.len() {
             let child = self[id].children[index];
             let Some(limits) = self[child].limits else {
                 continue;
             };
             if limits.takes_width_of_content() {
-                self.resolve_widths_of(child, limits);
+                self.resolve_widths_of(child, limits, has_items, measured);
             }
             // Taffy knows what an out-of-flow box has around it.
             if limits.stretches() && !self[child].style.position.is_out_of_flow() {
@@ -182,7 +204,13 @@ impl BoxTree<'_> {
         }
     }
 
-    fn resolve_widths_of(&mut self, id: Id, limits: Limits) {
+    fn resolve_widths_of(
+        &mut self,
+        id: Id,
+        limits: Limits,
+        is_item: bool,
+        measured: Option<AvailableSpace>,
+    ) {
         let style = &self[id].style;
         // Percentages count for nothing in what content asks for.
         let length = |value: taffy::LengthPercentage| match value.expand() {
@@ -208,6 +236,19 @@ impl BoxTree<'_> {
             })
             .iter()
             .sum::<f32>();
+        // With a height of its own, a box with a ratio has its width by content from that.
+        let by_ratio = style.aspect_ratio.and_then(|ratio| {
+            let px = |size: LengthPercentageAuto| match size.expand() {
+                ExpandedLengthPercentageAuto::Length(px) => Some(px),
+                _ => None,
+            };
+            let ExpandedDimension::Length(height) = style.size.height.expand() else {
+                return None;
+            };
+            let height = px(style.max_size.height).map_or(height, |max| height.min(max));
+            let height = px(style.min_size.height).map_or(height, |min| height.max(min));
+            Some(height * ratio)
+        });
         // The content is measured without what the box itself says of its width.
         let own = (style.size.width, style.min_size.width, style.max_size.width);
         self.set_widths(
@@ -225,33 +266,45 @@ impl BoxTree<'_> {
             let slot = &mut widths[usize::from(space == AvailableSpace::MaxContent)];
             *slot.get_or_insert_with(|| (tree.content_width(id, space) - edges).max(0.0))
         };
-        let min = match limits.width.min {
-            Some(Keyword::Min) => {
-                LengthPercentageAuto::length(width(self, AvailableSpace::MinContent))
-            }
-            Some(Keyword::Max) => {
-                LengthPercentageAuto::length(width(self, AvailableSpace::MaxContent))
-            }
-            Some(Keyword::Fit) => {
-                let least = width(self, AvailableSpace::MinContent);
-                let most = width(self, AvailableSpace::MaxContent);
-                Rc::make_mut(&mut self.calcs)
+        let least =
+            (limits.grows_from_ratio && !is_item).then(|| width(self, AvailableSpace::MinContent));
+        let mut width =
+            |tree: &mut Self, space: AvailableSpace| by_ratio.unwrap_or_else(|| width(tree, space));
+        let mut limit = |tree: &mut Self, keyword: Keyword| match keyword {
+            Keyword::Min => LengthPercentageAuto::length(width(tree, AvailableSpace::MinContent)),
+            Keyword::Max => LengthPercentageAuto::length(width(tree, AvailableSpace::MaxContent)),
+            Keyword::Fit => {
+                let least = width(tree, AvailableSpace::MinContent);
+                let most = width(tree, AvailableSpace::MaxContent);
+                // There is no width to go by yet while the container is measured.
+                match measured {
+                    Some(AvailableSpace::MinContent) => return LengthPercentageAuto::length(least),
+                    Some(AvailableSpace::MaxContent) => return LengthPercentageAuto::length(most),
+                    _ => {}
+                }
+                Rc::make_mut(&mut tree.calcs)
                     .fit(edges + margins, [least, most])
                     .into()
             }
-            None => own.1,
         };
-        // A box is no wider than the space it has unless it says so, which makes
-        // `fit-content` the same as `max-content` here.
-        let max = match limits.width.max {
-            Some(Keyword::Min) => {
-                LengthPercentageAuto::length(width(self, AvailableSpace::MinContent))
-            }
-            Some(Keyword::Max | Keyword::Fit) => {
-                LengthPercentageAuto::length(width(self, AvailableSpace::MaxContent))
-            }
-            None => own.2,
+        // One by a ratio stays from a layout in a parent that had no items.
+        let given = if limits.grows_from_ratio {
+            LengthPercentageAuto::AUTO
+        } else {
+            own.1
         };
+        let min = limits.width.min.map_or(given, |min| limit(self, min));
+        let max = limits.width.max.map_or(own.2, |max| match max {
+            // A box is no wider than the space it has unless it says so.
+            Keyword::Fit if own.0.is_auto() || measured.is_some() => limit(self, Keyword::Max),
+            max => limit(self, max),
+        });
+        let min = least.map_or(min, |least| {
+            LengthPercentageAuto::length(match max.expand() {
+                ExpandedLengthPercentageAuto::Length(max) => least.min(max),
+                _ => least,
+            })
+        });
         let new = (own.0, min, max);
         self.set_widths(id, new);
         let cache = &mut self[id].cache;

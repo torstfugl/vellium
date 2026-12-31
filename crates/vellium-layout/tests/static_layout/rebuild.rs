@@ -3691,7 +3691,8 @@ fn line_edits_give_what_a_new_document_gives() {
 
 /// The first of these seeds once left a line out. The second had columns of
 /// percentages whose sum depended on how it was added up. The third did not paint a
-/// letter again whose inline box got another color.
+/// letter again whose inline box got another color, and the fourth kept the least
+/// width of a box with a ratio when that became the item of a grid.
 #[test]
 fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
     let pack = Fixture::new("").pack();
@@ -3699,6 +3700,7 @@ fn edits_that_once_left_another_page_give_what_a_new_document_gives() {
         (60056, Most::Usual),
         (60062, Most::Usual),
         (92658, Most::Letters),
+        (90261, Most::Limits),
     ] {
         let ops = write(&pack, seed, most);
         let failure = outcome(&pack, &ops, 0, &mut Paths::default());

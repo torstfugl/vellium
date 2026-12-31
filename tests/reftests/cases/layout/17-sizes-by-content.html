@@ -1,0 +1,27 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- reftest: {"width":480,"height":330,"dpr":1,"maxChannelDelta":2,"maxDiffRatio":0.001} -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Sizes that come from the content, the container and the ratio</title>
+  <style>
+    html, body { margin: 0; overflow: hidden; background: #ffffff; }
+    .c { float: left; position: relative; margin: 6px; width: 145px; height: 95px; background: #e2e8f0; }
+    .b { background: #3b82f6; }
+    i { display: block; height: 14px; margin: 3px; background: #f59e0b; }
+    textarea, input { display: block; margin: 0; padding: 0; border: 3px solid #1e3a8a; background: #bfdbfe; }
+  </style>
+</head>
+<body>
+  <div class="c"><div class="b" style="height:5px;min-height:min-content"><i></i><i></i></div></div>
+  <div class="c"><div class="b" style="height:80px;max-height:max-content"><i></i><i></i></div></div>
+  <div class="c"><div class="b" style="min-height:stretch;margin:6px"><i></i></div></div>
+  <div class="c" style="display:flex;align-items:stretch"><div class="b" style="flex:1;max-height:fit-content"><i></i><i></i></div><div class="b" style="flex:1;margin-left:6px"><i></i></div></div>
+  <div class="c"><textarea style="position:absolute;inset:8px 20px 30px 8px"></textarea></div>
+  <div class="c"><input style="width:stretch;margin:6px;height:20px"><textarea style="width:stretch;height:20px;margin:6px"></textarea></div>
+  <div class="c"><div class="b" style="aspect-ratio:3"><i style="height:50%"></i><i></i><i></i></div></div>
+  <div class="c"><div class="b" style="height:20px;aspect-ratio:1"><i style="width:90px"></i></div></div>
+  <div class="c"><div class="b" style="contain:size;contain-intrinsic-size:auto 60px;width:80px"><i></i></div></div>
+</body>
+</html>
