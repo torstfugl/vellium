@@ -9,6 +9,7 @@
 //     --seconds 50       for at most this long
 //     --only float,flex  use only these kinds of styles
 //     --text             compare the rect of each character too
+//     --hits             compare the elements at points in rows, which --only list wants
 //     --pages file       compare the pages in a file, one JSON tree in each line:
 //                        texts, and elements as [tag, style, children, attributes]
 //     --out file         write the differing pages, small if --reduce is given
@@ -42,12 +43,28 @@ const CONTAINER_RULES = [
   ["(block-size <= 100px)", "display: inline-block; height: 10cqmax"],
   ["a, (width > 150px)", "container-type: normal; padding-left: 10cqmin"],
 ];
+/** What the markers of boxes with `--m: <index>` get. */
+const MARKER_RULES = [
+  "font-size: 24px",
+  "font-size: 8px; color: red",
+  "content: 'xy '",
+  "content: counter(list-item) ') '",
+  "content: ''",
+  "font: bold 13px 'Liberation Mono'",
+  "letter-spacing: 3px",
+  "line-height: 40px",
+  "content: none",
+  "text-transform: uppercase",
+];
 /** `pages::check_cases` has the same. */
 const POSITION_TRY_RULES = `@position-try --x { position-area: bottom right; margin: 3px; width: 60px }
 @position-try --y { inset: auto; top: anchor(bottom); right: anchor(right); width: 80px; min-height: 30px }`;
 const CSS = `body { margin: 0; overflow: hidden; font: 15px/20px "Liberation Sans" }
 ${POSITION_TRY_RULES}
-${CONTAINER_RULES.map(([query, style], index) => `@container ${query} { [style*="--q: ${index};"] { ${style.replace(/;|$/g, " !important$&")} } }`).join("\n")}`;
+${CONTAINER_RULES.map(([query, style], index) => `@container ${query} { [style*="--q: ${index};"] { ${style.replace(/;|$/g, " !important$&")} } }`).join("\n")}
+${MARKER_RULES.map((style, index) => `[style*="--m: ${index}"]::marker { ${style} }`).join("\n")}`;
+/** Where `--hits` looks, as `pages::hits` does. */
+const HIT_STEPS = [3, 13];
 const VIEWPORT = { width: 640, height: 480 };
 const FIELDS = ["x", "y", "width", "height", "clientWidth", "clientHeight", "scrollWidth", "scrollHeight"];
 /** Lengths in Chromium are multiples of 1/64, so sums differ a little. */
@@ -68,7 +85,7 @@ function random(seed) {
 }
 
 /** A page with a container can crash Chromium, and the kinds for text have texts of their own. */
-const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field", "limits", "fit"];
+const ONLY_WHEN_ASKED = ["container", "tabs", "clamp", "wrap", "caption", "breaks", "lines", "subgrid", "anchor", "shape", "blocks", "fieldset", "field", "limits", "fit", "list"];
 
 /** Kinds of styles. Each gives the declarations one box gets of it. */
 const KINDS = {
@@ -323,6 +340,21 @@ const KINDS = {
   fieldset: () => [],
   /** Has fields and buttons among the boxes. */
   field: (r) => (r.chance(0.2) ? [`width: ${r.pick(["100%", "50%", "calc(50% + 10px)", "min-content"])}`] : []),
+  /** Lists among the boxes, and what makes their markers. */
+  list(r) {
+    const out = [];
+    const svg = () => encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${r.int(3, 20)}" height="${r.int(3, 30)}"/>`);
+    const image = () => r.pick(["linear-gradient(red, blue)", "linear-gradient(red, blue)"]);
+    if (r.chance(0.35)) out.push(`list-style-type: ${r.pick(["disc", "circle", "square", "decimal", "decimal", "lower-roman", "upper-alpha", "disclosure-open", "disclosure-closed", "'- '", "'ab'", "none"])}`);
+    if (r.chance(0.06)) out.push(`list-style-image: ${image()}`);
+    if (r.chance(0.25)) out.push(`list-style-position: ${r.pick(["inside", "inside", "outside"])}`);
+    if (r.chance(0.12)) out.push(`--m: ${r.int(0, MARKER_RULES.length - 1)}`);
+    if (r.chance(0.12)) out.push(`font-size: ${r.pick([0, 6, 10, 12.5, 14, 17, 21.3, 28, 40])}px`);
+    if (r.chance(0.12)) out.push(`line-height: ${r.pick(["1", "1.5", "normal", "12px", "33px"])}`);
+    if (r.chance(0.06)) out.push(`display: ${r.pick(["list-item", "list-item", "inline-block", "flex"])}`);
+    if (r.chance(0.06)) out.push(r.pick(["text-align: center", "text-align: right", "text-indent: 17px", "letter-spacing: 2px", "white-space: pre", "overflow: hidden", "text-transform: uppercase"]));
+    return out;
+  },
   /** How lines are placed and spaced. */
   lines(r) {
     const out = [];
@@ -380,6 +412,10 @@ export function generate(seed, only) {
     inside.splice(r.chance(0.8) ? 0 : inside.length, 0, legend);
     return ["fieldset", style(), inside];
   };
+  const list = (depth) => {
+    const items = Array.from({ length: r.int(1, 4) }, () => ["li", style(), content(depth + 2), r.chance(0.08) ? [["value", String(r.pick([-3, 0, 9, 120]))]] : []]);
+    return [r.pick(["ul", "ol"]), `${r.chance(0.3) ? "margin: 0; " : ""}${style()}`, items, r.chance(0.1) ? [["start", "8"]] : []];
+  };
   // Text kinds have more text and no blocks among it.
   const inText = most === 25 && !kinds.includes("blocks");
   const node = (depth, inSpan) => {
@@ -388,6 +424,7 @@ export function generate(seed, only) {
     if (kinds.includes("table") && depth < 3 && r.chance(0.25)) return table(depth);
     if (kinds.includes("field") && r.chance(0.25)) return field();
     if (kinds.includes("fieldset") && r.chance(0.3)) return fieldset(depth);
+    if (kinds.includes("list") && depth < 3 && r.chance(depth ? 0.4 : 0.9)) return list(depth);
     if (kinds.includes("fit") && depth && r.chance(0.35)) {
       return r.chance(0.6) ? ["textarea", `font: inherit; ${style()}`, r.chance(0.8) ? [text()] : []] : ["canvas", style(), [], [["width", "40"], ["height", "30"]]];
     }
@@ -409,7 +446,7 @@ async function measureChromium(browser, pages, text) {
   const tab = await browser.newPage({ viewport: VIEWPORT });
   try {
     await tab.setContent(`<!doctype html><style>${CSS}</style><body>`);
-    return await measurePages(tab, pages, text);
+    return await measurePages(tab, pages, text, options.hits);
   } catch (error) {
     if (!/crashed/i.test(String(error))) throw error;
     if (pages.length === 1) return [null];
@@ -421,11 +458,11 @@ async function measureChromium(browser, pages, text) {
 }
 
 /** For each page a list with the eight fields of each element. */
-async function measurePages(tab, pages, text) {
+async function measurePages(tab, pages, text, hits) {
   const out = [];
   for (let at = 0; at < pages.length; at += 400) {
     out.push(
-      ...(await tab.evaluate(([pages, text]) => {
+      ...(await tab.evaluate(([pages, text, hits]) => {
         const texts = [];
         const build = (parent, children, nodes) => {
           for (const child of children) {
@@ -467,9 +504,17 @@ async function measurePages(tab, pages, text) {
             const rect = e.getBoundingClientRect();
             return [rect.x, rect.y, rect.width, rect.height, e.clientWidth, e.clientHeight, e.scrollWidth, e.scrollHeight];
           });
-          return text ? [...boxes, ...texts.map(characters)] : boxes;
+          const measured = text ? [...boxes, ...texts.map(characters)] : boxes;
+          if (hits) {
+            const at = [];
+            for (let y = 0; y < innerHeight; y += hits[1]) {
+              for (let x = 0; x < innerWidth; x += hits[0]) at.push(nodes.indexOf(document.elementFromPoint(x, y)));
+            }
+            measured.push(at);
+          }
+          return measured;
         });
-      }, [pages.slice(at, at + 400), text])),
+      }, [pages.slice(at, at + 400), text, hits && HIT_STEPS])),
     );
   }
   return out;
@@ -482,7 +527,7 @@ async function measureVellium(binary, pages) {
   fs.writeFileSync(file, pages.map((page) => JSON.stringify(page)).join("\n"));
   await new Promise((resolve, reject) => {
     const child = spawn(binary, ["--ignored", "--exact", "pages::measures_pages"], {
-      env: { ...process.env, VELLIUM_PAGES: file, VELLIUM_PAGES_CSS: CSS, ...(options.text && { VELLIUM_PAGES_TEXT: "1" }) },
+      env: { ...process.env, VELLIUM_PAGES: file, VELLIUM_PAGES_CSS: CSS, ...(options.text && { VELLIUM_PAGES_TEXT: "1" }), ...(options.hits && { VELLIUM_PAGES_HITS: HIT_STEPS.join() }) },
       stdio: ["ignore", "pipe", "pipe"],
       timeout: 600_000,
     });
@@ -503,6 +548,14 @@ function differences(theirs, ours, page) {
   const out = [];
   const elements = elementsIn(page);
   theirs.forEach((values, element) => {
+    if (options.hits && element === theirs.length - 1) {
+      const off = (at) => values[at] !== ours[element][at];
+      const columns = Math.ceil(VIEWPORT.width / HIT_STEPS[0]);
+      // Edges are rounded in other ways, so one point is no difference.
+      const wrong = values.findIndex((_, at) => at % columns && off(at) && off(at - 1));
+      if (wrong >= 0) out.push([values[wrong], `hit ${(wrong % columns) * HIT_STEPS[0]} ${Math.floor(wrong / columns) * HIT_STEPS[1]}`, values[wrong], ours[element][wrong]]);
+      return;
+    }
     if (element >= elements) {
       values.forEach((value, i) => {
         const found = ours[element][i];
@@ -613,6 +666,7 @@ function kindOf(found) {
   if (fields.includes("width") || fields.includes("height")) return "size";
   if (fields.includes("x") || fields.includes("y")) return "place";
   if (fields.some((field) => field.startsWith("character"))) return "text";
+  if (fields.every((field) => field.startsWith("hit"))) return "hit";
   return fields.some((field) => field.startsWith("client")) ? "client" : "scroll";
 }
 
@@ -627,6 +681,7 @@ const { values: options } = parseArgs({
     seconds: { type: "string", default: "50" },
     only: { type: "string" },
     text: { type: "boolean", default: false },
+    hits: { type: "boolean", default: false },
     pages: { type: "string" },
     out: { type: "string" },
     record: { type: "string" },
