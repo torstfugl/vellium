@@ -17,12 +17,13 @@ const built = (name) => path.join(root, "target/debug", name + (process.platform
 /** What a test that starts both needs. */
 export const gated = { skip: process.env.VELLIUM_GPU_TESTS !== "1", timeout: 90_000 };
 
-async function withPage(html, use, { allow } = {}) {
+async function withPage(html, use, { allow, folders = {} } = {}) {
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "same-page-"));
   try {
     const distDir = path.join(work, "dist");
     fs.mkdirSync(distDir);
     fs.writeFileSync(path.join(distDir, "index.html"), html);
+    for (const [name, from] of Object.entries(folders)) fs.cpSync(from, path.join(distDir, name), { recursive: true });
     const pack = path.join(work, "page.velpak");
     if (allow === undefined) execFileSync(process.env.VELLIUM_BIN ?? built("vellium"), ["pack", distDir, "--out", pack], { timeout: 15_000 });
     else {
@@ -50,12 +51,12 @@ const launch = (pack, { width, height }) => VelliumDriver.launch({
 
 /**
  * Runs `use` with a driver of each on the page, Chromium first, and gives what it returned for each.
- * With `allow` in the options the page may reach those hosts.
+ * With `allow` in the options the page may reach those hosts, and `folders` are copied beside it by their names.
  */
-export function inBoth(html, use, { allow, ...size } = {}) {
+export function inBoth(html, use, { allow, folders, ...size } = {}) {
   size = { width: 640, height: 480, ...size };
   return withPage(html, async (distDir, pack) =>
-    [await run(await ChromiumDriver.launch({ distDir, ...size }), use), await run(await launch(pack, size), use)], { allow });
+    [await run(await ChromiumDriver.launch({ distDir, ...size }), use), await run(await launch(pack, size), use)], { allow, folders });
 }
 
 /** The same with Vellium alone, for what Chromium does outside the page. */

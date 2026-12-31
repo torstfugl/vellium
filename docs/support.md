@@ -123,7 +123,7 @@ block inside. The background, border and shadow of a letter only show when it fl
 
 ## Web APIs
 
-vellium-dom defines 386 of the 1,015 interfaces, functions and
+vellium-dom defines 387 of the 1,015 interfaces, functions and
 objects that the reference Chromium has on `window` (see
 [§11 Web APIs and libraries](architecture.md#11-web-apis-and-libraries)).
 
@@ -147,10 +147,10 @@ and the full list follows it.
 | [Timing](#timing) | 71 | 37 | 34 |
 | [Network, storage](#network-storage) | 107 | 57 | 50 |
 | [Graphics, media](#graphics-media) | 325 | 90 | 235 |
-| [Forms, editing](#forms-editing) | 30 | 23 | 7 |
+| [Forms, editing](#forms-editing) | 30 | 24 | 6 |
 | [Window and navigation](#window-and-navigation) | 51 | 12 | 39 |
 | [Device and platform](#device-and-platform) | 192 | 6 | 186 |
-| **All** | **1,015** | **386** | **629** |
+| **All** | **1,015** | **387** | **628** |
 
 The runtime also leaves `__vellium`, its internal host bindings, on the global, and keeps the API
 of [native modules](native-modules.md) under a symbol rather than a name.
@@ -244,9 +244,9 @@ with the GlobalShortcuts portal.
 
 ### Forms, editing
 
-**Defined (23):** `FormData`, `FormDataEvent`, `getSelection()`, `HTMLButtonElement`, `HTMLFieldSetElement`, `HTMLFormControlsCollection`, `HTMLFormElement`, `HTMLInputElement`, `HTMLLabelElement`, `HTMLLegendElement`, `HTMLMeterElement`, `HTMLOptGroupElement`, `HTMLOptionElement`, `HTMLOptionsCollection`, `HTMLOutputElement`, `HTMLProgressElement`, `HTMLSelectElement`, `HTMLTextAreaElement`, `Option`, `RadioNodeList`, `Selection`, `SubmitEvent`, `ValidityState`.
+**Defined (24):** `FormData`, `FormDataEvent`, `getSelection()`, `HTMLButtonElement`, `HTMLDataListElement`, `HTMLFieldSetElement`, `HTMLFormControlsCollection`, `HTMLFormElement`, `HTMLInputElement`, `HTMLLabelElement`, `HTMLLegendElement`, `HTMLMeterElement`, `HTMLOptGroupElement`, `HTMLOptionElement`, `HTMLOptionsCollection`, `HTMLOutputElement`, `HTMLProgressElement`, `HTMLSelectElement`, `HTMLTextAreaElement`, `Option`, `RadioNodeList`, `Selection`, `SubmitEvent`, `ValidityState`.
 
-**Not defined (7):** `CharacterBoundsUpdateEvent`, `EditContext`, `HTMLDataListElement`, `HTMLSelectedContentElement`, `TextFormat`, `TextFormatUpdateEvent`, `TextUpdateEvent`.
+**Not defined (6):** `CharacterBoundsUpdateEvent`, `EditContext`, `HTMLSelectedContentElement`, `TextFormat`, `TextFormatUpdateEvent`, `TextUpdateEvent`.
 
 ### Window and navigation
 
